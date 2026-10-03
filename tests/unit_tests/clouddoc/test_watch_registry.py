@@ -819,3 +819,20 @@ def test_journal_lines_that_are_not_objects_are_skipped(reg, junk):
     assert reg.usage_summary("d1")["dispatches"] == 1
     assert [e["event"] for e in reg.audit_tail()] == ["grant", "dispatch", "revoke"]
     assert [e["event"] for e in reg.audit_for("d1")] == ["revoke", "dispatch", "grant"]
+
+
+def test_a_failed_write_leaves_no_temporary_file_and_no_journal_line(reg, tmp_path, monkeypatch):
+    reg.issue("doc1", "apply_scoped")
+    before = (tmp_path / "watches.json").read_text()
+    journal = reg.audit_tail(100)
+
+    def refuse(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pathlib.Path, "replace", refuse)
+    with pytest.raises(OSError):
+        reg.revoke("doc1")
+    monkeypatch.undo()
+    assert not list(tmp_path.glob("*.tmp"))
+    assert (tmp_path / "watches.json").read_text() == before
+    assert reg.audit_tail(100) == journal
