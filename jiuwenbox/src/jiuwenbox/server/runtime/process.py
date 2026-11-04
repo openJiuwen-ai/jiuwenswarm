@@ -429,6 +429,8 @@ class BackgroundJob:
     exit_code: int | None = None
     stdout: str = ""
     stderr: str = ""
+    # Windows runner 把后台输出落盘到 bg-<job_id>.log; 供调用方取回输出.
+    log_path: str = ""
 
 
 class BackgroundJobNotFoundError(Exception):
@@ -800,11 +802,14 @@ class ProcessRuntime(RuntimeAdapter):
         sandbox_id: str,
         job: BackgroundJob,
     ) -> bool:
-        """向守护进程核实一条后台任务的状态；返回是否核实成功。
+        """向守护进程/runner 核实一条后台任务的状态；返回是否核实成功。
 
-        核实失败（守护进程不可达/响应异常）时不改动本地记录并返回
-        False，调用方据此区分"确认过的状态"与"无法确认的陈旧记录"。
+        核实失败（守护进程或 runner 不可达/响应异常）时不改动本地记录
+        并返回 False，调用方据此区分"确认过的状态"与"无法确认的陈旧
+        记录"。
         """
+        if sys.platform == "win32":
+            return self._sync_background_job_windows(sandbox_id, job)
         socket_path = self._control_socket_host_path(sandbox_id)
         if socket_path is None or not self._daemon_ipc_available(sandbox_id):
             return False
@@ -817,6 +822,144 @@ class ProcessRuntime(RuntimeAdapter):
             return False
         self._apply_bg_status_response(job, response)
         return True
+
+    def _sync_background_job_windows(
+        self,
+        sandbox_id: str,
+        job: BackgroundJob,
+    ) -> bool:
+        """Windows 后台 job 状态同步: 经 runner bg_status 请求轮询退出码.
+
+        runner 答复即返回 True（not-ok 答复视为已核实、记录不动，与
+        daemon 路径同口径）；runner 缺席或 IPC 异常返回 False（本地
+        记录可能是陈旧的，调用方据此处置）.
+        """
+        runner = self._win_runners.get(sandbox_id)
+        if runner is None:
+            return False
+        try:
+            response, _ = self._win_roundtrip_blocking(
+                runner["control_port"],
+                REQUEST_TYPE_BG_STATUS,
+                {"job_id": job.job_id},
+                None,
+                False,
+                control_token=runner.get("control_token"),
+            )
+        except (OSError, ValueError):
+            return False
+        if not response:
+            return False
+        self._apply_bg_status_response(job, response)
+        return True
+
+    async def _kill_background_job_windows(
+        self,
+        sandbox_id: str,
+        job: BackgroundJob,
+        loop: asyncio.AbstractEventLoop,
+    ) -> KillBackgroundJobResult:
+        """Windows 后台 job 停止: 经 runner bg_kill 请求终止整个进程树."""
+        runner = self._win_runners.get(sandbox_id)
+        if runner is None:
+            return KillBackgroundJobResult(
+                job_id=job.job_id,
+                killed=False,
+                reason="permission_denied",
+                exit_code=job.exit_code,
+            )
+        try:
+            response, _ = await loop.run_in_executor(
+                None,
+                lambda: self._win_roundtrip_blocking(
+                    runner["control_port"],
+                    REQUEST_TYPE_BG_KILL,
+                    {"job_id": job.job_id},
+                    None,
+                    False,
+                    control_token=runner.get("control_token"),
+                ),
+            )
+        except (OSError, ValueError):
+            response = None
+        if response is None or not response.get("ok"):
+            # reason 口径对齐 Linux 分支: runner 答复携带 reason 则透传,
+            # 缺答/异常归并 permission_denied (评审 P3).
+            reason = (
+                str(response.get("reason", "permission_denied"))
+                if response else "permission_denied"
+            )
+            return KillBackgroundJobResult(
+                job_id=job.job_id,
+                killed=False,
+                reason=reason,
+                exit_code=job.exit_code,
+            )
+        killed = bool(response.get("killed", False))
+        reason = str(response.get("reason", "terminated"))
+        exit_code = response.get("exit_code")
+        if not isinstance(exit_code, int):
+            exit_code = job.exit_code
+        # win32 专用路径直调 win32 同步方法: 经 _sync_background_job_blocking
+        # 的平台分发会在非 win32 (单测) 上静默落 daemon 分支, exit_code 永不
+        # 落账 (评审 MF-001).
+        await loop.run_in_executor(
+            None,
+            self._sync_background_job_windows,
+            sandbox_id,
+            job,
+        )
+        if job.exit_code is not None:
+            exit_code = job.exit_code
+        return KillBackgroundJobResult(
+            job_id=job.job_id,
+            killed=killed,
+            reason=reason,
+            exit_code=exit_code,
+        )
+
+    async def _stop_background_jobs_windows(
+        self,
+        sandbox_id: str,
+        jobs: dict[str, BackgroundJob],
+        timeout: float = 5.0,
+    ) -> None:
+        """Windows sandbox 停止: 经 runner bg_kill 终止全部后台 job.
+
+        必须在 runner 仍存活时调用 (_stop_windows 开头); runner 退出后
+        bg_kill 不可达, 无 KILL_ON_JOB_CLOSE 的后台 Job 会孤儿存活.
+        对齐 Linux daemon 路径的 stop-kill 语义 (Windows 无优雅信号通道,
+        TerminateJobObject 整树终止即语义对价, 无 SIGTERM 缓冲段).
+        """
+        loop = asyncio.get_running_loop()
+        running_jobs = [job for job in jobs.values() if job.exit_code is None]
+        for job in running_jobs:
+            try:
+                await self._kill_background_job_windows(sandbox_id, job, loop)
+            except (OSError, ValueError):
+                continue
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if all(job.exit_code is not None for job in running_jobs):
+                return
+            for job in running_jobs:
+                if job.exit_code is not None:
+                    continue
+                try:
+                    synced = await loop.run_in_executor(
+                        None,
+                        self._sync_background_job_windows,
+                        sandbox_id,
+                        job,
+                    )
+                except (OSError, ValueError):
+                    # runner 已不可达, 继续等待无意义 (job 将孤儿存活).
+                    return
+                if not synced:
+                    # 同步返回 False = runner 不可达 (方法吞异常返回 False),
+                    # 与抛 OSError 同义: 立即放弃等待, 避免拖满超时 (评审 P3).
+                    return
+            await asyncio.sleep(0.1)
 
     def _job_status(self, job: BackgroundJob) -> BackgroundJobStatus:
         running = job.exit_code is None
@@ -832,6 +975,7 @@ class ProcessRuntime(RuntimeAdapter):
             stdout=job.stdout,
             stderr=job.stderr,
             workdir=job.workdir,
+            log_path=job.log_path,
         )
 
     def _job_summary(self, job: BackgroundJob) -> BackgroundJobSummary:
@@ -1867,6 +2011,10 @@ class ProcessRuntime(RuntimeAdapter):
     async def _stop_background_processes(self, sandbox_id: str, timeout: float = 5.0) -> None:
         jobs = self._background_processes.pop(sandbox_id, {})
         if not jobs:
+            return
+
+        if sys.platform == "win32":
+            await self._stop_background_jobs_windows(sandbox_id, jobs, timeout)
             return
 
         socket_path = self._control_socket_host_path(sandbox_id)
@@ -3512,6 +3660,11 @@ class ProcessRuntime(RuntimeAdapter):
     async def _stop_windows(self, sandbox_id: str, timeout: float = 10.0) -> None:
         from jiuwenbox.supervisor import win_acl, win_exec, win_job
 
+        # 0. 先停后台 job: runner 仍存活时 bg_kill 可达; runner 退出后
+        #    无 KILL_ON_JOB_CLOSE 的后台 Job 会孤儿存活 (对齐 Linux stop
+        #    语义, 见 _stop_background_jobs_windows).
+        await self._stop_background_processes(sandbox_id)
+
         runner = self._win_runners.pop(sandbox_id, None)
         if runner is not None:
             # 1. 发 shutdown 让 runner 优雅退出 (它内部会停掉所有受限 token child).
@@ -3620,32 +3773,81 @@ class ProcessRuntime(RuntimeAdapter):
         sandbox_id: str,
         request: RuntimeBackgroundExecRequest,
     ) -> BackgroundExecResult:
-        # Windows 后台 exec 当前复用前台 exec 路径 (同步等待 runner 内 child 退出).
-        # 返回 started=True + running=False + exit_code=<同步结果> 表达"已同步跑完"
-        # 而非"未启动"; 调用方据此区分 (running=False 且 exit_code=None 才是真正未启动).
-        #
-        # TODO(windows-bg): 完整后台语义 (runner 起 child 后立即返回 running=True,
-        # 脱离父 job 独立存活, 日志落盘 + 后续 status 查询/stop) 留待 Windows 实跑
-        # 环境验证后补全. 当前同步降级不产生独立 pid, 故 pid 留空.
-        logger.info(
-            "Windows exec_background 降级为同步 exec (sandbox=%s, job_id=%s)",
-            sandbox_id, request.job_id,
+        """Windows 后台 exec: runner 起 child 后立即返回 running=True + pid.
+
+        child 输出落盘到 runner 日志目录 (<profile>/jiuwenbox-logs/<sandbox_id>/
+        bg-<job_id>.log), 独立于 runner 存活; 后续 status/kill 经 runner 的
+        bg_status / bg_kill 请求完成. 与 Linux daemon 路径语义对齐.
+        """
+        runner = self._win_runners.get(sandbox_id)
+        if runner is None:
+            return BackgroundExecResult(
+                started=False,
+                command=list(request.command),
+                error_message=(
+                    f"sandbox {sandbox_id!r} runner 不可用; 沙箱未运行或已停止"
+                ),
+            )
+        payload: dict[str, Any] = {
+            "job_id": request.job_id,
+            "command": list(request.command),
+            "stdin_size": len(request.stdin_data or b""),
+        }
+        if request.env:
+            payload["env"] = dict(request.env)
+        if request.workdir:
+            payload["workdir"] = request.workdir
+        loop = asyncio.get_running_loop()
+        try:
+            response, _ = await loop.run_in_executor(
+                None,
+                lambda: self._win_roundtrip_blocking(
+                    runner["control_port"],
+                    REQUEST_TYPE_EXEC_BACKGROUND,
+                    payload,
+                    request.stdin_data or None,
+                    False,
+                    control_token=runner.get("control_token"),
+                ),
+            )
+        except (OSError, ValueError) as exc:
+            return BackgroundExecResult(
+                started=False,
+                command=list(request.command),
+                error_message=f"runner IPC failure: {exc}",
+            )
+        if response is None or not response.get("ok") or not response.get("started", False):
+            error = (response or {}).get("error") or "runner IPC 失败"
+            return BackgroundExecResult(
+                started=False,
+                command=list(request.command),
+                error_message=str(error),
+            )
+        pid = response.get("pid")
+        pid_int = pid if isinstance(pid, int) else None
+        log_path = str(response.get("log_path") or "")
+        job = BackgroundJob(
+            job_id=request.job_id,
+            sandbox_id=sandbox_id,
+            command=list(request.command),
+            pid=pid_int,
+            workdir=request.workdir,
+            log_path=log_path,
         )
-        result = await self._exec_windows(
+        self._background_jobs_for_sandbox(sandbox_id)[request.job_id] = job
+        logger.info(
+            "Started background command in Windows sandbox %s (job=%s pid=%s): %s",
             sandbox_id,
-            RuntimeExecRequest(
-                command=request.command,
-                workdir=request.workdir,
-                env=request.env,
-                stdin_data=request.stdin_data,
-            ),
+            request.job_id,
+            pid_int,
+            _summarize_command(list(request.command)),
         )
         return BackgroundExecResult(
             started=True,
             job_id=request.job_id,
+            pid=pid_int,
             command=list(request.command),
-            running=False,
-            exit_code=result.exit_code,
+            running=True,
         )
 
     async def _write_file_windows(
@@ -4187,6 +4389,9 @@ class ProcessRuntime(RuntimeAdapter):
                 exit_code=job.exit_code,
             )
 
+        if sys.platform == "win32":
+            return await self._kill_background_job_windows(sandbox_id, job, loop)
+
         socket_path = self._control_socket_host_path(sandbox_id)
         if socket_path is None or not self._daemon_ipc_available(sandbox_id):
             return KillBackgroundJobResult(
@@ -4239,6 +4444,9 @@ class ProcessRuntime(RuntimeAdapter):
             self._win_policies.pop(sandbox_id, None)
             self._win_acl_paths.pop(sandbox_id, None)
             self._win_sandbox_sids.pop(sandbox_id, None)
+            # 后台 job 记录已由 stop() -> _stop_background_processes 清账;
+            # 此处兜底 (stop 未覆盖的清理路径, 对齐 Linux 分支).
+            self._background_processes.pop(sandbox_id, None)
             return
         self._processes.pop(sandbox_id, None)
         policy_path = self._policy_paths.pop(sandbox_id, None)

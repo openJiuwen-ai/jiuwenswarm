@@ -149,6 +149,9 @@ class BackgroundJobStatus(BaseModel):
     stdout: str = ""
     stderr: str = ""
     workdir: str | None = None
+    # Windows runner 落盘后台输出到 bg-<job_id>.log, 此处给出该文件路径
+    # 供调用方取回输出; Linux daemon 路径暂留空.
+    log_path: str = ""
 
 
 class KillBackgroundJobRequest(BaseModel):

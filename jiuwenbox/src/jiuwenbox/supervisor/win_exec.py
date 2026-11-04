@@ -17,6 +17,7 @@ import re
 import shutil
 import socket
 import sys
+import time as _time
 import threading as _threading
 from ctypes import wintypes
 from typing import Any
@@ -334,6 +335,17 @@ def get_kernel32() -> ctypes.WinDLL:
         # GetStdHandle: review #2 — runner 读 stdin pipe 取 control_token.
         _kernel32.GetStdHandle.argtypes = [wintypes.HANDLE]
         _kernel32.GetStdHandle.restype = wintypes.HANDLE
+        _kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.POINTER(SecurityAttr), wintypes.DWORD, wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        _kernel32.CreateFileW.restype = wintypes.HANDLE
+        _kernel32.SetFilePointer.argtypes = [
+            wintypes.HANDLE, wintypes.LONG, ctypes.POINTER(wintypes.LONG),
+            wintypes.DWORD,
+        ]
+        _kernel32.SetFilePointer.restype = wintypes.DWORD
     return _kernel32
 
 
@@ -1183,6 +1195,11 @@ class _WinRunnerState:
         self.in_flight = 0
         self.lock = _threading.Lock()
         self.completion = _threading.Condition(self.lock)
+        # 后台 job 注册表: job_id -> {pid, proc_handle, job_handle, command,
+        # log_path, started_at, finished_at, exit_code}. guarded by lock.
+        # 后台 job 不随 runner shutdown 终止 (KILL_ON_JOB_CLOSE 未启用),
+        # 注册表仅存活于 runner 进程生命周期内.
+        self.bg_jobs: dict[str, dict[str, Any]] = {}
         # worker 并发上限: 防突发请求耗尽 runner 线程/句柄; 超限的请求在 acquire
         self.worker_sem = _threading.Semaphore(
             max(1, worker_limit)
@@ -1259,6 +1276,14 @@ def _handle_one_request(  # pylint: disable=huawei-too-many-arguments
                     send_frame(conn, raw)
             elif req_type == "list_dir":
                 _handle_list_dir_request(conn, header)
+            elif req_type == "exec_background":
+                stdin_size = int(header.get("stdin_size", 0))
+                stdin_bytes = recv_frame(conn, MAX_STDIN_BYTES) if stdin_size > 0 else b""
+                _handle_exec_background_request(conn, header, workspace, stdin_bytes, state)
+            elif req_type == "bg_status":
+                _handle_bg_status_request(conn, header, state)
+            elif req_type == "bg_kill":
+                _handle_bg_kill_request(conn, header, state)
             else:
                 _send_error_response(conn, f"unknown request type: {req_type!r}")
         finally:
@@ -1669,6 +1694,421 @@ def _fallback_bash_to_native_shell(command: list) -> None:
         command[1] = "/c"
         _push_log("INFO",
                   f"bash unavailable, fallback to cmd /c: {script[:120]!r}")
+
+
+def _bg_log_path(job_id: str) -> str:
+    """后台 job 输出日志路径: 与 runner.log 同目录 (jbx-sandbox profile 下)."""
+    log_dir = os.path.dirname(_local_log_path) if _local_log_path else "."
+    return os.path.join(log_dir, f"bg-{job_id}.log")
+
+
+def _normalize_bg_command(command: list[str]) -> list[str]:
+    """后台 exec 与前台 exec 共用的命令归一化 (python 裸名 / bash 反斜杠 / 绝对路径 / 原生 shell 兜底)."""
+    _c0 = str(command[0])
+    if _c0 in ("python3", "python3.13", "python3.12", "python3.11") or _c0.startswith("python3."):
+        if "\\" not in _c0 and "/" not in _c0:
+            command[0] = "python"
+    _norm_command = _normalize_bash_script_backslashes(command)
+    if _norm_command is not None:
+        command = _norm_command
+    _rewrite_bash_to_absolute(command)
+    if _bash_unavailable():
+        _fallback_bash_to_native_shell(command)
+    return command
+
+
+def _create_inheritable_log_handle(log_path: str) -> int:
+    """以可继承句柄打开日志文件 (后台 child 的 stdout/stderr 落盘). 失败抛 OSError."""
+    kernel32 = get_kernel32()
+    sa = SecurityAttr()
+    sa.nLength = ctypes.sizeof(SecurityAttr)  # noqa: N815
+    sa.bInheritHandle = True  # noqa: N815
+    generic_write = 0x40000000  # noqa: N806 - Win32 SDK 常量风格
+    open_always = 4  # noqa: N806 - Win32 SDK 常量风格
+    file_share_read = 0x1  # noqa: N806 - Win32 SDK 常量风格
+    handle = kernel32.CreateFileW(
+        log_path, generic_write, file_share_read, ctypes.byref(sa),
+        open_always, 0, None,
+    )
+    if not handle or handle == wintypes.HANDLE(-1).value:
+        raise OSError(f"CreateFileW failed for {log_path}")
+    # 追加写: 后续 status 重启场景下不覆盖旧输出.
+    if kernel32.SetFilePointer(handle, 0, None, 2) == 0xFFFFFFFF:  # INVALID_SET_FILE_POINTER
+        raise OSError(f"SetFilePointer failed for {log_path}")
+    return int(handle)
+
+
+_BG_STILL_ACTIVE = 259  # STILL_ACTIVE (Win32 SDK)
+
+
+def _bg_finalize_exit(
+    state: _WinRunnerState,
+    record: dict[str, Any],
+    exited_hint: bool = False,
+) -> int | None:
+    """后台 job 退出码收尾 (幂等, 单收尾者).
+
+    锁内置 finalizing 认领标记: 谁先认领谁在锁外轮询并关句柄, 其余调用
+    方返回 None. record 始终原地更新 (registry 条目永不替换), 根除
+    bg_status 快照写回与 _bg_monitor 并发脱钩、proc_handle 双重关闭两
+    个竞态. exited_hint=True 表示调用方已经 WaitForSingleObject 确认
+    退出 (monitor 路径), 此时 259 (STILL_ACTIVE) 也按真实退出码收尾.
+    返回最终退出码; 仍在运行 / 他人收尾中 / 无可轮询句柄返回 None.
+    """
+    with state.lock:
+        if record["exit_code"] is not None:
+            return int(record["exit_code"])
+        if record.get("finalizing"):
+            return None
+        proc_handle = record["proc_handle"]
+        if not proc_handle:
+            return None
+        record["finalizing"] = True
+    kernel32 = get_kernel32()
+    try:
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(
+            wintypes.HANDLE(proc_handle), ctypes.byref(exit_code),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        code = int(exit_code.value)
+        if code == _BG_STILL_ACTIVE and not exited_hint:
+            with state.lock:
+                record["finalizing"] = False
+            return None
+    except OSError:
+        with state.lock:
+            record["finalizing"] = False
+        raise
+    with state.lock:
+        record["exit_code"] = code
+        if record["finished_at"] is None:
+            record["finished_at"] = _time.time()
+        record["finalizing"] = False
+        job_handle = record.get("job_handle") or 0
+        record["job_handle"] = 0
+        record["proc_handle"] = 0
+    # 单收尾者: 认领期内只有本线程会动这两个句柄 (其余路径读到 0 跳过),
+    # 关句柄放锁外避免长时间持锁.
+    kernel32.CloseHandle(wintypes.HANDLE(proc_handle))
+    if job_handle:
+        try:
+            kernel32.CloseHandle(wintypes.HANDLE(job_handle))
+        except OSError:
+            pass
+    return code
+
+
+def _bg_monitor(record: dict[str, Any], state: _WinRunnerState) -> None:
+    """后台线程: 等 child 退出后收尾退出码与句柄 (单收尾者路径)."""
+    kernel32 = get_kernel32()
+    proc_handle = record["proc_handle"]
+    kernel32.WaitForSingleObject(wintypes.HANDLE(proc_handle), 0xFFFFFFFF)  # INFINITE
+    for _ in range(3):
+        try:
+            if _bg_finalize_exit(state, record, exited_hint=True) is not None:
+                return
+        except OSError:
+            logger.warning("后台 job %s 退出码收尾失败", record["job_id"], exc_info=True)
+        _time.sleep(0.05)
+    logger.warning("后台 job %s 收尾未完成 (句柄失效或并发收尾冲突)", record["job_id"])
+
+
+def _bg_write_stdin(write_handle: int, stdin_bytes: bytes, job_id: str) -> None:
+    """后台 job stdin 透传 (独立线程): 写完即关写端.
+
+    child 不读 stdin 时 write 阻塞至 child 退出 (管道破裂 → OSError) 或
+    数据写完为止——启动响应已先行发出, 不占 runner worker 线程; spawn
+    失败路径不调用本函数 (无读端消费, 大 stdin 会永久挂死).
+    """
+    import msvcrt  # type: ignore[import-not-found]
+    try:
+        fd = msvcrt.open_osfhandle(write_handle, os.O_WRONLY | os.O_BINARY)
+        with os.fdopen(fd, "wb") as in_wf:
+            in_wf.write(stdin_bytes)
+    except OSError as exc:
+        _push_log("WARNING",
+                  f"后台 job {job_id} stdin 写入提前终止 (child 退出或管道关闭): {exc}")
+
+
+def _handle_exec_background_request(
+    stream, header: dict, workspace: str, stdin_bytes: bytes,
+    state: _WinRunnerState,
+) -> None:
+    """处理 exec_background: 起 child 后立即返回 running=True, child 独立存活.
+
+    stdout/stderr 追加写入日志文件 (日志落盘); runner 不等待 child 退出.
+    job_id 入口占位登记 (评审 P3: 检查与登记原子化, 防并发同 id 双注册;
+    None 占位对既有 handler 语义为 not-found-yet). stdin 透传移出响应
+    关键路径: spawn 成功后先响应, 再由独立线程写入 (评审 P2/SF-001:
+    大 stdin + child 不读时 2s 读超时误报 started=False 且 child 孤儿).
+    """
+    command = header.get("command", [])
+    if not command:
+        _send_error_response(stream, "exec_background requires non-empty command")
+        return
+    job_id = str(header.get("job_id", ""))
+    if not job_id:
+        _send_error_response(stream, "exec_background requires job_id")
+        return
+    kernel32 = get_kernel32()
+    with state.lock:
+        if state.bg_jobs.get(job_id) is not None:
+            _send_error_response(stream, f"background job {job_id!r} already exists")
+            return
+        state.bg_jobs[job_id] = None
+    command = _normalize_bg_command(command)
+    # stdout/stderr 落盘到 runner 日志目录下的独立文件.
+    log_path = _bg_log_path(job_id)
+    log_handle = 0
+    job_handle = 0
+    child_in_write_value = 0
+    child_in_read = wintypes.HANDLE()
+    child_in_write = wintypes.HANDLE()
+    spawn_ok = False
+    try:
+        try:
+            log_handle = _create_inheritable_log_handle(log_path)
+        except OSError as exc:
+            _send_error_response(stream, f"background log file create failed: {exc}")
+            return
+        # stdin pipe: runner 写, child 读 (继承读端).
+        sa = SecurityAttr()
+        sa.nLength = ctypes.sizeof(SecurityAttr)  # noqa: N815
+        sa.bInheritHandle = True  # noqa: N815
+        kernel32.CreatePipe(
+            ctypes.byref(child_in_read), ctypes.byref(child_in_write),
+            ctypes.byref(sa), 0,
+        )
+        _clear_inherit(int(child_in_write.value))
+        child_in_write_value = int(child_in_write.value)
+        from jiuwenbox.supervisor import win_job
+        try:
+            job_handle = win_job.create_background_job()
+        except Exception as exc:  # noqa: BLE001 - Job 创建失败降级 (stop 只杀 child)
+            _push_log("WARNING", f"后台 Job 创建失败, stop 将只杀 child: {exc}")
+            job_handle = 0
+        workdir = header.get("workdir")
+        env = header.get("env")
+        _self_token = _get_runner_primary_token()
+        try:
+            pid, proc_handle = _create_process_as_user(
+                _self_token, list(command), env, workdir,
+                stdin_fd=int(child_in_read.value),
+                stdout_fd=log_handle,
+                workspace=workspace,
+            )
+        finally:
+            kernel32.CloseHandle(wintypes.HANDLE(_self_token))
+        if job_handle:
+            try:
+                win_job.assign_process_by_pid(job_handle, pid)
+            except Exception as exc:  # noqa: BLE001
+                _push_log("WARNING", f"后台 child 加入 Job 失败 (stop 降级只杀 child): {exc}")
+        _push_log("INFO",
+                  f"后台 child 已启动: job={job_id} pid={pid} cmd={command[:3]!r} "
+                  f"log={log_path}")
+        record: dict[str, Any] = {
+            "job_id": job_id,
+            "pid": pid,
+            "proc_handle": int(proc_handle),
+            "job_handle": int(job_handle),
+            "command": list(command),
+            "log_path": log_path,
+            "started_at": _time.time(),
+            "finished_at": None,
+            "exit_code": None,
+            "finalizing": False,
+        }
+        with state.lock:
+            state.bg_jobs[job_id] = record
+        # 监视线程: 等 child 退出后收尾退出码与句柄 (单收尾者;
+        # runner shutdown 不杀后台 job, child 独立存活).
+        _threading.Thread(
+            target=_bg_monitor, args=(record, state), name=f"bg-monitor-{job_id}", daemon=True,
+        ).start()
+        spawn_ok = True
+    finally:
+        # spawn 失败: 释放 job_id 占位 + 关 Job 句柄 (评审 P3: 句柄泄漏);
+        # 不写 stdin (无读端消费, 大 stdin 会挂死 worker 线程).
+        if not spawn_ok:
+            with state.lock:
+                if state.bg_jobs.get(job_id) is None:
+                    del state.bg_jobs[job_id]
+            if job_handle:
+                try:
+                    kernel32.CloseHandle(wintypes.HANDLE(job_handle))
+                except OSError:
+                    pass
+        # 公共清理: parent 侧日志句柄副本与 stdin 读端 (child 已持继承副本,
+        # 独立存活不依赖这些句柄).
+        try:
+            kernel32.CloseHandle(wintypes.HANDLE(log_handle))
+        except OSError:
+            pass
+        try:
+            kernel32.CloseHandle(child_in_read)
+        except OSError:
+            pass
+        # stdin 写端所有权: spawn 成功且有 stdin → 移交 _bg_write_stdin 线程;
+        # 其余情形此处关闭.
+        if not (spawn_ok and stdin_bytes):
+            try:
+                kernel32.CloseHandle(child_in_write)
+            except OSError:
+                pass
+    if not spawn_ok:
+        return
+    _send_response(stream, {
+        "ok": True,
+        "started": True,
+        "pid": pid,
+        "running": True,
+        "log_path": log_path,
+    })
+    # stdin 透传后置 (响应关键路径之外): 独立 daemon 线程写完即关写端;
+    # child 不读时 write 阻塞至 child 退出 (管道破裂), 不占 worker 线程.
+    if stdin_bytes:
+        _threading.Thread(
+            target=_bg_write_stdin,
+            args=(child_in_write_value, stdin_bytes, job_id),
+            name=f"bg-stdin-{job_id}", daemon=True,
+        ).start()
+
+
+def _handle_bg_status_request(conn, header: dict, state: _WinRunnerState) -> None:
+    """处理 bg_status: 返回后台 job 运行状态; 已结束附带退出码.
+
+    record 取引用不取快照: 轮询/收尾经 _bg_finalize_exit 认领机制原地
+    写回, registry 条目永不替换 (与 _bg_monitor 单收尾者协议).
+    """
+    job_id = str(header.get("job_id", ""))
+    with state.lock:
+        record = state.bg_jobs.get(job_id)
+        pid = record["pid"] if record else None
+        exit_code = record["exit_code"] if record else None
+        proc_handle = record["proc_handle"] if record else 0
+    if record is None:
+        _send_response(conn, {"ok": False, "error": f"job {job_id!r} not found"})
+        return
+    if exit_code is not None:
+        _send_response(conn, {
+            "ok": True, "pid": pid, "running": False,
+            "exit_code": exit_code,
+        })
+        return
+    if not proc_handle:
+        _send_response(conn, {"ok": False, "error": "job handle unavailable"})
+        return
+    try:
+        exit_code = _bg_finalize_exit(state, record)
+    except OSError as exc:
+        _send_response(conn, {"ok": False, "error": str(exc)})
+        return
+    if exit_code is None:
+        _send_response(conn, {"ok": True, "pid": pid, "running": True})
+    else:
+        _send_response(conn, {
+            "ok": True, "pid": pid, "running": False,
+            "exit_code": exit_code,
+        })
+
+
+_BG_KILL_BUSY_RETRIES = 10
+_BG_KILL_BUSY_RETRY_INTERVAL = 0.02
+
+
+def _handle_bg_kill_request(conn, header: dict, state: _WinRunnerState) -> None:
+    """处理 bg_kill: 终止后台 job 整个进程树 (Job 优先, TerminateProcess 兜底).
+
+    先经 _bg_finalize_exit 尝试收尾 (job 可能刚自行退出, 免杀尸); 终止前
+    在收尾认领 (finalizing) 保护下把 job/proc 句柄从 registry 取走 (置 0),
+    与收尾者互斥后再在锁外终止——句柄不得在认领之外使用 (评审 P2: 避免
+    与并发收尾者关闭同一 HANDLE 值). 成功后 kill 即收尾者: 提交 exit_code
+    并关句柄 (monitor 随后走 finalize 快路径, 不会重复关闭); 失败则归还
+    句柄恢复可终止状态. 他人收尾进行中时短重试, 超出预算如实回报
+    finalize_in_progress.
+    """
+    job_id = str(header.get("job_id", ""))
+    with state.lock:
+        record = state.bg_jobs.get(job_id)
+    if record is None:
+        _send_response(conn, {"ok": False, "killed": False, "reason": "not_found"})
+        return
+    try:
+        exit_code = _bg_finalize_exit(state, record)
+    except OSError:
+        exit_code = None
+    if exit_code is not None:
+        _send_response(conn, {
+            "ok": True, "killed": False, "reason": "already_exited",
+            "exit_code": exit_code,
+        })
+        return
+    job_handle = 0
+    proc_handle = 0
+    claimed = False
+    for _ in range(_BG_KILL_BUSY_RETRIES):
+        with state.lock:
+            if record["exit_code"] is not None:
+                _send_response(conn, {
+                    "ok": True, "killed": False, "reason": "already_exited",
+                    "exit_code": record["exit_code"],
+                })
+                return
+            if not record.get("finalizing"):
+                record["finalizing"] = True
+                job_handle = record.get("job_handle") or 0
+                proc_handle = record["proc_handle"]
+                record["job_handle"] = 0
+                record["proc_handle"] = 0
+                claimed = True
+                break
+        _time.sleep(_BG_KILL_BUSY_RETRY_INTERVAL)
+    if not claimed:
+        _send_response(conn, {
+            "ok": False, "killed": False, "reason": "finalize_in_progress",
+        })
+        return
+    # 锁外终止: 句柄已从 registry 取走, 收尾者/状态轮询不会再触碰这些值.
+    killed = False
+    reason = "terminated"
+    if job_handle:
+        from jiuwenbox.supervisor import win_job
+        try:
+            win_job.terminate_job_tree(job_handle)
+            killed = True
+        except Exception as exc:  # noqa: BLE001 - Job 终止失败降级只杀 child
+            _push_log("WARNING", f"后台 job {job_id} Job 终止失败, 降级杀 child: {exc}")
+    if not killed and proc_handle:
+        kernel32 = get_kernel32()
+        if kernel32.TerminateProcess(wintypes.HANDLE(proc_handle), 1):
+            killed = True
+        else:
+            reason = f"TerminateProcess failed: WinError {ctypes.get_last_error()}"
+    if killed:
+        # kill 即收尾者: 提交退出码并关句柄.
+        with state.lock:
+            record["exit_code"] = 1
+            if record["finished_at"] is None:
+                record["finished_at"] = _time.time()
+            record["finalizing"] = False
+        kernel32 = get_kernel32()
+        if proc_handle:
+            kernel32.CloseHandle(wintypes.HANDLE(proc_handle))
+        if job_handle:
+            try:
+                kernel32.CloseHandle(wintypes.HANDLE(job_handle))
+            except OSError:
+                pass
+        _send_response(conn, {"ok": True, "killed": True, "reason": reason})
+        return
+    # 终止失败: 归还句柄, 恢复可终止/可收尾状态, 如实回报.
+    with state.lock:
+        record["job_handle"] = job_handle
+        record["proc_handle"] = proc_handle
+        record["finalizing"] = False
+    _send_response(conn, {"ok": False, "killed": False, "reason": reason})
 
 
 def _handle_exec_request(stream, header, restricted_token, workspace, stdin_bytes) -> None:
