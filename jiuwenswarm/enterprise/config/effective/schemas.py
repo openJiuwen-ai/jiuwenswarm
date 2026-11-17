@@ -80,6 +80,8 @@ class EffectiveEnterpriseConfig:
     a2a_access_policy: list[dict[str, Any]] | None = None
     # 高级配置模板（advanced_config_template）；列映射至 config 顶层 / a4p / kv_cache。
     advanced_config: list[dict[str, Any]] | None = None
+    # Gateway a2ui_config 表行（按 agent_template_id）；无行则后续 apply fail closed。
+    a2ui_config: dict[str, Any] | None = None
     # expert_package_template.swarmflow（JSON 列）里的 Swarmflow 企业策略。
     swarmflow: dict[str, Any] | None = None
     # swarmflow 策略加载失败标记：与「策略缺省」区分开。置位时解析侧按
@@ -110,6 +112,7 @@ class EffectiveEnterpriseConfig:
             "execution_guard": self.execution_guard,
             "a2a_access_policy": self.a2a_access_policy,
             "advanced_config": self.advanced_config,
+            "a2ui_config": self.a2ui_config,
             "swarmflow": self.swarmflow,
             "swarmflow_load_failed": self.swarmflow_load_failed,
             "service_id": self.service_id,
