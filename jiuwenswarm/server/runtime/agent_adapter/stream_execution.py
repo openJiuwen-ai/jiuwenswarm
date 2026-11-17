@@ -405,6 +405,7 @@ class StreamExecutionService:
             rid = request.request_id
             cid = request.channel_id
 
+            facade._publish_runtime_a2ui_config(adapter)
             try:
                 inputs, memory_mode, user_turn = await facade._build_inputs_async(request)
             except ports.team_plan_approval_payload_error as exc:
@@ -455,6 +456,8 @@ class StreamExecutionService:
                 ports.compute_chat_send_mcp_needed(params),
                 **reconcile_kwargs,
             )
+            # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
+            facade._publish_runtime_a2ui_config(adapter)
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
             # 与单 Agent 使用同一落盘格式，按原问题的 params.request_id 配对。
             await ports.persist_ask_user_answer_history(request, session_id, params)

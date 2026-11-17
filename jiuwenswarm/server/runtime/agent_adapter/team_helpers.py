@@ -4970,9 +4970,14 @@ async def _process_team_message_stream(
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
         from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+        from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_config_source
 
         resolved_config = await resolve_agent_config(get_config(), request=request)
         team_runtime_config = resolved_config.config
+        # Leader/Teammate 共享这份快照里的 a2ui；刷新 A2UI 请求级读源，
+        # 让 rail/finalizer/client_event 读到与 resolve_agent_config 一致的开关。
+        # 无绑定时 get_current_a2ui_config 仍回退进程 yaml（个人版不受影响）。
+        refresh_a2ui_config_source(team_runtime_config)
         mcp_turn = team_mcp_turn_from_config(
             resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
         )

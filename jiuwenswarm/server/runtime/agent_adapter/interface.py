@@ -1976,6 +1976,18 @@ class JiuWenSwarm:
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
 
+    @staticmethod
+    def _publish_runtime_a2ui_config(adapter: Any) -> None:
+        """把当前 adapter 已 resolve 的 config 挂到 A2UI 请求级读源.
+
+        rail / finalizer / client_event 经 ``get_current_a2ui_config`` 优先读其中
+        的 a2ui（与企业 ``resolve_agent_config`` 一致）；无读源时回退进程 yaml。
+        """
+        from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_config_source
+
+        cache = getattr(adapter, "_config_base_cache", None)
+        refresh_a2ui_config_source(cache if isinstance(cache, dict) else None)
+
     def set_personal_context_runtime_enabled(self, enabled: bool) -> None:
         """Store and forward the PersonalContext Host runtime switch."""
 
@@ -3628,6 +3640,7 @@ class JiuWenSwarm:
                 request.request_id, request.channel_id, session_id, self._sdk_name,
             )
 
+            self._publish_runtime_a2ui_config(adapter)
             try:
                 inputs, memory_mode, user_turn = await self._build_inputs_async(request)
             except asyncio.CancelledError:
@@ -3690,6 +3703,8 @@ class JiuWenSwarm:
             except Exception:
                 _schedule_feedback_once("error")
                 raise
+            # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
+            self._publish_runtime_a2ui_config(adapter)
 
             # cloud memory: before chat hook
             plugin_owns_memory = supported_memory_session(request.params or {})
