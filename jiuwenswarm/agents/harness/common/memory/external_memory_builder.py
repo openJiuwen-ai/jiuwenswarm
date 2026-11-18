@@ -59,8 +59,11 @@ def build_external_memory_rail(
         else:
             provider = _load_plugin_provider(
                 provider_name,
-                ext_cfg.get("allowed_plugins") or None,
-                (ext_cfg.get("plugins") or {}).get(provider_name),
+                # allowed_plugins: None (unset) = accept all; [] = reject all; a
+                # list = strict whitelist. No `or None` here — an explicit empty
+                # list must stay distinguishable from an unset value.
+                ext_cfg.get("allowed_plugins"),
+                _plugin_config_section(ext_cfg, provider_name),
                 {"user_id": ext_cfg.get("user_id"), "scope_id": ext_cfg.get("scope_id")},
             )
     except Exception as exc:
@@ -484,6 +487,36 @@ def _strip_embeddings_suffix(base_url: str) -> str:
     return base_url
 
 
+# Top-level ``memory.external`` keys that steer the whole builder rather than
+# one plugin, so they must never be read as a plugin's vendor block
+# (CR-10456-N2).
+_RESERVED_SECTION_KEYS = frozenset({"plugins", "provider", "user_id", "scope_id", "allowed_plugins"})
+
+
+def _plugin_config_section(ext_cfg: dict, name: str) -> dict:
+    """Assemble the parameter section handed to one plugin provider.
+
+    ``memory.external.plugins.<name>`` is the explicit section and
+    ``memory.external.<name>`` is the vendor block that
+    ``get_external_memory_config`` passes through for non-builtin providers;
+    both belong to this plugin and are merged with the explicit one winning.
+    ``ext_cfg`` is never handed over whole — sibling vendors' api_key and
+    friends must not reach a third-party plugin process. Reserved section
+    names are skipped as vendor blocks: a provider literally called
+    ``plugins`` would otherwise receive every plugin's explicit section.
+    """
+    section: dict = {}
+    if name not in _RESERVED_SECTION_KEYS:
+        vendor = ext_cfg.get(name)
+        if isinstance(vendor, dict):
+            section.update(vendor)
+    plugins = ext_cfg.get("plugins")
+    explicit = plugins.get(name) if isinstance(plugins, dict) else None
+    if isinstance(explicit, dict):
+        section.update(explicit)
+    return section
+
+
 def _load_plugin_provider(name: str, allowed: Optional[list] = None,
                           plugin_cfg: Optional[dict] = None,
                           identity: Optional[dict] = None):
@@ -495,10 +528,13 @@ def _load_plugin_provider(name: str, allowed: Optional[list] = None,
             name,
         )
         return None
-    # P2（atomgit 2026-11-18 上轮延续）：docstring 契约是 build_provider(config)，
-    # 只传白名单不传 config 会让插件在生产路径恒收 {}、参数无法下发。config =
-    # 身份字段（user_id/scope_id）打底＋memory.external.plugins.<name> 子节覆盖；
-    # 整份 ext_cfg 不下发给第三方插件（其他厂商 api_key 等字段隔离）。
+    # P2 (atomgit 2026-11-18, carried over): the docstring contract is
+    # build_provider(config); passing only the allow-list leaves plugins
+    # receiving {} on the production path, so config = identity fields
+    # (user_id/scope_id) plus this plugin's own section (explicit
+    # memory.external.plugins.<name> and the vendor block
+    # memory.external.<name>); ext_cfg is never handed over whole, keeping
+    # other vendors' api_key out of the plugin process.
     merged: dict = dict(identity or {})
     merged.update(plugin_cfg or {})
     return load_memory_plugin(name, merged, allowed_plugins=allowed)

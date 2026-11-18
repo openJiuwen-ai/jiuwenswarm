@@ -512,6 +512,89 @@ def test_plugin_unavailable_returns_none():
     assert emb.build_external_memory_rail(cfg) is None
 
 
+def test_plugin_provider_receives_its_own_config_section(monkeypatch):
+    """Both sections reach the factory: the vendor block memory.external.<name>
+    and the explicit memory.external.plugins.<name> (the latter wins); sibling
+    vendors' fields are not passed down."""
+    captured = {}
+
+    def _fake_load(name, config=None, allowed_plugins=None, plugin_root=None):
+        captured.update({"name": name, "config": config, "allowed": allowed_plugins})
+        return object()
+
+    pd_name = "jiuwenswarm.agents.harness.common.memory.plugin_discovery"
+    stub = ModuleType(pd_name)
+    stub.load_memory_plugin = _fake_load
+    monkeypatch.setitem(sys.modules, pd_name, stub)
+    cfg = {"memory": {"external": {
+        "provider": "hs1probe",
+        "allowed_plugins": ["hs1probe"],
+        "user_id": "u-1",
+        "hs1probe": {"endpoint": "http://nested", "bank_id": "nb"},
+        "mem0": {"api_key": "sibling-secret"},
+        "plugins": {"hs1probe": {"timeout": 5}},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert captured["name"] == "hs1probe"
+    assert captured["allowed"] == ["hs1probe"]
+    # The vendor block is keyed by the provider name (memory.external.<name>)
+    # and merged with the explicit section.
+    assert captured["config"]["endpoint"] == "http://nested"
+    assert captured["config"]["bank_id"] == "nb"
+    assert captured["config"]["timeout"] == 5
+    assert captured["config"]["user_id"] == "u-1"
+    # Sibling vendors' credentials never enter a third-party plugin process.
+    assert "mem0" not in captured["config"]
+    assert "api_key" not in captured["config"]
+
+
+def test_reserved_section_name_is_not_read_as_vendor_block():
+    """A provider literally named ``plugins`` gets only its explicit section,
+    not the whole plugin map as a vendor block (CR-10456-N2)."""
+    ext = {
+        "user_id": "u-1",
+        "plugins": {"plugins": {"timeout": 7}, "other": {"timeout": 9}},
+    }
+    assert emb._plugin_config_section(ext, "plugins") == {"timeout": 7}
+    assert emb._plugin_config_section(ext, "other") == {"timeout": 9}
+    assert emb._plugin_config_section({"user_id": "u-1", "plugins": {}}, "provider") == {}
+
+
+def test_plugin_explicit_empty_allowlist_reaches_loader(monkeypatch):
+    # `allowed_plugins: []` must stay [] at the loader (reject all), never be
+    # folded to None (accept all).
+    captured = {}
+
+    def _fake_load(name, config=None, allowed_plugins=None, plugin_root=None):
+        captured["allowed"] = allowed_plugins
+        return object()
+
+    pd_name = "jiuwenswarm.agents.harness.common.memory.plugin_discovery"
+    stub = ModuleType(pd_name)
+    stub.load_memory_plugin = _fake_load
+    monkeypatch.setitem(sys.modules, pd_name, stub)
+    cfg = {"memory": {"external": {"provider": "hs1probe",
+                                   "allowed_plugins": []}}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert captured["allowed"] == []
+
+
+def test_plugin_unset_allowlist_is_none_at_loader(monkeypatch):
+    captured = {}
+
+    def _fake_load(name, config=None, allowed_plugins=None, plugin_root=None):
+        captured["allowed"] = allowed_plugins
+        return object()
+
+    pd_name = "jiuwenswarm.agents.harness.common.memory.plugin_discovery"
+    stub = ModuleType(pd_name)
+    stub.load_memory_plugin = _fake_load
+    monkeypatch.setitem(sys.modules, pd_name, stub)
+    cfg = {"memory": {"external": {"provider": "hs1probe"}}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert captured["allowed"] is None
+
+
 # ---------------------------------------------------------------------------
 # Failure handling — graceful degradation
 # ---------------------------------------------------------------------------
@@ -570,8 +653,9 @@ def test_external_config_carries_plugins_section():
 
 
 def test_plugin_provider_config_passthrough(monkeypatch):
-    """P2 回归：插件工厂必须收到「身份打底＋plugins.<name> 覆盖」的 config，
-    而非生产路径旧行为的恒 {}。修复前：merged 缺字段/恒空=红。"""
+    """P2 regression: the plugin factory must receive the identity-prefixed
+    config with plugins.<name> layered on top, not the empty {} the old
+    production path produced. Before the fix: missing fields / always empty."""
     from jiuwenswarm.agents.harness.common.memory import plugin_discovery as pd
 
     seen = {}
