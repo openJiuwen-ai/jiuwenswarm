@@ -5,7 +5,7 @@
 // §3.1 场景标识
 export type RsiScenario = 'HARNESS' | 'ARTIFACT';
 // 产物优化子类型（仅 scenario=artifact 时有意义）
-export type RsiArtifactType = 'PAPER' | 'PROGRAM';
+export type RsiArtifactType = 'PAPER' | 'PROGRAM' | 'PRESENTATION';
 
 // §3.3 任务状态枚举
 export type RsiTaskStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'PAUSED' | 'TERMINATED';

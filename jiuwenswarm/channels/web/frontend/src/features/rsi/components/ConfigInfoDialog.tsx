@@ -28,6 +28,7 @@ export function ConfigInfoDialog({ open, task, onClose }: ConfigInfoDialogProps)
   const cfg = task.config;
   const isArtifact = task.scenario === 'ARTIFACT';
   const isPaper = isArtifact && task.artifact_type === 'PAPER';
+  const isPresentation = isArtifact && task.artifact_type === 'PRESENTATION';
   const isProgram = task.scenario === 'ARTIFACT' && task.artifact_type === 'PROGRAM';
   const rows: Array<{ label: string; value: string }> = [
     { label: t('rsi.createDialog.nameLabel'), value: task.name },
@@ -43,8 +44,13 @@ export function ConfigInfoDialog({ open, task, onClose }: ConfigInfoDialogProps)
   if (task.scenario === 'HARNESS' && cfg.input_file) {
     rows.push({ label: t('rsi.createDialog.datasetLabel'), value: cfg.input_file });
   }
-  if (isPaper && cfg.optimization_instruction) {
-    rows.push({ label: t('rsi.createDialog.optimizationInstructionLabel'), value: cfg.optimization_instruction });
+  if ((isPaper || isPresentation) && cfg.optimization_instruction) {
+    rows.push({
+      label: isPresentation
+        ? t('rsi.createDialog.presentationInstructionLabel')
+        : t('rsi.createDialog.optimizationInstructionLabel'),
+      value: cfg.optimization_instruction,
+    });
   }
   if (isPaper) {
     rows.push({
@@ -55,8 +61,14 @@ export function ConfigInfoDialog({ open, task, onClose }: ConfigInfoDialogProps)
     });
   }
   if (isArtifact && cfg.artifact_path) {
+    const pathLabel =
+      task.artifact_type === 'PROGRAM'
+        ? t('rsi.createDialog.programLabel')
+        : task.artifact_type === 'PRESENTATION'
+          ? t('rsi.createDialog.presentationPptxLabel')
+          : t('rsi.createDialog.paperLabel');
     rows.push({
-      label: task.artifact_type === 'PROGRAM' ? t('rsi.createDialog.programLabel') : t('rsi.createDialog.paperLabel'),
+      label: pathLabel,
       value: cfg.artifact_path,
     });
   }

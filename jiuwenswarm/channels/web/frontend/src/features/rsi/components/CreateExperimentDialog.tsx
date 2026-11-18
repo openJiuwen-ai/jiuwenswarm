@@ -1,7 +1,8 @@
 /**
- * RSI 创建实验弹窗（三分支：Harness 优化 / 产物优化·论文 / 产物优化·程序）。
+ * RSI 创建实验弹窗（分支：Harness / 产物·论文 / 产物·程序 / 产物·演示文稿）。
  * 字段对齐契约 §6.1 task.create 入参。数据集走 rsi.dataset.validate，
- * 数据集路径复用 path.select_files（单文件），产物路径沿用 path.select_directory。
+ * 数据集路径复用 path.select_files（单文件），产物路径沿用 path.select_directory；
+ * 演示文稿基线 PPTX 走 selectLocalFiles（单文件）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -9,6 +10,7 @@ import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input, Select } from '../../../components/ui';
 import { rsiDatasetValidate, rsiTaskCreate, rsiTaskList, rsiTrainingStart } from '../rsiApi';
+import { DEFAULT_PRESENTATION_PPTX } from '../pptLocalSim';
 import type { RsiArtifactType, RsiScenario, RsiTaskCreateParams, RsiTaskListItem, RsiTaskStatus } from '../types';
 import { selectProjectDirectory } from '../../../features/workspace/projectDirectoryPicker';
 import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
@@ -67,14 +69,14 @@ interface CreateExperimentDialogProps {
   onCreated: (item: RsiTaskListItem) => void;
 }
 
-type Branch = 'HARNESS' | 'PAPER' | 'PROGRAM';
+type Branch = 'HARNESS' | 'PAPER' | 'PROGRAM' | 'PRESENTATION';
 
 const DEFAULT_RSI_PACKAGE_ID = '';
 
 interface FormState {
   name: string;
   scenario: RsiScenario;
-  artifactType: RsiArtifactType; // paper | program
+  artifactType: RsiArtifactType;
   optimizer: string;
   tester: string;
   datasetFile: string;
@@ -121,6 +123,9 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     if (branch === 'HARNESS' && !form.tester) e.tester = t('rsi.createDialog.validation.testerRequired');
     if (branch === 'PAPER' && !form.optimizationInstruction.trim() && !form.artifactPath) {
       e.paper = t('rsi.createDialog.validation.paperOrInstruction');
+    }
+    if (branch === 'PRESENTATION' && !form.optimizationInstruction.trim() && !form.artifactPath) {
+      e.presentation = t('rsi.createDialog.validation.presentationOrInstruction');
     }
     if (branch === 'PROGRAM' && !form.artifactPath) {
       e.program = t('rsi.createDialog.validation.programRequired');
@@ -191,11 +196,21 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     });
   }, []);
 
-  // 切换产物子类型（论文 / 程序）
+  // 切换产物子类型（论文 / 程序 / 演示文稿）
   const switchArtifactType = useCallback((at: RsiArtifactType) => {
     setShowErrors(false);
     setForm((f) => {
-      if (at === 'PAPER') return { ...f, artifactType: 'PAPER', artifactPath: '' };
+      if (at === 'PAPER') return { ...f, artifactType: 'PAPER', artifactPath: '', webProxy: f.webProxy };
+      if (at === 'PRESENTATION') {
+        return {
+          ...f,
+          artifactType: 'PRESENTATION',
+          // 默认填入本机示意 PPTX，后端未支持 PRESENTATION 时走本地模拟。
+          artifactPath: f.artifactPath || DEFAULT_PRESENTATION_PPTX,
+          webProxy: '',
+          maxIterations: Math.min(Math.max(f.maxIterations, 1), 5),
+        };
+      }
       return {
         ...f,
         artifactType: 'PROGRAM',
@@ -213,25 +228,26 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
 
   const pickPath = useCallback(
     async (target: 'dataset' | 'artifact') => {
-      if (target === 'artifact' && branch === 'PAPER') {
-        const result = await selectProjectDirectory();
-        if (!result.ok || !result.path) return;
-        update('artifactPath', result.path);
-        return;
-      }
       if (target === 'dataset') {
         const fileResult = await selectLocalFiles(false);
         const file = fileResult.ok ? fileResult.files[0] : undefined;
         if (!file?.path) return;
         update('datasetFile', file.path);
         setDatasetValid(null);
-      } else {
-        const result = await selectProjectDirectory();
-        if (!result.ok || !result.path) return;
-        update('artifactPath', result.path);
+        return;
       }
+      if (branch === 'PRESENTATION') {
+        const fileResult = await selectLocalFiles(false);
+        const file = fileResult.ok ? fileResult.files[0] : undefined;
+        if (!file?.path) return;
+        update('artifactPath', file.path);
+        return;
+      }
+      const result = await selectProjectDirectory();
+      if (!result.ok || !result.path) return;
+      update('artifactPath', result.path);
     },
-    [branch, form.artifactPath, update],
+    [branch, update],
   );
 
 
@@ -264,7 +280,9 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
               },
               ...(branch !== 'PROGRAM' ? { max_iterations: form.maxIterations } : {}),
               ...(form.optimizationInstruction ? { optimization_instruction: form.optimizationInstruction } : {}),
-              ...(form.artifactPath ? { artifact_path: form.artifactPath } : {}),
+              ...(form.artifactPath || branch === 'PRESENTATION'
+                ? { artifact_path: form.artifactPath.trim() || DEFAULT_PRESENTATION_PPTX }
+                : {}),
               ...(branch === 'PAPER' && form.webProxy.trim() ? { web_proxy: form.webProxy.trim() } : {}),
             };
       const res = await rsiTaskCreate(createParams);
@@ -349,6 +367,13 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           </div>
         )}
 
+        {branch === 'PRESENTATION' && (
+          <div className="rsi-create-dialog__info-bar">
+            <TipIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('rsi.createDialog.presentationInfoBar')}</span>
+          </div>
+        )}
+
         {/* 基础字段 */}
         <Field label={t('rsi.createDialog.nameLabel')}>
           <Input
@@ -387,6 +412,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 active={form.artifactType === 'PROGRAM'}
                 onClick={() => switchArtifactType('PROGRAM')}
                 label={t('rsi.createDialog.subtypeProgram')}
+              />
+              <BranchButton
+                active={form.artifactType === 'PRESENTATION'}
+                onClick={() => switchArtifactType('PRESENTATION')}
+                label={t('rsi.createDialog.subtypePresentation')}
               />
             </div>
           </Field>
@@ -500,6 +530,29 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 onPick={() => pickPath('artifact')}
               />
               {showErrors && validationErrors.program && <Err text={validationErrors.program} />}
+            </Field>
+          </>
+        )}
+
+        {branch === 'PRESENTATION' && (
+          <>
+            <Field label={t('rsi.createDialog.presentationInstructionLabel')}>
+              <textarea
+                className="rsi-input"
+                rows={4}
+                value={form.optimizationInstruction}
+                onChange={(e) => update('optimizationInstruction', e.target.value)}
+                placeholder={t('rsi.createDialog.presentationInstructionPlaceholder')}
+              />
+            </Field>
+            <Field label={t('rsi.createDialog.presentationPptxLabel')}>
+              <PathInput
+                value={form.artifactPath}
+                placeholder={t('rsi.createDialog.presentationPptxPlaceholder')}
+                onPick={() => pickPath('artifact')}
+                icon="file"
+              />
+              {showErrors && validationErrors.presentation && <Err text={validationErrors.presentation} />}
             </Field>
           </>
         )}

@@ -8,6 +8,19 @@
 
 import { webRequest } from '../../services/webClient';
 import { rsiMock } from './mockData';
+import {
+  buildPptLocalSimReport,
+  buildPptLocalSimTaskGet,
+  buildPptLocalSimTree,
+  buildPptLocalSimUsage,
+  createPptLocalSimTask,
+  getPptLocalSimTask,
+  isPresentationUnsupportedError,
+  isPptLocalSimTask,
+  listPptLocalSimTasks,
+  patchPptLocalSimStatus,
+  removePptLocalSimTask,
+} from './pptLocalSim';
 import type {
   RsiArtifactDownloadResult,
   RsiArtifactFileGetResult,
@@ -150,7 +163,9 @@ export function normalizeRsiArtifactType(value: unknown): RsiArtifactType | null
   const normalized = String(value ?? '')
     .trim()
     .toUpperCase();
-  return normalized === 'PAPER' || normalized === 'PROGRAM' ? normalized : null;
+  return normalized === 'PAPER' || normalized === 'PROGRAM' || normalized === 'PRESENTATION'
+    ? (normalized as RsiArtifactType)
+    : null;
 }
 
 export function normalizeRsiStatus(value: unknown, fallback: RsiTaskStatus = 'CREATED'): RsiTaskStatus {
@@ -585,6 +600,10 @@ export function rsiDatasetValidate(params: RsiDatasetValidateParams): Promise<Rs
 
 export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreateResult> {
   if (isMockEnabled()) {
+    if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION') {
+      const sim = createPptLocalSimTask(params);
+      return rsiMock.delay({ task_id: sim.task_id, status: sim.status });
+    }
     return rsiMock.delay({
       task_id: 'rsi-task-001',
       status: 'CREATED',
@@ -607,13 +626,22 @@ export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreat
   if (params.max_iterations != null) wire.max_iterations = params.max_iterations;
   if (params.optimization_instruction?.trim()) wire.optimization_instruction = params.optimization_instruction;
   if (params.web_proxy?.trim()) wire.web_proxy = params.web_proxy.trim();
-  return webRequest<unknown>(METHOD.taskCreate, withRsiSession(wire)).then((value) => {
-    const raw = asRecord(value) ?? {};
-    return {
-      task_id: asString(raw.task_id),
-      status: normalizeRsiStatus(raw.status),
-    };
-  });
+  return webRequest<unknown>(METHOD.taskCreate, withRsiSession(wire))
+    .then((value) => {
+      const raw = asRecord(value) ?? {};
+      return {
+        task_id: asString(raw.task_id),
+        status: normalizeRsiStatus(raw.status),
+      };
+    })
+    .catch((error: unknown) => {
+      // 后端尚未接受 PRESENTATION：回落本地模拟任务，便于用基线 PPTX 预览 Workbench。
+      if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION' && isPresentationUnsupportedError(error)) {
+        const sim = createPptLocalSimTask(params);
+        return { task_id: sim.task_id, status: sim.status };
+      }
+      throw error;
+    });
 }
 
 const normalizeTaskListPayload = (value: unknown): RsiTaskListItem[] => {
@@ -625,19 +653,49 @@ const normalizeTaskListPayload = (value: unknown): RsiTaskListItem[] => {
 };
 
 export function rsiTaskList(params: RsiTaskListParams = {}): Promise<RsiTaskListItem[]> {
+  const mergeLocalPresentation = (list: RsiTaskListItem[]): RsiTaskListItem[] => {
+    const local = listPptLocalSimTasks().map((sim) => ({
+      task_id: sim.task_id,
+      name: sim.name,
+      scenario: 'ARTIFACT' as const,
+      artifact_type: 'PRESENTATION' as const,
+      status: sim.status,
+      iter: { current: 1, total: sim.max_iterations },
+      score: 86,
+      best: 'V2',
+      base: 71,
+      gain: 15,
+      running: sim.status === 'RUNNING',
+      created_at: sim.created_at,
+    }));
+    const merged = [...local, ...list.filter((item) => !isPptLocalSimTask(item.task_id))];
+    if (params.scenario) return merged.filter((item) => item.scenario === params.scenario);
+    if (params.artifact_type) return merged.filter((item) => item.artifact_type === params.artifact_type);
+    return merged;
+  };
+
   if (isMockEnabled()) {
     let list = [...rsiMock.tasks];
     if (params.scenario) list = list.filter((item) => item.scenario === params.scenario);
     if (params.artifact_type) list = list.filter((item) => item.artifact_type === params.artifact_type);
-    return rsiMock.delay({ tasks: list }).then(normalizeTaskListPayload);
+    return rsiMock.delay({ tasks: list }).then((value) => mergeLocalPresentation(normalizeTaskListPayload(value)));
   }
   const wire: Record<string, unknown> = {};
   if (params.scenario) wire.scenario = toWireScenario(params.scenario);
   if (params.artifact_type) wire.artifact_type = toWireArtifactType(params.artifact_type);
-  return webRequest<unknown>(METHOD.taskList, withRsiSession(wire)).then(normalizeTaskListPayload);
+  return webRequest<unknown>(METHOD.taskList, withRsiSession(wire))
+    .then(normalizeTaskListPayload)
+    .then(mergeLocalPresentation)
+    .catch((error: unknown) => {
+      const localOnly = mergeLocalPresentation([]);
+      if (localOnly.length) return localOnly;
+      throw error;
+    });
 }
 
 export function rsiTaskGet(taskId: string): Promise<RsiTaskGetResult> {
+  const local = buildPptLocalSimTaskGet(taskId);
+  if (local) return Promise.resolve(local);
   if (isMockEnabled()) {
     return rsiMock.delay(rsiMock.taskGet(taskId) ?? rsiMock.taskGet('rsi-task-001'));
   }
@@ -645,6 +703,10 @@ export function rsiTaskGet(taskId: string): Promise<RsiTaskGetResult> {
 }
 
 export function rsiTaskDelete(taskId: string): Promise<{ ok: boolean }> {
+  if (isPptLocalSimTask(taskId)) {
+    removePptLocalSimTask(taskId);
+    return Promise.resolve({ ok: true });
+  }
   if (isMockEnabled()) {
     return rsiMock.delay({ ok: true });
   }
@@ -654,6 +716,17 @@ export function rsiTaskDelete(taskId: string): Promise<{ ok: boolean }> {
 }
 
 function trainingControl(method: string, taskId: string): Promise<RsiTrainingControlResult> {
+  if (isPptLocalSimTask(taskId)) {
+    const statuses: Record<string, RsiTaskStatus> = {
+      [METHOD.trainingStart]: 'RUNNING',
+      [METHOD.trainingPause]: 'PAUSED',
+      [METHOD.trainingResume]: 'QUEUED',
+      [METHOD.trainingTerminate]: 'TERMINATED',
+    };
+    const status = statuses[method] ?? 'RUNNING';
+    patchPptLocalSimStatus(taskId, status);
+    return Promise.resolve({ status });
+  }
   if (isMockEnabled()) {
     const statuses: Record<string, RsiTaskStatus> = {
       [METHOD.trainingStart]: 'RUNNING',
@@ -685,6 +758,8 @@ export function rsiTrainingTerminate(taskId: string): Promise<RsiTrainingControl
 }
 
 export function rsiReportGet(taskId: string): Promise<RsiReportGetResult | null> {
+  const local = buildPptLocalSimReport(taskId);
+  if (local) return Promise.resolve(local);
   if (isMockEnabled()) {
     return rsiMock.delay(rsiMock.report(taskId) ?? null);
   }
@@ -692,6 +767,8 @@ export function rsiReportGet(taskId: string): Promise<RsiReportGetResult | null>
 }
 
 export function rsiUsageGet(taskId: string): Promise<RsiUsageGetResult | null> {
+  const local = buildPptLocalSimUsage(taskId);
+  if (local) return Promise.resolve(local);
   if (isMockEnabled()) {
     return rsiMock.delay(rsiMock.usage(taskId) ?? null);
   }
@@ -706,6 +783,19 @@ export function rsiUsageGet(taskId: string): Promise<RsiUsageGetResult | null> {
 }
 
 export function rsiArtifactDownload(taskId: string, artifactId?: string): Promise<RsiArtifactDownloadResult> {
+  const sim = getPptLocalSimTask(taskId);
+  if (sim) {
+    const path = sim.artifact_path || 'presentation.pptx';
+    return Promise.resolve({
+      path,
+      kind: 'artifact_package',
+      is_best: true,
+      filename: path.split(/[\\/]/).pop() || 'presentation.pptx',
+      is_directory: false,
+      download_url: undefined,
+      download_token: undefined,
+    });
+  }
   if (isMockEnabled()) {
     return rsiMock.delay(rsiMock.artifactDownload(taskId, artifactId));
   }
@@ -759,6 +849,8 @@ export function rsiArtifactFilesGet(taskId: string, path: string): Promise<RsiAr
 }
 
 export function rsiTreeGet(taskId: string): Promise<RsiTreeGetResult> {
+  const local = buildPptLocalSimTree(taskId);
+  if (local) return Promise.resolve(local);
   if (isMockEnabled()) {
     return rsiMock.delay(rsiMock.tree(taskId));
   }
