@@ -3866,7 +3866,11 @@
       "presentationInstructionPlaceholder": "Describe presentation goals, or upload a baseline PPTX",
       "presentationPptxLabel": "Baseline PPTX (optional; one of instruction/baseline PPTX required)",
       "presentationPptxPlaceholder": "Select a local .pptx file",
-      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both. If the backend does not accept PRESENTATION yet, a local simulation workbench opens from the baseline PPTX."
+      "presentationTemplateLabel": "Template PPTX (optional; layout/style reference)",
+      "presentationTemplatePlaceholder": "Select a local template .pptx file",
+      "presentationMaterialsLabel": "Related materials (optional; folder of images/docs)",
+      "presentationMaterialsPlaceholder": "Select a related-materials folder",
+      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. If the backend does not accept PRESENTATION yet, a local simulation workbench opens from the baseline PPTX."
     },
     "configDialog": {
       "title": "Configuration",

@@ -3866,7 +3866,11 @@
       "presentationInstructionPlaceholder": "描述演示文稿优化目标，或上传基线 PPTX",
       "presentationPptxLabel": "基线 PPTX（可选，优化指令和基线 PPTX 必须上传一个）",
       "presentationPptxPlaceholder": "选择本地 .pptx 文件",
-      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供。若后端暂不支持 PRESENTATION，将自动用基线 PPTX 进入本地模拟工作台。"
+      "presentationTemplateLabel": "模板 PPTX（可选，用于版式/风格参考）",
+      "presentationTemplatePlaceholder": "选择本地模板 .pptx 文件",
+      "presentationMaterialsLabel": "相关材料（可选，选择包含图片/文档等素材的文件夹）",
+      "presentationMaterialsPlaceholder": "选择相关材料文件夹",
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。若后端暂不支持 PRESENTATION，将自动用基线 PPTX 进入本地模拟工作台。"
     },
     "configDialog": {
       "title": "配置信息",
