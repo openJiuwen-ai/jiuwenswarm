@@ -421,7 +421,9 @@ export interface RsiNodePresentation {
 
 function artifactObjectLabel(scenario: RsiScenario, artifactType: RsiArtifactType | null): string {
   if (scenario === 'HARNESS') return 'Harness';
-  return artifactType === 'PROGRAM' ? '程序' : '论文';
+  if (artifactType === 'PROGRAM') return '程序';
+  if (artifactType === 'PRESENTATION') return '演示文稿';
+  return '论文';
 }
 
 export const SKIPPED_TARGET_REACHED = 'SKIPPED_TARGET_REACHED';
@@ -767,13 +769,17 @@ export function formatDateTime(iso: string | null | undefined): string {
 export function scenarioLabel(scenario: 'HARNESS' | 'ARTIFACT'): string {
   return scenario === 'HARNESS' ? 'Harness优化' : '产物优化';
 }
-export function artifactTypeLabel(type: 'PAPER' | 'PROGRAM'): string {
-  return type === 'PAPER' ? '论文' : '程序';
+export function artifactTypeLabel(type: RsiArtifactType): string {
+  if (type === 'PROGRAM') return '程序';
+  if (type === 'PRESENTATION') return '演示文稿';
+  return '论文';
 }
-// 完整类型标签：Harness优化 / 论文优化 / 程序优化
-export function typeDisplayLabel(scenario: 'HARNESS' | 'ARTIFACT', artifactType: 'PAPER' | 'PROGRAM' | null): string {
+// 完整类型标签：Harness优化 / 论文优化 / 程序优化 / 演示文稿优化
+export function typeDisplayLabel(scenario: 'HARNESS' | 'ARTIFACT', artifactType: RsiArtifactType | null): string {
   if (scenario === 'HARNESS') return 'Harness优化';
-  return artifactType === 'PROGRAM' ? '程序优化' : '论文优化';
+  if (artifactType === 'PROGRAM') return '程序优化';
+  if (artifactType === 'PRESENTATION') return '演示文稿优化';
+  return '论文优化';
 }
 
 // 状态徽章信息：i18n 标签 key + 图标类型
@@ -811,6 +817,7 @@ export function nodeDisplayName(
   if (type === 'ROOT') {
     if (scenario === 'HARNESS') return '基线Harness';
     if (artifactType === 'PAPER') return '基线论文';
+    if (artifactType === 'PRESENTATION') return '基线演示文稿';
     return '基线程序';
   }
   const objectLabel = artifactObjectLabel(scenario, artifactType);

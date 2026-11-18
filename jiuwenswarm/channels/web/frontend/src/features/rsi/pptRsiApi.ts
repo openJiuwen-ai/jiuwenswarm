@@ -1,0 +1,337 @@
+/**
+ * Presentation RSI API：workbench / version / render + HTTP URL helpers。
+ * 后端未就绪或 `rsi_use_mock=true` 时回落静态 slides，保证 Workbench 布局可预览。
+ */
+
+import { webRequest } from '../../services/webClient';
+import { buildPptLocalSimWorkbench, isPptLocalSimTask } from './pptLocalSim';
+
+const RSI_MOCK_STORAGE_KEY = 'rsi_use_mock';
+const RSI_SESSION_STORAGE_KEY = 'jiuwenswarm.rsi.session_id';
+
+export type PptRenderStatus = 'ready' | 'pending' | 'failed';
+
+export interface PptSlideInfo {
+  index: number;
+  title: string;
+  thumb_url: string | null;
+  preview_url: string | null;
+  locked?: boolean;
+}
+
+export interface PptVersionInfo {
+  version: string;
+  artifact_id: string;
+  label?: string;
+  score?: number | null;
+}
+
+export interface PptEvaluationSummary {
+  total_score?: number | null;
+  content?: number | null;
+  visual?: number | null;
+  story?: number | null;
+  [key: string]: number | null | undefined;
+}
+
+export interface PptWorkbenchResult {
+  task_id: string;
+  artifact_id: string;
+  versions: PptVersionInfo[];
+  slides: PptSlideInfo[];
+  evaluation_summary: PptEvaluationSummary | null;
+  open_issue_count: number;
+  render_status: PptRenderStatus;
+  download_url?: string | null;
+}
+
+export const PPT_RSI_EVENTS = {
+  renderReady: 'ppt.rsi.render.ready',
+  renderFailed: 'ppt.rsi.render.failed',
+  renderProgress: 'ppt.rsi.render.progress',
+  artifactUpdated: 'ppt.rsi.artifact.updated',
+} as const;
+
+const METHOD = {
+  workbenchGet: 'ppt.rsi.workbench.get',
+  workbenchRender: 'ppt.rsi.workbench.render',
+  versionList: 'ppt.rsi.version.list',
+} as const;
+
+type WireRecord = Record<string, unknown>;
+
+function isMockEnabled(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(RSI_MOCK_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function getRsiSessionId(): string {
+  if (typeof window === 'undefined') return 'rsi_session';
+  try {
+    const stored = window.sessionStorage.getItem(RSI_SESSION_STORAGE_KEY)?.trim();
+    if (stored) return stored;
+  } catch {
+    /* privacy mode */
+  }
+  return 'rsi_session';
+}
+
+function withRsiSession(params: WireRecord): WireRecord {
+  return { ...params, session_id: getRsiSessionId() };
+}
+
+function asRecord(value: unknown): WireRecord | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as WireRecord) : null;
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : value == null ? fallback : String(value);
+}
+
+function asNullableString(value: unknown): string | null {
+  if (value == null) return null;
+  const text = String(value).trim();
+  return text || null;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function asNullableNumber(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Compact-5 对齐的静态 mock（8 页示意）。 */
+export function buildPptMockWorkbench(taskId: string, artifactId = 'art_mock_v2'): PptWorkbenchResult {
+  const titles = ['封面', '议程', '目标', '增长', '风险', '案例', '行动', '附录'];
+  const bodies = [
+    'Q3 业务复盘',
+    '本次议程',
+    '季度目标回顾',
+    '增长拆解',
+    '风险与依赖',
+    '重点案例',
+    '下一阶段行动',
+    '附录与数据口径',
+  ];
+  return {
+    task_id: taskId,
+    artifact_id: artifactId,
+    versions: [
+      { version: 'V0', artifact_id: 'art_mock_v0', label: 'V0', score: 71 },
+      { version: 'V1', artifact_id: 'art_mock_v1', label: 'V1', score: 79 },
+      { version: 'V2', artifact_id: artifactId, label: 'V2', score: 86 },
+    ],
+    slides: titles.map((title, index) => ({
+      index,
+      title: bodies[index] ?? title,
+      thumb_url: null,
+      preview_url: null,
+      locked: index === 0,
+    })),
+    evaluation_summary: {
+      total_score: 86,
+      content: 88,
+      visual: 84,
+      story: 86,
+    },
+    open_issue_count: 2,
+    render_status: 'ready',
+    download_url: null,
+  };
+}
+
+function normalizeRenderStatus(value: unknown): PptRenderStatus {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  if (normalized === 'pending' || normalized === 'failed' || normalized === 'ready') return normalized;
+  return 'ready';
+}
+
+function normalizeSlide(raw: unknown, fallbackIndex: number): PptSlideInfo {
+  const rec = asRecord(raw) ?? {};
+  return {
+    index: asNumber(rec.index ?? rec.slide_index, fallbackIndex),
+    title: asString(rec.title ?? rec.name, `第 ${fallbackIndex + 1} 页`),
+    thumb_url: asNullableString(rec.thumb_url ?? rec.thumbnail_url),
+    preview_url: asNullableString(rec.preview_url ?? rec.slide_url),
+    locked: rec.locked === true || rec.accepted === true,
+  };
+}
+
+function normalizeVersion(raw: unknown, fallbackIndex: number): PptVersionInfo {
+  const rec = asRecord(raw) ?? {};
+  const version = asString(rec.version ?? rec.label, `V${fallbackIndex}`);
+  return {
+    version,
+    artifact_id: asString(rec.artifact_id, `art_${version.toLowerCase()}`),
+    label: asNullableString(rec.label) ?? version,
+    score: asNullableNumber(rec.score),
+  };
+}
+
+function normalizeEvaluation(raw: unknown): PptEvaluationSummary | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  return {
+    total_score: asNullableNumber(rec.total_score ?? rec.score),
+    content: asNullableNumber(rec.content ?? rec.content_score),
+    visual: asNullableNumber(rec.visual ?? rec.visual_score),
+    story: asNullableNumber(rec.story ?? rec.story_score),
+  };
+}
+
+function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult {
+  const raw = asRecord(value) ?? {};
+  const slidesRaw = Array.isArray(raw.slides) ? raw.slides : [];
+  const versionsRaw = Array.isArray(raw.versions) ? raw.versions : [];
+  return {
+    task_id: asString(raw.task_id, taskId),
+    artifact_id: asString(raw.artifact_id, ''),
+    versions: versionsRaw.map((item, i) => normalizeVersion(item, i)),
+    slides: slidesRaw.map((item, i) => normalizeSlide(item, i)),
+    evaluation_summary: normalizeEvaluation(raw.evaluation_summary ?? raw.scores),
+    open_issue_count: asNumber(raw.open_issue_count, 0),
+    render_status: normalizeRenderStatus(raw.render_status ?? raw.status),
+    download_url: asNullableString(raw.download_url),
+  };
+}
+
+function shouldFallbackToMock(error: unknown): boolean {
+  const rec = asRecord(error);
+  const code = asString(rec?.code).toUpperCase();
+  if (code === 'RENDER_NOT_READY' || code === 'METHOD_NOT_FOUND' || code === 'NOT_IMPLEMENTED') return true;
+  if (code === 'INTERNAL_ERROR' || code === 'TASK_NOT_FOUND') return true;
+  const message = asString(rec?.message ?? (error instanceof Error ? error.message : error)).toLowerCase();
+  return (
+    message.includes('not found') ||
+    message.includes('not implemented') ||
+    message.includes('unknown method') ||
+    message.includes('ppt.rsi')
+  );
+}
+
+export function pptThumbnailUrl(taskId: string, artifactId: string, slideIndex: number): string {
+  const session = encodeURIComponent(getRsiSessionId());
+  return `/api/ppt-rsi/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/slides/${slideIndex}/thumb?session_id=${session}`;
+}
+
+export function pptSlideUrl(taskId: string, artifactId: string, slideIndex: number): string {
+  const session = encodeURIComponent(getRsiSessionId());
+  return `/api/ppt-rsi/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/slides/${slideIndex}/preview?session_id=${session}`;
+}
+
+export function pptDownloadUrl(taskId: string, artifactId?: string): string {
+  const session = encodeURIComponent(getRsiSessionId());
+  const art = artifactId ? `?artifact_id=${encodeURIComponent(artifactId)}&session_id=${session}` : `?session_id=${session}`;
+  return `/api/ppt-rsi/${encodeURIComponent(taskId)}/download${art}`;
+}
+
+export async function pptWorkbenchGet(params: {
+  task_id: string;
+  artifact_id?: string;
+}): Promise<PptWorkbenchResult> {
+  if (isPptLocalSimTask(params.task_id)) {
+    return (
+      buildPptLocalSimWorkbench(params.task_id, params.artifact_id) ??
+      buildPptMockWorkbench(params.task_id, params.artifact_id)
+    );
+  }
+  if (isMockEnabled()) {
+    return buildPptMockWorkbench(params.task_id, params.artifact_id);
+  }
+  try {
+    const value = await webRequest<unknown>(
+      METHOD.workbenchGet,
+      withRsiSession({
+        task_id: params.task_id,
+        ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
+      }),
+    );
+    const normalized = normalizeWorkbench(value, params.task_id);
+    if (!normalized.slides.length) {
+      return {
+        ...buildPptMockWorkbench(params.task_id, params.artifact_id ?? (normalized.artifact_id || 'art_mock_v2')),
+        artifact_id: normalized.artifact_id || 'art_mock_v2',
+        render_status: normalized.render_status === 'failed' ? 'failed' : 'pending',
+        open_issue_count: normalized.open_issue_count,
+        evaluation_summary: normalized.evaluation_summary,
+      };
+    }
+    return normalized;
+  } catch (error) {
+    if (shouldFallbackToMock(error)) {
+      return buildPptMockWorkbench(params.task_id, params.artifact_id);
+    }
+    throw error;
+  }
+}
+
+export async function pptVersionList(taskId: string): Promise<PptVersionInfo[]> {
+  if (isPptLocalSimTask(taskId)) {
+    return (buildPptLocalSimWorkbench(taskId) ?? buildPptMockWorkbench(taskId)).versions;
+  }
+  if (isMockEnabled()) {
+    return buildPptMockWorkbench(taskId).versions;
+  }
+  try {
+    const value = await webRequest<unknown>(METHOD.versionList, withRsiSession({ task_id: taskId }));
+    const raw = asRecord(value) ?? {};
+    const list = Array.isArray(raw.versions) ? raw.versions : Array.isArray(value) ? value : [];
+    return list.map((item, i) => normalizeVersion(item, i));
+  } catch (error) {
+    if (shouldFallbackToMock(error)) {
+      return buildPptMockWorkbench(taskId).versions;
+    }
+    throw error;
+  }
+}
+
+export async function pptWorkbenchRender(params: {
+  task_id: string;
+  artifact_id?: string;
+}): Promise<{ accepted: boolean }> {
+  if (isMockEnabled()) {
+    return { accepted: true };
+  }
+  try {
+    const value = await webRequest<unknown>(
+      METHOD.workbenchRender,
+      withRsiSession({
+        task_id: params.task_id,
+        ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
+      }),
+    );
+    const raw = asRecord(value) ?? {};
+    return { accepted: raw.accepted !== false };
+  } catch (error) {
+    if (shouldFallbackToMock(error)) {
+      return { accepted: true };
+    }
+    throw error;
+  }
+}
+
+export function normalizePptRenderEvent(payload: unknown): {
+  task_id: string;
+  artifact_id?: string;
+  status: PptRenderStatus;
+} | null {
+  const raw = asRecord(payload);
+  if (!raw) return null;
+  const taskId = asNullableString(raw.task_id);
+  if (!taskId) return null;
+  return {
+    task_id: taskId,
+    artifact_id: asNullableString(raw.artifact_id) ?? undefined,
+    status: normalizeRenderStatus(raw.status ?? raw.render_status ?? 'ready'),
+  };
+}

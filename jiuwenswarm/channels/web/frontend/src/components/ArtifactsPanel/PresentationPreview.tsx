@@ -178,7 +178,16 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
   useEffect(() => {
     const element = canvasRef.current;
     if (!element) return;
-    const update = () => setViewport({ width: element.clientWidth, height: element.clientHeight });
+    // 忽略滚动条显隐带来的 1~2px 抖动，避免 fit 缩放 ↔ scrollbar 正反馈循环。
+    const update = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      setViewport((prev) =>
+        Math.abs(prev.width - width) < 2 && Math.abs(prev.height - height) < 2
+          ? prev
+          : { width, height },
+      );
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -227,11 +236,8 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
       data-testid="artifact-presentation-preview"
     >
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div ref={canvasRef} className="min-h-0 flex-1 overflow-auto bg-bg-muted p-6">
-          <div
-            className="flex min-h-full min-w-full items-center justify-center"
-            style={{ width: Math.max(viewport.width - 48, presentation.width * scale), height: Math.max(viewport.height - 48, presentation.height * scale) }}
-          >
+        <div ref={canvasRef} className="min-h-0 flex-1 overflow-hidden bg-bg-muted p-6">
+          <div className="flex h-full w-full items-center justify-center">
             <SlideCanvas presentation={presentation} slide={activeSlide} scale={scale} />
           </div>
         </div>

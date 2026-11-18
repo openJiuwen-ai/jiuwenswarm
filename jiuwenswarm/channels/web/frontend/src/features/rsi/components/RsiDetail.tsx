@@ -1,5 +1,6 @@
 ﻿/**
- * RSI 右侧实验详情：Header（名称/Tag/操作按钮）+ 主展示框（左栏状态数据 + 右栏画布）。
+ * RSI 右侧实验详情：Header（名称/Tag/操作按钮）+ 主展示框。
+ * PRESENTATION 走 PresentationWorkbench；其余保持 ResultSummary + 过程树画布。
  * 详情数据来自 rsiStore，按 selectedTaskId 取。组件挂载时自动拉取详情。
  */
 import { useEffect, useState } from 'react';
@@ -11,6 +12,7 @@ import { RsiResultSummary } from './RsiResultSummary';
 import { RsiCanvasArea } from './RsiCanvasArea';
 import { ConfigInfoDialog } from './ConfigInfoDialog';
 import { RsiArtifactDetailDialog } from './RsiArtifactDetailDialog';
+import { PresentationWorkbench } from './presentation/PresentationWorkbench';
 import type { RsiArtifactSource } from '../rsiArtifactFiles';
 
 export function RsiDetail() {
@@ -55,6 +57,7 @@ export function RsiDetail() {
 
   const createdAt = list.find((item) => item.task_id === selectedTaskId)?.created_at ?? null;
   const tree = visibleRsiTree(detail.tree, detail.task.artifact_type);
+  const isPresentation = detail.task.artifact_type === 'PRESENTATION';
 
   return (
     <>
@@ -70,19 +73,23 @@ export function RsiDetail() {
           setArtifactSource({ taskId: selectedTaskId, path, initialFilePath: null });
         }}
       />
-      <div className="rsi-stage">
-        <RsiResultSummary
-          task={detail.task}
-          report={detail.report}
-          usage={detail.usage}
-          onOpenArtifact={(source, title) => {
-            if (!selectedTaskId) return;
-            setArtifactTitle(title);
-            setArtifactSource(source);
-          }}
-        />
-        <RsiCanvasArea task={detail.task} tree={tree} />
-      </div>
+      {isPresentation ? (
+        <PresentationWorkbench task={detail.task} />
+      ) : (
+        <div className="rsi-stage">
+          <RsiResultSummary
+            task={detail.task}
+            report={detail.report}
+            usage={detail.usage}
+            onOpenArtifact={(source, title) => {
+              if (!selectedTaskId) return;
+              setArtifactTitle(title);
+              setArtifactSource(source);
+            }}
+          />
+          <RsiCanvasArea task={detail.task} tree={tree} />
+        </div>
+      )}
       <ConfigInfoDialog open={configOpen} task={detail.task} onClose={() => setConfigOpen(false)} />
       {artifactSource && (
         <RsiArtifactDetailDialog

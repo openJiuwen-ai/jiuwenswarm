@@ -1519,32 +1519,110 @@
       "saveFailed": "保存脱敏配置失败"
     },
     "groups": {
-      "modelDefault": { "label": "默认模型（主对话）", "hint": "主对话模型服务与鉴权参数" },
-      "modelVideo": { "label": "视频模型", "hint": "视频理解（可选）" },
-      "modelAudio": { "label": "音频模型", "hint": "语音识别（可选）" },
-      "modelVision": { "label": "视觉模型", "hint": "图像理解（可选）" },
-      "model": { "label": "模型配置", "hint": "模型服务与鉴权参数" },
-      "embed": { "label": "Embed配置", "hint": "Embed 服务与鉴权参数" },
-      "thirdParty": { "label": "第三方服务配置", "hint": "API Key 配置" },
-      "freeSearch": { "label": "免费搜索引擎配置", "hint": "控制免费搜索引擎启用" },
-      "evolution": { "label": "自演进配置", "hint": "Skills 在线自演进参数" },
-      "agents": { "label": "多Agent配置", "hint": "仅供集群模式使用，且必须添加Team" },
-      "team": { "label": "Team配置", "hint": "多智能体团队配置" },
-      "contextEngine": { "label": "上下文压缩", "hint": "控制对话上下文是否启用压缩" },
-      "kvCacheAffinity": { "label": "算力亲和", "hint": "控制 Ascend KV Cache 亲和能力" },
-      "permissions": { "label": "工具安全护栏", "hint": "控制工具调用时的权限检查" },
-      "sandbox": { "label": "沙箱", "hint": "打开后命令在沙箱里执行，默认关闭" },
-      "a2ui": { "label": "A2UI", "hint": "开启或关闭生成式界面渲染与 A2UI 运行时提示词" },
-      "trajectoryUi": { "label": "轨迹界面", "hint": "在单 Agent 和集群模式中显示对话与轨迹切换，并启用轨迹观测数据链路" },
-      "diagnosis": { "label": "轨迹诊断", "hint": "开启后可在「一键定位」对会话进行自动问题分析；在线诊断依赖轨迹界面已开启，离线模式仅需上传/导入日志" },
-      "rsi": { "label": "启用 RSI", "hint": "显示侧边栏「RSI」入口，可创建并查看 Harness 优化和产物优化（论文、程序）的 RSI 任务；关闭后隐藏该入口。" },
-      "swarmflow": { "label": "SwarmFlow", "hint": "控制 Team 模式是否启用 SwarmFlow 流程视图与监控" },
-      "symphony": { "label": "技能交响乐", "hint": "控制技能交响乐" },
-      "skillRetrieval": { "label": "技能交响乐", "hint": "控制技能交响乐" },
-      "memory": { "label": "记忆系统敏感信息过滤", "hint": "配置禁止写入记忆的敏感信息类型" },
-      "email": { "label": "邮箱配置", "hint": "邮件账号与令牌参数" },
-      "other": { "label": "其他配置", "hint": "未归类的扩展参数" },
-      "proactive": { "label": "主动推荐", "hint": "自动分析用户需求，主动提供建议；调度频率请在定时任务面板调整" }
+      "modelDefault": {
+        "label": "默认模型（主对话）",
+        "hint": "主对话模型服务与鉴权参数"
+      },
+      "modelVideo": {
+        "label": "视频模型",
+        "hint": "视频理解（可选）"
+      },
+      "modelAudio": {
+        "label": "音频模型",
+        "hint": "语音识别（可选）"
+      },
+      "modelVision": {
+        "label": "视觉模型",
+        "hint": "图像理解（可选）"
+      },
+      "model": {
+        "label": "模型配置",
+        "hint": "模型服务与鉴权参数"
+      },
+      "embed": {
+        "label": "Embed配置",
+        "hint": "Embed 服务与鉴权参数"
+      },
+      "thirdParty": {
+        "label": "第三方服务配置",
+        "hint": "API Key 配置"
+      },
+      "freeSearch": {
+        "label": "免费搜索引擎配置",
+        "hint": "控制免费搜索引擎启用"
+      },
+      "evolution": {
+        "label": "自演进配置",
+        "hint": "Skills 在线自演进参数"
+      },
+      "agents": {
+        "label": "多Agent配置",
+        "hint": "仅供集群模式使用，且必须添加Team"
+      },
+      "team": {
+        "label": "Team配置",
+        "hint": "多智能体团队配置"
+      },
+      "contextEngine": {
+        "label": "上下文压缩",
+        "hint": "控制对话上下文是否启用压缩"
+      },
+      "kvCacheAffinity": {
+        "label": "算力亲和",
+        "hint": "控制 Ascend KV Cache 亲和能力"
+      },
+      "permissions": {
+        "label": "工具安全护栏",
+        "hint": "控制工具调用时的权限检查"
+      },
+      "sandbox": {
+        "label": "沙箱",
+        "hint": "打开后命令在沙箱里执行，默认关闭"
+      },
+      "a2ui": {
+        "label": "A2UI",
+        "hint": "开启或关闭生成式界面渲染与 A2UI 运行时提示词"
+      },
+      "trajectoryUi": {
+        "label": "轨迹界面",
+        "hint": "在单 Agent 和集群模式中显示对话与轨迹切换，并启用轨迹观测数据链路"
+      },
+      "diagnosis": {
+        "label": "轨迹诊断",
+        "hint": "开启后可在「一键定位」对会话进行自动问题分析；在线诊断依赖轨迹界面已开启，离线模式仅需上传/导入日志"
+      },
+      "rsi": {
+        "label": "启用 RSI",
+        "hint": "显示侧边栏「RSI」入口，可创建并查看 Harness 优化和产物优化（论文、程序）的 RSI 任务；关闭后隐藏该入口。"
+      },
+      "swarmflow": {
+        "label": "SwarmFlow",
+        "hint": "控制 Team 模式是否启用 SwarmFlow 流程视图与监控"
+      },
+      "symphony": {
+        "label": "技能交响乐",
+        "hint": "控制技能交响乐"
+      },
+      "skillRetrieval": {
+        "label": "技能交响乐",
+        "hint": "控制技能交响乐"
+      },
+      "memory": {
+        "label": "记忆系统敏感信息过滤",
+        "hint": "配置禁止写入记忆的敏感信息类型"
+      },
+      "email": {
+        "label": "邮箱配置",
+        "hint": "邮件账号与令牌参数"
+      },
+      "other": {
+        "label": "其他配置",
+        "hint": "未归类的扩展参数"
+      },
+      "proactive": {
+        "label": "主动推荐",
+        "hint": "自动分析用户需求，主动提供建议；调度频率请在定时任务面板调整"
+      }
     },
     "booleanLabels": {
       "evolutionEnabled": "启用 Skills 自演进",
@@ -3780,8 +3858,15 @@
         "optimizerRequired": "请选择优化模型",
         "testerRequired": "请选择测试模型",
         "paperOrInstruction": "优化指令和论文至少上传一个",
-        "programRequired": "请选择程序文件"
-      }
+        "programRequired": "请选择程序文件",
+        "presentationOrInstruction": "优化指令和基线 PPTX 至少上传一个"
+      },
+      "subtypePresentation": "演示文稿",
+      "presentationInstructionLabel": "优化指令（可选，优化指令和基线 PPTX 必须上传一个）",
+      "presentationInstructionPlaceholder": "描述演示文稿优化目标，或上传基线 PPTX",
+      "presentationPptxLabel": "基线 PPTX（可选，优化指令和基线 PPTX 必须上传一个）",
+      "presentationPptxPlaceholder": "选择本地 .pptx 文件",
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供。若后端暂不支持 PRESENTATION，将自动用基线 PPTX 进入本地模拟工作台。"
     },
     "configDialog": {
       "title": "配置信息",
@@ -3899,6 +3984,40 @@
       "candidateDone": "候选 {{index}}/{{total}} 生成完成",
       "candidateError": "候选 {{index}}/{{total}} 生成失败",
       "scoreSuffix": " · 得分 {{score}}"
+    },
+    "pptWorkbench": {
+      "slides": "幻灯片",
+      "versions": "版本",
+      "processTree": "过程树",
+      "pageOf": "第 {{current}} / {{total}} 页",
+      "acceptSlide": "确认本页",
+      "accepted": "已确认",
+      "slideFeedback": "本页反馈",
+      "globalFeedback": "全局反馈",
+      "pageIssues": "本页问题",
+      "pageFeedback": "本页反馈",
+      "scores": "评分",
+      "scoreContent": "内容完整度",
+      "scoreVisual": "视觉一致性",
+      "scoreStory": "叙事节奏",
+      "noIssues": "本页暂无问题",
+      "noSlideFeedback": "暂无本页反馈",
+      "noGlobalFeedback": "暂无全局反馈",
+      "slideFeedbackInput": "本页反馈内容",
+      "slideFeedbackPlaceholder": "例如：请加强本页结论句、减少文字密度",
+      "globalFeedbackInput": "全局反馈内容",
+      "globalFeedbackPlaceholder": "例如：统一图表配色、调整整体叙事节奏",
+      "submitFeedback": "提交反馈",
+      "feedbackSubmitted": "反馈已提交",
+      "renderPending": "幻灯片渲染中…",
+      "renderFailed": "渲染失败",
+      "retryRender": "重试渲染",
+      "mockPreviewHint": "预览示意（无远端图片时用标题占位）",
+      "processTreeSoon": "过程树入口将在后续版本接入",
+      "feedbackSoon": "反馈联调将在 P1 接入",
+      "openIssueCount": "未关闭问题 {{count}}",
+      "downloadPptx": "下载 PPTX",
+      "totalScore": "总分"
     }
   },
   "swarmflow": {

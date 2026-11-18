@@ -1519,31 +1519,106 @@
       "saveFailed": "Failed to save masking settings"
     },
     "groups": {
-      "modelDefault": { "label": "Default Model (Main Chat)", "hint": "Primary chat model service and auth" },
-      "modelVideo": { "label": "Video Model", "hint": "Video understanding/generation model (optional)" },
-      "modelAudio": { "label": "Audio Model", "hint": "Speech recognition/synthesis model (optional)" },
-      "modelVision": { "label": "Vision Model", "hint": "Image understanding model (optional)" },
-      "model": { "label": "Model Configuration", "hint": "Model service and authentication settings" },
-      "embed": { "label": "Embed Configuration", "hint": "Embed service and authentication settings" },
-      "thirdParty": { "label": "Third-Party Services", "hint": "API key settings" },
-      "freeSearch": { "label": "Free Search Engines", "hint": "Enable free search engines" },
-      "evolution": { "label": "Evolution Settings", "hint": "Online skill evolution settings" },
-      "agents": { "label": "Multi-Agent Configuration", "hint": "For cluster mode only, Team required" },
-      "team": { "label": "Team Configuration", "hint": "Multi-agent team settings" },
-      "contextEngine": { "label": "Context Compression", "hint": "Enable or disable dialogue context compression" },
-      "kvCacheAffinity": { "label": "Compute Affinity", "hint": "Control Ascend KV Cache affinity" },
-      "permissions": { "label": "Tool Safety Guardrail", "hint": "Enable or disable permission checks for tool calls" },
-      "sandbox": { "label": "Sandbox", "hint": "Run commands inside the sandbox when enabled. Off by default." },
-      "a2ui": { "label": "A2UI", "hint": "Enable or disable generated UI rendering and A2UI runtime prompts." },
-      "trajectoryUi": { "label": "Trajectory UI", "hint": "Show the chat/trajectory switch in single-agent and team modes and enable trajectory observation." },
-      "diagnosis": { "label": "Trajectory Diagnosis", "hint": "When enabled, auto-analyze session issues in \"Diagnose\". Online mode requires Trajectory UI enabled; offline mode only needs uploaded/imported logs." },
-      "rsi": { "label": "Enable RSI", "hint": "Show the RSI entry in the sidebar to create and view RSI tasks for Harness optimization and artifact optimization (papers and programs). Turn it off to hide the entry." },
-      "swarmflow": { "label": "SwarmFlow", "hint": "Enable or disable the SwarmFlow process view and monitoring in Team mode." },
-      "symphony": { "label": "Skill Symphony", "hint": "Control Skill Symphony" },
-      "skillRetrieval": { "label": "Skill Symphony", "hint": "Control Skill Symphony" },
-      "memory": { "label": "Memory Sensitive Info Filter", "hint": "Configure sensitive content types forbidden from memory" },
-      "email": { "label": "Email Settings", "hint": "Email account and token settings" },
-      "other": { "label": "Other Settings", "hint": "Unclassified extended parameters" },
+      "modelDefault": {
+        "label": "Default Model (Main Chat)",
+        "hint": "Primary chat model service and auth"
+      },
+      "modelVideo": {
+        "label": "Video Model",
+        "hint": "Video understanding/generation model (optional)"
+      },
+      "modelAudio": {
+        "label": "Audio Model",
+        "hint": "Speech recognition/synthesis model (optional)"
+      },
+      "modelVision": {
+        "label": "Vision Model",
+        "hint": "Image understanding model (optional)"
+      },
+      "model": {
+        "label": "Model Configuration",
+        "hint": "Model service and authentication settings"
+      },
+      "embed": {
+        "label": "Embed Configuration",
+        "hint": "Embed service and authentication settings"
+      },
+      "thirdParty": {
+        "label": "Third-Party Services",
+        "hint": "API key settings"
+      },
+      "freeSearch": {
+        "label": "Free Search Engines",
+        "hint": "Enable free search engines"
+      },
+      "evolution": {
+        "label": "Evolution Settings",
+        "hint": "Online skill evolution settings"
+      },
+      "agents": {
+        "label": "Multi-Agent Configuration",
+        "hint": "For cluster mode only, Team required"
+      },
+      "team": {
+        "label": "Team Configuration",
+        "hint": "Multi-agent team settings"
+      },
+      "contextEngine": {
+        "label": "Context Compression",
+        "hint": "Enable or disable dialogue context compression"
+      },
+      "kvCacheAffinity": {
+        "label": "Compute Affinity",
+        "hint": "Control Ascend KV Cache affinity"
+      },
+      "permissions": {
+        "label": "Tool Safety Guardrail",
+        "hint": "Enable or disable permission checks for tool calls"
+      },
+      "sandbox": {
+        "label": "Sandbox",
+        "hint": "Run commands inside the sandbox when enabled. Off by default."
+      },
+      "a2ui": {
+        "label": "A2UI",
+        "hint": "Enable or disable generated UI rendering and A2UI runtime prompts."
+      },
+      "trajectoryUi": {
+        "label": "Trajectory UI",
+        "hint": "Show the chat/trajectory switch in single-agent and team modes and enable trajectory observation."
+      },
+      "diagnosis": {
+        "label": "Trajectory Diagnosis",
+        "hint": "When enabled, auto-analyze session issues in \"Diagnose\". Online mode requires Trajectory UI enabled; offline mode only needs uploaded/imported logs."
+      },
+      "rsi": {
+        "label": "Enable RSI",
+        "hint": "Show the RSI entry in the sidebar to create and view RSI tasks for Harness optimization and artifact optimization (papers and programs). Turn it off to hide the entry."
+      },
+      "swarmflow": {
+        "label": "SwarmFlow",
+        "hint": "Enable or disable the SwarmFlow process view and monitoring in Team mode."
+      },
+      "symphony": {
+        "label": "Skill Symphony",
+        "hint": "Control Skill Symphony"
+      },
+      "skillRetrieval": {
+        "label": "Skill Symphony",
+        "hint": "Control Skill Symphony"
+      },
+      "memory": {
+        "label": "Memory Sensitive Info Filter",
+        "hint": "Configure sensitive content types forbidden from memory"
+      },
+      "email": {
+        "label": "Email Settings",
+        "hint": "Email account and token settings"
+      },
+      "other": {
+        "label": "Other Settings",
+        "hint": "Unclassified extended parameters"
+      },
       "proactive": {
         "label": "Proactive Recommendation",
         "hint": "Automatically analyze user needs and proactively offer suggestions; adjust the schedule in the Cron panel"
@@ -3783,8 +3858,15 @@
         "optimizerRequired": "Please select optimizer model",
         "testerRequired": "Please select tester model",
         "paperOrInstruction": "Upload at least one of instruction or paper",
-        "programRequired": "Please select program file"
-      }
+        "programRequired": "Please select program file",
+        "presentationOrInstruction": "Provide at least one of instruction or baseline PPTX"
+      },
+      "subtypePresentation": "Presentation",
+      "presentationInstructionLabel": "Optimization instruction (optional; one of instruction/baseline PPTX required)",
+      "presentationInstructionPlaceholder": "Describe presentation goals, or upload a baseline PPTX",
+      "presentationPptxLabel": "Baseline PPTX (optional; one of instruction/baseline PPTX required)",
+      "presentationPptxPlaceholder": "Select a local .pptx file",
+      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both. If the backend does not accept PRESENTATION yet, a local simulation workbench opens from the baseline PPTX."
     },
     "configDialog": {
       "title": "Configuration",
@@ -3902,8 +3984,42 @@
       "candidateDone": "Candidate {{index}}/{{total}} generated",
       "candidateError": "Candidate {{index}}/{{total}} generation failed",
       "scoreSuffix": " · {{score}}"
-    }
     },
+    "pptWorkbench": {
+      "slides": "Slides",
+      "versions": "Versions",
+      "processTree": "Process tree",
+      "pageOf": "Slide {{current}} / {{total}}",
+      "acceptSlide": "Accept slide",
+      "accepted": "Accepted",
+      "slideFeedback": "Slide feedback",
+      "globalFeedback": "Global feedback",
+      "pageIssues": "Slide issues",
+      "pageFeedback": "Slide feedback",
+      "scores": "Scores",
+      "scoreContent": "Content completeness",
+      "scoreVisual": "Visual consistency",
+      "scoreStory": "Narrative pace",
+      "noIssues": "No issues on this slide",
+      "noSlideFeedback": "No slide feedback yet",
+      "noGlobalFeedback": "No global feedback yet",
+      "slideFeedbackInput": "Slide feedback",
+      "slideFeedbackPlaceholder": "e.g. Strengthen the conclusion and reduce text density",
+      "globalFeedbackInput": "Global feedback",
+      "globalFeedbackPlaceholder": "e.g. Unify chart colors and improve narrative pace",
+      "submitFeedback": "Submit feedback",
+      "feedbackSubmitted": "Feedback submitted",
+      "renderPending": "Rendering slides…",
+      "renderFailed": "Render failed",
+      "retryRender": "Retry render",
+      "mockPreviewHint": "Preview placeholder when remote images are unavailable",
+      "processTreeSoon": "Process tree entry comes in a later release",
+      "feedbackSoon": "Feedback wiring lands in P1",
+      "openIssueCount": "Open issues {{count}}",
+      "downloadPptx": "Download PPTX",
+      "totalScore": "Score"
+    }
+  },
   "swarmflow": {
     "statusPlanned": "Planned",
     "statusPending": "Pending",
