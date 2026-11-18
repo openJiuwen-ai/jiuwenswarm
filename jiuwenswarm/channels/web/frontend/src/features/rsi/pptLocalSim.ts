@@ -44,6 +44,8 @@ export interface PptLocalSimTask {
   max_iterations: number;
   optimization_instruction: string | null;
   artifact_path: string | null;
+  template_path: string | null;
+  materials_path: string | null;
 }
 
 const memory = new Map<string, PptLocalSimTask>();
@@ -105,6 +107,8 @@ export function createPptLocalSimTask(params: RsiArtifactTaskCreateParams): {
     max_iterations: params.max_iterations ?? 3,
     optimization_instruction: params.optimization_instruction?.trim() || null,
     artifact_path: artifactPath,
+    template_path: params.template_path?.trim() || null,
+    materials_path: params.materials_path?.trim() || null,
   };
   memory.set(taskId, record);
   persist();
@@ -157,6 +161,8 @@ export function buildPptLocalSimTaskGet(taskId: string): RsiTaskGetResult | null
       max_iterations: sim.max_iterations,
       optimization_instruction: sim.optimization_instruction,
       artifact_path: sim.artifact_path,
+      template_path: sim.template_path,
+      materials_path: sim.materials_path,
       web_proxy_configured: false,
     },
     progress: {

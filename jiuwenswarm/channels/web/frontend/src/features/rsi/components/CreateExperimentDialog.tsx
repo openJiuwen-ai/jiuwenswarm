@@ -84,6 +84,8 @@ interface FormState {
   maxIterations: number;
   optimizationInstruction: string;
   artifactPath: string;
+  templatePath: string;
+  materialsPath: string;
   webProxy: string;
 }
 
@@ -99,6 +101,8 @@ function defaultForm(): FormState {
     maxIterations: 2,
     optimizationInstruction: '',
     artifactPath: '',
+    templatePath: '',
+    materialsPath: '',
     webProxy: '',
   };
 }
@@ -188,6 +192,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           scenario: 'HARNESS',
           artifactType: 'PAPER',
           artifactPath: '',
+          templatePath: '',
+          materialsPath: '',
           optimizationInstruction: '',
           webProxy: '',
         };
@@ -200,13 +206,24 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
   const switchArtifactType = useCallback((at: RsiArtifactType) => {
     setShowErrors(false);
     setForm((f) => {
-      if (at === 'PAPER') return { ...f, artifactType: 'PAPER', artifactPath: '', webProxy: f.webProxy };
+      if (at === 'PAPER') {
+        return {
+          ...f,
+          artifactType: 'PAPER',
+          artifactPath: '',
+          templatePath: '',
+          materialsPath: '',
+          webProxy: f.webProxy,
+        };
+      }
       if (at === 'PRESENTATION') {
         return {
           ...f,
           artifactType: 'PRESENTATION',
           // 默认填入本机示意 PPTX，后端未支持 PRESENTATION 时走本地模拟。
           artifactPath: f.artifactPath || DEFAULT_PRESENTATION_PPTX,
+          templatePath: f.templatePath,
+          materialsPath: f.materialsPath,
           webProxy: '',
           maxIterations: Math.min(Math.max(f.maxIterations, 1), 5),
         };
@@ -215,6 +232,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         ...f,
         artifactType: 'PROGRAM',
         artifactPath: '',
+        templatePath: '',
+        materialsPath: '',
         optimizationInstruction: '',
         webProxy: '',
         maxIterations: 3,
@@ -227,7 +246,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
   }, []);
 
   const pickPath = useCallback(
-    async (target: 'dataset' | 'artifact') => {
+    async (target: 'dataset' | 'artifact' | 'template' | 'materials') => {
       if (target === 'dataset') {
         const fileResult = await selectLocalFiles(false);
         const file = fileResult.ok ? fileResult.files[0] : undefined;
@@ -236,11 +255,17 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         setDatasetValid(null);
         return;
       }
-      if (branch === 'PRESENTATION') {
+      if (target === 'materials') {
+        const result = await selectProjectDirectory();
+        if (!result.ok || !result.path) return;
+        update('materialsPath', result.path);
+        return;
+      }
+      if (target === 'template' || branch === 'PRESENTATION') {
         const fileResult = await selectLocalFiles(false);
         const file = fileResult.ok ? fileResult.files[0] : undefined;
         if (!file?.path) return;
-        update('artifactPath', file.path);
+        update(target === 'template' ? 'templatePath' : 'artifactPath', file.path);
         return;
       }
       const result = await selectProjectDirectory();
@@ -282,6 +307,12 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
               ...(form.optimizationInstruction ? { optimization_instruction: form.optimizationInstruction } : {}),
               ...(form.artifactPath || branch === 'PRESENTATION'
                 ? { artifact_path: form.artifactPath.trim() || DEFAULT_PRESENTATION_PPTX }
+                : {}),
+              ...(branch === 'PRESENTATION' && form.templatePath.trim()
+                ? { template_path: form.templatePath.trim() }
+                : {}),
+              ...(branch === 'PRESENTATION' && form.materialsPath.trim()
+                ? { materials_path: form.materialsPath.trim() }
                 : {}),
               ...(branch === 'PAPER' && form.webProxy.trim() ? { web_proxy: form.webProxy.trim() } : {}),
             };
@@ -553,6 +584,21 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 icon="file"
               />
               {showErrors && validationErrors.presentation && <Err text={validationErrors.presentation} />}
+            </Field>
+            <Field label={t('rsi.createDialog.presentationTemplateLabel')}>
+              <PathInput
+                value={form.templatePath}
+                placeholder={t('rsi.createDialog.presentationTemplatePlaceholder')}
+                onPick={() => pickPath('template')}
+                icon="file"
+              />
+            </Field>
+            <Field label={t('rsi.createDialog.presentationMaterialsLabel')}>
+              <PathInput
+                value={form.materialsPath}
+                placeholder={t('rsi.createDialog.presentationMaterialsPlaceholder')}
+                onPick={() => pickPath('materials')}
+              />
             </Field>
           </>
         )}

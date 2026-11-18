@@ -66,6 +66,10 @@ export interface RsiArtifactTaskCreateParams extends RsiTaskCreateBase {
     tester?: string;
   };
   artifact_path?: string;
+  /** Optional template PPTX used as layout/style reference for PRESENTATION. */
+  template_path?: string;
+  /** Optional folder of related materials (images, docs, etc.) for PRESENTATION. */
+  materials_path?: string;
 }
 
 export type RsiTaskCreateParams = RsiHarnessTaskCreateParams | RsiArtifactTaskCreateParams;
@@ -114,6 +118,8 @@ export interface RsiTaskGetResult {
     max_iterations: number;
     optimization_instruction: string | null;
     artifact_path: string | null;
+    template_path: string | null;
+    materials_path: string | null;
     web_proxy_configured: boolean;
   };
   progress: {
