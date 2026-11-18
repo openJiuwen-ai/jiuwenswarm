@@ -59,8 +59,11 @@ def build_external_memory_rail(
         else:
             provider = _load_plugin_provider(
                 provider_name,
-                ext_cfg.get("allowed_plugins") or None,
-                (ext_cfg.get("plugins") or {}).get(provider_name),
+                # allowed_plugins: None (unset) = accept all; [] = reject all; a
+                # list = strict whitelist. No `or None` here — an explicit empty
+                # list must stay distinguishable from an unset value.
+                ext_cfg.get("allowed_plugins"),
+                _plugin_config_section(ext_cfg, provider_name),
                 {"user_id": ext_cfg.get("user_id"), "scope_id": ext_cfg.get("scope_id")},
             )
     except Exception as exc:
@@ -484,6 +487,25 @@ def _strip_embeddings_suffix(base_url: str) -> str:
     return base_url
 
 
+def _plugin_config_section(ext_cfg: dict, name: str) -> dict:
+    """组装通用插件的参数节。
+
+    ``memory.external.plugins.<name>`` 是显式下发节，``memory.external.<name>``
+    是 ``get_external_memory_config`` 为非内置 provider 透传的厂商子块；两者都是
+    本插件自己的配置，合并下发（显式节优先）。不整份下发 ``ext_cfg``——兄弟厂商
+    的 api_key 等字段不得进入第三方插件进程。
+    """
+    section: dict = {}
+    vendor = ext_cfg.get(name)
+    if isinstance(vendor, dict):
+        section.update(vendor)
+    plugins = ext_cfg.get("plugins")
+    explicit = plugins.get(name) if isinstance(plugins, dict) else None
+    if isinstance(explicit, dict):
+        section.update(explicit)
+    return section
+
+
 def _load_plugin_provider(name: str, allowed: Optional[list] = None,
                           plugin_cfg: Optional[dict] = None,
                           identity: Optional[dict] = None):
@@ -497,7 +519,8 @@ def _load_plugin_provider(name: str, allowed: Optional[list] = None,
         return None
     # P2（atomgit 2026-11-18 上轮延续）：docstring 契约是 build_provider(config)，
     # 只传白名单不传 config 会让插件在生产路径恒收 {}、参数无法下发。config =
-    # 身份字段（user_id/scope_id）打底＋memory.external.plugins.<name> 子节覆盖；
+    # 身份字段（user_id/scope_id）打底＋本插件自己的参数节（显式
+    # memory.external.plugins.<name> 与厂商子块 memory.external.<name>）；
     # 整份 ext_cfg 不下发给第三方插件（其他厂商 api_key 等字段隔离）。
     merged: dict = dict(identity or {})
     merged.update(plugin_cfg or {})
