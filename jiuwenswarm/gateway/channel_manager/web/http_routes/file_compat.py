@@ -416,6 +416,37 @@ def register_file_compat_routes(app: FastAPI) -> None:
             logger.error("[file_http] push failed: %s", exc, exc_info=True)
             return _json(500, {"error": "push_failed", "detail": str(exc)})
 
+    @app.post(
+        "/file-api/ppt-asset",
+        tags=[_OPENAPI_TAG],
+        summary="试跑页上传素材或模板，返回本机绝对路径",
+    )
+    async def ppt_asset(
+        file: UploadFile = File(...),
+        conversation_id: str = Form(""),
+        kind: str = Form("material"),
+    ) -> JSONResponse:
+        from jiuwenswarm.server.rsi.ppt_brief import save_ppt_asset
+
+        try:
+            raw = await file.read()
+            if len(raw) > _max_push_upload_bytes():
+                return _json(413, {"error": "file_too_large"})
+            path = save_ppt_asset(
+                conversation_id or "ppt-brief",
+                file.filename or "upload.bin",
+                raw,
+                (kind or "material").strip(),
+            )
+        except ValueError as exc:
+            code = str(exc)
+            status = 413 if code == "file_too_large" else 400
+            return _json(status, {"ok": False, "error": code or "invalid_upload"})
+        except Exception as exc:
+            logger.error("[file_http] ppt asset failed: %s", exc, exc_info=True)
+            return _json(500, {"ok": False, "error": "upload_failed"})
+        return _json(200, {"ok": True, "path": str(path), "name": path.name, "kind": kind})
+
     @app.get(
         "/share-api/snapshot",
         tags=[_OPENAPI_TAG],

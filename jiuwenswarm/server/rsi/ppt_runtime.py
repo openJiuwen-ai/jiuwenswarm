@@ -1,6 +1,6 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Search, vision, and pptx-mcp for the PPT skill agent. Turbo is not included."""
+"""Search, vision, and the local pptx host for the PPT skill agent. Turbo is not included."""
 
 from __future__ import annotations
 
@@ -121,12 +121,9 @@ def _bootstrap_pptx_editor(workspace: str | None) -> dict[str, Any] | None:
     from openjiuwen.core.foundation.tool.mcp.base import McpServerConfig
 
     port = _pptx_port()
-    if not _port_open(port):
-        logger.info("pptx editor is not listening on %s", port)
-        return None
-    nonce = _pptx_process_token()
+    nonce = _ensure_pptx_host(port)
     if not nonce:
-        logger.info("pptx editor is up but this process has no surface token")
+        logger.info("pptx host is not available on %s", port)
         return None
     root = str(Path(workspace or Path.cwd()).resolve())
     body = json.dumps(
@@ -185,6 +182,116 @@ def _release_pptx_client(port: int, capability: str) -> None:
             return
     except Exception:
         logger.info("pptx editor capability release skipped")
+
+
+def _ensure_pptx_host(port: int) -> str:
+    """Return the process token for the listener on ``port``, starting the local host if needed."""
+    if _port_open(port):
+        return _stored_host_token(port) or _pptx_process_token()
+    if __import__("os").environ.get("PYTEST_CURRENT_TEST"):
+        return ""
+    return _start_local_pptx_host(port)
+
+
+def _host_state_path():
+    import tempfile
+    from pathlib import Path
+
+    return Path(tempfile.gettempdir()) / "jiuwen-pptx-host" / "state.json"
+
+
+def _stored_host_token(port: int) -> str:
+    import json
+
+    path = _host_state_path()
+    if not path.is_file():
+        return ""
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    token = str(state.get("token") or "")
+    if state.get("port") != port or not _token_ok(token) or not _pid_alive(state.get("pid")):
+        return ""
+    return token
+
+
+def _start_local_pptx_host(port: int) -> str:
+    import json
+    import os
+    import secrets
+    import subprocess
+    import time
+    from pathlib import Path
+
+    host = Path(__file__).resolve().parents[2] / "pptx_host" / "host.cjs"
+    if not host.is_file():
+        logger.warning("local pptx host is missing: %s", host)
+        return ""
+    token = secrets.token_hex(16)
+    state_path = _host_state_path()
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path = state_path.parent / "host.log"
+    env = os.environ.copy()
+    env["OFFICE_CLAW_PPTX_PROCESS_TOKEN"] = token
+    env["OFFICE_CLAW_PPTX_SURFACE_NONCE"] = token
+    env["RELAY_PPTX_MCP_PORT"] = str(port)
+    log = open(log_path, "ab")
+    try:
+        process = subprocess.Popen(
+            ["node", str(host)],
+            env=env,
+            stdout=log,
+            stderr=log,
+            cwd=str(host.parent),
+        )
+    except OSError as exc:
+        logger.warning("local pptx host failed to start: %s", exc)
+        log.close()
+        return ""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            logger.warning("local pptx host exited with %s", process.returncode)
+            log.close()
+            return ""
+        if _port_open(port):
+            state_path.write_text(
+                json.dumps({"token": token, "port": port, "pid": process.pid}),
+                encoding="utf-8",
+            )
+            logger.info("local pptx host listening on %s", port)
+            return token
+        time.sleep(0.2)
+    logger.warning("local pptx host did not listen on %s", port)
+    process.kill()
+    return ""
+
+
+def _token_ok(token: str) -> bool:
+    import re
+
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{32}", token))
+
+
+def _pid_alive(pid: Any) -> bool:
+    import os
+
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        handle = ctypes.WinDLL("kernel32").OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        ctypes.WinDLL("kernel32").CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def _pptx_port() -> int:
