@@ -254,6 +254,7 @@
 
 /* 详情头：纵向两行——标题行（名称居左、操作区居右）+ 标签行独立成行铺满整行 */
 .rsi-detail__header {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
 }
@@ -267,10 +268,17 @@
 }
 
 .rsi-detail__name {
-  min-width: 0;
+  /* 短名称（如 ppt3）不能被右侧操作区挤没；过长时再省略 */
+  flex: 1 1 auto;
+  min-width: 3em;
+  max-width: 100%;
   margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 20px;
   font-weight: 600;
+  line-height: 30px;
   color: var(--color-text-primary);
 }
 
@@ -457,13 +465,114 @@
   min-height: 0;
 }
 
+.rsi-stage--presentation {
+  min-height: 0;
+  gap: 12px;
+}
+
+.rsi-stage--presentation .rsi-ppt-workbench {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 演示文稿：优化结果条收紧，少占高度、指标靠左紧凑排布 */
+.rsi-stage--presentation .rsi-result__header {
+  flex-basis: 20px;
+  height: 20px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.rsi-stage--presentation .rsi-result__body {
+  flex-basis: 72px;
+  height: 72px;
+  gap: 24px;
+  margin-top: 8px;
+  padding: 10px 20px;
+  border-radius: 12px;
+}
+
+.rsi-stage--presentation .rsi-result__overview {
+  gap: 10px;
+}
+
+.rsi-stage--presentation .rsi-result__thumb {
+  flex-basis: 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+}
+
+.rsi-stage--presentation .rsi-result__score-best {
+  max-width: 200px;
+}
+
+.rsi-stage--presentation .rsi-score {
+  font-size: 24px;
+  line-height: 32px;
+  gap: 6px;
+}
+
+.rsi-stage--presentation .rsi-score__delta {
+  width: auto;
+  min-width: 52px;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.rsi-stage--presentation .rsi-best {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.rsi-stage--presentation .rsi-result__metrics {
+  flex: 1 1 0;
+  justify-content: space-evenly;
+  gap: clamp(32px, 6vw, 80px);
+  overflow: visible;
+}
+
+.rsi-stage--presentation .rsi-result__metric {
+  margin-top: 0;
+}
+
+.rsi-stage--presentation .rsi-result__metric-value {
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.rsi-stage--presentation .rsi-result__metric-value-unit {
+  font-size: 12px;
+}
+
+.rsi-stage--presentation .rsi-result__metric-label {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+@media (min-width: 1920px) {
+  .rsi-stage--presentation .rsi-result__body {
+    gap: 20px;
+    padding: 10px 16px;
+  }
+
+  .rsi-stage--presentation .rsi-result__overview {
+    gap: 12px;
+  }
+}
+
 /* ── 优化结果摘要条（rsi-stage 上半区） ── */
 .rsi-result {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 
 .rsi-result__header {
+  flex: 0 0 24px;
   height: 24px;
   font-size: 16px;
   font-weight: 600;
@@ -472,6 +581,7 @@
 }
 
 .rsi-result__body {
+  flex: 0 0 100px;
   display: flex;
   align-items: center;
   /* 区块间距（overview↔分割线↔metrics 左右两侧一致）：<1920px 固定 24px，≥1920px 由媒体查询提到 40px（无平滑过渡） */

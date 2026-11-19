@@ -268,10 +268,14 @@ export function RsiDetailHeader({
   const createdLabel = t('rsi.detail.tagCreatedAt', { defaultValue: '创建时间' }) + '：' + formatDateTime(createdAt);
   const failureReason = badge.kind === 'failed' ? task.failure_reason : null;
 
+  const displayName = (task.name || '').trim() || task.task_id;
+
   return (
     <div className="rsi-detail__header">
       <div className="rsi-detail__title-row">
-        <div className="rsi-detail__name">{task.name}</div>
+        <div className="rsi-detail__name" title={displayName}>
+          {displayName}
+        </div>
         <div className="rsi-detail__header-actions">
           {actionSuccess && (
             <div className="rsi-detail__action-success" role="status">
