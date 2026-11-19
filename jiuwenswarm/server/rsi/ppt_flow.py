@@ -30,6 +30,7 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
     model = RsiModelConfigResolver().build_model(model_ref)
     workspace = _draft_workspace(conversation_id)
     workspace.mkdir(parents=True, exist_ok=True)
+    _queue_reply(workspace, message)
     result = await run_rounds(
         message,
         workspace=workspace,
@@ -52,6 +53,43 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
         "task": result.task,
         "rounds": _round_summaries(workspace),
     }
+
+
+_CONFIRM = {"确认", "确认并继续", "继续", "好", "好的", "可以", "行", "ok", "okay", "yes", "同意", "就这样", "没问题"}
+
+
+def _queue_reply(workspace: Path, message: str) -> None:
+    """Apply a confirmation or a revision before the waiting task is resumed."""
+    if not (workspace / "task.json").is_file():
+        return
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.controller import confirm_brief, revise_brief
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.state import load_task
+
+    task = load_task(workspace)
+    if task.get("status") != "WAIT_USER":
+        return
+    feedback = _latest_feedback(message, str(task.get("requirement") or ""))
+    if not feedback:
+        return
+    revision = int(task.get("brief_revision") or 0)
+    if task.get("wait_reason") == "brief_confirmation" and _is_confirm(feedback):
+        confirm_brief(workspace, revision)
+        return
+    revise_brief(workspace, revision, feedback)
+
+
+def _is_confirm(feedback: str) -> bool:
+    return feedback.strip().strip("。.!！").casefold() in _CONFIRM
+
+
+def _latest_feedback(message: str, requirement: str) -> str:
+    marker = "\n\n补充："
+    if marker in message:
+        return message.rsplit(marker, 1)[-1].strip()
+    text = message.strip()
+    if text and text != requirement.strip():
+        return text
+    return ""
 
 
 def _rounds(value: Any) -> int:
