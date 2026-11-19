@@ -47,6 +47,10 @@ _METHOD_DISPATCH: dict[str, str] = {
     "rsi.ppt.generate": "ppt_generate",
     "rsi.ppt.edit": "ppt_edit",
     "rsi.ppt.flow": "ppt_flow",
+    "ppt.rsi.workbench.get": "ppt_rsi_workbench_get",
+    "ppt.rsi.workbench.render": "ppt_rsi_workbench_render",
+    "ppt.rsi.version.list": "ppt_rsi_version_list",
+    "ppt.rsi.brief.answer": "ppt_rsi_brief_answer",
 }
 
 
@@ -199,6 +203,26 @@ class RsiAgentServerHandlers:
         from jiuwenswarm.server.rsi.ppt_flow import run_ppt_flow
 
         return await run_ppt_flow(params)
+
+    def _do_ppt_rsi_workbench_get(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_workbench import workbench_get
+
+        return workbench_get(self.context, params)
+
+    def _do_ppt_rsi_workbench_render(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_workbench import workbench_render
+
+        return workbench_render(self.context, params)
+
+    def _do_ppt_rsi_version_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_workbench import version_list
+
+        return version_list(self.context, params)
+
+    def _do_ppt_rsi_brief_answer(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_workbench import brief_answer
+
+        return brief_answer(self.context, params)
 
     def _do_report_get(self, params: dict[str, Any]) -> dict[str, Any]:
         return self.context.report_service.get(

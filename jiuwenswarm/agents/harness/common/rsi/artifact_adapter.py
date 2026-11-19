@@ -297,7 +297,7 @@ class ArtifactEngineAdapter:
         tasks_root: str | Path | None = None,
     ) -> None:
         normalized = str(artifact_type or "").strip().upper()
-        if normalized not in {"PROGRAM", "PAPER"}:
+        if normalized not in {"PROGRAM", "PAPER", "PRESENTATION"}:
             raise RsiScenarioNotSupported(f"不支持的 artifact_type: {artifact_type}")
         self.artifact_type = normalized
         self.provider = provider
@@ -366,7 +366,7 @@ class ArtifactEngineAdapter:
                     or task.config.get("optimization_instruction")
                     or task.config.get("instruction")
                 )
-                if self.artifact_type == "PAPER"
+                if self.artifact_type in {"PAPER", "PRESENTATION"}
                 else None
             ),
         }

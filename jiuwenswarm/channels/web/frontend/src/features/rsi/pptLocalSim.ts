@@ -1,5 +1,5 @@
 /**
- * PRESENTATION 本地模拟：后端尚未接受 artifact_type=PRESENTATION 时，
+ * PRESENTATION 本地模拟：后端拒绝 PRESENTATION 或联调开关打开时，
  * 创建失败回落为浏览器内任务，Workbench 用基线 PPTX 元数据生成示意页。
  */
 
@@ -21,9 +21,9 @@ export const DEMO_PRESENTATION_PUBLIC_URL = '/rsi-demo/huang-renxun.pptx';
 
 export function resolvePresentationPreviewUrl(artifactPath: string | null | undefined): string {
   const path = (artifactPath ?? '').trim();
+  if (!path) return '';
   const name = path.split(/[\\/]/).pop() ?? '';
   if (
-    !path ||
     path === DEFAULT_PRESENTATION_PPTX ||
     name.includes('黄仁勋') ||
     name === 'huang-renxun.pptx'

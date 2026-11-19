@@ -25,7 +25,7 @@ export function VersionTabs({ versions, activeArtifactId, onSelect, onOpenProces
             className={'rsi-ppt-vtab' + (active ? ' is-active' : '')}
             onClick={() => onSelect(version)}
           >
-            {version.label ?? version.version}
+            {version.version || version.label || version.artifact_id}
           </button>
         );
       })}

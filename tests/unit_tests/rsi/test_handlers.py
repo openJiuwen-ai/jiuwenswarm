@@ -36,12 +36,20 @@ RSI_METHOD_NAMES = {
     "rsi.ppt.generate",
     "rsi.ppt.edit",
     "rsi.ppt.flow",
+    "ppt.rsi.workbench.get",
+    "ppt.rsi.workbench.render",
+    "ppt.rsi.version.list",
+    "ppt.rsi.brief.answer",
 }
 
 
 class TestReqMethod:
     def test_18_rsi_methods_registered(self):
-        present = {m.value for m in ReqMethod if m.value.startswith("rsi.")}
+        present = {
+            m.value
+            for m in ReqMethod
+            if m.value.startswith("rsi.") or m.value.startswith("ppt.rsi.")
+        }
         assert present == RSI_METHOD_NAMES
 
     @pytest.mark.parametrize("method", sorted(RSI_METHOD_NAMES))

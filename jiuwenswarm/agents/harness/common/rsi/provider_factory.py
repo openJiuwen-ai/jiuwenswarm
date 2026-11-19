@@ -25,6 +25,10 @@ def build_mock_rsi_adapters(
         MockHarnessProvider,
     )
 
+    from jiuwenswarm.agents.harness.common.rsi.presentation_provider import (
+        PresentationArtifactProvider,
+    )
+
     root = Path(tasks_root)
     return {
         "HARNESS": HarnessEngineAdapter(MockHarnessProvider(root)),
@@ -38,6 +42,13 @@ def build_mock_rsi_adapters(
         "ARTIFACT:PAPER": ArtifactEngineAdapter(
             "PAPER",
             MockArtifactProvider(root, "paper"),
+            model_resolver=model_resolver,
+            requires_model=False,
+            tasks_root=root,
+        ),
+        "ARTIFACT:PRESENTATION": ArtifactEngineAdapter(
+            "PRESENTATION",
+            PresentationArtifactProvider(root),
             model_resolver=model_resolver,
             requires_model=False,
             tasks_root=root,
@@ -110,6 +121,18 @@ def build_rsi_adapters(
                 "PAPER",
                 paper_provider,
                 model_resolver=artifact_model_resolver,
+                tasks_root=tasks_root,
+            )
+        if "ARTIFACT:PRESENTATION" not in adapters:
+            from jiuwenswarm.agents.harness.common.rsi.presentation_provider import (
+                PresentationArtifactProvider,
+            )
+
+            adapters["ARTIFACT:PRESENTATION"] = ArtifactEngineAdapter(
+                "PRESENTATION",
+                PresentationArtifactProvider(tasks_root),
+                model_resolver=artifact_model_resolver,
+                requires_model=True,
                 tasks_root=tasks_root,
             )
     if harness_provider is None and normalized_mode != "mock":

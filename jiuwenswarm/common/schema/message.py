@@ -375,6 +375,10 @@ class ReqMethod(Enum):
     RSI_PPT_GENERATE = "rsi.ppt.generate"
     RSI_PPT_EDIT = "rsi.ppt.edit"
     RSI_PPT_FLOW = "rsi.ppt.flow"
+    PPT_RSI_WORKBENCH_GET = "ppt.rsi.workbench.get"
+    PPT_RSI_WORKBENCH_RENDER = "ppt.rsi.workbench.render"
+    PPT_RSI_VERSION_LIST = "ppt.rsi.version.list"
+    PPT_RSI_BRIEF_ANSWER = "ppt.rsi.brief.answer"
     RSI_CAPABILITIES = "rsi.capabilities"
     # MCP Apps host bridge (io.modelcontextprotocol/ui)。
     MCP_APP_LIST_TOOLS = "mcp_app.list_tools"

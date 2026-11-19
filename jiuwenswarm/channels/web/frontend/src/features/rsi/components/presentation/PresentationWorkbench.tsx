@@ -2,10 +2,12 @@
  * Presentation RSI 工作台：缩略图 + 16:9 预览 + 版本条 + 右侧反馈。
  * P0：workbench.get / version 切换 / render 重试；反馈先本地录入列表（待 P1 RPC）。
  */
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RsiTaskGetResult } from '../../types';
+import { useRsiStore } from '../../rsiStore';
 import {
+  pptBriefAnswer,
   pptVersionList,
   pptWorkbenchGet,
   pptWorkbenchRender,
@@ -17,6 +19,7 @@ import {
 } from '../../pptRsiApi';
 import { resolvePresentationPreviewUrl } from '../../pptLocalSim';
 import { usePptRsiEvents } from '../../usePptRsiEvents';
+import { BriefConfirmDialog } from './BriefConfirmDialog';
 import { FeedbackSidePanel, type PptFeedbackItem } from './FeedbackSidePanel';
 import { SlideStage } from './SlideStage';
 import { SlideThumbRail } from './SlideThumbRail';
@@ -37,6 +40,8 @@ interface WorkbenchState {
   openIssueCount: number;
   renderStatus: PptRenderStatus;
   downloadUrl: string | null;
+  briefQuestion: string | null;
+  briefRevision: number;
   focusTarget: 'slide' | 'global' | null;
   notice: string | null;
   slideFeedback: PptFeedbackItem[];
@@ -58,8 +63,6 @@ type Action =
 
 function isUsableImageUrl(url: string | null | undefined): boolean {
   if (!url) return false;
-  // 后端 HTTP 资源未落地前，占位 /api/ppt-rsi 路径会裂图；改用标题预览。
-  if (url.startsWith('/api/ppt-rsi/')) return false;
   return true;
 }
 
@@ -95,6 +98,8 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         openIssueCount: payload.open_issue_count,
         renderStatus: payload.render_status,
         downloadUrl: payload.download_url ?? null,
+        briefQuestion: payload.brief_question?.trim() || null,
+        briefRevision: payload.brief_revision ?? 0,
       };
     }
     case 'load_err':
@@ -135,6 +140,8 @@ const initialState: WorkbenchState = {
   openIssueCount: 0,
   renderStatus: 'pending',
   downloadUrl: null,
+  briefQuestion: null,
+  briefRevision: 0,
   focusTarget: null,
   notice: null,
   slideFeedback: [],
@@ -145,6 +152,11 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   const { t } = useTranslation();
   const [state, dispatch] = useReducer(reducer, initialState);
   const noticeTimer = useRef<number | null>(null);
+  const patchTaskStatus = useRsiStore((s) => s.patchTaskStatus);
+  const refreshDetail = useRsiStore((s) => s.refreshDetail);
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [briefSubmitting, setBriefSubmitting] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
 
   const showNotice = useCallback((message: string) => {
     dispatch({ type: 'notice', message });
@@ -178,6 +190,31 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
       .catch(() => undefined);
   }, [refresh, task.task_id]);
 
+  // 进入 PAUSED 后必须重拉 workbench：首次 get 常早于 WAIT_USER 写入 question。
+  useEffect(() => {
+    if (task.status !== 'PAUSED') return;
+    void refresh(undefined, true);
+  }, [refresh, task.status, task.task_id]);
+
+  // 优化过程中轮询 workbench，及时展示初稿预览与评估分数。
+  useEffect(() => {
+    if (task.status !== 'RUNNING') return;
+    let cancelled = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        await refresh(undefined, true);
+      } finally {
+        if (!cancelled) timer = window.setTimeout(tick, 4000);
+      }
+    };
+    timer = window.setTimeout(tick, 4000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [refresh, task.status, task.task_id]);
+
   const onRenderEvent = useCallback(
     (event: { task_id: string; artifact_id?: string; status: PptRenderStatus }) => {
       dispatch({ type: 'set_render', status: event.status });
@@ -190,19 +227,105 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
   usePptRsiEvents(true, task.task_id, onRenderEvent);
 
+  const briefQuestionText = useMemo(() => {
+    const fromWorkbench = state.briefQuestion?.trim();
+    if (fromWorkbench) return fromWorkbench;
+    if (task.status === 'PAUSED') {
+      const fromTask = task.failure_reason?.trim();
+      if (fromTask) return fromTask;
+    }
+    return null;
+  }, [state.briefQuestion, task.failure_reason, task.status]);
+
+  useEffect(() => {
+    const needsBrief =
+      Boolean(briefQuestionText) && (task.status === 'PAUSED' || task.status === 'RUNNING');
+    setBriefOpen(needsBrief);
+    if (!needsBrief) setBriefError(null);
+  }, [briefQuestionText, task.status]);
+
+  // 「继续任务」在 Brief 等待时改为打开弹窗，而不是裸 resume。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ taskId?: string }>).detail;
+      if (detail?.taskId && detail.taskId !== task.task_id) return;
+      void (async () => {
+        await refresh(undefined, true);
+        const question =
+          // refresh 后 state 尚未同步，优先用当前已知文案；无则仍尝试打开（effect 会跟进）
+          briefQuestionText || task.failure_reason?.trim() || null;
+        if (question || task.status === 'PAUSED') {
+          setBriefOpen(true);
+        }
+      })();
+    };
+    window.addEventListener('rsi-ppt-open-brief', handler);
+    return () => window.removeEventListener('rsi-ppt-open-brief', handler);
+  }, [briefQuestionText, refresh, task.failure_reason, task.status, task.task_id]);
+
+  const handleBriefSubmit = useCallback(
+    async (answer: string) => {
+      setBriefSubmitting(true);
+      setBriefError(null);
+      try {
+        const res = await pptBriefAnswer({
+          task_id: task.task_id,
+          answer,
+          brief_revision: state.briefRevision,
+        });
+        patchTaskStatus(task.task_id, res.status as typeof task.status);
+        setBriefOpen(false);
+        showNotice(t('rsi.pptWorkbench.briefSubmitted'));
+        await refreshDetail(task.task_id);
+        await refresh(undefined, true);
+      } catch (error) {
+        setBriefError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBriefSubmitting(false);
+      }
+    },
+    [patchTaskStatus, refresh, refreshDetail, showNotice, state.briefRevision, t, task.task_id, task.status],
+  );
+
   const activeVersion = useMemo(
     () => state.versions.find((item) => item.artifact_id === state.artifactId) ?? state.versions[0],
     [state.versions, state.artifactId],
   );
 
+  // 顶栏/侧栏评分跟当前版本走：版本自带分项 > workbench evaluation > 仅总分。
+  const displayEvaluation = useMemo(() => {
+    const fromVersion = activeVersion?.evaluation_summary;
+    const base = fromVersion ?? state.evaluation;
+    const versionScore = activeVersion?.score ?? fromVersion?.total_score ?? null;
+    if (base == null && versionScore == null) return null;
+    if (base != null && (versionScore == null || Number(base.total_score) === Number(versionScore))) {
+      return base;
+    }
+    return {
+      total_score: versionScore,
+      content: fromVersion?.content ?? null,
+      visual: fromVersion?.visual ?? null,
+      story: fromVersion?.story ?? null,
+    };
+  }, [activeVersion?.evaluation_summary, activeVersion?.score, state.evaluation]);
+
   const currentSlide = state.slides.find((slide) => slide.index === state.slideIndex) ?? state.slides[0] ?? null;
+  // 多版本产物优先用 workbench download_url（含 artifact_id）；仅无生成稿时才回落基线路径。
   const pptxPath = task.config.artifact_path;
-  const pptxUrl = useMemo(() => resolvePresentationPreviewUrl(pptxPath), [pptxPath]);
-  const pptxTitle = useMemo(() => {
+  const pptxUrl = useMemo(() => {
+    const download = state.downloadUrl?.trim();
+    if (download) return download;
     const path = pptxPath?.trim();
-    if (!path) return 'huang-renxun.pptx';
-    return path.split(/[\\/]/).pop() || path;
-  }, [pptxPath]);
+    if (path) return resolvePresentationPreviewUrl(path);
+    return '';
+  }, [pptxPath, state.downloadUrl]);
+  const pptxTitle = useMemo(() => {
+    const version = activeVersion?.version;
+    if (version) return `${version}.pptx`;
+    const path = pptxPath?.trim();
+    if (path) return path.split(/[\\/]/).pop() || path;
+    return 'presentation.pptx';
+  }, [activeVersion?.version, pptxPath]);
   const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
 
   const handleVersionSelect = useCallback(
@@ -227,9 +350,9 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   return (
     <div className="rsi-ppt-workbench" data-testid="rsi-ppt-workbench">
       <div className="rsi-ppt-workbench__meta">
-        <span>{activeVersion?.label ?? activeVersion?.version ?? '—'}</span>
+        <span>{activeVersion?.version ?? activeVersion?.label ?? '—'}</span>
         <span>
-          {t('rsi.pptWorkbench.totalScore')} {state.evaluation?.total_score ?? '—'}
+          {t('rsi.pptWorkbench.totalScore')} {displayEvaluation?.total_score ?? '—'}
         </span>
         <span>{t('rsi.pptWorkbench.pageOf', { current: state.slides.length ? state.slideIndex + 1 : 0, total: state.slides.length })}</span>
         <span>{t('rsi.pptWorkbench.openIssueCount', { count: state.openIssueCount })}</span>
@@ -282,7 +405,7 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
         </main>
 
         <FeedbackSidePanel
-          evaluation={state.evaluation}
+          evaluation={displayEvaluation}
           openIssueCount={state.openIssueCount}
           slideFeedback={state.slideFeedback.filter(
             (item) => item.slideIndex == null || item.slideIndex === (currentSlide?.index ?? 0),
@@ -322,6 +445,14 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
           }}
         />
       </div>
+
+      <BriefConfirmDialog
+        open={briefOpen && Boolean(briefQuestionText)}
+        question={briefQuestionText || ''}
+        submitting={briefSubmitting}
+        error={briefError}
+        onSubmit={(answer) => void handleBriefSubmit(answer)}
+      />
     </div>
   );
 }
