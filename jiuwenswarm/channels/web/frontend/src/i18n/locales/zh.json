@@ -4032,6 +4032,8 @@
       "scoreContent": "内容完整度",
       "scoreVisual": "视觉一致性",
       "scoreStory": "叙事节奏",
+      "scoreInstruction": "指令遵循",
+      "scoreQuality": "演示质量",
       "noIssues": "本页暂无问题",
       "noSlideFeedback": "暂无本页反馈",
       "noGlobalFeedback": "暂无全局反馈",

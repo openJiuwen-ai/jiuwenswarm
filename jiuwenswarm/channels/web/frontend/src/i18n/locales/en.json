@@ -4032,6 +4032,8 @@
       "scoreContent": "Content completeness",
       "scoreVisual": "Visual consistency",
       "scoreStory": "Narrative pace",
+      "scoreInstruction": "Instruction following",
+      "scoreQuality": "Presentation quality",
       "noIssues": "No issues on this slide",
       "noSlideFeedback": "No slide feedback yet",
       "noGlobalFeedback": "No global feedback yet",

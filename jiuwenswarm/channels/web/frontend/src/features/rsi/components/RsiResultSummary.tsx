@@ -68,8 +68,9 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
       ? (liveProgress?.usage ?? usage?.usage ?? task.usage ?? null)
       : (usage?.usage ?? task.usage ?? liveProgress?.usage ?? null);
 
-  // 指标列顺序：基线分数 → 用量 → 迭代次数 →（组合评测、剪枝，均不含程序优化）
+  // 指标列顺序：基线分数 → 用量 → 迭代次数 →（组合评测、剪枝，仅 harness/论文）
   const isProgram = task.artifact_type === 'PROGRAM';
+  const isPresentation = task.artifact_type === 'PRESENTATION';
   const usageFmt = tokenUsage ? formatTokensK(tokenUsage.tokens) : null;
   const metrics: Array<{ key: string; value: string; unit?: string; label: string }> = [
     {
@@ -80,9 +81,8 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
     { key: 'usage', value: usageFmt ? usageFmt.value : '--', unit: usageFmt?.unit, label: t('rsi.detail.usage') },
     { key: 'iterations', value: iterations != null ? String(iterations) : '--', label: t('rsi.detail.iterations') },
   ];
-  // 组合评测是 harness 优化的概念（一次评测跑的是若干组合）；程序优化每个候选
-  // 只有一次评测，那两个数永远是 0/0，占着位置却什么都不说。
-  if (!isProgram) {
+  // 组合评测是 harness 优化的概念；程序/演示文稿不展示（演示文稿会一直是 0/0）。
+  if (!isProgram && !isPresentation) {
     metrics.push({
       key: 'eval',
       // 分母 "/40" 走小字单位（紧贴数值，不带空隙）
@@ -91,8 +91,8 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
       label: t('rsi.detail.evalCount'),
     });
   }
-  // 剪枝同理：程序优化不剪枝，这一列恒为 0。
-  if (!isProgram && prunedCount != null) {
+  // 剪枝同理：程序/演示文稿不剪枝。
+  if (!isProgram && !isPresentation && prunedCount != null) {
     metrics.push({
       key: 'pruned',
       value: prunedCount != null ? String(prunedCount) : '--',
