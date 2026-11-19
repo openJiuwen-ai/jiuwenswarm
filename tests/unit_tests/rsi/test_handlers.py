@@ -32,6 +32,10 @@ RSI_METHOD_NAMES = {
     "rsi.harness.install",
     "rsi.harness.versions.list",
     "rsi.harness.rollback",
+    "rsi.ppt.brief",
+    "rsi.ppt.generate",
+    "rsi.ppt.edit",
+    "rsi.ppt.flow",
 }
 
 

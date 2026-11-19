@@ -3289,3 +3289,160 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
     display: none;
   }
 }
+
+/* Brief chat */
+.rsi-ppt-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 20px 24px;
+  background: var(--color-rsi-surface-43);
+}
+
+.rsi-ppt-chat__header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.rsi-ppt-chat__header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.rsi-ppt-chat__header p,
+.rsi-ppt-chat__empty {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.rsi-ppt-chat__log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.rsi-ppt-chat__bubble {
+  max-width: 760px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+}
+
+.rsi-ppt-chat__bubble p {
+  margin: 0;
+}
+
+.rsi-ppt-chat__bubble--user {
+  align-self: flex-end;
+  background: var(--color-rsi-page-bg);
+  color: var(--color-text-primary);
+}
+
+.rsi-ppt-chat__bubble--assistant {
+  align-self: flex-start;
+  background: var(--color-rsi-page-bg);
+  color: var(--color-text-primary);
+}
+
+.rsi-ppt-chat__question {
+  margin-top: 8px;
+}
+
+.rsi-ppt-chat__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.rsi-ppt-chat__brief {
+  margin: 8px 0 0;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--color-rsi-surface-43);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.rsi-ppt-chat__path {
+  margin-top: 8px;
+  word-break: break-all;
+}
+
+.rsi-ppt-chat__error {
+  margin: 0 0 8px;
+  color: var(--color-text-primary);
+}
+
+.rsi-ppt-chat__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rsi-ppt-chat__attach,
+.rsi-ppt-chat__files,
+.rsi-ppt-chat__composer-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.rsi-ppt-chat__attach,
+.rsi-ppt-chat__files {
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rsi-ppt-chat__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-text-placeholder);
+  color: var(--color-text-primary);
+}
+
+.rsi-ppt-chat__chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rsi-ppt-chat__chip button {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.rsi-ppt-chat__composer-row textarea {
+  flex: 1;
+}
+
+.rsi-ppt-chat__composer textarea {
+  flex: 1;
+  resize: vertical;
+  min-height: 72px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-text-placeholder);
+  background: var(--color-rsi-page-bg);
+  color: var(--color-text-primary);
+}
