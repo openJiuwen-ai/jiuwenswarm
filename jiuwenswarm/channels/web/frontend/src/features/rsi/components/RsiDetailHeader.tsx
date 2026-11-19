@@ -141,6 +141,13 @@ export function RsiDetailHeader({
           const res = await rsiTrainingPause(task.task_id);
           patchTaskStatus(task.task_id, res.status);
         } else if (action === 'resume') {
+          // 演示文稿 Brief 等待：打开确认弹窗，由 brief.answer 负责 resume。
+          if (task.artifact_type === 'PRESENTATION') {
+            window.dispatchEvent(
+              new CustomEvent('rsi-ppt-open-brief', { detail: { taskId: task.task_id } }),
+            );
+            return;
+          }
           const res = await rsiTrainingResume(task.task_id);
           patchTaskStatus(task.task_id, res.status);
         } else if (action === 'stop') {
@@ -205,6 +212,7 @@ export function RsiDetailHeader({
     },
     [
       task.task_id,
+      task.artifact_type,
       task.best_artifact,
       report,
       patchTaskStatus,
@@ -214,6 +222,7 @@ export function RsiDetailHeader({
       onOpenArtifact,
       clearActionMessages,
       showActionMessage,
+      t,
     ],
   );
 

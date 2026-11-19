@@ -229,10 +229,11 @@ def _register_permissions_methods() -> None:
 
 
 def _register_rsi_methods() -> None:
-    """所有 RSI 方法共用 handler，注册时拒绝覆盖已有方法。"""
+    """所有 RSI / ppt.rsi 方法共用 handler，注册时拒绝覆盖已有方法。"""
     spec = HandlerSpec(fn=rsi_handlers.handle_rsi)
     for method in ReqMethod:
-        if not method.value.startswith("rsi."):
+        value = method.value
+        if not (value.startswith("rsi.") or value.startswith("ppt.rsi.")):
             continue
         if method in HANDLERS:
             raise RuntimeError(f"duplicate handler registration for {method}")

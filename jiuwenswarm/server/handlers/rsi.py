@@ -18,7 +18,7 @@ async def handle_rsi(ctx):
         if method == "rsi.capabilities":
             result = {"ok": True, "payload": {
                 "enabled": enabled, "scenarios": ["HARNESS", "ARTIFACT"],
-                "artifact_types": ["PAPER", "PROGRAM"], "supports_pause": False,
+                "artifact_types": ["PAPER", "PROGRAM", "PRESENTATION"], "supports_pause": False,
                 "supports_resume": True, "supports_terminate": True,
             }}
         elif not enabled:

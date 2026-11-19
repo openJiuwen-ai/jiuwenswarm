@@ -3446,3 +3446,85 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   background: var(--color-rsi-page-bg);
   color: var(--color-text-primary);
 }
+
+/* Brief 确认弹窗 */
+dialog.rsi-brief-dialog {
+  border: 0;
+  padding: 0;
+  border-radius: 16px;
+  max-width: min(520px, calc(100vw - 32px));
+  width: 100%;
+  background: var(--color-bg-elevated, #fff);
+  color: var(--color-text-primary);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+}
+
+dialog.rsi-brief-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.rsi-brief-dialog__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px 18px;
+}
+
+.rsi-brief-dialog__header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.rsi-brief-dialog__hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-secondary, #64748b);
+  line-height: 1.5;
+}
+
+.rsi-brief-dialog__question {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--color-rsi-page-bg, #f8fafc);
+  border: 1px solid var(--color-border-subtle, #e2e8f0);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.rsi-brief-dialog__label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.rsi-brief-dialog__input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 96px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-text-placeholder, #cbd5e1);
+  background: var(--color-bg-elevated, #fff);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.rsi-brief-dialog__input:focus {
+  outline: 2px solid rgba(37, 99, 235, 0.35);
+  outline-offset: 1px;
+}
+
+.rsi-brief-dialog__error {
+  font-size: 13px;
+  color: #dc2626;
+}
+
+.rsi-brief-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}

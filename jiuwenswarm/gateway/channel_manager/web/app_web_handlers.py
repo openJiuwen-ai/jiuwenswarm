@@ -637,7 +637,11 @@ class _DummyBus:
 
 
 # RSI 方法由 AgentServer 处理，两个转发入口共用枚举集合，避免新增方法遗漏。
-_RSI_FORWARD_METHODS = frozenset(method.value for method in ReqMethod if method.value.startswith("rsi."))
+_RSI_FORWARD_METHODS = frozenset(
+    method.value
+    for method in ReqMethod
+    if method.value.startswith("rsi.") or method.value.startswith("ppt.rsi.")
+)
 
 # 仅转发到 Agent 的 Web method
 _FORWARD_REQ_METHODS = frozenset({

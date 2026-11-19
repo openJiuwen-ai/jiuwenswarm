@@ -10,7 +10,6 @@ import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input, Select } from '../../../components/ui';
 import { rsiDatasetValidate, rsiTaskCreate, rsiTaskList, rsiTrainingStart } from '../rsiApi';
-import { DEFAULT_PRESENTATION_PPTX } from '../pptLocalSim';
 import type { RsiArtifactType, RsiScenario, RsiTaskCreateParams, RsiTaskListItem, RsiTaskStatus } from '../types';
 import { selectProjectDirectory } from '../../../features/workspace/projectDirectoryPicker';
 import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
@@ -229,8 +228,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
         return {
           ...f,
           artifactType: 'PRESENTATION',
-          // 默认填入本机示意 PPTX，后端未支持 PRESENTATION 时走本地模拟。
-          artifactPath: f.artifactPath || DEFAULT_PRESENTATION_PPTX,
+          artifactPath: '',
           templatePath: f.templatePath,
           materialsPath: f.materialsPath,
           webProxy: '',
@@ -320,8 +318,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
               },
               ...(branch !== 'PROGRAM' ? { max_iterations: form.maxIterations } : {}),
               ...(form.optimizationInstruction ? { optimization_instruction: form.optimizationInstruction } : {}),
-              ...(form.artifactPath || branch === 'PRESENTATION'
-                ? { artifact_path: form.artifactPath.trim() || DEFAULT_PRESENTATION_PPTX }
+              ...(form.artifactPath.trim()
+                ? { artifact_path: form.artifactPath.trim() }
                 : {}),
               ...(branch === 'PRESENTATION' && form.templatePath.trim()
                 ? { template_path: form.templatePath.trim() }

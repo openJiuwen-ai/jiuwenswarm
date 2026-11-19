@@ -646,10 +646,13 @@ export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreat
       };
     })
     .catch((error: unknown) => {
-      // 后端尚未接受 PRESENTATION：回落本地模拟任务，便于用基线 PPTX 预览 Workbench。
+      // PRESENTATION 已接真实后端：不再静默回落本地模拟，避免「创建即完成+示意稿」。
       if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION' && isPresentationUnsupportedError(error)) {
-        const sim = createPptLocalSimTask(params);
-        return { task_id: sim.task_id, status: sim.status };
+        throw new Error(
+          error instanceof Error
+            ? `演示文稿任务创建失败（后端未接受 PRESENTATION）：${error.message}`
+            : '演示文稿任务创建失败（后端未接受 PRESENTATION）',
+        );
       }
       throw error;
     });

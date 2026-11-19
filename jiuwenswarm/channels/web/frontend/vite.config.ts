@@ -505,6 +505,12 @@ export default defineConfig(({ mode }) => {
             rewrite: (p) => p.replace(new RegExp(`^${apiPrefix}/api/sessions`), '/api/sessions'),
             configure: createProxyErrorHandler('Gateway Sessions API'),
           },
+          [`${apiPrefix}/api/ppt-rsi`]: {
+            target: webHttpTarget,
+            changeOrigin: true,
+            rewrite: (p) => p.replace(new RegExp(`^${apiPrefix}/api/ppt-rsi`), '/api/ppt-rsi'),
+            configure: createProxyErrorHandler('Gateway PPT RSI'),
+          },
           [`${apiPrefix}/api`]: {
             target: webTarget,
             changeOrigin: true,
@@ -565,6 +571,12 @@ export default defineConfig(({ mode }) => {
           target: webHttpTarget,
           changeOrigin: true,
           configure: createProxyErrorHandler('Gateway Sessions API'),
+        },
+        // PPTX download / slide preview live on Web HTTP (19002), not WS gateway (19000).
+        '/api/ppt-rsi': {
+          target: webHttpTarget,
+          changeOrigin: true,
+          configure: createProxyErrorHandler('Gateway PPT RSI'),
         },
         '/api': {
           target: webTarget,

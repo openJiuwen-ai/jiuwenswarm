@@ -24,6 +24,8 @@ export interface PptVersionInfo {
   artifact_id: string;
   label?: string;
   score?: number | null;
+  /** 该版本自己的分项分；切换 tabs 时优先用这个，避免沿用最佳版汇总。 */
+  evaluation_summary?: PptEvaluationSummary | null;
 }
 
 export interface PptEvaluationSummary {
@@ -43,6 +45,10 @@ export interface PptWorkbenchResult {
   open_issue_count: number;
   render_status: PptRenderStatus;
   download_url?: string | null;
+  /** Brief 追问文案；有值且任务 PAUSED 时前端弹窗确认。 */
+  brief_question?: string | null;
+  wait_reason?: string | null;
+  brief_revision?: number;
 }
 
 export const PPT_RSI_EVENTS = {
@@ -56,6 +62,7 @@ const METHOD = {
   workbenchGet: 'ppt.rsi.workbench.get',
   workbenchRender: 'ppt.rsi.workbench.render',
   versionList: 'ppt.rsi.version.list',
+  briefAnswer: 'ppt.rsi.brief.answer',
 } as const;
 
 type WireRecord = Record<string, unknown>;
@@ -170,11 +177,14 @@ function normalizeSlide(raw: unknown, fallbackIndex: number): PptSlideInfo {
 function normalizeVersion(raw: unknown, fallbackIndex: number): PptVersionInfo {
   const rec = asRecord(raw) ?? {};
   const version = asString(rec.version ?? rec.label, `V${fallbackIndex}`);
+  const evaluation = normalizeEvaluation(rec.evaluation_summary ?? rec.scores);
+  const score = asNullableNumber(rec.score) ?? evaluation?.total_score ?? null;
   return {
     version,
     artifact_id: asString(rec.artifact_id, `art_${version.toLowerCase()}`),
     label: asNullableString(rec.label) ?? version,
-    score: asNullableNumber(rec.score),
+    score,
+    evaluation_summary: evaluation,
   };
 }
 
@@ -193,15 +203,39 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
   const raw = asRecord(value) ?? {};
   const slidesRaw = Array.isArray(raw.slides) ? raw.slides : [];
   const versionsRaw = Array.isArray(raw.versions) ? raw.versions : [];
+  const versions = versionsRaw.map((item, i) => normalizeVersion(item, i));
+  const artifactId = asString(raw.artifact_id, '');
+  const active = versions.find((item) => item.artifact_id === artifactId);
+  const topLevel = normalizeEvaluation(raw.evaluation_summary ?? raw.scores);
+  // 优先当前版本自带的 evaluation_summary；避免顶层仍是最佳版分数导致分项空白或错版。
+  let evaluation = active?.evaluation_summary ?? topLevel;
+  if (active?.score != null) {
+    if (evaluation == null) {
+      evaluation = { total_score: active.score, content: null, visual: null, story: null };
+    } else if (
+      evaluation.total_score == null ||
+      Number(evaluation.total_score) !== Number(active.score)
+    ) {
+      evaluation = {
+        ...evaluation,
+        total_score: active.score,
+        ...(active.evaluation_summary ?? {}),
+      };
+      if (evaluation.total_score == null) evaluation.total_score = active.score;
+    }
+  }
   return {
     task_id: asString(raw.task_id, taskId),
-    artifact_id: asString(raw.artifact_id, ''),
-    versions: versionsRaw.map((item, i) => normalizeVersion(item, i)),
+    artifact_id: artifactId,
+    versions,
     slides: slidesRaw.map((item, i) => normalizeSlide(item, i)),
-    evaluation_summary: normalizeEvaluation(raw.evaluation_summary ?? raw.scores),
+    evaluation_summary: evaluation,
     open_issue_count: asNumber(raw.open_issue_count, 0),
     render_status: normalizeRenderStatus(raw.render_status ?? raw.status),
     download_url: asNullableString(raw.download_url),
+    brief_question: asNullableString(raw.brief_question ?? raw.question),
+    wait_reason: asNullableString(raw.wait_reason),
+    brief_revision: asNumber(raw.brief_revision, 0),
   };
 }
 
@@ -257,19 +291,35 @@ export async function pptWorkbenchGet(params: {
       }),
     );
     const normalized = normalizeWorkbench(value, params.task_id);
+    // 渲染未就绪时保持真实 pending，不再灌入 mock 示意页。
     if (!normalized.slides.length) {
       return {
-        ...buildPptMockWorkbench(params.task_id, params.artifact_id ?? (normalized.artifact_id || 'art_mock_v2')),
-        artifact_id: normalized.artifact_id || 'art_mock_v2',
+        ...normalized,
+        artifact_id: normalized.artifact_id || params.artifact_id || 'art_v0',
+        versions: normalized.versions.length
+          ? normalized.versions
+          : [{ version: 'V0', artifact_id: normalized.artifact_id || 'art_v0', label: '生成中', score: null }],
+        slides: [],
         render_status: normalized.render_status === 'failed' ? 'failed' : 'pending',
-        open_issue_count: normalized.open_issue_count,
-        evaluation_summary: normalized.evaluation_summary,
       };
     }
     return normalized;
   } catch (error) {
+    // 仅 METHOD_NOT_FOUND 等「接口未上线」才回落 mock；业务错误直接抛出。
     if (shouldFallbackToMock(error)) {
-      return buildPptMockWorkbench(params.task_id, params.artifact_id);
+      const code = asString(asRecord(error)?.code).toUpperCase();
+      if (code === 'METHOD_NOT_FOUND' || code === 'NOT_IMPLEMENTED') {
+        return {
+          task_id: params.task_id,
+          artifact_id: params.artifact_id || 'art_v0',
+          versions: [{ version: 'V0', artifact_id: params.artifact_id || 'art_v0', label: '等待后端', score: null }],
+          slides: [],
+          evaluation_summary: null,
+          open_issue_count: 0,
+          render_status: 'pending',
+          download_url: null,
+        };
+      }
     }
     throw error;
   }
@@ -318,6 +368,26 @@ export async function pptWorkbenchRender(params: {
     }
     throw error;
   }
+}
+
+export async function pptBriefAnswer(params: {
+  task_id: string;
+  answer: string;
+  brief_revision?: number;
+}): Promise<{ status: string }> {
+  if (isMockEnabled() || isPptLocalSimTask(params.task_id)) {
+    return { status: 'RUNNING' };
+  }
+  const value = await webRequest<unknown>(
+    METHOD.briefAnswer,
+    withRsiSession({
+      task_id: params.task_id,
+      answer: params.answer,
+      ...(params.brief_revision != null ? { brief_revision: params.brief_revision } : {}),
+    }),
+  );
+  const raw = asRecord(value) ?? {};
+  return { status: asString(raw.status, 'RUNNING') };
 }
 
 export function normalizePptRenderEvent(payload: unknown): {

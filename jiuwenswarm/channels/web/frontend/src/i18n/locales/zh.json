@@ -3874,7 +3874,7 @@
       "presentationTemplatePlaceholder": "选择本地模板 .pptx 文件",
       "presentationMaterialsLabel": "相关材料（可选，选择包含图片/文档等素材的文件夹）",
       "presentationMaterialsPlaceholder": "选择相关材料文件夹",
-      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。若后端暂不支持 PRESENTATION，将自动用基线 PPTX 进入本地模拟工作台。"
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后进入 PPT 工作台预览与迭代。"
     },
     "pptChat": {
       "title": "PPT Brief",
@@ -4049,7 +4049,14 @@
       "feedbackSoon": "反馈联调将在 P1 接入",
       "openIssueCount": "未关闭问题 {{count}}",
       "downloadPptx": "下载 PPTX",
-      "totalScore": "总分"
+      "totalScore": "总分",
+      "briefConfirmTitle": "确认优化目标",
+      "briefConfirmHint": "生成前需要补充一点 Brief 信息，确认后将继续生成演示文稿。",
+      "briefAnswerLabel": "你的回答",
+      "briefAnswerPlaceholder": "例如：面向旅游推介会，突出景点与行程建议",
+      "briefConfirmSubmit": "确认并继续",
+      "briefSubmitting": "提交中…",
+      "briefSubmitted": "已确认，继续生成中"
     }
   },
   "swarmflow": {

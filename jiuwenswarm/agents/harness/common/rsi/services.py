@@ -178,8 +178,19 @@ class RsiTaskService:
                 input_file = str(params.get("input_file") or "").strip() or None
                 if not artifact_path and not optimization_instruction:
                     raise RsiBadRequest("PAPER 至少需要 artifact_path 或 optimization_instruction")
+            if artifact_type is ArtifactType.PRESENTATION:
+                if not artifact_path and not optimization_instruction:
+                    raise RsiBadRequest("PRESENTATION 至少需要 artifact_path 或 optimization_instruction")
 
-        # 优化指令仅产物·论文可填
+        template_path = str(params.get("template_path") or "").strip() or None
+        materials_path = str(params.get("materials_path") or "").strip() or None
+        if scenario is Scenario.HARNESS and (template_path or materials_path):
+            raise RsiBadRequest("harness 优化不接受 template_path / materials_path")
+        if scenario is Scenario.ARTIFACT and artifact_type is not ArtifactType.PRESENTATION:
+            if template_path or materials_path:
+                raise RsiBadRequest("template_path / materials_path 仅支持演示文稿优化")
+
+        # 优化指令：Harness / PROGRAM 不可填；PAPER / PRESENTATION 可填
         if scenario is Scenario.HARNESS and optimization_instruction:
             raise RsiBadRequest("harness 优化不接受 optimization_instruction")
         if scenario is Scenario.ARTIFACT and artifact_type is ArtifactType.PROGRAM and optimization_instruction:
@@ -270,6 +281,8 @@ class RsiTaskService:
             "artifact_path": artifact_path,
             "optimization_instruction": optimization_instruction,
             "artifact_type": artifact_type.value if artifact_type else None,
+            "template_path": template_path,
+            "materials_path": materials_path,
             "results": {},
             # A materialized Harness refs file is an immutable task-private
             # input, not a published/active artifact.  It must not block

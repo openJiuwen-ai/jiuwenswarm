@@ -1,0 +1,822 @@
+# coding: utf-8
+"""Presentation artifact Provider：拉起 ppt_opt 生成/优化，供 ppt.rsi workbench 消费。
+
+- 有优化指令：调用 ``ppt_opt.flow.run_rounds`` 真正生成/迭代
+- 仅有基线 PPTX：物化为 V0 供预览
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+import shutil
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from openjiuwen.rsi.artifact_rsi.request import ArtifactEngineRequest
+from openjiuwen.rsi.events import EventNode, EventProgress, EventStatus, OnEvent
+from openjiuwen.rsi.schema import (
+    ArtifactRef,
+    ArtifactValidationResult,
+    EngineReport,
+    EngineResult,
+    EngineState,
+    RsiChange,
+    RsiTreeNode,
+    RsiUsage,
+    RsiUsageTokens,
+    TreeResponse,
+)
+
+_SLIDE_XML = re.compile(r"(?:^|/)ppt/slides/slide(\d+)\.xml$")
+_TEXT = re.compile(r"<a:t[^>]*>(.*?)</a:t>")
+class PresentationArtifactProvider:
+    """Materialize a baseline PPTX as V0 and expose Provider snapshots."""
+
+    artifact_type = "presentation"
+    supports_pause = False
+    supports_resume = True
+
+    def __init__(self, tasks_root: str | Path | None = None) -> None:
+        self.tasks_root = Path(tasks_root).expanduser() if tasks_root else None
+
+    def validate_input(self, artifact_path: str | None) -> ArtifactValidationResult:
+        if not artifact_path:
+            # Instruction-only create is allowed; AgentServer enforces
+            # instruction-or-path before calling validate_input.
+            return ArtifactValidationResult(valid=True, errors=[])
+        path = Path(artifact_path).expanduser()
+        if not path.is_file():
+            return ArtifactValidationResult(
+                valid=False,
+                errors=[{"code": "PATH_INVALID", "message": f"基线 PPTX 不存在: {path}"}],
+            )
+        if path.suffix.lower() != ".pptx":
+            return ArtifactValidationResult(
+                valid=False,
+                errors=[{"code": "PATH_INVALID", "message": f"演示文稿基线必须是 .pptx: {path}"}],
+            )
+        try:
+            with zipfile.ZipFile(path) as package:
+                if "ppt/presentation.xml" not in package.namelist():
+                    return ArtifactValidationResult(
+                        valid=False,
+                        errors=[{"code": "PATH_INVALID", "message": "不是有效的 PPTX 文件"}],
+                    )
+        except (OSError, zipfile.BadZipFile) as exc:
+            return ArtifactValidationResult(
+                valid=False,
+                errors=[{"code": "PATH_INVALID", "message": f"无法读取 PPTX: {exc}"}],
+            )
+        return ArtifactValidationResult(valid=True, errors=[])
+
+    async def run(self, request: ArtifactEngineRequest, on_event: OnEvent | None = None) -> EngineResult:
+        run_dir = Path(request.run_dir).expanduser().resolve()
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+
+        instruction = str(request.optimization_instruction or "").strip()
+        baseline = str(request.artifact_path or "").strip() or None
+
+        await _emit(on_event, EventStatus(status="running"))
+        _persist_pending(run_dir, request, instruction=instruction, baseline=baseline)
+        await _emit(
+            on_event,
+            EventProgress(
+                iteration=0,
+                total_iterations=request.max_iterations,
+                score=None,
+                baseline=None,
+                usage=RsiUsage(
+                    tokens=RsiUsageTokens(input=0, output=0, cache_hit=0),
+                    cost_estimate=0.0,
+                    call_count=0,
+                ),
+            ),
+        )
+
+        deck_path: Path | None = None
+        artifact_id = "art_v0"
+        version_label = "基线"
+        summary = "基线演示文稿"
+        terminal_status = "completed"
+        error_code: str | None = None
+        error_message: str | None = None
+
+        if instruction and request.model is not None:
+            try:
+                from openjiuwen.rsi.artifact_rsi.ppt_opt.flow import resolve_model_name, run_rounds
+                from openjiuwen.rsi.artifact_rsi.ppt_opt.skill_adapter import resolve_artifact
+
+                flow_ws = run_dir / "ppt_flow"
+                flow_ws.mkdir(parents=True, exist_ok=True)
+                # Evaluation probes must use the same provider model id as generation;
+                # defaulting to gpt-5.5 with the task key causes 403 on model-scoped keys.
+                flow = await run_rounds(
+                    instruction,
+                    workspace=flow_ws,
+                    rounds=max(1, int(request.max_iterations or 1)),
+                    model=request.model,
+                    model_name=resolve_model_name(request.model),
+                )
+                if flow.status == "WAIT_USER":
+                    terminal_status = "paused"
+                    error_message = flow.question or flow.stop_reason or "需要确认 Brief"
+                    _write_json(
+                        run_dir / "ppt_workbench.json",
+                        {
+                            "task_id": request.task_id,
+                            "artifact_id": artifact_id,
+                            "render_status": "pending",
+                            "versions": [
+                                {
+                                    "version": "V0",
+                                    "artifact_id": artifact_id,
+                                    "label": "待确认",
+                                    "score": None,
+                                }
+                            ],
+                            "slides": [],
+                            "evaluation_summary": None,
+                            "open_issue_count": 0,
+                            "deck_path": None,
+                            "instruction": instruction,
+                            "question": error_message,
+                            "wait_reason": getattr(flow, "wait_reason", None) or "clarification",
+                            "brief_revision": int(getattr(flow, "brief_revision", 0) or 0),
+                        },
+                    )
+                elif (
+                    flow.artifact is not None
+                    and flow.artifact.artifact is not None
+                    and flow.artifact.status == "success"
+                ):
+                    produced = resolve_artifact(flow_ws, flow.artifact.artifact.file_uri)
+                    if produced.is_file():
+                        # 把 ppt_flow 全部版本落到 artifacts/art_vN，供工作台 V0/V1/V2 tabs。
+                        try:
+                            from jiuwenswarm.server.rsi.ppt_workbench import _sync_flow_versions
+
+                            synced = _sync_flow_versions(
+                                type("T", (), {"run_dir": str(run_dir), "task_id": request.task_id})(),
+                                {
+                                    "task_id": request.task_id,
+                                    "artifact_id": "art_v0",
+                                    "render_status": "pending",
+                                    "versions": [],
+                                    "slides": [],
+                                    "evaluation_summary": None,
+                                    "open_issue_count": 0,
+                                    "deck_path": None,
+                                    "instruction": instruction,
+                                },
+                            )
+                            artifact_id = str(synced.get("artifact_id") or "art_v1")
+                            version_label = next(
+                                (
+                                    str(item.get("label") or item.get("version") or "V1")
+                                    for item in (synced.get("versions") or [])
+                                    if isinstance(item, dict)
+                                    and str(item.get("artifact_id") or "") == artifact_id
+                                ),
+                                "V1",
+                            )
+                            deck_path = Path(str(synced.get("deck_path") or "")).expanduser()
+                            if not deck_path.is_file():
+                                deck_path = run_dir / "artifacts" / artifact_id / "deck.pptx"
+                                deck_path.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(produced, deck_path)
+                        except Exception:  # noqa: BLE001 - fall back to single published deck
+                            match = re.search(r"ppt-v(\d+)", str(getattr(flow.artifact.artifact, "artifact_id", "") or ""), re.I)
+                            num = match.group(1) if match else "1"
+                            artifact_id = f"art_v{num}"
+                            version_label = f"V{num}"
+                            deck_path = run_dir / "artifacts" / artifact_id / "deck.pptx"
+                            deck_path.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(produced, deck_path)
+                        summary = flow.stop_reason or "演示文稿已生成"
+                else:
+                    terminal_status = "failed"
+                    error_code = "PPT_FLOW_FAILED"
+                    error_message = flow.stop_reason or "演示文稿生成失败"
+            except Exception as exc:  # noqa: BLE001 - surface to task failure_reason
+                terminal_status = "failed"
+                error_code = "PPT_FLOW_ERROR"
+                error_message = str(exc)
+
+        if deck_path is None and baseline and Path(baseline).expanduser().is_file():
+            artifact_id = "art_v0"
+            version_label = "基线"
+            summary = "基线演示文稿"
+            deck_path = run_dir / "artifacts" / artifact_id / "deck.pptx"
+            deck_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(baseline).expanduser(), deck_path)
+            if terminal_status == "failed":
+                # Keep baseline previewable even if optimize failed.
+                terminal_status = "completed"
+                error_code = None
+                error_message = None
+                summary = "已回落基线 PPTX"
+
+        if deck_path is None:
+            if terminal_status != "paused":
+                terminal_status = "failed"
+                error_code = error_code or "PPT_INPUT_REQUIRED"
+                error_message = error_message or "需要优化指令或基线 PPTX，且生成未产出文件"
+            return await _finalize(
+                run_dir,
+                request,
+                on_event=on_event,
+                artifact_id=artifact_id,
+                version_label=version_label,
+                summary=summary,
+                deck_path=None,
+                status=terminal_status,
+                error_code=error_code,
+                error_message=error_message,
+                instruction=instruction,
+            )
+
+        return await _finalize(
+            run_dir,
+            request,
+            on_event=on_event,
+            artifact_id=artifact_id,
+            version_label=version_label,
+            summary=summary,
+            deck_path=deck_path,
+            status=terminal_status,
+            error_code=error_code,
+            error_message=error_message,
+            instruction=instruction,
+        )
+
+    async def pause(self, task_id: str, on_event: OnEvent | None = None) -> EngineResult:
+        return EngineResult(
+            task_id=task_id,
+            status="created",
+            final_node_id=None,
+            error_code="SCENARIO_NOT_SUPPORTED",
+            error_message="presentation artifact optimization does not support pause",
+        )
+
+    async def resume(self, request: ArtifactEngineRequest, on_event: OnEvent | None = None) -> EngineResult:
+        # Brief 回答已由 ppt.rsi.brief.answer 写入 ppt_flow；续跑同一 workspace。
+        return await self.run(request, on_event=on_event)
+
+    async def terminate(self, task_id: str, on_event: OnEvent | None = None) -> EngineResult:
+        state = self._load_json(task_id, "presentation_state.json")
+        if state is None:
+            return EngineResult(task_id=task_id, status="terminated", final_node_id=None, error_code=None, error_message=None)
+        if state.get("status") in {"completed", "failed", "terminated"}:
+            return EngineResult(
+                task_id=task_id,
+                status=str(state["status"]),
+                final_node_id=state.get("best_node_id"),
+                error_code=None,
+                error_message=None,
+            )
+        state["status"] = "terminated"
+        self._save_json(task_id, "presentation_state.json", state)
+        report = self._load_json(task_id, "presentation_report.json")
+        if report is not None:
+            report["status"] = "terminated"
+            self._save_json(task_id, "presentation_report.json", report)
+        await _emit(on_event, EventStatus(status="terminated"))
+        return EngineResult(
+            task_id=task_id,
+            status="terminated",
+            final_node_id=state.get("best_node_id"),
+            error_code=None,
+            error_message=None,
+        )
+
+    def read_state(self, task_id: str) -> EngineState:
+        state = self._load_json(task_id, "presentation_state.json")
+        if state is None:
+            raise FileNotFoundError(f"presentation state not found: {task_id}")
+        return EngineState(
+            task_id=task_id,
+            status=str(state.get("status") or "created"),
+            iteration=int(state.get("iteration", 0) or 0),
+            total_iterations=int(state.get("total_iterations", 0) or 0),
+            best_node_id=state.get("best_node_id"),
+            score=state.get("score"),
+            baseline=state.get("baseline"),
+            usage=_usage_from_dict(state.get("usage")),
+            updated_at=str(state.get("updated_at") or ""),
+            error_code=state.get("error_code"),
+            error_message=state.get("error_message"),
+        )
+
+    def read_report(self, task_id: str) -> EngineReport:
+        report = self._load_json(task_id, "presentation_report.json")
+        if report is None:
+            raise FileNotFoundError(f"presentation report not found: {task_id}")
+        refs = [ArtifactRef(**item) for item in report.get("artifact_index") or []]
+        return EngineReport(
+            task_id=task_id,
+            status=str(report.get("status") or "created"),
+            best_node_id=report.get("best_node_id"),
+            usage=_usage_from_dict(report.get("usage")),
+            artifact_index=refs,
+            summary=report.get("summary"),
+            best_score=report.get("best_score"),
+            baseline=report.get("baseline"),
+        )
+
+    def get_tree(self, task_id: str) -> TreeResponse:
+        tree = self._load_json(task_id, "presentation_tree.json")
+        if tree is None:
+            raise FileNotFoundError(f"presentation tree not found: {task_id}")
+        nodes = [_node_from_dict(item) for item in tree.get("nodes") or []]
+        return TreeResponse(
+            nodes=nodes,
+            depth=int(tree.get("depth", 0) or 0),
+            iteration=int(tree.get("iteration", 0) or 0),
+        )
+
+    def locate_artifact(self, task_id: str, artifact_id: str | None = None) -> ArtifactRef:
+        report = self.read_report(task_id)
+        if artifact_id is None:
+            for ref in reversed(report.artifact_index):
+                if ref.node_id == report.best_node_id:
+                    return ref
+            if report.artifact_index:
+                return report.artifact_index[-1]
+        else:
+            for ref in report.artifact_index:
+                if ref.artifact_id == artifact_id:
+                    return ref
+        raise FileNotFoundError(f"presentation artifact not found: {task_id}/{artifact_id or '<best>'}")
+
+    def _run_dir(self, task_id: str) -> Path:
+        if self.tasks_root is not None:
+            return self.tasks_root / task_id / "run"
+        raise FileNotFoundError(f"presentation tasks_root unset for {task_id}")
+
+    def _load_json(self, task_id: str, name: str) -> dict[str, Any] | None:
+        path = self._run_dir(task_id) / name
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _save_json(self, task_id: str, name: str, data: dict[str, Any]) -> None:
+        path = self._run_dir(task_id) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _persist_pending(
+    run_dir: Path,
+    request: ArtifactEngineRequest,
+    *,
+    instruction: str,
+    baseline: str | None,
+) -> None:
+    usage = _usage_dict(
+        RsiUsage(
+            tokens=RsiUsageTokens(input=0, output=0, cache_hit=0),
+            cost_estimate=0.0,
+            call_count=0,
+        )
+    )
+    _write_json(
+        run_dir / "ppt_workbench.json",
+        {
+            "task_id": request.task_id,
+            "artifact_id": "art_v0",
+            "render_status": "pending",
+            "versions": [{"version": "V0", "artifact_id": "art_v0", "label": "生成中", "score": None}],
+            "slides": [],
+            "evaluation_summary": None,
+            "open_issue_count": 0,
+            "deck_path": baseline,
+            "instruction": instruction or None,
+        },
+    )
+    _write_json(
+        run_dir / "presentation_state.json",
+        {
+            "task_id": request.task_id,
+            "status": "running",
+            "iteration": 0,
+            "total_iterations": request.max_iterations,
+            "best_node_id": None,
+            "score": None,
+            "baseline": None,
+            "usage": usage,
+            "updated_at": _utcnow(),
+            "error_code": None,
+            "error_message": None,
+        },
+    )
+    _write_json(
+        run_dir / "presentation_report.json",
+        {
+            "task_id": request.task_id,
+            "status": "running",
+            "best_node_id": None,
+            "usage": usage,
+            "artifact_index": [],
+            "summary": {"phase": "generating"},
+            "best_score": None,
+            "baseline": None,
+        },
+    )
+    _write_json(run_dir / "presentation_tree.json", {"nodes": [], "depth": 0, "iteration": 0})
+
+
+async def _finalize(
+    run_dir: Path,
+    request: ArtifactEngineRequest,
+    *,
+    on_event: OnEvent | None,
+    artifact_id: str,
+    version_label: str,
+    summary: str,
+    deck_path: Path | None,
+    status: str,
+    error_code: str | None,
+    error_message: str | None,
+    instruction: str,
+) -> EngineResult:
+    usage = RsiUsage(
+        tokens=RsiUsageTokens(input=0, output=0, cache_hit=0),
+        cost_estimate=0.0,
+        call_count=0,
+    )
+    slides = _slide_titles(str(deck_path) if deck_path else None) if deck_path else []
+    node_id = f"node-{artifact_id}"
+    root = RsiTreeNode(
+        node_id=node_id,
+        iteration=0 if artifact_id.endswith("v0") else 1,
+        parent_id=None,
+        type="ROOT" if artifact_id.endswith("v0") else "ADOPTED",
+        adopted=True,
+        score=None,
+        summary=summary,
+        snapshot_artifact_id=artifact_id if deck_path else None,
+        reason=error_message,
+        failure_class=error_code,
+        changes=[],
+        extra={"presentation": {"version": version_label}},
+    )
+    refs: list[ArtifactRef] = []
+    if deck_path is not None and deck_path.is_file():
+        refs.append(
+            ArtifactRef(
+                artifact_id=artifact_id,
+                node_id=node_id,
+                name=version_label,
+                kind="artifact_package",
+                path=str(deck_path),
+                sha256=_sha256(deck_path),
+                download_url=None,
+            )
+        )
+    evaluation_summary = None
+    open_issue_count = 0
+    version_score = None
+    try:
+        from jiuwenswarm.server.rsi.ppt_workbench import (
+            _evaluation_summary_from_report,
+            _latest_evaluation_report,
+        )
+
+        report = _latest_evaluation_report(
+            type("T", (), {"run_dir": str(run_dir)})(),
+        )
+        if report:
+            evaluation_summary = _evaluation_summary_from_report(report)
+            version_score = evaluation_summary.get("total_score")
+            issues = report.get("issues") if isinstance(report.get("issues"), list) else []
+            open_issue_count = sum(
+                1
+                for item in issues
+                if isinstance(item, dict) and str(item.get("status") or "open").lower() != "closed"
+            )
+    except Exception:  # noqa: BLE001 - scoring is best-effort for workbench
+        evaluation_summary = None
+
+    # Prefer multi-version tabs already synced from ppt_flow (V0/V1/V2…).
+    existing_wb: dict[str, Any] = {}
+    wb_path = run_dir / "ppt_workbench.json"
+    if wb_path.is_file():
+        try:
+            loaded = json.loads(wb_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing_wb = loaded
+        except (OSError, json.JSONDecodeError):
+            existing_wb = {}
+    versions = [
+        item for item in (existing_wb.get("versions") or []) if isinstance(item, dict)
+    ]
+    if not versions:
+        versions = [
+            {
+                "version": "V0" if artifact_id.endswith("v0") else version_label or "V1",
+                "artifact_id": artifact_id,
+                "label": version_label,
+                "score": version_score,
+            }
+        ]
+    elif version_score is not None:
+        for item in versions:
+            if str(item.get("artifact_id") or "") == artifact_id and item.get("score") is None:
+                item["score"] = version_score
+    workbench = {
+        "task_id": request.task_id,
+        "artifact_id": artifact_id,
+        "render_status": "ready" if deck_path else ("pending" if status == "paused" else "failed"),
+        "versions": versions,
+        "slides": [{"index": index, "title": title, "locked": False} for index, title in enumerate(slides)],
+        "evaluation_summary": evaluation_summary or existing_wb.get("evaluation_summary"),
+        "open_issue_count": open_issue_count,
+        "deck_path": str(deck_path) if deck_path else None,
+        "instruction": instruction or None,
+        "question": error_message if status == "paused" else None,
+    }
+    _write_json(run_dir / "ppt_workbench.json", workbench)
+    _write_json(run_dir / "presentation_tree.json", {"nodes": [_node_dict(root)], "depth": 0, "iteration": root.iteration})
+    _write_json(
+        run_dir / "presentation_report.json",
+        {
+            "task_id": request.task_id,
+            "status": status,
+            "best_node_id": node_id if refs else None,
+            "usage": _usage_dict(usage),
+            "artifact_index": [_artifact_dict(item) for item in refs],
+            "summary": {"slide_count": len(slides), "version": version_label, "message": error_message},
+            "best_score": None,
+            "baseline": None,
+        },
+    )
+    _write_json(
+        run_dir / "presentation_state.json",
+        {
+            "task_id": request.task_id,
+            "status": status,
+            "iteration": max(1, root.iteration),
+            "total_iterations": request.max_iterations,
+            "best_node_id": node_id if refs else None,
+            "score": None,
+            "baseline": None,
+            "usage": _usage_dict(usage),
+            "updated_at": _utcnow(),
+            "error_code": error_code,
+            "error_message": error_message,
+        },
+    )
+    if refs:
+        await _emit(
+            on_event,
+            EventNode(
+                node=root,
+                artifacts=[
+                    {
+                        "artifact_id": artifact_id,
+                        "path": str(deck_path),
+                        "name": version_label,
+                        "kind": "artifact_package",
+                    }
+                ],
+            ),
+        )
+    await _emit(
+        on_event,
+        EventProgress(
+            iteration=max(1, root.iteration),
+            total_iterations=request.max_iterations,
+            score=None,
+            baseline=None,
+            usage=usage,
+        ),
+    )
+    await _emit(on_event, EventStatus(status=status))  # type: ignore[arg-type]
+    return EngineResult(
+        task_id=request.task_id,
+        status=status,  # type: ignore[arg-type]
+        final_node_id=node_id if refs else None,
+        error_code=error_code,
+        error_message=error_message,
+    )
+
+
+def _slide_titles(artifact_path: str | None) -> list[str]:
+    if not artifact_path:
+        return ["封面"]
+    path = Path(artifact_path).expanduser()
+    found: list[tuple[int, str]] = []
+    try:
+        with zipfile.ZipFile(path) as package:
+            for name in package.namelist():
+                match = _SLIDE_XML.search(name.replace("\\", "/"))
+                if match is None:
+                    continue
+                raw = package.read(name).decode("utf-8", errors="replace")
+                parts = [html.unescape(item) for item in _TEXT.findall(raw)]
+                text = "\n".join(part.strip() for part in parts if part.strip())
+                title = _first_line(text) or f"第 {int(match.group(1))} 页"
+                found.append((int(match.group(1)), title))
+    except (OSError, zipfile.BadZipFile):
+        return ["封面"]
+    found.sort(key=lambda item: item[0])
+    return [title for _, title in found] or ["封面"]
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        cleaned = line.strip()
+        if cleaned:
+            return cleaned[:80]
+    return ""
+
+
+def _write_placeholder_pptx(path: Path, title: str) -> None:
+    """Minimal valid PPTX so download/workbench have a file to point at."""
+    slide_title = (title or "演示文稿").strip()[:80] or "演示文稿"
+    presentation_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        "<p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/></p:sldIdLst>"
+        "<p:sldSz cx=\"12192000\" cy=\"6858000\"/>"
+        "<p:notesSz cx=\"6858000\" cy=\"9144000\"/>"
+        "</p:presentation>"
+    )
+    slide_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        "<p:cSld><p:spTree>"
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+        "<p:grpSpPr/>"
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+        "<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p>"
+        f"<a:r><a:t>{html.escape(slide_title)}</a:t></a:r>"
+        "</a:p></p:txBody></p:sp>"
+        "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/ppt/presentation.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+        '<Override PartName="/ppt/slides/slide1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        "</Types>"
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="ppt/presentation.xml"/>'
+        "</Relationships>"
+    )
+    pres_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" '
+        'Target="slides/slide1.xml"/>'
+        "</Relationships>"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        package.writestr("[Content_Types].xml", content_types)
+        package.writestr("_rels/.rels", root_rels)
+        package.writestr("ppt/presentation.xml", presentation_xml)
+        package.writestr("ppt/_rels/presentation.xml.rels", pres_rels)
+        package.writestr("ppt/slides/slide1.xml", slide_xml)
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _emit(on_event: OnEvent | None, event: Any) -> None:
+    if on_event is not None:
+        await on_event(event)
+
+
+def _usage_dict(usage: RsiUsage) -> dict[str, Any]:
+    return {
+        "tokens": {
+            "input": usage.tokens.input,
+            "output": usage.tokens.output,
+            "cache_hit": usage.tokens.cache_hit,
+        },
+        "cost_estimate": usage.cost_estimate,
+        "call_count": usage.call_count,
+    }
+
+
+def _usage_from_dict(raw: Any) -> RsiUsage | None:
+    if not isinstance(raw, dict):
+        return None
+    tokens = raw.get("tokens") if isinstance(raw.get("tokens"), dict) else {}
+    return RsiUsage(
+        tokens=RsiUsageTokens(
+            input=tokens.get("input"),
+            output=tokens.get("output"),
+            cache_hit=tokens.get("cache_hit"),
+        ),
+        cost_estimate=raw.get("cost_estimate"),
+        call_count=int(raw.get("call_count") or 0),
+    )
+
+
+def _artifact_dict(ref: ArtifactRef) -> dict[str, Any]:
+    return {
+        "artifact_id": ref.artifact_id,
+        "node_id": ref.node_id,
+        "name": ref.name,
+        "kind": ref.kind,
+        "path": ref.path,
+        "sha256": ref.sha256,
+        "download_url": ref.download_url,
+    }
+
+
+def _node_dict(node: RsiTreeNode) -> dict[str, Any]:
+    return {
+        "node_id": node.node_id,
+        "iteration": node.iteration,
+        "parent_id": node.parent_id,
+        "type": node.type,
+        "adopted": node.adopted,
+        "score": node.score,
+        "summary": node.summary,
+        "snapshot_artifact_id": node.snapshot_artifact_id,
+        "reason": node.reason,
+        "failure_class": node.failure_class,
+        "changes": [
+            {
+                "group": change.group,
+                "operation": change.operation,
+                "function": change.function,
+                "target": change.target,
+                "summary": change.summary,
+            }
+            for change in node.changes
+        ],
+        "extra": node.extra,
+    }
+
+
+def _node_from_dict(raw: dict[str, Any]) -> RsiTreeNode:
+    changes = []
+    for item in raw.get("changes") or []:
+        if not isinstance(item, dict):
+            continue
+        changes.append(
+            RsiChange(
+                group=str(item.get("group") or ""),
+                operation=str(item.get("operation") or ""),
+                function=item.get("function"),
+                target=item.get("target"),
+                summary=str(item.get("summary") or ""),
+            )
+        )
+    return RsiTreeNode(
+        node_id=str(raw.get("node_id") or ""),
+        iteration=int(raw.get("iteration", 0) or 0),
+        parent_id=raw.get("parent_id"),
+        type=str(raw.get("type") or "ROOT"),
+        adopted=bool(raw.get("adopted")),
+        score=raw.get("score"),
+        summary=raw.get("summary"),
+        snapshot_artifact_id=raw.get("snapshot_artifact_id"),
+        reason=raw.get("reason"),
+        failure_class=raw.get("failure_class"),
+        changes=changes,
+        extra=dict(raw.get("extra") or {}),
+    )
+
+
+__all__ = ["PresentationArtifactProvider"]

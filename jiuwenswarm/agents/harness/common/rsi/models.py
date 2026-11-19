@@ -48,6 +48,7 @@ class Scenario(str, Enum):
 class ArtifactType(str, Enum):
     PAPER = "PAPER"
     PROGRAM = "PROGRAM"
+    PRESENTATION = "PRESENTATION"
 
 
 class ArtifactKind(str, Enum):
@@ -180,6 +181,8 @@ class RsiTask:
             "max_iterations": self.max_iterations,
             "optimization_instruction": self.optimization_instruction,
             "artifact_path": self.artifact_path,
+            "template_path": (self.config or {}).get("template_path"),
+            "materials_path": (self.config or {}).get("materials_path"),
             # The URL may contain proxy credentials.  Return only whether a
             # task-scoped proxy was configured.
             "web_proxy_configured": bool((self.config or {}).get("web_proxy")),
@@ -200,6 +203,12 @@ class RsiTask:
             reason = self.failure_reason_text()
             if reason:
                 payload["failure_reason"] = reason
+        elif self.status == TaskStatus.PAUSED.value:
+            # Presentation Brief 追问等暂停原因，供前端弹窗展示。
+            results = (self.config or {}).get("results") or {}
+            pause_reason = failure_reason(results)
+            if pause_reason:
+                payload["failure_reason"] = pause_reason
         return payload
 
     def failure_reason_text(self) -> str | None:
