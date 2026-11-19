@@ -43,6 +43,10 @@ _METHOD_DISPATCH: dict[str, str] = {
     "rsi.harness.install": "harness_install",
     "rsi.harness.versions.list": "harness_versions_list",
     "rsi.harness.rollback": "harness_rollback",
+    "rsi.ppt.brief": "ppt_brief",
+    "rsi.ppt.generate": "ppt_generate",
+    "rsi.ppt.edit": "ppt_edit",
+    "rsi.ppt.flow": "ppt_flow",
 }
 
 
@@ -175,6 +179,26 @@ class RsiAgentServerHandlers:
 
     def _do_training_terminate(self, params: dict[str, Any]) -> dict[str, Any]:
         return self.context.task_service.terminate(params, worker=self.context.worker)
+
+    async def _do_ppt_brief(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_brief import chat_ppt_brief
+
+        return await chat_ppt_brief(params)
+
+    async def _do_ppt_generate(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_brief import generate_ppt_draft
+
+        return await generate_ppt_draft(params)
+
+    async def _do_ppt_edit(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_brief import edit_ppt_draft
+
+        return await edit_ppt_draft(params)
+
+    async def _do_ppt_flow(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.server.rsi.ppt_flow import run_ppt_flow
+
+        return await run_ppt_flow(params)
 
     def _do_report_get(self, params: dict[str, Any]) -> dict[str, Any]:
         return self.context.report_service.get(

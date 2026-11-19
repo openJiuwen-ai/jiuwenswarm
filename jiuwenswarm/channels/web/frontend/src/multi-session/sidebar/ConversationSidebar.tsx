@@ -891,20 +891,38 @@ export function ConversationSidebar({
   const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
 
   useEffect(() => {
-    for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId && (expandedProjectIds[projectId] ?? true)) {
-        void loadProjectSessions(projectId);
+    // 网关在同一条 WebSocket 上逐条处理。这里若一次性发出全部项目的请求，
+    // 后面的 rsi.task.list 会排几分钟，页面 15 秒就超时。改成等上一条回来再发下一条。
+    let cancelled = false;
+    const projectIds = projectIdSnapshot.split('\0').filter((projectId) => (
+      projectId && (expandedProjectIds[projectId] ?? true)
+    ));
+    void (async () => {
+      for (const projectId of projectIds) {
+        if (cancelled) return;
+        await loadProjectSessions(projectId);
       }
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
 
   // 拉每个项目的全部 cron 会话，供会话组按 cron_id 聚合（不依赖 job 列表）。
   useEffect(() => {
-    for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId && (expandedProjectIds[projectId] ?? true)) {
-        void loadProjectCronSessions(projectId);
+    let cancelled = false;
+    const projectIds = projectIdSnapshot.split('\0').filter((projectId) => (
+      projectId && (expandedProjectIds[projectId] ?? true)
+    ));
+    void (async () => {
+      for (const projectId of projectIds) {
+        if (cancelled) return;
+        await loadProjectCronSessions(projectId);
       }
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [expandedProjectIds, loadProjectCronSessions, projectIdSnapshot]);
 
   const projectByDir = useMemo(() => {
@@ -968,7 +986,7 @@ export function ConversationSidebar({
     } finally {
       // 置顶/取消置顶后刷新 cron 会话组，保证置顶会话实时回归/移除
       for (const projectId of projectIdSnapshot.split('\0')) {
-        if (projectId) void loadProjectCronSessions(projectId);
+        if (projectId) await loadProjectCronSessions(projectId);
       }
     }
   }
@@ -977,7 +995,7 @@ export function ConversationSidebar({
     await renameSession(sessionId, title);
     // 重命名后刷新 cron 会话组，保证标题立即更新
     for (const projectId of projectIdSnapshot.split('\0')) {
-      if (projectId) void loadProjectCronSessions(projectId);
+      if (projectId) await loadProjectCronSessions(projectId);
     }
   }
 

@@ -3815,6 +3815,10 @@
       "artifactTypeLabel": "产物类型",
       "subtypePaper": "论文",
       "subtypeProgram": "程序",
+      "subtypePpt": "PPT",
+      "pptHint": "只对话并生成 Brief，不进入优化。",
+      "pptStart": "开始对话",
+      "pptModelLabel": "对话模型",
       "optimizerModelLabel": "优化模型",
       "evaluationMethodLabel": "评测方法",
       "evaluationMethodAgent": "Agent评测",
@@ -3871,6 +3875,30 @@
       "presentationMaterialsLabel": "相关材料（可选，选择包含图片/文档等素材的文件夹）",
       "presentationMaterialsPlaceholder": "选择相关材料文件夹",
       "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。若后端暂不支持 PRESENTATION，将自动用基线 PPTX 进入本地模拟工作台。"
+    },
+    "pptChat": {
+      "title": "PPT Brief",
+      "back": "返回",
+      "empty": "可以只写主题，也可以附上素材、模板，或选择一份要修改的 pptx。新建的 Brief 确认后会开始生成初稿。",
+      "placeholder": "例如：给销售团队做一份新品发布，大约 10 页",
+      "send": "发送",
+      "waiting": "正在整理 Brief…",
+      "drafting": "正在根据 Brief 生成初稿…",
+      "editing": "正在根据 Brief 编辑…",
+      "draftReady": "初稿已生成",
+      "draftFailed": "初稿没有生成",
+      "addMaterial": "添加素材",
+      "addTemplateFile": "模板文件",
+      "addTemplateDir": "模板目录",
+      "addEditFile": "修改文件",
+      "removeFile": "移除",
+      "pickFailed": "没有拿到本机路径",
+      "kind": {
+        "material": "素材",
+        "template-file": "模板文件",
+        "template-dir": "模板目录",
+        "edit-file": "修改文件"
+      }
     },
     "configDialog": {
       "title": "配置信息",

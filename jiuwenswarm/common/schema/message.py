@@ -371,6 +371,10 @@ class ReqMethod(Enum):
     RSI_HARNESS_INSTALL = "rsi.harness.install"
     RSI_HARNESS_VERSIONS_LIST = "rsi.harness.versions.list"
     RSI_HARNESS_ROLLBACK = "rsi.harness.rollback"
+    RSI_PPT_BRIEF = "rsi.ppt.brief"
+    RSI_PPT_GENERATE = "rsi.ppt.generate"
+    RSI_PPT_EDIT = "rsi.ppt.edit"
+    RSI_PPT_FLOW = "rsi.ppt.flow"
     RSI_CAPABILITIES = "rsi.capabilities"
     # MCP Apps host bridge (io.modelcontextprotocol/ui)。
     MCP_APP_LIST_TOOLS = "mcp_app.list_tools"

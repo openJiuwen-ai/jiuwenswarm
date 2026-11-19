@@ -3815,6 +3815,10 @@
       "artifactTypeLabel": "Artifact type",
       "subtypePaper": "Paper",
       "subtypeProgram": "Program",
+      "subtypePpt": "PPT",
+      "pptHint": "Chat and return a brief. Optimization does not start.",
+      "pptStart": "Start chat",
+      "pptModelLabel": "Chat model",
       "optimizerModelLabel": "Optimizer model",
       "evaluationMethodLabel": "Evaluation method",
       "evaluationMethodAgent": "Agent evaluation",
@@ -3871,6 +3875,30 @@
       "presentationMaterialsLabel": "Related materials (optional; folder of images/docs)",
       "presentationMaterialsPlaceholder": "Select a related-materials folder",
       "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. If the backend does not accept PRESENTATION yet, a local simulation workbench opens from the baseline PPTX."
+    },
+    "pptChat": {
+      "title": "PPT Brief",
+      "back": "Back",
+      "empty": "Write a topic, attach sources or a template, or choose a pptx to modify. A confirmed brief for a new deck starts the first draft.",
+      "placeholder": "For example: a 10-page product launch for the sales team",
+      "send": "Send",
+      "waiting": "Preparing the brief…",
+      "drafting": "Creating the first draft from the brief…",
+      "editing": "Editing the deck from the brief…",
+      "draftReady": "Draft created",
+      "draftFailed": "Draft was not created",
+      "addMaterial": "Add materials",
+      "addTemplateFile": "Template file",
+      "addTemplateDir": "Template folder",
+      "addEditFile": "File to edit",
+      "removeFile": "Remove",
+      "pickFailed": "No local path was returned",
+      "kind": {
+        "material": "Material",
+        "template-file": "Template file",
+        "template-dir": "Template folder",
+        "edit-file": "File to edit"
+      }
     },
     "configDialog": {
       "title": "Configuration",

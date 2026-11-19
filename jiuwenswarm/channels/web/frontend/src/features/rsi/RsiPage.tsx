@@ -9,6 +9,7 @@ import { useRsiEvents } from './useRsiEvents';
 import { RsiRail } from './components/RsiRail';
 import { RsiDetail } from './components/RsiDetail';
 import { CreateExperimentDialog } from './components/CreateExperimentDialog';
+import { PptBriefChat } from './components/PptBriefChat';
 import { RsiIntroduction } from './components/RsiIntroduction';
 import type { RsiTaskListItem } from './types';
 import './styles/rsi.css';
@@ -32,6 +33,7 @@ export function RsiPage({ collapsed, onCollapse, openCreateNonce = 0 }: RsiPageP
   const upsertListItem = useRsiStore((s) => s.upsertListItem);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [pptModel, setPptModel] = useState<string | null>(null);
   // peek 内点击“新建实验” → 跳转实验页后自动打开创建对话框
   useEffect(() => {
     if (openCreateNonce > 0) {
@@ -71,9 +73,10 @@ export function RsiPage({ collapsed, onCollapse, openCreateNonce = 0 }: RsiPageP
   );
 
   const hasSelection = Boolean(selectedTaskId);
+  const showIntro = !hasSelection && !pptModel;
 
   return (
-    <div className={hasSelection ? 'rsi-page' : 'rsi-page rsi-page--intro'} data-testid="rsi-page">
+    <div className={showIntro ? 'rsi-page rsi-page--intro' : 'rsi-page'} data-testid="rsi-page">
       {list.length > 0 && (
         <RsiRail
           tasks={list}
@@ -88,15 +91,24 @@ export function RsiPage({ collapsed, onCollapse, openCreateNonce = 0 }: RsiPageP
         />
       )}
 
-      <div className={hasSelection ? 'rsi-detail' : 'rsi-detail rsi-detail--intro'} data-testid="rsi-detail">
-        {hasSelection ? (
+      <div className={showIntro ? 'rsi-detail rsi-detail--intro' : 'rsi-detail'} data-testid="rsi-detail">
+        {pptModel ? (
+          <PptBriefChat model={pptModel} onBack={() => setPptModel(null)} />
+        ) : hasSelection ? (
           <RsiDetail />
         ) : (
           <RsiIntroduction onCreate={() => setCreateOpen(true)} />
         )}
       </div>
 
-      <CreateExperimentDialog open={createOpen} onClose={() => setCreateOpen(false)} onCreated={handleCreated} />
+      <CreateExperimentDialog
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreated={handleCreated}
+        onOpenPpt={(model) => {
+          setPptModel(model);
+        }}
+      />
 
       {/* 列表错误兜底提示（不阻断页面） */}
       {listError && (
