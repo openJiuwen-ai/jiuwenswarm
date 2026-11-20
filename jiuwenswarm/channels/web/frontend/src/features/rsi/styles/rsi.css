@@ -2638,13 +2638,17 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   color: #1476ff;
 }
 
-/* 路径输入：输入框右侧浮动文件夹图标 */
+/* 路径输入：输入框右侧浮动文件夹图标；有值时可并排清除 */
 .rsi-create-dialog__path-input {
   position: relative;
 }
 
 .rsi-create-dialog__path-input .ui-input {
   padding-right: 36px;
+}
+
+.rsi-create-dialog__path-input--clearable .ui-input {
+  padding-right: 64px;
 }
 
 .rsi-create-dialog__path-btn {
@@ -2666,8 +2670,16 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   transition: color 0.12s ease;
 }
 
+.rsi-create-dialog__path-btn--clear {
+  right: 32px;
+}
+
 .rsi-create-dialog__path-btn:hover {
   color: #1476ff;
+}
+
+.rsi-create-dialog__path-btn--clear:hover {
+  color: #dc2626;
 }
 
 .rsi-create-dialog__label-tip {

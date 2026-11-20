@@ -3868,6 +3868,7 @@
       "subtypePresentation": "Presentation",
       "presentationInstructionLabel": "Optimization instruction (optional; one of instruction/baseline PPTX required)",
       "presentationInstructionPlaceholder": "Describe presentation goals, or upload a baseline PPTX",
+      "clearPath": "Clear",
       "presentationPptxLabel": "Baseline PPTX (optional; one of instruction/baseline PPTX required)",
       "presentationPptxPlaceholder": "Select a local .pptx file",
       "presentationTemplateLabel": "Template PPTX (optional; layout/style reference)",

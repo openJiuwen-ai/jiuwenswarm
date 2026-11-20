@@ -3868,6 +3868,7 @@
       "subtypePresentation": "演示文稿",
       "presentationInstructionLabel": "优化指令（可选，优化指令和基线 PPTX 必须上传一个）",
       "presentationInstructionPlaceholder": "描述演示文稿优化目标，或上传基线 PPTX",
+      "clearPath": "清除",
       "presentationPptxLabel": "基线 PPTX（可选，优化指令和基线 PPTX 必须上传一个）",
       "presentationPptxPlaceholder": "选择本地 .pptx 文件",
       "presentationTemplateLabel": "模板 PPTX（可选，用于版式/风格参考）",

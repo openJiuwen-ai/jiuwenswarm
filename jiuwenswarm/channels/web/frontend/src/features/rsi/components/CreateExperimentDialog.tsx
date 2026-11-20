@@ -606,6 +606,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
                 value={form.artifactPath}
                 placeholder={t('rsi.createDialog.presentationPptxPlaceholder')}
                 onPick={() => pickPath('artifact')}
+                onClear={() => update('artifactPath', '')}
                 icon="file"
               />
               {showErrors && validationErrors.presentation && <Err text={validationErrors.presentation} />}
@@ -615,6 +616,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
                 value={form.templatePath}
                 placeholder={t('rsi.createDialog.presentationTemplatePlaceholder')}
                 onPick={() => pickPath('template')}
+                onClear={() => update('templatePath', '')}
                 icon="file"
               />
             </Field>
@@ -623,6 +625,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
                 value={form.materialsPath}
                 placeholder={t('rsi.createDialog.presentationMaterialsPlaceholder')}
                 onPick={() => pickPath('materials')}
+                onClear={() => update('materialsPath', '')}
               />
             </Field>
           </>
@@ -811,16 +814,41 @@ function PathInput({
   value,
   placeholder,
   onPick,
+  onClear,
   icon = 'folder',
 }: {
   value: string;
   placeholder: string;
   onPick: () => void;
+  onClear?: () => void;
   icon?: 'file' | 'folder';
 }) {
+  const { t } = useTranslation();
+  const showClear = Boolean(onClear && value.trim());
   return (
-    <div className="rsi-create-dialog__path-input">
+    <div className={'rsi-create-dialog__path-input' + (showClear ? ' rsi-create-dialog__path-input--clearable' : '')}>
       <Input value={value} readOnly placeholder={placeholder} />
+      {showClear ? (
+        <button
+          type="button"
+          className="rsi-create-dialog__path-btn rsi-create-dialog__path-btn--clear"
+          onClick={onClear}
+          aria-label={t('rsi.createDialog.clearPath', { defaultValue: '清除' })}
+          title={t('rsi.createDialog.clearPath', { defaultValue: '清除' })}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            aria-hidden="true"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      ) : null}
       <button type="button" className="rsi-create-dialog__path-btn" onClick={onPick} aria-label="browse">
         {icon === 'file' ? (
           <svg
