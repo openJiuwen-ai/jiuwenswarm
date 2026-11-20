@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import json
@@ -116,12 +117,16 @@ class PresentationArtifactProvider:
                 flow_ws.mkdir(parents=True, exist_ok=True)
                 # Evaluation probes must use the same provider model id as generation;
                 # defaulting to gpt-5.5 with the task key causes 403 on model-scoped keys.
-                flow = await run_rounds(
-                    instruction,
-                    workspace=flow_ws,
+                flow = await _run_rounds_with_progress(
+                    run_dir,
+                    request,
+                    on_event,
+                    instruction=instruction,
+                    flow_ws=flow_ws,
                     rounds=max(1, int(request.max_iterations or 1)),
                     model=request.model,
                     model_name=resolve_model_name(request.model),
+                    run_rounds=run_rounds,
                 )
                 if flow.status == "WAIT_USER":
                     terminal_status = "paused"
@@ -296,6 +301,8 @@ class PresentationArtifactProvider:
         )
 
     def read_state(self, task_id: str) -> EngineState:
+        run_dir = self._run_dir(task_id)
+        _sync_live_metrics(run_dir)
         state = self._load_json(task_id, "presentation_state.json")
         if state is None:
             raise FileNotFoundError(f"presentation state not found: {task_id}")
@@ -314,6 +321,8 @@ class PresentationArtifactProvider:
         )
 
     def read_report(self, task_id: str) -> EngineReport:
+        run_dir = self._run_dir(task_id)
+        _sync_live_metrics(run_dir)
         report = self._load_json(task_id, "presentation_report.json")
         if report is None:
             raise FileNotFoundError(f"presentation report not found: {task_id}")
@@ -373,6 +382,185 @@ class PresentationArtifactProvider:
         path = self._run_dir(task_id) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _flow_result_metrics(run_dir: Path) -> dict[str, Any]:
+    """Pull best/baseline scores, iterations and cumulative tokens from ppt_flow."""
+    flow_path = run_dir / "ppt_flow" / "task.json"
+    flow: dict[str, Any] = {}
+    if flow_path.is_file():
+        try:
+            loaded = json.loads(flow_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                flow = loaded
+        except (OSError, json.JSONDecodeError):
+            flow = {}
+    versions = flow.get("versions") if isinstance(flow.get("versions"), dict) else {}
+    scores: list[tuple[str, float]] = []
+    for ppt_id, meta in versions.items():
+        if not isinstance(meta, dict):
+            continue
+        score = meta.get("score")
+        if isinstance(score, (int, float)):
+            scores.append((str(ppt_id), float(score)))
+
+    def _ppt_num(ppt_id: str) -> int:
+        match = re.search(r"(\d+)", ppt_id)
+        return int(match.group(1)) if match else 0
+
+    scores.sort(key=lambda item: _ppt_num(item[0]))
+    baseline = scores[0][1] if scores else None
+    best_id = str(flow.get("best_artifact_id") or "").strip()
+    best_score = None
+    if best_id:
+        for ppt_id, score in scores:
+            if ppt_id == best_id:
+                best_score = score
+                break
+    if best_score is None and scores:
+        best_score = max(item[1] for item in scores)
+    best_label = None
+    best_art = flow.get("best_artifact") if isinstance(flow.get("best_artifact"), dict) else None
+    if isinstance(best_art, dict):
+        best_label = str(best_art.get("version") or best_art.get("artifact_id") or "").strip() or None
+    if not best_label and best_id:
+        match = re.fullmatch(r"ppt-v(\d+)", best_id, flags=re.IGNORECASE)
+        best_label = f"V{match.group(1)}" if match else best_id
+    iteration = int(flow.get("current_iteration") or 0)
+    if iteration <= 0 and scores:
+        iteration = max(1, len(scores) - 1)
+    max_iterations = int(flow.get("max_iterations") or 0)
+    used_tokens = 0
+    budget = flow.get("budget") if isinstance(flow.get("budget"), dict) else {}
+    if isinstance(budget.get("used_tokens"), (int, float)):
+        used_tokens = int(budget["used_tokens"])
+    ledger = run_dir / "ppt_flow" / "budget" / "ledger.json"
+    if ledger.is_file():
+        try:
+            data = json.loads(ledger.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("used_tokens"), (int, float)):
+                # ledger 是累计用量；task.budget 可能被阶段重置，取较大值。
+                used_tokens = max(used_tokens, int(data["used_tokens"]))
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {
+        "baseline": baseline,
+        "best_score": best_score,
+        "best_label": best_label,
+        "best_ppt_id": best_id or (scores[0][0] if scores else None),
+        "iteration": iteration,
+        "max_iterations": max_iterations,
+        "used_tokens": used_tokens,
+    }
+
+
+def _usage_from_metrics(metrics: dict[str, Any]) -> RsiUsage:
+    return RsiUsage(
+        tokens=RsiUsageTokens(input=int(metrics.get("used_tokens") or 0), output=0, cache_hit=0),
+        cost_estimate=0.0,
+        call_count=0,
+    )
+
+
+def _sync_live_metrics(run_dir: Path) -> dict[str, Any]:
+    """Write latest ppt_flow tokens/scores into presentation_state/report for polling."""
+    metrics = _flow_result_metrics(run_dir)
+    usage = _usage_dict(_usage_from_metrics(metrics))
+    state_path = run_dir / "presentation_state.json"
+    report_path = run_dir / "presentation_report.json"
+    if state_path.is_file():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            state = {}
+        if isinstance(state, dict):
+            if metrics.get("best_score") is not None:
+                state["score"] = metrics.get("best_score")
+            if metrics.get("baseline") is not None:
+                state["baseline"] = metrics.get("baseline")
+            if int(metrics.get("iteration") or 0) > 0:
+                state["iteration"] = int(metrics["iteration"])
+            if int(metrics.get("max_iterations") or 0) > 0:
+                state["total_iterations"] = int(metrics["max_iterations"])
+            state["usage"] = usage
+            state["updated_at"] = _utcnow()
+            try:
+                state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+    if report_path.is_file():
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            report = {}
+        if isinstance(report, dict):
+            if metrics.get("best_score") is not None:
+                report["best_score"] = metrics.get("best_score")
+            if metrics.get("baseline") is not None:
+                report["baseline"] = metrics.get("baseline")
+            report["usage"] = usage
+            report_metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
+            report_metrics["iterations"] = int(metrics.get("iteration") or report_metrics.get("iterations") or 0)
+            report["metrics"] = report_metrics
+            try:
+                report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+    return metrics
+
+
+async def _run_rounds_with_progress(
+    run_dir: Path,
+    request: ArtifactEngineRequest,
+    on_event: OnEvent | None,
+    *,
+    instruction: str,
+    flow_ws: Path,
+    rounds: int,
+    model: Any,
+    model_name: str | None,
+    run_rounds: Any,
+) -> Any:
+    """Run ppt_opt rounds while periodically pushing token/score progress."""
+    stop = asyncio.Event()
+
+    async def _tick() -> None:
+        while not stop.is_set():
+            try:
+                metrics = _sync_live_metrics(run_dir)
+                await _emit(
+                    on_event,
+                    EventProgress(
+                        iteration=int(metrics.get("iteration") or 0),
+                        total_iterations=int(metrics.get("max_iterations") or request.max_iterations or 0),
+                        score=metrics.get("best_score"),
+                        baseline=metrics.get("baseline"),
+                        usage=_usage_from_metrics(metrics),
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - progress is best-effort
+                pass
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=3.0)
+            except asyncio.TimeoutError:
+                continue
+
+    ticker = asyncio.create_task(_tick())
+    try:
+        return await run_rounds(
+            instruction,
+            workspace=flow_ws,
+            rounds=rounds,
+            model=model,
+            model_name=model_name,
+        )
+    finally:
+        stop.set()
+        try:
+            await ticker
+        except Exception:  # noqa: BLE001
+            pass
+        _sync_live_metrics(run_dir)
 
 
 def _persist_pending(
@@ -449,26 +637,33 @@ async def _finalize(
     error_message: str | None,
     instruction: str,
 ) -> EngineResult:
-    usage = RsiUsage(
-        tokens=RsiUsageTokens(input=0, output=0, cache_hit=0),
-        cost_estimate=0.0,
-        call_count=0,
-    )
+    metrics = _sync_live_metrics(run_dir)
+    usage = _usage_from_metrics(metrics)
+    best_score = metrics.get("best_score")
+    baseline = metrics.get("baseline")
+    iteration = int(metrics.get("iteration") or (0 if str(artifact_id).endswith("v0") else 1))
+    total_iterations = int(metrics.get("max_iterations") or request.max_iterations or iteration)
+    best_label = str(metrics.get("best_label") or version_label)
+    preferred_artifact = artifact_id
+    best_ppt = str(metrics.get("best_ppt_id") or "").strip()
+    match = re.fullmatch(r"ppt-v(\d+)", best_ppt, flags=re.IGNORECASE)
+    if match:
+        preferred_artifact = f"art_v{match.group(1)}"
     slides = _slide_titles(str(deck_path) if deck_path else None) if deck_path else []
-    node_id = f"node-{artifact_id}"
+    node_id = f"node-{preferred_artifact}"
     root = RsiTreeNode(
         node_id=node_id,
-        iteration=0 if artifact_id.endswith("v0") else 1,
+        iteration=iteration,
         parent_id=None,
-        type="ROOT" if artifact_id.endswith("v0") else "ADOPTED",
+        type="ROOT" if preferred_artifact.endswith("v0") else "ADOPTED",
         adopted=True,
-        score=None,
+        score=best_score,
         summary=summary,
-        snapshot_artifact_id=artifact_id if deck_path else None,
+        snapshot_artifact_id=preferred_artifact if deck_path else None,
         reason=error_message,
         failure_class=error_code,
         changes=[],
-        extra={"presentation": {"version": version_label}},
+        extra={"presentation": {"version": best_label}},
     )
     refs: list[ArtifactRef] = []
     if deck_path is not None and deck_path.is_file():
@@ -555,9 +750,21 @@ async def _finalize(
             "best_node_id": node_id if refs else None,
             "usage": _usage_dict(usage),
             "artifact_index": [_artifact_dict(item) for item in refs],
-            "summary": {"slide_count": len(slides), "version": version_label, "message": error_message},
-            "best_score": None,
-            "baseline": None,
+            "summary": {
+                "slide_count": len(slides),
+                "version": best_label,
+                "message": error_message,
+                "best_artifact": best_label,
+            },
+            "best_score": best_score,
+            "baseline": baseline,
+            "metrics": {
+                "iterations": iteration,
+                "eval_passed": 0,
+                "eval_total": 0,
+                "pruned_count": None,
+                "best_artifact_id": preferred_artifact if refs else None,
+            },
         },
     )
     _write_json(
@@ -565,11 +772,11 @@ async def _finalize(
         {
             "task_id": request.task_id,
             "status": status,
-            "iteration": max(1, root.iteration),
-            "total_iterations": request.max_iterations,
+            "iteration": iteration,
+            "total_iterations": total_iterations,
             "best_node_id": node_id if refs else None,
-            "score": None,
-            "baseline": None,
+            "score": best_score,
+            "baseline": baseline,
             "usage": _usage_dict(usage),
             "updated_at": _utcnow(),
             "error_code": error_code,
@@ -583,9 +790,9 @@ async def _finalize(
                 node=root,
                 artifacts=[
                     {
-                        "artifact_id": artifact_id,
+                        "artifact_id": preferred_artifact,
                         "path": str(deck_path),
-                        "name": version_label,
+                        "name": best_label,
                         "kind": "artifact_package",
                     }
                 ],
@@ -594,10 +801,10 @@ async def _finalize(
     await _emit(
         on_event,
         EventProgress(
-            iteration=max(1, root.iteration),
-            total_iterations=request.max_iterations,
-            score=None,
-            baseline=None,
+            iteration=iteration,
+            total_iterations=total_iterations,
+            score=best_score,
+            baseline=baseline,
             usage=usage,
         ),
     )
