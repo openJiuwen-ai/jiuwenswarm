@@ -72,8 +72,9 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     question = str(workbench.get("question") or "").strip() or None
     wait_reason = str(workbench.get("wait_reason") or "").strip() or None
     brief_revision = int(workbench.get("brief_revision") or 0)
+    from jiuwenswarm.server.rsi.ppt_brief_confirmation import load_brief_snapshot
+    flow_task, brief = load_brief_snapshot(Path(task.run_dir).expanduser() / "ppt_flow")
     # Prefer live ppt_flow task snapshot when present.
-    flow_task = _load_flow_task(task)
     if flow_task and str(flow_task.get("status") or "") == "WAIT_USER":
         question = str(flow_task.get("question") or question or "").strip() or None
         wait_reason = str(flow_task.get("wait_reason") or wait_reason or "clarification").strip() or None
@@ -90,6 +91,14 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         "brief_question": question,
         "wait_reason": wait_reason,
         "brief_revision": brief_revision,
+        "brief": None if wait_reason == "brief_questions" else brief,
+        "brief_questions": [
+            {"id": item["id"], "title": item["title"], "options": [
+                {"id": option["id"], "label": option["label"], "description": option.get("description", "")}
+                for option in item.get("options", [])
+            ]}
+            for item in (flow_task or {}).get("brief_questions", [])
+        ] if wait_reason == "brief_questions" else [],
     }
 
 
@@ -107,9 +116,34 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         raise RsiBadRequest("当前任务没有待确认的 Brief")
     if str(flow_task.get("status") or "") != "WAIT_USER":
         raise RsiBadRequest("Brief 已确认或不在等待阶段")
-    revision = int(params.get("brief_revision") if params.get("brief_revision") is not None else flow_task.get("brief_revision") or 0)
+    if ("brief" in params or "question_answers" in params) and params.get("brief_revision") is None:
+        raise RsiBadRequest("请提供需求版本号")
+    try:
+        revision = int(params.get("brief_revision") if params.get("brief_revision") is not None else flow_task.get("brief_revision") or 0)
+    except (ValueError, TypeError) as exc:
+        raise RsiBadRequest("需求版本号无效") from exc
     wait_reason = str(flow_task.get("wait_reason") or "clarification").strip()
-    if wait_reason == "brief_confirmation":
+    if "question_answers" in params:
+        if not isinstance(params["question_answers"], dict):
+            raise RsiBadRequest("question_answers 必须是对象")
+        from openjiuwen.rsi.artifact_rsi.ppt_opt.brief.questionnaire import answer_questions
+        try:
+            updated = answer_questions(flow_ws, revision, params["question_answers"])
+        except ValueError as exc:
+            raise RsiBadRequest(str(exc)) from exc
+        workbench = _load_workbench(task) or {}
+        workbench.update(question=updated["question"], wait_reason=updated["wait_reason"],
+                         brief_revision=updated["brief_revision"])
+        _write_workbench(task, workbench)
+        return {"status": "PAUSED", "brief_revision": updated["brief_revision"]}
+    if wait_reason == "brief_questions":
+        raise RsiBadRequest("请先确认全部问题，再确认需求字段")
+    if isinstance(params.get("brief"), dict):
+        from jiuwenswarm.server.rsi.ppt_brief_confirmation import save_confirmed_brief
+        save_confirmed_brief(flow_ws, revision, params["brief"])
+    elif "brief" in params:
+        raise RsiBadRequest("brief 必须是对象")
+    elif wait_reason == "brief_confirmation":
         confirm_brief(flow_ws, revision)
     else:
         if not answer:

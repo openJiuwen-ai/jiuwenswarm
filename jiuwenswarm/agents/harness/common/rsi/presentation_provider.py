@@ -16,7 +16,7 @@ import shutil
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openjiuwen.rsi.artifact_rsi.request import ArtifactEngineRequest
 from openjiuwen.rsi.events import EventNode, EventProgress, EventStatus, OnEvent
@@ -32,6 +32,9 @@ from openjiuwen.rsi.schema import (
     RsiUsageTokens,
     TreeResponse,
 )
+
+if TYPE_CHECKING:
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.state import FlowConfig
 
 _SLIDE_XML = re.compile(r"(?:^|/)ppt/slides/slide(\d+)\.xml$")
 _TEXT = re.compile(r"<a:t[^>]*>(.*?)</a:t>")
@@ -111,6 +114,7 @@ class PresentationArtifactProvider:
         if instruction and request.model is not None:
             try:
                 from openjiuwen.rsi.artifact_rsi.ppt_opt.flow import resolve_model_name, run_rounds
+                from openjiuwen.rsi.artifact_rsi.ppt_opt.state import FlowConfig
                 from openjiuwen.rsi.artifact_rsi.ppt_opt.skill_adapter import resolve_artifact
 
                 flow_ws = run_dir / "ppt_flow"
@@ -127,6 +131,7 @@ class PresentationArtifactProvider:
                     model=request.model,
                     model_name=resolve_model_name(request.model),
                     run_rounds=run_rounds,
+                    config=FlowConfig(brief_questionnaire_enabled=True),
                 )
                 if flow.status == "WAIT_USER":
                     terminal_status = "paused"
@@ -520,6 +525,7 @@ async def _run_rounds_with_progress(
     model: Any,
     model_name: str | None,
     run_rounds: Any,
+    config: FlowConfig,
 ) -> Any:
     """Run ppt_opt rounds while periodically pushing token/score progress."""
     stop = asyncio.Event()
@@ -553,6 +559,7 @@ async def _run_rounds_with_progress(
             rounds=rounds,
             model=model,
             model_name=model_name,
+            config=config,
         )
     finally:
         stop.set()

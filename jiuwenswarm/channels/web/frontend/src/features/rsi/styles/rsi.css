@@ -3574,7 +3574,7 @@ dialog.rsi-brief-dialog {
   border: 0;
   padding: 0;
   border-radius: 16px;
-  max-width: min(520px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
   width: 100%;
   background: var(--color-bg-elevated, #fff);
   color: var(--color-text-primary);
@@ -3590,7 +3590,16 @@ dialog.rsi-brief-dialog::backdrop {
   flex-direction: column;
   gap: 12px;
   padding: 20px 22px 18px;
+  max-height: 86vh;
+  box-sizing: border-box;
 }
+
+.rsi-brief-dialog__body { overflow-y: auto; min-height: 0; padding: 0 2px; }
+.rsi-brief-dialog__field { margin: 14px 0; }
+.rsi-brief-dialog__options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.rsi-brief-dialog__counts { display: flex; flex-wrap: wrap; gap: 12px; border: 0; padding: 12px 0; }
+.rsi-brief-dialog__counts label { flex: 1 1 120px; }
+.rsi-brief-dialog__actions { flex-shrink: 0; }
 
 .rsi-brief-dialog__header h2 {
   margin: 0;
@@ -3625,7 +3634,7 @@ dialog.rsi-brief-dialog::backdrop {
   width: 100%;
   box-sizing: border-box;
   resize: vertical;
-  min-height: 96px;
+  min-height: 38px;
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--color-text-placeholder, #cbd5e1);
@@ -3650,3 +3659,11 @@ dialog.rsi-brief-dialog::backdrop {
   gap: 8px;
   margin-top: 4px;
 }
+
+textarea.rsi-brief-dialog__input { min-height: 84px; }
+.rsi-brief-questions__item { border: 0; border-bottom: 1px solid var(--color-text-placeholder); padding: 20px 0; margin: 0; }
+.rsi-brief-questions__item legend { padding: 0; font-weight: 500; }
+.rsi-brief-questions__option { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0; cursor: pointer; }
+.rsi-brief-questions__option input { margin-top: 3px; accent-color: var(--color-text-primary); }
+.rsi-brief-questions__option small { display: block; margin-top: 4px; color: var(--color-text-secondary); }
+.rsi-brief-dialog__actions--questions .rsi-btn--primary { flex: 1; border-radius: 20px; padding: 10px 16px; }

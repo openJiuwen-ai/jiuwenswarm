@@ -1,3 +1,4 @@
+import type { PptBrief, PptBriefQuestionItem } from '../../pptBriefForm';
 /**
  * Presentation RSI 工作台：缩略图 + 16:9 预览 + 版本条 + 右侧反馈。
  * P0：workbench.get / version 切换 / render 重试；反馈先本地录入列表（待 P1 RPC）。
@@ -42,6 +43,9 @@ interface WorkbenchState {
   downloadUrl: string | null;
   briefQuestion: string | null;
   briefRevision: number;
+  brief: PptBrief | null;
+  briefQuestions: PptBriefQuestionItem[];
+  waitReason: string | null;
   focusTarget: 'slide' | 'global' | null;
   notice: string | null;
   slideFeedback: PptFeedbackItem[];
@@ -100,6 +104,9 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         downloadUrl: payload.download_url ?? null,
         briefQuestion: payload.brief_question?.trim() || null,
         briefRevision: payload.brief_revision ?? 0,
+        brief: payload.brief ?? null,
+        briefQuestions: payload.brief_questions ?? [],
+        waitReason: payload.wait_reason ?? null,
       };
     }
     case 'load_err':
@@ -142,6 +149,9 @@ const initialState: WorkbenchState = {
   downloadUrl: null,
   briefQuestion: null,
   briefRevision: 0,
+  brief: null,
+  briefQuestions: [],
+  waitReason: null,
   focusTarget: null,
   notice: null,
   slideFeedback: [],
@@ -288,18 +298,19 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   }, [briefQuestionText, refresh, task.failure_reason, task.status, task.task_id]);
 
   const handleBriefSubmit = useCallback(
-    async (answer: string) => {
+    async (brief: PptBrief | null, revision: number, questionAnswers?: Record<string, string>) => {
       setBriefSubmitting(true);
       setBriefError(null);
       try {
         const res = await pptBriefAnswer({
           task_id: task.task_id,
-          answer,
-          brief_revision: state.briefRevision,
+          ...(brief ? { brief } : {}),
+          ...(questionAnswers ? { question_answers: questionAnswers } : {}),
+          brief_revision: revision,
         });
         patchTaskStatus(task.task_id, res.status as typeof task.status);
         setBriefOpen(false);
-        showNotice(t('rsi.pptWorkbench.briefSubmitted'));
+        showNotice(questionAnswers ? '选项已确认，请检查并确认需求字段' : t('rsi.pptWorkbench.briefSubmitted'));
         await refreshDetail(task.task_id);
         await refresh(undefined, true);
       } catch (error) {
@@ -478,9 +489,14 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
       <BriefConfirmDialog
         open={briefOpen && Boolean(briefQuestionText)}
         question={briefQuestionText || ''}
+        brief={state.brief}
+        questions={state.briefQuestions}
+        waitReason={state.waitReason}
+        onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(null, revision, answers)}
+        revision={state.briefRevision}
         submitting={briefSubmitting}
         error={briefError}
-        onSubmit={(answer) => void handleBriefSubmit(answer)}
+        onSubmit={(brief, revision) => void handleBriefSubmit(brief, revision)}
       />
     </div>
   );

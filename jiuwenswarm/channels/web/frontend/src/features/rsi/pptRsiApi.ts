@@ -1,3 +1,4 @@
+import type { PptBrief, PptBriefQuestionItem } from './pptBriefForm';
 /**
  * Presentation RSI API：workbench / version / render + HTTP URL helpers。
  * 后端未就绪或 `rsi_use_mock=true` 时回落静态 slides，保证 Workbench 布局可预览。
@@ -49,6 +50,8 @@ export interface PptWorkbenchResult {
   brief_question?: string | null;
   wait_reason?: string | null;
   brief_revision?: number;
+  brief?: PptBrief | null;
+  brief_questions?: PptBriefQuestionItem[];
 }
 
 export const PPT_RSI_EVENTS = {
@@ -241,6 +244,8 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
     brief_question: asNullableString(raw.brief_question ?? raw.question),
     wait_reason: asNullableString(raw.wait_reason),
     brief_revision: asNumber(raw.brief_revision, 0),
+    brief: asRecord(raw.brief) as unknown as PptBrief | null,
+    brief_questions: Array.isArray(raw.brief_questions) ? raw.brief_questions as PptBriefQuestionItem[] : [],
   };
 }
 
@@ -377,17 +382,21 @@ export async function pptWorkbenchRender(params: {
 
 export async function pptBriefAnswer(params: {
   task_id: string;
-  answer: string;
+  answer?: string;
+  brief?: PptBrief;
+  question_answers?: Record<string, string>;
   brief_revision?: number;
 }): Promise<{ status: string }> {
   if (isMockEnabled() || isPptLocalSimTask(params.task_id)) {
-    return { status: 'RUNNING' };
+    return { status: params.question_answers ? 'PAUSED' : 'RUNNING' };
   }
   const value = await webRequest<unknown>(
     METHOD.briefAnswer,
     withRsiSession({
       task_id: params.task_id,
       answer: params.answer,
+      ...(params.brief ? { brief: params.brief } : {}),
+      ...(params.question_answers ? { question_answers: params.question_answers } : {}),
       ...(params.brief_revision != null ? { brief_revision: params.brief_revision } : {}),
     }),
   );
