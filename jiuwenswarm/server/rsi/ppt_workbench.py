@@ -21,6 +21,13 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     # 优化中途/结束后：把 ppt_flow 全部版本（V0/V1/V2…）同步到工作台 tabs。
     workbench = _sync_flow_versions(task, workbench)
     workbench = _merge_live_flow_evaluation(task, workbench)
+    # 同步 token / 分数到 presentation_state，供优化结果条轮询展示。
+    try:
+        from jiuwenswarm.agents.harness.common.rsi.presentation_provider import _sync_live_metrics
+
+        _sync_live_metrics(Path(task.run_dir).expanduser())
+    except Exception:  # noqa: BLE001 - metrics sync is best-effort
+        pass
     requested = str(params.get("artifact_id") or "").strip()
     versions = [
         item for item in (workbench.get("versions") or []) if isinstance(item, dict)

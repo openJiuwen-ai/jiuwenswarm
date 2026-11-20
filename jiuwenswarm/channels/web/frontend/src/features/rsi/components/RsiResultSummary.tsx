@@ -26,9 +26,11 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
   const liveProgress = useRsiStore((s) => (s.selectedTaskId ? s.detail[s.selectedTaskId]?.liveProgress : null));
   const tree = useRsiStore((s) => s.detail[task.task_id]?.tree ?? null);
 
-  // 分数优先取运行时推送，回退 task.progress/report
-  const score = liveProgress?.score ?? task.progress?.score ?? report?.best_score ?? null;
-  const baseline = liveProgress?.baseline ?? task.progress?.baseline ?? report?.baseline ?? null;
+  // 分数优先取运行时推送，回退 task.progress/report；演示文稿运行中可能先有 workbench 分后有 progress。
+  const score =
+    liveProgress?.score ?? task.progress?.score ?? report?.best_score ?? null;
+  const baseline =
+    liveProgress?.baseline ?? task.progress?.baseline ?? report?.baseline ?? null;
   const gain = score != null && baseline != null && baseline > 0 ? (score - baseline) / baseline : null;
   const gainFmt = formatGain(gain);
   const bestArtifactId = task.best_artifact?.artifact_id ?? report?.best_artifact?.artifact_id ?? null;
@@ -62,11 +64,21 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
   const prunedCount = queued ? null : (report?.metrics.pruned_count ?? null);
   const iterations = queued
     ? null
-    : (liveProgress?.iteration ?? report?.metrics.iterations ?? task.progress?.iteration ?? null);
+    : (
+        // 演示文稿运行中 liveProgress 可能长期停在 0，需与 report/task 取较大值。
+        Math.max(
+          liveProgress?.iteration ?? 0,
+          report?.metrics.iterations ?? 0,
+          task.progress?.iteration ?? 0,
+        ) || null
+      );
+  const tokenUsageCandidates = [liveProgress?.usage, usage?.usage, task.usage].filter(Boolean);
   const tokenUsage =
-    task.status === 'RUNNING'
-      ? (liveProgress?.usage ?? usage?.usage ?? task.usage ?? null)
-      : (usage?.usage ?? task.usage ?? liveProgress?.usage ?? null);
+    tokenUsageCandidates.sort((a, b) => {
+      const totalA = (a?.tokens?.input ?? 0) + (a?.tokens?.output ?? 0);
+      const totalB = (b?.tokens?.input ?? 0) + (b?.tokens?.output ?? 0);
+      return totalB - totalA;
+    })[0] ?? null;
 
   // 指标列顺序：基线分数 → 用量 → 迭代次数 →（组合评测、剪枝，仅 harness/论文）
   const isProgram = task.artifact_type === 'PROGRAM';
