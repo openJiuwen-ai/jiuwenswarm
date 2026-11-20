@@ -33,7 +33,9 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         item for item in (workbench.get("versions") or []) if isinstance(item, dict)
     ]
     artifact_id = requested or str(workbench.get("artifact_id") or "art_v0").strip()
-    if versions and artifact_id not in {str(item.get("artifact_id") or "") for item in versions}:
+    known_ids = {str(item.get("artifact_id") or "") for item in versions}
+    # 仅在「未指定版本」且当前 id 已失效时回落到最新；显式请求的 V0 不能被悄悄改成 V2。
+    if versions and artifact_id not in known_ids and not requested:
         artifact_id = str(versions[-1].get("artifact_id") or artifact_id)
     session_id = str(params.get("session_id") or task.config.get("rsi_session_id") or "").strip()
     # 切换版本时按对应 deck 重新取页，避免 tabs 都指向同一份 slides。
