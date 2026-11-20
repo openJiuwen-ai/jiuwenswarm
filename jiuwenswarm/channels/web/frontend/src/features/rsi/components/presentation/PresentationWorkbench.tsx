@@ -152,6 +152,9 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   const { t } = useTranslation();
   const [state, dispatch] = useReducer(reducer, initialState);
   const noticeTimer = useRef<number | null>(null);
+  // 用户点过版本后钉住；RUNNING 轮询不得悄悄跳到最新 Vn。
+  const pinnedArtifactRef = useRef<string | null>(null);
+  const refreshSeqRef = useRef(0);
   const patchTaskStatus = useRsiStore((s) => s.patchTaskStatus);
   const refreshDetail = useRsiStore((s) => s.refreshDetail);
   const [briefOpen, setBriefOpen] = useState(false);
@@ -166,14 +169,31 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
   const refresh = useCallback(
     async (artifactId?: string, keepSlideIndex = true) => {
+      const requested = artifactId ?? pinnedArtifactRef.current ?? undefined;
+      const seq = ++refreshSeqRef.current;
       dispatch({ type: 'load_start' });
       try {
-        const result = await pptWorkbenchGet({
+        let result = await pptWorkbenchGet({
           task_id: task.task_id,
-          artifact_id: artifactId,
+          artifact_id: requested,
         });
+        if (seq !== refreshSeqRef.current) return;
+        const pinned = pinnedArtifactRef.current;
+        // 钉住版本时若服务端回落到最新版，按钉住 id 再拉一次，避免 V0→V2 跳动。
+        if (
+          pinned &&
+          result.artifact_id !== pinned &&
+          result.versions.some((item) => item.artifact_id === pinned)
+        ) {
+          result = await pptWorkbenchGet({
+            task_id: task.task_id,
+            artifact_id: pinned,
+          });
+          if (seq !== refreshSeqRef.current) return;
+        }
         dispatch({ type: 'load_ok', payload: result, keepSlideIndex });
       } catch (error) {
+        if (seq !== refreshSeqRef.current) return;
         dispatch({
           type: 'load_err',
           message: error instanceof Error ? error.message : String(error),
@@ -184,6 +204,8 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   );
 
   useEffect(() => {
+    pinnedArtifactRef.current = null;
+    refreshSeqRef.current += 1;
     void refresh(undefined, false);
     void pptVersionList(task.task_id)
       .then((versions) => dispatch({ type: 'set_versions', versions }))
@@ -193,7 +215,7 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   // 进入 PAUSED 后必须重拉 workbench：首次 get 常早于 WAIT_USER 写入 question。
   useEffect(() => {
     if (task.status !== 'PAUSED') return;
-    void refresh(undefined, true);
+    void refresh(pinnedArtifactRef.current ?? undefined, true);
   }, [refresh, task.status, task.task_id]);
 
   // 优化过程中轮询 workbench，及时展示初稿预览与评估分数。
@@ -203,7 +225,8 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
     let timer = 0;
     const tick = async () => {
       try {
-        await refresh(undefined, true);
+        // 已钉住则继续看当前 tab；未钉住才跟随最新产物。
+        await refresh(pinnedArtifactRef.current ?? undefined, true);
       } finally {
         if (!cancelled) timer = window.setTimeout(tick, 4000);
       }
@@ -219,10 +242,11 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
     (event: { task_id: string; artifact_id?: string; status: PptRenderStatus }) => {
       dispatch({ type: 'set_render', status: event.status });
       if (event.status === 'ready' || event.status === 'failed') {
-        void refresh(event.artifact_id ?? (state.artifactId || undefined), true);
+        const pinned = pinnedArtifactRef.current;
+        void refresh(pinned ?? event.artifact_id ?? undefined, true);
       }
     },
-    [refresh, state.artifactId],
+    [refresh],
   );
 
   usePptRsiEvents(true, task.task_id, onRenderEvent);
@@ -303,9 +327,13 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
     }
     return {
       total_score: versionScore,
-      content: fromVersion?.content ?? null,
-      visual: fromVersion?.visual ?? null,
-      story: fromVersion?.story ?? null,
+      instruction_following:
+        fromVersion?.instruction_following ?? fromVersion?.content ?? base?.instruction_following ?? null,
+      presentation_quality:
+        fromVersion?.presentation_quality ?? fromVersion?.visual ?? base?.presentation_quality ?? null,
+      content: fromVersion?.content ?? fromVersion?.instruction_following ?? base?.content ?? null,
+      visual: fromVersion?.visual ?? fromVersion?.presentation_quality ?? base?.visual ?? null,
+      story: fromVersion?.story ?? base?.story ?? null,
     };
   }, [activeVersion?.evaluation_summary, activeVersion?.score, state.evaluation]);
 
@@ -330,6 +358,7 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
   const handleVersionSelect = useCallback(
     (version: PptVersionInfo) => {
+      pinnedArtifactRef.current = version.artifact_id;
       void refresh(version.artifact_id, true);
       showNotice(version.label ?? version.version);
     },
