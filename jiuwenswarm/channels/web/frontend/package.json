@@ -7,6 +7,7 @@
     "dev": "vite",
     "test:request-timeout": "node --test tests/requestTimeout.test.mjs",
     "build": "tsc && vite build",
+    "test:ppt-brief": "esbuild src/features/rsi/pptBriefForm.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/ppt-brief/pptBriefForm.mjs && node --test tests/pptBriefForm.test.mjs",
     "build:prod": "tsc && vite build --mode production",
     "build:customer": "tsc && VITE_LOGIN_AUTH_SIMULATE=false vite build",
     "test:rsi-harness-preview": "node --test tests/rsiHarnessPreview.test.mjs",
