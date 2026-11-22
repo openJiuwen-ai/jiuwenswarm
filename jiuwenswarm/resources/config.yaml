@@ -140,6 +140,19 @@ auto_memory_enabled: false
 # 每个服务都可以设置 dir、level、max_bytes 和 backup_count。共写文件使用落盘目录所属服务的配置。
 # Runtime SDK 的 runtime.log 由各自的 gateway、server、worker 段配置。
 # SDK 与普通日志使用同一套服务目录。
+
+# 外部渠道输出分级（BUG-1 外发噪音治理）
+# 仅约束外部 IM 渠道（channels 名单内）的运行事件外发量，web/desktop 交互面不受影响。
+# verbosity：
+#   final（默认）= 仅最终回复、失败上报、待你确认的交互（ask_user/审批/确认）外发；
+#   progress     = 额外放行过程事件（流式输出、工具调用、子代理动态等）；
+#   verbose      = 全量外发（调试用）。
+# channels：受管辖的渠道 id 名单；名单外渠道（如 web、__cron__）永不收敛。
+# 环境变量 JIUWENSWARM_OUTPUT_VERBOSITY 可运行期覆盖 verbosity（非法值忽略）。
+output:
+  external:
+    verbosity: final
+    channels: [feishu, dingtalk, welink]
 logging:
   level: INFO          # 日志文件的默认最低级别
   console_level: INFO  # JiuwenSwarm 控制台的最低级别，可用 LOG_LEVEL 覆盖
