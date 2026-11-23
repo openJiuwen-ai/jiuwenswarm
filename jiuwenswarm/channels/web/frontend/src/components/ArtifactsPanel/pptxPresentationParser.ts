@@ -843,6 +843,7 @@ function parseText(node: XmlNode, theme: Theme): PresentationText {
   const paragraphs = direct<XmlNode[]>(child(node, 'p', true)).map(paragraph => parseParagraph(paragraph, listStyle, theme, fontScale, lineSpacingReduction));
   const vertical = attr(bodyProperties, 'vert');
   const anchor = attr(bodyProperties, 'anchor');
+  const wrap = attr(bodyProperties, 'wrap');
   const fonts = parseFontFamilies([defaultRun], theme, '');
   return {
     paragraphs,
@@ -855,6 +856,7 @@ function parseText(node: XmlNode, theme: Theme): PresentationText {
     vertical: vertical === 'vert' || vertical === 'vert270' || vertical === 'eaVert',
     verticalReverse: vertical === 'vert270',
     anchor: anchor === 'ctr' || anchor === 'b' ? (anchor === 'ctr' ? 'middle' : 'bottom') : 'top',
+    wrap: wrap === 'none' ? 'none' : wrap === 'square' ? 'square' : undefined,
     autoFit: normalAutofit ? 'shrink' : shapeAutofit ? 'resize' : noAutofit ? 'none' : undefined,
     ...fonts,
     fontSize: parseFontSize([defaultRun], fontScale),
