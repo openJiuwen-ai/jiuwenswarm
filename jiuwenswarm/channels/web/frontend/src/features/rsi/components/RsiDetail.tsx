@@ -3,7 +3,7 @@
  * PRESENTATION 走 PresentationWorkbench；其余保持 ResultSummary + 过程树画布。
  * 详情数据来自 rsiStore，按 selectedTaskId 取。组件挂载时自动拉取详情。
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRsiStore } from '../rsiStore';
 import { visibleRsiTree } from '../rsiPresentation';
@@ -22,10 +22,23 @@ export function RsiDetail() {
   const detailLoading = useRsiStore((s) => s.detailLoading);
   const refreshDetail = useRsiStore((s) => s.refreshDetail);
   const list = useRsiStore((s) => s.list);
+  const liveProgress = useRsiStore((s) =>
+    s.selectedTaskId ? s.detail[s.selectedTaskId]?.liveProgress : null,
+  );
 
   const [configOpen, setConfigOpen] = useState(false);
   const [artifactSource, setArtifactSource] = useState<RsiArtifactSource | null>(null);
   const [artifactTitle, setArtifactTitle] = useState('RSI 产物');
+  // 演示文稿：与工作台顶栏同逻辑，Brief/大纲阶段先藏优化结果条。
+  const [pptArtifactReady, setPptArtifactReady] = useState(false);
+
+  useEffect(() => {
+    setPptArtifactReady(false);
+  }, [selectedTaskId]);
+
+  const handlePptArtifactReadyChange = useCallback((ready: boolean) => {
+    setPptArtifactReady(ready);
+  }, []);
 
   useEffect(() => {
     if (selectedTaskId) void refreshDetail(selectedTaskId);
@@ -59,6 +72,10 @@ export function RsiDetail() {
   const createdAt = listItem?.created_at ?? null;
   const tree = visibleRsiTree(detail.tree, detail.task.artifact_type);
   const isPresentation = detail.task.artifact_type === 'PRESENTATION';
+  const hasPresentationScore =
+    (liveProgress?.score ?? detail.task.progress?.score ?? detail.report?.best_score) != null;
+  // Brief/大纲阶段藏条；有分数或可预览/下载的 PPT 后再展开（与顶栏下载同信号）。
+  const showResultSummary = !isPresentation || pptArtifactReady || hasPresentationScore;
   // 列表里的名称作兜底，避免详情接口偶发缺 name 时标题变成空白/两点。
   const headerTask =
     detail.task.name?.trim()
@@ -80,18 +97,23 @@ export function RsiDetail() {
         }}
       />
       <div className={'rsi-stage' + (isPresentation ? ' rsi-stage--presentation' : '')}>
-        <RsiResultSummary
-          task={detail.task}
-          report={detail.report}
-          usage={detail.usage}
-          onOpenArtifact={(source, title) => {
-            if (!selectedTaskId) return;
-            setArtifactTitle(title);
-            setArtifactSource(source);
-          }}
-        />
+        {showResultSummary ? (
+          <RsiResultSummary
+            task={detail.task}
+            report={detail.report}
+            usage={detail.usage}
+            onOpenArtifact={(source, title) => {
+              if (!selectedTaskId) return;
+              setArtifactTitle(title);
+              setArtifactSource(source);
+            }}
+          />
+        ) : null}
         {isPresentation ? (
-          <PresentationWorkbench task={detail.task} />
+          <PresentationWorkbench
+            task={detail.task}
+            onArtifactReadyChange={handlePptArtifactReadyChange}
+          />
         ) : (
           <RsiCanvasArea task={detail.task} tree={tree} />
         )}

@@ -76,6 +76,11 @@ function formatSeconds(total: number): string {
   return `${Math.max(0, total)} s`;
 }
 
+function thinkingPreview(text: string, max = 72): string {
+  const first = text.split('\n').map(line => line.trim()).find(Boolean) || '';
+  return first.length > max ? `${first.slice(0, max)}…` : first;
+}
+
 export function BriefConfirmDialog({
   open,
   question,
@@ -103,7 +108,8 @@ export function BriefConfirmDialog({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [customEditing, setCustomEditing] = useState<Record<string, boolean>>({});
-  const [thinkingOpen, setThinkingOpen] = useState(true);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const wasInsightPending = useRef(false);
   const [uiStage, setUiStage] = useState<InsightUiStage>('questions');
   const [outline, setOutline] = useState<PptOutlineMock | null>(null);
   const [outlineBuilding, setOutlineBuilding] = useState(false);
@@ -141,7 +147,7 @@ export function BriefConfirmDialog({
     setAnswers(Object.fromEntries(nextQuestions.map(item => [item.id, item.options[0]?.id ?? ''])));
     setCustomDrafts({});
     setCustomEditing({});
-    setThinkingOpen(true);
+    setThinkingOpen(false);
     setUiStage('questions');
     setOutline(null);
     setOutlineBuilding(false);
@@ -188,6 +194,19 @@ export function BriefConfirmDialog({
 
   useEffect(() => () => clearOutlineTimer(), []);
 
+  // 思考中自动展开；结束后默认收起，避免长文案挤占问卷。
+  useEffect(() => {
+    if (insightPending) {
+      wasInsightPending.current = true;
+      setThinkingOpen(true);
+      return;
+    }
+    if (wasInsightPending.current) {
+      wasInsightPending.current = false;
+      setThinkingOpen(false);
+    }
+  }, [insightPending]);
+
   const enterOutlineStage = () => {
     clearOutlineTimer();
     setUiStage('outline');
@@ -197,6 +216,7 @@ export function BriefConfirmDialog({
     outlineTimerRef.current = window.setTimeout(() => {
       setOutline(buildMockOutline(requirement, questions, answers));
       setOutlineBuilding(false);
+      setThinkingOpen(false);
       outlineTimerRef.current = null;
     }, 700);
   };
@@ -409,6 +429,9 @@ export function BriefConfirmDialog({
                       <span className={`rsi-brief-insight__chevron${thinkingOpen ? ' is-open' : ''}`} aria-hidden="true" />
                       <span>{insightPending ? '思考中…' : '思考完成'}</span>
                     </button>
+                    {!thinkingOpen && !insightPending && (
+                      <p className="rsi-brief-insight__thinking-preview">{thinkingPreview(insightText)}</p>
+                    )}
                     {thinkingOpen && (
                       <div className="rsi-brief-insight__thinking-panel">
                         <pre className="rsi-brief-insight__thinking-text">{insightText}</pre>
@@ -440,6 +463,11 @@ export function BriefConfirmDialog({
                       <span className={`rsi-brief-insight__chevron${thinkingOpen ? ' is-open' : ''}`} aria-hidden="true" />
                       <span>{outlineBuilding ? '思考中…' : '思考完成'}</span>
                     </button>
+                    {!thinkingOpen && !outlineBuilding && (
+                      <p className="rsi-brief-insight__thinking-preview">
+                        {thinkingPreview(outline?.thinking || '已完成大纲框架梳理。')}
+                      </p>
+                    )}
                     {thinkingOpen && (
                       <div className="rsi-brief-insight__thinking-panel">
                         <pre className="rsi-brief-insight__thinking-text">
