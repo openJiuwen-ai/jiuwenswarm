@@ -23,7 +23,7 @@ def test_run_ppt_flow_returns_the_round_summary(monkeypatch: pytest.MonkeyPatch,
     class _Brief:
         @staticmethod
         def model_dump() -> dict[str, str]:
-            return {"input_kind": "topic", "topic": "季度会", "status": "confirmed"}
+            return {"topic": "季度会"}
 
     class _Result:
         status = "STOPPED"
@@ -115,8 +115,8 @@ def test_run_ppt_flow_queues_a_clarification_reply(monkeypatch: pytest.MonkeyPat
 
         return _Result()
 
-    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.controller.revise_brief", _revise)
-    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.state.load_task", lambda root: json.loads((root / "task.json").read_text(encoding="utf-8")))
+    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.flow.controller.revise_brief", _revise)
+    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state.load_task", lambda root: json.loads((root / "task.json").read_text(encoding="utf-8")))
     monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.flow.run_rounds", _run)
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.rsi.model_resolver.RsiModelConfigResolver.build_model",
@@ -176,10 +176,10 @@ def test_run_ppt_flow_confirms_the_displayed_brief(monkeypatch: pytest.MonkeyPat
 
         return _Result()
 
-    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.controller.confirm_brief", _confirm)
-    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.controller.revise_brief", _revise)
+    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.flow.controller.confirm_brief", _confirm)
+    monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.flow.controller.revise_brief", _revise)
     monkeypatch.setattr(
-        "openjiuwen.rsi.artifact_rsi.ppt_opt.state.load_task",
+        "openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state.load_task",
         lambda root: json.loads((root / "task.json").read_text(encoding="utf-8")),
     )
     monkeypatch.setattr("openjiuwen.rsi.artifact_rsi.ppt_opt.flow.run_rounds", _run)

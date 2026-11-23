@@ -25,7 +25,7 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
         raise RsiBadRequest("model 必填")
 
     from openjiuwen.rsi.artifact_rsi.ppt_opt.flow import run_rounds
-    from openjiuwen.rsi.artifact_rsi.ppt_opt.skill_adapter import resolve_artifact
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.versions import resolve_artifact
 
     model = RsiModelConfigResolver().build_model(model_ref)
     workspace = _draft_workspace(conversation_id)
@@ -62,8 +62,8 @@ def _queue_reply(workspace: Path, message: str) -> None:
     """Apply a confirmation or a revision before the waiting task is resumed."""
     if not (workspace / "task.json").is_file():
         return
-    from openjiuwen.rsi.artifact_rsi.ppt_opt.controller import confirm_brief, revise_brief
-    from openjiuwen.rsi.artifact_rsi.ppt_opt.state import load_task
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.controller import confirm_brief, revise_brief
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import load_task
 
     task = load_task(workspace)
     if task.get("status") != "WAIT_USER":

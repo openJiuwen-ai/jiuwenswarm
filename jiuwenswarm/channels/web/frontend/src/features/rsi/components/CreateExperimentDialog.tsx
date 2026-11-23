@@ -66,7 +66,6 @@ interface CreateExperimentDialogProps {
   open: boolean;
   onClose: () => void;
   onCreated: (item: RsiTaskListItem) => void;
-  onOpenPpt: (model: string) => void;
 }
 
 type Branch = 'HARNESS' | 'PAPER' | 'PROGRAM' | 'PRESENTATION';
@@ -107,10 +106,9 @@ function defaultForm(): FormState {
   };
 }
 
-export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: CreateExperimentDialogProps) {
+export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExperimentDialogProps) {
   const { t } = useTranslation();
   const [form, setForm] = useState<FormState>(defaultForm);
-  const [pptChat, setPptChat] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -122,10 +120,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
   // Reactive validation: recomputes on every form field change.
   const validationErrors = useMemo((): Record<string, string> => {
     const e: Record<string, string> = {};
-    if (pptChat) {
-      if (!form.optimizer) e.optimizer = t('rsi.createDialog.validation.optimizerRequired');
-      return e;
-    }
     if (!form.name.trim()) e.name = t('rsi.createDialog.validation.nameRequired');
     if (branch === 'HARNESS' && !form.datasetFile) e.dataset = t('rsi.createDialog.validation.datasetRequired');
     if (!form.optimizer) e.optimizer = t('rsi.createDialog.validation.optimizerRequired');
@@ -140,7 +134,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
       e.program = t('rsi.createDialog.validation.programRequired');
     }
     return e;
-  }, [form, branch, pptChat, t]);
+  }, [form, branch, t]);
 
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const isArtifact = form.scenario === 'ARTIFACT';
@@ -183,7 +177,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
       setDatasetValid(null);
       setShowErrors(false);
       setSubmitError('');
-      setPptChat(false);
     }
   }, [open]);
 
@@ -191,7 +184,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
   const switchScenario = useCallback((s: RsiScenario) => {
     setDatasetValid(null);
     setShowErrors(false);
-    setPptChat(false);
     setForm((f) => {
       if (s === 'HARNESS')
         return {
@@ -212,7 +204,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
   // 切换产物子类型（论文 / 程序 / 演示文稿）
   const switchArtifactType = useCallback((at: RsiArtifactType) => {
     setShowErrors(false);
-    setPptChat(false);
     setForm((f) => {
       if (at === 'PAPER') {
         return {
@@ -286,12 +277,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
   const handleSubmit = useCallback(async () => {
     setShowErrors(true);
     setSubmitError('');
-    if (pptChat) {
-      if (!form.optimizer) return;
-      onOpenPpt(form.optimizer);
-      onClose();
-      return;
-    }
     if (hasValidationErrors) return;
     setSubmitting(true);
     try {
@@ -372,10 +357,10 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
     } finally {
       setSubmitting(false);
     }
-  }, [form, branch, pptChat, hasValidationErrors, onCreated, onClose, onOpenPpt]);
+  }, [form, branch, hasValidationErrors, onCreated, onClose]);
 
   // 程序优化无"最大迭代轮次"字段（样式概要明确）
-  const showMaxIterations = branch !== 'PROGRAM' && !pptChat;
+  const showMaxIterations = branch !== 'PROGRAM';
 
   return (
     <dialog
@@ -397,14 +382,14 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
           </button>
         </div>
 
-        {form.artifactType === 'PROGRAM' && !pptChat && (
+        {form.artifactType === 'PROGRAM' && (
           <div className="rsi-create-dialog__info-bar">
             <TipIcon className="w-3.5 h-3.5 shrink-0" />
             <span>{t('rsi.createDialog.infoBar')}</span>
           </div>
         )}
 
-        {branch === 'PAPER' && !pptChat && (
+        {branch === 'PAPER' && (
           <div className="rsi-create-dialog__info-bar">
             <TipIcon className="w-3.5 h-3.5 shrink-0" />
             <span>{t('rsi.createDialog.paperInfoBar')}</span>
@@ -419,7 +404,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
         )}
 
         {/* 基础字段 */}
-        {!pptChat && (
         <Field label={t('rsi.createDialog.nameLabel')}>
           <Input
             value={form.name}
@@ -429,7 +413,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
           />
           {showErrors && validationErrors.name && <Err text={validationErrors.name} />}
         </Field>
-        )}
 
         <Field label={t('rsi.createDialog.typeLabel')}>
           <div className="rsi-create-dialog__type-row">
@@ -450,40 +433,30 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
           <Field label={t('rsi.createDialog.artifactSubtypeLabel')}>
             <div className="rsi-create-dialog__type-row">
               <BranchButton
-                active={!pptChat && form.artifactType === 'PAPER'}
+                active={form.artifactType === 'PAPER'}
                 onClick={() => switchArtifactType('PAPER')}
                 label={t('rsi.createDialog.subtypePaper')}
               />
               <BranchButton
-                active={!pptChat && form.artifactType === 'PROGRAM'}
+                active={form.artifactType === 'PROGRAM'}
                 onClick={() => switchArtifactType('PROGRAM')}
                 label={t('rsi.createDialog.subtypeProgram')}
               />
               <BranchButton
-                active={!pptChat && form.artifactType === 'PRESENTATION'}
+                active={form.artifactType === 'PRESENTATION'}
                 onClick={() => switchArtifactType('PRESENTATION')}
                 label={t('rsi.createDialog.subtypePresentation')}
-              />
-              <BranchButton
-                active={pptChat}
-                onClick={() => {
-                  setShowErrors(false);
-                  setPptChat(true);
-                }}
-                label={t('rsi.createDialog.subtypePpt')}
               />
             </div>
           </Field>
         )}
 
-        <Field label={t(pptChat ? 'rsi.createDialog.pptModelLabel' : 'rsi.createDialog.optimizerModelLabel')}>
+        <Field label={t('rsi.createDialog.optimizerModelLabel')}>
           <ModelSelect value={form.optimizer} onChange={(v) => update('optimizer', v)} />
           {showErrors && validationErrors.optimizer && <Err text={validationErrors.optimizer} />}
         </Field>
 
-        {pptChat && <p className="rsi-create-dialog__ppt-hint">{t('rsi.createDialog.pptHint')}</p>}
-
-        {branch === 'HARNESS' && !pptChat && (
+        {branch === 'HARNESS' && (
           <Field label={t('rsi.createDialog.testerModelLabel')}>
             <ModelSelect value={form.tester} onChange={(v) => update('tester', v)} />
             {showErrors && validationErrors.tester && <Err text={validationErrors.tester} />}
@@ -541,7 +514,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
           </Field>
         )}
 
-        {branch === 'PAPER' && !pptChat && (
+        {branch === 'PAPER' && (
           <>
             <Field label={t('rsi.createDialog.optimizationInstructionLabel')}>
               <textarea
@@ -577,7 +550,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
           </>
         )}
 
-        {branch === 'PROGRAM' && !pptChat && (
+        {branch === 'PROGRAM' && (
           <>
             <Field label={t('rsi.createDialog.programLabel')}>
               <PathInput
@@ -649,7 +622,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated, onOpenPpt }: 
             onClick={handleSubmit}
             disabled={submitting}
           >
-            {pptChat ? t('rsi.createDialog.pptStart') : t('rsi.createDialog.submit')}
+            {t('rsi.createDialog.submit')}
           </button>
         </div>
       </div>

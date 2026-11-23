@@ -1,38 +1,48 @@
 /**
- * Brief 确认弹窗：意图洞察问卷 →（前端 Mock）大纲构建 → 提交生成。
+ * Brief 确认弹窗：意图问卷 → 服务端大纲 → 服务端内容 → 生成。
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { briefToForm, formToBrief, type BriefForm, type PptBrief, type PptBriefQuestionItem } from '../../pptBriefForm';
-import { buildMockOutline, type PptOutlineMock } from '../../pptOutlineMock';
+import type { PptBriefQuestionItem } from '../../pptBriefForm';
+import type { PptContentPage, PptOutlineSlide } from '../../pptRsiApi';
 
 const CUSTOM_PREFIX = 'custom:';
-type InsightUiStage = 'questions' | 'outline';
 
 interface BriefConfirmDialogProps {
   open: boolean;
-  question: string;
-  brief: PptBrief | null;
   revision: number;
   waitReason?: string | null;
   questions?: PptBriefQuestionItem[];
+  outline?: PptOutlineSlide[] | null;
+  contentPages?: PptContentPage[] | null;
   requirement?: string | null;
   /** 问卷尚未返回：展示意图洞察思考态。 */
   insightPending?: boolean;
   /** 嵌入工作台主区，不使用 modal 弹窗。 */
   embedded?: boolean;
-  onQuestionsSubmit?: (answers: Record<string, string>, revision: number) => void;
+  onQuestionsSubmit?: (answers: Record<string, string | string[]>, revision: number) => void;
+  onOutlineSubmit?: (slides: PptOutlineSlide[], revision: number) => void;
+  onContentSubmit?: (pages: PptContentPage[], revision: number) => void;
   submitting?: boolean;
   error?: string | null;
-  onSubmit: (brief: PptBrief, revision: number) => void;
   onClose?: () => void;
 }
 
-function isCustomAnswer(value: string | undefined): boolean {
-  return Boolean(value?.startsWith(CUSTOM_PREFIX));
+function questionKind(item: PptBriefQuestionItem): 'single' | 'multiple' | 'text' {
+  return item.kind === 'multiple' || item.kind === 'text' ? item.kind : 'single';
 }
 
-function customTextOf(value: string | undefined): string {
-  return isCustomAnswer(value) ? value!.slice(CUSTOM_PREFIX.length) : '';
+function defaultAnswer(item: PptBriefQuestionItem): string | string[] {
+  if (questionKind(item) === 'text') return '';
+  const first = item.options[0]?.id ?? '';
+  return questionKind(item) === 'multiple' ? (first ? [first] : []) : first;
+}
+
+function isCustomAnswer(value: string | string[] | undefined): boolean {
+  return typeof value === 'string' && value.startsWith(CUSTOM_PREFIX);
+}
+
+function customTextOf(value: string | string[] | undefined): string {
+  return isCustomAnswer(value) && typeof value === 'string' ? value.slice(CUSTOM_PREFIX.length) : '';
 }
 
 function customActionLabel(title: string): string {
@@ -76,81 +86,52 @@ function formatSeconds(total: number): string {
   return `${Math.max(0, total)} s`;
 }
 
-function thinkingPreview(text: string, max = 72): string {
-  const first = text.split('\n').map(line => line.trim()).find(Boolean) || '';
-  return first.length > max ? `${first.slice(0, max)}…` : first;
-}
-
 export function BriefConfirmDialog({
   open,
-  question,
-  brief,
   revision,
   waitReason,
   questions = [],
+  outline = null,
+  contentPages = null,
   requirement = null,
   insightPending = false,
   embedded = false,
   onQuestionsSubmit,
+  onOutlineSubmit,
+  onContentSubmit,
   submitting = false,
   error = null,
-  onSubmit,
   onClose,
 }: BriefConfirmDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [form, setForm] = useState<BriefForm>(() => briefToForm(brief));
   const [formRevision, setFormRevision] = useState(revision);
-  const [validationError, setValidationError] = useState('');
   const wasOpen = useRef(false);
   const previousStage = useRef(waitReason);
   const questionStage = waitReason === "brief_questions" || insightPending;
-  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const outlineStage = waitReason === "outline";
+  const contentStage = waitReason === "content";
+  const guidedStage = questionStage || outlineStage || contentStage;
+  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [customEditing, setCustomEditing] = useState<Record<string, boolean>>({});
-  const [thinkingOpen, setThinkingOpen] = useState(false);
-  const wasInsightPending = useRef(false);
-  const [uiStage, setUiStage] = useState<InsightUiStage>('questions');
-  const [outline, setOutline] = useState<PptOutlineMock | null>(null);
-  const [outlineBuilding, setOutlineBuilding] = useState(false);
+  const [thinkingOpen, setThinkingOpen] = useState(true);
+  const [outlineDraft, setOutlineDraft] = useState<PptOutlineSlide[]>([]);
+  const [contentDraft, setContentDraft] = useState<PptContentPage[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const openedAtRef = useRef<number | null>(null);
-  const outlineTimerRef = useRef<number | null>(null);
   const stale = formRevision !== revision;
   const insightText = useMemo(
     () => buildInsightText(questions, requirement, insightPending),
     [questions, requirement, insightPending],
   );
-  const outlineStage = questionStage && uiStage === 'outline';
-  const setField = (key: keyof BriefForm, value: string) => {
-    setForm(current => ({ ...current, [key]: value }));
-    setValidationError('');
-  };
-  const fields: { key: keyof BriefForm; label: string; multiline?: boolean; options?: string[] }[] = [
-    { key: 'topic', label: '主题' },
-    { key: 'audience', label: '目标受众', options: ['管理层', '客户', '技术人员', '公众'] },
-    { key: 'presentation_purpose', label: '演示目的', options: ['汇报', '介绍', '培训', '提案'] },
-    { key: 'material_paths', label: '素材或模板文件（每行一个绝对路径）', multiline: true },
-    { key: 'hard_requirements', label: '必须满足的要求（每行一条）', multiline: true },
-    { key: 'visual_requirements', label: '视觉风格要求', multiline: true, options: ['简洁商务', '科技', '学术'] },
-  ];
-
-  const clearOutlineTimer = () => {
-    if (outlineTimerRef.current != null) {
-      window.clearTimeout(outlineTimerRef.current);
-      outlineTimerRef.current = null;
-    }
-  };
-
   const resetQuestionState = (nextQuestions: PptBriefQuestionItem[]) => {
-    clearOutlineTimer();
-    setAnswers(Object.fromEntries(nextQuestions.map(item => [item.id, item.options[0]?.id ?? ''])));
+    setAnswers(Object.fromEntries(nextQuestions.map(item => [item.id, defaultAnswer(item)])));
     setCustomDrafts({});
     setCustomEditing({});
-    setThinkingOpen(false);
-    setUiStage('questions');
-    setOutline(null);
-    setOutlineBuilding(false);
+    setThinkingOpen(true);
+    setOutlineDraft(outline ?? []);
+    setContentDraft(contentPages ?? []);
   };
 
   useLayoutEffect(() => {
@@ -169,19 +150,15 @@ export function BriefConfirmDialog({
 
   useEffect(() => {
     if (open && (!wasOpen.current || previousStage.current !== waitReason)) {
-      setForm(briefToForm(brief));
       setFormRevision(revision);
       resetQuestionState(questions);
-      setValidationError('');
       openedAtRef.current = Date.now();
       setElapsedSec(0);
-      const root = embedded ? panelRef.current : dialogRef.current;
-      root?.querySelector<HTMLInputElement>('#brief-topic')?.focus({ preventScroll: true });
     }
     if (!open) openedAtRef.current = null;
     wasOpen.current = open;
     previousStage.current = waitReason;
-  }, [open, brief, revision, waitReason, questions, embedded]);
+  }, [open, revision, waitReason, questions, outline, contentPages]);
 
   useEffect(() => {
     if (!open || !questionStage) return;
@@ -192,49 +169,31 @@ export function BriefConfirmDialog({
     return () => window.clearInterval(timer);
   }, [open, questionStage]);
 
-  useEffect(() => () => clearOutlineTimer(), []);
-
-  // 思考中自动展开；结束后默认收起，避免长文案挤占问卷。
-  useEffect(() => {
-    if (insightPending) {
-      wasInsightPending.current = true;
-      setThinkingOpen(true);
-      return;
-    }
-    if (wasInsightPending.current) {
-      wasInsightPending.current = false;
-      setThinkingOpen(false);
-    }
-  }, [insightPending]);
-
-  const enterOutlineStage = () => {
-    clearOutlineTimer();
-    setUiStage('outline');
-    setOutline(null);
-    setOutlineBuilding(true);
-    setThinkingOpen(true);
-    outlineTimerRef.current = window.setTimeout(() => {
-      setOutline(buildMockOutline(requirement, questions, answers));
-      setOutlineBuilding(false);
-      setThinkingOpen(false);
-      outlineTimerRef.current = null;
-    }, 700);
+  const updateOutlineSlide = (index: number, patch: Partial<Pick<PptOutlineSlide, 'title' | 'description'>>) => {
+    setOutlineDraft(current => current.map(slide => (
+      slide.index === index ? { ...slide, ...patch } : slide
+    )));
   };
 
-  const updateOutlineSlide = (index: number, patch: Partial<Pick<PptOutlineMock['slides'][number], 'title' | 'description'>>) => {
-    setOutline(current => {
-      if (!current) return current;
-      return {
-        ...current,
-        slides: current.slides.map(slide => (
-          slide.index === index ? { ...slide, ...patch } : slide
-        )),
-      };
-    });
+  const updateContentPage = (index: number, patch: Partial<Pick<PptContentPage, 'title' | 'body'>>) => {
+    setContentDraft(current => current.map(page => (
+      page.index === index ? { ...page, ...patch } : page
+    )));
   };
 
   const selectOption = (questionId: string, optionId: string) => {
     setAnswers(current => ({ ...current, [questionId]: optionId }));
+    setCustomEditing(current => ({ ...current, [questionId]: false }));
+  };
+
+  const toggleOption = (questionId: string, optionId: string) => {
+    setAnswers(current => {
+      const selected = Array.isArray(current[questionId]) ? current[questionId] : [];
+      const next = selected.includes(optionId)
+        ? selected.filter(id => id !== optionId)
+        : [...selected, optionId];
+      return { ...current, [questionId]: next };
+    });
     setCustomEditing(current => ({ ...current, [questionId]: false }));
   };
 
@@ -247,9 +206,19 @@ export function BriefConfirmDialog({
 
   const questionsReady = !insightPending && questions.every(item => {
     const value = answers[item.id];
-    if (!value) return false;
+    const kind = questionKind(item);
+    if (kind === 'text') {
+      const text = typeof value === 'string' ? value.trim() : '';
+      return item.required ? Boolean(text) : true;
+    }
+    if (kind === 'multiple') {
+      if (isCustomAnswer(value)) return Boolean(customTextOf(value).trim());
+      const selected = Array.isArray(value) ? value : [];
+      return item.required ? selected.length > 0 : true;
+    }
+    if (!value || Array.isArray(value)) return !item.required;
     if (isCustomAnswer(value)) return Boolean(customTextOf(value).trim());
-    return item.options.some(option => option.id === value);
+    return item.options.some(option => option.id === value) || !item.required;
   });
 
   const renderQuestionPills = () => (
@@ -265,15 +234,34 @@ export function BriefConfirmDialog({
       )}
       {!insightPending && questions.map((item, index) => {
         const answer = answers[item.id] ?? '';
+        const kind = questionKind(item);
         const customSelected = isCustomAnswer(answer);
         const customLabel = customTextOf(answer);
         const editing = Boolean(customEditing[item.id]);
+        if (kind === 'text') {
+          const text = typeof answer === 'string' ? answer : '';
+          return (
+            <fieldset key={item.id} className="rsi-brief-questions__item">
+              <legend>{index + 1}. {item.title}{item.required ? '' : '（可选）'}</legend>
+              <input
+                className="rsi-brief-dialog__input"
+                value={text}
+                disabled={submitting}
+                placeholder={item.required ? '请填写' : '可留空'}
+                onChange={event => setAnswers(current => ({ ...current, [item.id]: event.target.value }))}
+              />
+            </fieldset>
+          );
+        }
+        const multiple = kind === 'multiple';
         return (
           <fieldset key={item.id} className="rsi-brief-questions__item">
-            <legend>{index + 1}. {item.title}</legend>
-            <div className="rsi-brief-questions__pills" role="radiogroup" aria-label={item.title}>
+            <legend>{index + 1}. {item.title}{multiple ? '（可多选）' : ''}{item.required ? '' : '（可选）'}</legend>
+            <div className="rsi-brief-questions__pills" role={multiple ? 'group' : 'radiogroup'} aria-label={item.title}>
               {item.options.map(option => {
-                const selected = answer === option.id;
+                const selected = multiple
+                  ? Array.isArray(answer) && answer.includes(option.id)
+                  : answer === option.id;
                 const pillText = option.description
                   ? `${option.label} (${option.description})`
                   : option.label;
@@ -281,11 +269,11 @@ export function BriefConfirmDialog({
                   <button
                     key={option.id}
                     type="button"
-                    role="radio"
+                    role={multiple ? 'checkbox' : 'radio'}
                     aria-checked={selected}
                     className={`rsi-brief-questions__pill${selected ? ' is-selected' : ''}`}
                     disabled={submitting}
-                    onClick={() => selectOption(item.id, option.id)}
+                    onClick={() => (multiple ? toggleOption(item.id, option.id) : selectOption(item.id, option.id))}
                   >
                     <span className="rsi-brief-questions__pill-radio" aria-hidden="true" />
                     <span className="rsi-brief-questions__pill-text">{pillText}</span>
@@ -350,7 +338,7 @@ export function BriefConfirmDialog({
                   disabled={submitting}
                   onClick={() => {
                     setCustomEditing(current => ({ ...current, [item.id]: false }));
-                    if (!customSelected && item.options[0]) selectOption(item.id, item.options[0].id);
+                    if (!customSelected && !multiple && item.options[0]) selectOption(item.id, item.options[0].id);
                   }}
                 >
                   取消
@@ -363,7 +351,7 @@ export function BriefConfirmDialog({
     </div>
   );
 
-  const badgeLabel = (badge: PptOutlineMock['slides'][number]['badge']) => {
+  const badgeLabel = (badge: PptOutlineSlide['badge']) => {
     if (badge === 'cover') return '封面';
     if (badge === 'closing') return '致谢';
     return null;
@@ -372,27 +360,26 @@ export function BriefConfirmDialog({
   if (!open) return null;
 
   const shellClass = embedded
-    ? `rsi-brief-panel${questionStage ? ' rsi-brief-panel--insight' : ''}`
-    : `rsi-brief-dialog${questionStage ? ' rsi-brief-dialog--insight' : ''}`;
+    ? `rsi-brief-panel${guidedStage ? ' rsi-brief-panel--insight' : ''}`
+    : `rsi-brief-dialog${guidedStage ? ' rsi-brief-dialog--insight' : ''}`;
 
   const formBody = (
       <form className="rsi-brief-dialog__inner" onSubmit={event => {
         event.preventDefault();
-        if (submitting || stale || insightPending || outlineBuilding) return;
-        try {
-          if (questionStage && uiStage === 'questions') {
-            enterOutlineStage();
-            return;
-          }
-          if (questionStage && uiStage === 'outline') {
-            onQuestionsSubmit?.(answers, formRevision);
-            return;
-          }
-          onSubmit(formToBrief(form), formRevision);
+        if (submitting || stale || insightPending) return;
+        if (questionStage) {
+          onQuestionsSubmit?.(answers, formRevision);
+          return;
         }
-        catch (err) { setValidationError(err instanceof Error ? err.message : String(err)); }
+        if (outlineStage) {
+          onOutlineSubmit?.(outlineDraft, formRevision);
+          return;
+        }
+        if (contentStage) {
+          onContentSubmit?.(contentDraft, formRevision);
+        }
       }}>
-        {questionStage ? (
+        {guidedStage ? (
           <>
             <div className="rsi-brief-insight__top">
               <div className="rsi-brief-insight__brand">
@@ -404,10 +391,10 @@ export function BriefConfirmDialog({
                 </span>
                 <div>
                   <h2 id="rsi-brief-title" className="rsi-brief-insight__title">
-                    {outlineStage ? '大纲构建' : '意图洞察'}
+                    {contentStage ? '内容填充' : outlineStage ? '大纲构建' : '意图洞察'}
                   </h2>
                   <p className="rsi-brief-insight__subtitle">
-                    {outlineStage ? '梳理逻辑结构，搭建内容框架' : '洞察用户指令，锁定核心目标'}
+                    {contentStage ? '补全并精简每一页要讲的话' : outlineStage ? '梳理逻辑结构，搭建内容框架' : '洞察用户指令，锁定核心目标'}
                   </p>
                 </div>
               </div>
@@ -417,7 +404,7 @@ export function BriefConfirmDialog({
             </div>
 
             <div className="rsi-brief-dialog__body rsi-brief-insight__body">
-              {!outlineStage ? (
+              {questionStage ? (
                 <>
                   <section className="rsi-brief-insight__thinking">
                     <button
@@ -429,9 +416,6 @@ export function BriefConfirmDialog({
                       <span className={`rsi-brief-insight__chevron${thinkingOpen ? ' is-open' : ''}`} aria-hidden="true" />
                       <span>{insightPending ? '思考中…' : '思考完成'}</span>
                     </button>
-                    {!thinkingOpen && !insightPending && (
-                      <p className="rsi-brief-insight__thinking-preview">{thinkingPreview(insightText)}</p>
-                    )}
                     {thinkingOpen && (
                       <div className="rsi-brief-insight__thinking-panel">
                         <pre className="rsi-brief-insight__thinking-text">{insightText}</pre>
@@ -461,19 +445,14 @@ export function BriefConfirmDialog({
                       onClick={() => setThinkingOpen(current => !current)}
                     >
                       <span className={`rsi-brief-insight__chevron${thinkingOpen ? ' is-open' : ''}`} aria-hidden="true" />
-                      <span>{outlineBuilding ? '思考中…' : '思考完成'}</span>
+                      <span>思考完成</span>
                     </button>
-                    {!thinkingOpen && !outlineBuilding && (
-                      <p className="rsi-brief-insight__thinking-preview">
-                        {thinkingPreview(outline?.thinking || '已完成大纲框架梳理。')}
-                      </p>
-                    )}
                     {thinkingOpen && (
                       <div className="rsi-brief-insight__thinking-panel">
                         <pre className="rsi-brief-insight__thinking-text">
-                          {outlineBuilding
-                            ? '正在根据已确认意图梳理页序与叙事节奏，生成可讲解的大纲框架…'
-                            : (outline?.thinking || '')}
+                          {contentStage
+                            ? '内容已按大纲写好。可以改标题，也可以把正文改短。确认后开始生成页面。'
+                            : '大纲已检索并整理。可以改标题和摘要，确认后开始写每一页的内容。'}
                         </pre>
                       </div>
                     )}
@@ -486,18 +465,11 @@ export function BriefConfirmDialog({
                           <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/>
                         </svg>
                       </span>
-                      {outlineBuilding ? '大纲构建中' : '大纲已完成'}
-                      <span className="rsi-brief-outline__mock-tag">Mock</span>
+                      {contentStage ? '内容已完成' : '大纲已完成'}
                     </h3>
-                    {outlineBuilding && (
-                      <div className="rsi-brief-insight__pending" aria-live="polite">
-                        <span className="rsi-brief-insight__spinner" aria-hidden="true" />
-                        <p>正在生成大纲卡片…</p>
-                      </div>
-                    )}
-                    {!outlineBuilding && outline && (
+                    {outlineStage && (
                       <ol className="rsi-brief-outline__list">
-                        {outline.slides.map(slide => {
+                        {outlineDraft.map(slide => {
                           const badge = badgeLabel(slide.badge);
                           const indexLabel = String(slide.index).padStart(2, '0');
                           return (
@@ -523,9 +495,46 @@ export function BriefConfirmDialog({
                                 className="rsi-brief-outline__desc-input"
                                 value={slide.description}
                                 disabled={submitting}
-                                rows={1}
+                                rows={2}
                                 aria-label={`第 ${slide.index} 页说明`}
                                 onChange={event => updateOutlineSlide(slide.index, { description: event.target.value })}
+                              />
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                    {contentStage && (
+                      <ol className="rsi-brief-outline__list">
+                        {contentDraft.map(page => {
+                          const badge = badgeLabel(page.badge);
+                          const indexLabel = String(page.index).padStart(2, '0');
+                          return (
+                            <li key={page.index} className="rsi-brief-outline__card">
+                              <div className="rsi-brief-outline__card-top">
+                                <label className="rsi-brief-outline__title-row">
+                                  <span className="rsi-brief-outline__index-prefix">{indexLabel}</span>
+                                  <input
+                                    className="rsi-brief-outline__title-input"
+                                    value={page.title}
+                                    disabled={submitting}
+                                    aria-label={`第 ${page.index} 页标题`}
+                                    onChange={event => updateContentPage(page.index, { title: event.target.value })}
+                                  />
+                                </label>
+                                {badge && (
+                                  <span className={`rsi-brief-outline__badge rsi-brief-outline__badge--${page.badge}`}>
+                                    {badge}
+                                  </span>
+                                )}
+                              </div>
+                              <textarea
+                                className="rsi-brief-outline__desc-input"
+                                value={page.body}
+                                disabled={submitting}
+                                rows={4}
+                                aria-label={`第 ${page.index} 页正文`}
+                                onChange={event => updateContentPage(page.index, { body: event.target.value })}
                               />
                             </li>
                           );
@@ -538,31 +547,16 @@ export function BriefConfirmDialog({
 
               {stale && <div role="alert" className="rsi-brief-dialog__error">需求版本已更新，当前编辑已保留。请先加载最新版本。
                 <button type="button" className="rsi-btn" disabled={submitting} onClick={() => {
-                  setForm(briefToForm(brief)); setFormRevision(revision); setValidationError('');
+                  setFormRevision(revision);
                   resetQuestionState(questions);
                 }}>加载最新版本</button>
               </div>}
-              {(error || validationError) && <div role="alert" className="rsi-brief-dialog__error">{error || validationError}</div>}
+              {error && <div role="alert" className="rsi-brief-dialog__error">{error}</div>}
             </div>
 
             <div className="rsi-brief-insight__footer">
               <p className="rsi-brief-insight__disclaimer">内容由 AI 生成，请仔细甄别</p>
               <div className="rsi-brief-insight__footer-actions">
-                {outlineStage && (
-                  <button
-                    type="button"
-                    className="rsi-btn"
-                    disabled={submitting || outlineBuilding}
-                    onClick={() => {
-                      clearOutlineTimer();
-                      setUiStage('questions');
-                      setOutline(null);
-                      setOutlineBuilding(false);
-                    }}
-                  >
-                    上一步
-                  </button>
-                )}
                 <button
                   type="submit"
                   className="rsi-btn rsi-btn--primary rsi-brief-insight__next"
@@ -570,93 +564,25 @@ export function BriefConfirmDialog({
                     submitting
                     || stale
                     || insightPending
-                    || outlineBuilding
-                    || (uiStage === 'questions' && !questionsReady)
-                    || (uiStage === 'outline' && (!outline || outline.slides.some(slide => !slide.title.trim())))
+                    || (questionStage && !questionsReady)
+                    || (outlineStage && (!outlineDraft.length || outlineDraft.some(slide => !slide.title.trim())))
+                    || (contentStage && (!contentDraft.length || contentDraft.some(page => !page.title.trim())))
                   }
                 >
                   {submitting
                     ? '正在保存…'
                     : insightPending
                       ? '分析中…'
-                      : outlineBuilding
-                        ? '构建中…'
+                      : contentStage
+                        ? '确认并生成'
                         : outlineStage
-                          ? '确认并生成'
+                          ? '确认大纲'
                           : '下一步'}
                 </button>
               </div>
             </div>
           </>
-        ) : (
-          <>
-            <div className="rsi-brief-dialog__header">
-              <h2 id="rsi-brief-title">确认优化目标</h2>
-              <p className="rsi-brief-dialog__hint">第二步：请检查需求字段，确认后开始生成。</p>
-            </div>
-            <div className="rsi-brief-dialog__body">
-              <p className="rsi-brief-dialog__hint">请确认或修改已解析的需求。只有主题必填，其他字段留空表示未指定。</p>
-              {question && <div className="rsi-brief-dialog__question">{question}</div>}
-              {fields.map(({ key, label, multiline, options }) => (
-                <div key={key} className="rsi-brief-dialog__field">
-                  <label className="rsi-brief-dialog__label" htmlFor={`brief-${key}`}>{label}{key === 'topic' ? ' *' : '（可选）'}</label>
-                  {multiline ? (
-                    <textarea id={`brief-${key}`} className="rsi-brief-dialog__input" rows={3} value={form[key]} disabled={submitting}
-                      placeholder="未指定" onChange={event => setField(key, event.target.value)} />
-                  ) : (
-                    <input id={`brief-${key}`} className="rsi-brief-dialog__input" value={form[key]} disabled={submitting}
-                      required={key === 'topic'} autoFocus={key === 'topic'} placeholder="未指定" onChange={event => setField(key, event.target.value)} />
-                  )}
-                  {options && <div className="rsi-brief-dialog__options">{options.map(option => (
-                    <button key={option} type="button" className="rsi-btn" disabled={submitting} onClick={() => setField(key, option)}>{option}</button>
-                  ))}</div>}
-                </div>
-              ))}
-              <fieldset className="rsi-brief-dialog__counts"><legend>幻灯片页数（可选）</legend>
-                {(['target', 'min', 'max'] as const).map((key, index) => (
-                  <label key={key}>{['目标页数', '最少页数', '最多页数'][index]}
-                    <input type="number" min={1} step={1} className="rsi-brief-dialog__input" value={form[key]} disabled={submitting}
-                      placeholder="未指定" onChange={event => setField(key, event.target.value)} />
-                  </label>
-                ))}
-              </fieldset>
-              <details><summary>高级设置</summary>
-                <label className="rsi-brief-dialog__label" htmlFor="brief-kind">输入方式（可选）</label>
-                <select id="brief-kind" className="rsi-brief-dialog__input" value={form.input_kind} disabled={submitting}
-                  onChange={event => setField('input_kind', event.target.value)}>
-                  <option value="topic">按主题生成</option><option value="material">基于素材生成</option><option value="template">基于模板生成</option>
-                </select>
-                {form.input_kind === 'template' && <>
-                  <label className="rsi-brief-dialog__label" htmlFor="brief-template">模板策略（可选）</label>
-                  <select id="brief-template" className="rsi-brief-dialog__input" value={form.template_branch} disabled={submitting}
-                    onChange={event => setField('template_branch', event.target.value)}>
-                    <option value="">自动适配</option><option value="fill">填充模板</option><option value="preset">预设模板</option>
-                    <option value="adapt">适配模板</option><option value="fill-direct">直接填充</option>
-                  </select>
-                  <label className="rsi-brief-dialog__label" htmlFor="brief-template-reason">模板选择说明（可选）</label>
-                  <textarea id="brief-template-reason" className="rsi-brief-dialog__input" value={form.template_reason} disabled={submitting}
-                    onChange={event => setField('template_reason', event.target.value)} />
-                </>}
-                {brief?.source_pptx && <p>已有源文件：{brief.source_pptx}</p>}
-                <p className="rsi-brief-dialog__hint">当前状态：待用户确认；需求版本：{formRevision}</p>
-              </details>
-              {!form.material_paths.trim() && <p className="rsi-brief-dialog__hint">未指定素材或模板，将按主题生成。</p>}
-              {stale && <div role="alert" className="rsi-brief-dialog__error">需求版本已更新，当前编辑已保留。请先加载最新版本。
-                <button type="button" className="rsi-btn" disabled={submitting} onClick={() => {
-                  setForm(briefToForm(brief)); setFormRevision(revision); setValidationError('');
-                  resetQuestionState(questions);
-                }}>加载最新版本</button>
-              </div>}
-              {(error || validationError) && <div role="alert" className="rsi-brief-dialog__error">{error || validationError}</div>}
-            </div>
-            <div className="rsi-brief-dialog__actions">
-              {onClose && <button type="button" className="rsi-btn" disabled={submitting} onClick={onClose}>取消</button>}
-              <button type="submit" className="rsi-btn rsi-btn--primary" disabled={submitting || stale || !form.topic.trim()}>
-                {submitting ? '正在保存…' : '确认并继续'}
-              </button>
-            </div>
-          </>
-        )}
+        ) : null}
       </form>
   );
 

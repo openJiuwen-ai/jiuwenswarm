@@ -54,6 +54,22 @@ export interface PptWorkbenchResult {
   brief_questions?: PptBriefQuestionItem[];
   /** 问卷阶段展示「思考」摘要用的原始优化指令。 */
   requirement?: string | null;
+  outline?: PptOutlineSlide[] | null;
+  content_pages?: PptContentPage[] | null;
+}
+
+export interface PptOutlineSlide {
+  index: number;
+  title: string;
+  description: string;
+  badge?: 'cover' | 'closing' | null;
+}
+
+export interface PptContentPage {
+  index: number;
+  title: string;
+  body: string;
+  badge?: 'cover' | 'closing' | null;
 }
 
 export const PPT_RSI_EVENTS = {
@@ -249,6 +265,8 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
     brief: asRecord(raw.brief) as unknown as PptBrief | null,
     brief_questions: Array.isArray(raw.brief_questions) ? raw.brief_questions as PptBriefQuestionItem[] : [],
     requirement: asNullableString(raw.requirement),
+    outline: Array.isArray(raw.outline) ? raw.outline as PptOutlineSlide[] : null,
+    content_pages: Array.isArray(raw.content_pages) ? raw.content_pages as PptContentPage[] : null,
   };
 }
 
@@ -386,8 +404,9 @@ export async function pptWorkbenchRender(params: {
 export async function pptBriefAnswer(params: {
   task_id: string;
   answer?: string;
-  brief?: PptBrief;
-  question_answers?: Record<string, string>;
+  question_answers?: Record<string, string | string[]>;
+  outline?: PptOutlineSlide[];
+  content_pages?: PptContentPage[];
   brief_revision?: number;
 }): Promise<{ status: string }> {
   if (isMockEnabled() || isPptLocalSimTask(params.task_id)) {
@@ -398,8 +417,9 @@ export async function pptBriefAnswer(params: {
     withRsiSession({
       task_id: params.task_id,
       answer: params.answer,
-      ...(params.brief ? { brief: params.brief } : {}),
       ...(params.question_answers ? { question_answers: params.question_answers } : {}),
+      ...(params.outline ? { outline: params.outline } : {}),
+      ...(params.content_pages ? { content_pages: params.content_pages } : {}),
       ...(params.brief_revision != null ? { brief_revision: params.brief_revision } : {}),
     }),
   );

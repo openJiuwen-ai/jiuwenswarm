@@ -40,8 +40,6 @@ logger = logging.getLogger(__name__)
 _STREAM_TRAILING_MESSAGE_GRACE_SECONDS = 0.7
 AGENT_REQUEST_TIMEOUT_SECONDS: float = 600.0
 _UNARY_REQUEST_TIMEOUT_SECONDS = AGENT_REQUEST_TIMEOUT_SECONDS
-_PPT_LONG_METHODS = frozenset({"rsi.ppt.generate", "rsi.ppt.edit"})
-_PPT_GENERATE_TIMEOUT_SECONDS = 1260.0
 _PPT_FLOW_TIMEOUT_SECONDS = 3600.0
 
 
@@ -51,12 +49,10 @@ class _ReceiverFailure:
 
 
 def _unary_timeout_seconds(envelope: E2AEnvelope) -> float:
-    """PPT generate and edit cover two skill attempts. Other unary calls stay at 600s."""
+    """The PPT flow covers the full optimize loop. Other unary calls stay at 600s."""
     method = getattr(envelope, "method", None)
     if method == "rsi.ppt.flow":
         return _PPT_FLOW_TIMEOUT_SECONDS
-    if method in _PPT_LONG_METHODS:
-        return _PPT_GENERATE_TIMEOUT_SECONDS
     return _UNARY_REQUEST_TIMEOUT_SECONDS
 
 
