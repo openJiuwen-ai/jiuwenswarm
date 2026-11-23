@@ -73,9 +73,6 @@ const METHOD = {
   harnessInstall: 'rsi.harness.install',
   harnessVersionsList: 'rsi.harness.versions.list',
   harnessRollback: 'rsi.harness.rollback',
-  pptBrief: 'rsi.ppt.brief',
-  pptGenerate: 'rsi.ppt.generate',
-  pptEdit: 'rsi.ppt.edit',
 } as const;
 
 const RSI_MOCK_STORAGE_KEY = 'rsi_use_mock';
@@ -859,95 +856,6 @@ export function rsiArtifactFilesGet(taskId: string, path: string): Promise<RsiAr
       task_id: taskId,
       path,
     }),
-  );
-}
-
-export interface PptBriefOption {
-  label: string;
-  description: string;
-}
-
-export interface PptBriefQuestion {
-  header: string;
-  question: string;
-  options: PptBriefOption[];
-}
-
-export interface PptBriefTurn {
-  reply: string;
-  brief: Record<string, unknown> | null;
-  questions: PptBriefQuestion[];
-}
-
-/** One chat turn. Does not create an RSI task. */
-export function rsiPptBrief(params: {
-  conversationId: string;
-  model: string;
-  message: string;
-}): Promise<PptBriefTurn> {
-  return webRequest<PptBriefTurn>(
-    METHOD.pptBrief,
-    {
-      conversation_id: params.conversationId,
-      model: params.model,
-      message: params.message,
-    },
-    { timeoutMs: 180000 },
-  );
-}
-
-export interface PptDraftResult {
-  request_id: string;
-  status: string;
-  artifact: {
-    artifact_id: string;
-    version: string;
-    file_uri: string;
-    format: string;
-  } | null;
-  execution: {
-    summary: string;
-    modified_slides: number[];
-    preserved_slides: number[];
-    warnings: string[];
-  };
-  usage: {
-    tokens: number;
-    runtime_seconds: number;
-  };
-  file_path?: string | null;
-}
-
-/** First draft from a confirmed brief. Does not create an RSI task. */
-export function rsiPptGenerate(params: {
-  conversationId: string;
-  model: string;
-  brief: Record<string, unknown>;
-}): Promise<PptDraftResult> {
-  return webRequest<PptDraftResult>(
-    METHOD.pptGenerate,
-    {
-      conversation_id: params.conversationId,
-      model: params.model,
-      brief: params.brief,
-    },
-    { timeoutMs: 1260000 },
-  );
-}
-
-export function rsiPptEdit(params: {
-  conversationId: string;
-  model: string;
-  brief: Record<string, unknown>;
-}): Promise<PptDraftResult> {
-  return webRequest<PptDraftResult>(
-    METHOD.pptEdit,
-    {
-      conversation_id: params.conversationId,
-      model: params.model,
-      brief: params.brief,
-    },
-    { timeoutMs: 1260000 },
   );
 }
 

@@ -73,7 +73,8 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     wait_reason = str(workbench.get("wait_reason") or "").strip() or None
     brief_revision = int(workbench.get("brief_revision") or 0)
     from jiuwenswarm.server.rsi.ppt_brief_confirmation import load_brief_snapshot
-    flow_task, brief = load_brief_snapshot(Path(task.run_dir).expanduser() / "ppt_flow")
+    flow_ws = Path(task.run_dir).expanduser() / "ppt_flow"
+    flow_task, brief = load_brief_snapshot(flow_ws)
     # Prefer live ppt_flow task snapshot when present.
     if flow_task and str(flow_task.get("status") or "") == "WAIT_USER":
         question = str(flow_task.get("question") or question or "").strip() or None
@@ -103,26 +104,57 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         "brief_question": question,
         "wait_reason": wait_reason,
         "brief_revision": brief_revision,
-        "brief": None if wait_reason == "brief_questions" else brief,
+        "brief": None if wait_reason in {"brief_questions", "outline", "content"} else brief,
         "requirement": (
             str((flow_task or {}).get("requirement") or "").strip() or None
         ) if wait_reason == "brief_questions" else None,
         "brief_questions": [
-            {"id": item["id"], "title": item["title"], "options": [
-                {"id": option["id"], "label": option["label"], "description": option.get("description", "")}
-                for option in item.get("options", [])
-            ]}
+            {
+                "id": item["id"],
+                "title": item["title"],
+                "kind": item.get("kind") if item.get("kind") in {"single", "multiple", "text"} else "single",
+                "required": bool(item.get("required")),
+                "options": [
+                    {"id": option["id"], "label": option["label"], "description": option.get("description", "")}
+                    for option in item.get("options", [])
+                ],
+            }
             for item in (flow_task or {}).get("brief_questions", [])
         ] if wait_reason == "brief_questions" else [],
+        "outline": _stage_document(flow_ws, "outline.json", "slides") if wait_reason == "outline" else None,
+        "content_pages": _stage_document(flow_ws, "content.json", "pages") if wait_reason == "content" else None,
     }
 
 
-def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
-    """Record a Brief clarification/confirmation and resume training."""
-    from openjiuwen.rsi.artifact_rsi.ppt_opt.controller import confirm_brief, revise_brief
+def _stage_document(root: Path, name: str, key: str) -> list[dict[str, Any]] | None:
+    path = root / name
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, list) else None
 
+
+def _mark_pending(task: Any, updated: dict[str, Any], label: str) -> None:
+    workbench = _load_workbench(task) or {}
+    workbench.update(
+        {
+            "question": updated.get("question"),
+            "wait_reason": updated.get("wait_reason"),
+            "brief_revision": updated.get("brief_revision"),
+            "render_status": "pending",
+            "versions": [{"version": "V0", "artifact_id": "art_v0", "label": label, "score": None}],
+        }
+    )
+    _write_workbench(task, workbench)
+
+
+def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """Record questionnaire, outline, or content confirmation and resume training."""
     task_id = _required(params, "task_id")
-    answer = str(params.get("answer") or "").strip()
     task = _task(context, task_id)
     _assert_presentation(task)
     flow_ws = Path(task.run_dir).expanduser() / "ppt_flow"
@@ -138,61 +170,44 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except OSError:
             pass
         return context.task_service.resume({"task_id": task_id}, worker=context.worker)
-    if ("brief" in params or "question_answers" in params) and params.get("brief_revision") is None:
+    if (
+        "brief" in params or "question_answers" in params or "outline" in params or "content_pages" in params
+    ) and params.get("brief_revision") is None:
         raise RsiBadRequest("请提供需求版本号")
     try:
         revision = int(params.get("brief_revision") if params.get("brief_revision") is not None else flow_task.get("brief_revision") or 0)
     except (ValueError, TypeError) as exc:
         raise RsiBadRequest("需求版本号无效") from exc
     wait_reason = str(flow_task.get("wait_reason") or "clarification").strip()
+    if "outline" in params:
+        from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.pipeline import confirm_outline
+        try:
+            updated = confirm_outline(flow_ws, revision, params["outline"])
+        except ValueError as exc:
+            raise RsiBadRequest(str(exc)) from exc
+        _mark_pending(task, updated, "梳理内容中")
+        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+    if "content_pages" in params:
+        from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.pipeline import confirm_content
+        try:
+            updated = confirm_content(flow_ws, revision, params["content_pages"])
+        except ValueError as exc:
+            raise RsiBadRequest(str(exc)) from exc
+        _mark_pending(task, updated, "生成中")
+        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
     if "question_answers" in params:
         if not isinstance(params["question_answers"], dict):
             raise RsiBadRequest("question_answers 必须是对象")
-        from openjiuwen.rsi.artifact_rsi.ppt_opt.brief.questionnaire import answer_questions
+        from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.pipeline import answer_questions
         try:
             updated = answer_questions(flow_ws, revision, params["question_answers"])
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
-        workbench = _load_workbench(task) or {}
-        workbench.update(
-            {
-                "question": None,
-                "wait_reason": None,
-                "brief_revision": updated.get("brief_revision", revision),
-                "render_status": "pending",
-                "versions": [{"version": "V0", "artifact_id": "art_v0", "label": "生成中", "score": None}],
-            }
-        )
-        _write_workbench(task, workbench)
-        # 问卷确认后直接 resume 生成，不再进入 Brief 表单。
+        _mark_pending(task, updated, "梳理大纲中")
         return context.task_service.resume({"task_id": task_id}, worker=context.worker)
     if wait_reason == "brief_questions":
         raise RsiBadRequest("请先确认全部问题")
-    if isinstance(params.get("brief"), dict):
-        from jiuwenswarm.server.rsi.ppt_brief_confirmation import save_confirmed_brief
-        save_confirmed_brief(flow_ws, revision, params["brief"])
-    elif "brief" in params:
-        raise RsiBadRequest("brief 必须是对象")
-    elif wait_reason == "brief_confirmation":
-        confirm_brief(flow_ws, revision)
-    else:
-        if not answer:
-            raise RsiBadRequest("请先回答 Brief 问题")
-        revise_brief(flow_ws, revision, answer)
-
-    workbench = _load_workbench(task) or {}
-    workbench.update(
-        {
-            "question": None,
-            "wait_reason": None,
-            "render_status": "pending",
-            "versions": [{"version": "V0", "artifact_id": "art_v0", "label": "生成中", "score": None}],
-        }
-    )
-    _write_workbench(task, workbench)
-
-    # Resume the RSI worker so Provider continues run_rounds.
-    return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+    raise RsiBadRequest("当前没有可确认的问卷、大纲或内容")
 
 
 def version_list(context: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -320,7 +335,7 @@ def _resolve_flow_deck(task: Any) -> Path | None:
     artifact_id = str(current.get("artifact_id") or "").strip()
     if file_uri.startswith("artifact://"):
         try:
-            from openjiuwen.rsi.artifact_rsi.ppt_opt.skill_adapter import resolve_artifact
+            from openjiuwen.rsi.artifact_rsi.ppt_opt.versions import resolve_artifact
 
             path = resolve_artifact(flow_ws, file_uri)
             if path.is_file():
@@ -488,7 +503,7 @@ def _flow_version_entries(task: Any) -> list[dict[str, Any]]:
             file_uri = str((art or {}).get("file_uri") or "").strip() if isinstance(art, dict) else ""
             if file_uri.startswith("artifact://"):
                 try:
-                    from openjiuwen.rsi.artifact_rsi.ppt_opt.skill_adapter import resolve_artifact
+                    from openjiuwen.rsi.artifact_rsi.ppt_opt.versions import resolve_artifact
 
                     resolved = resolve_artifact(flow_ws, file_uri)
                     if resolved.is_file():

@@ -12,7 +12,9 @@ import {
   pptVersionList,
   pptWorkbenchGet,
   pptWorkbenchRender,
+  type PptContentPage,
   type PptEvaluationSummary,
+  type PptOutlineSlide,
   type PptRenderStatus,
   type PptSlideInfo,
   type PptVersionInfo,
@@ -27,7 +29,11 @@ import { SlideStage } from './SlideStage';
 import { SlideThumbRail } from './SlideThumbRail';
 import { VersionTabs } from './VersionTabs';
 
-const BRIEF_WAIT_REASONS = new Set(['brief_confirmation', 'brief_questions', 'clarification']);
+const BRIEF_WAIT_REASONS = new Set([
+  'brief_questions',
+  'outline',
+  'content',
+]);
 
 interface PresentationWorkbenchProps {
   task: RsiTaskGetResult;
@@ -50,6 +56,8 @@ interface WorkbenchState {
   briefRevision: number;
   brief: PptBrief | null;
   briefQuestions: PptBriefQuestionItem[];
+  outline: PptOutlineSlide[] | null;
+  contentPages: PptContentPage[] | null;
   waitReason: string | null;
   requirement: string | null;
   focusTarget: 'slide' | 'global' | null;
@@ -112,6 +120,8 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         briefRevision: payload.brief_revision ?? 0,
         brief: payload.brief ?? null,
         briefQuestions: payload.brief_questions ?? [],
+        outline: payload.outline ?? null,
+        contentPages: payload.content_pages ?? null,
         waitReason: payload.wait_reason ?? null,
         requirement: payload.requirement?.trim() || null,
       };
@@ -158,6 +168,8 @@ const initialState: WorkbenchState = {
   briefRevision: 0,
   brief: null,
   briefQuestions: [],
+  outline: null,
+  contentPages: null,
   waitReason: null,
   requirement: null,
   focusTarget: null,
@@ -288,11 +300,6 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
 
   usePptRsiEvents(true, task.task_id, onRenderEvent);
 
-  const briefQuestionText = useMemo(() => {
-    if (!briefWaiting) return null;
-    return state.briefQuestion?.trim() || (briefWaiting ? '请确认或修改 Brief' : null);
-  }, [briefWaiting, state.briefQuestion]);
-
   useEffect(() => {
     const needsBrief =
       (briefWaiting || insightPending) && (task.status === 'PAUSED' || task.status === 'RUNNING');
@@ -333,14 +340,20 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   }, [patchTaskStatus, refresh, refreshDetail, showNotice, task.task_id]);
 
   const handleBriefSubmit = useCallback(
-    async (brief: PptBrief | null, revision: number, questionAnswers?: Record<string, string>) => {
+    async (
+      revision: number,
+      questionAnswers?: Record<string, string | string[]>,
+      outline?: PptOutlineSlide[],
+      contentPages?: PptContentPage[],
+    ) => {
       setBriefSubmitting(true);
       setBriefError(null);
       try {
         const res = await pptBriefAnswer({
           task_id: task.task_id,
-          ...(brief ? { brief } : {}),
           ...(questionAnswers ? { question_answers: questionAnswers } : {}),
+          ...(outline ? { outline } : {}),
+          ...(contentPages ? { content_pages: contentPages } : {}),
           brief_revision: revision,
         });
         patchTaskStatus(task.task_id, res.status as typeof task.status);
@@ -351,10 +364,15 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         });
         dispatch({ type: 'load_ok', payload: latest, keepSlideIndex: true });
         setBriefOpen(false);
+        const waiting = latest.wait_reason;
         showNotice(
-          questionAnswers
-            ? t('rsi.pptWorkbench.briefSubmitted', { defaultValue: '意图已确认，开始生成' })
-            : t('rsi.pptWorkbench.briefSubmitted'),
+          waiting === 'outline'
+            ? '大纲已生成，请确认或修改'
+            : waiting === 'content'
+              ? '内容已生成，请确认或精简'
+              : questionAnswers
+                ? '意图已确认，开始梳理大纲'
+                : t('rsi.pptWorkbench.briefSubmitted'),
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -492,17 +510,18 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
             <BriefConfirmDialog
               embedded
               open
-              question={briefQuestionText || ''}
-              brief={state.brief}
               questions={state.briefQuestions}
+              outline={state.outline}
+              contentPages={state.contentPages}
               waitReason={insightPending ? 'brief_questions' : state.waitReason}
               insightPending={insightPending}
               requirement={state.requirement || task.config.optimization_instruction}
-              onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(null, revision, answers)}
+              onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(revision, answers)}
+              onOutlineSubmit={(slides, revision) => void handleBriefSubmit(revision, undefined, slides)}
+              onContentSubmit={(pages, revision) => void handleBriefSubmit(revision, undefined, undefined, pages)}
               revision={state.briefRevision}
               submitting={briefSubmitting}
               error={briefError}
-              onSubmit={(brief, revision) => void handleBriefSubmit(brief, revision)}
               onClose={() => {
                 if (!briefSubmitting && !insightPending) setBriefOpen(false);
               }}

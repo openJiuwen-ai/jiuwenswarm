@@ -34,7 +34,7 @@ from openjiuwen.rsi.schema import (
 )
 
 if TYPE_CHECKING:
-    from openjiuwen.rsi.artifact_rsi.ppt_opt.state import FlowConfig
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import FlowConfig
 
 _SLIDE_XML = re.compile(r"(?:^|/)ppt/slides/slide(\d+)\.xml$")
 _TEXT = re.compile(r"<a:t[^>]*>(.*?)</a:t>")
@@ -114,8 +114,8 @@ class PresentationArtifactProvider:
         if instruction and request.model is not None:
             try:
                 from openjiuwen.rsi.artifact_rsi.ppt_opt.flow import resolve_model_name, run_rounds
-                from openjiuwen.rsi.artifact_rsi.ppt_opt.state import FlowConfig
-                from openjiuwen.rsi.artifact_rsi.ppt_opt.skill_adapter import resolve_artifact
+                from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import FlowConfig
+                from openjiuwen.rsi.artifact_rsi.ppt_opt.versions import resolve_artifact
 
                 flow_ws = run_dir / "ppt_flow"
                 flow_ws.mkdir(parents=True, exist_ok=True)
