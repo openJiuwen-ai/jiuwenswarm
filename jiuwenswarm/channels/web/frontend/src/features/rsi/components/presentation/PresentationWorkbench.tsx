@@ -31,6 +31,8 @@ const BRIEF_WAIT_REASONS = new Set(['brief_confirmation', 'brief_questions', 'cl
 
 interface PresentationWorkbenchProps {
   task: RsiTaskGetResult;
+  /** 与顶栏「下载 PPTX」同逻辑：有幻灯片/可下载产物且非 Brief 内嵌阶段时为 true。 */
+  onArtifactReadyChange?: (ready: boolean) => void;
 }
 
 interface WorkbenchState {
@@ -164,7 +166,7 @@ const initialState: WorkbenchState = {
   globalFeedback: [],
 };
 
-export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
+export function PresentationWorkbench({ task, onArtifactReadyChange }: PresentationWorkbenchProps) {
   const { t } = useTranslation();
   const [state, dispatch] = useReducer(reducer, initialState);
   const noticeTimer = useRef<number | null>(null);
@@ -420,6 +422,13 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
   }, [activeVersion?.version, pptxPath]);
   const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
   const showBriefInline = briefOpen && (briefWaiting || insightPending);
+  // 意图洞察 / 大纲阶段不展示空顶栏；等有幻灯片或可下载产物后再显示。
+  const showWorkbenchMeta =
+    !showBriefInline && (showRealPptx || Boolean(state.downloadUrl) || state.slides.length > 0);
+
+  useEffect(() => {
+    onArtifactReadyChange?.(showWorkbenchMeta);
+  }, [onArtifactReadyChange, showWorkbenchMeta]);
 
   const handleVersionSelect = useCallback(
     (version: PptVersionInfo) => {
@@ -443,19 +452,21 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
   return (
     <div className="rsi-ppt-workbench" data-testid="rsi-ppt-workbench">
-      <div className="rsi-ppt-workbench__meta">
-        <span>{activeVersion?.version ?? activeVersion?.label ?? '—'}</span>
-        <span>
-          {t('rsi.pptWorkbench.totalScore')} {displayEvaluation?.total_score ?? '—'}
-        </span>
-        <span>{t('rsi.pptWorkbench.pageOf', { current: state.slides.length ? state.slideIndex + 1 : 0, total: state.slides.length })}</span>
-        <span>{t('rsi.pptWorkbench.openIssueCount', { count: state.openIssueCount })}</span>
-        {state.downloadUrl ? (
-          <a className="rsi-ppt-workbench__download" href={state.downloadUrl}>
-            {t('rsi.pptWorkbench.downloadPptx')}
-          </a>
-        ) : null}
-      </div>
+      {showWorkbenchMeta ? (
+        <div className="rsi-ppt-workbench__meta">
+          <span>{activeVersion?.version ?? activeVersion?.label ?? '—'}</span>
+          <span>
+            {t('rsi.pptWorkbench.totalScore')} {displayEvaluation?.total_score ?? '—'}
+          </span>
+          <span>{t('rsi.pptWorkbench.pageOf', { current: state.slides.length ? state.slideIndex + 1 : 0, total: state.slides.length })}</span>
+          <span>{t('rsi.pptWorkbench.openIssueCount', { count: state.openIssueCount })}</span>
+          {state.downloadUrl ? (
+            <a className="rsi-ppt-workbench__download" href={state.downloadUrl}>
+              {t('rsi.pptWorkbench.downloadPptx')}
+            </a>
+          ) : null}
+        </div>
+      ) : null}
 
       {state.loading && !state.slides.length ? (
         <div className="rsi-loading">{t('rsi.list.loading', { defaultValue: '加载中…' })}</div>

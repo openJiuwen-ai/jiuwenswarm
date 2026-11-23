@@ -3784,9 +3784,9 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
   cursor: not-allowed;
 }
 .rsi-brief-questions__pill.is-selected {
-  background: #4b5563;
-  border-color: #4b5563;
-  color: #fff;
+  background: var(--color-action-primary-subtle, rgba(37, 99, 235, 0.12));
+  border-color: var(--color-action-primary, #2563eb);
+  color: var(--color-action-primary, #2563eb);
 }
 .rsi-brief-questions__pill-radio {
   flex-shrink: 0;
@@ -3799,14 +3799,14 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
   position: relative;
 }
 .rsi-brief-questions__pill.is-selected .rsi-brief-questions__pill-radio {
-  border-color: #fff;
+  border-color: var(--color-action-primary, #2563eb);
 }
 .rsi-brief-questions__pill.is-selected .rsi-brief-questions__pill-radio::after {
   content: '';
   position: absolute;
   inset: 3px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--color-action-primary, #2563eb);
 }
 .rsi-brief-questions__pill-text {
   min-width: 0;
@@ -3913,7 +3913,7 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
 }
 
 .rsi-brief-insight__thinking {
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .rsi-brief-insight__thinking-toggle {
@@ -3921,12 +3921,12 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 4px 0;
+  padding: 2px 0;
   border: 0;
   background: transparent;
   color: var(--color-text-secondary, #6b7280);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -3944,22 +3944,33 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
   transform: rotate(0deg);
 }
 
+.rsi-brief-insight__thinking-preview {
+  margin: 2px 0 0 14px;
+  max-width: 52em;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-text-secondary, #9ca3af);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .rsi-brief-insight__thinking-panel {
-  margin-top: 8px;
-  padding: 12px 14px;
-  border-radius: 10px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
   background: var(--color-rsi-page-bg, #f8fafc);
   border: 1px solid var(--color-border-subtle, #e5e7eb);
-  max-height: 160px;
+  max-height: 96px;
   overflow-y: auto;
 }
 
 .rsi-brief-insight__thinking-text {
   margin: 0;
   font: inherit;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--color-text-secondary, #4b5563);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-secondary, #6b7280);
   white-space: pre-wrap;
   word-break: break-word;
 }
