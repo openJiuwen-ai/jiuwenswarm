@@ -50,6 +50,14 @@ test('uses font metrics when DrawingML omits explicit line spacing', () => {
   assert.equal(presentationLineHeight({ kind: 'absolute', value: 24 }), '24px');
 });
 
+test('floors absolute line spacing so CJK fallback glyphs are not clipped', () => {
+  // 25.2px exact spacing with 21px font is tighter than 1.25× → bump to floor.
+  assert.equal(presentationLineHeight({ kind: 'absolute', value: 25.2 }, 21), '26.25px');
+  // Already taller than the floor → keep OOXML spacing.
+  assert.equal(presentationLineHeight({ kind: 'absolute', value: 38 }, 21), '38px');
+  assert.equal(presentationLineHeight({ kind: 'relative', value: 1.1 }, 21), 1.1);
+});
+
 test('keeps presentation preview messages complete in Chinese and English', () => {
   const keys = [
     'presentationPreviewFailed',
