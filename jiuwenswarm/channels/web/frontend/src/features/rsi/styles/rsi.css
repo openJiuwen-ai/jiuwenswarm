@@ -3575,7 +3575,9 @@ dialog.rsi-brief-dialog {
   padding: 0;
   border-radius: 16px;
   max-width: min(760px, calc(100vw - 32px));
+  max-height: 86vh;
   width: 100%;
+  overflow: hidden;
   background: var(--color-bg-elevated, #fff);
   color: var(--color-text-primary);
   box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
@@ -3592,9 +3594,16 @@ dialog.rsi-brief-dialog::backdrop {
   padding: 20px 22px 18px;
   max-height: 86vh;
   box-sizing: border-box;
+  overflow: hidden;
 }
 
-.rsi-brief-dialog__body { overflow-y: auto; min-height: 0; padding: 0 2px; }
+.rsi-brief-dialog__body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0 10px 0 2px;
+  scrollbar-gutter: stable;
+}
 .rsi-brief-dialog__field { margin: 14px 0; }
 .rsi-brief-dialog__options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .rsi-brief-dialog__counts { display: flex; flex-wrap: wrap; gap: 12px; border: 0; padding: 12px 0; }

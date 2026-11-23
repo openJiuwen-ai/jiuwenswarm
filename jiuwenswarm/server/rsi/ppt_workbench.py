@@ -79,6 +79,18 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         question = str(flow_task.get("question") or question or "").strip() or None
         wait_reason = str(flow_task.get("wait_reason") or wait_reason or "clarification").strip() or None
         brief_revision = int(flow_task.get("brief_revision") or brief_revision or 0)
+    elif flow_task:
+        # Brief 已确认并进入后续阶段后，清掉陈旧追问，避免前端弹窗假死。
+        question = None
+        wait_reason = None
+        brief_revision = int(flow_task.get("brief_revision") or brief_revision or 0)
+        if workbench.get("question") or workbench.get("wait_reason"):
+            cleaned = dict(workbench)
+            cleaned.update({"question": None, "wait_reason": None})
+            try:
+                _write_workbench(task, cleaned)
+            except OSError:
+                pass
     return {
         "task_id": task_id,
         "artifact_id": artifact_id,
@@ -114,8 +126,15 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     flow_task = _load_flow_task(task)
     if flow_task is None or not flow_ws.is_dir():
         raise RsiBadRequest("当前任务没有待确认的 Brief")
+    # 幂等：Brief 已确认/流程已离开 WAIT_USER 时，清掉陈旧弹窗字段并直接 resume。
     if str(flow_task.get("status") or "") != "WAIT_USER":
-        raise RsiBadRequest("Brief 已确认或不在等待阶段")
+        workbench = _load_workbench(task) or {}
+        workbench.update({"question": None, "wait_reason": None})
+        try:
+            _write_workbench(task, workbench)
+        except OSError:
+            pass
+        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
     if ("brief" in params or "question_answers" in params) and params.get("brief_revision") is None:
         raise RsiBadRequest("请提供需求版本号")
     try:
@@ -553,22 +572,16 @@ def _evaluation_report_for_artifact(task: Any, artifact_id: str) -> dict[str, An
 def _evaluation_summary_for_artifact(
     task: Any, workbench: dict[str, Any], artifact_id: str
 ) -> dict[str, Any] | None:
+    """Only return scores for this artifact's own evaluation report.
+
+    Do not fall back to workbench-level / previous-version summary — otherwise an
+    unevaluated V1 inherits V0's total_score while still in EVALUATE.
+    """
+    _ = workbench  # kept for call-site compatibility
     report = _evaluation_report_for_artifact(task, artifact_id)
     if report:
         return _evaluation_summary_from_report(report)
-    for item in workbench.get("versions") or []:
-        if isinstance(item, dict) and str(item.get("artifact_id") or "") == artifact_id:
-            score = item.get("score")
-            if isinstance(score, (int, float)):
-                return {
-                    "total_score": score,
-                    "content": None,
-                    "visual": None,
-                    "story": None,
-                }
-            break
-    summary = workbench.get("evaluation_summary")
-    return summary if isinstance(summary, dict) else None
+    return None
 
 
 def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
@@ -605,9 +618,21 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
         dest = _publish_flow_deck(task, entry["source"], entry["artifact_id"])
         published[entry["artifact_id"]] = dest
         summary = _evaluation_summary_for_artifact(task, workbench, entry["artifact_id"])
-        score = entry["score"]
-        if score is None and isinstance(summary, dict):
+        # 分数只认本版本自己的评估：flow.versions 元数据或本版 evaluation_report。
+        # 未评估版本保持 score=None，前端显示「—」，避免借用上一版分数。
+        score = entry["score"] if isinstance(entry.get("score"), (int, float)) else None
+        if score is None and isinstance(summary, dict) and isinstance(summary.get("total_score"), (int, float)):
             score = summary.get("total_score")
+        elif score is not None and summary is None:
+            # 元数据已有总分但报告尚未落盘：只展示总分，分项留空。
+            summary = {
+                "total_score": score,
+                "content": None,
+                "visual": None,
+                "story": None,
+                "instruction_following": None,
+                "presentation_quality": None,
+            }
         version_rows.append(
             {
                 "version": entry["version"],
@@ -632,6 +657,14 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
         preferred = version_rows[-1]["artifact_id"]
 
     active_deck = published[preferred]
+    preferred_summary = next(
+        (
+            item.get("evaluation_summary")
+            for item in version_rows
+            if str(item.get("artifact_id") or "") == preferred
+        ),
+        None,
+    )
     merged = dict(workbench)
     merged.update(
         {
@@ -640,15 +673,10 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
             "deck_path": str(active_deck),
             "slides": _slide_entries(active_deck),
             "versions": version_rows,
+            # 与当前 preferred 版本对齐；未评估时清空，避免顶层残留上一版总分。
+            "evaluation_summary": preferred_summary if isinstance(preferred_summary, dict) else None,
         }
     )
-    # Attach evaluation for the preferred (best/current) version when missing.
-    if not isinstance(merged.get("evaluation_summary"), dict) or merged["evaluation_summary"].get(
-        "total_score"
-    ) is None:
-        summary = _evaluation_summary_for_artifact(task, merged, preferred)
-        if summary:
-            merged["evaluation_summary"] = summary
     try:
         _write_workbench(task, merged)
     except OSError:
