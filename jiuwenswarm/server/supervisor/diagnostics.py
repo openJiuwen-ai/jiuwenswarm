@@ -14,6 +14,27 @@ from pathlib import Path
 from typing import Any
 
 
+def process_resources(pid: int | None) -> dict[str, Any]:
+    """Collect bounded OS counters without reading command lines or payloads."""
+    import psutil
+
+    try:
+        memory = psutil.virtual_memory()
+    except (OSError, psutil.Error) as exc:
+        return {"resources_unavailable": type(exc).__name__}
+    result: dict[str, Any] = {"system_memory_available": memory.available}
+    if pid is None:
+        return result
+    try:
+        process = psutil.Process(pid)
+        with process.oneshot():
+            result.update(rss=process.memory_info().rss, threads=process.num_threads(),
+                          status=process.status(), cpu_seconds=sum(process.cpu_times()[:2]))
+    except (OSError, psutil.Error) as exc:
+        result["process_unavailable"] = type(exc).__name__
+    return result
+
+
 def dump_runtime_state(directory: Path, snapshot: dict[str, Any]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"supervisor-{os.getpid()}-{time.time_ns()}.txt"

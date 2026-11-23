@@ -98,7 +98,7 @@ debug 服务身份不可验证时，显式指定的 `--legacy-worker-pid` 仍可
 
 develop 还发送可选的 `process_started` 原生启动标记，用于兼容观察方之间的时钟修正差异。该字段不可读时为空，不影响有效 ticks 的握手；它不能替代 protocol 2 必须声明的创建时间或 ticks，也不放宽旧时间戳的身份匹配。双方都有可读 ticks 时仍优先使用 ticks。
 
-## Worker 输出日志
+## Worker 输出日志与故障取证
 
 resident 与 `front_loopback` 的 stdout 继承启动进程的输出，stderr 直接追加写入每次启动独立的 `runtime-worker-<UUID>[-<owner>].stderr.log`。可在启动应用或 Supervisor 前设置 `JIUWEN_WORKER_LOG_DIR` 指定目录；未设置或为空时，使用当前 Worker socket 路径父目录下的 `worker-logs`。自定义 socket 路径时，默认日志目录随之变化；`front_loopback` 同样按传入的 socket 路径选择默认日志目录。该设置不改变 IPC 端点位置。
 
@@ -123,3 +123,7 @@ Worker 的维护线程首次运行及之后每 60 秒还会清理同目录的历
 - 修改时间距今不足 60 秒的文件暂缓删除。Windows 根据文件共享状态确认基础日志可否删除，保护尚未关闭的 stderr 继承句柄，无需枚举系统进程。POSIX 先按数字真实、有效和保存 UID 筛选相关进程，再检查打开的文件；无法解析用户名、其他用户进程的文件不可读不会阻断清理。进程归属或句柄仍不可读、或扫描超过 2 秒时，保留基础日志并记录告警，不把部分扫描结果当作已关闭的证明，继续清理已完成的归档。归档被占用而无法删除时稍后重试，不阻断当前文件轮转。
 
 复制后截断与应用日志采用相同策略；复制快照与截断之间并发写入的内容可能丢失。维护工作在业务事件循环之外运行，维护失败记录告警，关闭时最多等待维护线程 0.2 秒。父进程已配置 stderr 文件但启动校验失败时，轮转不启动并记录告警；缺少父进程配置时仍正常静默跳过。参数沿用 `common/utils.py` 中的 `_LOG_FILE_MAX_BYTES` 与 `_LOG_FILE_BACKUP_COUNT`，不新增 `config.yaml` 配置项。
+
+真实 Worker 将致命异常和循环阻塞的 Python 线程栈另写入 `get_agent_logs_dir()/runtime_diagnostics/worker-<pid>-<time>.fault.log`，避免与 stderr 混排。保留最近八份，健康心跳重置超过 5 MiB 的当前阻塞栈文件，致命堆栈可能再追加内容。它不是操作系统原生 minidump，不能代替访问冲突的原生调用栈分析。
+
+Supervisor 诊断补充观测时间、Worker 实例、可获得的退出码、RSS、线程数与系统可用内存。不采集命令行、模型输入或排队业务正文。取证失败不阻断恢复；这些改进不代表心跳或崩溃根因已经解决。
