@@ -3875,7 +3875,7 @@
       "presentationTemplatePlaceholder": "选择本地模板 .pptx 文件",
       "presentationMaterialsLabel": "相关材料（可选，选择包含图片/文档等素材的文件夹）",
       "presentationMaterialsPlaceholder": "选择相关材料文件夹",
-      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后进入 PPT 工作台预览与迭代。"
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
     },
     "pptChat": {
       "title": "PPT Brief",

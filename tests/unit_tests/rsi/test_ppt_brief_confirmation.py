@@ -121,7 +121,7 @@ def test_workbench_returns_brief_and_matching_revision(waiting, monkeypatch):
     assert result["brief_revision"] == 1
 
 
-def test_answers_build_brief_but_do_not_resume_worker(waiting, monkeypatch):
+def test_answers_confirm_brief_and_resume_worker(waiting, monkeypatch):
     from jiuwenswarm.server.rsi import ppt_workbench
     from openjiuwen.rsi.artifact_rsi.ppt_opt.state import FlowConfig
     state = {"status": "WAIT_USER", "wait_reason": "brief_questions", "brief_revision": 1,
@@ -137,13 +137,17 @@ def test_answers_build_brief_but_do_not_resume_worker(waiting, monkeypatch):
     monkeypatch.setattr(ppt_workbench, "_load_workbench", lambda *args: {})
     monkeypatch.setattr(ppt_workbench, "_write_workbench", lambda *args: None)
     resumed = []
-    context = SimpleNamespace(task_service=SimpleNamespace(resume=lambda *args, **kwargs: resumed.append(1)), worker=None)
+    context = SimpleNamespace(
+        task_service=SimpleNamespace(resume=lambda *args, **kwargs: resumed.append(1) or {"status": "RUNNING"}),
+        worker=None,
+    )
     result = ppt_workbench.brief_answer(context, {"task_id": "test", "brief_revision": 1,
                                                 "question_answers": {"style": "科技现代"}})
-    assert result["status"] == "PAUSED" and not resumed
+    assert result["status"] == "RUNNING" and resumed == [1]
     assert load_brief(waiting)["visual_requirements"] == "科技现代"
     current = json.loads((waiting / "task.json").read_text(encoding="utf-8"))
-    assert current["wait_reason"] == "brief_confirmation" and not current["brief_confirmation"]
+    assert current["status"] == "GENERATE"
+    assert current["brief_confirmation"]["source"] == "questionnaire"
 
 
 def test_workbench_hides_candidate_during_question_stage(waiting, monkeypatch):

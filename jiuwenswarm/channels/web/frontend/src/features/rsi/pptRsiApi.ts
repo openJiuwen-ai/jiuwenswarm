@@ -52,6 +52,8 @@ export interface PptWorkbenchResult {
   brief_revision?: number;
   brief?: PptBrief | null;
   brief_questions?: PptBriefQuestionItem[];
+  /** 问卷阶段展示「思考」摘要用的原始优化指令。 */
+  requirement?: string | null;
 }
 
 export const PPT_RSI_EVENTS = {
@@ -246,6 +248,7 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
     brief_revision: asNumber(raw.brief_revision, 0),
     brief: asRecord(raw.brief) as unknown as PptBrief | null,
     brief_questions: Array.isArray(raw.brief_questions) ? raw.brief_questions as PptBriefQuestionItem[] : [],
+    requirement: asNullableString(raw.requirement),
   };
 }
 
@@ -388,7 +391,7 @@ export async function pptBriefAnswer(params: {
   brief_revision?: number;
 }): Promise<{ status: string }> {
   if (isMockEnabled() || isPptLocalSimTask(params.task_id)) {
-    return { status: params.question_answers ? 'PAUSED' : 'RUNNING' };
+    return { status: 'RUNNING' };
   }
   const value = await webRequest<unknown>(
     METHOD.briefAnswer,

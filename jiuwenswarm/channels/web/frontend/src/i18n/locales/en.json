@@ -3875,7 +3875,7 @@
       "presentationTemplatePlaceholder": "Select a local template .pptx file",
       "presentationMaterialsLabel": "Related materials (optional; folder of images/docs)",
       "presentationMaterialsPlaceholder": "Select a related-materials folder",
-      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, open the PPT workbench to preview and iterate."
+      "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate."
     },
     "pptChat": {
       "title": "PPT Brief",

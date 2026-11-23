@@ -104,6 +104,9 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         "wait_reason": wait_reason,
         "brief_revision": brief_revision,
         "brief": None if wait_reason == "brief_questions" else brief,
+        "requirement": (
+            str((flow_task or {}).get("requirement") or "").strip() or None
+        ) if wait_reason == "brief_questions" else None,
         "brief_questions": [
             {"id": item["id"], "title": item["title"], "options": [
                 {"id": option["id"], "label": option["label"], "description": option.get("description", "")}
@@ -151,12 +154,20 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         workbench = _load_workbench(task) or {}
-        workbench.update(question=updated["question"], wait_reason=updated["wait_reason"],
-                         brief_revision=updated["brief_revision"])
+        workbench.update(
+            {
+                "question": None,
+                "wait_reason": None,
+                "brief_revision": updated.get("brief_revision", revision),
+                "render_status": "pending",
+                "versions": [{"version": "V0", "artifact_id": "art_v0", "label": "生成中", "score": None}],
+            }
+        )
         _write_workbench(task, workbench)
-        return {"status": "PAUSED", "brief_revision": updated["brief_revision"]}
+        # 问卷确认后直接 resume 生成，不再进入 Brief 表单。
+        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
     if wait_reason == "brief_questions":
-        raise RsiBadRequest("请先确认全部问题，再确认需求字段")
+        raise RsiBadRequest("请先确认全部问题")
     if isinstance(params.get("brief"), dict):
         from jiuwenswarm.server.rsi.ppt_brief_confirmation import save_confirmed_brief
         save_confirmed_brief(flow_ws, revision, params["brief"])
