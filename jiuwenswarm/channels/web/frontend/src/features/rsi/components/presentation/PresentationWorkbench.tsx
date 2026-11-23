@@ -419,6 +419,7 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
     return 'presentation.pptx';
   }, [activeVersion?.version, pptxPath]);
   const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
+  const showBriefInline = briefOpen && (briefWaiting || insightPending);
 
   const handleVersionSelect = useCallback(
     (version: PptVersionInfo) => {
@@ -462,8 +463,12 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
       {state.error ? <div className="rsi-ppt-workbench__error">{state.error}</div> : null}
 
-      <div className={'rsi-ppt-body' + (showRealPptx ? ' rsi-ppt-body--real' : '')}>
-        {!showRealPptx ? (
+      <div className={
+        'rsi-ppt-body'
+        + (showRealPptx && !showBriefInline ? ' rsi-ppt-body--real' : '')
+        + (showBriefInline ? ' rsi-ppt-body--brief' : '')
+      }>
+        {!showRealPptx && !showBriefInline ? (
           <SlideThumbRail
             slides={state.slides}
             activeIndex={currentSlide?.index ?? 0}
@@ -472,90 +477,97 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
         ) : null}
 
         <main className="rsi-ppt-stage">
-          <VersionTabs
-            versions={state.versions}
-            activeArtifactId={state.artifactId}
-            onSelect={handleVersionSelect}
-            onOpenProcessTree={() => showNotice(t('rsi.pptWorkbench.processTreeSoon'))}
-          />
-          <SlideStage
-            slide={currentSlide}
-            slideIndex={currentSlide?.index ?? 0}
-            total={state.slides.length}
-            versionLabel={activeVersion?.label ?? activeVersion?.version ?? ''}
-            renderStatus={state.renderStatus}
-            pptxUrl={pptxUrl}
-            pptxTitle={pptxTitle}
-            pptxArtifactId={task.task_id}
-            onAccept={() => {
-              dispatch({ type: 'accept_slide' });
-              showNotice(t('rsi.pptWorkbench.accepted'));
-            }}
-            onSlideFeedback={() => dispatch({ type: 'focus', target: 'slide' })}
-            onGlobalFeedback={() => dispatch({ type: 'focus', target: 'global' })}
-            onRetryRender={() => void handleRetryRender()}
-          />
+          {showBriefInline ? (
+            <BriefConfirmDialog
+              embedded
+              open
+              question={briefQuestionText || ''}
+              brief={state.brief}
+              questions={state.briefQuestions}
+              waitReason={insightPending ? 'brief_questions' : state.waitReason}
+              insightPending={insightPending}
+              requirement={state.requirement || task.config.optimization_instruction}
+              onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(null, revision, answers)}
+              revision={state.briefRevision}
+              submitting={briefSubmitting}
+              error={briefError}
+              onSubmit={(brief, revision) => void handleBriefSubmit(brief, revision)}
+              onClose={() => {
+                if (!briefSubmitting && !insightPending) setBriefOpen(false);
+              }}
+            />
+          ) : (
+            <>
+              <VersionTabs
+                versions={state.versions}
+                activeArtifactId={state.artifactId}
+                onSelect={handleVersionSelect}
+                onOpenProcessTree={() => showNotice(t('rsi.pptWorkbench.processTreeSoon'))}
+              />
+              <SlideStage
+                slide={currentSlide}
+                slideIndex={currentSlide?.index ?? 0}
+                total={state.slides.length}
+                versionLabel={activeVersion?.label ?? activeVersion?.version ?? ''}
+                renderStatus={state.renderStatus}
+                pptxUrl={pptxUrl}
+                pptxTitle={pptxTitle}
+                pptxArtifactId={task.task_id}
+                onAccept={() => {
+                  dispatch({ type: 'accept_slide' });
+                  showNotice(t('rsi.pptWorkbench.accepted'));
+                }}
+                onSlideFeedback={() => dispatch({ type: 'focus', target: 'slide' })}
+                onGlobalFeedback={() => dispatch({ type: 'focus', target: 'global' })}
+                onRetryRender={() => void handleRetryRender()}
+              />
+            </>
+          )}
         </main>
 
-        <FeedbackSidePanel
-          evaluation={displayEvaluation}
-          openIssueCount={state.openIssueCount}
-          slideFeedback={state.slideFeedback.filter(
-            (item) => item.slideIndex == null || item.slideIndex === (currentSlide?.index ?? 0),
-          )}
-          globalFeedback={state.globalFeedback}
-          activeSlideIndex={currentSlide?.index ?? 0}
-          focusTarget={state.focusTarget}
-          toastMessage={state.notice}
-          onSubmitSlideFeedback={(text) => {
-            const slideIndex = currentSlide?.index ?? 0;
-            dispatch({
-              type: 'add_slide_feedback',
-              item: {
-                id: `sf_${Date.now()}`,
-                title: t('rsi.pptWorkbench.pageOf', {
-                  current: slideIndex + 1,
-                  total: Math.max(state.slides.length, 1),
-                }),
-                text,
-                createdAt: new Date().toISOString(),
-                slideIndex,
-              },
-            });
-            showNotice(t('rsi.pptWorkbench.feedbackSubmitted'));
-          }}
-          onSubmitGlobalFeedback={(text) => {
-            dispatch({
-              type: 'add_global_feedback',
-              item: {
-                id: `gf_${Date.now()}`,
-                title: t('rsi.pptWorkbench.globalFeedback'),
-                text,
-                createdAt: new Date().toISOString(),
-              },
-            });
-            showNotice(t('rsi.pptWorkbench.feedbackSubmitted'));
-          }}
-        />
+        {!showBriefInline ? (
+          <FeedbackSidePanel
+            evaluation={displayEvaluation}
+            openIssueCount={state.openIssueCount}
+            slideFeedback={state.slideFeedback.filter(
+              (item) => item.slideIndex == null || item.slideIndex === (currentSlide?.index ?? 0),
+            )}
+            globalFeedback={state.globalFeedback}
+            activeSlideIndex={currentSlide?.index ?? 0}
+            focusTarget={state.focusTarget}
+            toastMessage={state.notice}
+            onSubmitSlideFeedback={(text) => {
+              const slideIndex = currentSlide?.index ?? 0;
+              dispatch({
+                type: 'add_slide_feedback',
+                item: {
+                  id: `sf_${Date.now()}`,
+                  title: t('rsi.pptWorkbench.pageOf', {
+                    current: slideIndex + 1,
+                    total: Math.max(state.slides.length, 1),
+                  }),
+                  text,
+                  createdAt: new Date().toISOString(),
+                  slideIndex,
+                },
+              });
+              showNotice(t('rsi.pptWorkbench.feedbackSubmitted'));
+            }}
+            onSubmitGlobalFeedback={(text) => {
+              dispatch({
+                type: 'add_global_feedback',
+                item: {
+                  id: `gf_${Date.now()}`,
+                  title: t('rsi.pptWorkbench.globalFeedback'),
+                  text,
+                  createdAt: new Date().toISOString(),
+                },
+              });
+              showNotice(t('rsi.pptWorkbench.feedbackSubmitted'));
+            }}
+          />
+        ) : null}
       </div>
-
-      <BriefConfirmDialog
-        open={briefOpen && (briefWaiting || insightPending)}
-        question={briefQuestionText || ''}
-        brief={state.brief}
-        questions={state.briefQuestions}
-        waitReason={insightPending ? 'brief_questions' : state.waitReason}
-        insightPending={insightPending}
-        requirement={state.requirement || task.config.optimization_instruction}
-        onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(null, revision, answers)}
-        revision={state.briefRevision}
-        submitting={briefSubmitting}
-        error={briefError}
-        onSubmit={(brief, revision) => void handleBriefSubmit(brief, revision)}
-        onClose={() => {
-          if (!briefSubmitting && !insightPending) setBriefOpen(false);
-        }}
-      />
     </div>
   );
 }

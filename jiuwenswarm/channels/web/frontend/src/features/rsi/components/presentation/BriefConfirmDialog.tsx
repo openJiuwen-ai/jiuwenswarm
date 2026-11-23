@@ -18,6 +18,8 @@ interface BriefConfirmDialogProps {
   requirement?: string | null;
   /** 问卷尚未返回：展示意图洞察思考态。 */
   insightPending?: boolean;
+  /** 嵌入工作台主区，不使用 modal 弹窗。 */
+  embedded?: boolean;
   onQuestionsSubmit?: (answers: Record<string, string>, revision: number) => void;
   submitting?: boolean;
   error?: string | null;
@@ -83,6 +85,7 @@ export function BriefConfirmDialog({
   questions = [],
   requirement = null,
   insightPending = false,
+  embedded = false,
   onQuestionsSubmit,
   submitting = false,
   error = null,
@@ -90,6 +93,7 @@ export function BriefConfirmDialog({
   onClose,
 }: BriefConfirmDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [form, setForm] = useState<BriefForm>(() => briefToForm(brief));
   const [formRevision, setFormRevision] = useState(revision);
   const [validationError, setValidationError] = useState('');
@@ -144,6 +148,7 @@ export function BriefConfirmDialog({
   };
 
   useLayoutEffect(() => {
+    if (embedded) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
     try {
@@ -154,7 +159,7 @@ export function BriefConfirmDialog({
       if (open) dialog.setAttribute('open', '');
       else dialog.removeAttribute('open');
     }
-  }, [open]);
+  }, [embedded, open]);
 
   useEffect(() => {
     if (open && (!wasOpen.current || previousStage.current !== waitReason)) {
@@ -164,12 +169,13 @@ export function BriefConfirmDialog({
       setValidationError('');
       openedAtRef.current = Date.now();
       setElapsedSec(0);
-      dialogRef.current?.querySelector<HTMLInputElement>('#brief-topic')?.focus({ preventScroll: true });
+      const root = embedded ? panelRef.current : dialogRef.current;
+      root?.querySelector<HTMLInputElement>('#brief-topic')?.focus({ preventScroll: true });
     }
     if (!open) openedAtRef.current = null;
     wasOpen.current = open;
     previousStage.current = waitReason;
-  }, [open, brief, revision, waitReason, questions]);
+  }, [open, brief, revision, waitReason, questions, embedded]);
 
   useEffect(() => {
     if (!open || !questionStage) return;
@@ -343,20 +349,13 @@ export function BriefConfirmDialog({
     return null;
   };
 
-  return (
-    <dialog
-      ref={dialogRef}
-      className={`rsi-brief-dialog${questionStage ? ' rsi-brief-dialog--insight' : ''}`}
-      aria-labelledby="rsi-brief-title"
-      data-testid="rsi-brief-confirm-dialog"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!submitting && !insightPending) onClose?.();
-      }}
-      onClick={(event) => {
-        if (event.target === dialogRef.current && !submitting && !insightPending) onClose?.();
-      }}
-    >
+  if (!open) return null;
+
+  const shellClass = embedded
+    ? `rsi-brief-panel${questionStage ? ' rsi-brief-panel--insight' : ''}`
+    : `rsi-brief-dialog${questionStage ? ' rsi-brief-dialog--insight' : ''}`;
+
+  const formBody = (
       <form className="rsi-brief-dialog__inner" onSubmit={event => {
         event.preventDefault();
         if (submitting || stale || insightPending || outlineBuilding) return;
@@ -631,6 +630,36 @@ export function BriefConfirmDialog({
           </>
         )}
       </form>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        ref={panelRef}
+        className={shellClass}
+        aria-labelledby="rsi-brief-title"
+        data-testid="rsi-brief-confirm-dialog"
+      >
+        {formBody}
+      </div>
+    );
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={shellClass}
+      aria-labelledby="rsi-brief-title"
+      data-testid="rsi-brief-confirm-dialog"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!submitting && !insightPending) onClose?.();
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current && !submitting && !insightPending) onClose?.();
+      }}
+    >
+      {formBody}
     </dialog>
   );
 }

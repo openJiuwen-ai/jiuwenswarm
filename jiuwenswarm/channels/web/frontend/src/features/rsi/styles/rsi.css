@@ -3009,6 +3009,45 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   grid-template-columns: minmax(0, 1fr) 280px;
 }
 
+.rsi-ppt-body--brief {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rsi-brief-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--color-bg-elevated, #fff);
+  color: var(--color-text-primary);
+  border-radius: 12px;
+  border: 1px solid var(--color-border-subtle, #e5e7eb);
+  overflow: hidden;
+}
+
+.rsi-brief-panel--insight {
+  border-radius: 12px;
+}
+
+.rsi-brief-panel .rsi-brief-dialog__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  max-height: none;
+  height: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.rsi-brief-panel .rsi-brief-dialog__body,
+.rsi-brief-panel .rsi-brief-insight__body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+}
+
 .rsi-ppt-rail,
 .rsi-ppt-side {
   background: var(--color-rsi-surface-43, #fff);
