@@ -579,6 +579,9 @@ function TextBox({ text }: { text: PresentationText }) {
       cancelled = true;
     };
   }, [text]);
+  // resize: shape grows with text. shrink/none: keep frame bounds, but allow glyph ink to
+  // paint slightly past the line box (CJK fallbacks) instead of shearing off title tops.
+  const clipFrame = text.autoFit === 'shrink';
   const style: CSSProperties = {
     position: 'absolute',
     inset: 0,
@@ -587,7 +590,7 @@ function TextBox({ text }: { text: PresentationText }) {
     justifyContent: text.anchor === 'middle' ? 'center' : text.anchor === 'bottom' ? 'flex-end' : 'flex-start',
     boxSizing: 'border-box',
     padding: `${text.margin.top}px ${text.margin.right}px ${text.margin.bottom}px ${text.margin.left}px`,
-    overflow: text.autoFit === 'resize' ? 'visible' : 'hidden',
+    overflow: clipFrame ? 'hidden' : 'visible',
     color: text.color ?? '#000000',
     fontFamily: fontStack(text.fontFamily, text.eastAsianFontFamily, text.complexScriptFontFamily),
     fontSize: scaledFontSize(text.fontSize),
@@ -615,7 +618,7 @@ function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagra
     textAlign: paragraph.align,
     marginTop: paragraphSpacing(paragraph.spaceBefore),
     marginBottom: paragraphSpacing(paragraph.spaceAfter),
-    lineHeight: presentationLineHeight(paragraph.lineSpacing),
+    lineHeight: presentationLineHeight(paragraph.lineSpacing, largestFontSize),
     fontSize: scaledFontSize(largestFontSize),
     whiteSpace: 'pre-wrap',
     lineBreak: 'strict',
@@ -665,9 +668,13 @@ function scaledFontSize(value: number | undefined): string | undefined {
   return value === undefined ? undefined : `calc(${value}px * var(--ppt-text-scale, 1))`;
 }
 
+const CJK_FALLBACK_FONTS = ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Source Han Sans SC'] as const;
+
 function fontStack(...fonts: Array<string | undefined>): string {
   const declared = [...new Set(fonts.map(font => font?.trim()).filter((font): font is string => Boolean(font)))];
-  return [...declared.map(font => `"${font.replace(/"/g, '')}"`), 'sans-serif'].join(', ');
+  const fallbacks = CJK_FALLBACK_FONTS.filter(font => !declared.includes(font));
+  const named = [...declared, ...fallbacks].map(font => `"${font.replace(/"/g, '')}"`);
+  return [...named, 'sans-serif'].join(', ');
 }
 
 function ImageNode({ image }: { image: PresentationImage }) {

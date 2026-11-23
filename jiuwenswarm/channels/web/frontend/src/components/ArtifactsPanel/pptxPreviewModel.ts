@@ -18,9 +18,25 @@ export type PresentationStroke = {
 
 export type PresentationSpacing = { kind: 'absolute'; value: number } | { kind: 'relative'; value: number };
 
-export function presentationLineHeight(spacing: PresentationSpacing | undefined): string | number {
+/** CJK fallback fonts often ink taller than Latin metrics baked into OOXML exact spacing. */
+export const MIN_LINE_HEIGHT_RATIO = 1.25;
+
+/**
+ * CSS line-height for one paragraph.
+ * Absolute OOXML `spcPts` can be tighter than the browser's CJK fallback glyphs; when
+ * `fontSizePx` is known, floor the line box so titles/footers are not clipped by overflow.
+ */
+export function presentationLineHeight(
+  spacing: PresentationSpacing | undefined,
+  fontSizePx?: number,
+): string | number {
   if (!spacing) return 'normal';
-  return spacing.kind === 'absolute' ? `${spacing.value}px` : spacing.value;
+  if (spacing.kind === 'relative') return spacing.value;
+  const floor =
+    fontSizePx !== undefined && Number.isFinite(fontSizePx) && fontSizePx > 0
+      ? fontSizePx * MIN_LINE_HEIGHT_RATIO
+      : 0;
+  return `${Math.max(spacing.value, floor)}px`;
 }
 
 export type PresentationRun = {
