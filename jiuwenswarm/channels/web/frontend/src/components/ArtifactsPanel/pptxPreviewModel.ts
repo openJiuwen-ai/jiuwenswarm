@@ -73,6 +73,8 @@ export type PresentationText = {
   vertical?: boolean;
   verticalReverse?: boolean;
   anchor?: 'top' | 'middle' | 'bottom';
+  /** OOXML bodyPr/@wrap — `none` means single-line overflow, not CSS wrap. */
+  wrap?: 'none' | 'square';
   autoFit?: 'shrink' | 'resize' | 'none';
   fontFamily?: string;
   eastAsianFontFamily?: string;

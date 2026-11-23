@@ -579,9 +579,9 @@ function TextBox({ text }: { text: PresentationText }) {
       cancelled = true;
     };
   }, [text]);
-  // resize: shape grows with text. shrink/none: keep frame bounds, but allow glyph ink to
-  // paint slightly past the line box (CJK fallbacks) instead of shearing off title tops.
-  const clipFrame = text.autoFit === 'shrink';
+  // resize: shape grows with text. wrap=none: single-line may spill horizontally (PowerPoint).
+  // Otherwise clip to the frame so wrapped lines in a short box do not stack on neighbors.
+  const allowSpill = text.autoFit === 'resize' || text.wrap === 'none';
   const style: CSSProperties = {
     position: 'absolute',
     inset: 0,
@@ -590,7 +590,7 @@ function TextBox({ text }: { text: PresentationText }) {
     justifyContent: text.anchor === 'middle' ? 'center' : text.anchor === 'bottom' ? 'flex-end' : 'flex-start',
     boxSizing: 'border-box',
     padding: `${text.margin.top}px ${text.margin.right}px ${text.margin.bottom}px ${text.margin.left}px`,
-    overflow: clipFrame ? 'hidden' : 'visible',
+    overflow: allowSpill ? 'visible' : 'hidden',
     color: text.color ?? '#000000',
     fontFamily: fontStack(text.fontFamily, text.eastAsianFontFamily, text.complexScriptFontFamily),
     fontSize: scaledFontSize(text.fontSize),
@@ -611,6 +611,7 @@ function TextBox({ text }: { text: PresentationText }) {
 function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagraph; defaults: PresentationText }) {
   const largestFontSize = Math.max(defaults.fontSize ?? 0, ...paragraph.runs.map(run => run.fontSize ?? 0)) || undefined;
   const hangingIndent = paragraph.bullet && (paragraph.indent ?? 0) < 0 ? -(paragraph.indent ?? 0) : undefined;
+  const nowrap = defaults.wrap === 'none';
   const style: CSSProperties = {
     margin: 0,
     paddingLeft: paragraph.marginLeft,
@@ -620,10 +621,10 @@ function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagra
     marginBottom: paragraphSpacing(paragraph.spaceAfter),
     lineHeight: presentationLineHeight(paragraph.lineSpacing, largestFontSize),
     fontSize: scaledFontSize(largestFontSize),
-    whiteSpace: 'pre-wrap',
+    whiteSpace: nowrap ? 'nowrap' : 'pre-wrap',
     lineBreak: 'strict',
     overflowWrap: 'normal',
-    wordBreak: 'normal',
+    wordBreak: nowrap ? 'keep-all' : 'normal',
   };
   const content = paragraph.runs.map((run, index) => <TextRun key={index} run={run} defaults={defaults} />);
   if (!paragraph.bullet) return <p style={style}>{content}</p>;
@@ -639,6 +640,7 @@ function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagra
 
 function TextRun({ run, defaults }: { run: PresentationParagraph['runs'][number]; defaults: PresentationText }) {
   const fontSize = run.fontSize ?? defaults.fontSize;
+  const nowrap = defaults.wrap === 'none';
   const style: CSSProperties = {
     color: run.color ?? defaults.color,
     fontFamily: fontStack(
@@ -654,7 +656,7 @@ function TextRun({ run, defaults }: { run: PresentationParagraph['runs'][number]
     fontStyle: run.italic ? 'italic' : undefined,
     textDecoration: run.underline ? 'underline' : undefined,
     verticalAlign: run.baseline ? `${run.baseline / 1_000}%` : undefined,
-    whiteSpace: 'pre-wrap',
+    whiteSpace: nowrap ? 'nowrap' : 'pre-wrap',
   };
   return <span style={style}>{run.text}</span>;
 }
