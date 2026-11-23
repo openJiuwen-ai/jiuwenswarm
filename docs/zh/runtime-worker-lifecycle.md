@@ -98,6 +98,22 @@ debug 服务身份不可验证时，显式指定的 `--legacy-worker-pid` 仍可
 
 develop 还发送可选的 `process_started` 原生启动标记，用于兼容观察方之间的时钟修正差异。该字段不可读时为空，不影响有效 ticks 的握手；它不能替代 protocol 2 必须声明的创建时间或 ticks，也不放宽旧时间戳的身份匹配。双方都有可读 ticks 时仍优先使用 ticks。
 
+## 持久 Team 的自动续跑
+
+普通持久 Team 在实际提交工作时，将执行意图写入现有 Session lifecycle 记录。Worker 退出后，替代 Runtime 扫描同一部署的数据，只接管原进程已退出且仍应执行的团队。浏览器无需在线，也不要求用户补发“继续”。历史看板中的 busy 本身不授权恢复。
+
+恢复沿用原 session、Team 和持久检查点，通过 SDK 无输入启动入口重建运行对象。新 Worker 不冒充旧 dispatch，不重放原 Query、历史工具或审批答案。检查点或绑定缺失时失败，不退化为新建团队。
+
+SDK 发出 `team.recovered` 后，正在执行的 Leader 保持执行；等待审批或输入则保持等待；如果只是恢复到待命，平台每个恢复代次最多发送一次标明来源的 Runtime 恢复通知，引用已有会话中的真实用户指令，让 Leader 核对原上下文、看板、文件和操作结果后继续原任务。指令缺失或超过恢复上下文预算时明确失败，不能悄悄丢掉原目标。通知不是新的用户任务，也不保证任意工具恰好执行一次；结果未知的操作需要核对或报告边界。
+
+Session Coordinator 将恢复工作登记为 `TEAM_BACKGROUND`，接受常规取消与关闭管理。主动暂停、取消、归档、删除或已结束的任务不会自动复活。跨进程锁、Worker 创建时间与恢复代次防止抢占和重复通知。
+
+恢复准入连续失败最多三次，前两次失败后分别等待 10、20 秒再试；稳定执行十分钟后的工具活动重置连续失败计数。次数耗尽后记录 `recovery_failed`，不无限重启。`team.snapshot.recovery` 与 `team.recovery` 提供查询和实时状态；`restored` 只指运行对象恢复，新的工具活动才是任务推进证据。服务 `agent_ready` 不等于原 Team 已恢复。
+
+升级前没有执行意图的旧任务，需要一次正常的原会话恢复提交，之后的故障才由新机制接管；不能根据陈旧 running 自动猜测授权。临时有界任务与组织群聊不由此扫描器接管。
+
+恢复流在准入前无事件结束时会报告失败并释放等待者，不表示恢复成功；流结束时读取恢复快照失败不会跳过终态通知和资源清理。
+
 ## Worker 输出日志与故障取证
 
 resident 与 `front_loopback` 的 stdout 继承启动进程的输出，stderr 直接追加写入每次启动独立的 `runtime-worker-<UUID>[-<owner>].stderr.log`。可在启动应用或 Supervisor 前设置 `JIUWEN_WORKER_LOG_DIR` 指定目录；未设置或为空时，使用当前 Worker socket 路径父目录下的 `worker-logs`。自定义 socket 路径时，默认日志目录随之变化；`front_loopback` 同样按传入的 socket 路径选择默认日志目录。该设置不改变 IPC 端点位置。
@@ -125,5 +141,7 @@ Worker 的维护线程首次运行及之后每 60 秒还会清理同目录的历
 复制后截断与应用日志采用相同策略；复制快照与截断之间并发写入的内容可能丢失。维护工作在业务事件循环之外运行，维护失败记录告警，关闭时最多等待维护线程 0.2 秒。父进程已配置 stderr 文件但启动校验失败时，轮转不启动并记录告警；缺少父进程配置时仍正常静默跳过。参数沿用 `common/utils.py` 中的 `_LOG_FILE_MAX_BYTES` 与 `_LOG_FILE_BACKUP_COUNT`，不新增 `config.yaml` 配置项。
 
 真实 Worker 将致命异常和循环阻塞的 Python 线程栈另写入 `get_agent_logs_dir()/runtime_diagnostics/worker-<pid>-<time>.fault.log`，避免与 stderr 混排。保留最近八份，健康心跳重置超过 5 MiB 的当前阻塞栈文件，致命堆栈可能再追加内容。它不是操作系统原生 minidump，不能代替访问冲突的原生调用栈分析。
+
+故障文件由 Worker 进程持有，重复启用不会重复打开；正常退出先停用诊断定时器和处理器，再关闭文件。启用失败时也会释放已打开的文件。
 
 Supervisor 诊断补充观测时间、Worker 实例、可获得的退出码、RSS、线程数与系统可用内存。不采集命令行、模型输入或排队业务正文。取证失败不阻断恢复；这些改进不代表心跳或崩溃根因已经解决。

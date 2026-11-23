@@ -382,6 +382,22 @@ async def test_db_running_rows_do_not_claim_live_execution() -> None:
 
 
 @pytest.mark.anyio
+async def test_unreadable_recovery_record_keeps_persisted_board() -> None:
+    from jiuwenswarm.server.runtime.session.lifecycle import resource_path
+
+    path = resource_path("session", "sess-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{", encoding="utf-8")
+    db = {"members": [], "tasks": [{"task_id": "t1", "status": "in_progress"}], "team_id": "team-sess-1"}
+
+    resp, _, _ = await _invoke(monitor=None, db_snapshot=db)
+
+    assert resp.ok
+    assert resp.payload["tasks"] == db["tasks"]
+    assert "recovery" not in resp.payload
+
+
+@pytest.mark.anyio
 async def test_db_fallback_does_not_require_recovery_of_a_live_runtime() -> None:
     live = {"members": [], "tasks": [], "team_id": "team-sess-1"}
     db = {"members": [], "tasks": [{"task_id": "t1", "status": "pending"}], "team_id": "team-sess-1"}
