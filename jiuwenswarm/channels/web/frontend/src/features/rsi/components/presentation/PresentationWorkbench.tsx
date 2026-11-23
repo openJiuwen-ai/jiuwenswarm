@@ -18,6 +18,7 @@ import {
   type PptVersionInfo,
   type PptWorkbenchResult,
 } from '../../pptRsiApi';
+import { rsiTrainingResume } from '../../rsiApi';
 import { resolvePresentationPreviewUrl } from '../../pptLocalSim';
 import { usePptRsiEvents } from '../../usePptRsiEvents';
 import { BriefConfirmDialog } from './BriefConfirmDialog';
@@ -25,6 +26,8 @@ import { FeedbackSidePanel, type PptFeedbackItem } from './FeedbackSidePanel';
 import { SlideStage } from './SlideStage';
 import { SlideThumbRail } from './SlideThumbRail';
 import { VersionTabs } from './VersionTabs';
+
+const BRIEF_WAIT_REASONS = new Set(['brief_confirmation', 'brief_questions', 'clarification']);
 
 interface PresentationWorkbenchProps {
   task: RsiTaskGetResult;
@@ -261,41 +264,54 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
   usePptRsiEvents(true, task.task_id, onRenderEvent);
 
+  // 只认 workbench.wait_reason；不要用 failure_reason 残留文案误开弹窗。
+  const briefWaiting = useMemo(
+    () => BRIEF_WAIT_REASONS.has(String(state.waitReason || '').trim()),
+    [state.waitReason],
+  );
+
   const briefQuestionText = useMemo(() => {
-    const fromWorkbench = state.briefQuestion?.trim();
-    if (fromWorkbench) return fromWorkbench;
-    if (task.status === 'PAUSED') {
-      const fromTask = task.failure_reason?.trim();
-      if (fromTask) return fromTask;
-    }
-    return null;
-  }, [state.briefQuestion, task.failure_reason, task.status]);
+    if (!briefWaiting) return null;
+    return state.briefQuestion?.trim() || (briefWaiting ? '请确认或修改 Brief' : null);
+  }, [briefWaiting, state.briefQuestion]);
 
   useEffect(() => {
-    const needsBrief =
-      Boolean(briefQuestionText) && (task.status === 'PAUSED' || task.status === 'RUNNING');
+    const needsBrief = briefWaiting && (task.status === 'PAUSED' || task.status === 'RUNNING');
     setBriefOpen(needsBrief);
     if (!needsBrief) setBriefError(null);
-  }, [briefQuestionText, task.status]);
+    // waitReason 变化（问卷 → 最终确认）也要重开弹窗，不能只看 briefWaiting 布尔值。
+  }, [briefWaiting, state.waitReason, task.status]);
 
-  // 「继续任务」在 Brief 等待时改为打开弹窗，而不是裸 resume。
+  // 「继续任务」：确有 Brief 等待才开弹窗，否则直接 resume。
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ taskId?: string }>).detail;
       if (detail?.taskId && detail.taskId !== task.task_id) return;
       void (async () => {
-        await refresh(undefined, true);
-        const question =
-          // refresh 后 state 尚未同步，优先用当前已知文案；无则仍尝试打开（effect 会跟进）
-          briefQuestionText || task.failure_reason?.trim() || null;
-        if (question || task.status === 'PAUSED') {
+        const latest = await pptWorkbenchGet({
+          task_id: task.task_id,
+          artifact_id: pinnedArtifactRef.current ?? undefined,
+        });
+        dispatch({ type: 'load_ok', payload: latest, keepSlideIndex: true });
+        const waiting = BRIEF_WAIT_REASONS.has(String(latest.wait_reason || '').trim());
+        if (waiting) {
           setBriefOpen(true);
+          return;
+        }
+        setBriefOpen(false);
+        try {
+          const res = await rsiTrainingResume(task.task_id);
+          patchTaskStatus(task.task_id, res.status as typeof task.status);
+          await refreshDetail(task.task_id);
+          await refresh(pinnedArtifactRef.current ?? undefined, true);
+        } catch (error) {
+          showNotice(error instanceof Error ? error.message : String(error));
         }
       })();
     };
     window.addEventListener('rsi-ppt-open-brief', handler);
     return () => window.removeEventListener('rsi-ppt-open-brief', handler);
-  }, [briefQuestionText, refresh, task.failure_reason, task.status, task.task_id]);
+  }, [patchTaskStatus, refresh, refreshDetail, showNotice, task.task_id]);
 
   const handleBriefSubmit = useCallback(
     async (brief: PptBrief | null, revision: number, questionAnswers?: Record<string, string>) => {
@@ -309,17 +325,39 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
           brief_revision: revision,
         });
         patchTaskStatus(task.task_id, res.status as typeof task.status);
-        setBriefOpen(false);
-        showNotice(questionAnswers ? '选项已确认，请检查并确认需求字段' : t('rsi.pptWorkbench.briefSubmitted'));
         await refreshDetail(task.task_id);
-        await refresh(undefined, true);
+        const latest = await pptWorkbenchGet({
+          task_id: task.task_id,
+          artifact_id: pinnedArtifactRef.current ?? undefined,
+        });
+        dispatch({ type: 'load_ok', payload: latest, keepSlideIndex: true });
+        const stillWaiting = BRIEF_WAIT_REASONS.has(String(latest.wait_reason || '').trim());
+        // 问卷提交后进入 brief_confirmation：立刻重开第二步，不要让用户再点「继续任务」。
+        if (questionAnswers && stillWaiting) {
+          setBriefOpen(true);
+          showNotice('选项已确认，请检查并确认需求字段');
+        } else {
+          setBriefOpen(false);
+          showNotice(t('rsi.pptWorkbench.briefSubmitted'));
+        }
       } catch (error) {
-        setBriefError(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('已确认') || message.includes('不在等待')) {
+          setBriefOpen(false);
+          setBriefError(null);
+          showNotice(
+            t('rsi.pptWorkbench.briefAlreadyConfirmed', { defaultValue: 'Brief 已确认，继续生成中' }),
+          );
+          await refreshDetail(task.task_id);
+          await refresh(undefined, true);
+          return;
+        }
+        setBriefError(message);
       } finally {
         setBriefSubmitting(false);
       }
     },
-    [patchTaskStatus, refresh, refreshDetail, showNotice, state.briefRevision, t, task.task_id, task.status],
+    [patchTaskStatus, refresh, refreshDetail, showNotice, t, task.task_id],
   );
 
   const activeVersion = useMemo(
@@ -327,26 +365,27 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
     [state.versions, state.artifactId],
   );
 
-  // 顶栏/侧栏评分跟当前版本走：版本自带分项 > workbench evaluation > 仅总分。
+  // 顶栏/侧栏评分只跟当前版本走；未评估版本不回落到其它版本/全局分数。
   const displayEvaluation = useMemo(() => {
     const fromVersion = activeVersion?.evaluation_summary;
-    const base = fromVersion ?? state.evaluation;
     const versionScore = activeVersion?.score ?? fromVersion?.total_score ?? null;
-    if (base == null && versionScore == null) return null;
+    // 当前版本尚无自己的分数时显示「—」，不要借用 V0/全局 evaluation。
+    if (versionScore == null && fromVersion?.total_score == null) return null;
+    const base = fromVersion;
     if (base != null && (versionScore == null || Number(base.total_score) === Number(versionScore))) {
       return base;
     }
     return {
       total_score: versionScore,
       instruction_following:
-        fromVersion?.instruction_following ?? fromVersion?.content ?? base?.instruction_following ?? null,
+        fromVersion?.instruction_following ?? fromVersion?.content ?? null,
       presentation_quality:
-        fromVersion?.presentation_quality ?? fromVersion?.visual ?? base?.presentation_quality ?? null,
-      content: fromVersion?.content ?? fromVersion?.instruction_following ?? base?.content ?? null,
-      visual: fromVersion?.visual ?? fromVersion?.presentation_quality ?? base?.visual ?? null,
-      story: fromVersion?.story ?? base?.story ?? null,
+        fromVersion?.presentation_quality ?? fromVersion?.visual ?? null,
+      content: fromVersion?.content ?? fromVersion?.instruction_following ?? null,
+      visual: fromVersion?.visual ?? fromVersion?.presentation_quality ?? null,
+      story: fromVersion?.story ?? null,
     };
-  }, [activeVersion?.evaluation_summary, activeVersion?.score, state.evaluation]);
+  }, [activeVersion?.evaluation_summary, activeVersion?.score]);
 
   const currentSlide = state.slides.find((slide) => slide.index === state.slideIndex) ?? state.slides[0] ?? null;
   // 多版本产物优先用 workbench download_url（含 artifact_id）；仅无生成稿时才回落基线路径。
@@ -487,7 +526,7 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
       </div>
 
       <BriefConfirmDialog
-        open={briefOpen && Boolean(briefQuestionText)}
+        open={briefOpen && briefWaiting}
         question={briefQuestionText || ''}
         brief={state.brief}
         questions={state.briefQuestions}
@@ -497,6 +536,9 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
         submitting={briefSubmitting}
         error={briefError}
         onSubmit={(brief, revision) => void handleBriefSubmit(brief, revision)}
+        onClose={() => {
+          if (!briefSubmitting) setBriefOpen(false);
+        }}
       />
     </div>
   );
