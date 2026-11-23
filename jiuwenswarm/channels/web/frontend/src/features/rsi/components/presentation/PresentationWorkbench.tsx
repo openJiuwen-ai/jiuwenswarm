@@ -49,6 +49,7 @@ interface WorkbenchState {
   brief: PptBrief | null;
   briefQuestions: PptBriefQuestionItem[];
   waitReason: string | null;
+  requirement: string | null;
   focusTarget: 'slide' | 'global' | null;
   notice: string | null;
   slideFeedback: PptFeedbackItem[];
@@ -110,6 +111,7 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         brief: payload.brief ?? null,
         briefQuestions: payload.brief_questions ?? [],
         waitReason: payload.wait_reason ?? null,
+        requirement: payload.requirement?.trim() || null,
       };
     }
     case 'load_err':
@@ -155,6 +157,7 @@ const initialState: WorkbenchState = {
   brief: null,
   briefQuestions: [],
   waitReason: null,
+  requirement: null,
   focusTarget: null,
   notice: null,
   slideFeedback: [],
@@ -225,31 +228,50 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
       .catch(() => undefined);
   }, [refresh, task.task_id]);
 
+  // 只认 workbench.wait_reason；不要用 failure_reason 残留文案误开弹窗。
+  const briefWaiting = useMemo(
+    () => BRIEF_WAIT_REASONS.has(String(state.waitReason || '').trim()),
+    [state.waitReason],
+  );
+
+  // 创建后、问卷尚未返回前：brief 为空且无 wait_reason，直接进入「意图洞察」思考态。
+  // 确认 Brief 后进入生成时 brief 已有值，不会误开。
+  const insightPending = useMemo(
+    () =>
+      task.status === 'RUNNING' &&
+      !briefWaiting &&
+      !state.waitReason &&
+      !state.brief &&
+      state.briefQuestions.length === 0,
+    [briefWaiting, state.brief, state.briefQuestions.length, state.waitReason, task.status],
+  );
+
   // 进入 PAUSED 后必须重拉 workbench：首次 get 常早于 WAIT_USER 写入 question。
   useEffect(() => {
     if (task.status !== 'PAUSED') return;
     void refresh(pinnedArtifactRef.current ?? undefined, true);
   }, [refresh, task.status, task.task_id]);
 
-  // 优化过程中轮询 workbench，及时展示初稿预览与评估分数。
+  // 优化过程中轮询 workbench；意图洞察等待问卷时加快刷新。
   useEffect(() => {
     if (task.status !== 'RUNNING') return;
     let cancelled = false;
     let timer = 0;
+    const intervalMs = insightPending ? 1500 : 4000;
     const tick = async () => {
       try {
         // 已钉住则继续看当前 tab；未钉住才跟随最新产物。
         await refresh(pinnedArtifactRef.current ?? undefined, true);
       } finally {
-        if (!cancelled) timer = window.setTimeout(tick, 4000);
+        if (!cancelled) timer = window.setTimeout(tick, intervalMs);
       }
     };
-    timer = window.setTimeout(tick, 4000);
+    timer = window.setTimeout(tick, insightPending ? 600 : 4000);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [refresh, task.status, task.task_id]);
+  }, [insightPending, refresh, task.status, task.task_id]);
 
   const onRenderEvent = useCallback(
     (event: { task_id: string; artifact_id?: string; status: PptRenderStatus }) => {
@@ -264,23 +286,18 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
 
   usePptRsiEvents(true, task.task_id, onRenderEvent);
 
-  // 只认 workbench.wait_reason；不要用 failure_reason 残留文案误开弹窗。
-  const briefWaiting = useMemo(
-    () => BRIEF_WAIT_REASONS.has(String(state.waitReason || '').trim()),
-    [state.waitReason],
-  );
-
   const briefQuestionText = useMemo(() => {
     if (!briefWaiting) return null;
     return state.briefQuestion?.trim() || (briefWaiting ? '请确认或修改 Brief' : null);
   }, [briefWaiting, state.briefQuestion]);
 
   useEffect(() => {
-    const needsBrief = briefWaiting && (task.status === 'PAUSED' || task.status === 'RUNNING');
+    const needsBrief =
+      (briefWaiting || insightPending) && (task.status === 'PAUSED' || task.status === 'RUNNING');
     setBriefOpen(needsBrief);
     if (!needsBrief) setBriefError(null);
     // waitReason 变化（问卷 → 最终确认）也要重开弹窗，不能只看 briefWaiting 布尔值。
-  }, [briefWaiting, state.waitReason, task.status]);
+  }, [briefWaiting, insightPending, state.waitReason, task.status]);
 
   // 「继续任务」：确有 Brief 等待才开弹窗，否则直接 resume。
   useEffect(() => {
@@ -331,15 +348,12 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
           artifact_id: pinnedArtifactRef.current ?? undefined,
         });
         dispatch({ type: 'load_ok', payload: latest, keepSlideIndex: true });
-        const stillWaiting = BRIEF_WAIT_REASONS.has(String(latest.wait_reason || '').trim());
-        // 问卷提交后进入 brief_confirmation：立刻重开第二步，不要让用户再点「继续任务」。
-        if (questionAnswers && stillWaiting) {
-          setBriefOpen(true);
-          showNotice('选项已确认，请检查并确认需求字段');
-        } else {
-          setBriefOpen(false);
-          showNotice(t('rsi.pptWorkbench.briefSubmitted'));
-        }
+        setBriefOpen(false);
+        showNotice(
+          questionAnswers
+            ? t('rsi.pptWorkbench.briefSubmitted', { defaultValue: '意图已确认，开始生成' })
+            : t('rsi.pptWorkbench.briefSubmitted'),
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (message.includes('已确认') || message.includes('不在等待')) {
@@ -526,18 +540,20 @@ export function PresentationWorkbench({ task }: PresentationWorkbenchProps) {
       </div>
 
       <BriefConfirmDialog
-        open={briefOpen && briefWaiting}
+        open={briefOpen && (briefWaiting || insightPending)}
         question={briefQuestionText || ''}
         brief={state.brief}
         questions={state.briefQuestions}
-        waitReason={state.waitReason}
+        waitReason={insightPending ? 'brief_questions' : state.waitReason}
+        insightPending={insightPending}
+        requirement={state.requirement || task.config.optimization_instruction}
         onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(null, revision, answers)}
         revision={state.briefRevision}
         submitting={briefSubmitting}
         error={briefError}
         onSubmit={(brief, revision) => void handleBriefSubmit(brief, revision)}
         onClose={() => {
-          if (!briefSubmitting) setBriefOpen(false);
+          if (!briefSubmitting && !insightPending) setBriefOpen(false);
         }}
       />
     </div>
