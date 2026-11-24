@@ -1069,10 +1069,17 @@ def rollback_failed_connect(name: str, *, wipe_credentials: bool = True) -> None
     Marketplace MCP (has package dir): remove record + uninstall skills.
     Custom MCP: flip state back to ``registered`` so the user can retry/edit.
 
-    ``wipe_credentials`` drops the stored tokens; pass it only when the server
-    rejected them (auth failure). A timeout or an unreachable server must not
-    destroy a correct token — wiping then forces connect_mcp's missing-token
-    check to re-prompt.
+    ``wipe_credentials`` deletes the local CredentialStore token file. Only a
+    failure that proves the provisioned tokens did not authenticate (auth
+    rejected 401/403, or the CLI's own auth status rejecting the token)
+    should pass True: the tokens are known bad and keeping them would make the
+    next ``mcp.connect`` skip the ``credentials_required`` prompt and re-probe
+    with the same bad value forever. Network-class failures (timeout /
+    unreachable / 5xx) never validated the tokens, so they must pass False —
+    wiping there would delete a freshly provisioned (or OAuth-exchanged) token
+    because of a transient outage and force the user to re-enter it. Callers
+    classify with :func:`probe_failure_is_auth_rejected`; the default keeps
+    the legacy behavior for existing callers that don't classify yet.
     """
     n = str(name or "").strip()
     if not n:
