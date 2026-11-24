@@ -341,14 +341,13 @@ export async function pptWorkbenchGet(params: {
       }),
     );
     const normalized = normalizeWorkbench(value, params.task_id);
-    // Path A：有 download_url 即可用 PresentationPreview，不要求先有 slides 列表。
-    // 仅在「无 URL 且无页」时保持 pending，避免把 ready 盖掉。
+    // 没有页列表时保留服务端状态。生成中也会先返回 download_url，文件还没写出来，
+    // 不能据此把 pending 改成 ready，否则预览会去下载并显示失败。
     if (!normalized.slides.length) {
-      const hasDeckUrl = Boolean(normalized.download_url?.trim());
       const status =
         normalized.render_status === 'failed'
           ? 'failed'
-          : hasDeckUrl || normalized.render_status === 'ready'
+          : normalized.render_status === 'ready'
             ? 'ready'
             : 'pending';
       return {
