@@ -4053,6 +4053,8 @@
       "feedbackSoon": "Feedback wiring lands in P1",
       "openIssueCount": "Open issues {{count}}",
       "downloadPptx": "Download PPTX",
+      "openFullscreen": "Open",
+      "closeFullscreen": "Close",
       "totalScore": "Score",
       "briefConfirmTitle": "Confirm optimization goal",
       "briefConfirmHint": "One Brief clarification is needed before generation continues.",

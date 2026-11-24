@@ -4053,6 +4053,8 @@
       "feedbackSoon": "反馈联调将在 P1 接入",
       "openIssueCount": "未关闭问题 {{count}}",
       "downloadPptx": "下载 PPTX",
+      "openFullscreen": "打开",
+      "closeFullscreen": "关闭",
       "totalScore": "总分",
       "briefConfirmTitle": "确认优化目标",
       "briefConfirmHint": "生成前需要补充一点 Brief 信息，确认后将继续生成演示文稿。",
