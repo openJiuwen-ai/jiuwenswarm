@@ -24,6 +24,7 @@ import { rsiTrainingResume } from '../../rsiApi';
 import { resolvePresentationPreviewUrl } from '../../pptLocalSim';
 import { usePptRsiEvents } from '../../usePptRsiEvents';
 import { BriefConfirmDialog } from './BriefConfirmDialog';
+import { serverStep, stepRank, StepRail, type PptStep } from './StepRail';
 import { FeedbackSidePanel, type PptFeedbackItem } from './FeedbackSidePanel';
 import { SlideStage } from './SlideStage';
 import { SlideThumbRail } from './SlideThumbRail';
@@ -56,9 +57,12 @@ interface WorkbenchState {
   briefRevision: number;
   brief: PptBrief | null;
   briefQuestions: PptBriefQuestionItem[];
+  briefAnswers: Record<string, string | string[]>;
   outline: PptOutlineSlide[] | null;
   contentPages: PptContentPage[] | null;
   waitReason: string | null;
+  flowStatus: string | null;
+  stageThought: string | null;
   requirement: string | null;
   focusTarget: 'slide' | 'global' | null;
   notice: string | null;
@@ -67,6 +71,7 @@ interface WorkbenchState {
 }
 
 type Action =
+  | { type: 'reset' }
   | { type: 'load_start' }
   | { type: 'load_ok'; payload: PptWorkbenchResult; keepSlideIndex?: boolean }
   | { type: 'load_err'; message: string }
@@ -77,7 +82,13 @@ type Action =
   | { type: 'notice'; message: string | null }
   | { type: 'focus'; target: 'slide' | 'global' | null }
   | { type: 'add_slide_feedback'; item: PptFeedbackItem }
-  | { type: 'add_global_feedback'; item: PptFeedbackItem };
+  | { type: 'add_global_feedback'; item: PptFeedbackItem }
+  | {
+      type: 'remember';
+      briefAnswers?: Record<string, string | string[]>;
+      outline?: PptOutlineSlide[];
+      contentPages?: PptContentPage[];
+    };
 
 function isUsableImageUrl(url: string | null | undefined): boolean {
   if (!url) return false;
@@ -97,7 +108,11 @@ function sanitizeWorkbench(result: PptWorkbenchResult): PptWorkbenchResult {
 
 function reducer(state: WorkbenchState, action: Action): WorkbenchState {
   switch (action.type) {
+    case 'reset':
+      return { ...initialState };
     case 'load_start':
+      // 已经打开过的工作台在轮询时不要再盖一层「加载中」。
+      if (state.artifactId) return state.error ? { ...state, error: null } : state;
       return { ...state, loading: true, error: null };
     case 'load_ok': {
       const payload = sanitizeWorkbench(action.payload);
@@ -119,11 +134,16 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         briefQuestion: payload.brief_question?.trim() || null,
         briefRevision: payload.brief_revision ?? 0,
         brief: payload.brief ?? null,
-        briefQuestions: payload.brief_questions ?? [],
-        outline: payload.outline ?? null,
-        contentPages: payload.content_pages ?? null,
+        briefQuestions: payload.brief_questions?.length ? payload.brief_questions : state.briefQuestions,
+        briefAnswers: payload.brief_answers && Object.keys(payload.brief_answers).length
+          ? payload.brief_answers
+          : state.briefAnswers,
+        outline: payload.outline ?? state.outline,
+        contentPages: payload.content_pages ?? state.contentPages,
         waitReason: payload.wait_reason ?? null,
-        requirement: payload.requirement?.trim() || null,
+        flowStatus: payload.flow_status ?? null,
+        stageThought: payload.stage_thought?.trim() || null,
+        requirement: payload.requirement?.trim() || state.requirement,
       };
     }
     case 'load_err':
@@ -148,6 +168,13 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
       return { ...state, slideFeedback: [action.item, ...state.slideFeedback] };
     case 'add_global_feedback':
       return { ...state, globalFeedback: [action.item, ...state.globalFeedback] };
+    case 'remember':
+      return {
+        ...state,
+        briefAnswers: action.briefAnswers ?? state.briefAnswers,
+        outline: action.outline ?? state.outline,
+        contentPages: action.contentPages ?? state.contentPages,
+      };
     default:
       return state;
   }
@@ -168,15 +195,31 @@ const initialState: WorkbenchState = {
   briefRevision: 0,
   brief: null,
   briefQuestions: [],
+  briefAnswers: {},
   outline: null,
   contentPages: null,
   waitReason: null,
+  flowStatus: null,
+  stageThought: null,
   requirement: null,
   focusTarget: null,
   notice: null,
   slideFeedback: [],
   globalFeedback: [],
 };
+
+function StageThought({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [text]);
+  return (
+    <div ref={ref} className="rsi-brief-insight__thinking-panel rsi-brief-insight__thinking-panel--live">
+      <pre className="rsi-brief-insight__thinking-text">{text}</pre>
+    </div>
+  );
+}
 
 export function PresentationWorkbench({ task, onArtifactReadyChange }: PresentationWorkbenchProps) {
   const { t } = useTranslation();
@@ -187,7 +230,8 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   const refreshSeqRef = useRef(0);
   const patchTaskStatus = useRsiStore((s) => s.patchTaskStatus);
   const refreshDetail = useRsiStore((s) => s.refreshDetail);
-  const [briefOpen, setBriefOpen] = useState(false);
+  const [handoff, setHandoff] = useState<PptStep | null>(null);
+  const [viewStep, setViewStep] = useState<PptStep | null>(null);
   const [briefSubmitting, setBriefSubmitting] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
 
@@ -236,6 +280,9 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   useEffect(() => {
     pinnedArtifactRef.current = null;
     refreshSeqRef.current += 1;
+    dispatch({ type: 'reset' });
+    setHandoff(null);
+    setViewStep(null);
     void refresh(undefined, false);
     void pptVersionList(task.task_id)
       .then((versions) => dispatch({ type: 'set_versions', versions }))
@@ -260,6 +307,31 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     [briefWaiting, state.brief, state.briefQuestions.length, state.waitReason, task.status],
   );
 
+  const reached = useMemo(
+    () => serverStep({
+      waitReason: state.waitReason,
+      flowStatus: state.flowStatus,
+      insightPending,
+      hasDeck: state.slides.length > 0 || Boolean(state.downloadUrl),
+    }),
+    [insightPending, state.downloadUrl, state.flowStatus, state.slides.length, state.waitReason],
+  );
+  const step = handoff && stepRank(handoff) > stepRank(reached) ? handoff : reached;
+  const liveRank = stepRank(step);
+  const viewing = viewStep != null && stepRank(viewStep) < liveRank ? viewStep : null;
+  const shown = viewing ?? step;
+  const reviewing = viewing != null;
+  const preparing = (step === 'outline' && state.waitReason !== 'outline')
+    || (step === 'content' && state.waitReason !== 'content');
+
+  useEffect(() => {
+    setViewStep(null);
+  }, [liveRank]);
+
+  useEffect(() => {
+    if (handoff && stepRank(reached) >= stepRank(handoff)) setHandoff(null);
+  }, [handoff, reached]);
+
   // 进入 PAUSED 后必须重拉 workbench：首次 get 常早于 WAIT_USER 写入 question。
   useEffect(() => {
     if (task.status !== 'PAUSED') return;
@@ -271,7 +343,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     if (task.status !== 'RUNNING') return;
     let cancelled = false;
     let timer = 0;
-    const intervalMs = insightPending ? 1500 : 4000;
+    const intervalMs = insightPending || preparing ? 1500 : 4000;
     const tick = async () => {
       try {
         // 已钉住则继续看当前 tab；未钉住才跟随最新产物。
@@ -280,12 +352,12 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         if (!cancelled) timer = window.setTimeout(tick, intervalMs);
       }
     };
-    timer = window.setTimeout(tick, insightPending ? 600 : 4000);
+    timer = window.setTimeout(tick, insightPending || preparing ? 600 : 4000);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [insightPending, refresh, task.status, task.task_id]);
+  }, [insightPending, preparing, refresh, task.status, task.task_id]);
 
   const onRenderEvent = useCallback(
     (event: { task_id: string; artifact_id?: string; status: PptRenderStatus }) => {
@@ -301,14 +373,10 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   usePptRsiEvents(true, task.task_id, onRenderEvent);
 
   useEffect(() => {
-    const needsBrief =
-      (briefWaiting || insightPending) && (task.status === 'PAUSED' || task.status === 'RUNNING');
-    setBriefOpen(needsBrief);
-    if (!needsBrief) setBriefError(null);
-    // waitReason 变化（问卷 → 最终确认）也要重开弹窗，不能只看 briefWaiting 布尔值。
-  }, [briefWaiting, insightPending, state.waitReason, task.status]);
+    if (step === 'optimize') setBriefError(null);
+  }, [step]);
 
-  // 「继续任务」：确有 Brief 等待才开弹窗，否则直接 resume。
+  // 「继续任务」：还在问卷、大纲或内容时留在当前步骤，否则直接 resume。
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ taskId?: string }>).detail;
@@ -319,12 +387,10 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
           artifact_id: pinnedArtifactRef.current ?? undefined,
         });
         dispatch({ type: 'load_ok', payload: latest, keepSlideIndex: true });
-        const waiting = BRIEF_WAIT_REASONS.has(String(latest.wait_reason || '').trim());
-        if (waiting) {
-          setBriefOpen(true);
-          return;
-        }
-        setBriefOpen(false);
+        const waiting = BRIEF_WAIT_REASONS.has(String(latest.wait_reason || '').trim())
+          || latest.flow_status === 'OUTLINE'
+          || latest.flow_status === 'CONTENT';
+        if (waiting) return;
         try {
           const res = await rsiTrainingResume(task.task_id);
           patchTaskStatus(task.task_id, res.status as typeof task.status);
@@ -346,6 +412,11 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
       outline?: PptOutlineSlide[],
       contentPages?: PptContentPage[],
     ) => {
+      setViewStep(null);
+      setHandoff(contentPages ? 'optimize' : outline ? 'content' : 'outline');
+      if (questionAnswers) dispatch({ type: 'remember', briefAnswers: questionAnswers });
+      if (outline) dispatch({ type: 'remember', outline });
+      if (contentPages) dispatch({ type: 'remember', contentPages });
       setBriefSubmitting(true);
       setBriefError(null);
       try {
@@ -363,7 +434,6 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
           artifact_id: pinnedArtifactRef.current ?? undefined,
         });
         dispatch({ type: 'load_ok', payload: latest, keepSlideIndex: true });
-        setBriefOpen(false);
         const waiting = latest.wait_reason;
         showNotice(
           waiting === 'outline'
@@ -377,7 +447,6 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (message.includes('已确认') || message.includes('不在等待')) {
-          setBriefOpen(false);
           setBriefError(null);
           showNotice(
             t('rsi.pptWorkbench.briefAlreadyConfirmed', { defaultValue: 'Brief 已确认，继续生成中' }),
@@ -439,10 +508,12 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     return 'presentation.pptx';
   }, [activeVersion?.version, pptxPath]);
   const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
-  const showBriefInline = briefOpen && (briefWaiting || insightPending);
-  // 意图洞察 / 大纲阶段不展示空顶栏；等有幻灯片或可下载产物后再显示。
+  const guided = shown !== 'optimize';
+  const preparingShown = !reviewing && preparing;
+  const shownWait = shown === 'content' ? 'content' : shown === 'outline' ? 'outline' : 'brief_questions';
+  // 问卷、大纲、内容阶段不展示空顶栏；进入优化后再显示分数和页码。
   const showWorkbenchMeta =
-    !showBriefInline && (showRealPptx || Boolean(state.downloadUrl) || state.slides.length > 0);
+    !guided && (showRealPptx || Boolean(state.downloadUrl) || state.slides.length > 0);
 
   useEffect(() => {
     onArtifactReadyChange?.(showWorkbenchMeta);
@@ -486,18 +557,27 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         </div>
       ) : null}
 
-      {state.loading && !state.slides.length ? (
+      {state.loading && !state.artifactId ? (
         <div className="rsi-loading">{t('rsi.list.loading', { defaultValue: '加载中…' })}</div>
       ) : null}
 
       {state.error ? <div className="rsi-ppt-workbench__error">{state.error}</div> : null}
 
-      <div className={
-        'rsi-ppt-body'
-        + (showRealPptx && !showBriefInline ? ' rsi-ppt-body--real' : '')
-        + (showBriefInline ? ' rsi-ppt-body--brief' : '')
-      }>
-        {!showRealPptx && !showBriefInline ? (
+      <div className="rsi-ppt-shell">
+        <StepRail
+          step={step}
+          viewing={viewing}
+          onSelect={(id) => {
+            if (stepRank(id) < stepRank(step)) setViewStep(id);
+            else setViewStep(null);
+          }}
+        />
+        <div className={
+          'rsi-ppt-body'
+          + (showRealPptx && !guided ? ' rsi-ppt-body--real' : '')
+          + (guided ? ' rsi-ppt-body--brief' : '')
+        }>
+        {!showRealPptx && !guided ? (
           <SlideThumbRail
             slides={state.slides}
             activeIndex={currentSlide?.index ?? 0}
@@ -506,15 +586,54 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         ) : null}
 
         <main className="rsi-ppt-stage">
-          {showBriefInline ? (
+          {guided && preparingShown ? (
+            <section className="rsi-brief-panel rsi-brief-panel--insight" aria-live="polite">
+              <div className="rsi-brief-insight__top">
+                <div className="rsi-brief-insight__brand">
+                  <span className="rsi-brief-insight__logo" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                      <path d="M12 3 4.5 7.5v9L12 21l7.5-4.5v-9L12 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"/>
+                      <path d="M12 12 4.7 7.7M12 12l7.3-4.3M12 12v9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
+                    </svg>
+                  </span>
+                  <div>
+                    <h2 className="rsi-brief-insight__title">{step === 'content' ? '内容填充' : '大纲构建'}</h2>
+                    <p className="rsi-brief-insight__subtitle">
+                      {step === 'content' ? '补全并精简每一页要讲的话' : '梳理逻辑结构，搭建内容框架'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="rsi-brief-dialog__body rsi-brief-insight__body">
+                <section className="rsi-brief-insight__thinking">
+                  <div className="rsi-brief-insight__thinking-toggle">
+                    <span className="rsi-brief-insight__chevron is-open" aria-hidden="true" />
+                    <span>思考中…</span>
+                  </div>
+                  <StageThought
+                    text={state.stageThought || (step === 'content'
+                      ? '正在按大纲写每一页要讲的话。'
+                      : '正在根据问卷整理每一页的题目和顺序。')}
+                  />
+                </section>
+                <div className="rsi-brief-insight__pending">
+                  <span className="rsi-brief-insight__spinner" aria-hidden="true" />
+                  <p>{step === 'content' ? '内容填充中' : '大纲构建中'}</p>
+                </div>
+              </div>
+            </section>
+          ) : guided ? (
             <BriefConfirmDialog
               embedded
               open
               questions={state.briefQuestions}
               outline={state.outline}
               contentPages={state.contentPages}
-              waitReason={insightPending ? 'brief_questions' : state.waitReason}
-              insightPending={insightPending}
+              waitReason={reviewing ? shownWait : (insightPending || step === 'brief' ? 'brief_questions' : state.waitReason)}
+              insightPending={!reviewing && (insightPending || (step === 'brief' && state.waitReason !== 'brief_questions'))}
+              stageThought={reviewing ? null : state.stageThought}
+              readOnly={reviewing}
+              savedAnswers={state.briefAnswers}
               requirement={state.requirement || task.config.optimization_instruction}
               onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(revision, answers)}
               onOutlineSubmit={(slides, revision) => void handleBriefSubmit(revision, undefined, slides)}
@@ -522,9 +641,6 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
               revision={state.briefRevision}
               submitting={briefSubmitting}
               error={briefError}
-              onClose={() => {
-                if (!briefSubmitting && !insightPending) setBriefOpen(false);
-              }}
             />
           ) : (
             <>
@@ -555,7 +671,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
           )}
         </main>
 
-        {!showBriefInline ? (
+        {!guided ? (
           <FeedbackSidePanel
             evaluation={displayEvaluation}
             openIssueCount={state.openIssueCount}
@@ -597,6 +713,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
             }}
           />
         ) : null}
+        </div>
       </div>
     </div>
   );
