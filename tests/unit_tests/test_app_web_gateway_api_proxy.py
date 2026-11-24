@@ -39,6 +39,25 @@ def test_gateway_api_is_classified_as_gateway_web_http_route() -> None:
     assert _handler("/gateway-api/v1/chat/completions")._is_web_http_route()
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/ppt-rsi/task-1/download?artifact_id=art_v0",
+        "/api/ppt-rsi/task-1/artifacts/art_v0/slides/0/preview?session_id=s1",
+        "/api/ppt-rsi/task-1/artifacts/art_v0/slides/0/thumb?session_id=s1",
+    ],
+)
+def test_ppt_rsi_requests_are_forwarded_to_gateway_web_http(path, monkeypatch) -> None:
+    handler = _handler(path)
+    handler.api_target = "http://gateway:19000"
+    captured: list[tuple[str, str]] = []
+    monkeypatch.setattr(handler, "_proxy_http", lambda: captured.append((handler.path, handler.api_target)))
+
+    handler.do_GET()
+
+    assert captured == [(path, "http://gateway:19002")]
+
+
 def test_gateway_api_prefix_is_rewritten_for_upstream(monkeypatch) -> None:
     handler = _handler("/gateway-api/v1/chat/completions?mode=work")
     captured: dict[str, str] = {}

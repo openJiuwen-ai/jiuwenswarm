@@ -772,6 +772,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return True
         if path == "/api/sessions" or path.startswith("/api/sessions/"):
             return True
+        if path.startswith("/api/ppt-rsi/"):
+            return True
         # trajectory / diagnosis read API (traces/revisions/archive/usage/diagnose)
         # lives on Gateway Web HTTP, not the WebChannel WS port. In dev, these are
         # covered by the generic `${apiPrefix}/api` catch-all proxy rule in
@@ -1209,7 +1211,7 @@ def main() -> None:
     logger.info("[jiuwenswarm-web] /api -> %s", api_target)
     logger.info("[jiuwenswarm-web] /ws  -> %s", ws_target)
     logger.info(
-        "[jiuwenswarm-web] /gateway-api,/file-api,/share-api,/api/sessions*,/api/v1* -> %s",
+        "[jiuwenswarm-web] /gateway-api,/file-api,/share-api,/api/sessions*,/api/ppt-rsi/*,/api/v1* -> %s",
         web_http_target,
     )
     logger.info("[jiuwenswarm-web] ws disable compress: %s", args.ws_disable_compress)
