@@ -72,6 +72,18 @@ export function FeedbackSidePanel({
   return (
     <aside className="rsi-ppt-side" aria-label={t('rsi.pptWorkbench.pageFeedback')}>
       <section className="rsi-ppt-side__section">
+        <div className="rsi-ppt-side__h">{t('rsi.pptWorkbench.scores')}</div>
+        <div className="rsi-ppt-scores">
+          <span>{t('rsi.pptWorkbench.totalScore')}</span>
+          <b>{evaluation?.total_score ?? '—'}</b>
+          <span>{t('rsi.pptWorkbench.scoreInstruction')}</span>
+          <b>{evaluation?.instruction_following ?? evaluation?.content ?? '—'}</b>
+          <span>{t('rsi.pptWorkbench.scoreQuality')}</span>
+          <b>{evaluation?.presentation_quality ?? evaluation?.visual ?? '—'}</b>
+        </div>
+      </section>
+
+      <section className="rsi-ppt-side__section">
         <div className="rsi-ppt-side__h">
           {t('rsi.pptWorkbench.pageIssues')}
           <span>{openIssueCount}</span>
@@ -121,18 +133,6 @@ export function FeedbackSidePanel({
             ))}
           </div>
         )}
-      </section>
-
-      <section className="rsi-ppt-side__section">
-        <div className="rsi-ppt-side__h">{t('rsi.pptWorkbench.scores')}</div>
-        <div className="rsi-ppt-scores">
-          <span>{t('rsi.pptWorkbench.totalScore')}</span>
-          <b>{evaluation?.total_score ?? '—'}</b>
-          <span>{t('rsi.pptWorkbench.scoreInstruction')}</span>
-          <b>{evaluation?.instruction_following ?? evaluation?.content ?? '—'}</b>
-          <span>{t('rsi.pptWorkbench.scoreQuality')}</span>
-          <b>{evaluation?.presentation_quality ?? evaluation?.visual ?? '—'}</b>
-        </div>
       </section>
 
       <section

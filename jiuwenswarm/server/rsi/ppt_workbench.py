@@ -92,15 +92,25 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
                 _write_workbench(task, cleaned)
             except OSError:
                 pass
+    # 有可下载 deck 时必须 ready，并只在此时暴露 download_url（与 HTTP 定位一致）。
+    stored_status = str(workbench.get("render_status") or "").strip().lower()
+    if active_deck is not None:
+        render_status = "failed" if stored_status == "failed" else "ready"
+        download_url = _download_url(task_id, artifact_id, session_id)
+    else:
+        render_status = stored_status if stored_status in {"pending", "ready", "failed"} else "pending"
+        if render_status == "ready":
+            render_status = "pending"
+        download_url = None
     return {
         "task_id": task_id,
         "artifact_id": artifact_id,
-        "render_status": str(workbench.get("render_status") or "ready"),
+        "render_status": render_status,
         "versions": versions,
         "slides": slides,
         "evaluation_summary": evaluation_summary,
         "open_issue_count": open_issue_count,
-        "download_url": _download_url(task_id, artifact_id, session_id),
+        "download_url": download_url,
         "brief_question": question,
         "wait_reason": wait_reason,
         "brief_revision": brief_revision,
@@ -313,15 +323,17 @@ def _bootstrap_from_baseline(task: Any) -> dict[str, Any]:
             slides = [{"index": i, "title": title, "locked": False} for i, title in enumerate(titles)]
         except Exception:  # noqa: BLE001 - best-effort bootstrap
             pass
+    has_baseline = bool(baseline and Path(baseline).is_file())
     return {
         "task_id": task.task_id,
         "artifact_id": "art_v0",
-        "render_status": "pending" if task.status in {"CREATED", "QUEUED", "RUNNING"} else "ready",
+        # 基线文件可读即可预览；RUNNING 不应挡住已有 PPTX。
+        "render_status": "ready" if has_baseline else "pending",
         "versions": [{"version": "V0", "artifact_id": "art_v0", "label": "基线", "score": None}],
         "slides": slides,
         "evaluation_summary": None,
         "open_issue_count": 0,
-        "deck_path": baseline or None,
+        "deck_path": baseline if has_baseline else None,
     }
 
 
@@ -582,17 +594,27 @@ def _flow_version_entries(task: Any) -> list[dict[str, Any]]:
 
 
 def _deck_for_artifact(task: Any, workbench: dict[str, Any], artifact_id: str) -> Path | None:
+    """Locate the PPTX for an artifact; keep parity with HTTP `_locate_deck`."""
     run_dir = Path(task.run_dir).expanduser()
     wanted = str(artifact_id or "").strip()
     if wanted:
         deck = run_dir / "artifacts" / wanted / "deck.pptx"
         if deck.is_file():
             return deck
+        # art_vN → ppt_flow/artifacts/ppt-vN.pptx（尚未 publish 到 HTTP 树时）
+        match = re.fullmatch(r"art_v(\d+)", wanted, flags=re.IGNORECASE)
+        if match:
+            live = run_dir / "ppt_flow" / "artifacts" / f"ppt-v{match.group(1)}.pptx"
+            if live.is_file():
+                return live
     deck_path = str(workbench.get("deck_path") or "").strip()
     if deck_path and Path(deck_path).is_file() and (
         not wanted or wanted == str(workbench.get("artifact_id") or "")
     ):
         return Path(deck_path)
+    # 未指定/未匹配时回落当前 flow 产物，避免有文件却一直 pending。
+    if not wanted or wanted == str(workbench.get("artifact_id") or "art_v0"):
+        return _resolve_flow_deck(task)
     return None
 
 

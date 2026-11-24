@@ -120,12 +120,25 @@ def resolve_path_under_directory(base: Path, *parts: str) -> Path | None:
 
 
 def is_download_path_allowed(target: Path, roots: FileHttpRoots | None = None) -> bool:
-    """Token downloads must stay under push inbox or configured file roots."""
+    """Token downloads must stay under push inbox, file roots, or projectless tasks.
+
+    Projectless Agent/Code outputs live under ``Documents/JiuwenSwarm/...``
+    (see ``projectless_workspace``). Develop serves HMAC-verified tokens for
+    those paths; without this allowlist HEAD/GET return 403 and the chat card
+    paints「已过期」.
+    """
     resolved = target.resolve()
     if is_path_under_directory(received_files_dir(), resolved):
         return True
     if roots is not None and is_path_under_allowed_root(roots, resolved):
         return True
+    try:
+        from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
+
+        if is_path_under_directory(get_projectless_tasks_dir(), resolved):
+            return True
+    except Exception:  # noqa: BLE001 - best-effort; fall through to deny
+        pass
     return False
 
 

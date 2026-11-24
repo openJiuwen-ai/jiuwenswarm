@@ -341,8 +341,16 @@ export async function pptWorkbenchGet(params: {
       }),
     );
     const normalized = normalizeWorkbench(value, params.task_id);
-    // 渲染未就绪时保持真实 pending，不再灌入 mock 示意页。
+    // Path A：有 download_url 即可用 PresentationPreview，不要求先有 slides 列表。
+    // 仅在「无 URL 且无页」时保持 pending，避免把 ready 盖掉。
     if (!normalized.slides.length) {
+      const hasDeckUrl = Boolean(normalized.download_url?.trim());
+      const status =
+        normalized.render_status === 'failed'
+          ? 'failed'
+          : hasDeckUrl || normalized.render_status === 'ready'
+            ? 'ready'
+            : 'pending';
       return {
         ...normalized,
         artifact_id: normalized.artifact_id || params.artifact_id || 'art_v0',
@@ -350,7 +358,7 @@ export async function pptWorkbenchGet(params: {
           ? normalized.versions
           : [{ version: 'V0', artifact_id: normalized.artifact_id || 'art_v0', label: '生成中', score: null }],
         slides: [],
-        render_status: normalized.render_status === 'failed' ? 'failed' : 'pending',
+        render_status: status,
       };
     }
     return normalized;
