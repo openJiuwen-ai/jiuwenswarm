@@ -2969,6 +2969,123 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   background: var(--color-rsi-page-bg);
 }
 
+.rsi-ppt-shell {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+}
+
+.rsi-ppt-steps {
+  border-right: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
+  background: var(--color-rsi-surface-43, #fff);
+  padding: 18px 8px 12px;
+}
+
+.rsi-ppt-steps ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rsi-ppt-steps li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 22px;
+  color: var(--color-rsi-text-muted, #8b919c);
+}
+
+.rsi-ppt-steps li:last-child {
+  padding-bottom: 0;
+}
+
+.rsi-ppt-steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 34px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--color-rsi-canvas-border, #e6e8ee);
+}
+
+.rsi-ppt-steps__icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
+  background: #fff;
+  z-index: 1;
+}
+
+.rsi-ppt-steps svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rsi-ppt-steps__label {
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.rsi-ppt-steps li.is-done,
+.rsi-ppt-steps li.is-current .rsi-ppt-steps__icon {
+  color: #2f6fed;
+}
+
+.rsi-ppt-steps li.is-done .rsi-ppt-steps__icon,
+.rsi-ppt-steps li.is-current .rsi-ppt-steps__icon {
+  border-color: #2f6fed;
+  background: #eaf1ff;
+}
+
+.rsi-ppt-steps li.is-done:not(:last-child)::after {
+  background: #b9d0fb;
+}
+
+.rsi-ppt-steps li.is-current {
+  color: #191919;
+}
+
+.rsi-ppt-steps li.is-current .rsi-ppt-steps__label {
+  font-weight: 600;
+}
+
+.rsi-ppt-steps__button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rsi-ppt-steps li.is-viewing .rsi-ppt-steps__icon {
+  box-shadow: 0 0 0 2px #2f6fed;
+}
+
+.rsi-brief-insight__readonly {
+  font-size: 13px;
+  color: var(--color-rsi-text-muted, #5c6370);
+}
+
 .rsi-ppt-workbench__meta {
   display: flex;
   flex-wrap: wrap;
@@ -3963,6 +4080,10 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
   border: 1px solid var(--color-border-subtle, #e5e7eb);
   max-height: 96px;
   overflow-y: auto;
+}
+
+.rsi-brief-insight__thinking-panel--live {
+  max-height: 220px;
 }
 
 .rsi-brief-insight__thinking-text {

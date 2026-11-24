@@ -117,13 +117,44 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
                 "options": [
                     {"id": option["id"], "label": option["label"], "description": option.get("description", "")}
                     for option in item.get("options", [])
+                    if isinstance(option, dict)
                 ],
             }
             for item in (flow_task or {}).get("brief_questions", [])
-        ] if wait_reason == "brief_questions" else [],
-        "outline": _stage_document(flow_ws, "outline.json", "slides") if wait_reason == "outline" else None,
-        "content_pages": _stage_document(flow_ws, "content.json", "pages") if wait_reason == "content" else None,
+            if isinstance(item, dict) and item.get("id") and item.get("title")
+        ],
+        "brief_answers": _brief_answers(flow_task),
+        "outline": _stage_document(flow_ws, "outline.json", "slides"),
+        "content_pages": _stage_document(flow_ws, "content.json", "pages"),
+        "flow_status": str((flow_task or {}).get("status") or "").strip() or None,
+        "stage_thought": _stage_thought(flow_ws, str((flow_task or {}).get("status") or ""), wait_reason),
     }
+
+
+def _brief_answers(flow_task: dict | None) -> dict[str, Any]:
+    raw = (flow_task or {}).get("brief_answers")
+    if not isinstance(raw, dict):
+        return {}
+    answers: dict[str, Any] = {}
+    for key, value in raw.items():
+        if isinstance(value, str):
+            answers[str(key)] = value
+        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+            answers[str(key)] = value
+    return answers
+
+
+def _stage_thought(root: Path, flow_status: str, wait_reason: str | None) -> str | None:
+    if flow_status not in {"BRIEF_ALIGN", "OUTLINE", "CONTENT"} and wait_reason not in {"brief_questions", "outline", "content"}:
+        return None
+    path = root / "stage_thought.txt"
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
 
 
 def _stage_document(root: Path, name: str, key: str) -> list[dict[str, Any]] | None:

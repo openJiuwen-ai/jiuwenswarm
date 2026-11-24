@@ -52,10 +52,15 @@ export interface PptWorkbenchResult {
   brief_revision?: number;
   brief?: PptBrief | null;
   brief_questions?: PptBriefQuestionItem[];
+  brief_answers?: Record<string, string | string[]>;
   /** 问卷阶段展示「思考」摘要用的原始优化指令。 */
   requirement?: string | null;
   outline?: PptOutlineSlide[] | null;
   content_pages?: PptContentPage[] | null;
+  /** 流程当前状态，用来在问卷、大纲、内容之间保持同一条步骤，而不是先跳到渲染页。 */
+  flow_status?: string | null;
+  /** 当前大纲或内容阶段里，模型已经写出的思考。 */
+  stage_thought?: string | null;
 }
 
 export interface PptOutlineSlide {
@@ -225,6 +230,17 @@ function normalizeEvaluation(raw: unknown): PptEvaluationSummary | null {
   };
 }
 
+function normalizeBriefAnswers(value: unknown): Record<string, string | string[]> {
+  const raw = asRecord(value);
+  if (!raw) return {};
+  const answers: Record<string, string | string[]> = {};
+  for (const [key, item] of Object.entries(raw)) {
+    if (typeof item === 'string') answers[key] = item;
+    else if (Array.isArray(item) && item.every(part => typeof part === 'string')) answers[key] = item;
+  }
+  return answers;
+}
+
 function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult {
   const raw = asRecord(value) ?? {};
   const slidesRaw = Array.isArray(raw.slides) ? raw.slides : [];
@@ -264,9 +280,12 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
     brief_revision: asNumber(raw.brief_revision, 0),
     brief: asRecord(raw.brief) as unknown as PptBrief | null,
     brief_questions: Array.isArray(raw.brief_questions) ? raw.brief_questions as PptBriefQuestionItem[] : [],
+    brief_answers: normalizeBriefAnswers(raw.brief_answers),
     requirement: asNullableString(raw.requirement),
     outline: Array.isArray(raw.outline) ? raw.outline as PptOutlineSlide[] : null,
     content_pages: Array.isArray(raw.content_pages) ? raw.content_pages as PptContentPage[] : null,
+    flow_status: asNullableString(raw.flow_status),
+    stage_thought: asNullableString(raw.stage_thought),
   };
 }
 

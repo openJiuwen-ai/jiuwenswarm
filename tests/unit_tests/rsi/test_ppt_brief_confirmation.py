@@ -30,6 +30,25 @@ def test_workbench_returns_brief_and_matching_revision(waiting, monkeypatch):
     result = ppt_workbench.workbench_get(None, {"task_id": "test"})
     assert result["brief"]["topic"] == "旧主题"
     assert result["brief_revision"] == 1
+    assert result["flow_status"] == "WAIT_USER"
+
+
+def test_workbench_returns_thought_while_questions_are_forming(waiting, monkeypatch):
+    from jiuwenswarm.server.rsi import ppt_workbench
+    state = json.loads((waiting / "task.json").read_text(encoding="utf-8"))
+    state.update(status="BRIEF_ALIGN", wait_reason=None)
+    (waiting / "task.json").write_text(json.dumps(state), encoding="utf-8")
+    (waiting / "stage_thought.txt").write_text("先确认受众", encoding="utf-8")
+    task = SimpleNamespace(run_dir=waiting.parent, task_id="test", config={})
+    monkeypatch.setattr(ppt_workbench, "_task", lambda *args: task)
+    monkeypatch.setattr(ppt_workbench, "_assert_presentation", lambda *args: None)
+    monkeypatch.setattr(ppt_workbench, "_load_workbench", lambda *args: {"render_status": "pending"})
+    monkeypatch.setattr(ppt_workbench, "_sync_flow_versions", lambda task, data: data)
+    monkeypatch.setattr(ppt_workbench, "_merge_live_flow_evaluation", lambda task, data: data)
+    monkeypatch.setattr(ppt_workbench, "_deck_for_artifact", lambda *args: None)
+    monkeypatch.setattr(ppt_workbench, "_evaluation_report_for_artifact", lambda *args: None)
+    result = ppt_workbench.workbench_get(None, {"task_id": "test"})
+    assert result["stage_thought"] == "先确认受众"
 
 
 def test_answers_confirm_brief_and_resume_worker(waiting, monkeypatch):
@@ -79,6 +98,42 @@ def test_workbench_hides_candidate_during_question_stage(waiting, monkeypatch):
     result = ppt_workbench.workbench_get(None, {"task_id": "test"})
     assert result["brief"] is None
     assert "updates" not in result["brief_questions"][0]["options"][0]
+
+
+def test_workbench_keeps_earlier_stages_for_review(waiting, monkeypatch):
+    from jiuwenswarm.server.rsi import ppt_workbench
+    state = json.loads((waiting / "task.json").read_text(encoding="utf-8"))
+    state.update(
+        status="WAIT_USER",
+        wait_reason="content",
+        brief_questions=[{"id": "style", "title": "风格", "kind": "single", "options": [
+            {"id": "a", "label": "商务"},
+        ]}],
+        brief_answers={"style": "a"},
+    )
+    (waiting / "task.json").write_text(json.dumps(state), encoding="utf-8")
+    (waiting / "outline.json").write_text(
+        json.dumps({"slides": [{"index": 1, "title": "封面", "description": "开场"}]}),
+        encoding="utf-8",
+    )
+    (waiting / "content.json").write_text(
+        json.dumps({"pages": [{"index": 1, "title": "封面", "body": "你好"}]}),
+        encoding="utf-8",
+    )
+    task = SimpleNamespace(run_dir=waiting.parent, task_id="test", config={})
+    monkeypatch.setattr(ppt_workbench, "_task", lambda *args: task)
+    monkeypatch.setattr(ppt_workbench, "_assert_presentation", lambda *args: None)
+    monkeypatch.setattr(ppt_workbench, "_load_workbench", lambda *args: {"render_status": "pending"})
+    monkeypatch.setattr(ppt_workbench, "_sync_flow_versions", lambda task, data: data)
+    monkeypatch.setattr(ppt_workbench, "_merge_live_flow_evaluation", lambda task, data: data)
+    monkeypatch.setattr(ppt_workbench, "_deck_for_artifact", lambda *args: None)
+    monkeypatch.setattr(ppt_workbench, "_evaluation_report_for_artifact", lambda *args: None)
+    result = ppt_workbench.workbench_get(None, {"task_id": "test"})
+    assert result["brief"] is None
+    assert result["brief_questions"][0]["id"] == "style"
+    assert result["brief_answers"] == {"style": "a"}
+    assert result["outline"][0]["title"] == "封面"
+    assert result["content_pages"][0]["body"] == "你好"
 
 
 def test_snapshot_read_does_not_contend_with_generation_lock(waiting):
