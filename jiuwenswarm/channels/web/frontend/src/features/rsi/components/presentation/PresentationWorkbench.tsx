@@ -507,7 +507,8 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     if (path) return path.split(/[\\/]/).pop() || path;
     return 'presentation.pptx';
   }, [activeVersion?.version, pptxPath]);
-  const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
+  // 有可 fetch 的 PPTX 即可预览，不要求 render_status===ready。
+  const showRealPptx = Boolean(pptxUrl) && state.renderStatus !== 'failed';
   const guided = shown !== 'optimize';
   const preparingShown = !reviewing && preparing;
   const shownWait = shown === 'content' ? 'content' : shown === 'outline' ? 'outline' : 'brief_questions';

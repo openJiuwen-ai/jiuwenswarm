@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
 import { OoxmlArchiveLimitError, PRESENTATION_ARCHIVE_LIMITS, inspectOoxmlArchive, isOoxmlArchiveLimitError } from './ooxmlArchiveLimits';
+import { indexOoxmlArchiveParts, normalizeOoxmlPartName } from './ooxmlArchiveParts';
 import {
   MAX_PRESENTATION_UNCOMPRESSED_BYTES,
   type PresentationBounds,
@@ -62,16 +63,14 @@ const MEDIUM_STYLE_2_ACCENT_1 = '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}';
 export async function parsePresentation(buffer: ArrayBuffer): Promise<PresentationData> {
   inspectOoxmlArchive(buffer, PRESENTATION_ARCHIVE_LIMITS);
   const archive = await JSZip.loadAsync(buffer, { checkCRC32: true, createFolders: false });
-  const entries = Object.values(archive.files).filter(entry => !entry.dir);
-  if (entries.length === 0) throw new Error('The presentation archive is empty');
+  const files = indexOoxmlArchiveParts(Object.values(archive.files));
+  if (files.size === 0) throw new Error('The presentation archive is empty');
 
-  const files = new Map<string, JSZip.JSZipObject>();
-  for (const entry of entries) {
-    if (entry.name.includes('..') || entry.name.startsWith('/')) throw new Error('The presentation contains an unsafe archive path');
-    files.set(entry.name, entry);
-  }
   const presentationFile = files.get('ppt/presentation.xml');
-  if (!presentationFile) throw new Error('This is not a PPTX or PPTM presentation');
+  if (!presentationFile) {
+    const sample = [...files.keys()].sort().slice(0, 8).join(', ');
+    throw new Error(`This is not a PPTX or PPTM presentation (entries: ${sample})`);
+  }
 
   let unpackedBytes = 0;
   const textCache = new Map<string, string>();
@@ -281,7 +280,9 @@ async function readRelationships(path: string, readXml: (path: string) => Promis
 
 function resolveTarget(sourcePath: string, target: string): string {
   const base = sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1);
-  const parts = `${base}${target}`.split('/');
+  // Producers that store entry names with '\' also write '\' into relationship
+  // targets; resolve both spellings or the layout/master/theme chain breaks.
+  const parts = `${base}${normalizeOoxmlPartName(target)}`.split('/');
   const normalized: string[] = [];
   for (const part of parts) {
     if (!part || part === '.') continue;

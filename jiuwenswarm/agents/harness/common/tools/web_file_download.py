@@ -7,7 +7,9 @@
 
 协议：
 - 令牌格式: Base64URL(payload_json) + "." + Hex(HMAC-SHA256)
-- payload 包含: path, exp, session_id；可选 name（下载展示名，可与磁盘 basename 不同）
+- payload 包含: path, sid；可选 exp、name
+- ``expires_in=None``（默认）不写 exp → 不过期，供 send_file_to_user 交付产物
+- 短期用途显式传入 expires_in 秒数
 - 密钥来源: 环境变量 JIUWENSWARM_FILE_DOWNLOAD_SECRET 或自动生成并写入共享文件
 """
 
@@ -91,15 +93,17 @@ class WebFileDownloadManager:
         self,
         file_path: str,
         session_id: str = "",
-        expires_in: int = _DEFAULT_EXPIRES_SECONDS,
+        expires_in: int | None = None,
         *,
         file_name: str = "",
     ) -> str:
         payload: dict[str, Any] = {
             "path": file_path,
-            "exp": int(time.time()) + expires_in,
             "sid": session_id,
         }
+        # expires_in=None：不写入 exp，校验侧视为不过期（send_file 交付产物）。
+        if expires_in is not None:
+            payload["exp"] = int(time.time()) + int(expires_in)
         # 磁盘可能落成 ``{ts}_{name}``；展示/下载名单独进 token，供 Content-Disposition 使用。
         clean_name = str(file_name or "").strip()
         if clean_name:
@@ -115,7 +119,12 @@ class WebFileDownloadManager:
         ).hexdigest()
         return f"{payload_b64}.{signature}"
 
-    def validate_token(self, token: str) -> dict[str, Any] | None:
+    def validate_token(
+        self,
+        token: str,
+        *,
+        check_expiry: bool = True,
+    ) -> dict[str, Any] | None:
         try:
             parts = token.split(".")
             if len(parts) != 2:
@@ -133,12 +142,16 @@ class WebFileDownloadManager:
             payload = json.loads(payload_json)
             if not isinstance(payload, dict):
                 return None
-            if payload.get("exp", 0) < time.time():
-                logger.info(
-                    "[WebFileDownload] 令牌已过期: path=%s",
-                    payload.get("path"),
-                )
-                return None
+            if check_expiry:
+                # 无 exp：不过期；有 exp：严格校验（对齐 develop 交付语义）。
+                exp = payload.get("exp")
+                if exp is not None:
+                    if not isinstance(exp, (int, float)) or int(exp) < int(time.time()):
+                        logger.info(
+                            "[WebFileDownload] 令牌已过期: path=%s",
+                            payload.get("path"),
+                        )
+                        return None
             return payload
         except Exception:
             logger.debug("[WebFileDownload] 令牌解析异常", exc_info=True)
@@ -152,25 +165,40 @@ class WebFileDownloadManager:
 def generate_file_download_token(
     file_path: str,
     session_id: str = "",
-    expires_in: int = _DEFAULT_EXPIRES_SECONDS,
+    expires_in: int | None = None,
     *,
     file_name: str = "",
 ) -> str:
+    """签发文件下载令牌。
+
+    ``expires_in=None``（默认）表示不过期，供 ``send_file_to_user`` 等持久交付使用；
+    需要短期有效时显式传入秒数。
+    """
     return WebFileDownloadManager.get_instance().generate_token(
         file_path, session_id, expires_in, file_name=file_name
     )
 
 
-def validate_file_download_token(token: str) -> dict[str, Any] | None:
-    return WebFileDownloadManager.get_instance().validate_token(token)
+def validate_file_download_token(
+    token: str,
+    *,
+    check_expiry: bool = True,
+) -> dict[str, Any] | None:
+    return WebFileDownloadManager.get_instance().validate_token(
+        token, check_expiry=check_expiry
+    )
 
 
 def build_file_download_info(
     file_path: str,
     file_name: str,
     session_id: str = "",
-    expires_in: int = _DEFAULT_EXPIRES_SECONDS,
+    expires_in: int | None = None,
 ) -> dict[str, Any]:
+    """构建可投递的文件下载信息。
+
+    默认签发不过期令牌（``expires_in=None``），与 ``send_file_to_user`` 产物语义一致。
+    """
     token = generate_file_download_token(
         file_path, session_id, expires_in, file_name=file_name
     )
@@ -189,13 +217,13 @@ def build_file_download_info(
     if guessed_type:
         mime_type = guessed_type
 
-    expires_at = int(time.time()) + expires_in
-
-    return {
+    info: dict[str, Any] = {
         "name": file_name,
         "size": file_size,
         "mime_type": mime_type,
         "download_url": download_url,
         "download_token": token,
-        "expires_at": expires_at,
     }
+    if expires_in is not None:
+        info["expires_at"] = int(time.time()) + int(expires_in)
+    return info

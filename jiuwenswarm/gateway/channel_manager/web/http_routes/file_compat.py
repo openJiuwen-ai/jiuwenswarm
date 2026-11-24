@@ -281,7 +281,8 @@ def register_file_compat_routes(app: FastAPI) -> None:
         except ImportError:
             return _json(500, {"error": "download_module_unavailable"})
 
-        payload = validate_file_download_token(token)
+        # 交付产物（含历史带 exp 的旧令牌）仍可下载/预览，对齐 develop。
+        payload = validate_file_download_token(token, check_expiry=False)
         if payload is None:
             return _json(403, {"error": "invalid_or_expired_token"})
 

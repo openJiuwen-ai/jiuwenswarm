@@ -34,7 +34,11 @@ export function SlideStage({
 }: SlideStageProps) {
   const { t } = useTranslation();
   const locked = Boolean(slide?.locked);
-  const useRealPptx = Boolean(pptxUrl) && renderStatus === 'ready';
+  // 与 DEV Artifacts 一致：有可 fetch 的 PPTX URL 且未失败即可预览，不卡在 pending。
+  const useRealPptx = Boolean(pptxUrl) && renderStatus !== 'failed';
+  const showPending = !useRealPptx && renderStatus === 'pending';
+  const showFailed = renderStatus === 'failed';
+  const showContent = useRealPptx || renderStatus === 'ready';
 
   return (
     <div className="rsi-ppt-preview-wrap">
@@ -47,11 +51,11 @@ export function SlideStage({
       >
         {locked ? <div className="rsi-ppt-slide__badge">{t('rsi.pptWorkbench.accepted')}</div> : null}
 
-        {renderStatus === 'pending' ? (
+        {showPending ? (
           <div className="rsi-ppt-slide__state">{t('rsi.pptWorkbench.renderPending')}</div>
         ) : null}
 
-        {renderStatus === 'failed' ? (
+        {showFailed ? (
           <div className="rsi-ppt-slide__state">
             <div>{t('rsi.pptWorkbench.renderFailed')}</div>
             <button type="button" className="rsi-btn rsi-btn--primary" onClick={onRetryRender}>
@@ -60,7 +64,7 @@ export function SlideStage({
           </div>
         ) : null}
 
-        {renderStatus === 'ready' ? (
+        {showContent ? (
           useRealPptx ? (
             <div className="rsi-ppt-slide__real">
               <PresentationPreview

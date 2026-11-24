@@ -38,7 +38,7 @@ def _get_download(
     monkeypatch.setattr(
         web_file_download,
         "validate_file_download_token",
-        lambda _token: {"path": str(file_path)},
+        lambda _token, **_kwargs: {"path": str(file_path)},
     )
     client = _download_client()
     params: dict[str, str] = {"token": "signed-token"}
@@ -88,7 +88,7 @@ def test_download_handler_prefers_token_display_name(
     monkeypatch.setattr(
         web_file_download,
         "validate_file_download_token",
-        lambda _token: {"path": str(file_path), "name": "222.txt"},
+        lambda _token, **_kwargs: {"path": str(file_path), "name": "222.txt"},
     )
     client = _download_client()
     response = client.head("/file-api/download", params={"token": "signed-token"})
@@ -99,8 +99,8 @@ def test_download_handler_prefers_token_display_name(
     )
 
 
-def test_missing_expiration_is_rejected() -> None:
-    """payload 无 exp 时按 get('exp', 0) 视为已过期，validate_token 返回 None。"""
+def test_missing_expiration_is_accepted() -> None:
+    """payload 无 exp：交付令牌不过期（对齐 develop send_file）。"""
     secret = "s" * 32
     manager = WebFileDownloadManager(secret=secret)
     token = _signed_token(
@@ -108,7 +108,30 @@ def test_missing_expiration_is_rejected() -> None:
         {"path": "/tmp/report.xlsx", "sid": "session-1"},
     )
 
-    assert manager.validate_token(token) is None
+    payload = manager.validate_token(token)
+    assert payload is not None
+    assert payload["path"] == "/tmp/report.xlsx"
+    assert "exp" not in payload
+
+
+def test_default_generate_token_omits_exp() -> None:
+    manager = WebFileDownloadManager(secret="s" * 32)
+    token = manager.generate_token("/tmp/deck.pptx", "session-1", file_name="deck.pptx")
+    payload = manager.validate_token(token)
+    assert payload is not None
+    assert "exp" not in payload
+    assert payload["name"] == "deck.pptx"
+
+
+def test_expired_token_rejected_when_checking_expiry() -> None:
+    secret = "s" * 32
+    manager = WebFileDownloadManager(secret=secret)
+    token = _signed_token(
+        secret,
+        {"path": "/tmp/old.pptx", "sid": "s1", "exp": int(time.time()) - 10},
+    )
+    assert manager.validate_token(token, check_expiry=True) is None
+    assert manager.validate_token(token, check_expiry=False) is not None
 
 
 def test_tampered_token_is_rejected() -> None:
