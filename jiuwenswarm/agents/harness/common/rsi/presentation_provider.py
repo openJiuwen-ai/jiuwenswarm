@@ -553,6 +553,8 @@ async def _run_rounds_with_progress(
 
     ticker = asyncio.create_task(_tick())
     try:
+        materials = str(getattr(request, "materials_path", None) or "").strip()
+        templates = str(getattr(request, "template_path", None) or "").strip()
         return await run_rounds(
             instruction,
             workspace=flow_ws,
@@ -560,6 +562,8 @@ async def _run_rounds_with_progress(
             model=model,
             model_name=model_name,
             config=config,
+            materials=[materials] if materials else None,
+            templates=[templates] if templates else None,
         )
     finally:
         stop.set()

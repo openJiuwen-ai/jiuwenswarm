@@ -31,12 +31,16 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
     workspace = _draft_workspace(conversation_id)
     workspace.mkdir(parents=True, exist_ok=True)
     _queue_reply(workspace, message)
+    materials = str(params.get("materials_path") or "").strip()
+    templates = str(params.get("template_path") or "").strip()
     result = await run_rounds(
         message,
         workspace=workspace,
         rounds=rounds,
         model=model,
         model_name=model_ref,
+        materials=[materials] if materials else None,
+        templates=[templates] if templates else None,
     )
     artifact = result.artifact.model_dump() if result.artifact is not None else None
     file_path = None
