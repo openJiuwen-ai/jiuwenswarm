@@ -35,8 +35,8 @@ export function SlideStage({
 }: SlideStageProps) {
   const { t } = useTranslation();
   const locked = Boolean(slide?.locked);
-  // 与 DEV Artifacts 一致：有可 fetch 的 PPTX URL 且未失败即可预览，不卡在 pending。
-  const useRealPptx = Boolean(pptxUrl) && renderStatus !== 'failed';
+  // 只有渲染完成才拉 PPTX。生成中的 download_url 指向还不存在的文件，提前打开会显示下载失败。
+  const useRealPptx = Boolean(pptxUrl) && renderStatus === 'ready';
   const showPending = !useRealPptx && renderStatus === 'pending';
   const showFailed = renderStatus === 'failed';
   const showContent = useRealPptx || renderStatus === 'ready';

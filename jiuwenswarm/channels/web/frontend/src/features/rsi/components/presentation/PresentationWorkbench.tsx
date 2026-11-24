@@ -507,8 +507,8 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     if (path) return path.split(/[\\/]/).pop() || path;
     return 'presentation.pptx';
   }, [activeVersion?.version, pptxPath]);
-  // 有可 fetch 的 PPTX 即可预览，不要求 render_status===ready。
-  const showRealPptx = Boolean(pptxUrl) && state.renderStatus !== 'failed';
+  // 生成中保持「幻灯片渲染中」。download_url 在文件落盘前也会返回，不能提前预览。
+  const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
   const guided = shown !== 'optimize';
   const preparingShown = !reviewing && preparing;
   const shownWait = shown === 'content' ? 'content' : shown === 'outline' ? 'outline' : 'brief_questions';
@@ -550,7 +550,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
           </span>
           <span>{t('rsi.pptWorkbench.pageOf', { current: state.slides.length ? state.slideIndex + 1 : 0, total: state.slides.length })}</span>
           <span>{t('rsi.pptWorkbench.openIssueCount', { count: state.openIssueCount })}</span>
-          {state.downloadUrl ? (
+          {state.downloadUrl && state.renderStatus === 'ready' ? (
             <a className="rsi-ppt-workbench__download" href={state.downloadUrl}>
               {t('rsi.pptWorkbench.downloadPptx')}
             </a>
