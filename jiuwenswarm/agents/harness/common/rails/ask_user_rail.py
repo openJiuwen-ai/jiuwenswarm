@@ -89,12 +89,8 @@ _OPTION_ITEM_SCHEMA: dict[str, Any] = {
         "preview": {
             "type": "string",
             "description": (
-                "Optional preview content rendered beside this option when "
-                "comparing concrete artifacts the user should visually compare "
-                "(e.g. ASCII mockups, code snippets). Markdown is supported; "
-                "use fenced code blocks for monospace mockups so alignment is "
-                "preserved. Only rendered for single-select questions; ignored "
-                "for multi-select."
+                "Optional markdown/fenced artifact comparison; shown for single-select, ignored for "
+                "multi-select."
             ),
         },
     },
@@ -154,13 +150,7 @@ EXTENDED_INPUT_PARAMS_EN: dict[str, Any] = {
         },
         "questions": {
             "type": "array",
-            "description": (
-                "Structured questions with selectable options. "
-                "Use this when you want the user to choose from predefined options "
-                "instead of typing free text. Ask at most 4 questions per call. "
-                "Omit options for free-text input; otherwise provide 2-4 options. "
-                "The user can always select 'Other' for custom input."
-            ),
+            "description": "Up to 4 questions. Omit options for text; otherwise 2–4 choices plus Other.",
             "items": _QUESTIONS_ITEM_SCHEMA,
             "maxItems": MAX_STRUCTURED_QUESTIONS,
         },
@@ -191,17 +181,9 @@ EXTENDED_INPUT_PARAMS_CN: dict[str, Any] = {
 }
 
 _EXTENDED_DESCRIPTION_EN: str = (
-    "Interrupts execution and requests input from the user. "
-    "Supports two modes:\n"
-    "1. Plain query (free-text): pass only `query` — the user types their answer.\n"
-    "2. Structured questions (multi-choice): pass `query` + `questions` — "
-    "the user selects from predefined options. "
-    "Use `questions` when you want the user to choose between specific options "
-    "(e.g., 'Apply update' vs 'Skip'). Ask at most 4 questions per call. "
-    "Omit options for free-text input; otherwise provide 2-4 options. "
-    "For single-select questions, an option may carry a `preview` (markdown, "
-    "e.g. fenced code block ASCII mockup) shown beside it to compare concrete "
-    "artifacts; use it only when a visual comparison helps the user decide."
+    "Request user input: query alone for text; add questions for structured choices (max 4). Omit "
+    "options for text; otherwise 2–4 options, with Other available. Optional markdown preview helps "
+    "compare artifacts in single-select only."
 )
 
 _EXTENDED_DESCRIPTION_CN: str = (

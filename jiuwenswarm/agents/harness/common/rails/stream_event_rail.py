@@ -1047,7 +1047,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if self._abort_requested.get(sid, False):
             raise asyncio.CancelledError("Agent abort requested")
 
-        self._inject_tool_call_goal_schema(ctx)
+        self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
 
         if ctx.context is not None:
             if not self._read_image_multimodal_enabled():
@@ -1072,7 +1072,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
 
     @staticmethod
-    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext) -> None:
+    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:
         """仅给送入 LLM 的 ToolInfo 注入 call_goal，且必须 deepcopy。
 
         不可就地改 parameters / card.input_params：ToolInfo 与执行侧 schema 常共享
@@ -1973,7 +1973,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     }
                 if tool.parameters.get("type") is None:
                     tool.parameters["type"] = "object"
-            self._inject_tool_call_goal_schema(ctx)
+            self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
             len_messages = len(messages)
             if len_messages == 0:
                 return

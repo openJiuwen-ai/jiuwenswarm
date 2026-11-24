@@ -871,7 +871,7 @@ class SendFileToolkit:
             msg["metadata"] = merged_meta
         return msg
 
-    def get_tools(self) -> list[Tool]:
+    def get_tools(self, language: str = "cn") -> list[Tool]:
         """Return tools for registration in Runner.
 
         Returns:
@@ -895,7 +895,7 @@ class SendFileToolkit:
             make_tool(
                 name="send_file_to_user",
                 description=(
-                    "【文件发送工具】当需要将生成的文件、导出的数据、创建的文档等发送给用户时使用此工具。"
+                    'Deliver files using server-accessible absolute paths. abs_file_path_list is one path string or a JSON-encoded path-array string. target_channels accepts channel IDs (web) or human member_name (including named Feishu/cross-app delivery); default to the initiating human, or web for web/no-human origins.' if language == "en" else "【文件发送工具】当需要将生成的文件、导出的数据、创建的文档等发送给用户时使用此工具。"
                     "使用场景包括：用户请求导出/下载文件、任务完成后需要交付文件、生成报告/文档后发送给用户。"
                     "参数格式：abs_file_path_list 接受单个路径字符串或路径数组，路径必须是绝对路径。"
                     "示例：'/tmp/report.pdf' 或 ['/tmp/file1.csv', '/tmp/file2.xlsx']。"
@@ -911,7 +911,7 @@ class SendFileToolkit:
                         "abs_file_path_list": {
                             "type": "string",
                             "description": (
-                                "要发送的文件绝对路径。"
+                                'Absolute path string or JSON-encoded string array, e.g. \'["/path/a.csv","/path/b.xlsx"]\'. Any file type.' if language == "en" else "要发送的文件绝对路径。"
                                 "可以是单个路径字符串如 '/path/to/file.pdf'，"
                                 '或 JSON 数组字符串如 \'["/path/file1.csv", "/path/file2.xlsx"]\'。'
                                 "支持任意文件类型（pdf、xlsx、docx、png、zip等）。"
@@ -921,7 +921,7 @@ class SendFileToolkit:
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "可选：文件投递目标列表。每项可为 channel id（如 'web'）"
+                                'Channel IDs (web) or human member_names, including Feishu/cross-app targets. Default: initiating human; web for web/no-human origins.' if language == "en" else "可选：文件投递目标列表。每项可为 channel id（如 'web'）"
                                 "或 team 人类席位名（如 'human-player-1'）。"
                                 "省略时默认投给最近发起请求的人类成员；web 发起或无人类成员时投 web。"
                                 "定向到指定 feishu 用户传其 member_name；跨端投递传对应 member_name 或 'web'。"
