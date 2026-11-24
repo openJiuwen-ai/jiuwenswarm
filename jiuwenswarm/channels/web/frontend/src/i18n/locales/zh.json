@@ -3872,10 +3872,10 @@
       "clearPath": "清除",
       "presentationPptxLabel": "基线 PPTX（可选，优化指令和基线 PPTX 必须上传一个）",
       "presentationPptxPlaceholder": "选择本地 .pptx 文件",
-      "presentationTemplateLabel": "模板 PPTX（可选，用于版式/风格参考）",
-      "presentationTemplatePlaceholder": "选择本地模板 .pptx 文件",
-      "presentationMaterialsLabel": "相关材料（可选，选择包含图片/文档等素材的文件夹）",
-      "presentationMaterialsPlaceholder": "选择相关材料文件夹",
+      "presentationTemplateLabel": "模板（可选，PPT 或 HTML，用于版式和视觉）",
+      "presentationTemplatePlaceholder": "选择本地模板 .pptx 或 .html 文件",
+      "presentationMaterialsLabel": "原材料（可选，PDF、Word 或图片所在文件夹）",
+      "presentationMaterialsPlaceholder": "选择原材料文件夹",
       "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
     },
     "pptChat": {

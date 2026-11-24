@@ -211,5 +211,7 @@ def test_save_ppt_asset_returns_an_absolute_path(monkeypatch: pytest.MonkeyPatch
     assert path.is_file()
     assert path.read_bytes() == b"hello"
     assert "input" in path.parts and "material" in path.parts
-    with pytest.raises(ValueError, match="template_must_be_pptx"):
+    html_path = ppt_brief.save_ppt_asset("flow-1", "theme.html", b"<html></html>", "template")
+    assert html_path.is_file()
+    with pytest.raises(ValueError, match="template_must_be_ppt_or_html"):
         ppt_brief.save_ppt_asset("flow-1", "notes.docx", b"x", "template")

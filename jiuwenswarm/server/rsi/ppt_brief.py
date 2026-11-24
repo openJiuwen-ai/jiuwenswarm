@@ -23,8 +23,8 @@ def save_ppt_asset(conversation_id: str, filename: str, data: bytes, kind: str) 
         raise ValueError("empty_file")
     name = Path(str(filename or "")).name.strip()
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "upload.bin"
-    if kind == "template" and not name.lower().endswith(".pptx"):
-        raise ValueError("template_must_be_pptx")
+    if kind == "template" and not name.lower().endswith((".ppt", ".pptx", ".html", ".htm")):
+        raise ValueError("template_must_be_ppt_or_html")
     folder = _draft_workspace(conversation_id) / "input" / kind
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{int(time.time())}_{name}"

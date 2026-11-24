@@ -125,6 +125,7 @@ export function BriefConfirmDialog({
   const thoughtPanelRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [formRevision, setFormRevision] = useState(revision);
+  const editedRef = useRef(false);
   const wasOpen = useRef(false);
   const previousStage = useRef(waitReason);
   const questionStage = waitReason === "brief_questions" || insightPending;
@@ -172,16 +173,23 @@ export function BriefConfirmDialog({
   }, [embedded, open]);
 
   useEffect(() => {
-    if (open && (!wasOpen.current || previousStage.current !== waitReason)) {
+    const justOpened = open && !wasOpen.current;
+    const stageChanged = previousStage.current !== waitReason;
+    if (!open) {
+      openedAtRef.current = null;
+    } else if (justOpened || stageChanged) {
+      editedRef.current = false;
       setFormRevision(revision);
       resetQuestionState(questions);
       openedAtRef.current = Date.now();
       setElapsedSec(0);
+    } else if (!editedRef.current && formRevision !== revision) {
+      setFormRevision(revision);
+      resetQuestionState(questions);
     }
-    if (!open) openedAtRef.current = null;
     wasOpen.current = open;
     previousStage.current = waitReason;
-  }, [open, revision, waitReason, questions, outline, contentPages]);
+  }, [open, revision, waitReason, questions, outline, contentPages, formRevision]);
 
   useEffect(() => {
     if (!open || !readOnly) return;
@@ -204,24 +212,32 @@ export function BriefConfirmDialog({
     return () => window.clearInterval(timer);
   }, [open, questionStage]);
 
+  const markEdited = () => {
+    editedRef.current = true;
+  };
+
   const updateOutlineSlide = (index: number, patch: Partial<Pick<PptOutlineSlide, 'title' | 'description'>>) => {
+    markEdited();
     setOutlineDraft(current => current.map(slide => (
       slide.index === index ? { ...slide, ...patch } : slide
     )));
   };
 
   const updateContentPage = (index: number, patch: Partial<Pick<PptContentPage, 'title' | 'body'>>) => {
+    markEdited();
     setContentDraft(current => current.map(page => (
       page.index === index ? { ...page, ...patch } : page
     )));
   };
 
   const selectOption = (questionId: string, optionId: string) => {
+    markEdited();
     setAnswers(current => ({ ...current, [questionId]: optionId }));
     setCustomEditing(current => ({ ...current, [questionId]: false }));
   };
 
   const toggleOption = (questionId: string, optionId: string) => {
+    markEdited();
     setAnswers(current => {
       const selected = Array.isArray(current[questionId]) ? current[questionId] : [];
       const next = selected.includes(optionId)
@@ -233,6 +249,7 @@ export function BriefConfirmDialog({
   };
 
   const commitCustom = (questionId: string) => {
+    markEdited();
     const text = (customDrafts[questionId] ?? '').trim();
     if (!text) return;
     setAnswers(current => ({ ...current, [questionId]: `${CUSTOM_PREFIX}${text}` }));
@@ -285,7 +302,10 @@ export function BriefConfirmDialog({
                 value={text}
                 disabled={locked}
                 placeholder={item.required ? '请填写' : '可留空'}
-                onChange={event => setAnswers(current => ({ ...current, [item.id]: event.target.value }))}
+                onChange={event => {
+                  markEdited();
+                  setAnswers(current => ({ ...current, [item.id]: event.target.value }));
+                }}
               />
             </fieldset>
           );
@@ -355,7 +375,10 @@ export function BriefConfirmDialog({
                   disabled={locked}
                   placeholder="输入自定义内容"
                   autoFocus
-                  onChange={event => setCustomDrafts(current => ({ ...current, [item.id]: event.target.value }))}
+                  onChange={event => {
+                    markEdited();
+                    setCustomDrafts(current => ({ ...current, [item.id]: event.target.value }));
+                  }}
                   onKeyDown={event => {
                     if (event.key === 'Enter') {
                       event.preventDefault();
@@ -606,6 +629,7 @@ export function BriefConfirmDialog({
 
               {stale && <div role="alert" className="rsi-brief-dialog__error">需求版本已更新，当前编辑已保留。请先加载最新版本。
                 <button type="button" className="rsi-btn" disabled={locked} onClick={() => {
+                  editedRef.current = false;
                   setFormRevision(revision);
                   resetQuestionState(questions);
                 }}>加载最新版本</button>

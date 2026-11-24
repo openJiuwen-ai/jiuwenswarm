@@ -3872,10 +3872,10 @@
       "clearPath": "Clear",
       "presentationPptxLabel": "Baseline PPTX (optional; one of instruction/baseline PPTX required)",
       "presentationPptxPlaceholder": "Select a local .pptx file",
-      "presentationTemplateLabel": "Template PPTX (optional; layout/style reference)",
-      "presentationTemplatePlaceholder": "Select a local template .pptx file",
-      "presentationMaterialsLabel": "Related materials (optional; folder of images/docs)",
-      "presentationMaterialsPlaceholder": "Select a related-materials folder",
+      "presentationTemplateLabel": "Template (optional; PPT or HTML for layout and visuals)",
+      "presentationTemplatePlaceholder": "Select a local template .pptx or .html file",
+      "presentationMaterialsLabel": "Source materials (optional; folder of PDF, Word, or images)",
+      "presentationMaterialsPlaceholder": "Select a source-materials folder",
       "presentationInfoBar": "Presentation optimization produces a PPTX artifact. Provide an instruction, a baseline PPTX, or both; template PPTX and related-materials folder are optional. After creation, confirm intent first, then open the PPT workbench to preview and iterate."
     },
     "pptChat": {

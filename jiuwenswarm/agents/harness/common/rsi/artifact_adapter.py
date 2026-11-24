@@ -373,6 +373,13 @@ class ArtifactEngineAdapter:
         web_proxy = str(task.config.get("web_proxy") or "").strip() or None
         if web_proxy and self.artifact_type == "PAPER":
             kwargs["web_proxy"] = web_proxy
+        if self.artifact_type == "PRESENTATION":
+            template_path = str(task.config.get("template_path") or "").strip()
+            materials_path = str(task.config.get("materials_path") or "").strip()
+            if template_path:
+                kwargs["template_path"] = template_path
+            if materials_path:
+                kwargs["materials_path"] = materials_path
         if "resume" in request_fields:
             kwargs["resume"] = resume
 
