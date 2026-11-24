@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { resolveApiUrl } from '../../utils/env';
@@ -40,12 +40,18 @@ export function PresentationPreview({
   url,
   title,
   size,
+  /** 工作台嵌入时收紧画布边距，减少幻灯片四周空白。 */
+  compact = false,
+  /** 缩略图：bottom 横条（默认）/ left 左侧竖排。 */
+  thumbnails = 'bottom',
   onStructureInvalidChange,
 }: {
   artifactId: string;
   url: string;
   title: string;
   size?: number;
+  compact?: boolean;
+  thumbnails?: 'bottom' | 'left';
   onStructureInvalidChange?: (artifactId: string, invalid: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -158,7 +164,14 @@ export function PresentationPreview({
         <PreviewMessage danger>{t('artifacts.presentationPreviewFailed')}</PreviewMessage>
       </div>
     );
-  return <PresentationViewer presentation={presentation} title={title} />;
+  return (
+    <PresentationViewer
+      presentation={presentation}
+      title={title}
+      compact={compact}
+      thumbnails={thumbnails}
+    />
+  );
 }
 
 async function readLimitedResponse(response: Response): Promise<ArrayBuffer> {
@@ -185,8 +198,19 @@ async function readLimitedResponse(response: Response): Promise<ArrayBuffer> {
   return result.buffer;
 }
 
-function PresentationViewer({ presentation, title }: { presentation: PresentationData; title: string }) {
+function PresentationViewer({
+  presentation,
+  title,
+  compact = false,
+  thumbnails = 'bottom',
+}: {
+  presentation: PresentationData;
+  title: string;
+  compact?: boolean;
+  thumbnails?: 'bottom' | 'left';
+}) {
   const { t } = useTranslation();
+  const verticalThumbs = thumbnails === 'left';
   const [slideIndex, setSlideIndex] = useState(0);
   const canvasRef = useRef<HTMLDivElement>(null);
   const thumbnailListRef = useRef<HTMLDivElement>(null);
@@ -218,6 +242,22 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
   const updateThumbnailScrollState = useCallback(() => {
     const element = thumbnailListRef.current;
     if (!element) return;
+    if (verticalThumbs) {
+      const isOverflowing = element.scrollHeight > element.clientHeight;
+      const next = {
+        isOverflowing,
+        canScrollBack: isOverflowing && element.scrollTop > 0,
+        canScrollForward: isOverflowing && element.scrollTop < element.scrollHeight - element.clientHeight,
+      };
+      setThumbnailScrollState(current =>
+        current.isOverflowing === next.isOverflowing &&
+        current.canScrollBack === next.canScrollBack &&
+        current.canScrollForward === next.canScrollForward
+          ? current
+          : next,
+      );
+      return;
+    }
     const isOverflowing = element.scrollWidth > element.clientWidth;
     const next = {
       isOverflowing,
@@ -231,7 +271,7 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
         ? current
         : next,
     );
-  }, []);
+  }, [verticalThumbs]);
   useLayoutEffect(() => {
     const element = thumbnailListRef.current;
     if (!element) return;
@@ -243,77 +283,140 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
   const scrollThumbnailList = useCallback((direction: -1 | 1) => {
     const element = thumbnailListRef.current;
     if (!element) return;
+    if (verticalThumbs) {
+      element.scrollBy({ top: direction * element.clientHeight, behavior: 'smooth' });
+      return;
+    }
     element.scrollBy({ left: direction * element.clientWidth, behavior: 'smooth' });
-  }, []);
-  const fit = Math.min(Math.max(0.05, (viewport.width - 48) / presentation.width), Math.max(0.05, (viewport.height - 48) / presentation.height));
+  }, [verticalThumbs]);
+  const inset = compact ? 16 : 48;
+  const fit = Math.min(
+    Math.max(0.05, (viewport.width - inset) / presentation.width),
+    Math.max(0.05, (viewport.height - inset) / presentation.height),
+  );
   const scale = fit;
   const goTo = (next: number) => setSlideIndex(Math.min(Math.max(next, 0), presentation.slides.length - 1));
+  const thumbnailButtons = presentation.slides.map((slide, index) => (
+    <button
+      key={slide.id}
+      type="button"
+      className={clsx(
+        'flex w-fit shrink-0 flex-col items-center gap-1 rounded border p-1 transition-colors',
+        index === slideIndex ? 'border-accent bg-accent-subtle' : 'border-transparent hover:border-border hover:bg-secondary',
+      )}
+      onClick={() => goTo(index)}
+      aria-current={index === slideIndex ? 'page' : undefined}
+      aria-label={t('artifacts.presentationGoToSlide', { index: index + 1 })}
+    >
+      <SlideThumbnail presentation={presentation} slide={slide} active={Math.abs(index - slideIndex) <= 1} />
+      <span className="text-[11px] leading-none tabular-nums text-text-muted" aria-hidden="true">
+        {index + 1}
+      </span>
+    </button>
+  ));
   return (
     <div
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden border border-border bg-card"
+      className={clsx(
+        'flex h-full min-h-0 w-full overflow-hidden border border-border bg-card',
+        verticalThumbs ? 'flex-row' : 'flex-col',
+      )}
       aria-label={title}
       data-testid="artifact-presentation-preview"
+      data-compact={compact ? 'true' : undefined}
+      data-thumbnails={thumbnails}
     >
+      {verticalThumbs ? (
+        <nav
+          className="flex h-full w-[168px] shrink-0 flex-col border-r border-border bg-panel"
+          aria-label={t('artifacts.presentationSlides')}
+        >
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={thumbnailListRef}
+              id={thumbnailListId}
+              className="flex h-full min-h-0 flex-col gap-2 overflow-x-hidden overflow-y-auto p-2 [overscroll-behavior-block:contain]"
+              onScroll={updateThumbnailScrollState}
+            >
+              {thumbnailButtons}
+            </div>
+            {thumbnailScrollState.isOverflowing && (
+              <>
+                <button
+                  type="button"
+                  className="absolute left-1/2 top-2 -translate-x-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(-1)}
+                  disabled={!thumbnailScrollState.canScrollBack}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsPrevious')}
+                >
+                  <ChevronUp size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(1)}
+                  disabled={!thumbnailScrollState.canScrollForward}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsNext')}
+                >
+                  <ChevronDown size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
+        </nav>
+      ) : null}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div ref={canvasRef} className="min-h-0 flex-1 overflow-hidden bg-bg-muted p-6">
+        <div
+          ref={canvasRef}
+          className={clsx(
+            'min-h-0 flex-1 overflow-hidden bg-bg-muted',
+            compact ? 'p-2' : 'p-6',
+          )}
+        >
           <div className="flex h-full w-full items-center justify-center">
             <SlideCanvas presentation={presentation} slide={activeSlide} scale={scale} />
           </div>
         </div>
       </section>
-      <nav className="shrink-0 border-t border-border bg-panel" aria-label={t('artifacts.presentationSlides')}>
-        <div className="relative">
-          <div
-            ref={thumbnailListRef}
-            id={thumbnailListId}
-            className="flex min-w-0 gap-2 overflow-x-auto overflow-y-hidden p-2 [overscroll-behavior-inline:contain]"
-            onScroll={updateThumbnailScrollState}
-          >
-            {presentation.slides.map((slide, index) => (
-              <button
-                key={slide.id}
-                type="button"
-                className={clsx(
-                  'flex w-fit shrink-0 flex-col items-center gap-1 rounded border p-1 transition-colors',
-                  index === slideIndex ? 'border-accent bg-accent-subtle' : 'border-transparent hover:border-border hover:bg-secondary',
-                )}
-                onClick={() => goTo(index)}
-                aria-current={index === slideIndex ? 'page' : undefined}
-                aria-label={t('artifacts.presentationGoToSlide', { index: index + 1 })}
-              >
-                <SlideThumbnail presentation={presentation} slide={slide} active={Math.abs(index - slideIndex) <= 1} />
-                <span className="text-[11px] leading-none tabular-nums text-text-muted" aria-hidden="true">
-                  {index + 1}
-                </span>
-              </button>
-            ))}
+      {!verticalThumbs ? (
+        <nav className="shrink-0 border-t border-border bg-panel" aria-label={t('artifacts.presentationSlides')}>
+          <div className="relative">
+            <div
+              ref={thumbnailListRef}
+              id={thumbnailListId}
+              className="flex min-w-0 gap-2 overflow-x-auto overflow-y-hidden p-2 [overscroll-behavior-inline:contain]"
+              onScroll={updateThumbnailScrollState}
+            >
+              {thumbnailButtons}
+            </div>
+            {thumbnailScrollState.isOverflowing && (
+              <>
+                <button
+                  type="button"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(-1)}
+                  disabled={!thumbnailScrollState.canScrollBack}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsPrevious')}
+                >
+                  <ChevronLeft size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(1)}
+                  disabled={!thumbnailScrollState.canScrollForward}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsNext')}
+                >
+                  <ChevronRight size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
           </div>
-          {thumbnailScrollState.isOverflowing && (
-            <>
-              <button
-                type="button"
-                className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
-                onClick={() => scrollThumbnailList(-1)}
-                disabled={!thumbnailScrollState.canScrollBack}
-                aria-controls={thumbnailListId}
-                aria-label={t('artifacts.presentationScrollThumbnailsPrevious')}
-              >
-                <ChevronLeft size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
-                onClick={() => scrollThumbnailList(1)}
-                disabled={!thumbnailScrollState.canScrollForward}
-                aria-controls={thumbnailListId}
-                aria-label={t('artifacts.presentationScrollThumbnailsNext')}
-              >
-                <ChevronRight size={16} aria-hidden="true" />
-              </button>
-            </>
-          )}
-        </div>
-      </nav>
+        </nav>
+      ) : null}
     </div>
   );
 }

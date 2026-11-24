@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { PresentationPreview } from '../../../../components/ArtifactsPanel/PresentationPreview';
 import type { PptRenderStatus, PptSlideInfo } from '../../pptRsiApi';
+import { buildPptFullscreenWindowUrl } from './PptFullscreenWindow';
 
 interface SlideStageProps {
   slide: PptSlideInfo | null;
@@ -40,8 +41,18 @@ export function SlideStage({
   const showFailed = renderStatus === 'failed';
   const showContent = useRealPptx || renderStatus === 'ready';
 
+  const openInNewWindow = () => {
+    if (!pptxUrl) return;
+    const href = buildPptFullscreenWindowUrl({
+      url: pptxUrl,
+      title: pptxTitle,
+      artifactId: pptxArtifactId,
+    });
+    window.open(href, '_blank', 'noopener,noreferrer');
+  };
+
   return (
-    <div className="rsi-ppt-preview-wrap">
+    <div className={'rsi-ppt-preview-wrap' + (useRealPptx ? ' rsi-ppt-preview-wrap--real' : '')}>
       <div
         className={
           'rsi-ppt-slide' +
@@ -71,6 +82,8 @@ export function SlideStage({
                 artifactId={pptxArtifactId}
                 url={pptxUrl!}
                 title={pptxTitle}
+                compact
+                thumbnails="left"
               />
             </div>
           ) : slide?.preview_url ? (
@@ -87,15 +100,23 @@ export function SlideStage({
         ) : null}
       </div>
 
-      <div className="rsi-ppt-toolbar">
-        <div className="rsi-ppt-toolbar__page">
-          {useRealPptx
-            ? pptxTitle
-            : t('rsi.pptWorkbench.pageOf', {
-                current: Math.min(slideIndex + 1, Math.max(total, 1)),
-                total,
-              })}
-        </div>
+      <div className={'rsi-ppt-toolbar' + (useRealPptx ? ' rsi-ppt-toolbar--real' : '')}>
+        {!useRealPptx ? (
+          <div className="rsi-ppt-toolbar__page">
+            {t('rsi.pptWorkbench.pageOf', {
+              current: Math.min(slideIndex + 1, Math.max(total, 1)),
+              total,
+            })}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="rsi-btn rsi-ppt-toolbar__open"
+            onClick={openInNewWindow}
+          >
+            {t('rsi.pptWorkbench.openFullscreen')}
+          </button>
+        )}
         <button type="button" className="rsi-btn rsi-btn--primary" onClick={onAccept} disabled={locked}>
           {locked ? t('rsi.pptWorkbench.accepted') : t('rsi.pptWorkbench.acceptSlide')}
         </button>
