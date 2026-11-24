@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input, Select } from '../../../components/ui';
-import { rsiDatasetValidate, rsiTaskCreate, rsiTaskList, rsiTrainingStart } from '../rsiApi';
+import { rsiDatasetValidate, rsiTaskCreate, rsiTrainingStart } from '../rsiApi';
 import type { RsiArtifactType, RsiScenario, RsiTaskCreateParams, RsiTaskListItem, RsiTaskStatus } from '../types';
 import { selectProjectDirectory } from '../../../features/workspace/projectDirectoryPicker';
 import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
@@ -323,29 +323,23 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         /* 启动失败保留 CREATED，不阻断创建反馈 */
       }
 
-      let item: RsiTaskListItem | undefined;
-      try {
-        item = (await rsiTaskList()).find((candidate) => candidate.task_id === res.task_id);
-      } catch {
-        // The create/start response is still useful when the follow-up list
-        // snapshot is temporarily unavailable.
-      }
-      if (!item) {
-        item = {
-          task_id: res.task_id,
-          name: form.name.trim(),
-          scenario: form.scenario,
-          artifact_type: form.scenario === 'ARTIFACT' ? form.artifactType : null,
-          status: nextStatus,
-          iter: { current: 0, total: form.maxIterations },
-          score: null,
-          best: null,
-          base: null,
-          gain: null,
-          running: nextStatus === 'RUNNING',
-          created_at: new Date().toISOString(),
-        };
-      }
+      // 勿再 await rsiTaskList：training.start 后 AgentServer 会立刻跑 PPT flow，
+      // 同连接上的 list 常被堵住数秒，弹窗表现为「点击创建卡死」。
+      // 用 create/start 结果乐观写入列表即可；推送/详情拉取会补齐字段。
+      const item: RsiTaskListItem = {
+        task_id: res.task_id,
+        name: form.name.trim(),
+        scenario: form.scenario,
+        artifact_type: form.scenario === 'ARTIFACT' ? form.artifactType : null,
+        status: nextStatus,
+        iter: { current: 0, total: form.maxIterations },
+        score: null,
+        best: null,
+        base: null,
+        gain: null,
+        running: nextStatus === 'RUNNING' || nextStatus === 'QUEUED',
+        created_at: new Date().toISOString(),
+      };
       onCreated(item);
       onClose();
       setForm(defaultForm());
@@ -621,8 +615,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
             className="rsi-btn rsi-btn--primary rsi-create-dialog__submit"
             onClick={handleSubmit}
             disabled={submitting}
+            aria-busy={submitting}
           >
-            {t('rsi.createDialog.submit')}
+            {submitting
+              ? t('rsi.createDialog.submitting', { defaultValue: '创建中…' })
+              : t('rsi.createDialog.submit')}
           </button>
         </div>
       </div>
