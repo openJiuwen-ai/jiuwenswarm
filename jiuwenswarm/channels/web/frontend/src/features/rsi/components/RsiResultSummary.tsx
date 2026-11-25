@@ -7,10 +7,18 @@
  *   - pruned_count 仅 harness 优化有值；产物优化为 null（§14），不渲染剪枝列
  * 当前最优论文通过节点产物路径打开已有的 PDF/LaTeX 预览弹窗。
  */
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import optimizeImage from '../../../assets/rsi/rsi-optimize.svg';
 import type { RsiTaskGetResult, RsiReportGetResult, RsiUsageGetResult } from '../types';
-import { formatArtifactScore, formatGain, formatTokensK, presentRsiNode, typeDisplayLabel } from '../rsiPresentation';
+import {
+  formatArtifactScore,
+  formatElapsedDuration,
+  formatGain,
+  formatTokensK,
+  presentRsiNode,
+  typeDisplayLabel,
+} from '../rsiPresentation';
 import { resolveRsiArtifactSource, type RsiArtifactSource } from '../rsiArtifactFiles';
 import { useRsiStore } from '../rsiStore';
 
@@ -18,13 +26,50 @@ interface RsiResultSummaryProps {
   task: RsiTaskGetResult;
   report: RsiReportGetResult | null;
   usage: RsiUsageGetResult | null;
+  /** 列表接口兜底创建时间（task.get 尚未带回 created_at 时）。 */
+  createdAt?: string | null;
   onOpenArtifact: (source: RsiArtifactSource, title: string) => void;
 }
 
-export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiResultSummaryProps) {
+function elapsedSeconds(
+  createdAt: string | null | undefined,
+  endAt: string | null | undefined,
+  live: boolean,
+  nowMs: number,
+): number | null {
+  if (!createdAt) return null;
+  const start = Date.parse(createdAt);
+  if (Number.isNaN(start)) return null;
+  const end = live ? nowMs : (endAt ? Date.parse(endAt) : nowMs);
+  if (Number.isNaN(end) || end < start) return null;
+  return (end - start) / 1000;
+}
+
+export function RsiResultSummary({
+  task,
+  report,
+  usage,
+  createdAt = null,
+  onOpenArtifact,
+}: RsiResultSummaryProps) {
   const { t } = useTranslation();
   const liveProgress = useRsiStore((s) => (s.selectedTaskId ? s.detail[s.selectedTaskId]?.liveProgress : null));
   const tree = useRsiStore((s) => s.detail[task.task_id]?.tree ?? null);
+  const isPresentationTask = task.artifact_type === 'PRESENTATION';
+  // 演示文稿从「开始生成 PPT」起算；其它类型仍用任务创建时间。
+  const startedAt = isPresentationTask
+    ? (task.progress?.generate_started_at ?? null)
+    : (task.created_at ?? createdAt);
+  const liveElapsed =
+    task.status === 'RUNNING' || task.status === 'PAUSED' || task.status === 'QUEUED' || task.status === 'CREATED';
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!liveElapsed || !startedAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [liveElapsed, startedAt, task.task_id]);
 
   // 分数优先取运行时推送，回退 task.progress/report；演示文稿运行中可能先有 workbench 分后有 progress。
   const score =
@@ -80,10 +125,11 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
       return totalB - totalA;
     })[0] ?? null;
 
-  // 指标列顺序：基线分数 → 用量 → 迭代次数 →（组合评测、剪枝，仅 harness/论文）
+  // 指标列顺序：基线分数 → 用量 → 运行时长 → 迭代次数 →（组合评测、剪枝，仅 harness/论文）
   const isProgram = task.artifact_type === 'PROGRAM';
-  const isPresentation = task.artifact_type === 'PRESENTATION';
+  const isPresentation = isPresentationTask;
   const usageFmt = tokenUsage ? formatTokensK(tokenUsage.tokens) : null;
+  const runtimeSec = elapsedSeconds(startedAt, task.updated_at, liveElapsed, nowMs);
   const metrics: Array<{ key: string; value: string; unit?: string; label: string }> = [
     {
       key: 'baseline',
@@ -91,6 +137,11 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
       label: t('rsi.detail.baselineScore'),
     },
     { key: 'usage', value: usageFmt ? usageFmt.value : '--', unit: usageFmt?.unit, label: t('rsi.detail.usage') },
+    {
+      key: 'runtime',
+      value: formatElapsedDuration(runtimeSec),
+      label: t('rsi.detail.runtime', { defaultValue: '运行时长' }),
+    },
     { key: 'iterations', value: iterations != null ? String(iterations) : '--', label: t('rsi.detail.iterations') },
   ];
   // 组合评测是 harness 优化的概念；程序/演示文稿不展示（演示文稿会一直是 0/0）。

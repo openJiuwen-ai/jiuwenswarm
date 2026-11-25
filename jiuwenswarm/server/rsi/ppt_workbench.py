@@ -60,13 +60,9 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         versions = [{"version": "V0", "artifact_id": artifact_id, "label": "V0", "score": None}]
     evaluation_summary = _evaluation_summary_for_artifact(task, workbench, artifact_id)
     report = _evaluation_report_for_artifact(task, artifact_id)
-    if report:
-        issues = report.get("issues") if isinstance(report.get("issues"), list) else []
-        open_issue_count = sum(
-            1
-            for item in issues
-            if isinstance(item, dict) and str(item.get("status") or "open").lower() != "closed"
-        )
+    probe_unpassed = _probe_unpassed_count(report)
+    if probe_unpassed is not None:
+        open_issue_count = probe_unpassed
     else:
         open_issue_count = int(workbench.get("open_issue_count") or 0)
     question = str(workbench.get("question") or "").strip() or None
@@ -418,26 +414,42 @@ def _slide_entries(deck: Path) -> list[dict[str, Any]]:
     return [{"index": index, "title": title, "locked": False} for index, title in enumerate(titles)]
 
 
-def _latest_evaluation_report(task: Any) -> dict[str, Any] | None:
-    """Load the newest rounds/*/evaluation_report.json under ppt_flow."""
-    rounds_dir = Path(task.run_dir).expanduser() / "ppt_flow" / "rounds"
-    if not rounds_dir.is_dir():
-        return None
-    reports: list[tuple[int, Path]] = []
-    for child in rounds_dir.iterdir():
-        if not child.is_dir() or not child.name.isdigit():
-            continue
-        path = child / "evaluation_report.json"
-        if path.is_file():
-            reports.append((int(child.name), path))
-    if not reports:
-        return None
-    path = max(reports, key=lambda item: item[0])[1]
+def _load_evaluation_report(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _latest_evaluation_report(task: Any) -> dict[str, Any] | None:
+    """Load the newest evaluation report under ppt_flow/rounds.
+
+    Prefer trial-scoped files (rounds/*/trials/ppt-vN/evaluation_report.json);
+    round-level copies may keep a stale artifact_id (often ppt-v0).
+    """
+    rounds_dir = Path(task.run_dir).expanduser() / "ppt_flow" / "rounds"
+    if not rounds_dir.is_dir():
+        return None
+    reports: list[tuple[int, int, Path]] = []
+    for child in rounds_dir.iterdir():
+        if not child.is_dir() or not child.name.isdigit():
+            continue
+        round_num = int(child.name)
+        trials = child / "trials"
+        if trials.is_dir():
+            for trial in trials.iterdir():
+                path = trial / "evaluation_report.json"
+                if path.is_file():
+                    # Prefer trial reports over the round-level copy.
+                    reports.append((round_num, 1, path))
+        path = child / "evaluation_report.json"
+        if path.is_file():
+            reports.append((round_num, 0, path))
+    if not reports:
+        return None
+    path = max(reports, key=lambda item: (item[0], item[1]))[2]
+    return _load_evaluation_report(path)
 
 
 def _evaluation_summary_from_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -449,9 +461,32 @@ def _evaluation_summary_from_report(report: dict[str, Any]) -> dict[str, Any]:
     return {"total_score": total if isinstance(total, (int, float)) else None}
 
 
+def _probe_unpassed_count(report: dict[str, Any] | None) -> int | None:
+    """未通过探针数 = Σ(total - passed)，取 ppt_bench.dynamic / fixed。"""
+    if not isinstance(report, dict):
+        return None
+    bench = report.get("ppt_bench") if isinstance(report.get("ppt_bench"), dict) else {}
+    if not bench:
+        return None
+    unpassed = 0
+    seen = False
+    for key in ("dynamic", "fixed"):
+        item = bench.get(key)
+        if not isinstance(item, dict):
+            continue
+        passed = item.get("passed")
+        total = item.get("total")
+        if not isinstance(passed, (int, float)) or not isinstance(total, (int, float)):
+            continue
+        seen = True
+        unpassed += max(int(total) - int(passed), 0)
+    return unpassed if seen else None
+
+
 def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
     """Attach latest ppt_flow evaluation scores/issues onto the workbench payload."""
-    report = _latest_evaluation_report(task)
+    active_id = str(workbench.get("artifact_id") or "")
+    report = _evaluation_report_for_artifact(task, active_id) or _latest_evaluation_report(task)
     flow = _load_flow_task(task) or {}
     versions_meta = flow.get("versions") if isinstance(flow.get("versions"), dict) else {}
     summary = workbench.get("evaluation_summary") if isinstance(workbench.get("evaluation_summary"), dict) else None
@@ -467,13 +502,8 @@ def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[st
             merged["evaluation_summary"] = mapped
             changed = True
             summary = mapped
-        issues = report.get("issues") if isinstance(report.get("issues"), list) else []
-        open_count = sum(
-            1
-            for item in issues
-            if isinstance(item, dict) and str(item.get("status") or "open").lower() != "closed"
-        )
-        if open_count and open_issues == 0:
+        open_count = _probe_unpassed_count(report)
+        if open_count is not None and open_count != open_issues:
             merged["open_issue_count"] = open_count
             open_issues = open_count
             changed = True
@@ -611,7 +641,11 @@ def _deck_for_artifact(task: Any, workbench: dict[str, Any], artifact_id: str) -
 
 
 def _evaluation_report_for_artifact(task: Any, artifact_id: str) -> dict[str, Any] | None:
-    """Find the evaluation_report whose artifact_id matches ppt-vN / art_vN."""
+    """Find the evaluation_report whose artifact_id matches ppt-vN / art_vN.
+
+    Prefer rounds/*/trials/ppt-vN/evaluation_report.json — the round-level
+    evaluation_report.json is often a stale ppt-v0 copy across later rounds.
+    """
     wanted = str(artifact_id or "").strip()
     ppt_id = wanted
     match = re.fullmatch(r"art_v(\d+)", wanted, flags=re.IGNORECASE)
@@ -620,24 +654,25 @@ def _evaluation_report_for_artifact(task: Any, artifact_id: str) -> dict[str, An
     rounds_dir = Path(task.run_dir).expanduser() / "ppt_flow" / "rounds"
     if not rounds_dir.is_dir():
         return None
-    reports: list[tuple[int, dict[str, Any]]] = []
+    reports: list[tuple[int, int, dict[str, Any]]] = []
     for child in rounds_dir.iterdir():
         if not child.is_dir() or not child.name.isdigit():
             continue
-        path = child / "evaluation_report.json"
-        if not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        if str(data.get("artifact_id") or "") == ppt_id:
-            reports.append((int(child.name), data))
+        round_num = int(child.name)
+        candidates = [
+            (1, child / "trials" / ppt_id / "evaluation_report.json"),
+            (0, child / "evaluation_report.json"),
+        ]
+        for rank, path in candidates:
+            if not path.is_file():
+                continue
+            data = _load_evaluation_report(path)
+            if data and str(data.get("artifact_id") or "") == ppt_id:
+                reports.append((round_num, rank, data))
+                break
     if not reports:
         return None
-    return max(reports, key=lambda item: item[0])[1]
+    return max(reports, key=lambda item: (item[0], item[1]))[2]
 
 
 def _evaluation_summary_for_artifact(

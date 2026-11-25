@@ -3926,6 +3926,7 @@
       "viewArtifact": "查看产物",
       "baselineScore": "基线分数",
       "usage": "用量（token）",
+      "runtime": "运行时长",
       "iterations": "迭代轮次",
       "evalCount": "组合评测",
       "pruned": "剪枝",

@@ -765,6 +765,19 @@ export function formatDateTime(iso: string | null | undefined): string {
   );
 }
 
+/** 运行时长：秒 → `45s` / `12m 05s` / `1h 03m`。 */
+export function formatElapsedDuration(totalSeconds: number | null | undefined): string {
+  if (totalSeconds == null || !Number.isFinite(totalSeconds) || totalSeconds < 0) return '--';
+  const sec = Math.floor(totalSeconds);
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  const seconds = sec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
+  if (minutes > 0) return `${minutes}m ${pad(seconds)}s`;
+  return `${seconds}s`;
+}
+
 // 场景显示名：面向用户的名称不再使用“产物优化|论文”这种技术分隔符。
 export function scenarioLabel(scenario: 'HARNESS' | 'ARTIFACT'): string {
   return scenario === 'HARNESS' ? 'Harness优化' : '产物优化';

@@ -196,6 +196,8 @@ class RsiTask:
             "config": config,
             "progress": progress,
             "best_artifact": best_artifact,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
         }
         if usage is not None:
             payload["usage"] = usage

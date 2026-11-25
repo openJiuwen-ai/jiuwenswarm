@@ -16,6 +16,7 @@ import shutil
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from openjiuwen.rsi.artifact_rsi.request import ArtifactEngineRequest
@@ -25,7 +26,6 @@ from openjiuwen.rsi.schema import (
     ArtifactValidationResult,
     EngineReport,
     EngineResult,
-    EngineState,
     RsiChange,
     RsiTreeNode,
     RsiUsage,
@@ -309,13 +309,15 @@ class PresentationArtifactProvider:
             error_message=None,
         )
 
-    def read_state(self, task_id: str) -> EngineState:
+    def read_state(self, task_id: str) -> Any:
         run_dir = self._run_dir(task_id)
         _sync_live_metrics(run_dir)
         state = self._load_json(task_id, "presentation_state.json")
         if state is None:
             raise FileNotFoundError(f"presentation state not found: {task_id}")
-        return EngineState(
+        # Use SimpleNamespace so generate_started_at survives progress projection.
+        # EngineState has fixed slots and would drop the field.
+        return SimpleNamespace(
             task_id=task_id,
             status=str(state.get("status") or "created"),
             iteration=int(state.get("iteration", 0) or 0),
@@ -327,6 +329,7 @@ class PresentationArtifactProvider:
             updated_at=str(state.get("updated_at") or ""),
             error_code=state.get("error_code"),
             error_message=state.get("error_message"),
+            generate_started_at=(str(state.get("generate_started_at") or "").strip() or None),
         )
 
     def read_report(self, task_id: str) -> EngineReport:
@@ -391,6 +394,35 @@ class PresentationArtifactProvider:
         path = self._run_dir(task_id) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _epoch_to_iso(value: Any) -> str | None:
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return None
+    if ts <= 0:
+        return None
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _generate_started_at(flow: dict[str, Any]) -> str | None:
+    """PPT 生成/渲染开始时间：history 首次进入 GENERATE，否则首次 RENDER。"""
+    history = flow.get("history") if isinstance(flow.get("history"), list) else []
+    generate_at = None
+    render_at = None
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        to_status = str(item.get("to") or "").strip().upper()
+        iso = _epoch_to_iso(item.get("at"))
+        if not iso:
+            continue
+        if to_status == "GENERATE" and generate_at is None:
+            generate_at = iso
+        elif to_status == "RENDER" and render_at is None:
+            render_at = iso
+    return generate_at or render_at
 
 
 def _flow_result_metrics(run_dir: Path) -> dict[str, Any]:
@@ -460,6 +492,7 @@ def _flow_result_metrics(run_dir: Path) -> dict[str, Any]:
         "iteration": iteration,
         "max_iterations": max_iterations,
         "used_tokens": used_tokens,
+        "generate_started_at": _generate_started_at(flow),
     }
 
 
@@ -491,6 +524,8 @@ def _sync_live_metrics(run_dir: Path) -> dict[str, Any]:
                 state["iteration"] = int(metrics["iteration"])
             if int(metrics.get("max_iterations") or 0) > 0:
                 state["total_iterations"] = int(metrics["max_iterations"])
+            if metrics.get("generate_started_at"):
+                state["generate_started_at"] = metrics.get("generate_started_at")
             state["usage"] = usage
             state["updated_at"] = _utcnow()
             try:
@@ -700,6 +735,7 @@ async def _finalize(
         from jiuwenswarm.server.rsi.ppt_workbench import (
             _evaluation_summary_from_report,
             _latest_evaluation_report,
+            _probe_unpassed_count,
         )
 
         report = _latest_evaluation_report(
@@ -708,12 +744,7 @@ async def _finalize(
         if report:
             evaluation_summary = _evaluation_summary_from_report(report)
             version_score = evaluation_summary.get("total_score")
-            issues = report.get("issues") if isinstance(report.get("issues"), list) else []
-            open_issue_count = sum(
-                1
-                for item in issues
-                if isinstance(item, dict) and str(item.get("status") or "open").lower() != "closed"
-            )
+            open_issue_count = _probe_unpassed_count(report) or 0
     except Exception:  # noqa: BLE001 - scoring is best-effort for workbench
         evaluation_summary = None
 
