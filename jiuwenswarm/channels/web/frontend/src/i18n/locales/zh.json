@@ -6248,7 +6248,8 @@
       "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
       "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
       "invalidConfig": "连接器配置有误，请检查地址与必填参数",
-      "connectFailed": "连接失败，请检查配置后重试"
+      "connectFailed": "连接失败，请检查配置后重试",
+      "hubSearchFailed": "连接器广场暂时不可用，请稍后重试"
     },
     "card": {
       "connect": "连接",

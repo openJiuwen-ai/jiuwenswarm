@@ -6251,7 +6251,8 @@
       "commandNotFound": "Startup command \"{{command}}\" was not found. Check the command or PATH",
       "handshakeFailed": "MCP handshake failed. Check the connector configuration",
       "invalidConfig": "Invalid connector configuration. Check the address and required fields",
-      "connectFailed": "Connection failed. Check the configuration and retry"
+      "connectFailed": "Connection failed. Check the configuration and retry",
+      "hubSearchFailed": "The connector marketplace is temporarily unavailable. Please retry later."
     },
     "card": {
       "connect": "Connect",
