@@ -209,6 +209,10 @@ class PresentationArtifactProvider:
                             deck_path.parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(produced, deck_path)
                         summary = flow.stop_reason or "演示文稿已生成"
+                    if flow.status == "STOPPED" and str(flow.stop_reason or "").startswith("执行失败"):
+                        terminal_status = "failed"
+                        error_code = "PPT_FLOW_FAILED"
+                        error_message = flow.stop_reason or "演示文稿生成失败"
                 else:
                     terminal_status = "failed"
                     error_code = "PPT_FLOW_FAILED"
