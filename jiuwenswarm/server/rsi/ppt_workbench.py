@@ -441,20 +441,12 @@ def _latest_evaluation_report(task: Any) -> dict[str, Any] | None:
 
 
 def _evaluation_summary_from_report(report: dict[str, Any]) -> dict[str, Any]:
-    """Map ppt_opt EvaluationReport.overall onto workbench / frontend score fields."""
+    """Expose the probe pass-rate total. Dimension scores stay in the report file."""
     overall = report.get("overall") if isinstance(report.get("overall"), dict) else {}
-    total = overall.get("total_score")
-    instruction = overall.get("instruction_following")
-    quality = overall.get("presentation_quality")
-    return {
-        "total_score": total if isinstance(total, (int, float)) else None,
-        # 前端侧栏：内容完整度 / 视觉一致性 / 叙事节奏
-        "content": instruction if isinstance(instruction, (int, float)) else None,
-        "visual": quality if isinstance(quality, (int, float)) else None,
-        "story": quality if isinstance(quality, (int, float)) else None,
-        "instruction_following": instruction if isinstance(instruction, (int, float)) else None,
-        "presentation_quality": quality if isinstance(quality, (int, float)) else None,
-    }
+    total = report.get("total_score")
+    if not isinstance(total, (int, float)):
+        total = overall.get("total_score")
+    return {"total_score": total if isinstance(total, (int, float)) else None}
 
 
 def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
@@ -704,14 +696,7 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
             score = summary.get("total_score")
         elif score is not None and summary is None:
             # 元数据已有总分但报告尚未落盘：只展示总分，分项留空。
-            summary = {
-                "total_score": score,
-                "content": None,
-                "visual": None,
-                "story": None,
-                "instruction_following": None,
-                "presentation_quality": None,
-            }
+            summary = {"total_score": score}
         version_rows.append(
             {
                 "version": entry["version"],

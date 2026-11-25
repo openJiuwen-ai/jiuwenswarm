@@ -217,16 +217,8 @@ function normalizeVersion(raw: unknown, fallbackIndex: number): PptVersionInfo {
 function normalizeEvaluation(raw: unknown): PptEvaluationSummary | null {
   const rec = asRecord(raw);
   if (!rec) return null;
-  const instruction = asNullableNumber(rec.instruction_following ?? rec.content ?? rec.content_score);
-  const quality = asNullableNumber(rec.presentation_quality ?? rec.visual ?? rec.visual_score);
   return {
-    // 与 evaluation_report.overall 对齐：总分只用 total_score
     total_score: asNullableNumber(rec.total_score ?? rec.score),
-    instruction_following: instruction,
-    presentation_quality: quality,
-    content: instruction,
-    visual: quality,
-    story: quality,
   };
 }
 

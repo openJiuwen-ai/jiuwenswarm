@@ -475,19 +475,10 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     // 当前版本尚无自己的分数时显示「—」，不要借用 V0/全局 evaluation。
     if (versionScore == null && fromVersion?.total_score == null) return null;
     const base = fromVersion;
-    if (base != null && (versionScore == null || Number(base.total_score) === Number(versionScore))) {
-      return base;
+    if (base?.total_score != null && (versionScore == null || Number(base.total_score) === Number(versionScore))) {
+      return { total_score: base.total_score };
     }
-    return {
-      total_score: versionScore,
-      instruction_following:
-        fromVersion?.instruction_following ?? fromVersion?.content ?? null,
-      presentation_quality:
-        fromVersion?.presentation_quality ?? fromVersion?.visual ?? null,
-      content: fromVersion?.content ?? fromVersion?.instruction_following ?? null,
-      visual: fromVersion?.visual ?? fromVersion?.presentation_quality ?? null,
-      story: fromVersion?.story ?? null,
-    };
+    return { total_score: versionScore };
   }, [activeVersion?.evaluation_summary, activeVersion?.score]);
 
   const currentSlide = state.slides.find((slide) => slide.index === state.slideIndex) ?? state.slides[0] ?? null;
