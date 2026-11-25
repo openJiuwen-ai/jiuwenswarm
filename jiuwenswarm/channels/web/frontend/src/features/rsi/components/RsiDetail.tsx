@@ -29,15 +29,15 @@ export function RsiDetail() {
   const [configOpen, setConfigOpen] = useState(false);
   const [artifactSource, setArtifactSource] = useState<RsiArtifactSource | null>(null);
   const [artifactTitle, setArtifactTitle] = useState('RSI 产物');
-  // 演示文稿：与工作台顶栏同逻辑，Brief/大纲阶段先藏优化结果条。
-  const [pptArtifactReady, setPptArtifactReady] = useState(false);
+  // 演示文稿：Brief/大纲/内容阶段先藏优化结果条；进入「优化」步骤后再显示。
+  const [pptOptimizeReady, setPptOptimizeReady] = useState(false);
 
   useEffect(() => {
-    setPptArtifactReady(false);
+    setPptOptimizeReady(false);
   }, [selectedTaskId]);
 
   const handlePptArtifactReadyChange = useCallback((ready: boolean) => {
-    setPptArtifactReady(ready);
+    setPptOptimizeReady(ready);
   }, []);
 
   useEffect(() => {
@@ -74,8 +74,8 @@ export function RsiDetail() {
   const isPresentation = detail.task.artifact_type === 'PRESENTATION';
   const hasPresentationScore =
     (liveProgress?.score ?? detail.task.progress?.score ?? detail.report?.best_score) != null;
-  // Brief/大纲阶段藏条；有分数或可预览/下载的 PPT 后再展开（与顶栏下载同信号）。
-  const showResultSummary = !isPresentation || pptArtifactReady || hasPresentationScore;
+  // Brief/大纲/内容阶段藏条；进入优化步骤或已有分数时展开。
+  const showResultSummary = !isPresentation || pptOptimizeReady || hasPresentationScore;
   // 列表里的名称作兜底，避免详情接口偶发缺 name 时标题变成空白/两点。
   const headerTask =
     detail.task.name?.trim()
@@ -102,6 +102,7 @@ export function RsiDetail() {
             task={detail.task}
             report={detail.report}
             usage={detail.usage}
+            createdAt={createdAt}
             onOpenArtifact={(source, title) => {
               if (!selectedTaskId) return;
               setArtifactTitle(title);

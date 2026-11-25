@@ -3940,6 +3940,7 @@
       "viewArtifact": "View artifact",
       "baselineScore": "Baseline score",
       "usage": "Usage (tokens)",
+      "runtime": "Runtime",
       "iterations": "iterations",
       "evalCount": "Eval count",
       "pruned": "Pruned",

@@ -49,6 +49,14 @@ def _plain(value: Any) -> Any:
         return [_plain(item) for item in value]
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
+    # Attribute bags (e.g. SimpleNamespace from presentation read_state).
+    raw_dict = getattr(value, "__dict__", None)
+    if isinstance(raw_dict, dict) and raw_dict:
+        return {
+            str(key): _plain(item)
+            for key, item in raw_dict.items()
+            if not str(key).startswith("_")
+        }
     return str(value)
 
 
@@ -276,12 +284,16 @@ def provider_state_to_progress(state: Any) -> dict[str, Any]:
             "score": None,
             "baseline": None,
         }
-    return {
+    progress = {
         "iteration": _safe_int(raw.get("iteration")),
         "total_iterations": _safe_int(raw.get("total_iterations")),
         "score": _safe_float_or_none(raw.get("score")),
         "baseline": _safe_float_or_none(raw.get("baseline")),
     }
+    started = str(raw.get("generate_started_at") or "").strip()
+    if started:
+        progress["generate_started_at"] = started
+    return progress
 
 
 class ArtifactEngineAdapter:

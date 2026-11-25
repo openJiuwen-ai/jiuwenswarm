@@ -210,6 +210,7 @@ function normalizeProgress(value: unknown, defaults?: { total?: number }): RsiTa
     total_iterations: asNumber(raw.total_iterations ?? raw.total ?? defaults?.total),
     score: asNullableNumber(raw.score),
     baseline: asNullableNumber(raw.baseline ?? raw.base),
+    generate_started_at: asNullableString(raw.generate_started_at),
   };
 }
 
@@ -341,6 +342,8 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
     best_artifact: normalizeBestArtifact(raw.best_artifact),
     usage: normalizeUsage(raw.usage),
     failure_reason: asNullableString(raw.failure_reason),
+    created_at: asNullableString(raw.created_at),
+    updated_at: asNullableString(raw.updated_at),
   };
 }
 

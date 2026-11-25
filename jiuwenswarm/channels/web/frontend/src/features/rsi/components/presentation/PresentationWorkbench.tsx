@@ -506,10 +506,12 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   // 问卷、大纲、内容阶段不展示空顶栏；进入优化后再显示分数和页码。
   const showWorkbenchMeta =
     !guided && (showRealPptx || Boolean(state.downloadUrl) || state.slides.length > 0);
+  // 优化结果摘要条：一进「优化」步骤就显示（渲染中也可看 token/轮次），不跟预览就绪绑定。
+  const showResultSummary = !guided;
 
   useEffect(() => {
-    onArtifactReadyChange?.(showWorkbenchMeta);
-  }, [onArtifactReadyChange, showWorkbenchMeta]);
+    onArtifactReadyChange?.(showResultSummary);
+  }, [onArtifactReadyChange, showResultSummary]);
 
   const handleVersionSelect = useCallback(
     (version: PptVersionInfo) => {

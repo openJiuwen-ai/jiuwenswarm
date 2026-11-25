@@ -127,10 +127,14 @@ export interface RsiTaskGetResult {
     total_iterations: number;
     score: number | null;
     baseline: number | null;
+    /** 演示文稿：进入 GENERATE/RENDER 的时间，运行时长从此起算。 */
+    generate_started_at?: string | null;
   } | null;
   best_artifact: RsiBestArtifact | null;
   usage?: RsiUsage | null;
   failure_reason?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 // §7 训练控制（start/pause/resume/terminate 统一入参 task_id）
