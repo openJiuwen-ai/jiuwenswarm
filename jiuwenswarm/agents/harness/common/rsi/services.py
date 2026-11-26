@@ -221,6 +221,11 @@ class RsiTaskService:
             default=1,
             field="max_iterations",
         )
+        max_runtime_seconds = _optional_max_runtime_seconds(
+            params.get("max_runtime_seconds"),
+            scenario=scenario,
+            artifact_type=artifact_type,
+        )
 
         task_id = generate_task_id()
         run_dir = str(self.store.tasks_root / task_id / "run")
@@ -290,6 +295,8 @@ class RsiTaskService:
             # boundary for all private model/config files).
             "active_ref_released": materialization is not None,
         }
+        if max_runtime_seconds is not None:
+            config["max_runtime_seconds"] = max_runtime_seconds
         if web_proxy:
             # Keep the URL task-private.  The public ``task.get`` projection
             # exposes only a boolean so credentials cannot leak to the UI.
@@ -830,6 +837,34 @@ def _positive_int(raw: Any, *, default: int, field: str) -> int:
         raise RsiBadRequest(f"{field} 必须是正整数") from exc
     if value < 1:
         raise RsiBadRequest(f"{field} 必须是正整数")
+    return value
+
+
+def _optional_max_runtime_seconds(
+    raw: Any,
+    *,
+    scenario: Scenario,
+    artifact_type: ArtifactType | None,
+) -> float | None:
+    """Accept presentation-only wall-clock budgets; omit elsewhere.
+
+    Matches ppt_opt ``FlowConfig.max_runtime_seconds`` (default 43200 when the
+    provider builds FlowConfig without an override).
+    """
+
+    if raw is None or raw == "":
+        return None
+    if not (scenario is Scenario.ARTIFACT and artifact_type is ArtifactType.PRESENTATION):
+        raise RsiBadRequest("max_runtime_seconds 仅支持演示文稿优化")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise RsiBadRequest("max_runtime_seconds 必须是正数") from exc
+    if isinstance(raw, bool) or value <= 0:
+        raise RsiBadRequest("max_runtime_seconds 必须是正数")
+    # Soft UI bound is 72h; keep a generous server ceiling against abuse.
+    if value > 7 * 24 * 3600:
+        raise RsiBadRequest("max_runtime_seconds 不得超过 7 天")
     return value
 
 

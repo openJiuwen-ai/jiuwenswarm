@@ -332,6 +332,7 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
       },
       input_file: asNullableString(config.input_file),
       max_iterations: asNumber(config.max_iterations, 1),
+      max_runtime_seconds: asNullableNumber(config.max_runtime_seconds),
       optimization_instruction: asNullableString(config.optimization_instruction),
       artifact_path: asNullableString(config.artifact_path),
       template_path: asNullableString(config.template_path),
@@ -635,6 +636,7 @@ export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreat
     wire.materials_path = params.materials_path.trim();
   }
   if (params.max_iterations != null) wire.max_iterations = params.max_iterations;
+  if (params.max_runtime_seconds != null) wire.max_runtime_seconds = params.max_runtime_seconds;
   if (params.optimization_instruction?.trim()) wire.optimization_instruction = params.optimization_instruction;
   if (params.web_proxy?.trim()) wire.web_proxy = params.web_proxy.trim();
   return webRequest<unknown>(METHOD.taskCreate, withRsiSession(wire))

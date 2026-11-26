@@ -71,6 +71,10 @@ interface CreateExperimentDialogProps {
 type Branch = 'HARNESS' | 'PAPER' | 'PROGRAM' | 'PRESENTATION';
 
 const DEFAULT_RSI_PACKAGE_ID = '';
+/** Presentation FlowConfig default is 43200s (12h). Allow fractional hours (e.g. 0.1 = 6 min). */
+const DEFAULT_MAX_RUNTIME_HOURS = 12;
+const MIN_MAX_RUNTIME_HOURS = 0.1;
+const MAX_MAX_RUNTIME_HOURS = 72;
 
 interface FormState {
   name: string;
@@ -81,6 +85,8 @@ interface FormState {
   datasetFile: string;
   evaluationMethod: string;
   maxIterations: number;
+  /** Presentation wall-clock budget in hours (converted to seconds on submit). */
+  maxRuntimeHours: number;
   optimizationInstruction: string;
   artifactPath: string;
   templatePath: string;
@@ -98,6 +104,7 @@ function defaultForm(): FormState {
     datasetFile: '',
     evaluationMethod: 'agent',
     maxIterations: 2,
+    maxRuntimeHours: DEFAULT_MAX_RUNTIME_HOURS,
     optimizationInstruction: '',
     artifactPath: '',
     templatePath: '',
@@ -132,6 +139,16 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     }
     if (branch === 'PROGRAM' && !form.artifactPath) {
       e.program = t('rsi.createDialog.validation.programRequired');
+    }
+    if (branch === 'PRESENTATION') {
+      const hours = form.maxRuntimeHours;
+      if (
+        !Number.isFinite(hours) ||
+        hours < MIN_MAX_RUNTIME_HOURS ||
+        hours > MAX_MAX_RUNTIME_HOURS
+      ) {
+        e.maxRuntime = t('rsi.createDialog.validation.maxRuntimeInvalid');
+      }
     }
     return e;
   }, [form, branch, t]);
@@ -302,6 +319,12 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 optimizer: form.optimizer,
               },
               ...(branch !== 'PROGRAM' ? { max_iterations: form.maxIterations } : {}),
+              ...(branch === 'PRESENTATION'
+                ? {
+                    // Do not silently clamp here — validation already enforces the range.
+                    max_runtime_seconds: Math.round(form.maxRuntimeHours * 3600),
+                  }
+                : {}),
               ...(form.optimizationInstruction ? { optimization_instruction: form.optimizationInstruction } : {}),
               ...(form.artifactPath.trim()
                 ? { artifact_path: form.artifactPath.trim() }
@@ -601,6 +624,32 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         {showMaxIterations && (
           <Field label={t('rsi.createDialog.maxIterationsLabel')}>
             <SegmentedSlider value={form.maxIterations} min={1} max={5} onChange={(v) => update('maxIterations', v)} />
+          </Field>
+        )}
+
+        {branch === 'PRESENTATION' && (
+          <Field label={t('rsi.createDialog.maxRuntimeLabel')} tip={t('rsi.createDialog.maxRuntimeTip')}>
+            <Input
+              type="number"
+              inputMode="decimal"
+              min={MIN_MAX_RUNTIME_HOURS}
+              max={MAX_MAX_RUNTIME_HOURS}
+              step={0.1}
+              value={Number.isFinite(form.maxRuntimeHours) ? String(form.maxRuntimeHours) : ''}
+              onChange={(value) => {
+                const trimmed = value.trim();
+                if (!trimmed) {
+                  update('maxRuntimeHours', Number.NaN);
+                  return;
+                }
+                const next = Number(trimmed);
+                update('maxRuntimeHours', Number.isFinite(next) ? next : Number.NaN);
+              }}
+              suffix={t('rsi.createDialog.maxRuntimeUnit')}
+              invalid={showErrors && Boolean(validationErrors.maxRuntime)}
+              aria-label={t('rsi.createDialog.maxRuntimeLabel')}
+            />
+            {showErrors && validationErrors.maxRuntime && <Err text={validationErrors.maxRuntime} />}
           </Field>
         )}
 

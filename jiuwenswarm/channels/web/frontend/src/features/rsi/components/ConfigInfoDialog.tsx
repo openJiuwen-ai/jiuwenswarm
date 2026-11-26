@@ -75,6 +75,14 @@ export function ConfigInfoDialog({ open, task, onClose }: ConfigInfoDialogProps)
   if (!isProgram) {
     rows.push({ label: t('rsi.createDialog.maxIterationsLabel'), value: String(cfg.max_iterations) });
   }
+  if (task.artifact_type === 'PRESENTATION' && cfg.max_runtime_seconds != null && cfg.max_runtime_seconds > 0) {
+    const hours = cfg.max_runtime_seconds / 3600;
+    const hoursLabel = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
+    rows.push({
+      label: t('rsi.createDialog.maxRuntimeLabel'),
+      value: `${hoursLabel} ${t('rsi.createDialog.maxRuntimeUnit')}`,
+    });
+  }
 
   return (
     <dialog

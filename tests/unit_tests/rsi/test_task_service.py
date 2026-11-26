@@ -74,8 +74,33 @@ class TestTaskCreate:
         with pytest.raises(RsiScenarioNotSupported):
             ctx.task_service.create(params)
 
+    def test_presentation_persists_max_runtime_seconds(self, ctx):
+        result = ctx.task_service.create(
+            {
+                "scenario": "ARTIFACT",
+                "artifact_type": "PRESENTATION",
+                "name": "ppt-runtime",
+                "model_refs": {"optimizer": "opt-model"},
+                "optimization_instruction": "做一页汇报",
+                "max_iterations": 3,
+                "max_runtime_seconds": 7200,
+            }
+        )
+        task = ctx.store.get(result["task_id"])
+        assert task.config["max_runtime_seconds"] == 7200
+        ctx.projector.register_root(result["task_id"])
+        data = ctx.task_service.get(
+            {"task_id": result["task_id"]},
+            projector=ctx.projector,
+            usage_recorder=ctx.usage_recorder,
+            artifact_service=ctx.artifact_service,
+        )
+        assert data["config"]["max_runtime_seconds"] == 7200
 
-
+    def test_harness_rejects_max_runtime_seconds(self, ctx):
+        params = _harness_create_params(max_runtime_seconds=3600)
+        with pytest.raises(RsiBadRequest):
+            ctx.task_service.create(params)
 
 
 

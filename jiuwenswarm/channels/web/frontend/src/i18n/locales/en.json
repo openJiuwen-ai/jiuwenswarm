@@ -3832,6 +3832,9 @@
       "datasetFieldTipTitle": "Dataset field format",
       "browse": "Browse",
       "maxIterationsLabel": "Max iterations",
+      "maxRuntimeLabel": "Max time limit",
+      "maxRuntimeUnit": "hours",
+      "maxRuntimeTip": "Counts active execution only; waiting for user confirmation is excluded. Fractions allowed (e.g. 0.1 = 6 minutes). Default is 12 hours.",
       "searchWidthLabel": "Max search width",
       "optimizationInstructionLabel": "Optimization instruction (optional; one of instruction/paper required)",
       "optimizationInstructionPlaceholder": "Upload at least one of instruction or artifact",
@@ -3864,7 +3867,8 @@
         "testerRequired": "Please select tester model",
         "paperOrInstruction": "Upload at least one of instruction or paper",
         "programRequired": "Please select program file",
-        "presentationOrInstruction": "Provide at least one of instruction or baseline PPTX"
+        "presentationOrInstruction": "Provide at least one of instruction or baseline PPTX",
+        "maxRuntimeInvalid": "Max time limit must be a number between 0.1 and 72 hours (decimals allowed)"
       },
       "subtypePresentation": "Presentation",
       "presentationInstructionLabel": "Optimization instruction (optional; one of instruction/baseline PPTX required)",
@@ -3973,6 +3977,7 @@
       "tagType": "Type",
       "tagStatus": "Status",
       "tagMaxIterations": "Max iterations",
+      "tagMaxRuntime": "Max time limit",
       "tagMaxSearchWidth": "Max search width",
       "tagCreatedAt": "Created",
       "expandView": "Expand",
