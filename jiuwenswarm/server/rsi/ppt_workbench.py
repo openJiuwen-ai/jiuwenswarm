@@ -13,6 +13,9 @@ from urllib.parse import quote
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiBadRequest, RsiTaskNotFound
 
 
+_CLOSED_ISSUE_STATUSES = {"closed", "resolved", "rejected"}
+
+
 def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     task_id = _required(params, "task_id")
     task = _task(context, task_id)
@@ -60,9 +63,8 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         versions = [{"version": "V0", "artifact_id": artifact_id, "label": "V0", "score": None}]
     evaluation_summary = _evaluation_summary_for_artifact(task, workbench, artifact_id)
     report = _evaluation_report_for_artifact(task, artifact_id)
-    probe_unpassed = _probe_unpassed_count(report)
-    if probe_unpassed is not None:
-        open_issue_count = probe_unpassed
+    if report:
+        open_issue_count = _count_open_issues(report)
     else:
         open_issue_count = int(workbench.get("open_issue_count") or 0)
     question = str(workbench.get("question") or "").strip() or None
@@ -461,26 +463,16 @@ def _evaluation_summary_from_report(report: dict[str, Any]) -> dict[str, Any]:
     return {"total_score": total if isinstance(total, (int, float)) else None}
 
 
-def _probe_unpassed_count(report: dict[str, Any] | None) -> int | None:
-    """未通过探针数 = Σ(total - passed)，取 ppt_bench.dynamic / fixed。"""
-    if not isinstance(report, dict):
-        return None
-    bench = report.get("ppt_bench") if isinstance(report.get("ppt_bench"), dict) else {}
-    if not bench:
-        return None
-    unpassed = 0
-    seen = False
-    for key in ("dynamic", "fixed"):
-        item = bench.get(key)
-        if not isinstance(item, dict):
-            continue
-        passed = item.get("passed")
-        total = item.get("total")
-        if not isinstance(passed, (int, float)) or not isinstance(total, (int, float)):
-            continue
-        seen = True
-        unpassed += max(int(total) - int(passed), 0)
-    return unpassed if seen else None
+def _count_open_issues(report: dict[str, Any]) -> int:
+    issues = report.get("issues")
+    if not isinstance(issues, list):
+        return 0
+    return sum(
+        1
+        for issue in issues
+        if isinstance(issue, dict)
+        and str(issue.get("status") or "open").strip().lower() not in _CLOSED_ISSUE_STATUSES
+    )
 
 
 def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
@@ -502,10 +494,9 @@ def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[st
             merged["evaluation_summary"] = mapped
             changed = True
             summary = mapped
-        open_count = _probe_unpassed_count(report)
-        if open_count is not None and open_count != open_issues:
+        open_count = _count_open_issues(report)
+        if open_count != open_issues:
             merged["open_issue_count"] = open_count
-            open_issues = open_count
             changed = True
 
     # Fill per-version scores from ppt_flow.versions (ppt-vN → art_vN).

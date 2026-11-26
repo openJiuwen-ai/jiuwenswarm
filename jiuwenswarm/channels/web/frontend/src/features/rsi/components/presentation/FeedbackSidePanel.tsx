@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PptEvaluationSummary } from '../../pptRsiApi';
+import { formatPresentationScore } from '../../rsiPresentation';
 
 export interface PptFeedbackItem {
   id: string;
@@ -75,7 +76,7 @@ export function FeedbackSidePanel({
         <div className="rsi-ppt-side__h">{t('rsi.pptWorkbench.scores')}</div>
         <div className="rsi-ppt-scores">
           <span>{t('rsi.pptWorkbench.totalScore')}</span>
-          <b>{evaluation?.total_score ?? '—'}</b>
+          <b>{formatPresentationScore(evaluation?.total_score)}</b>
         </div>
       </section>
 

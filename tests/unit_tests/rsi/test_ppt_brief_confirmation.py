@@ -33,6 +33,28 @@ def test_workbench_returns_brief_and_matching_revision(waiting, monkeypatch):
     assert result["flow_status"] == "WAIT_USER"
 
 
+@pytest.mark.parametrize("artifact_id", ["art_v0", "art_v1"])
+@pytest.mark.parametrize("active_statuses", [["open", "planned", "regressed"], []])
+def test_workbench_excludes_resolved_and_rejected_issues(waiting, monkeypatch, artifact_id, active_statuses):
+    from jiuwenswarm.server.rsi import ppt_workbench
+
+    round_dir = waiting / "rounds" / "1"
+    round_dir.mkdir(parents=True)
+    (round_dir / "evaluation_report.json").write_text(json.dumps({
+        "artifact_id": "ppt-v0",
+        "issues": [{"status": status} for status in [*active_statuses, "resolved", "rejected", "closed"]],
+        "ppt_bench": {"dynamic": {"passed": 10, "total": 18}, "fixed": {"passed": 12, "total": 15}},
+    }), encoding="utf-8")
+    task = SimpleNamespace(run_dir=waiting.parent, task_id="test", config={})
+    monkeypatch.setattr(ppt_workbench, "_task", lambda *args: task)
+    monkeypatch.setattr(ppt_workbench, "_assert_presentation", lambda *args: None)
+    monkeypatch.setattr(ppt_workbench, "_load_workbench", lambda *args: {"open_issue_count": 53})
+
+    result = ppt_workbench.workbench_get(None, {"task_id": "test", "artifact_id": artifact_id})
+
+    assert result["open_issue_count"] == len(active_statuses)
+
+
 def test_workbench_returns_thought_while_questions_are_forming(waiting, monkeypatch):
     from jiuwenswarm.server.rsi import ppt_workbench
     state = json.loads((waiting / "task.json").read_text(encoding="utf-8"))

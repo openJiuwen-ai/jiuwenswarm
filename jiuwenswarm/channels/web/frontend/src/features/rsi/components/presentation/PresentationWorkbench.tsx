@@ -21,6 +21,7 @@ import {
   type PptWorkbenchResult,
 } from '../../pptRsiApi';
 import { rsiTrainingResume } from '../../rsiApi';
+import { formatPresentationScore } from '../../rsiPresentation';
 import { resolvePresentationPreviewUrl } from '../../pptLocalSim';
 import { usePptRsiEvents } from '../../usePptRsiEvents';
 import { BriefConfirmDialog } from './BriefConfirmDialog';
@@ -539,7 +540,8 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         <div className="rsi-ppt-workbench__meta">
           <span>{activeVersion?.version ?? activeVersion?.label ?? '—'}</span>
           <span>
-            {t('rsi.pptWorkbench.totalScore')} {displayEvaluation?.total_score ?? '—'}
+            {t('rsi.pptWorkbench.totalScore')}{' '}
+            {formatPresentationScore(displayEvaluation?.total_score)}
           </span>
           <span>{t('rsi.pptWorkbench.pageOf', { current: state.slides.length ? state.slideIndex + 1 : 0, total: state.slides.length })}</span>
           <span>{t('rsi.pptWorkbench.openIssueCount', { count: state.openIssueCount })}</span>
