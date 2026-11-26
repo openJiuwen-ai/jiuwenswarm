@@ -95,6 +95,7 @@ generated: true
 | [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
+| [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
@@ -453,6 +454,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
+| [B_20261126_0812_probe-failure-credential-classification](jiuwenswarm/server/B_20261126_0812_probe-failure-credential-classification.md) | B | MCP 连接探活失败被无条件当成凭据错误回滚，网络抖动静默清空用户已保存 token | CharlesWang2030 | 无独立 D：既有探活回滚契约的数据丢失缺陷修复，不新增架构方案；取舍依据沉淀自 Issue |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 
@@ -582,6 +584,7 @@ generated: true
 | [B_20261130_1120_rea-assigned-issue-closure](jiuwenswarm/channels/web/B_20261130_1120_rea-assigned-issue-closure.md) | B | 负责人名下 REA issue 批次核验与残留修复 | zhongxiaotian | 无独立 D：批次内均为既有 REA 安装、状态投影和输入协议缺陷修复，不改变能力卡分组、安装模式或平台支持规则。 |
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
+| [B_20261126_0812_probe-failure-credential-classification](jiuwenswarm/server/B_20261126_0812_probe-failure-credential-classification.md) | B | MCP 连接探活失败被无条件当成凭据错误回滚，网络抖动静默清空用户已保存 token | CharlesWang2030 | 无独立 D：既有探活回滚契约的数据丢失缺陷修复，不新增架构方案；取舍依据沉淀自 Issue |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -812,6 +815,7 @@ generated: true
 | [B_20261126_1621_health-native-telemetry-exclusion](jiuwenswarm/server/B_20261126_1621_health-native-telemetry-exclusion.md) | B | 健康探测排除 FastAPI 原生遥测 | jrr | 无独立 D：对既有健康接口的小范围修复，无独立设计文档；依据 Issue 7091 及已确认的精确路径排除方案。 |
 | [B_20261127_1718_rea-live-mcp-availability](jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1225_team-worker-interruption](jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
+| [B_20261126_0812_probe-failure-credential-classification](jiuwenswarm/server/B_20261126_0812_probe-failure-credential-classification.md) | B | MCP 连接探活失败被无条件当成凭据错误回滚，网络抖动静默清空用户已保存 token | CharlesWang2030 | 无独立 D：既有探活回滚契约的数据丢失缺陷修复，不新增架构方案；取舍依据沉淀自 Issue |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -966,6 +970,14 @@ generated: true
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
 | [B_20261202_1702_macos-git-availability](jiuwenswarm/server/runtime/session/B_20261202_1702_macos-git-availability.md) | B | 修复 macOS 项目 Git 不可用时的分支名误报 | kdgmpw | 无独立 D：修复现有项目 Git 接口的错误归类，沿用项目与会话管理文档定义的 Git 状态。 |
 
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261126_0812_probe-failure-credential-classification](jiuwenswarm/server/B_20261126_0812_probe-failure-credential-classification.md) | B | MCP 连接探活失败被无条件当成凭据错误回滚，网络抖动静默清空用户已保存 token | CharlesWang2030 | 无独立 D：既有探活回滚契约的数据丢失缺陷修复，不新增架构方案；取舍依据沉淀自 Issue |
+
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
 ## jiuwenswarm/server/runtime/skill
@@ -1047,6 +1059,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261118_1127_tui-env-atomic-write](jiuwenswarm/common/config_panel/B_20261118_1127_tui-env-atomic-write.md) | B | TUI 配置保存写回 .env 非原子且静默失败 | taozhenyu | 无独立 D：对齐上游 Web 路径既有原子写契约的小范围修复，无独立设计文档。 |
+| [B_20261126_0812_probe-failure-credential-classification](jiuwenswarm/server/B_20261126_0812_probe-failure-credential-classification.md) | B | MCP 连接探活失败被无条件当成凭据错误回滚，网络抖动静默清空用户已保存 token | CharlesWang2030 | 无独立 D：既有探活回滚契约的数据丢失缺陷修复，不新增架构方案；取舍依据沉淀自 Issue |
 
 <a id="module-tests-unit_tests-gateway"></a>
 
