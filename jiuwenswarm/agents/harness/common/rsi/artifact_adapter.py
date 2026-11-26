@@ -392,6 +392,14 @@ class ArtifactEngineAdapter:
                 kwargs["template_path"] = template_path
             if materials_path:
                 kwargs["materials_path"] = materials_path
+            raw_runtime = task.config.get("max_runtime_seconds")
+            if raw_runtime is not None and raw_runtime != "":
+                try:
+                    runtime = float(raw_runtime)
+                except (TypeError, ValueError):
+                    runtime = None
+                if runtime is not None and runtime > 0 and "max_runtime_seconds" in request_fields:
+                    kwargs["max_runtime_seconds"] = runtime
         if "resume" in request_fields:
             kwargs["resume"] = resume
 

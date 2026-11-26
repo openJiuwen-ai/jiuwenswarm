@@ -179,6 +179,7 @@ class RsiTask:
             },
             "input_file": self.input_file,
             "max_iterations": self.max_iterations,
+            "max_runtime_seconds": (self.config or {}).get("max_runtime_seconds"),
             "optimization_instruction": self.optimization_instruction,
             "artifact_path": self.artifact_path,
             "template_path": (self.config or {}).get("template_path"),

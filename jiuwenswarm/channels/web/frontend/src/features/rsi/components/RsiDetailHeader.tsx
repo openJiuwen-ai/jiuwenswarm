@@ -265,6 +265,21 @@ export function RsiDetailHeader({
   const typeLabel = typeDisplayLabel(task.scenario, task.artifact_type);
   const badge = statusBadgeInfo(task.status);
   const maxIter = t('rsi.detail.tagMaxIterations') + '：' + task.config.max_iterations;
+  const maxRuntimeSeconds = task.config.max_runtime_seconds;
+  const maxRuntimeLabel =
+    task.artifact_type === 'PRESENTATION' && maxRuntimeSeconds != null && maxRuntimeSeconds > 0
+      ? (() => {
+          const hours = maxRuntimeSeconds / 3600;
+          const hoursText = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
+          return (
+            t('rsi.detail.tagMaxRuntime') +
+            '：' +
+            hoursText +
+            ' ' +
+            t('rsi.createDialog.maxRuntimeUnit')
+          );
+        })()
+      : null;
   const createdLabel = t('rsi.detail.tagCreatedAt', { defaultValue: '创建时间' }) + '：' + formatDateTime(createdAt);
   const failureReason = badge.kind === 'failed' ? task.failure_reason : null;
 
@@ -371,6 +386,12 @@ export function RsiDetailHeader({
         </span>
         <span className="rsi-detail__divider" />
         <span className="rsi-detail__tag rsi-detail__tag--meta">{maxIter}</span>
+        {maxRuntimeLabel ? (
+          <>
+            <span className="rsi-detail__divider" />
+            <span className="rsi-detail__tag rsi-detail__tag--meta">{maxRuntimeLabel}</span>
+          </>
+        ) : null}
         <span className="rsi-detail__divider" />
         <span className="rsi-detail__tag rsi-detail__tag--meta">{createdLabel}</span>
       </div>

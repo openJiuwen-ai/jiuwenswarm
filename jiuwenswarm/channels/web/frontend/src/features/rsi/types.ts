@@ -40,6 +40,8 @@ export interface RsiDatasetValidateResult {
 interface RsiTaskCreateBase {
   name: string;
   max_iterations?: number;
+  /** Presentation only: wall-clock budget in seconds (active execution, excluding WAIT_USER). */
+  max_runtime_seconds?: number;
   optimization_instruction?: string;
   /** Task-scoped proxy used by paper literature search/fetch/download. */
   web_proxy?: string;
@@ -116,6 +118,8 @@ export interface RsiTaskGetResult {
     model: { optimizer: string; tester: string | null };
     input_file: string | null;
     max_iterations: number;
+    /** Presentation only; seconds. Null/undefined when unset or non-presentation. */
+    max_runtime_seconds?: number | null;
     optimization_instruction: string | null;
     artifact_path: string | null;
     template_path: string | null;

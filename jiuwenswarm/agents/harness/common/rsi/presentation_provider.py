@@ -121,6 +121,15 @@ class PresentationArtifactProvider:
                 flow_ws.mkdir(parents=True, exist_ok=True)
                 # Evaluation probes must use the same provider model id as generation;
                 # defaulting to gpt-5.5 with the task key causes 403 on model-scoped keys.
+                flow_config_kwargs: dict[str, Any] = {"brief_questionnaire_enabled": True}
+                raw_runtime = getattr(request, "max_runtime_seconds", None)
+                if raw_runtime is not None and raw_runtime != "":
+                    try:
+                        runtime = float(raw_runtime)
+                    except (TypeError, ValueError):
+                        runtime = None
+                    if runtime is not None and runtime > 0:
+                        flow_config_kwargs["max_runtime_seconds"] = runtime
                 flow = await _run_rounds_with_progress(
                     run_dir,
                     request,
@@ -131,7 +140,7 @@ class PresentationArtifactProvider:
                     model=request.model,
                     model_name=resolve_model_name(request.model),
                     run_rounds=run_rounds,
-                    config=FlowConfig(brief_questionnaire_enabled=True),
+                    config=FlowConfig(**flow_config_kwargs),
                 )
                 if flow.status == "WAIT_USER":
                     terminal_status = "paused"
