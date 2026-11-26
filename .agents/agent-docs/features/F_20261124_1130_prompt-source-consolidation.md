@@ -34,3 +34,30 @@ design_note: 依据用户明确授权的提交版整理任务及已确认的共�
 本地定向测试不替代 SWE-bench、Linux 平台或模型质量验证。正式集成应先合入 core，再更新宿主的官方依赖；不提交个人私仓依赖和测试构建版本。
 
 本轮相关回归 219 项通过；一项文件投递重定向测试在 Windows 创建目录符号链接时因 WinError 1314 失败，明确排除后未计入通过数。该测试未作为产品失败修复，也未削弱其断言。
+
+## 2026-11-30 上游同步
+
+在最新 upstream/develop 上重放 submit 的三项功能提交。冲突按“保留上游新增能力，同时优先保留 submit 的精简结果”处理：保留 Kernel、general-purpose 公共构建入口、runtime_prewarm、回复语言归一化及可见推理语言规则；继续使用 todo_write，个人 Work 默认英文且不改变企业版语言策略。审批卡仍独立使用界面语言。
+
+call_goal 仍只向 bash、task_tool、subagent_spawn、subagent_send_input 的模型视图注入，其他工具不恢复该参数。注释保持单句短文案，显示值上限仍为60字符；保留上游新增的按界面语言刷新机制，不覆盖工具自带定义，不污染执行 schema。系统说明同步限定为“有该参数的工具”，避免要求所有工具填写。
+
+清理自动合并留下的已删除 Todo 兼容模块导入；测试按上游新的路径接口、文件投递参数位置及界面语言规则更新，仍验证目录边界、四工具白名单、schema 隔离和语言切换。验证结果以下述最终候选记录为准，历史抓包不作为本轮新代码的云端验证。
+
+本轮使用 Python 3.11、配套 agent-core 源码与最新上游声明的 Gateway，11个文件共168项定向测试通过；进一步恢复单句 call_goal 短说明后，涉及注释、四工具白名单、运行语言及目录边界的53项再次通过。前端子 Agent 活动与状态两组共51项通过。本轮未重新抓取云端请求、构建 wheel 或运行 SWE-bench；正式依赖仍需等待配套 agent-core 的 todo_write 改动合入，不改写为个人仓库依赖。
+
+
+## 2026-11-30 对齐已合入的 agent-core
+
+在 upstream/develop 的 5f10394ad 基线上重新 rebase submit 的三项功能提交，无冲突；保留上游新增的企业级 swarmflow 策略来源以及 submit 原地精简、todo_write、四工具 call_goal 白名单与 Work 默认英文规则。原分支已推送备份 backup-swarm-submit-before-core-merged-20261130。
+
+正式依赖改为官方 agent-core 已合入的 bd670c47a83bb464632dcd55e70d8c4c790b2574：同时更新项目依赖、uv override 中普通及各 extras 声明、uv.sources 的版本，使用 uv 重新生成 uv.lock。共339个包，只有 openjiuwen 的 Git 来源发生变化，其它包的版本和来源保持不变；离线 lock --check 已通过。没有写入个人私仓地址或通过手工修改锁文件伪造解析结果。
+
+对照 core 的 SysOperation Todo 存储契约复查发现，StreamEventRail 的待办展示与 DeepAdapter 的中断取消仍自行构造默认本地 TodoWriteTool，沙箱模式下会读取宿主机路径。两处现显式传递 deep_config.sys_operation，与主 Agent 的 TaskPlanningRail 使用同一文件系统后端。已有本地取消测试显式绑定原工具的 operation，避免 MagicMock 自动生成假后端掩盖配置事实。
+
+在现有 test_deep_adapter_interrupt.py 中补充 stream / interrupt 两个回归参数，用提供方文件系统替身保存数据、验证实际读写路径、条件写版本及宿主路径始终不存在。修复前两项均失败，日志显示误用了 local fs；修复后验证展示读取提供方待办，取消通过相同后端提交状态更新。该用例覆盖宿主传递与消费，不等于真实远端沙箱验收。
+
+
+验证环境为现有 .venv 的 Python 3.13.5，PYTHONPATH 明确指向本次 Swarm worktree 与官方已合入 core 的干净源码；路径和 SHA 已记录到仓库外 verification JSON。第一组6个文件共223项通过：中断及取消、StreamEventRail、CodeTaskPlanningRail、共享 Todo 元数据、工具发现语言和 AgentServer 模式装配。未把源码组合验证冒充为已安装 wheel 或远端容器验收。未重跑云端抓包、构建 wheel、SWE-bench 或远端 CI。
+
+
+补充执行 call_goal 展示、Code 提示词契约及收敛三组回归，29项通过；两组共252项通过。文档同步工具已执行，剔除了其对未涉及历史条目的索引清理与排序变化，本次不扩大归档范围。

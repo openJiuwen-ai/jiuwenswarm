@@ -20,11 +20,11 @@ files:
 
 # 渐进式工具发现语言与原始执行契约
 
-最近一次修订：2026-10-27。
+最近一次修订：2026-11-30。
 
 ## 范围与语言选择
 
-Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选择显示语言。普通 Code 默认 `en`；Work 与现有团队语言覆盖保持原解析规则。不得依据用户本轮消息是否包含中文修改运行语言，不改变面向用户的回复语言。
+Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选择显示语言。普通 Code 默认 `en`；个人 Work 默认 `en`，可由 `work_runtime_language: zh/cn` 切换中文；企业版与团队保持原语言解析规则。不得依据用户本轮消息是否包含中文修改运行语言，不改变面向用户的回复语言。
 
 `progressive_tool_optimize` 保持原开关语义：优化模式使用分类目录的 list/get_schema；未启用优化时仍使用框架自带 query 接口。不能假定修改分类目录就覆盖了默认 query 路径。
 
@@ -60,6 +60,11 @@ Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选�
 
 Code 使用原 Code builder 和 Todo 元数据生成位置，不再挂载说明替换 Rail 或设置 brief 配置。共享英文输入、输出、浏览器、环境及目录规则同步供 Work 等消费者使用；中文文本按既有语言路径生成。探索超过三次查询时考虑派生的建议属于 Code，位于 Code 的工具使用规则中，仍受明确授权和独立工作条件约束。
 
-工具的英文短说明在原 provider / 构造函数中维护，注册发现和模型声明采用同一来源；自定义工具与外部 MCP 不经过全局名称匹配改写。call_goal 只在既有模型视图注入点按语言生成短注释，仍复制 schema，保留已有自定义字段并在执行边界剥离 UI 参数。文件投递工具在构造时接收语言，缺省中文保持兼容。
+工具的英文短说明在原 provider / 构造函数中维护，注册发现和模型声明采用同一来源；自定义工具与外部 MCP 不经过全局名称匹配改写。call_goal 仅对 bash、task_tool、subagent_spawn、subagent_send_input 在模型视图注入单句短注释；按当前界面语言生成或刷新，显示值最多60字符。仍复制 schema，保留工具自带字段并在执行边界剥离 UI 参数。文件投递工具在构造时接收语言，缺省中文保持兼容。
 
 这些变化不新增 Code 模式，也不关闭 Skills、修改实际工具参数或绕过权限。
+
+
+## Todo 后端一致性
+
+主 Agent 的 TaskPlanningRail、StreamEventRail 的待办展示、DeepAdapter 的中断取消均使用 deep_config.sys_operation，复用同一 SysOperation.fs() 后端和 core 的 todo_write 存储契约。只读展示不能因另建工具而默认切到宿主机文件系统；中断取消也不能绕过远端条件写。没有配置 operation 时沿用 core 的本地默认行为。回归入口为 test_deep_adapter_interrupt.py 的 configured_filesystem 两个消费者场景。

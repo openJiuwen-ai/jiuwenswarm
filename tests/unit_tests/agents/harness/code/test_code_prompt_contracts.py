@@ -21,8 +21,8 @@ def test_shared_ui_annotation_uses_language_without_mutating_tool_parameters():
     english, chinese = deepcopy(original), deepcopy(original)
     inject_call_goal_schema(english, language="en")
     inject_call_goal_schema(chinese, language="cn")
-    assert english["properties"]["call_goal"]["description"].startswith("UI purpose")
-    assert "当前对话" in chinese["properties"]["call_goal"]["description"]
+    assert "in English" in english["properties"]["call_goal"]["description"]
+    assert "请用中文写" in chinese["properties"]["call_goal"]["description"]
     assert english["properties"]["display_name"] == original["properties"]["display_name"]
     assert "call_goal" not in original["properties"]
 
@@ -34,10 +34,10 @@ def test_file_delivery_metadata_is_localized_at_tool_construction():
     english = toolkit.get_tools(language="en")[0].card
     chinese = toolkit.get_tools(language="cn")[0].card
     assert english.description.startswith("Deliver files using server-accessible absolute paths")
-    assert "member_name" in english.description
+    assert "member_name" in english.input_params["properties"]["target_channels"]["description"]
     assert english.input_params["required"] == chinese.input_params["required"] == ["abs_file_path_list"]
     assert english.input_params["properties"]["abs_file_path_list"]["type"] == "string"
-    assert chinese.description.startswith("【文件发送工具】")
+    assert "target_channels" in chinese.description
 
 
 def test_channel_constraints_and_browser_fallback_remain_conditional() -> None:
@@ -73,7 +73,6 @@ async def test_directory_paths_and_boundaries_follow_runtime(tmp_path, monkeypat
     for path in (internal, project, cwd, outputs):
         path.mkdir()
     monkeypatch.setattr(module, "get_agent_workspace_dir", lambda: internal)
-    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path)
     rail = module.RuntimePromptRail(language="en", channel="tui")
     builder = SystemPromptBuilder(language="en")
     rail.init(SimpleNamespace(system_prompt_builder=builder))

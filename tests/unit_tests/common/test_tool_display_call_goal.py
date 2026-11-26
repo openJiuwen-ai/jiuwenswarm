@@ -31,24 +31,19 @@ class TestCallGoalSchemaLanguage:
     def test_default_language_is_english():
         """未传 language 时默认英文，避免无 UI 上下文时落到中文。"""
         description = _injected_description()
-        assert "Always fill this field" in description
-        assert "Write it in English to match the current UI language" in description
+        assert "in English" in description
 
     @staticmethod
     def test_english_schema_asks_for_english_ui_language():
         description = _injected_description("en")
-        assert "Always fill this field" in description
-        assert "Write it in English to match the current UI language" in description
-        assert "Research the openJiuwen website" in description
+        assert "in English" in description
         assert "请用中文写" not in description
 
     @staticmethod
     def test_chinese_schema_asks_for_chinese_ui_language():
         description = _injected_description("zh")
-        assert "每次调用都必须填写" in description
         assert "请用中文写" in description
-        assert "调研 openJiuwen 官网信息" in description
-        assert "Always fill this field" not in description
+        assert "in English" not in description
 
     @staticmethod
     def test_cn_alias_maps_to_chinese_schema():
@@ -56,12 +51,11 @@ class TestCallGoalSchemaLanguage:
         assert "请用中文写" in description
 
     @staticmethod
-    def test_description_keeps_the_display_name_disambiguation():
-        """仍需保留与 display_name / summary 的区分说明，避免撞名回归。"""
+    def test_description_stays_brief_and_includes_the_limit():
         for language in ("en", "zh"):
             description = _injected_description(language)
-            assert "display_name" in description
-            assert "send_message.summary" in description
+            assert len(description) <= 60
+            assert "60" in description
 
     @staticmethod
     def test_injection_still_adds_an_optional_string_field():
@@ -86,7 +80,7 @@ class TestCallGoalSchemaLanguage:
         inject_call_goal_schema(parameters, language="zh")
         assert "请用中文写" in parameters["properties"]["call_goal"]["description"]
         inject_call_goal_schema(parameters, language="en")
-        assert "Write it in English to match the current UI language" in parameters["properties"]["call_goal"]["description"]
+        assert "in English" in parameters["properties"]["call_goal"]["description"]
 
     @staticmethod
     def test_is_our_call_goal_schema_detects_injected_descriptions():

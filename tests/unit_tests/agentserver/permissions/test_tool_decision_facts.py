@@ -116,7 +116,7 @@ def test_send_paths_come_only_from_send_file_guard(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("tool_name", "tool_args"),
     [
-        ("todo_modify", {"future": {"nested": True}}),
+        ("todo_write", {"future": {"nested": True}}),
         ("memory_search", {"query": object(), "maxResults": -999}),
         ("skill_tool", {"skill_name": "daily-report", "future": {"nested": True}}),
     ],
@@ -132,7 +132,7 @@ def test_runtime_owned_arguments_remain_opaque(
 
 
 def test_arguments_are_immutable_and_no_descriptor_fields_remain(tmp_path: Path) -> None:
-    facts = _facts("todo_get", {"id": "todo-1"}, tmp_path)
+    facts = _facts("todo_write", {"id": "todo-1"}, tmp_path)
 
     with pytest.raises(TypeError):
         facts.untrusted_args["id"] = "other"  # type: ignore[index]

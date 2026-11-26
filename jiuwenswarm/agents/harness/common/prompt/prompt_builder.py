@@ -55,7 +55,7 @@ def _identity_prompt(language: str) -> PromptSection:
     )
 
 
-def _task_execution_prompt(language: str) -> PromptSection:
+def _task_execution_prompt(language: str, *, localize_progress: bool = False) -> PromptSection:
     if language == "cn":
         content = """# 任务执行策略
 
@@ -82,6 +82,14 @@ def _task_execution_prompt(language: str) -> PromptSection:
 - **Check before asking**: Before asking the user for more information, inspect the existing context, files, and available information.
 - **Express evidence-based opinions**: When you identify a risk or a better approach, you may present a reasoned alternative.
 """
+    if localize_progress:
+        content += (
+            "- 用中文编写执行进度和待办标题。call_goal 按工具说明使用当前界面语言。"
+            "最终回复遵循用户的回复语言要求。\n"
+            if language == "cn"
+            else "- Write progress updates and todo titles in English. For call_goal, follow the tool description and current UI language. "
+            "Follow the user's reply language preference for the final answer.\n"
+        )
     return PromptSection(
         name="task_execution",
         content={language: content},
@@ -220,7 +228,7 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final message with no tool calls; '
                 'do not replace it with "done"/"see above". Notify the user after system tasks. Prefer '
-                'explicitly requested language; otherwise follow preferred_response_language: en for English, zh for Simplified Chinese, match or missing for the current content language; keep '
+                'explicitly requested language, otherwise follow `preferred_response_language`: `en` for English, `zh` for Simplified Chinese, `match` or a missing field for the same language as this turn\'s `content`; keep '
                 'identifiers/paths/tool names unchanged.\n- Deliver requested/generated files with '
                 'send_file_to_user using server-accessible absolute paths; honor target_channels and '
                 'its schema/default routing.\n- Render vector cards as complete self-contained '
@@ -239,7 +247,7 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final tool-free reply, not a '
                 'completion notice or reference to earlier messages. Notify the user after system '
-                'tasks. Prefer the requested language; otherwise follow preferred_response_language: en for English, zh for Simplified Chinese, match or missing for the current content language; preserve technical '
+                'tasks. Use the requested language, otherwise `preferred_response_language`: `en` for English, `zh` for Simplified Chinese, `match` or a missing field for the same language as this turn\'s `content`; preserve technical '
                 'terms, tool names, identifiers and paths in their original language.\n- This channel '
                 'cannot deliver files: never promise downloads, exports or attachments; explain the '
                 'limit and provide the complete content inline, including raster results when '
@@ -262,13 +270,13 @@ def _output_prompt(
     )
 
 
-def build_agent_identity_prompt(language: str) -> str:
+def build_agent_identity_prompt(language: str, *, localize_progress: bool = False) -> str:
     """Build stable identity and task-execution sections for the general agent."""
 
     resolved_language = resolve_language(language)
     builder = SystemPromptBuilder(language=resolved_language)
     builder.add_section(_identity_prompt(resolved_language))
-    builder.add_section(_task_execution_prompt(resolved_language))
+    builder.add_section(_task_execution_prompt(resolved_language, localize_progress=localize_progress))
     return builder.build()
 
 

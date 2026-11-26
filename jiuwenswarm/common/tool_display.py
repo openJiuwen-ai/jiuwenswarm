@@ -28,16 +28,8 @@ _OUR_CALL_GOAL_MARKERS = (
     "does not affect tool execution",
 )
 
-_CALL_GOAL_DESCRIPTION_ZH = (
-    "每次调用都必须填写。请用中文写调用目的，匹配当前界面语言（最多60字符，仅界面展示）。"
-    "例如：调研 openJiuwen 官网信息。区别于 display_name 和 send_message.summary。"
-)
-
-_CALL_GOAL_DESCRIPTION_EN = (
-    "Always fill this field. Write it in English to match the current UI language "
-    "(max 60 chars, UI display only). Example: Research the openJiuwen website. "
-    "Distinct from display_name and send_message.summary."
-)
+_CALL_GOAL_DESCRIPTION_ZH = "请用中文写调用目的（最多60字符，仅界面展示）。"
+_CALL_GOAL_DESCRIPTION_EN = "UI purpose in English (max 60 chars, UI display only)."
 
 
 def call_goal_schema_for_language(language: object | None = None) -> dict[str, Any]:
