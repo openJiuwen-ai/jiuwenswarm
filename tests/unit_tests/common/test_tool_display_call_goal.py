@@ -98,6 +98,12 @@ class TestCallGoalSchemaLanguage:
 class TestExtractCallGoal:
 
     @staticmethod
+    def test_truncates_long_goals_to_60_characters_including_ellipsis():
+        goal, cleaned = extract_call_goal({"call_goal": "查" * 100, "command": "pwd"})
+        assert goal == "查" * 59 + "…"
+        assert cleaned == {"command": "pwd"}
+
+    @staticmethod
     def test_strips_call_goal_from_dict_arguments():
         goal, cleaned = extract_call_goal(
             {"path": "/workspace/foo.py", "call_goal": "调研 openJiuwen 官网信息"}

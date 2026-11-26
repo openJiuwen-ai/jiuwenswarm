@@ -18,6 +18,7 @@ import json
 from typing import Any, Mapping
 
 _CALL_GOAL_KEYS = ("call_goal", "callGoal")
+_CALL_GOAL_MAX_LEN = 60
 
 # 用于识别「我们注入的」call_goal，便于按 UI 语言刷新 description，不覆盖工具自带定义。
 _OUR_CALL_GOAL_MARKERS = (
@@ -28,26 +29,14 @@ _OUR_CALL_GOAL_MARKERS = (
 )
 
 _CALL_GOAL_DESCRIPTION_ZH = (
-    "每次调用都必须填写。一句简短说明，讲清这次工具调用要达成的目标（仅界面展示）。"
-    "请用中文写，以匹配当前界面语言；即使上下文或技能文档是其他语言，也请用中文填写本字段，不要留空。"
-    "示例：「调研 openJiuwen 官网信息」「查找 mcp_exec_command 工具」「定位 search_history.py 脚本」。"
-    "不要只写工具名或裸 URL；不影响工具实际执行。"
-    "与工具自带的 display_name（成员/团队展示名）以及 send_message.summary 都不是同一个字段，"
-    "调用 spawn_member / spawn_teammate / send_message / build_team 时也必须填写。"
+    "每次调用都必须填写。请用中文写调用目的，匹配当前界面语言（最多60字符，仅界面展示）。"
+    "例如：调研 openJiuwen 官网信息。区别于 display_name 和 send_message.summary。"
 )
 
 _CALL_GOAL_DESCRIPTION_EN = (
-    "Always fill this field. One short sentence describing the goal of this tool call "
-    "(UI display only). "
-    "Write it in English to match the current UI language; even if the conversation "
-    "context or skill documents are in another language, still fill this field in "
-    "English rather than leaving it empty. "
-    'Examples: "Research the openJiuwen website" "Find the mcp_exec_command tool" '
-    '"Locate the search_history.py script". '
-    "Do not write only a tool name or a bare URL; does not affect tool execution. "
-    "This is not the same field as the tool's own display_name (member/team label) "
-    "or send_message.summary; still required when calling spawn_member / "
-    "spawn_teammate / send_message / build_team."
+    "Always fill this field. Write it in English to match the current UI language "
+    "(max 60 chars, UI display only). Example: Research the openJiuwen website. "
+    "Distinct from display_name and send_message.summary."
 )
 
 
@@ -72,7 +61,7 @@ def is_our_call_goal_schema(existing: object) -> bool:
 
 def _truncate(value: str, max_len: int) -> str:
     one_line = " ".join(value.split())
-    return one_line[:max_len] + "…" if len(one_line) > max_len else one_line
+    return one_line[: max_len - 1] + "…" if len(one_line) > max_len else one_line
 
 
 def inject_call_goal_schema(
@@ -100,9 +89,6 @@ def inject_call_goal_schema(
         desc = str(existing.get("description") or "")
         if "界面展示" in desc or "UI only" in desc or "不影响工具实际执行" in desc:
             props.pop("display_name", None)
-
-
-_CALL_GOAL_MAX_LEN = 200
 
 
 def extract_call_goal(arguments: Any) -> tuple[str, Any]:
