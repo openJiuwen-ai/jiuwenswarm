@@ -58,6 +58,7 @@ generated: true
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
+| [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
@@ -372,6 +373,11 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261127_1041_config-describe](F_20261127_1041_config-describe.md) | F | config.describe 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_config-set](F_20261127_1041_config-set.md) | F | config.set 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-items](F_20261127_1041_ops-config-items.md) | F | ops.config.items 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-snapshot](F_20261127_1041_ops-config-snapshot.md) | F | ops.config.snapshot 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-value](F_20261127_1041_ops-config-value.md) | F | ops.config.value 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
 
 <a id="module-jiuwenswarm-extensions_v2-webui"></a>
 
@@ -496,6 +502,18 @@ generated: true
 | [F_20261123_1526_bundled-agent-memory](F_20261123_1526_bundled-agent-memory.md) | F | Work 与 Code 主 Agent 迁移到内置 Agent Memory 插件 | y00841611 | 无独立 D：本文记录插件迁移的实现与决策；运行契约见仓内 S_04。 |
 | [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
 | [F_20261201_1200_todo-write-consumer-migration](F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
+
+<a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
+
+## jiuwenswarm/server/runtime/gateway_adapter
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261127_1041_config-describe](F_20261127_1041_config-describe.md) | F | config.describe 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_config-set](F_20261127_1041_config-set.md) | F | config.set 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-items](F_20261127_1041_ops-config-items.md) | F | ops.config.items 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-snapshot](F_20261127_1041_ops-config-snapshot.md) | F | ops.config.snapshot 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-value](F_20261127_1041_ops-config-value.md) | F | ops.config.value 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

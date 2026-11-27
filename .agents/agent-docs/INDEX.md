@@ -899,11 +899,17 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](features/F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261127_1041_config-describe](features/F_20261127_1041_config-describe.md) | F | config.describe 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_config-set](features/F_20261127_1041_config-set.md) | F | config.set 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-items](features/F_20261127_1041_ops-config-items.md) | F | ops.config.items 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-snapshot](features/F_20261127_1041_ops-config-snapshot.md) | F | ops.config.snapshot 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-value](features/F_20261127_1041_ops-config-value.md) | F | ops.config.value 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
 | [B_20261126_2208_application-menu-slot-flicker](bugfix/jiuwenswarm/extensions_v2/B_20261126_2208_application-menu-slot-flicker.md) | B | 左侧导航栏 application.menu 槽位切换会话时入口闪烁 | kusanagima | 无独立 D：依据 GitCode issue |
 | [B_20261127_1615_team-leader-context-usage](bugfix/jiuwenswarm/server/B_20261127_1615_team-leader-context-usage.md) | B | TokenWeather 在集群会话中缺少主 Agent 上下文用量 | lizhiyuan | 无独立 D：在现有插件用量查询与事件契约上修复集群主 Agent 的归属判断，无独立设计文档。 |
 | [B_20261128_1406_system-plugin-zip-confirmation](bugfix/jiuwenswarm/extensions_v2/B_20261128_1406_system-plugin-zip-confirmation.md) | B | 上传系统插件 ZIP 时缺少多插件开启提醒 | lizhiyuan | 无独立 D：沿用插件广场已有的启用状态判断与确认弹窗，在上传入口补齐同一交互。 |
 | [B_20261130_1035_command-session-context](bugfix/jiuwenswarm/server/B_20261130_1035_command-session-context.md) | B | server.run_command 未传递会话目录和模型快照 | 刘瑜 | 无独立 D：按现有会话查询和命令事件契约修复入口资料采集，无独立设计变更。 |
 | [B_20261130_1423_web-composer-command-text](bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md) | B | Web 带正文的 plan 与 fork 被误判为未知命令 | 刘瑜 | 无独立 D：修复 Web 普通消息与 Worker 命令入口冲突；2026-12-02 按明确需求扩展为恢复 0.2.8 的原文与未命中回退语义，无独立设计文档。 |
+| [S_21_config-extensions](specs/jiuwenswarm/extensions_v2/S_21_config-extensions.md) | S | 配置扩展事件与读取方法规约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-extensions_v2-webui"></a>
 
@@ -1221,7 +1227,13 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261127_1041_config-describe](features/F_20261127_1041_config-describe.md) | F | config.describe 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_config-set](features/F_20261127_1041_config-set.md) | F | config.set 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-items](features/F_20261127_1041_ops-config-items.md) | F | ops.config.items 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-snapshot](features/F_20261127_1041_ops-config-snapshot.md) | F | ops.config.snapshot 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
+| [F_20261127_1041_ops-config-value](features/F_20261127_1041_ops-config-value.md) | F | ops.config.value 特性设计 | 刘瑜 | 无独立 D：用户明确要求实现此前讨论的两事件与三只读方法；此前方案未分配仓库 D 标识，本次不虚构审批记录。 |
 | [B_20261130_2035_native-image-input-sdk-context](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
+| [S_21_config-extensions](specs/jiuwenswarm/extensions_v2/S_21_config-extensions.md) | S | 配置扩展事件与读取方法规约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 
