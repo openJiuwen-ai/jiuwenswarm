@@ -6442,6 +6442,13 @@
   "multiSession": {
     "title": "工作",
     "conversations": "任务",
+    "acp": {
+      "label": "ACP",
+      "description": "查看外部客户端通过 ACP 发起的会话",
+      "sessions": "ACP 会话",
+      "empty": "暂无 ACP 会话",
+      "loadFailed": "ACP 会话加载失败"
+    },
     "newConversation": "新建任务",
     "empty": "暂无对话",
     "untitled": "未命名对话",

@@ -3139,9 +3139,18 @@ def _resolve_legacy_work_mode(
 def get_all_sessions_metadata(
     limit: int = 20,
     offset: int = 0,
+    *,
+    channel_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
     获取所有会话的元数据。
+
+    Args:
+        limit: Page size.
+        offset: Page start.
+        channel_id: When given, keep only sessions whose metadata ``channel_id``
+            equals it. Filtering happens before pagination so ``total`` and
+            ``offset`` stay channel-local.
 
     Returns:
         (sessions, total): 当前页的会话列表 和 会话总数
@@ -3228,6 +3237,8 @@ def get_all_sessions_metadata(
             )
 
         if metadata.get("ephemeral") is True or conversation_app(metadata) is not None:
+            continue
+        if channel_id is not None and metadata.get("channel_id") != channel_id:
             continue
         _apply_batch_projection(metadata, session_id, state, project_states,
                                 (dir_to_projects, id_to_work_mode))

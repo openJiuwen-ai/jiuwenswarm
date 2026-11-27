@@ -6445,6 +6445,13 @@
   "multiSession": {
     "title": "Work",
     "conversations": "Tasks",
+    "acp": {
+      "label": "ACP",
+      "description": "Sessions started by external clients over ACP",
+      "sessions": "ACP sessions",
+      "empty": "No ACP sessions",
+      "loadFailed": "Failed to load ACP sessions"
+    },
     "newConversation": "New task",
     "empty": "No chat yet",
     "untitled": "Untitled conversation",
