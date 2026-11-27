@@ -37,6 +37,7 @@ from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
     ROLE_SCENE,
     VIDEO_ANIMATE_IMAGE,
     VIDEO_MULTI_REF,
+    build_reference_led_video_graph,
     compose_reference_clip_prompt,
     copy_r2v_sound_inputs,
     stamp_creative_intent,
@@ -182,7 +183,7 @@ def _intent_graph(
     scenes: list[dict] | None = None,
     video_binding: str | None = None,
 ) -> dict:
-    return build_smart_video_graph(
+    return build_reference_led_video_graph(
         project_id="proj_intent",
         prompt="reference intent case",
         analysis=_base_analysis(
@@ -213,21 +214,31 @@ def test_text_call_shape_is_unchanged_without_a_mode() -> None:
 
 
 @pytest.mark.asyncio
-
-@pytest.mark.asyncio
-async def test_director_does_not_rebuild_a_reference_led_graph() -> None:
+async def test_director_designs_a_reference_upload_on_the_text_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.designer.model_tools import DesignerLlmError
     from jiuwenswarm.server.runtime.designer.orchestration import Director
 
+    systems: list[str] = []
+
+    async def fake_model(**kwargs: object) -> dict[str, object]:
+        systems.append(str(kwargs.get("system") or ""))
+        return {"ok": True, "text": "not json"}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.designer.orchestration.call_model_tool",
+        fake_model,
+    )
     graph = _intent_graph(
         [_slot([ROLE_PRODUCT], binding="verbatim")],
         characters=[],
         scenes=[],
     )
-    graph_id = graph["graph_id"]
-    ack = await Director().design_execution_graph(graph)
-    assert ack["source"] == "reference_led"
-    assert graph["graph_id"] == graph_id
-    assert _clips(graph)
+    with pytest.raises(DesignerLlmError, match="execution graph JSON"):
+        await Director().design_execution_graph(graph)
+    assert systems
+    assert "Designer Director" in systems[0]
 
 
 def test_reference_led_canvas_is_titled_by_the_story_not_the_prompt() -> None:
@@ -236,7 +247,9 @@ def test_reference_led_canvas_is_titled_by_the_story_not_the_prompt() -> None:
     def build(story_name: str) -> dict:
         analysis = _base_analysis([_slot([ROLE_PRODUCT], binding="verbatim")], characters=[], scenes=[])
         analysis["story_name"] = story_name
-        return build_smart_video_graph(project_id="proj_title", prompt=prompt, analysis=analysis)
+        return build_reference_led_video_graph(
+            project_id="proj_title", prompt=prompt, analysis=analysis
+        )
 
     graph = build("奶娃律动秀")
     assert graph["metadata"]["bootstrap"] == "designer.graph.reference_led.v1"
@@ -251,11 +264,34 @@ def test_reference_led_graph_gets_a_bgm_node_when_music_is_configured(monkeypatc
     )
     analysis = _base_analysis([_slot([ROLE_PRODUCT], binding="verbatim")], characters=[], scenes=[])
     analysis["audio"] = {"policy": "optional_music", "include_music": True}
-    graph = build_smart_video_graph(project_id="proj_bgm", prompt="product spot", analysis=analysis)
+    graph = build_reference_led_video_graph(
+        project_id="proj_bgm", prompt="product spot", analysis=analysis
+    )
     assert _pipeline(_node(graph, "n_music")) == "music"
     edges = {(edge["source"], edge["target"]) for edge in graph["edges"]}
     assert {("n_brief", "n_music"), ("n_music", "n_compose")} <= edges
     assert "n_music" in _node(graph, "n_compose")["config"]["inputs"]
+
+
+def test_reference_upload_still_builds_the_text_video_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.designer.capabilities.detect_audio_backends",
+        lambda: {"can_speech": False, "can_music": False, "can_video_audio": True},
+    )
+    graph = build_smart_video_graph(
+        project_id="proj_text",
+        prompt="reference intent case",
+        analysis=_base_analysis([_slot([ROLE_CHARACTER], binding="verbatim", character_id="char_1")]),
+    )
+    assert graph["metadata"]["bootstrap"] == "designer.graph.smart_video.quality.v5"
+    assert graph["metadata"]["scene_consistency_mode"] == "scene_specs_plus_clips"
+    assert any(_pipeline(node) == "storyboard" for node in graph["nodes"])
+    assert any(_pipeline(node) == "character" for node in graph["nodes"])
+    clips = _clips(graph)
+    assert clips
+    assert all("reference_call_mode" not in (clip.get("config") or {}) for clip in clips)
 
 
 

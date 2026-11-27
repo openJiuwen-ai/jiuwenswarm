@@ -403,6 +403,16 @@ def collect_clip_reference_slots(
             out.append(ReferenceSlot(index=index, role=role, label=label, path=path, node_id=nid))
         return out
 
+    def add_user_uploads() -> None:
+        """User stills ride along as extra refs. They do not choose another graph."""
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            identity_reference_image_paths,
+        )
+
+        graph = ctx.graph if isinstance(getattr(ctx, "graph", None), dict) else {}
+        for path in identity_reference_image_paths(graph):
+            add("upload", path.stem, path)
+
     if ctx is None:
         return []
 
@@ -479,6 +489,7 @@ def collect_clip_reference_slots(
                 add("character", label, item.path, item.node_id)
         for path in attached:
             add("upload", path.stem, path)
+        add_user_uploads()
         for item in images:
             if _flow_role_bucket(item.role) == "other":
                 add("other", item.label, item.path, item.node_id)
@@ -510,6 +521,7 @@ def collect_clip_reference_slots(
 
     for path in attached:
         add("upload", path.stem, path)
+    add_user_uploads()
 
     scene = collect_clip_scene_image(ctx, clip_index, node=node)
     # Scene specs is the last environment reference for every clip.

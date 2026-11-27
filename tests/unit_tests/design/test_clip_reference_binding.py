@@ -81,6 +81,33 @@ def test_slots_follow_attach_order_with_cast_and_scene_labels(tmp_path: Path) ->
     ]
 
 
+def test_user_upload_is_an_extra_reference_on_the_text_clip(tmp_path: Path) -> None:
+    character = tmp_path / "ada.png"
+    scene = tmp_path / "library.png"
+    upload = tmp_path / "couple.png"
+    for path in (character, scene, upload):
+        path.write_bytes(b"img")
+    graph = _wired_clip_graph(character, scene)
+    graph["metadata"] = {
+        "user_references": [
+            {
+                "kind": "image",
+                "role": "reference",
+                "path": str(upload),
+                "filename": "couple.png",
+            }
+        ]
+    }
+
+    slots = collect_clip_reference_slots(_ctx(graph), 1, graph["nodes"][2])
+
+    assert [(slot.role, slot.path.name) for slot in slots] == [
+        ("character", "ada.png"),
+        ("upload", "couple.png"),
+        ("scene", "library.png"),
+    ]
+
+
 def test_wired_scene_without_image_stops_the_clip(tmp_path: Path) -> None:
     character = tmp_path / "ada.png"
     character.write_bytes(b"img")

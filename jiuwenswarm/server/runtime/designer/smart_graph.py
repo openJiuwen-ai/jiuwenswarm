@@ -4,7 +4,7 @@
 Quality layout (default, forward-only):
   Brief → Storyboard → character spec sheets
   → Scene specs per setting_id (room only, no people)
-  → Clips: every clip is Wan R2V from on-screen character specs plus scene specs
+  → Clips: the text-video route, with user uploads as extra reference images
   → optional Speech/Music → Film (ffmpeg assemble)
 
 ``scene_consistency_mode = scene_specs_plus_clips``. Character spec sheets are
@@ -762,22 +762,8 @@ def build_smart_video_graph(
     from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
         current_content_language,
     )
-    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-        build_reference_led_video_graph,
-        reference_led_active,
-    )
 
     content_language = current_content_language()
-    if reference_led_active(analysis):
-        graph = build_reference_led_video_graph(
-            project_id=project_id,
-            prompt=prompt_text,
-            analysis=analysis,
-            title=title,
-        )
-        graph = normalize_execution_graph(graph)
-        prune_non_contributing_nodes(graph)
-        return attach_skills_metadata(graph, prompt_text)
     from jiuwenswarm.server.runtime.designer.audio_locks import ensure_audio_locks_on_analysis
 
     analysis = ensure_audio_locks_on_analysis(dict(analysis or {}), prompt_text)
