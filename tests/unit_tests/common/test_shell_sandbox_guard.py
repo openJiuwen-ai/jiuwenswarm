@@ -44,6 +44,8 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "echo %PWD%",
         "cmd /c dir",
         "npm run build",
+        "echo $(date)",
+        "openssl enc -aes-256-cbc",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -65,6 +67,18 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "powershell -Command \"Get-Content ..\\secret.txt\"",
         "cmd /c \"cd .. && type secret.txt\"",
         "bash -lc \"cat ../secret.txt\"",
+        # wrapper 不在段首（start/& 等前缀）同样要展开
+        "start cmd /c \"cd .. && type secret.txt\"",
+        "start /b powershell -Command \"Get-Content ..\\secret.txt\"",
+        "powershell -NoProfile -NonInteractive -Command \"Get-Content ..\\secret.txt\"",
+        "cmd.exe /d /s /c \"cd .. && type secret.txt\"",
+        "(cmd /c \"cd .. && type secret.txt\")",
+        # 编码命令无法静态解析，直接拒绝
+        "powershell -EncodedCommand ZgBvAG8A",
+        "pwsh -enc ZgBvAG8A",
+        # 子命令 / 反引号内部也要校验
+        "type \"$(type ..\\secret.txt)\"",
+        "echo `cat ../secret.txt`",
         "type ~\\secret.txt",
         "type --file=..\\secret.txt",
         "type -o..\\escaped.txt",

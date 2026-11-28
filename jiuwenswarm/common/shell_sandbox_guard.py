@@ -39,24 +39,21 @@ _INSTALLED = False
 _CD_COMMANDS = re.compile(
     r"(?i)^(cd|chdir|pushd|popd|set-location)(?P<inline>.*)$"
 )
-_SHELL_WRAPPERS = frozenset(
-    {
-        "powershell",
-        "powershell.exe",
-        "pwsh",
-        "pwsh.exe",
-        "cmd",
-        "cmd.exe",
-        "bash",
-        "bash.exe",
-        "sh",
-        "sh.exe",
-        "zsh",
-    }
-)
 _WRAPPER_SCRIPT = re.compile(
-    r"(?i)(?:^|\s)(?:-command|-lc|-ic|-c|/c)(?:\s+|:\s*|:)(?P<script>.+)$"
+    r"""(?isx)
+    (?:^|[\s;&|({])
+    ["']?(?:[^\s"'\\/]+[\\/])*
+    (?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|
+       bash(?:\.exe)?|sh(?:\.exe)?|zsh)
+    ["']?[^\r\n]*?\s(?:-command|-lc|-ic|-c|/c)
+    (?:\s+|:\s*|:)(?P<script>.+)$
+    """
 )
+_PS_ENCODED_COMMAND = re.compile(
+    r"(?i)(?:powershell|pwsh)(?:\.exe)?[^\r\n]*?\s-enc(?:odedcommand)?(?=\s|$)"
+)
+_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)")
+_BACKTICK_SUBSTITUTION = re.compile(r"`([^`]*)`")
 _REDIRECTION_PREFIX = re.compile(r"^[0-9&]?>>?")
 _WINDOWS_SHORT_FLAG = re.compile(r"/[A-Za-z][\w-]*")
 
@@ -348,21 +345,26 @@ def _apply_cd(
 
 def _check_wrapped_script(
     segment: str,
-    tokens: list[str],
     cwd: Path,
     roots: list[Path],
     env: dict[str, str],
     depth: int,
 ) -> str | None:
-    """展开 powershell -Command / cmd /c 内嵌脚本后递归校验。"""
-    if depth >= 3:
-        return None
-    if Path(tokens[0].strip("\"'")).name.lower() not in _SHELL_WRAPPERS:
-        return None
+    """展开 powershell -Command / cmd /c 内嵌脚本后递归校验。
+
+    不要求 wrapper 位于段首：``start cmd /c "..."``、``& cmd /c`` 等同样展开。
+    """
+    if _PS_ENCODED_COMMAND.search(segment):
+        return (
+            "powershell encoded command cannot be verified inside the sandbox"
+        )
     match = _WRAPPER_SCRIPT.search(segment)
     if not match:
         return None
     script = match.group("script").strip()
+    # 段尾可能带子shell/脚本块闭合符：`(cmd /c "...")`、`{ cmd /c "..." }`
+    while script and script[-1] in ")]}":
+        script = script[:-1].rstrip()
     if len(script) >= 2 and script[0] == script[-1] and script[0] in "\"'":
         # `cmd /c "..."` / `powershell -Command "..."`：去掉整体包裹的引号
         script = script[1:-1].strip()
@@ -387,6 +389,8 @@ def check_command_paths(
     """
     if not roots:
         return None
+    if depth > 4:
+        return "shell command nesting is too deep to verify inside the sandbox"
     environment = env if env is not None else _environment_view()
     try:
         current: Path | None = Path(os.path.normpath(str(cwd))).resolve(strict=False)
@@ -399,10 +403,21 @@ def check_command_paths(
             continue
 
         wrapper_error = _check_wrapped_script(
-            segment, tokens, current, roots, environment, depth
+            segment, current, roots, environment, depth
         )
         if wrapper_error:
             return wrapper_error
+
+        # PowerShell `$(...)` / bash 反引号子命令：内部内容按命令递归校验
+        for pattern in (_SUBSTITUTION, _BACKTICK_SUBSTITUTION):
+            for body in pattern.findall(segment):
+                if not body.strip():
+                    continue
+                sub_error = check_command_paths(
+                    body, current, roots, environment, depth=depth + 1
+                )
+                if sub_error:
+                    return sub_error
 
         cd_match = _CD_COMMANDS.match(tokens[0])
         is_cd = cd_match is not None and (
