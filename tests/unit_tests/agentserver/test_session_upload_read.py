@@ -2,6 +2,7 @@
 
 import base64
 import os
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -63,6 +64,7 @@ def test_upload_reader_bounds_chunks(upload, offset, limit):
         read_session_upload_chunk("session-a", str(upload.path), offset, limit)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
 @pytest.mark.parametrize("level", ["file", "uploads", "session"])
 def test_upload_reader_never_follows_symlinks(upload, tmp_path, level):
     outside = tmp_path / "outside"
@@ -100,13 +102,59 @@ def test_upload_reader_directory_swap_keeps_open_descriptor(upload, tmp_path, mo
 def test_upload_reader_rejects_linked_or_special_files(upload, tmp_path, kind):
     upload.path.unlink()
     if kind == "hardlink":
+        if sys.platform == "win32":
+            pytest.skip("hardlink link counts differ on Windows filesystems")
         outside = tmp_path / "private.txt"
         outside.write_bytes(b"private outside bytes")
         os.link(outside, upload.path)
     elif kind == "fifo":
-        os.mkfifo(upload.path)
+        pytest.skip("mkfifo is unavailable on Windows")
+        os.mkfifo(upload.path)  # noqa: UNREACHABLE
     else:
         upload.path.mkdir()
+    with pytest.raises(PermissionError):
+        read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+def test_upload_reader_windows_fallback_reads_regular_uploads(upload, monkeypatch):
+    """The lstat-guarded fallback used without O_DIRECTORY must read uploads."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    chunk = read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+    assert base64.b64decode(chunk["data_base64"]) == upload.data[:20]
+    assert chunk["name"] == upload.path.name and chunk["size"] == len(upload.data)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
+def test_upload_reader_windows_fallback_rejects_symlinked_leaf(upload, tmp_path, monkeypatch):
+    """Without O_NOFOLLOW the fallback still refuses to follow a symlink leaf."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / upload.path.name).write_bytes(b"private outside bytes")
+    upload.path.unlink()
+    upload.path.symlink_to(outside / upload.path.name)
+    with pytest.raises(PermissionError):
+        read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
+def test_upload_reader_windows_fallback_rejects_symlinked_directory(upload, tmp_path, monkeypatch):
+    """Without O_DIRECTORY the fallback still refuses a symlinked session dir."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = upload.directory.parent
+    target.rename(target.with_name(target.name + "-saved"))
+    target.symlink_to(outside, target_is_directory=True)
     with pytest.raises(PermissionError):
         read_session_upload_chunk("session-a", str(upload.path), 0, 20)
 
