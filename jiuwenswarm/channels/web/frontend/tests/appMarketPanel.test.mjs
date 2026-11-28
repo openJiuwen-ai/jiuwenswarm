@@ -563,6 +563,10 @@ test('install confirm prompt separates the version from a human-readable package
     sourceSize = 0;
     await click(find('app-market-install'));
     assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3\?/);
+    // A size just below 1 MiB renders as 1.0 MB, never as the boundary "1024.0 KB".
+    sourceSize = 1048575;
+    await click(find('app-market-install'));
+    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 1\.0 MB\?/);
   } finally {
     await ctx.close();
   }
