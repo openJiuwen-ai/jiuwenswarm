@@ -1103,6 +1103,7 @@ def _build_context_processor_rail(config: dict[str, Any]) -> ContextProcessorRai
             processors=user_processors if user_processors else None,
             preset=True,
             session_memory=session_memory_cfg,
+            history_flush=flush_history_writes_async,
         )
         logger.info(
             "[JiuWenSwarmDeepAdapter] ContextProcessorRail create success for agent mode, "
@@ -8248,7 +8249,9 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             if not await flush_history_writes_async():
                 return
             records = await asyncio.to_thread(load_history_records, session_id)
-            rebuilt = self._build_rewind_messages_for_model(records)
+            rebuilt = self._build_rewind_messages_for_model(
+                records, preserve_truncated_history_summary=True,
+            )
             _rebuilt_roles = [getattr(m, "role", "?") for m in rebuilt]
             _rebuilt_tool_calls = sum(
                 len(getattr(m, "tool_calls", None) or []) for m in rebuilt
@@ -8344,10 +8347,11 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         """优先从 checkpointer 恢复压缩态 + history 尾部增量拼接，失败降级全量重放。
 
         当一轮对话因 cancel 或 model call failure（如 408 超时）中断时，
-        checkpointer state 停留在上一轮成功结束时的状态。本方法先尝试从
-        checkpointer 恢复压缩后的基线上下文，再用 request_id 指针从 history
-        中定位增量起点、拼接尾部增量，避免因全量重放 history.jsonl 导致
-        压缩回退。指针未命中或 checkpointer 无快照时，降级到全量重放。
+        checkpointer state 可能停留在上一轮成功结束时的状态。有活窗且无轮次
+        指针时直接保留活窗，由下一轮原始交互 session 复用；否则从 checkpointer
+        恢复压缩基线，再用时间/request_id 游标从 history 中定位增量起点，
+        避免因全量重放 history.jsonl 导致压缩回退。游标未命中且活窗不可用时，
+        才降级到全量重放。
 
         Args:
             session_id: 会话 ID。
@@ -8357,44 +8361,86 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             if self._instance is None or getattr(self._instance, "react_agent", None) is None:
                 return
             ctx_eng = self._instance.react_agent.context_engine
+            live_ctx = ctx_eng.get_context(session_id=session_id)
+            live_baseline_msgs = list(live_ctx.get_messages()) if live_ctx is not None else []
 
-            # ── 第一步：从 checkpointer 恢复基线（压缩态）+ 取轮次指针 ──
+            # ── 第一步：读取轮次游标；仅在确定拼接增量后恢复 checkpoint ──
             from openjiuwen.core.single_agent import create_agent_session
             _presess = create_agent_session(
                 session_id=session_id, card=self._instance.card
             )
             await _presess.pre_run(inputs=None)
             last_rid = _presess.get_state("_last_committed_request_id")
-            await ctx_eng.create_context(
-                session=_presess,
-            )
-            baseline_ctx = ctx_eng.get_context(session_id=session_id)
-            baseline_msgs = (
-                list(baseline_ctx.get_messages()) if baseline_ctx is not None else []
-            )
+            last_history_timestamp = _presess.get_state("_last_committed_history_timestamp")
 
-            if not baseline_msgs or not last_rid:
-                # 无基线 / 无指针（新会话或从未 commit）→ 降级全量重放
+            if not last_rid and live_baseline_msgs:
+                # 活窗已含压缩态和后续增量。既不恢复旧 checkpoint，也不回写原 session，
+                # 避免覆盖仍在运行的上下文。下一轮沿用原始交互 session 和该活窗，
+                # 不预置不会被后续正常流程使用的临时 session。
                 logger.info(
-                    "[JiuWenSwarmDeepAdapter] %s: no checkpointer baseline "
-                    "(msgs=%d last_rid=%s) → fallback to full history replay session=%s",
-                    reason, len(baseline_msgs),
-                    str(last_rid)[:60] if last_rid else "None", session_id,
+                    "[JiuWenSwarmDeepAdapter] %s: 复用活窗压缩基线 "
+                    "session=%s history=%d",
+                    reason, session_id, len(live_baseline_msgs),
+                )
+                return
+
+            # ── 第二步：先用游标定位增量，避免 create_context 的恢复副作用污染活窗 ──
+            # create_context 会复用池中活窗并用 checkpoint 整体替换消息，因此只有在
+            # 确认需要拼接增量时才能恢复 checkpoint。
+            if not await flush_history_writes_async():
+                return
+            records = await asyncio.to_thread(load_history_records, session_id)
+            cut = self._entry_index_after_request(records, str(last_rid))
+            use_live_baseline = False
+            if isinstance(last_history_timestamp, (int, float)):
+                timestamp_cut = None
+                for index, record in enumerate(records):
+                    timestamp = record.get("timestamp") if isinstance(record, dict) else None
+                    if isinstance(timestamp, (int, float)) and timestamp <= last_history_timestamp:
+                        timestamp_cut = index + 1
+                if timestamp_cut is not None:
+                    cut = timestamp_cut
+                    # agent-core 在迭代边界同时保存 context 与 history 时间游标。
+                    # 最新活窗与该游标同属当前迭代；checkpoint 可能因并发写入落后，
+                    # 不能用它拼接此游标之后的增量，否则可能重复已有工具结果。
+                    use_live_baseline = bool(live_baseline_msgs)
+                else:
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] %s: history timestamp cursor not found "
+                        "→ fallback to request_id cursor and checkpoint baseline session=%s",
+                        reason, session_id,
+                    )
+            if cut < 0:
+                if live_baseline_msgs:
+                    # 两个游标都不可用时，保留比全量回放更新的原活窗。
+                    # 此分支位于 create_context 之前，活窗不会被旧 checkpoint 替换。
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] %s: request_id=%s not found in history "
+                        "→ preserve live baseline session=%s history=%d",
+                        reason, str(last_rid)[:60], session_id, len(live_baseline_msgs),
+                    )
+                    return
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] %s: request_id=%s not found in history "
+                    "→ fallback to full history replay session=%s",
+                    reason, str(last_rid)[:60], session_id,
                 )
                 return await self._rewind_history_fallback(
                     session_id, reason, _presess,
                 )
 
-            # ── 第二步：用 request_id 定位历史中的增量起点 ──
-            if not await flush_history_writes_async():
-                return
-            records = await asyncio.to_thread(load_history_records, session_id)
-            cut = self._entry_index_after_request(records, str(last_rid))
-            if cut < 0:
+            await ctx_eng.create_context(session=_presess)
+            baseline_ctx = ctx_eng.get_context(session_id=session_id)
+            checkpoint_msgs = list(baseline_ctx.get_messages()) if baseline_ctx is not None else []
+            baseline_msgs = live_baseline_msgs if use_live_baseline else checkpoint_msgs
+
+            if not baseline_msgs:
+                # 无基线（新会话或活窗池为空）→ 降级全量重放
                 logger.info(
-                    "[JiuWenSwarmDeepAdapter] %s: request_id=%s not found in history "
-                    "→ fallback to full history replay session=%s",
-                    reason, str(last_rid)[:60], session_id,
+                    "[JiuWenSwarmDeepAdapter] %s: no checkpointer baseline "
+                    "(msgs=%d last_rid=%s) → fallback to full history replay session=%s",
+                    reason, len(baseline_msgs),
+                    str(last_rid)[:60] if last_rid else "None", session_id,
                 )
                 return await self._rewind_history_fallback(
                     session_id, reason, _presess,
@@ -13778,7 +13824,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         return messages
 
     @staticmethod
-    def _build_rewind_messages_for_model(records: list[dict[str, Any]]) -> list[Any]:
+    def _build_rewind_messages_for_model(
+        records: list[dict[str, Any]],
+        preserve_truncated_history_summary: bool = False,
+    ) -> list[Any]:
         """为 rewind 重建模型可接受的完整消息序列，保留 tool_call / tool_result。
 
         与 ``_build_messages_for_model``（仅供 compact/摘要使用，会跳过 tool 记录）不同，
@@ -13786,6 +13835,9 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         把 ``chat.tool_result`` 还原成 ToolMessage，保证模型报错后下一轮复盘时
         能看到完整的工具轨迹。一条「要调工具的 assistant 消息」在 history.jsonl
         里被拆成 ``chat.final``（正文）+ ``chat.tool_call``（调用），这里重新合并。
+        默认跳过仅供转录的压缩记录。手工压缩会用摘要替代其覆盖的原始
+        history，回放须按压缩方向与目标轮次移除被替代消息；普通自动压缩
+        不截断 history，摘要仍不得与原文重复入模。
         """
         from openjiuwen.core.foundation.llm.schema.message import (
             AssistantMessage,
@@ -13794,14 +13846,58 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         )
         from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 
+        # 手工压缩会物理截断 history，摘要对应真实模型输入。其他自动压缩
+        # 摘要只是 transcript 副本，不能和仍然存在的原文一起重复入模。
+        replay_records = records
+        if preserve_truncated_history_summary:
+            replay_records = []
+            for rec in records:
+                metadata = rec.get("compact_metadata") if isinstance(rec, dict) else None
+                trigger = metadata.get("trigger") if isinstance(metadata, dict) else None
+                if (
+                    not isinstance(rec, dict)
+                    or rec.get("event_type") != "context.compact_summary"
+                    or trigger != "manual_rewind"
+                ):
+                    replay_records.append(rec)
+                    continue
+
+                try:
+                    turn_index = int(metadata.get("turn_index", 0))
+                    summarized_count = int(metadata.get("summarized_messages", 0))
+                except (TypeError, ValueError):
+                    turn_index, summarized_count = 0, 0
+                direction = metadata.get("direction")
+                user_positions = [
+                    index for index, previous in enumerate(replay_records)
+                    if isinstance(previous, dict) and previous.get("role") == "user"
+                ]
+                cut = None
+                if (
+                    direction == "up_to" and summarized_count > 0
+                    and turn_index == len(user_positions) + 1
+                ):
+                    cut = 0
+                elif direction == "from" and summarized_count > 0 and turn_index > 0:
+                    # 原文仍完整时 turn_index 指向被替代段的首条 user；
+                    # 已物理截断时只剩其前一轮 user，不能误删更早的对话。
+                    target_position = turn_index - 1
+                    if target_position < len(user_positions):
+                        cut = user_positions[target_position]
+                    elif target_position == len(user_positions):
+                        cut = len(replay_records)
+                if cut is not None:
+                    replay_records = replay_records[:cut]
+                replay_records.append(rec)
+
         # 单个 tool_result 的最大回放长度，避免把超大文件内容塞回上下文。
         _MAX_TOOL_RESULT_CHARS = 4000
 
         messages: list[Any] = []
         i = 0
-        n = len(records)
+        n = len(replay_records)
         while i < n:
-            rec = records[i]
+            rec = replay_records[i]
             if not isinstance(rec, dict):
                 i += 1
                 continue
@@ -13809,6 +13905,28 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             role = rec.get("role")
             event_type = rec.get("event_type")
             request_id = rec.get("request_id")
+            compact_metadata = rec.get("compact_metadata")
+            compact_trigger = (
+                compact_metadata.get("trigger")
+                if isinstance(compact_metadata, dict) else None
+            )
+            is_truncated_history_summary = (
+                event_type == "context.compact_summary"
+                and compact_trigger == "manual_rewind"
+            )
+            if event_type == "context.compact_boundary" or (
+                (
+                    event_type == "context.compact_summary"
+                    or rec.get("transcript_only")
+                    or rec.get("is_compact_summary")
+                )
+                and not (
+                    preserve_truncated_history_summary
+                    and is_truncated_history_summary
+                )
+            ):
+                i += 1
+                continue
 
             # 用户消息
             if role == "user":
@@ -13847,10 +13965,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                 j = i
                 while (
                     j < n
-                    and isinstance(records[j], dict)
-                    and records[j].get("event_type") == "chat.tool_call"
+                    and isinstance(replay_records[j], dict)
+                    and replay_records[j].get("event_type") == "chat.tool_call"
                 ):
-                    tc = records[j].get("tool_call") or {}
+                    tc = replay_records[j].get("tool_call") or {}
                     if isinstance(tc, dict):
                         tool_calls.append(
                             ToolCall(
@@ -13864,8 +13982,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
 
                 # 工具调用前的 chat.final（同 request_id）是这条 assistant 消息的正文
                 text = ""
-                if i > 0 and isinstance(records[i - 1], dict):
-                    prev = records[i - 1]
+                if i > 0 and isinstance(replay_records[i - 1], dict):
+                    prev = replay_records[i - 1]
                     if (
                         prev.get("event_type") == "chat.final"
                         and prev.get("request_id") == request_id
@@ -13883,13 +14001,12 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                 if rec.get("is_goal_completed_message"):
                     i += 1
                     continue
-                if event_type in ("chat.final", "context.compact_summary", "context.rewind_summary") or not event_type:
-                    if event_type == "context.compact_boundary":
-                        i += 1
-                        continue
+                if event_type in (
+                    "chat.final", "context.compact_summary", "context.rewind_summary",
+                ) or not event_type:
                     # 该 chat.final 后紧跟同 request 的 tool_call 时，正文归 tool_call 消息，
                     # 这里跳过，避免重复出现两条相邻 assistant 消息。
-                    nxt = records[i + 1] if i + 1 < n else None
+                    nxt = replay_records[i + 1] if i + 1 < n else None
                     if (
                         event_type == "chat.final"
                         and isinstance(nxt, dict)
