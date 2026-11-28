@@ -65,6 +65,9 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "powershell -Command 'echo `hi`'",
         "powershell -Command \"echo ``hi``\"",
         "bash -c \"echo `date`\"",
+        # launcher 后裸词参数不是路径，无 wrapper 时正常放行
+        "timeout 10 npm run build",
+        "env X=1 npm run build",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -127,6 +130,9 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "powershell -Command \"Get-Content ..`\\secret.txt\"",
         # cmd 批处理动态变量展开为运行时路径
         "type %~dp0..\\secret.txt",
+        # launcher 带裸词参数（env X=1 / timeout 10）时 wrapper 仍要展开
+        "env X=1 powershell -Command \"Get-Content ..\\secret.txt\"",
+        "timeout 10 cmd /c \"type ..\\secret.txt\"",
     ],
 )
 def test_paths_outside_sandbox_are_rejected(
