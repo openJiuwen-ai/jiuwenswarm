@@ -19,15 +19,42 @@ from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
 MEMORY_PLUGIN_ID = "agent-memory-plugin"
 
+# Same contract as the AgentGroup shelf marker: the bundled package is seeded
+# once per home; an explicit uninstall is recorded so later starts respect it
+# instead of silently reinstalling the plugin.
+
+
+def memory_plugin_builtin_seeded() -> bool:
+    """Whether the bundled memory plugin was already seeded in this home."""
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        builtin_package_seeded,
+        _PLUGIN_PACKAGE_KIND,
+    )
+
+    return builtin_package_seeded(_PLUGIN_PACKAGE_KIND, MEMORY_PLUGIN_ID)
+
+
+def _mark_memory_plugin_seeded() -> None:
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        mark_builtin_package_seeded,
+        _PLUGIN_PACKAGE_KIND,
+    )
+
+    mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, MEMORY_PLUGIN_ID)
+
 
 def ensure_memory_plugin_installed() -> None:
     from jiuwenswarm.server.runtime import extension_package_manager as packages
 
+    if memory_plugin_builtin_seeded():
+        return
     if packages.plugin_package_exists(MEMORY_PLUGIN_ID):
+        _mark_memory_plugin_seeded()
         return
     root = packages.get_equipment_resources_plugin_packages_dir()
     if root is not None and (root / MEMORY_PLUGIN_ID / "manifest.json").is_file():
         packages.install_plugin_package({"id": MEMORY_PLUGIN_ID})
+        _mark_memory_plugin_seeded()
 
 
 @dataclass(frozen=True)

@@ -1769,6 +1769,72 @@ def test_install_imported_expert_lists_only_supported_providers(
     assert marketplace_entries(AGENT_TEMPLATES)[0]["installed"] is False
 
 
+class TestBuiltinMemoryPluginSeeding:
+    """Bundled memory plugin: seeded once per home, uninstall respected (JW-91)."""
+
+    def _shelf_with_memory_plugin(self, monkeypatch, tmp_path):
+        root = point_resources_shelf(monkeypatch, tmp_path, plugins=["agent-memory-plugin"])
+        shelf = root / PLUGIN_PACKAGES / "agent-memory-plugin"
+        (shelf / "manifest.json").write_text(
+            json.dumps({"package_type": "plugin", "id": "agent-memory-plugin"}),
+            encoding="utf-8",
+        )
+        return shelf
+
+    def test_shelf_install_seeds_once_and_keeps_user_edits(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        memory_plugin.ensure_memory_plugin_installed()
+        built_in = (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
+        )
+        assert built_in.is_dir()
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
+
+        # Second start: already seeded — user edits under built_in are preserved.
+        marker = built_in / "USER_EDIT.md"
+        marker.write_text("keep", encoding="utf-8")
+        memory_plugin.ensure_memory_plugin_installed()
+        assert marker.read_text(encoding="utf-8") == "keep"
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
+
+    def test_uninstall_is_respected_on_next_start(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        memory_plugin.ensure_memory_plugin_installed()
+        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
+
+        # Restart runs the same startup seeding path; the plugin stays away.
+        memory_plugin.ensure_memory_plugin_installed()
+        assert catalog.plugin_package_exists("agent-memory-plugin") is False
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is False
+        assert not (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
+        ).exists()
+
+    def test_manual_reinstall_after_uninstall_survives_restart(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        memory_plugin.ensure_memory_plugin_installed()
+        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
+        memory_plugin.ensure_memory_plugin_installed()
+
+        # The user reinstalls from the marketplace, then restarts the service.
+        catalog.install_plugin_package({"id": "agent-memory-plugin"})
+        memory_plugin.ensure_memory_plugin_installed()
+        assert catalog.plugin_package_exists("agent-memory-plugin") is True
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
+
+
 class TestImportLocal:
     """import_local: path → local/{id}/ + marketplace installed=false."""
 

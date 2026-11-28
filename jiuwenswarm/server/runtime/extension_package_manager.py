@@ -5159,6 +5159,12 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
+    # The bundled memory plugin is seeded once per home; recording the id here
+    # keeps a later start from reinstalling what the user just uninstalled.
+    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+    if package_id == MEMORY_PLUGIN_ID:
+        mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
 
 
 def is_agent_template_installed(package_id: str) -> bool:
