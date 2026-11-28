@@ -17,6 +17,18 @@ _ANTHROPIC_PATCHED_CLASSES: WeakSet[type] = WeakSet()
 _OPENAI_PATCHED_CLASSES: WeakSet[type] = WeakSet()
 _PROVIDER_PATCHES_APPLIED = False
 
+# The image modality probe asks exactly one question ("What color is this
+# image?") over exactly one image block. Matching the prompt text keeps this
+# patch from touching any ordinary user conversation.
+_IMAGE_PROBE_PROMPT = "What color is this image? Reply with one word."
+# The probe's default budget (64 tokens) exists to stop reasoning models from
+# burning tokens. A model that cannot turn reasoning off needs part of the
+# budget for thinking before it can name the color -- 64 tokens of forced
+# reasoning truncated mid-sentence leave the answer empty and the verdict
+# inconclusive. Probe requests therefore get a wider cap; the probe runs at
+# most once per (endpoint, model), so the extra headroom is negligible.
+_IMAGE_PROBE_WIDE_MAX_TOKENS = 256
+
 
 def _host_from_client(client: Any) -> str:
     config = getattr(client, "model_client_config", None)
@@ -113,6 +125,121 @@ _PARSE_CHUNK_ATTR = "_parse_stream_chunk"
 _PARSE_LINE_ATTR = "_parse_gateway_stream_line"
 _BUILD_PARAMS_ATTR = "_build_request_params"
 _TOOL_CALL_PATCH_FLAG = "_tool_call_fragment_patch_applied"
+_THINKING_PROBE_PATCH_FLAG = "_thinking_probe_patch_applied"
+
+
+def _is_image_probe_messages(messages: Any) -> bool:
+    """Return True when *messages* is the image modality probe request.
+
+    The probe is the only caller that sends one user message holding exactly
+    one image block plus the fixed color question, so that shape identifies
+    it without touching any ordinary conversation.
+    """
+    if not isinstance(messages, list) or len(messages) != 1:
+        return False
+    message = messages[0]
+    if not isinstance(message, Mapping) or message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if not isinstance(content, list) or len(content) != 2:
+        return False
+    first, second = content
+    return (
+        isinstance(first, Mapping)
+        and first.get("type") == "image_url"
+        and isinstance(second, Mapping)
+        and second.get("type") == "text"
+        and second.get("text") == _IMAGE_PROBE_PROMPT
+    )
+
+
+def _model_allows_reasoning_off(client: Any) -> bool:
+    """Return True unless the capability table lists the model as always-thinking.
+
+    The reasoning capability lookup (``get_reasoning_capability``) is the same
+    static table the request resolver consults, so a model whose options lack
+    ``off`` (e.g. glm-5.3-flash: low/high/max) is exactly one whose gateway
+    rejects every thinking-disable switch. Any lookup failure keeps the
+    unpatched behavior: the probe still retries once without the switches.
+    """
+    try:
+        from openjiuwen.core.foundation.llm import get_reasoning_capability
+
+        client_config = getattr(client, "model_client_config", None)
+        provider = getattr(client_config, "client_provider", None)
+        if hasattr(provider, "value"):
+            provider = provider.value
+        api_base = str(getattr(client_config, "api_base", "") or "")
+        endpoint_profile = getattr(client_config, "endpoint_profile", None)
+        if hasattr(endpoint_profile, "value"):
+            endpoint_profile = endpoint_profile.value
+        protocol = (
+            "anthropic"
+            if str(provider or "").strip().lower() == "anthropic"
+            else "openai"
+        )
+        model_config = getattr(client, "model_config", None)
+        model_name = str(getattr(model_config, "model_name", "") or "").strip()
+        capability = get_reasoning_capability(
+            provider=provider,
+            model=model_name,
+            protocol=protocol,
+            api_base=api_base,
+            endpoint_profile=endpoint_profile,
+        )
+        return "off" in (getattr(capability, "options", None) or ())
+    except Exception:  # noqa: BLE001 - the probe must never fail on this check
+        return True
+
+
+def _patch_openai_image_probe_thinking(client_class: type) -> None:
+    """Keep the image modality probe off the thinking-disable failure chain.
+
+    core's probe merges vendor thinking-disable switches into its first request
+    (``_THINKING_DISABLED_EXTRA_BODY``) and retries once without them on error.
+    For an always-thinking model that first request is guaranteed to fail (e.g.
+    glm-5.3-flash: ``400 code 1210 该模型始终思考，不支持关闭思考``), and the retry
+    shares the tiny 64-token budget: forced reasoning can spend it all
+    (``finish_reason='length'``, empty content), leaving the verdict
+    inconclusive and image input silently degraded to metadata-only.
+
+    When the capability table says the model cannot turn reasoning off, the
+    probe request drops the switches up front, so even a strict gateway sees a
+    valid first request. Every probe request also gets the wider token budget:
+    the switchless retry a strict gateway forces runs on a model that always
+    thinks, so it needs room for reasoning plus the one-word answer. Ordinary
+    requests keep core's behavior untouched; models the table says do offer an
+    off switch keep their switches, since those switches still work there.
+    """
+    if getattr(client_class, _THINKING_PROBE_PATCH_FLAG, False):
+        return
+    original = client_class._build_request_params  # pylint: disable=protected-access
+
+    def _build_request_params(self, *args, **kwargs):
+        params = original(self, *args, **kwargs)
+        if not _is_image_probe_messages(params.get("messages")):
+            return params
+        if not _model_allows_reasoning_off(self):
+            extra_body = params.get("extra_body")
+            if isinstance(extra_body, Mapping):
+                extra_body = dict(extra_body)
+                for key in ("thinking", "enable_thinking", "reasoning"):
+                    extra_body.pop(key, None)
+                if extra_body:
+                    params["extra_body"] = extra_body
+                else:
+                    params.pop("extra_body", None)
+            elif extra_body is None:
+                params.pop("extra_body", None)
+        if params.get("max_tokens") is not None:
+            params["max_tokens"] = _IMAGE_PROBE_WIDE_MAX_TOKENS
+        return params
+
+    # pylint: disable=protected-access
+    client_class._build_request_params = (  # type: ignore[method-assign]
+        _build_request_params
+    )
+    setattr(client_class, _THINKING_PROBE_PATCH_FLAG, True)
 
 
 def _is_continuation_of(prev: Any, fragment: Any) -> bool:
@@ -214,6 +341,7 @@ def apply_provider_compat_patches() -> None:
 
     _patch_anthropic_modelarts(AnthropicModelClient)
     _patch_openai_modelarts_tool_choice(OpenAIModelClient)
+    _patch_openai_image_probe_thinking(OpenAIModelClient)
     _patch_openai_tool_call_fragments(OpenAIModelClient, openai_model_client)
     _PROVIDER_PATCHES_APPLIED = True
     logger.info("Provider compatibility patches applied")

@@ -160,3 +160,112 @@ def test_history_tool_calls_without_id_and_name_are_dropped_before_sending():
     assert sent[0]["tool_calls"] == [good]
     assert history[0]["tool_calls"] == [good, orphan]
     assert _drop_orphan_tool_calls(sent) is sent
+
+
+class _FakeProbeOpenAIClient:
+    """Records what core's probe would send through ``_build_request_params``."""
+
+    def __init__(self, model, api_base, provider="OpenAI", extra_body=None, max_tokens=64):
+        self.model_config = SimpleNamespace(model_name=model)
+        self.model_client_config = SimpleNamespace(
+            api_base=api_base, client_provider=provider, endpoint_profile=None
+        )
+        self._extra_body = extra_body
+        self._max_tokens = max_tokens
+
+    def _build_request_params(self, **kwargs):
+        params = {
+            "model": self.model_config.model_name,
+            "messages": kwargs["messages"],
+            "max_tokens": self._max_tokens,
+        }
+        if self._extra_body is not None:
+            params["extra_body"] = self._extra_body
+        return params
+
+
+def _probe_messages():
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}},
+                {"type": "text", "text": "What color is this image? Reply with one word."},
+            ],
+        }
+    ]
+
+
+def _ordinary_messages():
+    return [{"role": "user", "content": "What color is this image? Reply with one word."}]
+
+
+def test_image_probe_drops_thinking_switches_for_always_thinking_model():
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        extra_body={"thinking": {"type": "disabled"}, "enable_thinking": False, "reasoning": {"enabled": False}},
+    )
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    assert "extra_body" not in params
+    assert params["max_tokens"] == 256
+
+
+def test_image_probe_keeps_switches_for_toggle_model():
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    switches = {"thinking": {"type": "disabled"}, "enable_thinking": False}
+    client = _FakeProbeOpenAIClient(
+        "glm-5.2", "https://gw.example/v1", extra_body=switches, max_tokens=64
+    )
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    assert params["extra_body"] == switches
+    assert params["max_tokens"] == 256
+
+
+def test_image_probe_widens_budget_for_switchless_retry():
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    client = _FakeProbeOpenAIClient("glm-5.3-flash", "https://gw.example/v1", max_tokens=64)
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    assert "extra_body" not in params
+    assert params["max_tokens"] == 256
+
+
+def test_ordinary_requests_keep_their_params():
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    switches = {"thinking": {"type": "disabled"}}
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        extra_body=switches,
+        max_tokens=64,
+    )
+
+    params = client._build_request_params(messages=_ordinary_messages())
+
+    assert params["extra_body"] == switches
+    assert params["max_tokens"] == 64
