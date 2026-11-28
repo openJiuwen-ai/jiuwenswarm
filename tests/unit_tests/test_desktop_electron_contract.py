@@ -1034,3 +1034,60 @@ def test_electron_module_map_matches_python_entry_points() -> None:
         assert electron_map[service] == module, (
             f"{service} module drift: electron {electron_map[service]!r} vs pyproject {module!r}"
         )
+
+
+def test_electron_linux_branch_carries_verified_shell_behaviors() -> None:
+    """壳的 linux 分支须齐备实机验证过的行为集,缺一即目标机静默回归。
+
+    逐项依据(均为受限 Linux 桌面环境实机验证结论,mac/win 路径不受影响):
+    - Chromium 开关:disable-gpu / disable-dev-shm-usage / no-zygote,TMPDIR 落数据目录;
+      且全文件不得以 appendSwitch 配 --disable-software-rasterizer(与 --disable-gpu
+      同加则 Chromium 无渲染后端,窗口缩放不自适应);--no-sandbox 只能由启动器走命令行;
+    - 图标解析 linux 取 logo.png(svg 兜底),托盘/窗口图标不再落到 ico/icns;
+    - 叉号收托盘且 quitRequested 放行真退出(拦截与放行成对,安装器 kill/注销 SIGTERM 不被吞);
+    - 托盘唤回防 X11 remap 首帧闪屏:零透明 show + 双 RAF 恢复不透明、250ms 兜底、已可见只 focus;
+    - 单实例锁失败 linux 硬退出(app.quit() 异步,第二实例会整套启动并占端口组);
+    - 孤儿进程收割:进程树递归 + 命令行特征整族,且特征路以 recoverySessionId 认主,
+      避免误杀 Python 桌面 / dev 模式等同特征实例。
+    """
+    source = _read(MAIN_CJS)
+
+    switches_block = _balanced_braces_block(source, "if (process.platform === 'linux') {")
+    for switch in ("disable-gpu", "disable-dev-shm-usage", "no-zygote"):
+        assert f"appendSwitch('{switch}')" in switches_block
+    assert "disableHardwareAcceleration()" in switches_block
+    assert "process.env.TMPDIR" in switches_block
+    assert "appendSwitch('no-sandbox'" not in source, (
+        "--no-sandbox must come from the launcher command line, not appendSwitch"
+    )
+    assert "appendSwitch('disable-software-rasterizer'" not in source, (
+        "--disable-gpu and --disable-software-rasterizer together leave no render backend"
+    )
+
+    icon_block = _balanced_braces_block(source, "function resolveIconPath(")
+    assert "'logo.png'" in icon_block
+    assert "process.platform === 'linux'" in icon_block
+
+    close_block = _balanced_braces_block(source, "mainWindow.on('close'")
+    linux_close = close_block[close_block.index("process.platform === 'linux'"):]
+    assert "ensureTray()" in linux_close and "mainWindow.hide()" in linux_close
+    assert "!quitRequested" in linux_close.split("process.platform === 'win32'")[0]
+
+    restore_block = _balanced_braces_block(source, "function showAndMaximizeMainWindow(")
+    assert "setOpacity(0)" in restore_block
+    assert "requestAnimationFrame" in restore_block
+    assert "setTimeout(restoreOpacity, 250)" in restore_block
+    assert "isVisible() && !mainWindow.isMinimized()" in restore_block
+
+    single_instance = source[source.index("requestSingleInstanceLock()"):]
+    single_instance = single_instance[: single_instance.index("} else {")]
+    assert "process.platform === 'linux'" in single_instance
+    assert "process.exit(0)" in single_instance
+
+    sweep_block = _balanced_braces_block(source, "function sweepLinuxServiceOrphans(")
+    assert "'--extension-recovery-sidecar'" in sweep_block
+    assert "recoverySessionId" in sweep_block
+    terminate_block = _balanced_braces_block(source, "async function terminateService(")
+    assert "sweepLinuxServiceOrphans(child)" in terminate_block
+    force_block = _balanced_braces_block(source, "function forceStopServices(")
+    assert "sweepLinuxServiceOrphans(child)" in force_block

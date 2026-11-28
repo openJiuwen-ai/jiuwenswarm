@@ -154,6 +154,21 @@ Python 侧配合（均已实现并有测试）：
 - 成对退出：agent/gateway 任一退出立即终止另一个（防止端口/单例锁泄漏），与 Python 桌面同逻辑
 - 应用内更新（Windows 打包版）：spawn `workswarm.exe --desktop-install-update`（detached，不持 AppMutex），由后端 helper 等主进程退出 + 端口释放后再启安装器——与 Python 桌面 `_launch_windows_install_helper` 同契约；dev / FrontendOnly / helper 拉起失败时回退 `shell.openPath` 直开安装器
 
+### Linux（麒麟）平台分支
+
+壳的 Linux 支持全部落在 `process.platform === 'linux'` 分支内，mac/win 路径零改动；下列每条均为受限 Linux 桌面环境（麒麟 V10 arm64）实机验证结论，改动时不要凭通用 Linux 经验推翻：
+
+- Chromium 开关：`--disable-gpu` + `disableHardwareAcceleration()`（Mali GPU 渲染不稳）、`--disable-dev-shm-usage`（受限 /dev/shm 大页面崩溃）、`--no-zygote` 且 `TMPDIR` 落用户数据目录（/tmp 命名空间问题致子进程起不来）。**`--disable-gpu` 之后禁止再配 `--disable-software-rasterizer`**：两个同加则 Chromium 无渲染后端，窗口缩放不自适应、分隔条拖不动。`--no-sandbox` 只能由启动器走命令行传入（Chromium 沙箱初始化早于 `appendSwitch`，JS 里加太晚；打包删除 chrome-sandbox 后 SUID sandbox 起不来），壳内不得 `appendSwitch('no-sandbox')`
+- 图标：`resolveIconPath` 在 linux 取 `logo.png`（缺失退回 `logo.svg`），X11 托盘不认 ico/icns
+- 托盘与关窗：叉号固定收托盘（不走 win32 的 ask/记住选择）；`before-quit` 置 `quitRequested` 放行真退出，拦截与放行成对——收托盘若吞掉安装器 kill / 注销 SIGTERM，会主进程残留、文件占用
+- 托盘唤回防闪屏：X11 remap 首帧画窗口背景色（与渲染进程出帧无关），故零透明 `show()` → 等渲染器双 RAF 出帧 → 恢复不透明，250ms 超时兜底；「已可见且未最小化只 focus」守卫托盘双击 200ms 内两次唤起。无合成器的 ukui 仍会闪，已知限制（备选 setBounds 移屏外不 unmap）
+- 孤儿进程收割：POSIX 进程组信号之外，linux 追加 `/proc` 进程树递归 + 命令行特征（`--desktop-run-*`、`--extension-recovery-sidecar`）整族清扫；特征路要求 `/proc` environ 含本启动的 `recoverySessionId` 认主，避免误杀 Python 桌面 / dev 模式等同特征实例。背景：冻结主进程把服务 fork 给子进程后自己退出，兄弟分叉 setsid 脱离进程组，只按组杀会留孤儿（孤儿持内存登录态，下次启动跳过登录页）
+- 单实例：锁失败在 linux 硬退出 `process.exit(0)`——`app.quit()` 异步，第二实例仍会整套启动窗口/托盘/后端并占端口组；硬退出不走 `before-quit`，避免第二实例停机逻辑碰到主实例后端
+- Linux 托盘只有 `click` 事件（无 double-click），单击左键唤回、右键弹菜单
+- 就绪信令不走 stdout 解析：与 mac/win 同为端口探测（`waitForTcp` / `waitForHttp`），无逐 chunk 正则的历史包袱
+
+Linux 的 deb 打包链路（构建脚本、deb 布局、维护脚本）见后续提交；本节只覆盖壳行为。
+
 ## 5. 内置浏览器（Electron 核心增量）
 
 ### 双视图模型
