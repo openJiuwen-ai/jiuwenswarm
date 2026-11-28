@@ -93,7 +93,7 @@ def test_start_process_passes_resolved_ports_to_child(
 
     captured: dict[str, object] = {}
 
-    def fake_popen(cmd, *, cwd, env):
+    def fake_popen(cmd, *, cwd, env, **kwargs):
         captured.update({"cmd": cmd, "cwd": cwd, "env": env})
         return MagicMock()
 
@@ -122,6 +122,7 @@ def test_start_process_passes_resolved_ports_to_child(
 
 def test_service_stop_uses_the_existing_worker_preserving_service_helper(monkeypatch):
     stopped = []
+    monkeypatch.setattr(start_services, "_GRACEFUL_STOP_SECONDS", 0.0)
     monkeypatch.setattr(start_services, "terminate_service_tree", lambda pid, **kwargs: stopped.append(pid))
     start_services._terminate_processes({
         "app": SimpleNamespace(pid=100, poll=lambda: None),
