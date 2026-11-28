@@ -27,6 +27,7 @@ from jiuwenswarm.common.config import (
     get_sandbox_startup_mode,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_guard
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
     get_agent_workspace_dir,
@@ -34,6 +35,10 @@ from jiuwenswarm.common.utils import (
     get_user_home,
     get_user_workspace_dir,
 )
+
+# 构建任何 SysOperation 之前安装加固版 LOCAL shell：沙箱校验补上相对路径、
+# 命令内 cd 与环境变量展开（仅 restrict_to_sandbox=True 时生效）。
+install_local_shell_sandbox_guard()
 
 logger = logging.getLogger(__name__)
 

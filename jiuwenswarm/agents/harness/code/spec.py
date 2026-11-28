@@ -42,8 +42,13 @@ from jiuwenswarm.common.config import (
     get_skill_evolution_enabled,
     is_subagent_runtime_enabled,
 )
+from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_guard
 from jiuwenswarm.common.tool_ownership import register_tool
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
+
+# 代码模式显式开启 restrict_to_sandbox；在构建 spec 前安装加固版 LOCAL shell，
+# 保证相对路径 / 命令内 cd / 环境变量展开同样受沙箱约束。
+install_local_shell_sandbox_guard()
 
 CODE_RAIL_BUNDLE = "jiuwenswarm.code.rail_bundle"
 CODE_TOOL_BUNDLE = "jiuwenswarm.code.tool_bundle"
