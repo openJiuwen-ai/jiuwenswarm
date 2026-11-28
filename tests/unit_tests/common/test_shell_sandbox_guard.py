@@ -41,6 +41,19 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "cd sub && type nested.txt",
         "cd sub; cd .. && type inside.txt",
         "echo hello > out.txt",
+        "echo hello>out.txt",
+        "type <inside.txt",
+        "echo (inside.txt)",
+        "for %f in (inside.txt) do type %f",
+        "for f in *.txt; do cat $f; done",
+        # 裸变量无法静态求值时按不透明值放行（$HOME/%TEMP% 若已知且指向
+        # 沙箱外仍会被拒绝——那是真实的越界访问）
+        "echo $JW88_UNSET_HOME",
+        "echo $RANDOM",
+        "echo %DATE%",
+        "echo %UNKNOWN_SCALAR%",
+        "type $UNKNOWN_PATH",
+        "cat bash -c notes.txt",
         "echo %PWD%",
         "cmd /c dir",
         "npm run build",
@@ -71,11 +84,20 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "start cmd /c \"cd .. && type secret.txt\"",
         "start /b powershell -Command \"Get-Content ..\\secret.txt\"",
         "powershell -NoProfile -NonInteractive -Command \"Get-Content ..\\secret.txt\"",
+        "powershell -ExecutionPolicy Bypass -Command \"Get-Content ..\\secret.txt\"",
         "cmd.exe /d /s /c \"cd .. && type secret.txt\"",
         "(cmd /c \"cd .. && type secret.txt\")",
         # 编码命令无法静态解析，直接拒绝
         "powershell -EncodedCommand ZgBvAG8A",
         "pwsh -enc ZgBvAG8A",
+        # PowerShell 参数前缀写法 -en 等价 -EncodedCommand
+        "powershell -en ZgBvAG8A",
+        "pwsh -en ZgBvAG8A",
+        # 粘连重定向 / 括号不是分隔符时也要能切出目标
+        "echo pwned>..\\escaped.txt",
+        "wc -l <..\\secret.txt",
+        "for %f in (..\\secret.txt) do type %f",
+        "echo (..\\secret.txt)",
         # 子命令 / 反引号内部也要校验
         "type \"$(type ..\\secret.txt)\"",
         "echo `cat ../secret.txt`",
@@ -84,9 +106,6 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "type -o..\\escaped.txt",
         "type %UNKNOWN_DIR%\\secret.txt",
         "type ~/secret.txt",
-        # 未知变量可能由 environment 覆盖成外部路径，保守拒绝
-        "echo %UNKNOWN_SCALAR%",
-        "type $UNKNOWN_PATH",
     ],
 )
 def test_paths_outside_sandbox_are_rejected(

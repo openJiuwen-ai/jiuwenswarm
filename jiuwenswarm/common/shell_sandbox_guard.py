@@ -39,18 +39,28 @@ _INSTALLED = False
 _CD_COMMANDS = re.compile(
     r"(?i)^(cd|chdir|pushd|popd|set-location)(?P<inline>.*)$"
 )
+_LAUNCHER = r"(?:start(?:\.exe)?|call|xargs|env|timeout|nohup|sudo|exec|command)"
 _WRAPPER_SCRIPT = re.compile(
-    r"""(?isx)
-    (?:^|[\s;&|({])
-    ["']?(?:[^\s"'\\/]+[\\/])*
-    (?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|
-       bash(?:\.exe)?|sh(?:\.exe)?|zsh)
-    ["']?[^\r\n]*?\s(?:-command|-lc|-ic|-c|/c)
+    rf"""(?isx)
+    ^\s*
+    ["']?(?:[^\s"'\\/]+[\\/])*          # wrapper 前的目录部分
+    (?:
+        {_LAUNCHER}
+        (?:\s+(?:"[^"]*"|'[^']*'|/\S+|-\S+))*
+        \s+
+    )?
+    ["']?(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|
+       bash(?:\.exe)?|sh(?:\.exe)?|zsh)["']?
+    [^\r\n]*?\s(?:-command|-lc|-ic|-c|/c)
     (?:\s+|:\s*|:)(?P<script>.+)$
     """
 )
+# PowerShell 参数允许无歧义前缀：-EncodedCommand 可写成 -en/-enc/...（-e 与
+# -ExecutionPolicy 歧义，PowerShell 不接受）。
 _PS_ENCODED_COMMAND = re.compile(
-    r"(?i)(?:powershell|pwsh)(?:\.exe)?[^\r\n]*?\s-enc(?:odedcommand)?(?=\s|$)"
+    r"(?i)(?:powershell|pwsh)(?:\.exe)?[^\r\n]*?\s-"
+    r"(?:en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|"
+    r"encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?=\s|:|$)"
 )
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)")
 _BACKTICK_SUBSTITUTION = re.compile(r"`([^`]*)`")
@@ -164,7 +174,9 @@ def _split_segments(command: str) -> list[str]:
             buffer = []
             index += 2
             continue
-        if char in ";&\n\r|":
+        # 括号按分隔符处理：`for %f in (..\x) do type %f`、`echo (..\x)`、
+        # `(cmd /c "...")` 里的内容都要被单独切出来校验。
+        if char in ";&\n\r|()":
             segments.append("".join(buffer))
             buffer = []
             index += 1
@@ -189,6 +201,14 @@ def _tokenize(segment: str) -> list[str]:
             continue
         if char in ("'", '"'):
             quote = char
+            continue
+        # 粘连重定向（`hi>..\x`、`<..\x`）也把目标切成独立 token 校验；
+        # 引号内的 <> 不切。
+        if char in "<>":
+            if buffer:
+                tokens.append("".join(buffer))
+                buffer = []
+            tokens.append(char)
             continue
         if char.isspace():
             if buffer:
@@ -268,6 +288,12 @@ def _check_token(
 ) -> str | None:
     expanded, unresolved = _expand_vars(token, env, cwd)
     if unresolved:
+        if _VAR_ONLY.fullmatch(token.strip().strip("\"'")):
+            # 裸变量（循环变量 $f、cmd 动态变量 %DATE%/%RANDOM%、未导出的
+            # $HOME 等）的运行时值不一定是路径，也无法从 os.environ 取得；
+            # 按不透明值放行。与分隔符相邻的写法（%DIR%\x、$DIR/x）仍是
+            # 路径形态，继续按无法解析拒绝。
+            return None
         if _looks_like_path(token):
             return (
                 f"command references path {token!r} that cannot be resolved "
