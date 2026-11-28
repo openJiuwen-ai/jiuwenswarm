@@ -2,6 +2,7 @@
 
 import base64
 import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -108,8 +109,9 @@ def test_upload_reader_rejects_linked_or_special_files(upload, tmp_path, kind):
         outside.write_bytes(b"private outside bytes")
         os.link(outside, upload.path)
     elif kind == "fifo":
-        pytest.skip("mkfifo is unavailable on Windows")
-        os.mkfifo(upload.path)  # noqa: UNREACHABLE
+        if sys.platform == "win32":
+            pytest.skip("mkfifo is unavailable on Windows")
+        os.mkfifo(upload.path)
     else:
         upload.path.mkdir()
     with pytest.raises(PermissionError):
@@ -157,6 +159,41 @@ def test_upload_reader_windows_fallback_rejects_symlinked_directory(upload, tmp_
     target.symlink_to(outside, target_is_directory=True)
     with pytest.raises(PermissionError):
         read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are Windows-only and need no privilege")
+@pytest.mark.parametrize("level", ["file", "session"])
+def test_upload_reader_windows_fallback_rejects_junction(upload, tmp_path, level):
+    """Junctions are not S_ISLNK; the fallback must still refuse them."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / upload.path.name).write_bytes(b"private outside bytes")
+        if level == "file":
+            upload.path.unlink()
+            subprocess.run(["cmd", "/c", "mklink", "/J", upload.path, outside],
+                           check=True, capture_output=True)
+        else:
+            target = upload.directory.parent
+            target.rename(target.with_name(target.name + "-saved"))
+            subprocess.run(["cmd", "/c", "mklink", "/J", target, outside],
+                           check=True, capture_output=True)
+        with pytest.raises(PermissionError):
+            read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+    finally:
+        # A junction must be removed with rmdir, not unlink, or teardown fails.
+        for junction in (upload.path, upload.directory.parent):
+            if junction.exists() and junction.is_dir() and not list(junction.iterdir()):
+                try:
+                    os.rmdir(junction)
+                except OSError:
+                    pass
+        monkeypatch.undo()
 
 
 @pytest.mark.asyncio

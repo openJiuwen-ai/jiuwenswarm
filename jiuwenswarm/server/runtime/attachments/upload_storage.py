@@ -100,6 +100,13 @@ def _read_session_upload_chunk_fd(
     }
 
 
+def _is_reparse_point(info: os.stat_result) -> bool:
+    """Whether an lstat result marks a Windows symlink/junction reparse point."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
 def _read_session_upload_chunk_windows(
     root: Path, uploads: Path, path: Path, offset: int, limit: int,
 ) -> dict:
@@ -111,7 +118,7 @@ def _read_session_upload_chunk_windows(
         # lstat does not resolve reparse points (symlinks/junctions), so a link
         # planted anywhere on the path is refused instead of followed.
         info = os.lstat(current / part)
-        if stat.S_ISLNK(info.st_mode):
+        if _is_reparse_point(info):
             raise PermissionError("upload path traverses a symbolic link")
         current = current / part
     info = os.stat(path, follow_symlinks=False)
