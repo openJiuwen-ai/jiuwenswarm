@@ -26,7 +26,10 @@ _IMAGE_PROBE_PROMPT = "What color is this image? Reply with one word."
 # budget for thinking before it can name the color -- 64 tokens of forced
 # reasoning truncated mid-sentence leave the answer empty and the verdict
 # inconclusive. Probe requests therefore get a wider cap; the probe runs at
-# most once per (endpoint, model), so the extra headroom is negligible.
+# most once per (endpoint, model), so the extra headroom is negligible. 256
+# covers observed forced reasoning plus the one-word answer with room to spare
+# (glm-5.3-flash reached the answer well inside 256); an already larger
+# request budget is never narrowed.
 _IMAGE_PROBE_WIDE_MAX_TOKENS = 256
 
 
@@ -192,6 +195,41 @@ def _model_allows_reasoning_off(client: Any) -> bool:
         return True
 
 
+def _strip_probe_thinking_switches(params: dict) -> dict:
+    """Drop every thinking-disable control from a probe request's params.
+
+    The switches do not only ride in ``extra_body``: a model entry configured
+    with vendor extras (e.g. a vLLM-style ``enable_thinking: false`` in
+    ``model_config_obj``) puts them at the top level of the params, and core's
+    ``_move_openai_extra_body_extensions`` then folds them back into
+    ``extra_body`` right after this patch runs -- on the first probe request
+    and on core's switchless retry alike. Reuse core's own strip set
+    (``RequestParameterFallback._without_disabled_thinking_params``) so the
+    key list stays in sync with what core considers a disable control.
+    """
+    try:
+        from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import (
+            RequestParameterFallback,
+        )
+
+        return RequestParameterFallback._without_disabled_thinking_params(params)  # pylint: disable=protected-access
+    except Exception:  # noqa: BLE001 - a failed strip must never break the probe
+        logger.debug("Image modality probe: falling back to manual switch strip", exc_info=True)
+        cleaned = dict(params)
+        for key in ("thinking", "enable_thinking", "reasoning"):
+            cleaned.pop(key, None)
+        extra_body = cleaned.get("extra_body")
+        if isinstance(extra_body, Mapping):
+            stripped = dict(extra_body)
+            for key in ("thinking", "enable_thinking", "reasoning"):
+                stripped.pop(key, None)
+            if stripped:
+                cleaned["extra_body"] = stripped
+            else:
+                cleaned.pop("extra_body", None)
+        return cleaned
+
+
 def _patch_openai_image_probe_thinking(client_class: type) -> None:
     """Keep the image modality probe off the thinking-disable failure chain.
 
@@ -204,12 +242,21 @@ def _patch_openai_image_probe_thinking(client_class: type) -> None:
     inconclusive and image input silently degraded to metadata-only.
 
     When the capability table says the model cannot turn reasoning off, the
-    probe request drops the switches up front, so even a strict gateway sees a
-    valid first request. Every probe request also gets the wider token budget:
-    the switchless retry a strict gateway forces runs on a model that always
-    thinks, so it needs room for reasoning plus the one-word answer. Ordinary
-    requests keep core's behavior untouched; models the table says do offer an
-    off switch keep their switches, since those switches still work there.
+    probe request drops the switches up front -- from ``extra_body`` and from
+    the request's top level alike, so a model entry that carries vendor extras
+    (e.g. a vLLM-style ``enable_thinking: false``) cannot reintroduce them
+    after core's own switchless retry. Every probe request also gets the wider
+    token budget: the switchless retry a strict gateway forces runs on a model
+    that always thinks, so it needs room for reasoning plus the one-word
+    answer; an already larger budget is never narrowed. Ordinary requests keep
+    core's behavior untouched; models the table says do offer an off switch
+    keep their switches, since those switches still work there.
+
+    Scope: chat-completions requests through ``OpenAIModelClient`` only. The
+    Responses transport (``api_mode=responses`` / OpenAI-account OAuth) and the
+    IntelliRouter client build their request bodies elsewhere, and the
+    Anthropic client does not inherit this class, so the probe keeps core's
+    behavior on those paths.
     """
     if getattr(client_class, _THINKING_PROBE_PATCH_FLAG, False):
         return
@@ -220,17 +267,7 @@ def _patch_openai_image_probe_thinking(client_class: type) -> None:
         if not _is_image_probe_messages(params.get("messages")):
             return params
         if not _model_allows_reasoning_off(self):
-            extra_body = params.get("extra_body")
-            if isinstance(extra_body, Mapping):
-                extra_body = dict(extra_body)
-                for key in ("thinking", "enable_thinking", "reasoning"):
-                    extra_body.pop(key, None)
-                if extra_body:
-                    params["extra_body"] = extra_body
-                else:
-                    params.pop("extra_body", None)
-            elif extra_body is None:
-                params.pop("extra_body", None)
+            params = _strip_probe_thinking_switches(params)
             # The request resolver logs the switches it merged, so leave a
             # trace that the probe patch dropped them again for this model.
             logger.debug(
@@ -238,8 +275,9 @@ def _patch_openai_image_probe_thinking(client_class: type) -> None:
                 "dropped thinking-disable switches from the probe request",
                 params.get("model"),
             )
-        if params.get("max_tokens") is not None:
-            params["max_tokens"] = _IMAGE_PROBE_WIDE_MAX_TOKENS
+        current_max_tokens = params.get("max_tokens")
+        if current_max_tokens is not None:
+            params["max_tokens"] = max(current_max_tokens, _IMAGE_PROBE_WIDE_MAX_TOKENS)
         return params
 
     # pylint: disable=protected-access

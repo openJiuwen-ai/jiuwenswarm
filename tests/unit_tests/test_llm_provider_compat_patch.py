@@ -163,7 +163,13 @@ def test_history_tool_calls_without_id_and_name_are_dropped_before_sending():
 
 
 class _FakeProbeOpenAIClient:
-    """Records what core's probe would send through ``_build_request_params``."""
+    """Records what core's probe would send through ``_build_request_params``.
+
+    Module-level on purpose: the first ``_patch_openai_image_probe_thinking``
+    call wraps the class method and sets the class flag, so every later call
+    from the tests below is a documented no-op and the wrapper stays applied
+    exactly once.
+    """
 
     def __init__(self, model, api_base, provider="OpenAI", extra_body=None, max_tokens=64):
         self.model_config = SimpleNamespace(model_name=model)
@@ -347,6 +353,93 @@ def test_image_probe_matches_real_core_probe_request():
     # and on the widened budget.
     assert "extra_body" not in params
     assert params["max_tokens"] == _IMAGE_PROBE_WIDE_MAX_TOKENS
+
+
+def test_image_probe_strips_top_level_switches_from_model_entry_extras():
+    """A model entry's vendor extras must not survive into the probe request.
+
+    A vLLM-style entry can carry ``enable_thinking: false`` in
+    ``model_config_obj``; the base builder surfaces it as a top-level request
+    param, and core's ``_move_openai_extra_body_extensions`` folds it back
+    into ``extra_body`` after this patch runs -- on core's switchless retry
+    too, which would keep the whole 400 failure chain alive. The strip must
+    therefore cover the top level, not just ``extra_body``.
+    """
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    class _TopLevelSwitchClient:
+        """Fresh class (no inherited patch flag) adding a top-level switch."""
+
+        def __init__(self):
+            self.model_config = SimpleNamespace(model_name="glm-5.3-flash")
+            self.model_client_config = SimpleNamespace(
+                api_base="https://open.bigmodel.cn/api/paas/v4",
+                client_provider="zhipu",
+                endpoint_profile=None,
+            )
+
+        def _build_request_params(self, **kwargs):
+            params = {
+                "model": self.model_config.model_name,
+                "messages": kwargs["messages"],
+                "max_tokens": 64,
+                "enable_thinking": False,
+            }
+            return params
+
+    _patch_openai_image_probe_thinking(_TopLevelSwitchClient)
+    client = _TopLevelSwitchClient()
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    assert "enable_thinking" not in params
+    assert "extra_body" not in params
+    assert params["max_tokens"] == 256
+
+
+def test_image_probe_keeps_non_switch_extra_body_keys():
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        extra_body={
+            "thinking": {"type": "disabled"},
+            "enable_thinking": False,
+            "reasoning": {"enabled": False},
+            "user_field": "keep-me",
+        },
+    )
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    assert params.get("extra_body") == {"user_field": "keep-me"}
+
+
+def test_image_probe_never_narrows_a_larger_budget():
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _IMAGE_PROBE_WIDE_MAX_TOKENS,
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        max_tokens=1024,
+    )
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    assert params["max_tokens"] == 1024
+    assert 1024 > _IMAGE_PROBE_WIDE_MAX_TOKENS
 
 
 def test_image_probe_capability_lookup_failure_keeps_core_behavior(monkeypatch):
