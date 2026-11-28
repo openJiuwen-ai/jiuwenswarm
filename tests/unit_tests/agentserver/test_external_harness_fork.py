@@ -610,8 +610,25 @@ async def test_a_claude_fork_no_copy_is_bound_to_is_removed(
         await external_harness_helpers.fork_external_harness_session("source", "target")
 
     target_project = projects / project_key_for_directory((tmp_path / "target-work").resolve())
-    assert list(target_project.glob("*.jsonl")) == []
+    assert not target_project.exists()
     assert (projects / project_key_for_directory(source_cwd) / f"{source_id}.jsonl").is_file()
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_outside_its_project_is_read_only_when_one_project_has_it(
+    tmp_path: Path,
+) -> None:
+    store = external_harness_helpers._ClaudeProjectFiles(tmp_path, "target")
+    key = {"project_key": "renamed", "session_id": "s"}
+    (tmp_path / "long-a").mkdir()
+    (tmp_path / "long-a" / "s.jsonl").write_text('{"uuid": "a"}\n')
+
+    assert await store.load(key) == [{"uuid": "a"}]
+
+    (tmp_path / "long-b").mkdir()
+    (tmp_path / "long-b" / "s.jsonl").write_text('{"uuid": "b"}\n')
+    with pytest.raises(LookupError, match="s.jsonl is in several projects"):
+        await store.load(key)
 
 
 @pytest.mark.asyncio

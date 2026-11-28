@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -389,9 +390,17 @@ class _ClaudeProjectFiles:
         name = f"{key['session_id']}.jsonl"
         path = self._projects / key["project_key"] / name
         if not path.is_file():
-            path = next(self._projects.glob(f"*/{name}"), None)
-            if path is None:
+            # A transcript whose folder name differs from project_key_for_directory
+            # (a long path) is found by session id in any project, if only one has it.
+            found = sorted(self._projects.glob(f"*/{name}"))
+            if not found:
                 return None
+            if len(found) > 1:
+                raise LookupError(
+                    f"Claude Code transcript {name} is in several projects: "
+                    + ", ".join(str(match.parent) for match in found)
+                )
+            path = found[0]
         entries: list[dict[str, Any]] = []
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
@@ -504,6 +513,9 @@ async def _discard_cli_fork(
 
             transcript = _claude_projects_dir(env) / project_key_for_directory(target_cwd) / f"{forked}.jsonl"
             await asyncio.to_thread(transcript.unlink, missing_ok=True)
+            # The project folder goes too when the fork was the only file in it.
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(transcript.parent.rmdir)
             return
         from openai_codex import AsyncCodex, CodexConfig
 
