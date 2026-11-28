@@ -68,6 +68,18 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         # launcher 后裸词参数不是路径，无 wrapper 时正常放行
         "timeout 10 npm run build",
         "env X=1 npm run build",
+        # PowerShell `sl` 是 Set-Location 别名：沙箱内切换后相对路径仍应放行
+        "sl sub; type ../inside.txt",
+        # POSIX 虚拟路径（与 SDK 基类豁免一致）不承载用户数据
+        "echo hi > /dev/null",
+        "cmd 2>/dev/null",
+        "cat /proc/cpuinfo",
+        "head -c 16 /dev/urandom > key.bin",
+        # 值 flag + 沙箱内命令串
+        "powershell -NoProfile -Command \"Get-Content inside.txt\"",
+        "powershell -EP Bypass -Command \"Get-Content inside.txt\"",
+        # 尾随 token 但引号参数无越界路径
+        "bash -c \"cat inside.txt\" sh",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -133,6 +145,34 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         # launcher 带裸词参数（env X=1 / timeout 10）时 wrapper 仍要展开
         "env X=1 powershell -Command \"Get-Content ..\\secret.txt\"",
         "timeout 10 cmd /c \"type ..\\secret.txt\"",
+        # 值-flag 链断裂与缩写（-ExecutionPolicy 与 -NoProfile 顺序无关）
+        "powershell -ExecutionPolicy Bypass -NoProfile -Command "
+        "\"Get-Content ..\\secret.txt\"",
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+        "\"Get-Content ..\\secret.txt\"",
+        "powershell -EP Bypass -Command \"Get-Content ..\\secret.txt\"",
+        "powershell -ExecutionPolicy:Bypass -Command \"Get-Content ..\\secret.txt\"",
+        "powershell -comm \"Get-Content ..\\secret.txt\"",
+        # 引号包裹的 -EncodedCommand 同样无法静态解析
+        "powershell \"-enc\" ZgBvAG8A",
+        "powershell \"-EncodedCommand\" ZgBvAG8A",
+        # 尾随 token 顶替 script 槽位（bash $0 / PS -Raw）
+        "bash -c \"cat ../secret.txt\" sh",
+        "bash -lc \"cat ../secret.txt\" sh",
+        "powershell -Command \"Get-Content ..\\secret.txt\" -Raw",
+        # 花括号组里的 cd（bash 不开子 shell，运行时 cd 生效）
+        "cd sub && { cd .. ; } && type ../secret.txt",
+        # 括号内 cd 的作用域平台语义不确定（POSIX 子 shell / cmd 分组）
+        "(cd sub) && type ..\\secret.txt",
+        # cmd 单引号内 && 照样是分隔符（cmd 不认单引号）
+        "echo 'a&&type ..\\secret.txt&&rem '",
+        # 赋值 + 裸变量引用（值是路径形态时按路径校验）
+        "X=../secret.txt; cat $X",
+        "cat ${NOPE:-../secret.txt}",
+        # 列表外的 shell（dash/ksh/busybox）同样展开 wrapper
+        "dash -c \"cat ../secret.txt\"",
+        "ksh -c \"cat ../secret.txt\"",
+        "busybox sh -c \"cat ../secret.txt\"",
     ],
 )
 def test_paths_outside_sandbox_are_rejected(
@@ -232,3 +272,107 @@ def test_install_is_idempotent() -> None:
     install_local_shell_sandbox_guard()
     assert first is True
     assert shell_sandbox_guard._INSTALLED is True
+
+
+def test_virtual_path_with_parent_escape_is_rejected(sandbox: Path) -> None:
+    # /dev 前缀 + 父级逃逸不享受虚拟路径豁免
+    assert _check(sandbox, "cat /dev/../etc/passwd") is not None
+
+
+def test_explicit_environment_override_is_visible_to_check(tmp_path: Path) -> None:
+    """execute_cmd(environment=...) 的覆盖必须对静态校验可见。"""
+    from openjiuwen.core.sys_operation import (
+        LocalWorkConfig,
+        OperationMode,
+        SysOperation,
+        SysOperationCard,
+    )
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
+
+    install_local_shell_sandbox_guard()
+    card = SysOperationCard(
+        id="jw88_guard_env_test",
+        mode=OperationMode.LOCAL,
+        work_config=LocalWorkConfig(
+            shell_allowlist=None,
+            sandbox_root=[str(workspace)],
+            restrict_to_sandbox=True,
+        ),
+    )
+    shell = SysOperation(card).shell()
+
+    escaped = asyncio.run(
+        shell.execute_cmd(
+            "type %JW_TGT%",
+            cwd=str(workspace),
+            environment={"JW_TGT": "..\secret.txt"},
+        )
+    )
+    assert escaped.code != 0
+    assert "Access denied" in (escaped.message or "")
+
+    inside = asyncio.run(
+        shell.execute_cmd(
+            "type %JW_TGT%",
+            cwd=str(workspace),
+            environment={"JW_TGT": "inside.txt"},
+        )
+    )
+    assert inside.code == 0
+
+
+async def _drain_stream(shell, command: str, cwd: str, environment: dict[str, str]):
+    chunks: list[str] = []
+    async for chunk in shell.execute_cmd_stream(
+        command, cwd=cwd, environment=environment
+    ):
+        chunks.append(
+            chunk if isinstance(chunk, str) else getattr(chunk, "text", str(chunk))
+        )
+    return "".join(chunks)
+
+
+def test_stream_environment_override_is_visible_to_check(tmp_path: Path) -> None:
+    """execute_cmd_stream(environment=...) 的覆盖同样必须对静态校验可见。"""
+    from openjiuwen.core.sys_operation import (
+        LocalWorkConfig,
+        OperationMode,
+        SysOperation,
+        SysOperationCard,
+    )
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
+
+    install_local_shell_sandbox_guard()
+    card = SysOperationCard(
+        id="jw88_guard_env_stream_test",
+        mode=OperationMode.LOCAL,
+        work_config=LocalWorkConfig(
+            shell_allowlist=None,
+            sandbox_root=[str(workspace)],
+            restrict_to_sandbox=True,
+        ),
+    )
+    shell = SysOperation(card).shell()
+
+    async def _run(environment: dict[str, str]) -> str:
+        try:
+            return await _drain_stream(
+                shell, "type %JW_TGT%", str(workspace), environment
+            )
+        except Exception as exc:  # 校验拒绝时按 SDK 形态抛出/返回错误
+            return str(exc)
+
+    escaped = asyncio.run(_run({"JW_TGT": "..\secret.txt"}))
+    assert "Access denied" in escaped, escaped
+    # 拒绝消息会回显路径，真正的校验是命令未被执行、文件内容未泄出
+    assert "JW88" not in escaped and "code=0" not in escaped, escaped
+
+    inside = asyncio.run(_run({"JW_TGT": "inside.txt"}))
+    # 沙箱内无该文件是正常的（我们没建 inside.txt），关键是未被 Access denied
+    assert "Access denied" not in inside, inside

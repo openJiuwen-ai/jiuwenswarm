@@ -22,6 +22,7 @@ AppContainer、POSIX namespace/chroot）。
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import re
@@ -37,12 +38,13 @@ _INSTALLED = False
 
 # 同一命令串内的目录切换命令（Windows cmd / PowerShell / POSIX）
 _CD_COMMANDS = re.compile(
-    r"(?i)^(cd|chdir|pushd|popd|set-location)(?P<inline>.*)$"
+    r"(?i)^(cd|chdir|pushd|popd|set-location|sl)(?P<inline>.*)$"
 )
 _LAUNCHER = r"(?:start(?:\.exe)?|call|xargs|env|timeout|nohup|sudo|exec|command)"
 _WRAPPER_SHELL = (
     r"(?P<shell>powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|"
-    r"bash(?:\.exe)?|sh(?:\.exe)?|zsh)"
+    r"bash(?:\.exe)?|sh(?:\.exe)?|zsh|dash(?:\.exe)?|ksh(?:\.exe)?|"
+    r"tcsh(?:\.exe)?|csh(?:\.exe)?|fish(?:\.exe)?|busybox(?:\.exe)?)"
 )
 _WRAPPER_SCRIPT = re.compile(
     rf"""(?isx)
@@ -62,16 +64,24 @@ _WRAPPER_SCRIPT = re.compile(
     """
 )
 # PowerShell 参数允许无歧义前缀：-EncodedCommand 可写成 -en/-enc/...（-e 与
-# -ExecutionPolicy 歧义，PowerShell 不接受）。
+# -ExecutionPolicy 歧义，PowerShell 不接受）。flag 可被引号包裹或带 :/= 粘连值。
 _PS_ENCODED_COMMAND = re.compile(
-    r"(?i)(?:powershell|pwsh)(?:\.exe)?[^\r\n]*?\s-"
-    r"(?:en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|"
-    r"encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?=\s|:|$)"
+    r"""(?ix)(?:powershell|pwsh)(?:\.exe)?
+    [^\r\n]*?\s["']?                               # flag 前可带引号
+    (?:-|/)                                         # flag 引导符（/ 别名）
+    (?:en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|
+       encodedcomm|encodedcomma|encodedcomman|encodedcommand)
+    ["']?                                           # flag 后可带引号
+    (?=[\s:=]|$)"""
 )
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)")
 _BACKTICK_SUBSTITUTION = re.compile(r"`([^`]*)`")
 _REDIRECTION_PREFIX = re.compile(r"^[0-9&]?>>?")
 _WINDOWS_SHORT_FLAG = re.compile(r"/[A-Za-z][\w-]*")
+# bash/POSIX 赋值（`X=../x`、`set X=..`）：赋值形态 token，值是路径时按路径校验
+_ASSIGNMENT_TOKEN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
+# bash 带默认值的参数展开 `${VAR:-word}`/`${VAR:=word}` 等
+_BASH_DEFAULT_EXPANSION = re.compile(r"\$\{(\w+):[-+?](.*?)\}", re.DOTALL)
 
 _CMD_ENV = re.compile(r"%([^%]+)%")
 # cmd 批处理动态变量（%~dp0 等）与 for 引用（%f）：交互命令行里不展开、
@@ -188,6 +198,8 @@ def _expand_vars(text: str, env: dict[str, str], cwd: Path) -> tuple[str, bool]:
 
     返回 ``(展开结果, 是否存在无法解析的变量)``。规则保守：命令里引用了未知
     变量时由调用方决定是否拒绝（路径形态的 token 直接拒绝）。
+    ``${VAR:-word}``/``${VAR:=word}`` 带默认值的展开里，默认词按字面量
+    校验（无法判断运行时 VAR 是否已设置时，两个分支都要在沙箱内）。
     """
     unresolved = False
 
@@ -199,9 +211,18 @@ def _expand_vars(text: str, env: dict[str, str], cwd: Path) -> tuple[str, bool]:
             return match.group(0)
         return value
 
+    def _replace_default(match: re.Match[str]) -> str:
+        nonlocal unresolved
+        value = _lookup_var(match.group(1), env, cwd)
+        if value is not None:
+            return value
+        # 变量未设置：默认词替换进去（unresolved 不置位——默认词就是结果）
+        return match.group(2)
+
     text = _PS_ENV.sub(_replace, text)
     text = _BASH_BRACE_ENV.sub(_replace, text)
     text = _BASH_ENV.sub(_replace, text)
+    text = _BASH_DEFAULT_EXPANSION.sub(_replace_default, text)
     text = _CMD_ENV.sub(_replace, text)
     return text, unresolved
 
@@ -220,7 +241,13 @@ def _looks_like_path(token: str) -> bool:
 
 
 def _split_segments(command: str) -> list[str]:
-    """按命令分隔符切段（引号内的分隔符不切）。"""
+    """按命令分隔符切段（引号内的分隔符不切）。
+
+    cmd.exe 不认单引号（引号只有双引号一种），Windows 上单引号内的
+    ``&&``/``&`` 照样是分隔符——nt 平台对单引号内容也保守切分，
+    防止 ``echo 'a&&type ..\\x&&rem '`` 借"单引号区"走私。
+    """
+    treat_single_quote = os.name != "nt"
     segments: list[str] = []
     buffer: list[str] = []
     quote: str | None = None
@@ -233,7 +260,12 @@ def _split_segments(command: str) -> list[str]:
                 quote = None
             index += 1
             continue
-        if char in ("'", '"'):
+        if char == '"':
+            quote = char
+            buffer.append(char)
+            index += 1
+            continue
+        if char == "'" and treat_single_quote:
             quote = char
             buffer.append(char)
             index += 1
@@ -330,11 +362,27 @@ def _expand_user(piece: str) -> Path:
     return Path(piece).expanduser()
 
 
+# POSIX 虚拟/系统路径豁免（与 SDK 基类 _extract_abs_paths 的豁免一致）：
+# /dev/null 重定向、/proc/* 读取是 shell 最高频惯用语，不承载用户数据
+_VIRTUAL_PATH_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+
+def _is_virtual_path(piece: str) -> bool:
+    normalized = piece.strip().strip("\"'")
+    if any(normalized.startswith(prefix) for prefix in _VIRTUAL_PATH_PREFIXES):
+        # /dev/../etc 这类"虚拟前缀+父级逃逸"不豁免：只放行纯虚拟子树
+        return not _contains_parent_component(normalized)
+    return False
+
+
 def _resolve_piece(
     piece: str, cwd: Path, roots: list[Path]
 ) -> str | None:
     piece = piece.strip().strip("\"'")
     if not piece:
+        return None
+    if _is_virtual_path(piece):
+        # /dev/null、/proc/cpuinfo 等虚拟路径：非数据文件，放行
         return None
     try:
         path = _expand_user(piece)
@@ -364,6 +412,17 @@ def _check_token(
             f"command references dynamic batch variable {token!r} that "
             "cannot be resolved inside the sandbox"
         )
+    assignment = _ASSIGNMENT_TOKEN.match(token.strip().strip("\"'"))
+    if assignment and _looks_like_path(assignment.group(2)):
+        # `X=../secret.txt; cat $X` / `set X=..\x & type %X%`：赋值的值是
+        # 路径形态。后续裸变量引用按不透明值放行会漏判，这里把赋值值
+        # 本身按路径校验（值在沙箱内则赋值无害，越界则拒绝）
+        value = assignment.group(2).strip().strip("\"'")
+        if value:
+            error = _resolve_piece(value, cwd, roots)
+            if error:
+                return error
+            return None
     expanded, unresolved = _expand_vars(token, env, cwd)
     if unresolved:
         if _VAR_ONLY.fullmatch(token.strip().strip("\"'")):
@@ -399,15 +458,23 @@ def _apply_cd(
     tokens: list[str], cwd: Path, roots: list[Path], env: dict[str, str]
 ) -> tuple[str | None, Path | None]:
     """跟踪段内 cd/Set-Location/pushd；返回 (错误, 新 cwd)。"""
-    match = _CD_COMMANDS.match(tokens[0])
-    if not match:
+    cd_index = next(
+        (
+            index
+            for index, token in enumerate(tokens)
+            if _CD_COMMANDS.match(token) is not None
+        ),
+        None,
+    )
+    if cd_index is None:
         return None, cwd
+    match = _CD_COMMANDS.match(tokens[cd_index])
     inline = match.group("inline") or ""
     if inline and inline[0] not in "\\/.":
         # 前缀相同但不是目录命令，如 "cdrom" 之类
         return None, cwd
     command = match.group(1).lower()
-    args = ([inline] if inline else []) + tokens[1:]
+    args = ([inline] if inline else []) + tokens[cd_index + 1:]
     if command == "popd":
         # 目录栈目标无法静态确定
         return None, None
@@ -462,6 +529,26 @@ _WRAPPER_VALUE_FLAGS = frozenset(
 )
 # 指示"其后是内嵌命令串"的 flag
 _WRAPPER_COMMAND_FLAGS = frozenset({"-command", "-c", "/c", "-lc", "-ic"})
+# 无值开关 flag：夹在值 flag 后面时随值一起剥掉（-NoProfile 等）
+_WRAPPER_SWITCH_FLAGS = frozenset(
+    {
+        "-noprofile",
+        "-noninteractive",
+        "-nologo",
+        "-noexit",
+        "-noheader",
+        "-sta",
+        "-mta",
+        "-n",
+        "/d",
+        "/s",
+        "/q",
+        "/e",
+        "/v",
+        "/k",
+        "/i",
+    }
+)
 # 值形态（PowerShell ExecutionPolicy 等），用于识别 script 首词是否为值
 _WRAPPER_VALUE_WORDS = frozenset(
     {
@@ -485,6 +572,47 @@ _WRAPPER_VALUE_WORDS = frozenset(
 )
 
 
+def _normalize_wrapper_flag(word: str) -> str:
+    """归一 wrapper flag：去引号、去 ``=`` 粘连值、容忍前缀缩写。
+
+    PowerShell/cmd 允许无歧义前缀（``-comm`` → ``-Command``）、
+    ``-flag:value``/``-flag=value`` 粘连，以及 PowerShell 取首字母+大写
+    字母的缩写（``-EP`` → ``-ExecutionPolicy``）。
+    """
+    flag = word.strip().strip("\"'").lower()
+    if not flag.startswith("-") and not flag.startswith("/"):
+        return flag
+    body = flag.lstrip("-/").split(":", 1)[0].split("=", 1)[0]
+    if not body:
+        return flag
+    for known in (
+        _WRAPPER_VALUE_FLAGS
+        | _WRAPPER_COMMAND_FLAGS
+        | _WRAPPER_SWITCH_FLAGS
+    ):
+        full = known.lstrip("-/")
+        if full.startswith(body):
+            return known
+        # PowerShell 缩写：body 的首字符与 known 相同，其余字符按序是
+        # known 的大写字段子序列（EP → e**P**ecutionpolicy 的 E 与 P）
+        if body[0] == full[0] and len(body) > 1 and _is_abbrev(body, full):
+            return known
+    return flag
+
+
+def _is_abbrev(abbrev: str, full: str) -> bool:
+    """判断 abbrev 是否是 full 的首字母+任意字符子序列缩写。"""
+    if len(abbrev) >= len(full):
+        return False
+    pos = 0
+    for char in abbrev[1:]:
+        index = full.find(char, pos + 1)
+        if index < 0:
+            return False
+        pos = index
+    return True
+
+
 def _strip_wrapper_value_args(args_prefix: str, script: str) -> str:
     """剥掉 script 开头残留的"flag 值"词（`-ExecutionPolicy Bypass`）。
 
@@ -492,21 +620,45 @@ def _strip_wrapper_value_args(args_prefix: str, script: str) -> str:
     值（如 ``Bypass``）会落到 script 首词。这些值不是命令的一部分，必须
     剥掉，否则真正的命令串（含越界路径）会被引号包裹成单个"文件名"而
     漏判（路径中的 ``..`` 混在带空格的"文件名"里，normpath 不展开）。
+
+    归一化兼容缩写（``-EP``/``-comm``）与 ``-flag:value``/``-flag=value``
+    粘连；``-NoProfile`` 这类开关 flag 夹在值 flag 后面时也从 args 段
+    继续剥除。
     """
-    arg_words = args_prefix.split()
+    arg_words = [_normalize_wrapper_flag(word) for word in args_prefix.split()]
     script_words = script.split()
     while arg_words and script_words:
-        flag = arg_words[-1].lower()
+        flag = arg_words[-1]
         if flag not in _WRAPPER_VALUE_FLAGS:
             break
         # args 尾是"自带值"的 flag：script 首词即它的值，剥掉
         script_words = script_words[1:]
         arg_words = arg_words[:-1]
-    # 剥掉值后可能露出残留的命令 flag（`-Command`/`-c`//`c`）：
-    # 它后面才是真正的脚本串
-    while script_words and script_words[0].lower() in _WRAPPER_COMMAND_FLAGS:
-        script_words = script_words[1:]
+    # 剥掉值后 script 里可能残留开关 flag（-NoProfile）与命令 flag
+    # （-Command/-c//c）：它们后面才是真正的脚本串
+    while script_words:
+        flag = _normalize_wrapper_flag(script_words[0])
+        if (
+            flag in _WRAPPER_VALUE_FLAGS
+            and len(script_words) > 1
+            and _normalize_wrapper_flag(script_words[1]) in _WRAPPER_VALUE_FLAGS
+        ):
+            # 连续的值 flag + 值（`-EP Bypass` 缩写形态落到 script 里）
+            script_words = script_words[2:]
+            continue
+        if flag in _WRAPPER_COMMAND_FLAGS or flag in _WRAPPER_SWITCH_FLAGS:
+            script_words = script_words[1:]
+            continue
+        break
     return " ".join(script_words)
+
+
+_PARENT_COMPONENT = re.compile(r"(?:^|[^A-Za-z0-9_])(\.\.[/\\]|\.\.$)")
+
+
+def _contains_parent_component(text: str) -> bool:
+    """文本里是否含独立 ``..`` 路径组件（前后是边界，不是文件名中段）。"""
+    return _PARENT_COMPONENT.search(text) is not None
 
 
 def _check_wrapped_script(
@@ -547,6 +699,16 @@ def _check_wrapped_script(
     if match.group("shell").lower().startswith(("powershell", "pwsh")):
         # PowerShell 反引号转义（`.→.`、`..→..）会遮蔽相对路径，先剥再校验
         script = _strip_ps_escapes(script)
+    # args 里被引号包裹的"参数"可能是真正的内嵌脚本（贪婪回溯后 script 只
+    # 剩尾随词），把引号参数一并递归校验，避免尾随 token 顶替 script 槽位
+    for quoted_arg in re.findall(r'"[^"]*"|\'[^\']*\'', args_prefix):
+        inner = quoted_arg[1:-1]
+        if _contains_parent_component(inner):
+            inner_error = check_command_paths(
+                inner, cwd, roots, env, depth=depth + 1
+            )
+            if inner_error:
+                return inner_error
     return check_command_paths(script, cwd, roots, env, depth=depth + 1)
 
 
@@ -569,6 +731,14 @@ def check_command_paths(
     if depth > 4:
         return "shell command nesting is too deep to verify inside the sandbox"
     command = _strip_cmd_escapes(command)
+    # 括号分组里的 cd 在 POSIX 是子 shell（不改变外层目录）、在 cmd 是普通
+    # 分组（改变目录），作用域平台语义不确定——命令串里出现"括号内 cd"时，
+    # 其后段的相对路径无法可靠判定，整条命令 fail-closed 拒绝
+    if re.search(r"\(\s*(?:cd|chdir|pushd|set-location)\b", command, re.IGNORECASE):
+        return (
+            "shell command changes working directory inside a grouping "
+            "whose scope cannot be verified inside the sandbox"
+        )
     environment = env if env is not None else _environment_view()
     try:
         current: Path | None = Path(os.path.normpath(str(cwd))).resolve(strict=False)
@@ -598,6 +768,16 @@ def check_command_paths(
                     return sub_error
 
         cd_match = _CD_COMMANDS.match(tokens[0])
+        if cd_match is None:
+            # 花括号组/控制关键字后可能藏着未被段首识别的 cd：
+            # `{ cd ..; }`、`if cd ..; then`、`while cd ..; do`
+            for index, token in enumerate(tokens):
+                if index == 0:
+                    continue
+                inner_match = _CD_COMMANDS.match(token)
+                if inner_match is not None:
+                    cd_match = inner_match
+                    break
         is_cd = cd_match is not None and (
             not cd_match.group("inline") or cd_match.group("inline")[0] in "\\/."
         )
@@ -628,6 +808,61 @@ def check_command_paths(
 class HardenedLocalShellOperation(ShellOperation):
     """LOCAL shell：在 SDK 绝对路径校验之外补齐相对路径/变量/命令内 cd。"""
 
+    # 本次调用显式传入的 environment（execute_cmd 家族入口暂存，供静态
+    # 校验展开变量用；并发调用各自绑定独立 token，互不串扰）
+    _explicit_environment: contextvars.ContextVar[dict[str, str | None] | None] = (
+        contextvars.ContextVar("jw88_explicit_env", default=None)
+    )
+
+    def _sandbox_environment(self) -> dict[str, str]:
+        """取本工具调用实际生效的环境（含 execution_environment 覆盖）。
+
+        静态校验必须按命令执行时看到的变量值展开：``execute_cmd(environment=...)``
+        的覆盖在 SDK 里由 ``execution_environment_overlay()`` 求值，与命令
+        执行用的是同一层，这里取同样的合并结果，避免"分析用 os.environ、
+        执行用覆盖值"的不一致造成漏判或误拒。
+        """
+        try:
+            from openjiuwen.core.sys_operation.execution_environment import (
+                execution_environment_overlay,
+            )
+            from openjiuwen.core.sys_operation.local.utils import OperationUtils
+
+            explicit = self._explicit_environment.get()
+            overlay = execution_environment_overlay(explicit)
+            merged = OperationUtils.prepare_environment(overlay)
+            return {str(key): str(value) for key, value in merged.items()}
+        except Exception:  # noqa: BLE001 - 取不到覆盖环境时退回宿主环境
+            logger.debug("sandbox env overlay unavailable; using host env")
+            return _environment_view()
+
+    async def _checked_execute(self, method, command, **kwargs):
+        """暂存显式 environment 后执行，保证静态校验看到同一份覆盖。"""
+        token = self._explicit_environment.set(kwargs.get("environment"))
+        try:
+            return await method(command, **kwargs)
+        finally:
+            self._explicit_environment.reset(token)
+
+    async def execute_cmd(self, command: str, **kwargs):  # noqa: D401
+        return await self._checked_execute(super().execute_cmd, command, **kwargs)
+
+    async def execute_cmd_stream(self, command: str, **kwargs):  # noqa: D401
+        # 生成器体内才设置 token：super() 的校验发生在首次迭代时
+        token = self._explicit_environment.set(kwargs.get("environment"))
+        try:
+            async for chunk in super().execute_cmd_stream(command, **kwargs):
+                yield chunk
+        finally:
+            self._explicit_environment.reset(token)
+
+    async def execute_cmd_background(self, command: str, **kwargs):  # noqa: D401
+        token = self._explicit_environment.set(kwargs.get("environment"))
+        try:
+            return await super().execute_cmd_background(command, **kwargs)
+        finally:
+            self._explicit_environment.reset(token)
+
     def _check_shell_sandbox(  # noqa: D401
         self, command: str, actual_cwd: Path
     ) -> str | None:
@@ -638,7 +873,9 @@ class HardenedLocalShellOperation(ShellOperation):
         if not roots:
             return None
         try:
-            return check_command_paths(command, actual_cwd, roots)
+            return check_command_paths(
+                command, actual_cwd, roots, env=self._sandbox_environment()
+            )
         except Exception:  # noqa: BLE001 - 分析失败必须拒绝，不能放行
             logger.warning(
                 "shell sandbox path analysis failed; command denied", exc_info=True
