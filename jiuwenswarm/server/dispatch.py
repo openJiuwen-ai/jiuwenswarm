@@ -91,6 +91,7 @@ from jiuwenswarm.server.handlers.ops import (
     handle_proactive_tick,
 )
 from jiuwenswarm.server.handlers.permissions import handle_permissions_config
+from jiuwenswarm.server.handlers.rns import handle_rns_request
 from jiuwenswarm.server.handlers.sandbox import handle_command_sandbox
 from jiuwenswarm.server.handlers.schedule import handle_schedule_request
 from jiuwenswarm.server.handlers.skills import handle_skills_request
@@ -190,6 +191,9 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.COMMAND_MODEL: handle_command_model,
     ReqMethod.COMMAND_RESUME: handle_command_resume,
     ReqMethod.COMMAND_SESSION: handle_command_session,
+    ReqMethod.RNS_LIST: handle_rns_request,
+    ReqMethod.RNS_RESTORE: handle_rns_request,
+    ReqMethod.RNS_STATUS: handle_rns_request,
     ReqMethod.COMMAND_STATUS: handle_command_status,
     ReqMethod.COMMAND_SANDBOX: handle_command_sandbox,
     ReqMethod.COMMAND_MCP: handle_command_mcp,

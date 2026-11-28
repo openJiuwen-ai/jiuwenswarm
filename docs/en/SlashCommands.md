@@ -456,6 +456,12 @@ These commands are registered and parsed by the TUI, then forwarded as slash tex
   - `/rewind` — Interactive turn selection and restore mode confirmation
   - `/rewind 2` — Directly rewind to before turn 2
 
+### `/rns` (AgentNS File Rollback)
+
+Use `/rns` in a single-agent Linux TUI session to select an AgentNS checkpoint and confirm recovery of workspace changes made during a new user turn by the built-in file tools or foreground local Bash. Conversation history is retained. Writes made after execution resumes from a tool-permission prompt are outside the current capture scope.
+
+The default Gateway WebSocket and a compatible AgentNS runtime are required. Wait for the session to finish its task first. Run `/rns` again to check a running restore or select **View the last restore result** (`查看上次恢复结果`).
+
 ### `/memory` (Memory Management)
 
 - Alias: `/mem`.

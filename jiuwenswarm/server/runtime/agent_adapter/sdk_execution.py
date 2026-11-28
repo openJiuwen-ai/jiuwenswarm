@@ -184,10 +184,15 @@ class SDKExecutionDriver:
                     or getattr(owner, "_session_instance_mode", "agent")
                 ),
             )
+            dispatch_inputs = owner._permission_inputs_for_dispatch(request, inputs, mode)
+            if request.channel_id == "tui" and owner._is_host_permission_update_input(request):
+                workspace = owner.get_session_workspace_paths(request.session_id)
+                if workspace is not None and not workspace.is_projectless:
+                    dispatch_inputs = {**dispatch_inputs, "capture_execution": True}
             dispatched = await owner._send_input_with_permission_resume_guard(
                 SendInputRequest(
                     request_id=request.request_id,
-                    inputs=owner._permission_inputs_for_dispatch(request, inputs, mode),
+                    inputs=dispatch_inputs,
                     mode=mode,
                 )
             )
