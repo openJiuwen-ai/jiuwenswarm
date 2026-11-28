@@ -42,6 +42,16 @@ def is_metadata(path: str) -> bool:
     return path.startswith(TEMPLATE_PREFIXES) and path.endswith(('.yml', '.yaml'))
 
 
+def matches_metadata(path: str, metadata: dict) -> bool:
+    if path in metadata.get('files', []):
+        return True
+    suffixes_by_prefix = metadata.get('suffixes_by_prefix', {})
+    return any(
+        path.startswith(prefix) and path.endswith(tuple(suffixes))
+        for prefix, suffixes in suffixes_by_prefix.items()
+    )
+
+
 def select(base_ref: str) -> list[str]:
     if not base_ref:
         return fallback('UT_BASE_SHA is missing')
@@ -63,6 +73,7 @@ def select(base_ref: str) -> list[str]:
         return fallback('baseline test list is empty or invalid')
 
     features = rules['features']
+    metadata = rules.get('metadata', {})
     direct = set()
     affected = set()
     groups = set()
@@ -71,7 +82,7 @@ def select(base_ref: str) -> list[str]:
         candidate = Path(path)
         if matches(path, rules['full_run']) or candidate.name == 'conftest.py':
             return fallback(f'shared file changed: {path!r}')
-        if is_metadata(path):
+        if is_metadata(path) or matches_metadata(path, metadata):
             continue
 
         if path.startswith('tests/'):
