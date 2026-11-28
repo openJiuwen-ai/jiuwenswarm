@@ -18,6 +18,7 @@ from jiuwenswarm.channels.web.app_web import (
     _SpaStaticHandler,
     _canonicalize_legacy_path,
 )
+from jiuwenswarm.common import paths as common_paths
 
 
 @pytest.mark.parametrize(
@@ -258,3 +259,140 @@ def test_dotdot_path_is_not_rewritten(_web_server: int) -> None:
         f"/file-api/file-content?path={quote('agent/../logs/agent/no.log')}",
     )
     assert status == 404
+
+
+def test_legacy_log_request_survives_post_startup_log_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """web 先于 agent 主进程的日志吸收迁移启动时，日志请求不得 403。
+
+    桌面端现实时序：web 进程先拉起，此时 ``profile/agent/.logs`` 有老数据、
+    ``logs/agent`` 还没有 → 启动期快照固化在 ``.logs``；随后 agent 主进程
+    把数据吸收进 ``logs/agent`` 并把 ``.logs`` 换成兼容链。此后
+    ``agent/.logs`` 请求改写落点 resolve 穿链落到新桶——白名单只认快照
+    字面会把这个时序窗口内的日志请求全部拒成 403（Issue #7394 症状重现，
+    直到 web 进程重启）。白名单必须覆盖快照与两个候选落点。
+    """
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+
+    # 启动期：链建不出来、数据只在 profile/agent/.logs → 快照固化在 .logs
+    dot_logs = tmp_path / "profile" / "agent" / ".logs"
+    dot_logs.mkdir(parents=True)
+    (dot_logs / "ws-dev.log").write_text("ws dev log\n", encoding="utf-8")
+    startup_logs_root = app_web._effective_logs_dir().resolve()
+    assert startup_logs_root == dot_logs.resolve()
+
+    # agent 主进程随后执行日志吸收迁移：老数据搬空，老位置换成指回新桶的
+    # 兼容链（POSIX 符号链接 / Windows 无软链特权时目录联接，与真实迁移同构）
+    (dot_logs / "ws-dev.log").unlink()
+    dot_logs.rmdir()
+    common_paths._ensure_log_compat_symlinks(tmp_path)
+    assert app_web._is_log_link(dot_logs)
+
+    # 迁移后新桶里有数据（链落点侧）
+    (tmp_path / "logs" / "agent" / "ws-dev.log").write_text(
+        "ws dev log\n", encoding="utf-8"
+    )
+
+    class Handler(_SpaStaticHandler):
+        project_root = tmp_path
+        workspace_root = (tmp_path / "profile" / "agent").resolve()
+        agent_teams_root = tmp_path / "agent-teams"
+        # main() 启动期固化的快照：迁移完成后不重算
+        logs_root = startup_logs_root
+        auto_harness_root = tmp_path / "auto-harness"
+        organizations_root = tmp_path / ".organizations"
+        projectless_tasks_root = tmp_path / "tasks"
+        api_target = ""
+        ws_target = ""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        status, body = _get(
+            server.server_port,
+            f"/file-api/file-content?path={quote('agent/.logs/ws-dev.log')}"
+            "&tail_bytes=65536",
+        )
+        assert status == 200
+        assert "ws dev log" in body
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+        for link in (
+            dot_logs,
+            tmp_path / "profile" / "agent" / "process_cli_logs",
+            tmp_path / "logs" / "logs",
+        ):
+            if common_paths._is_migration_link(link):
+                common_paths._remove_compat_link(link)
+
+
+def test_canonicalize_legacy_log_path_falls_back_when_startup_logs_root_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """快照目录被启动后的迁移搬空且链建不出来时，改写按实际落点回退。
+
+    日志吸收迁移把 ``.logs`` 搬空、兼容链建不出来（Windows 无软链特权且
+    junction 失败）时，固化的 logs_root 指向不存在的目录——改写落点若
+    继续按快照字面会一直读到不存在的路径；此时回退请求期
+    ``_effective_logs_dir()``（数据已进 ``logs/agent`` 新桶，白名单对新桶
+    放行）。
+    """
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+
+    # 启动期快照：数据在 .logs → logs_root 固化在 .logs 一侧
+    dot_logs = tmp_path / "profile" / "agent" / ".logs"
+    dot_logs.mkdir(parents=True)
+    (dot_logs / "ws-dev.log").write_text("log", encoding="utf-8")
+    startup_logs_root = dot_logs.resolve()
+
+    # 快照有效（.logs 仍是真实目录）→ 改写落点与快照同源
+    assert (
+        _canonicalize_legacy_path(
+            "agent/.logs/ws-dev.log", tmp_path, startup_logs_root
+        )
+        == "profile/agent/.logs/ws-dev.log"
+    )
+
+    # 启动后迁移把数据搬进新桶、链建不出来（.logs 目录消失）
+    (dot_logs / "ws-dev.log").unlink()
+    dot_logs.rmdir()
+    bucket = tmp_path / "logs" / "agent"
+    bucket.mkdir(parents=True)
+    (bucket / "ws-dev.log").write_text("log", encoding="utf-8")
+
+    assert (
+        _canonicalize_legacy_path(
+            "agent/.logs/ws-dev.log", tmp_path, startup_logs_root
+        )
+        == "logs/agent/ws-dev.log"
+    )
+
+
+def test_log_bucket_direct_read_allowed_and_core_logs_stay_forbidden(
+    _web_server: int, tmp_path: Path
+) -> None:
+    """白名单日志根扩到候选落点，但不放开整个 logs 桶。
+
+    ``logs/agent`` 是日志面板合法落点之一（web 先启动固化 ``.logs`` 快照
+    时，``agent/.logs`` 请求 resolve 穿链落到这里）；``logs/core`` 是
+    openjiuwen core 组件日志，日志面板不请求它，白名单不得随候选扩容放开。
+    """
+    status, body = _get(
+        _web_server,
+        f"/file-api/file-content?path={quote('logs/agent/ws-dev.log')}&tail_bytes=65536",
+    )
+    assert status == 200
+    assert "ws dev log" in body
+
+    core_log = tmp_path / "logs" / "core" / "jiuwen.log"
+    core_log.parent.mkdir(parents=True, exist_ok=True)
+    core_log.write_text("core log", encoding="utf-8")
+    status, _ = _get(
+        _web_server,
+        f"/file-api/file-content?path={quote('logs/core/jiuwen.log')}&tail_bytes=65536",
+    )
+    assert status == 403

@@ -286,9 +286,11 @@ def _canonicalize_legacy_path(
     ``_effective_logs_dir()``（独立调用/测试场景）。请求期重新计算
     ``_effective_logs_dir()`` 会与启动期白名单根分叉——启动后兼容链状态
     变化（gateway/worker 进程执行日志吸收迁移）会让改写落点跳到固化根之外，
-    日志面板重新 403。其余按改写表映射。绝对路径（``C:\...``、UNC、
-    ``/...``）、含 ``..`` 的路径和其余相对路径原样返回：``..`` 交给调用方按
-    原路径解析，避免改写后落点变化。
+    日志面板重新 403；快照目录被迁移搬空且兼容链建不出来时（``.logs``
+    不复存在）改写也跟着请求期实际落点走，白名单对两个日志候选都放行
+    （见 ``_log_allowed_roots``）。其余按改写表映射。绝对路径
+    （``C:\...``、UNC、``/...``）、含 ``..`` 的路径和其余相对路径原样返回：
+    ``..`` 交给调用方按原路径解析，避免改写后落点变化。
     """
     parts = _rel_parts(rel_path)
     if parts is None:
@@ -299,6 +301,12 @@ def _canonicalize_legacy_path(
     old_parts, new_parts, rest = matched
     if old_parts == ["agent", ".logs"] and project_root is not None:
         effective_logs = logs_root if logs_root is not None else _effective_logs_dir()
+        if logs_root is not None and not logs_root.is_dir():
+            # web 先启动把快照固化在 .logs、agent 主进程的日志吸收迁移随后
+            # 把数据搬进 logs/agent 且兼容链建不出来时，快照指向的目录已
+            # 不存在——改写落点跟着请求期实际落点走（必为两个日志候选之
+            # 一，白名单均放行），否则日志面板一直读到不存在的路径。
+            effective_logs = _effective_logs_dir()
         rel_root = _path_rel_to_root(effective_logs, project_root)
         if rel_root is not None:
             return "/".join((*rel_root.split("/"), *rest)) if rest else rel_root
@@ -1987,12 +1995,36 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return False
 
     @classmethod
+    def _log_allowed_roots(cls) -> tuple[Path, ...]:
+        """文件 API 白名单认的日志根：启动期快照 + 两个候选落点。
+
+        web 进程可能先于 agent 主进程的日志吸收迁移启动（桌面端 UI 优先
+        拉起的现实时序）：快照固化在 ``profile/agent/.logs``，迁移完成后
+        ``agent/.logs`` 请求 resolve 穿过兼容链落到 ``logs/agent``。白名单
+        只认快照字面会把这个时序窗口内的日志请求全部拒成 403（Issue #7394
+        的症状重现），所以两个候选落点一并放行；快照失效（目录被搬空且链
+        建不出来）时它退化为候选之一，不产生额外放行面。
+        """
+        roots: list[Path] = []
+        for root in (Path(cls.logs_root), _get_logs_dir(), _get_log_bucket_dir()):
+            try:
+                resolved = root.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved = root
+            if resolved not in roots:
+                roots.append(resolved)
+        return tuple(roots)
+
+    @classmethod
     def _is_path_under_allowed_root(cls, target: Path) -> bool:
         target_resolved = target.resolve()
         return (
             cls._is_path_under(Path(cls.workspace_root), target_resolved)
             or cls._is_path_under(Path(cls.agent_teams_root), target_resolved)
-            or cls._is_path_under(Path(cls.logs_root), target_resolved)
+            or any(
+                cls._is_path_under(root, target_resolved)
+                for root in cls._log_allowed_roots()
+            )
             or cls._is_path_under(Path(cls.auto_harness_root), target_resolved)
             or cls._is_path_under(Path(cls.organizations_root), target_resolved)
             or cls._is_path_under(Path(cls.projectless_tasks_root), target_resolved)
@@ -2014,8 +2046,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raise _BadRequestError("invalid_path")
         # 老布局路径 → 新布局：不依赖兼容链是否建成功。老布局根仍是真实
         # 目录/文件时（迁移未完成或新旧版本并存）保持原路径，避免读错树。
-        # agent/.logs 的改写落点用启动期固化的 logs_root，与白名单根同源
-        # （请求期重算会因链状态变化与白名单分叉）。
+        # agent/.logs 的改写落点用启动期固化的 logs_root（与白名单根同源，
+        # 请求期重算会因链状态变化与白名单分叉；快照失效时在
+        # _canonicalize_legacy_path 内部按请求期实际落点回退）。
         canonical = _canonicalize_legacy_path(
             rel_path, self.project_root, self.logs_root
         )
