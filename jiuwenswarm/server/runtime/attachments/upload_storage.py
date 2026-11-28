@@ -100,33 +100,38 @@ def _read_session_upload_chunk_fd(
     }
 
 
-def _is_reparse_point(info: os.stat_result) -> bool:
-    """Whether an lstat result marks a Windows symlink/junction reparse point."""
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    )
-
-
 def _read_session_upload_chunk_windows(
     root: Path, uploads: Path, path: Path, offset: int, limit: int,
 ) -> dict:
     """lstat-guarded read used when the platform has no dir_fd secure walk."""
     from jiuwenswarm.common.obs_files import MAX_FILE_BYTES
+    from jiuwenswarm.common.utils import _is_link_stat
 
+    # The fd walk opens root itself with O_NOFOLLOW; mirror that by lstat-ing
+    # root before walking into it, so a reparse point there is refused too.
+    info = os.lstat(root)
+    if _is_link_stat(info):
+        raise PermissionError("upload path traverses a symbolic link")
     current = root
     for part in uploads.relative_to(root).parts + (path.name,):
         # lstat does not resolve reparse points (symlinks/junctions), so a link
         # planted anywhere on the path is refused instead of followed.
         info = os.lstat(current / part)
-        if _is_reparse_point(info):
+        if _is_link_stat(info):
             raise PermissionError("upload path traverses a symbolic link")
         current = current / part
     info = os.stat(path, follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode):
-        raise PermissionError("upload must be a regular file")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise PermissionError("upload must be a single-link regular file")
     if info.st_size > MAX_FILE_BYTES or offset > info.st_size:
         raise ValueError("invalid upload size or offset")
     with open(path, "rb") as handle:
+        # The checks above used the name; re-verify the opened file is the same
+        # object (steer_images does the same) so a swap between stat and open
+        # cannot turn this into reading an unchecked file.
+        opened = os.fstat(handle.fileno())
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(opened.st_mode):
+            raise PermissionError("upload changed during validation")
         handle.seek(offset)
         data = handle.read(min(limit, info.st_size - offset))
     return {

@@ -83,6 +83,8 @@ def test_upload_reader_never_follows_symlinks(upload, tmp_path, level):
 
 
 def test_upload_reader_directory_swap_keeps_open_descriptor(upload, tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("the open-descriptor anchoring contract only exists on the fd path")
     original_open = os.open
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -103,8 +105,6 @@ def test_upload_reader_directory_swap_keeps_open_descriptor(upload, tmp_path, mo
 def test_upload_reader_rejects_linked_or_special_files(upload, tmp_path, kind):
     upload.path.unlink()
     if kind == "hardlink":
-        if sys.platform == "win32":
-            pytest.skip("hardlink link counts differ on Windows filesystems")
         outside = tmp_path / "private.txt"
         outside.write_bytes(b"private outside bytes")
         os.link(outside, upload.path)
@@ -124,9 +124,27 @@ def test_upload_reader_windows_fallback_reads_regular_uploads(upload, monkeypatc
 
     monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
     monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
-    chunk = read_session_upload_chunk("session-a", str(upload.path), 0, 20)
-    assert base64.b64decode(chunk["data_base64"]) == upload.data[:20]
-    assert chunk["name"] == upload.path.name and chunk["size"] == len(upload.data)
+    chunks = []
+    for offset in range(0, len(upload.data), UPLOAD_READ_CHUNK_BYTES):
+        chunk = read_session_upload_chunk("session-a", str(upload.path), offset, UPLOAD_READ_CHUNK_BYTES)
+        assert chunk["offset"] == offset and chunk["size"] == len(upload.data)
+        assert chunk["name"] == upload.path.name and chunk["mime_type"] == "image/png"
+        chunks.append(base64.b64decode(chunk["data_base64"]))
+    assert b"".join(chunks) == upload.data and chunk["eof"]
+
+
+def test_upload_reader_windows_fallback_rejects_hardlinked_leaf(upload, tmp_path, monkeypatch):
+    """Without the fd walk the fallback still refuses a hardlinked leaf."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    outside = tmp_path / "private.txt"
+    outside.write_bytes(b"private outside bytes")
+    upload.path.unlink()
+    os.link(outside, upload.path)
+    with pytest.raises(PermissionError):
+        read_session_upload_chunk("session-a", str(upload.path), 0, 20)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
@@ -186,9 +204,11 @@ def test_upload_reader_windows_fallback_rejects_junction(upload, tmp_path, level
         with pytest.raises(PermissionError):
             read_session_upload_chunk("session-a", str(upload.path), 0, 20)
     finally:
-        # A junction must be removed with rmdir, not unlink, or teardown fails.
+        # A junction must be removed with rmdir; os.rmdir removes the link only,
+        # even when the target holds files. iterdir() would traverse into the
+        # target, so never gate the removal on the junction being "empty".
         for junction in (upload.path, upload.directory.parent):
-            if junction.exists() and junction.is_dir() and not list(junction.iterdir()):
+            if junction.exists() and junction.is_dir():
                 try:
                     os.rmdir(junction)
                 except OSError:
