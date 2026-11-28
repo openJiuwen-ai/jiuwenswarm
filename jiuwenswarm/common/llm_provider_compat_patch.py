@@ -231,6 +231,13 @@ def _patch_openai_image_probe_thinking(client_class: type) -> None:
                     params.pop("extra_body", None)
             elif extra_body is None:
                 params.pop("extra_body", None)
+            # The request resolver logs the switches it merged, so leave a
+            # trace that the probe patch dropped them again for this model.
+            logger.debug(
+                "Image modality probe: model=%s has no reasoning-off option; "
+                "dropped thinking-disable switches from the probe request",
+                params.get("model"),
+            )
         if params.get("max_tokens") is not None:
             params["max_tokens"] = _IMAGE_PROBE_WIDE_MAX_TOKENS
         return params

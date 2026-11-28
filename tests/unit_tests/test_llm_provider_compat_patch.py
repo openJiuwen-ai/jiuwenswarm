@@ -242,7 +242,15 @@ def test_image_probe_widens_budget_for_switchless_retry():
     )
 
     _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
-    client = _FakeProbeOpenAIClient("glm-5.3-flash", "https://gw.example/v1", max_tokens=64)
+    # core's retry after a rejected switch carries no switches at all, and the
+    # model behind the zhipu host is still always-thinking, so the strip branch
+    # runs on a request that has no ``extra_body`` key to begin with.
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        max_tokens=64,
+    )
 
     params = client._build_request_params(messages=_probe_messages())
 
@@ -269,3 +277,103 @@ def test_ordinary_requests_keep_their_params():
 
     assert params["extra_body"] == switches
     assert params["max_tokens"] == 64
+
+
+def test_image_probe_matches_real_core_probe_request():
+    """Pin the patch to the real agent-core probe wire contract.
+
+    The probe prompt and message layout are owned by agent-core. Building the
+    request through core's own probe path (instead of repeating the literals
+    locally) makes this test fail loudly when a core update changes either,
+    rather than letting the runtime patch silently stop matching.
+    """
+    import asyncio
+
+    from openjiuwen.core.foundation.llm.model_clients.openai_model_client import (
+        OpenAIModelClient,
+    )
+    from openjiuwen.core.foundation.llm.schema.config import (
+        ModelClientConfig,
+        ModelRequestConfig,
+    )
+    from openjiuwen.harness import image_modality_probe
+
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _IMAGE_PROBE_WIDE_MAX_TOKENS,
+        apply_provider_compat_patches,
+    )
+
+    class _RecordingLLM:
+        def __init__(self):
+            self.calls = []
+
+        async def invoke(self, messages, **kwargs):
+            self.calls.append({"messages": messages, **kwargs})
+            return SimpleNamespace(content="Red")
+
+    recorder = _RecordingLLM()
+    asyncio.run(
+        image_modality_probe._invoke_probe(
+            recorder, extra_body=image_modality_probe._THINKING_DISABLED_EXTRA_BODY
+        )
+    )
+
+    assert len(recorder.calls) == 1
+    probe_call = recorder.calls[0]
+
+    apply_provider_compat_patches()
+    client = OpenAIModelClient(
+        model_config=ModelRequestConfig(model_name="glm-5.3-flash"),
+        model_client_config=ModelClientConfig(
+            client_provider="OpenAI",
+            api_key="test-key",
+            api_base="https://open.bigmodel.cn/api/paas/v4",
+        ),
+    )
+    params = client._build_request_params(
+        messages=probe_call["messages"],
+        tools=None,
+        temperature=probe_call["temperature"],
+        top_p=None,
+        model=None,
+        stop=None,
+        max_tokens=probe_call["max_tokens"],
+        stream=False,
+        extra_body=dict(image_modality_probe._THINKING_DISABLED_EXTRA_BODY),
+    )
+
+    # glm-5.3-flash behind the zhipu host has no reasoning-off option in the
+    # capability table, so the probe request must leave without the switches
+    # and on the widened budget.
+    assert "extra_body" not in params
+    assert params["max_tokens"] == _IMAGE_PROBE_WIDE_MAX_TOKENS
+
+
+def test_image_probe_capability_lookup_failure_keeps_core_behavior(monkeypatch):
+    import openjiuwen.core.foundation.llm as core_llm
+
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    def _raise(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("capability table unavailable")
+
+    monkeypatch.setattr(core_llm, "get_reasoning_capability", _raise)
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    switches = {"thinking": {"type": "disabled"}, "enable_thinking": False, "reasoning": {"enabled": False}}
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        extra_body=switches,
+    )
+
+    params = client._build_request_params(messages=_probe_messages())
+
+    # A failed lookup falls back to core's own behavior: keep the switches
+    # (the probe retries once without them on gateway rejection), still widen
+    # the probe budget so the retry is not starved by forced reasoning.
+    assert params["extra_body"] == switches
+    assert params["max_tokens"] == 256
