@@ -23,6 +23,7 @@ from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.server.control.responses import build_error_response
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session.project_store import file_lock
+from jiuwenswarm.server.startup_switches import resolve_rns_enabled
 
 logger = logging.getLogger(__name__)
 _SESSION_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -449,6 +450,8 @@ async def handle_rns_control(
             raise _RnsError("Invalid RNS control request")
         if request.is_stream:
             raise _RnsError("RNS requests are unary")
+        if not resolve_rns_enabled():
+            raise _RnsError("AgentNS file rollback is disabled", "RNS_UNAVAILABLE")
         binding = await asyncio.to_thread(_resolve_binding, request)
         if method == "rns.status":
             operation_id = params.get("operation_id")

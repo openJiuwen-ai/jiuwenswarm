@@ -25,6 +25,11 @@ def _as_bool(value: Any, default: bool) -> bool:
     return default
 
 
+def resolve_rns_enabled() -> bool:
+    """Return the Worker deployment opt-in for AgentNS file rollback."""
+    return _as_bool(os.getenv("JIUWENSWARM_RNS_ENABLED"), False)
+
+
 def ws_server_config() -> dict:
     """读 WebSocket 门的配置。读不到就当没写，门保持打开。"""
     try:
