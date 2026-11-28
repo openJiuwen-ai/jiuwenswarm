@@ -387,14 +387,15 @@ export function formatBytes(bytes: number | null | undefined): string {
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return `${Math.round(n)} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
+  const displayDigits = (value: number): number => (value >= 100 ? 0 : value >= 10 ? 1 : 2);
   let value = n / 1024;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unit < units.length - 1 && Number(value.toFixed(displayDigits(value))) >= 1024) {
     value /= 1024;
     unit += 1;
   }
-  const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
-  return `${value.toFixed(digits)} ${units[unit]}`;
+  return `${value.toFixed(displayDigits(value))} ${units[unit]}`;
 }
 
 export function formatPercent(percent: number): string {
