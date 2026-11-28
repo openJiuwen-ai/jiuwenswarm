@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 import pytest
 
+from jiuwenswarm.channels.web import app_web
 from jiuwenswarm.channels.web.app_web import (
     _SpaStaticHandler,
     _canonicalize_legacy_path,
@@ -62,7 +63,6 @@ def test_canonicalize_legacy_log_path_follows_effective_logs_dir(
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
 
     # 链建不出来：数据只在 profile/agent/.logs，logs/agent 为空 → 用 .logs
-    # 链建不出来：数据只在 profile/agent/.logs，logs/agent 为空 → 用 .logs
     dot_logs = tmp_path / "profile" / "agent" / ".logs"
     dot_logs.mkdir(parents=True)
     (dot_logs / "ws-dev.log").write_text("log", encoding="utf-8")
@@ -79,6 +79,53 @@ def test_canonicalize_legacy_log_path_follows_effective_logs_dir(
     assert (
         _canonicalize_legacy_path("agent/.logs/ws-dev.log", tmp_path)
         == "logs/agent/ws-dev.log"
+    )
+
+
+def test_canonicalize_legacy_log_path_prefers_startup_logs_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """传入 logs_root 时改写落点与其同源，不受请求期链状态变化影响。
+
+    main() 启动期固化的 logs_root 同时是文件 API 白名单根；启动后
+    gateway/worker 进程执行日志吸收迁移，链状态变化会让请求期
+    _effective_logs_dir() 与启动期取值分叉——改写若跟随请求期值就会跳出
+    白名单根（403 回归）。调用方传入 logs_root 后必须优先采用。
+    """
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+
+    # 启动期：链建不出来、数据在 profile/agent/.logs → logs_root 固化到 .logs
+    dot_logs = tmp_path / "profile" / "agent" / ".logs"
+    dot_logs.mkdir(parents=True)
+    (dot_logs / "ws-dev.log").write_text("log", encoding="utf-8")
+    startup_logs_root = dot_logs.resolve()
+
+    # 请求期：另一个进程完成迁移，.logs 变为指回新桶的链 → 请求期
+    # _effective_logs_dir() 现在会返回 logs/agent（与启动期取值分叉）
+    bucket = tmp_path / "logs" / "agent"
+    bucket.mkdir(parents=True)
+    (bucket / "ws-dev.log").write_text("log", encoding="utf-8")
+    (dot_logs / "ws-dev.log").unlink()
+
+    def _migrated_effective_logs_dir():
+        return bucket  # 模拟迁移完成后的请求期取值
+
+    monkeypatch.setattr(
+        app_web, "_effective_logs_dir", _migrated_effective_logs_dir
+    )
+
+    # 未传 logs_root（独立调用场景）→ 仍跟随请求期实际落点
+    assert (
+        _canonicalize_legacy_path("agent/.logs/ws-dev.log", tmp_path)
+        == "logs/agent/ws-dev.log"
+    )
+
+    # 传入启动期 logs_root（handler 请求路径）→ 与白名单根同源，不受分叉影响
+    assert (
+        _canonicalize_legacy_path(
+            "agent/.logs/ws-dev.log", tmp_path, startup_logs_root
+        )
+        == "profile/agent/.logs/ws-dev.log"
     )
 
 
@@ -108,7 +155,9 @@ def _web_server(tmp_path: Path):
         project_root = tmp_path
         workspace_root = agent_root
         agent_teams_root = tmp_path / "agent-teams"
-        logs_root = tmp_path / "logs"
+        # 与 main() 同源：logs_root = _effective_logs_dir().resolve()。
+        # 本场景无链、两边都有数据 → 取新桶 logs/agent
+        logs_root = tmp_path / "logs" / "agent"
         auto_harness_root = tmp_path / "auto-harness"
         organizations_root = tmp_path / ".organizations"
         projectless_tasks_root = tmp_path / "tasks"

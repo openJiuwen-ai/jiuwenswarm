@@ -157,3 +157,87 @@ def test_link_failure_warns_instead_of_silent_skip(
     assert sum(
         "could not be created" in record.getMessage() for record in caplog.records
     ) == 1
+
+
+def test_junction_target_rel_uses_resolved_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """mklink 的相对目标必须按解析后拼写计算（跨平台，stub subprocess）。
+
+    ``abs_target`` 已被 resolve（真实长路径）；若基准 ``link.parent`` 保留
+    8.3 短名/链等未解析拼写，relpath 只做词法归一会算出越界相对路径，
+    mklink /J 的目标随之落空。argv 中只允许出现解析后的相对目标。
+    """
+    profile_agent = tmp_path / "profile" / "agent"
+    profile_agent.mkdir(parents=True)
+    link = tmp_path / "agent"
+
+    argv_list: list[list[str]] = []
+    cwd_list: list[str] = []
+
+    def _fake_run(argv, **kwargs):  # noqa: ANN001, ANN003
+        argv_list.append(list(argv))
+        cwd_list.append(str(kwargs.get("cwd")))
+        # 模拟 mklink /J 落地：junction 目录出现，尾部 link.is_dir() 才为真
+        link.mkdir()
+
+        class _Completed:  # noqa: B903
+            returncode = 0
+            stdout = b""
+            stderr = b""
+
+        return _Completed()
+
+    monkeypatch.setattr(paths.subprocess, "run", _fake_run)
+    monkeypatch.setattr(paths.os, "name", "nt", raising=False)
+
+    assert paths._create_windows_junction(link, Path("profile") / "agent")
+    assert argv_list, "junction creation must invoke mklink once"
+    argv = argv_list[0]
+    assert argv[argv.index("mklink") + 1] == "/J"
+    assert argv[argv.index("mklink") + 2] == link.name
+    target_rel = argv[argv.index("mklink") + 3]
+    # 相对目标按解析后基准计算：与 link.parent 的解析后目录同层可达
+    expected_rel = os.path.relpath(
+        profile_agent.resolve(), start=str(link.parent.resolve())
+    )
+    assert target_rel == expected_rel
+    # 命令行不含数据根绝对路径（可能含 & ^ 或空格）
+    assert str(tmp_path) not in " ".join(argv)
+    # cwd 是 link 父目录的原拼写（Windows 会解析到同一真实目录）
+    assert cwd_list == [str(link.parent)]
+
+
+def test_junction_target_rel_is_confined_under_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """相对目标不得越出 link 父目录：解析拼写混用会得到 ..\..\.. 越界值。
+
+    基准用未解析拼写时（回归用例），relpath 会产出 ``..\\..`` 形态；解析后
+    基准保证目标始终是 ``profile\\agent`` 这类父目录内相对路径。
+    """
+    profile_agent = tmp_path / "profile" / "agent"
+    profile_agent.mkdir(parents=True)
+    link = tmp_path / "agent"
+
+    argv_list: list[list[str]] = []
+
+    def _fake_run(argv, **kwargs):  # noqa: ANN001, ANN003
+        argv_list.append(list(argv))
+        link.mkdir()
+
+        class _Completed:  # noqa: B903
+            returncode = 0
+            stdout = b""
+            stderr = b""
+
+        return _Completed()
+
+    monkeypatch.setattr(paths.subprocess, "run", _fake_run)
+    monkeypatch.setattr(paths.os, "name", "nt", raising=False)
+
+    assert paths._create_windows_junction(link, Path("profile") / "agent")
+    target_rel = argv_list[0][argv_list[0].index("mklink") + 3]
+    # 解析后基准的 relpath 结果不含 ".."（都在 link 父目录之内）
+    assert ".." not in target_rel
+    assert target_rel.replace("\\", "/") == "profile/agent"

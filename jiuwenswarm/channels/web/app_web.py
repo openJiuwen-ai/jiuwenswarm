@@ -211,7 +211,9 @@ def _effective_logs_dir() -> Path:
     ``profile/agent/.logs`` 只靠兼容链（软链/junction）指回新桶。链正常时
     两个拼写等价；Windows 无软链特权且 junction 也失败时二者是两个真实
     目录，写入侧（_setup_logger 等）按 logs_root 直接落盘——这里按
-    "有链跟随链、无链看哪边有数据"收敛出实际目录：
+    "有链跟随链、无链看哪边有数据"收敛出实际目录（main() 启动期调用一次
+    并固化为 logs_root，即文件 API 白名单根与 agent/.logs 改写落点的同源
+    上游）：
     - ``profile/agent/.logs``/``logs/agent`` 任一是链 → 链落点；
     - 都不是链（链建不出来）→ 有数据的一边，都有/都没有则用新桶。
     """
@@ -239,8 +241,8 @@ _LEGACY_PATH_REWRITES = (
     # agent/.logs 必须排在 agent 之前（前缀匹配取第一个命中的表项）：
     # 前端 LogsPanel 仍按 agent/.logs/... 请求，该路径已被日志吸收迁移
     # 搬进 logs/agent，迁移后老位置不存在——改写目标不写死新桶拼写，由
-    # _canonicalize_legacy_path 按 _effective_logs_dir 的实际落点生成，
-    # 兼容"链指回 .logs"与"链建不出来、数据分叉"两种形态。
+    # _canonicalize_legacy_path 按调用方传入的 logs_root（启动期与白名单
+    # 根同源）生成，兼容"链指回 .logs"与"链建不出来、数据分叉"两种形态。
     ("agent/.logs", "logs/agent"),
     ("agent", "profile/agent"),
 )
@@ -266,7 +268,11 @@ def _match_legacy_prefix(parts: list[str]) -> tuple[list[str], list[str], list[s
     return None
 
 
-def _canonicalize_legacy_path(rel_path: str, project_root: Path | None = None) -> str:
+def _canonicalize_legacy_path(
+    rel_path: str,
+    project_root: Path | None = None,
+    logs_root: Path | None = None,
+) -> str:
     """把 profile 迁移前的老布局路径重写到迁移后的新位置。
 
     迁移后业务数据落在 ``<数据根>/profile/...``，老位置 ``<数据根>/agent``
@@ -275,8 +281,12 @@ def _canonicalize_legacy_path(rel_path: str, project_root: Path | None = None) -
     等老路径请求文件 API——不能依赖兼容链才能工作。这里在服务端统一规范化，
     兼容链只服务回滚后的老版本。
 
-    ``agent/.logs/...`` 改写到 ``_effective_logs_dir()`` 的实际落点（传入
-    ``project_root`` 时），其余按改写表映射。绝对路径（``C:\...``、UNC、
+    ``agent/.logs/...`` 改写到实际日志落点：优先用调用方传入的 ``logs_root``
+    （main() 启动期固化、与文件 API 白名单根同源的那份），未提供时才回退
+    ``_effective_logs_dir()``（独立调用/测试场景）。请求期重新计算
+    ``_effective_logs_dir()`` 会与启动期白名单根分叉——启动后兼容链状态
+    变化（gateway/worker 进程执行日志吸收迁移）会让改写落点跳到固化根之外，
+    日志面板重新 403。其余按改写表映射。绝对路径（``C:\...``、UNC、
     ``/...``）、含 ``..`` 的路径和其余相对路径原样返回：``..`` 交给调用方按
     原路径解析，避免改写后落点变化。
     """
@@ -288,7 +298,8 @@ def _canonicalize_legacy_path(rel_path: str, project_root: Path | None = None) -
         return rel_path
     old_parts, new_parts, rest = matched
     if old_parts == ["agent", ".logs"] and project_root is not None:
-        rel_root = _path_rel_to_root(_effective_logs_dir(), project_root)
+        effective_logs = logs_root if logs_root is not None else _effective_logs_dir()
+        rel_root = _path_rel_to_root(effective_logs, project_root)
         if rel_root is not None:
             return "/".join((*rel_root.split("/"), *rest)) if rest else rel_root
     return "/".join((*new_parts, *rest))
@@ -2003,7 +2014,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             raise _BadRequestError("invalid_path")
         # 老布局路径 → 新布局：不依赖兼容链是否建成功。老布局根仍是真实
         # 目录/文件时（迁移未完成或新旧版本并存）保持原路径，避免读错树。
-        canonical = _canonicalize_legacy_path(rel_path, self.project_root)
+        # agent/.logs 的改写落点用启动期固化的 logs_root，与白名单根同源
+        # （请求期重算会因链状态变化与白名单分叉）。
+        canonical = _canonicalize_legacy_path(
+            rel_path, self.project_root, self.logs_root
+        )
         if canonical != rel_path and _legacy_root_exists(self.project_root, rel_path):
             canonical = rel_path
         try:

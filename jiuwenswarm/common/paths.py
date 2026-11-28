@@ -1958,7 +1958,10 @@ def _create_windows_junction(link: Path, target: Path) -> bool:
     # 在 link 父目录下用相对名调用 mklink：数据根路径（可能含 & ^ 或空格）
     # 不进入命令行，避免被 cmd 解释为分隔符；/d 关闭 AutoRun，/J 建目录联接。
     try:
-        target_rel = os.path.relpath(abs_target, start=link.parent)
+        # relpath 两端必须同为解析后的真实拼写：link.parent 可能是 8.3 短名、
+        # subst 盘符或未解析的链拼写，与已 resolve 的 abs_target 混用会算出
+        # 越界相对路径，mklink /J 的目标随之落空。
+        target_rel = os.path.relpath(abs_target, start=str(link.parent.resolve()))
     except ValueError:
         return False
     try:
