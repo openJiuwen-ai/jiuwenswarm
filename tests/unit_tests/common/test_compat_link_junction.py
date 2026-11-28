@@ -159,10 +159,13 @@ def test_link_failure_warns_instead_of_silent_skip(
     ) == 1
 
 
+# mklink 相对目标断言依赖 monkeypatch 全局 os.name 后 Path 构造仍可用，
+# 仅 Windows 可运行（Linux 上 Path 会按 os.name 派发实例化 WindowsPath 而抛错）。
+@pytest.mark.skipif(os.name != "nt", reason="junction fallback is Windows-only")
 def test_junction_target_rel_uses_resolved_spelling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """mklink 的相对目标必须按解析后拼写计算（跨平台，stub subprocess）。
+    """mklink 的相对目标必须按解析后拼写计算（Windows-only，stub subprocess）。
 
     ``abs_target`` 已被 resolve（真实长路径）；若基准 ``link.parent`` 保留
     8.3 短名/链等未解析拼写，relpath 只做词法归一会算出越界相对路径，
@@ -208,6 +211,7 @@ def test_junction_target_rel_uses_resolved_spelling(
     assert cwd_list == [str(link.parent)]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="junction fallback is Windows-only")
 def test_junction_target_rel_is_confined_under_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
