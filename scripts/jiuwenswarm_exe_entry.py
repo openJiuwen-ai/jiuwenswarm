@@ -107,6 +107,17 @@ if getattr(sys, "frozen", False):
 
         configure_windows_npm_environment()
 
+    # Linux（麒麟 deb）：与 Windows 同约定，内置 Node 位于 <exe 目录>/runtime/node-runtime。
+    # 由 scripts/build-linux-deb.sh 落地（安装态布局 electron/resources/backend/runtime/
+    # node-runtime/bin），浏览器技能与 MCP 子进程优先命中内置 Node 22。
+    elif sys.platform.startswith("linux"):
+        _node_bin = Path(sys.executable).resolve().parent / "runtime" / "node-runtime" / "bin"
+        if _node_bin.is_dir():
+            _old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = (
+                f"{_node_bin}{os.pathsep}{_old_path}" if _old_path else str(_node_bin)
+            )
+
     # Windows: 防止 subprocess 弹出控制台窗口（console=False 编译时 git 等命令会弹出黑框）
     # Monkey-patch asyncio.create_subprocess_exec 和 subprocess.Popen，
     # 自动添加 CREATE_NO_WINDOW 标志

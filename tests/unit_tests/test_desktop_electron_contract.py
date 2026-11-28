@@ -40,6 +40,7 @@ BUILD_ELECTRON_PS1 = REPO_ROOT / "scripts" / "build-electron-exe.ps1"
 BUILD_MACOS_SH = REPO_ROOT / "scripts" / "build-macos.sh"
 BUILD_ELECTRON_SH = REPO_ROOT / "scripts" / "build-electron-exe.sh"
 BUILD_RUNTIMES_SH = REPO_ROOT / "scripts" / "build-runtimes.sh"
+BUILD_LINUX_DEB_SH = REPO_ROOT / "scripts" / "build-linux-deb.sh"
 INSTALLER_PY_ISS = REPO_ROOT / "scripts" / "installer.iss"
 INSTALLER_ELECTRON_ISS = REPO_ROOT / "scripts" / "installer-electron.iss"
 ELECTRON_PACKAGE_JSON = (
@@ -824,6 +825,7 @@ def test_installers_use_versioned_shortcut_icon() -> None:
 
 RUNTIME_SH_FUNCTIONS = (
     "resolve_node_arch",
+    "resolve_node_platform",
     "node_runs",
     "resolve_node_dir",
     "copy_node_runtime",
@@ -831,13 +833,20 @@ RUNTIME_SH_FUNCTIONS = (
 
 
 def test_macos_runtime_bundling_impl_lives_only_in_shared_module() -> None:
-    """macOS 两条打包链路只准从 build-runtimes.sh 导入, 禁止复制实现。"""
+    """三条打包链路(macOS DMG / macOS Electron / Linux deb)只准从 build-runtimes.sh
+    导入 node 运行时解析, 禁止复制实现。"""
     module_source = _read(BUILD_RUNTIMES_SH)
     for fn in RUNTIME_SH_FUNCTIONS:
         assert re.search(rf"^{fn}\(\)", module_source, re.MULTILINE), (
             f"build-runtimes.sh 缺少 {fn}"
         )
-    for script in (BUILD_MACOS_SH, BUILD_ELECTRON_SH):
+    assert re.search(r'Darwin\) echo "darwin"', module_source), (
+        "resolve_node_platform 缺少 Darwin 分支"
+    )
+    assert re.search(r'Linux\)\s+echo "linux"', module_source), (
+        "resolve_node_platform 缺少 Linux 分支(麒麟 deb 链路依赖)"
+    )
+    for script in (BUILD_MACOS_SH, BUILD_ELECTRON_SH, BUILD_LINUX_DEB_SH):
         source = _read(script)
         assert "build-runtimes.sh" in source, (
             f"{script.name} 未 source scripts/build-runtimes.sh: node 运行时绑定"
@@ -1091,3 +1100,59 @@ def test_electron_linux_branch_carries_verified_shell_behaviors() -> None:
     assert "sweepLinuxServiceOrphans(child)" in terminate_block
     force_block = _balanced_braces_block(source, "function forceStopServices(")
     assert "sweepLinuxServiceOrphans(child)" in force_block
+
+
+# ─── Linux(麒麟)deb 打包链路(build-linux-deb.sh) ─────────────────────────────
+
+
+def test_linux_deb_packaging_invariants() -> None:
+    """deb 链路的真机实测红线:元数据、布局、沙箱开关、维护脚本幂等性。"""
+    source = _read(BUILD_LINUX_DEB_SH)
+
+    # 布局契约:上游壳打包态按 process.resourcesPath/{app,backend} 查找,
+    # Linux 上 resourcesPath 即 electron/resources。
+    assert 'RES_DIR="$OPT_DIR/electron/resources"' in source
+    assert '"$RES_DIR/app"' in source and '"$RES_DIR/backend"' in source
+
+    # chrome-sandbox 必须删(SUID sandbox 在目标机起不来,--no-sandbox 走命令行)。
+    assert 'rm -f "$OPT_DIR/electron/chrome-sandbox"' in source
+
+    # 沙箱/渲染开关只能由 launcher 命令行传入(Chromium 沙箱初始化早于 appendSwitch);
+    # 且禁止与 --disable-gpu 同用 --disable-software-rasterizer(会失去渲染后端)。
+    assert "--no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage" in source
+    assert "--disable-software-rasterizer" not in source
+
+    # control 元数据:Package 纯 ASCII;禁止 Conflicts/Breaks(aptdaemon 双击安装
+    # 实测:Conflicts 命中→依赖解析失败无报错,Breaks→dpkg #0200 不允许反配置)。
+    assert "Package: $PACKAGE_NAME" in source
+    assert 'PACKAGE_NAME="jiuwenswarm"' in source
+    assert "Conflicts:" not in source
+    assert "Breaks:" not in source
+
+    # 打包与清理:root 属主 + AppleDouble 残留清零。
+    assert "--root-owner-group" in source
+    assert "-name '._*' -type f -delete" in source
+
+    # 维护脚本幂等:prerm/postrm 只在 remove|purge 生效,升级(deconfigure/upgrade)放行,
+    # 否则升级时 old postrm 会 rm -rf 新解包的 /opt 目录(自毁升级)。
+    prerm_block = source[source.index("DEBIAN/prerm"):]
+    postrm_block = source[source.index("DEBIAN/postrm"):source.index("DEBIAN/control")]
+    assert "remove|purge" in prerm_block and "remove|purge" in postrm_block
+
+    # WM class 三处一致:.desktop StartupWMClass、launch.sh --class、Package 名,
+    # 不一致会导致任务栏双图标。
+    assert "StartupWMClass=$PACKAGE_NAME" in source
+    assert "--class=$PACKAGE_NAME" in source
+
+
+def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
+    """Linux 冻结入口与 Windows 同约定:在 <exe 目录>/runtime/node-runtime 找内置 Node。"""
+    source = _read(EXE_ENTRY_PY)
+    assert 'elif sys.platform.startswith("linux"):' in source
+    linux_block = source[source.index('elif sys.platform.startswith("linux"):'):]
+    linux_block = linux_block[: linux_block.index("# Windows: 防止 subprocess")]
+    assert '"runtime" / "node-runtime" / "bin"' in linux_block
+    # deb 脚本的运行时落位必须与该约定对齐(backend/runtime/node-runtime)。
+    assert 'copy_node_runtime "$NODE_SRC" "$RUNTIME_DIR/node-runtime"' in _read(
+        BUILD_LINUX_DEB_SH
+    )

@@ -1,0 +1,110 @@
+# JiuwenSwarm 内置 Python 运行时依赖（aarch64 Linux）
+#
+# 这些包对应 deb 包内 python-runtime 的 site-packages 内容，供 markitdown /
+# magika / Office 转换等工具子进程使用（不是主程序依赖，主程序走 PyInstaller 冻结）。
+# 只保留通用包；客户业务包一律不进本清单。
+#
+# 在构建机（aarch64、glibc 与目标机同基线）上重建 venv：
+#   python3.13 -m venv vendor/python-runtime-linux-aarch64
+#   source vendor/python-runtime-linux-aarch64/bin/activate
+#   pip install --no-index --find-links=vendor/python-runtime-linux-aarch64-wheels/ \
+#       -r scripts/linux/requirements-python-runtime.txt
+#   deactivate
+# 离线构建时 wheels 目录需提前按本清单在下同基线机器上 `pip download` 备好。
+
+# 基础
+python-dotenv==1.2.2
+python-dateutil==2.9.0.post0
+tzdata==2026.2
+pytz==2026.3.post1
+pyyaml==6.0.3
+ruamel.yaml>=0.18.0
+six==1.17.0
+packaging==26.2
+platformdirs==4.11.1
+typing_extensions==4.16.0
+typing_inspection==0.4.3
+tenacity==9.1.4
+tqdm==4.70.0
+setuptools>=80.9.0
+
+# Web / async
+anyio==4.14.2
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.27.2
+httptools==0.8.0
+idna==3.18
+sniffio==1.3.1
+starlette==1.6.0
+fastapi==0.141.1
+uvicorn==0.52.1
+websockets==17.0.1
+websocket-client==1.9.0
+urllib3==2.7.0
+requests==2.34.2
+charset-normalizer==3.4.7
+certifi==2026.6.17
+
+# CLI / 输出
+click==8.4.2
+colorama==0.4.6
+coloredlogs==15.0.1
+humanfriendly==10.0
+rich==15.0.0
+pygments==2.20.0
+prompt_toolkit==3.0.53
+typer==0.27.1
+shellingham==1.5.4
+wcwidth==0.8.2
+
+# Office 文档转换
+python-docx==1.2.0
+python-pptx==1.0.2
+openpyxl==3.1.5
+et_xmlfile==2.0.0
+xlsxwriter==3.2.9
+lxml==6.1.1
+beautifulsoup4==4.15.0
+soupsieve==2.8.4
+markdownify==1.2.3
+markdown-it-py==4.2.0
+mdurl>=0.1.0
+markupsafe==3.0.3
+jinja2==3.1.6
+
+# markitdown + magika
+markitdown==0.1.6
+magika==0.6.3
+onnxruntime==1.20.1
+flatbuffers==25.12.19
+protobuf==7.35.1
+# 图像处理：markitdown 图片转换 + 子进程 PIL 用（需 aarch64 wheel）。
+pillow==12.3.0
+# LaTeX → MathML 转换（纯 Python，py3-none-any wheel，无运行时依赖）。
+latex2mathml==3.81.1
+
+# 数据 / 数学
+numpy==2.5.0
+pandas==2.3.3
+scipy==1.18.0
+sympy==1.14.0
+mpmath==1.3.0
+
+# pydantic / pyee
+pydantic==2.13.4
+pydantic-core==2.46.4
+annotated-types==0.8.0
+annotated-doc==0.0.5
+pyee==12.0.0
+
+# watchdog / watchfiles（C 扩展，必须有 aarch64 wheel）
+watchdog==6.0.0
+watchfiles==1.2.0
+
+# 其他
+appdirs==1.4.4
+defusedxml==0.7.1
+jmespath==1.1.0
+simplejson==4.1.1
+pyhumps==3.8.0

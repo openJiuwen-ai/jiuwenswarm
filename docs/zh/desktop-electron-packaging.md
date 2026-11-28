@@ -167,7 +167,32 @@ Python 侧配合（均已实现并有测试）：
 - Linux 托盘只有 `click` 事件（无 double-click），单击左键唤回、右键弹菜单
 - 就绪信令不走 stdout 解析：与 mac/win 同为端口探测（`waitForTcp` / `waitForHttp`），无逐 chunk 正则的历史包袱
 
-Linux 的 deb 打包链路（构建脚本、deb 布局、维护脚本）见后续提交；本节只覆盖壳行为。
+### Linux（麒麟）deb 打包
+
+入口：`scripts/build-linux-deb.sh`（构建机前置、vendor 三运行时约定、开关与验收见 `scripts/linux/README.md`）。目标产物为麒麟 V10 arm64 可**双击安装**的 deb（`dist/jiuwenswarm_<版本>_arm64.deb`）；aarch64 本机构建、glibc ≤ 2.28。构建流程对齐 Windows/macOS 链路，冻结基建（`jiuwenswarm.spec` / `build_config.py` / `build-runtimes.sh`）单一来源复用：
+
+1. `uv sync --locked --extra dev`
+2. 前端 `vite build`（`ELECTRON=true`）+ 解析 Electron 运行时（`npm ci` 或 `ELECTRON_DIR`）
+3. `build_config.py --emit-shell` 读版本/产物名 → PyInstaller 冻结后端 → 冻结自检（与 macOS 同组 verifier，缺失即跳过）
+4. 运行时捆绑进 `backend/runtime/{node-runtime,python-runtime,pandoc}`；Node 解析走 `build-runtimes.sh`（linux 平台名由 `resolve_node_platform` 提供）
+5. 组装 staging → `dpkg-deb --build --root-owner-group`
+
+deb 布局把壳与后端放进 Electron 的 `resources/`（对齐上游壳 `process.resourcesPath/{app,backend}` 契约，而非扁平目录）：
+
+```
+/opt/jiuwenswarm/
+  launch.sh                 ← 自解析目录；前置内置运行时 PATH；exec electron + 命令行开关
+  electron/                 ← Electron 运行时（删 chrome-sandbox）
+    resources/
+      app/                  ← 壳全量 *.cjs + logo + 前端 dist + node_modules(@playwright/mcp)
+      backend/              ← PyInstaller 冻结产物 + runtime/{node,python,pandoc}
+/usr/bin/jiuwenswarm         ← exec launch.sh
+/usr/share/applications|pixmaps|icons/...   ← 桌面入口与图标
+```
+
+冻结入口的 Linux Node 绑定与 Windows 同约定（`<exe 目录>/runtime/node-runtime/bin`，见 `scripts/jiuwenswarm_exe_entry.py`）。维护脚本（preinst/postinst/prerm/postrm）全部可重复执行，`prerm`/`postrm` 仅 `remove|purge` 生效以放行升级。
+
+打包侧红线（真机双击实测得出，勿凭 dpkg CLI 经验推翻）：`control` 的 `Package` 必须纯小写 ASCII（GUI 安装器严守 Debian 规范，中文名静默失败）；**禁止 `Conflicts`/`Breaks`**（aptdaemon 双击链路下 Conflicts 命中即依赖解析失败且无有用报错，Breaks 触发 dpkg #0200「不允许反配置」），社区单变体无历史包故不写 `Replaces`；验收必须走目标机**双击安装**而非 `dpkg -i`（两者依赖解析链路不同）。这些不变量由 `tests/unit_tests/test_desktop_electron_contract.py` 钉住。
 
 ## 5. 内置浏览器（Electron 核心增量）
 
@@ -361,10 +386,11 @@ uv run pytest tests/unit/deep_agent/test_browser_subagent_integration.py -q  # i
 | `jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs` | 精确 TargetID 的 Playwright MCP 适配器 |
 | `jiuwenswarm/channels/desktop/electron/README.md` | 英文版设计说明 + 验证矩阵 + 风险声明 |
 | `scripts/build-electron-exe.ps1` / `scripts/build-electron-exe.sh` | Electron 打包（Win/macOS） |
+| `scripts/build-linux-deb.sh` / `scripts/linux/` | Electron 打包（Linux 麒麟 deb）+ 构建机前置/vendor 约定 |
 | `scripts/installer-electron.iss` | Electron Inno 安装器 |
 | `scripts/build-exe.ps1` / `jiuwenswarm.spec` / `installer.iss` | Python 打包（被替换方） |
 | `scripts/build_config.py` | 版本/产物名单一来源（`--emit-json` / `--emit-shell`） |
-| `scripts/jiuwenswarm_exe_entry.py` | 冻结 exe 分发入口（两套打包共用） |
+| `scripts/jiuwenswarm_exe_entry.py` | 冻结 exe 分发入口（Win/macOS/Linux 打包共用；node-runtime 前置 PATH） |
 | `jiuwenswarm/channels/desktop/desktop_app.py` | Python 桌面运行时（pywebview，对齐参照物） |
 | `gateway/__init__.py` | PEP 562 惰性导出（启动性能关键不变量，见 §7；勿加回急切导入，有测试保护） |
 | `tests/unit_tests/gateway/test_gateway_lazy_exports.py` | gateway 惰性导出 + app_web 轻导入不变量 |
