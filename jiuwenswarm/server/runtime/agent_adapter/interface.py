@@ -78,7 +78,7 @@ from jiuwenswarm.server.runtime.session.session_history import (
     append_history_record,
     collapse_file_content_blocks,
 )
-from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
 from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
     STATUSLINE_SETUP_SYSTEM_PROMPT,
     build_statusline_setup_dispatch,
@@ -1803,7 +1803,7 @@ class JiuWenSwarm:
             dict[str, Any] | None,
             str,
             str | None,
-            dict[str, Any],
+            dict[str, Any] | None,
         ] | None = None
 
     def set_hook_services(self, services) -> None:
@@ -1969,6 +1969,8 @@ class JiuWenSwarm:
         work_mode = read_request_work_mode(params)
         raw_mode = params.get("mode", "")
         mode = canonicalize_mode_text(raw_mode)
+        if mode == "minimal":
+            return "minimal"
         if work_mode is not None and is_web_composable_mode(mode or "agent"):
             return "code" if work_mode == "code" else "agent"
         if is_code_profile_mode(mode) or mode == "code":
@@ -1997,7 +1999,7 @@ class JiuWenSwarm:
                 sub_mode,
                 deepcopy(agent_definition),
             )
-            if agent_definition is not None
+            if agent_definition is not None or mode == "minimal"
             else None
         )
         adapter = self._ensure_adapter(mode=mode)
@@ -2168,7 +2170,11 @@ class JiuWenSwarm:
             raw_cwd = inputs.get("cwd")
             cwd = raw_cwd if isinstance(raw_cwd, str) else None
             turn = await prepare_prompt_context(turn, request, cwd=cwd)
-            inputs["query"] = turn.render()
+            if canonicalize_mode_text((request.params or {}).get("mode")) == "minimal":
+                inputs["query"] = turn.text
+                inputs[TEAM_USER_TURN_KEY] = turn
+            else:
+                inputs["query"] = turn.render()
             if isinstance(turn.text, str) and "/statusline" in turn.text:
                 logger.info(
                     "[_build_inputs][STATUSLINE] 原始 query=%s, 最终 prompt 长度=%d, "
@@ -2413,6 +2419,12 @@ class JiuWenSwarm:
         # The turn carries both the user's own words (``turn.text``, needed by
         # the team path for directive / ``$member`` / slash parsing) and the
         # single renderer that produced ``inputs["query"]``.
+        if canonicalize_mode_text(params.get("mode")) == "minimal":
+            if render_prompt:
+                inputs["query"] = turn.text
+            inputs["enable_memory"] = False
+            inputs[TEAM_USER_TURN_KEY] = turn
+            memory_mode = "off"
         return inputs, memory_mode, turn
 
     def _make_retry_without_a2ui_call(
@@ -2470,6 +2482,19 @@ class JiuWenSwarm:
             and not cls._is_team_plan_confirm_answer(params)
         )
 
+
+    @staticmethod
+    def build_interactive_input_from_answers(
+            request_id: str,
+            answers: list[dict],
+            source: str = "",
+            *,
+            interrupt_id: str = "",
+    ) -> Any:
+        """Build an answer through the shared host interaction wire contract."""
+        return JiuWenSwarm._build_interactive_input_from_answers(
+            request_id, answers, source, interrupt_id=interrupt_id,
+        )
 
     @staticmethod
     def _build_interactive_input_from_answers(

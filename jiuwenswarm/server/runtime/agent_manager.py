@@ -170,7 +170,7 @@ def _matches_single_agent_owner(cache_key: str, mode: str | None) -> bool:
     if len(parts) < 2 or parts[0] != _normalize_mode(mode):
         return False
     allowed = {"", "normal", "plan", "fast"} if parts[0] == "agent" else {"", "normal", "plan"}
-    return parts[0] in {"agent", "code"} and parts[1] in allowed
+    return parts[0] in {"agent", "code", "minimal"} and parts[1] in allowed
 
 
 def _make_defined_agent_cache_key(
@@ -698,6 +698,7 @@ class AgentManager:
             await asyncio.to_thread(
                 importlib.import_module,
                 "jiuwenswarm.server.runtime.agent_adapter.interface_code" if mode_key == "code"
+                else "jiuwenswarm.server.runtime.agent_adapter.interface_minimal" if mode_key == "minimal"
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
             )
         # 用并轨后的子模式装配实例，和缓存键保持同一套语义。

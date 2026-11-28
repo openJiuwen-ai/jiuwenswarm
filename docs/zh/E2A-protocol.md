@@ -304,6 +304,18 @@ Python：`e2a.merge_params_to_acp_prompt(envelope)`。
 
 ---
 
+### 11.6 每次请求的 `workspace_dir`
+
+外部客户端可在 `params` 中传入 `workspace_dir`。AgentServer 将路径转为绝对路径并尝试创建，
+成功后将它作为当前请求的工作目录；创建失败时沿用已有 cwd/默认目录回退。
+
+对于独立 `minimal` 模式，首次业务请求必须使用同一份归一化后的项目/工作目录信息完成运行时绑定、
+权限和工具装配，以及后续请求校验。创建会话时未传项目目录的旧客户端，可以在首次
+`chat.send` 中使用 `workspace_dir`；不能因为默认项目的 `project_dir` 为空而误绑定到另一个临时目录。
+裸 `cwd` 不自动提升为项目根目录。会话运行后，其根目录保持不变；需要切换根目录时新建会话。
+
+---
+
 ## 12. E2A 响应协议（`E2AResponse`）
 
 Agent → 网关 → 客户端的**每一条**出站记录（含流式多帧）使用 **`E2AResponse`** 表达，与 **`E2AEnvelope`** 字段命名对称（`snake_case`、RFC 3339 `timestamp`、复用 **`E2AProvenance`**）。

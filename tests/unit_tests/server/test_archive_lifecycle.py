@@ -2207,6 +2207,7 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
     operation = lc.begin("session", "sess_a", "archive")
     entered = threading.Event()
     release = threading.Event()
+    loop_released = asyncio.Event()
     monkeypatch.setattr(project_store, "_LOCK_TIMEOUT_SEC", 0.2)
 
     def hold_resource() -> None:
@@ -2216,20 +2217,32 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
 
     holder = asyncio.create_task(asyncio.to_thread(hold_resource))
     timer = None
+    cleanup = None
     try:
         assert await asyncio.to_thread(entered.wait, 1)
         # Only the event loop can release the competing lock. A synchronous
         # acquisition here would block this callback until the lock timed out.
-        timer = asyncio.get_running_loop().call_later(0.01, release.set)
-        await asyncio.wait_for(service._record_finalize_failure(
+        def release_from_loop() -> None:
+            release.set()
+            loop_released.set()
+
+        timer = asyncio.get_running_loop().call_later(0.01, release_from_loop)
+        cleanup = asyncio.create_task(service._record_finalize_failure(
             "sess_a", "archive", attempts, RuntimeError("retry"), operation["operation_id"],
-        ), 1)
+        ))
+        await asyncio.wait_for(loop_released.wait(), 1)
+        # Measure loop responsiveness separately from filesystem persistence.
+        # Slow CI storage must not cancel an otherwise responsive cleanup.
+        await asyncio.wait_for(cleanup, 10)
         current = lc.state("session", "sess_a")["operation"]
         assert current["status"] == ("abandoned" if attempts == 5 else "failed")
     finally:
         release.set()
         if timer is not None:
             timer.cancel()
+        if cleanup is not None and not cleanup.done():
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
         await holder
 
 

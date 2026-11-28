@@ -568,7 +568,13 @@ async def test_runtime_catalogs_require_one_started_lifecycle(
 
     await runtime.start()
     assert runtime.list_model_capabilities().models == ()
-    assert len(runtime.list_mode_capabilities().modes) == 4
+    assert [item.mode for item in runtime.list_mode_capabilities().modes] == [
+        "agent.work.normal",
+        "agent.work.plan",
+        "agent.code.normal",
+        "agent.code.plan",
+        "minimal",
+    ]
     assert (
         runtime.get_session(
             SessionGetInput(channel_id="process_cli", session_id="session_1")
