@@ -151,6 +151,9 @@ def create_adapter(sdk: str | None = None, *, mode: str = "agent") -> AgentAdapt
     sdk_name = sdk or resolve_sdk_choice()
 
     if sdk_name == "harness":
+        if mode == "minimal":
+            from jiuwenswarm.server.runtime.agent_adapter.interface_minimal import MinimalAdapter
+            return MinimalAdapter()
         if mode == "code":
             from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
             return JiuwenSwarmCodeAdapter()
