@@ -40,6 +40,10 @@ _CD_COMMANDS = re.compile(
     r"(?i)^(cd|chdir|pushd|popd|set-location)(?P<inline>.*)$"
 )
 _LAUNCHER = r"(?:start(?:\.exe)?|call|xargs|env|timeout|nohup|sudo|exec|command)"
+_WRAPPER_SHELL = (
+    r"(?P<shell>powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|"
+    r"bash(?:\.exe)?|sh(?:\.exe)?|zsh)"
+)
 _WRAPPER_SCRIPT = re.compile(
     rf"""(?isx)
     ^\s*
@@ -49,10 +53,12 @@ _WRAPPER_SCRIPT = re.compile(
         (?:\s+(?:"[^"]*"|'[^']*'|/\S+|-\S+))*
         \s+
     )?
-    ["']?(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|
-       bash(?:\.exe)?|sh(?:\.exe)?|zsh)["']?
-    [^\r\n]*?\s(?:-command|-lc|-ic|-c|/c)
-    (?:\s+|:\s*|:)(?P<script>.+)$
+    ["']?{_WRAPPER_SHELL}["']?
+    # 参数/标志（含 -Command/-c//c）；PowerShell/cmd 位置参数命令串
+    # （`powershell "Get-Content ..\x"`、`cmd "type ..\x"`，不带
+    # -Command//c）同样作为内嵌脚本递归校验。
+    (?P<args>(?:\s+(?:"[^"]*"|'[^']*'|/\S+|-\S+))*)
+    \s+(?P<script>.+)$
     """
 )
 # PowerShell 参数允许无歧义前缀：-EncodedCommand 可写成 -en/-enc/...（-e 与
@@ -68,6 +74,9 @@ _REDIRECTION_PREFIX = re.compile(r"^[0-9&]?>>?")
 _WINDOWS_SHORT_FLAG = re.compile(r"/[A-Za-z][\w-]*")
 
 _CMD_ENV = re.compile(r"%([^%]+)%")
+# cmd 批处理动态变量（%~dp0 等）与 for 引用（%f）：交互命令行里不展开、
+# 批处理里展开为运行时值，静态无法求值
+_CMD_DYNAMIC_ENV = re.compile(r"%~[^%\s]+%?")
 _PS_ENV = re.compile(r"\$env:([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
 _BASH_BRACE_ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _BASH_ENV = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -90,6 +99,66 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _strip_cmd_escapes(command: str) -> str:
+    """去掉 cmd 的 ``^`` 转义（引号内 ``^`` 是字面量，保留）。
+
+    ``cd ^..``、``type .^./x`` 里 ``^`` 会在执行时被 cmd 吃掉，静态分析
+    必须按去掉 ``^`` 后的形态解析，否则 ``..`` 会被遮蔽导致漏判。
+    """
+    if os.name != "nt":
+        return command
+    chars: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote is not None:
+            chars.append(char)
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            chars.append(char)
+        elif char == "^":
+            # `^x` 转义为 `x`（丢弃 `^`，保留下一个字符）；行尾 `^` 是
+            # 续行符，仅丢弃 `^`
+            pass
+        else:
+            chars.append(char)
+        index += 1
+    return "".join(chars)
+
+
+def _strip_ps_escapes(script: str) -> str:
+    """去掉 PowerShell 的 `` ` `` 转义（单引号串内 `` ` `` 是字面量，保留）。
+
+    ``Get-Content .`.\\x``、``Get-Content `..\\x`` 里 `` ` `` 会在执行时被
+    PowerShell 吃掉；不剥会导致越界路径被遮蔽而漏判。`` `` `` 双写是字面
+    反引号。
+    """
+    chars: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(script):
+        char = script[index]
+        if quote is not None:
+            chars.append(char)
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            chars.append(char)
+        elif char == "`":
+            # `x 转义为 x；`` 双写是字面 `；行尾 ` 丢弃
+            if index + 1 < len(script):
+                chars.append(script[index + 1])
+                index += 1
+        else:
+            chars.append(char)
+        index += 1
+    return "".join(chars)
 
 
 def _environment_view() -> dict[str, str]:
@@ -195,6 +264,8 @@ def _tokenize(segment: str) -> list[str]:
     for char in segment:
         if quote is not None:
             if char == quote:
+                # cmd/PowerShell 相邻引号串是拼接（`"a""b"` → `ab`）；
+                # 关闭引号后紧跟非空白/引号时，下一个引号重新开引号。
                 quote = None
             else:
                 buffer.append(char)
@@ -286,6 +357,13 @@ def _resolve_piece(
 def _check_token(
     token: str, cwd: Path, roots: list[Path], env: dict[str, str]
 ) -> str | None:
+    if _CMD_DYNAMIC_ENV.search(token):
+        # %~dp0/%~f1 等 cmd 批处理动态变量只在批处理里展开为运行时路径，
+        # 静态无法求值；出现在路径位置一律拒绝
+        return (
+            f"command references dynamic batch variable {token!r} that "
+            "cannot be resolved inside the sandbox"
+        )
     expanded, unresolved = _expand_vars(token, env, cwd)
     if unresolved:
         if _VAR_ONLY.fullmatch(token.strip().strip("\"'")):
@@ -369,6 +447,68 @@ def _apply_cd(
     return None, resolved
 
 
+# wrapper 参数中"自带值"的 flag：值不是路径，跟 flag 一起留在 script 外
+_WRAPPER_VALUE_FLAGS = frozenset(
+    {
+        "-executionpolicy",
+        "-outputformat",
+        "-inputformat",
+        "-configurationname",
+        "-windowstyle",
+        "/p",
+        "/u",
+        "/k",
+    }
+)
+# 指示"其后是内嵌命令串"的 flag
+_WRAPPER_COMMAND_FLAGS = frozenset({"-command", "-c", "/c", "-lc", "-ic"})
+# 值形态（PowerShell ExecutionPolicy 等），用于识别 script 首词是否为值
+_WRAPPER_VALUE_WORDS = frozenset(
+    {
+        "bypass",
+        "remotesigned",
+        "restricted",
+        "unrestricted",
+        "allsigned",
+        "default",
+        "text",
+        "xml",
+        "hidden",
+        "minimized",
+        "maximized",
+        "normal",
+        "silentlycontinue",
+        "continue",
+        "stop",
+        "inquire",
+    }
+)
+
+
+def _strip_wrapper_value_args(args_prefix: str, script: str) -> str:
+    """剥掉 script 开头残留的"flag 值"词（`-ExecutionPolicy Bypass`）。
+
+    ``_WRAPPER_SCRIPT`` 的参数组只吃 ``-flag``/``/flag`` 形态，flag 的独立
+    值（如 ``Bypass``）会落到 script 首词。这些值不是命令的一部分，必须
+    剥掉，否则真正的命令串（含越界路径）会被引号包裹成单个"文件名"而
+    漏判（路径中的 ``..`` 混在带空格的"文件名"里，normpath 不展开）。
+    """
+    arg_words = args_prefix.split()
+    script_words = script.split()
+    while arg_words and script_words:
+        flag = arg_words[-1].lower()
+        if flag not in _WRAPPER_VALUE_FLAGS:
+            break
+        # args 尾是"自带值"的 flag：script 首词即它的值，剥掉
+        script_words = script_words[1:]
+        arg_words = arg_words[:-1]
+    # 剥掉值后可能露出残留的命令 flag（`-Command`/`-c`//`c`）：
+    # 它后面才是真正的脚本串
+    while script_words and script_words[0].lower() in _WRAPPER_COMMAND_FLAGS:
+        script_words = script_words[1:]
+    return " ".join(script_words)
+
+
 def _check_wrapped_script(
     segment: str,
     cwd: Path,
@@ -388,6 +528,14 @@ def _check_wrapped_script(
     if not match:
         return None
     script = match.group("script").strip()
+    # `-ExecutionPolicy Bypass` 这类"flag + 值"会被参数组切成：args 吃掉
+    # flag、script 吃掉值。值的形态（Bypass/RemoteSigned…）无法静态枚举，
+    # 归还策略：args 尾若是 flag 而 script 首词不是 shell 关键字，则把首词
+    # 视作 flag 的值留在 script 外——但 `-Command`/`-c`/`/c` 之后才是真正
+    # 的命令串，因此先剥掉 script 里可能残留的 flag/值前缀再校验。
+    args_prefix = match.group("args") or ""
+    if args_prefix:
+        script = _strip_wrapper_value_args(args_prefix, script)
     # 段尾可能带子shell/脚本块闭合符：`(cmd /c "...")`、`{ cmd /c "..." }`
     while script and script[-1] in ")]}":
         script = script[:-1].rstrip()
@@ -396,6 +544,9 @@ def _check_wrapped_script(
         script = script[1:-1].strip()
     if not script:
         return None
+    if match.group("shell").lower().startswith(("powershell", "pwsh")):
+        # PowerShell 反引号转义（`.→.`、`..→..）会遮蔽相对路径，先剥再校验
+        script = _strip_ps_escapes(script)
     return check_command_paths(script, cwd, roots, env, depth=depth + 1)
 
 
@@ -417,6 +568,7 @@ def check_command_paths(
         return None
     if depth > 4:
         return "shell command nesting is too deep to verify inside the sandbox"
+    command = _strip_cmd_escapes(command)
     environment = env if env is not None else _environment_view()
     try:
         current: Path | None = Path(os.path.normpath(str(cwd))).resolve(strict=False)

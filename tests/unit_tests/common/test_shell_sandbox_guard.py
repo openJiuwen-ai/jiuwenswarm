@@ -59,6 +59,12 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "npm run build",
         "echo $(date)",
         "openssl enc -aes-256-cbc",
+        # ^ 只在引号外被 cmd 吃掉：沙箱内文件名带 ^ 时仍应放行
+        "type in^side.txt",
+        # PowerShell 字面反引号（单引号串 / `` 双写）不应误拒
+        "powershell -Command 'echo `hi`'",
+        "powershell -Command \"echo ``hi``\"",
+        "bash -c \"echo `date`\"",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -106,6 +112,21 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "type -o..\\escaped.txt",
         "type %UNKNOWN_DIR%\\secret.txt",
         "type ~/secret.txt",
+        # cmd ^ 转义遮蔽相对路径（引号外 ^ 执行时被吃掉）
+        "cd ^.. && type secret.txt",
+        "type .^.\\secret.txt",
+        "type ^..\\secret.txt",
+        "cd ^..",
+        "echo pwned > ..^/escaped.txt",
+        # PowerShell/cmd 位置参数命令串（不带 -Command//c）
+        "powershell \"Get-Content ..\\secret.txt\"",
+        "cmd \"type ..\\secret.txt\"",
+        # PowerShell 反引号转义遮蔽相对路径
+        "powershell -Command \"Get-Content `..\\secret.txt\"",
+        "powershell -Command \"Get-Content .`.\\secret.txt\"",
+        "powershell -Command \"Get-Content ..`\\secret.txt\"",
+        # cmd 批处理动态变量展开为运行时路径
+        "type %~dp0..\\secret.txt",
     ],
 )
 def test_paths_outside_sandbox_are_rejected(
