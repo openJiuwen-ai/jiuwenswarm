@@ -594,3 +594,68 @@ test('application notice cannot suppress immediate session ready after install o
     runtime.dispose();
   }
 });
+
+test('package notices refresh both application and session slots through runtime filtering', async () => {
+  const listeners = new Map();
+  const requests = [];
+  const fakeClient = {
+    on(eventName, handler) {
+      let set = listeners.get(eventName);
+      if (!set) {
+        set = new Set();
+        listeners.set(eventName, set);
+      }
+      set.add(handler);
+      return () => set.delete(handler);
+    },
+    onStateChange() {
+      return () => undefined;
+    },
+    getState() {
+      return 'ready';
+    },
+    async request(method, params) {
+      requests.push({ method, params });
+      return { accepted: true, status: 'handled' };
+    },
+    emit(eventName, payload) {
+      for (const handler of listeners.get(eventName) ?? []) {
+        handler({ payload });
+      }
+    },
+  };
+  const appSlotRule = { id: 'application.menu', display: 'list', scope: 'application' };
+  const catalog = {
+    getSlot: (slotId) => (slotId === appSlotRule.id ? appSlotRule : demoCatalog.getSlot(slotId)),
+    getComponent: (name) => demoCatalog.getComponent(name),
+  };
+  const transport = createWebClientTransport(fakeClient);
+  const runtime = createWebUIRuntime({ transport, catalog });
+  runtime.start();
+
+  const appHandle = runtime.mountSlot('', appSlotRule.id, { scope: 'application' });
+  const sessionHandle = runtime.mountSlot('sess-1', DEMO_SLOT_SINGLE);
+  await appHandle.notifyReady();
+  await sessionHandle.notifyReady();
+  requests.length = 0;
+
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: '' });
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
+  await flush();
+
+  assert.deepEqual(
+    requests.map((request) => [
+      request.params.event,
+      request.params.session_id ?? '',
+      request.params.target.slot_id,
+      request.params.target.package_id,
+    ]),
+    [
+      ['ui.ready', '', appSlotRule.id, 'pkg.probe-slot'],
+      ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
+    ],
+  );
+  appHandle.release();
+  sessionHandle.release();
+  runtime.dispose();
+});
