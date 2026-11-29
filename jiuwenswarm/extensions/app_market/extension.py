@@ -7,12 +7,12 @@ from pathlib import Path
 import uuid
 from typing import Any
 
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.sdk import (
     ApplicationPluginExtension,
     ApplicationPluginServices,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
-from jiuwenswarm.extensions.app_market.app_market.storage import APP_MARKET_DIRNAME
+from jiuwenswarm.common.paths import get_app_market_dir
 
 from jiuwenswarm.extensions.app_market.manager import (
     AppMarketError,
@@ -41,7 +41,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
         """Resolve the data root at use time, like the other workspace paths."""
         data_dir = getattr(self, "_data_dir", None)
         if data_dir is None:
-            data_dir = get_user_workspace_dir() / APP_MARKET_DIRNAME
+            data_dir = get_app_market_dir()
         self._data_dir = data_dir
         data_dir.mkdir(parents=True, exist_ok=True)
         return data_dir
@@ -75,12 +75,16 @@ class AppMarketPlugin(ApplicationPluginExtension):
             return WebChannel.connection_user_id(ws) or ""
 
         def routed_request(user_id: str, label: str) -> CoreRequest:
+            from agent_gateway.common.request_method import parse_request_method
             from agent_gateway.routing.e2a_proxy import fetch_agent_unary
 
-            async def request(method, payload):
+            async def request(method: ReqMethod, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+                gateway_method = parse_request_method(method.value)
+                if gateway_method is None:
+                    return False, {"code": "METHOD_NOT_FOUND", "error": f"Unknown Gateway method: {method.value}"}
                 return await fetch_agent_unary(
                     agent_client=services.agent_client,
-                    req_method=method,
+                    req_method=gateway_method,
                     params=payload,
                     session_id=None,
                     user_id=user_id or None,
@@ -238,8 +242,12 @@ class AppMarketPlugin(ApplicationPluginExtension):
                 )
                 return
             try:
+                confirm_work_dir = params.get("confirm_work_dir")
                 result = await self._manager.delete_app(
-                    app_id, owner(ws), remove_files=params.get("remove_files") is True
+                    app_id,
+                    owner(ws),
+                    remove_files=params.get("remove_files") is True,
+                    confirm_work_dir=confirm_work_dir if isinstance(confirm_work_dir, str) else "",
                 )
             except AppMarketError as exc:
                 await send_market_error(ws, req_id, exc)

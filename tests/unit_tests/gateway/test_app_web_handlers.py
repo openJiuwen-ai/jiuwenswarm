@@ -517,7 +517,7 @@ class _OfflineRemoteAgentClient:
     server_ready = False
 
 
-_OfflineRemoteAgentClient.__module__ = "jiuwenswarm.extensions.yuanrong.agent_client"
+_OfflineRemoteAgentClient.__module__ = "agent_gateway.extensions.yuanrong.agent_client"
 
 
 class _CapturingCronController:
@@ -1519,6 +1519,8 @@ async def test_progressive_tool_optimize_switch_round_trips_through_config_rpc(m
     [
         ({}, "true"),
         ({"rsi": {"enabled": False}}, "false"),
+        ({"rsi": {"enabled": "false"}}, "false"),
+        ({"rsi": {"enabled": "0"}}, "false"),
     ],
 )
 async def test_config_get_returns_rsi_switch(monkeypatch, raw_config, expected):
@@ -1544,6 +1546,8 @@ async def test_config_get_returns_rsi_switch(monkeypatch, raw_config, expected):
     [
         ({}, "true"),
         ({"rea": {"enabled": False}}, "false"),
+        ({"rea": {"enabled": "false"}}, "false"),
+        ({"rea": {"enabled": "0"}}, "false"),
     ],
 )
 async def test_config_get_returns_rea_switch(monkeypatch, raw_config, expected):
@@ -3809,8 +3813,8 @@ def test_update_channel_subsection_in_config_overwrites_existing(tmp_path, monke
 
 
 def _a4p_config_request(method, params, channel="web", session=None, user_id="", metadata=None):
-    from e2a.agent_models import AgentRequest
-    from e2a.message import ReqMethod
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
     return AgentRequest(request_id="rpc", channel_id=channel, session_id=session,
                         req_method=ReqMethod(method), params=params, user_id=user_id, metadata=metadata)
 

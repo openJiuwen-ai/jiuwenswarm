@@ -28,6 +28,8 @@ from agent_gateway.common.mode_matrix import (
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
+from jiuwenswarm.runtime.hooks import ExtensionRequestHooks, RequestHooks
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch, client_tool_answers
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, asked_interaction_ids, interaction_ids
 from jiuwenswarm.runtime.session import (
@@ -40,6 +42,9 @@ from jiuwenswarm.runtime.session import (
 from jiuwenswarm.runtime.session.model import (
     TEAM_ATTACH_ONLY_PARAM,
     TEAM_EXECUTION_CONTEXT_METADATA_KEY,
+    TEAM_PAUSE_FENCE_GENERATION_PARAM,
+    TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM,
+    CancelExecutionResult,
     ExecutionCancelCause,
     ExecutionLifecycleContext,
     NoControlTargetError,
@@ -355,6 +360,13 @@ def _awaits_answers(execution: SessionExecutionSnapshot) -> bool:
     return bool(execution.waiting_control_ids) and not execution.state.terminal
 
 
+def is_stateless_method_request(request: AgentRequest) -> bool:
+    """Return whether the RPC skips session adapter setup."""
+    return request.req_method is not None and request.req_method.value.startswith(
+        ("skills.", "skilldev.", "plugins.", "symphony.", "agent_groups.", "agent_templates.", "plugin_packages.")
+    )
+
+
 class AgentRuntime:
     """Own the existing ``AgentManager`` and its in-memory resources.
 
@@ -380,6 +392,7 @@ class AgentRuntime:
         resource_lease: RuntimeResourceLease | None = None,
         team_execution_controller: object | None = None,
         session_runtime_lifecycle: SessionRuntimeLifecyclePort | None = None,
+        hooks: RequestHooks | None = None,
     ) -> None:
         from jiuwenswarm.enterprise import resolve_tenant_strategy
 
@@ -391,6 +404,7 @@ class AgentRuntime:
         else:
             self._tenant = resolve_tenant_strategy(agent_manager=agent_manager)
         default_manager = self._tenant.get_default_manager()
+        self._hooks = hooks if hooks is not None else ExtensionRequestHooks()
         self._initializer = initializer or _initialize_runtime_dependencies
         self._initialize_extensions = initializer is None
         self._manage_runner = initializer is None
@@ -451,6 +465,7 @@ class AgentRuntime:
         self._pending_session_provisions: set[PreparedSessionProvision[Any]] = set()
         self._started = False
         self._closed = False
+        self._closing = False
         self.set_admission_controller(admission_controller)
 
     @property
@@ -697,6 +712,8 @@ class AgentRuntime:
         async with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeStateError("runtime is already closed")
+            if self._closing:
+                raise RuntimeStateError("runtime is closing")
             if self._started:
                 return
             try:
@@ -1409,7 +1426,6 @@ class AgentRuntime:
         # adapter's semantic-interrupt path before the coordinator cancel.
         if target_request_id and request.channel_id == "web":
             from jiuwenswarm.common.schema.agent import AgentResponse
-            from jiuwenswarm.runtime.session.model import CancelExecutionResult
 
             expected_id = str(params.get("expected_execution_id") or "").strip()
             executions = snapshot.executions if snapshot is not None else ()
@@ -1492,6 +1508,9 @@ class AgentRuntime:
                     "target_request_id": target_request_id,
                 },
             )
+        pause_fence_ids: frozenset[str] = frozenset()
+        pause_drain_execution_ids: tuple[str, ...] = ()
+        team_pause_hold = False
         if is_team_request and snapshot is not None:
             context = SessionLifecycleContext(
                 session_id=snapshot.session_id,
@@ -1502,152 +1521,224 @@ class AgentRuntime:
                     PauseSessionResult,
                 )
 
-                lifecycle_pause_result = await self._team_lifecycle().pause_session(
-                    context,
-                    reason=ExecutionCancelCause.USER_PAUSE.value,
-                    channel_id=request.channel_id,
+                # Capture the live Team business executions from the pre-pause
+                # snapshot. They fence the pause (consecutive rounds share one
+                # session generation, so a round admitted while this request
+                # is in flight belongs to a newer message and must not be
+                # paused) and bound the cleanup drain below. An empty capture
+                # means nothing was live: any active round is newer and the
+                # fence refuses rather than skipping the check.
+                pause_business_executions = tuple(
+                    item
+                    for item in snapshot.executions
+                    if item.team is not None and not item.team.observation_only
                 )
-                if not isinstance(lifecycle_pause_result, PauseSessionResult):
-                    lifecycle_pause_result = (
-                        PauseSessionResult(
-                            work_stopped=True,
-                            resumable=True,
-                            outcome="parked",
-                        )
-                        if lifecycle_pause_result
-                        else PauseSessionResult(
-                            work_stopped=False,
-                            resumable=False,
-                            outcome="failed",
-                        )
+                pause_fence_ids = frozenset(
+                    item.request_id for item in pause_business_executions
+                )
+                pause_drain_execution_ids = tuple(
+                    item.execution_id for item in pause_business_executions
+                )
+                # Hold new team input for the whole pause request: the old
+                # leader stops before its streams finish draining, so a
+                # follow-up delivered mid-teardown can only hit a dead leader.
+                self._team_lifecycle().begin_request_stop(snapshot.session_id)
+                team_pause_hold = True
+                try:
+                    lifecycle_pause_result = await self._team_lifecycle().pause_session(
+                        context,
+                        reason=ExecutionCancelCause.USER_PAUSE.value,
+                        channel_id=request.channel_id,
+                        expected_request_ids=pause_fence_ids,
                     )
+                    if not isinstance(lifecycle_pause_result, PauseSessionResult):
+                        lifecycle_pause_result = (
+                            PauseSessionResult(
+                                work_stopped=True,
+                                resumable=True,
+                                outcome="parked",
+                            )
+                            if lifecycle_pause_result
+                            else PauseSessionResult(
+                                work_stopped=False,
+                                resumable=False,
+                                outcome="failed",
+                            )
+                        )
+                except BaseException:
+                    self._team_lifecycle().end_request_stop(snapshot.session_id)
+                    team_pause_hold = False
+                    raise
                 team_paused = lifecycle_pause_result.work_stopped
             elif intent in {"cancel", "stop"}:
                 team_stopped = await self._team_lifecycle().stop_session(
                     context,
                     reason=ExecutionCancelCause.USER_CANCEL.value,
                 )
+        try:
+            if intent == "pause" and team_paused:
+                # The generation-aware lifecycle already parked the runtime.
+                # Forwarding the same request would make the adapter pause a
+                # second time by session id alone and could stop a round that
+                # started after this request, so answer directly and keep the
+                # cleanup ownership here.
+                from jiuwenswarm.common.schema.agent import AgentResponse
 
-        from jiuwenswarm.runtime.request import cancel_request
+                pause_message = (
+                    "团队已暂停"
+                    if lifecycle_pause_result.resumable
+                    else "当前没有可暂停的团队任务"
+                )
+                response = AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=True,
+                    payload={
+                        "event_type": "chat.interrupt_result",
+                        "intent": intent,
+                        "success": lifecycle_pause_result.success,
+                        "message": pause_message,
+                        "work_stopped": lifecycle_pause_result.work_stopped,
+                        "resumable": lifecycle_pause_result.resumable,
+                        "outcome": lifecycle_pause_result.outcome,
+                        "has_active_task": lifecycle_pause_result.resumable,
+                    },
+                    metadata=request.metadata,
+                )
+            else:
+                if is_team_request and intent == "pause" and snapshot is not None:
+                    # Compat fallback (the lifecycle found nothing to pause):
+                    # keep the adapter pause fenced to the snapshotted
+                    # generation and rounds instead of the session id alone.
+                    fenced_params = dict(params)
+                    fenced_params[TEAM_PAUSE_FENCE_GENERATION_PARAM] = snapshot.generation
+                    fenced_params[TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM] = sorted(pause_fence_ids)
+                    request = replace(request, params=fenced_params)
+                from jiuwenswarm.runtime.request import cancel_request
 
-        manager = await self.resolve_manager(request)
-        response = await cancel_request(
-            manager,
-            request,
-            allow_create=allow_create,
-        )
-        if is_team_request and intent == "pause":
-            from jiuwenswarm.agents.harness.team.team_manager import (
-                PauseSessionResult,
-                merge_pause_session_results,
-            )
+                manager = await self.resolve_manager(request)
+                response = await cancel_request(
+                    manager,
+                    request,
+                    allow_create=allow_create,
+                )
+                if is_team_request and intent == "pause":
+                    from jiuwenswarm.agents.harness.team.team_manager import (
+                        PauseSessionResult,
+                        merge_pause_session_results,
+                    )
 
-            adapter_pause_result = None
-            if response.ok and isinstance(response.payload, dict):
-                payload = response.payload
-                if "outcome" in payload or "work_stopped" in payload:
-                    adapter_pause_result = PauseSessionResult(
-                        work_stopped=bool(payload.get("work_stopped")),
-                        resumable=bool(payload.get("resumable")),
-                        outcome=str(payload.get("outcome") or "failed"),
+                    adapter_pause_result = None
+                    if response.ok and isinstance(response.payload, dict):
+                        payload = response.payload
+                        if "outcome" in payload or "work_stopped" in payload:
+                            adapter_pause_result = PauseSessionResult(
+                                work_stopped=bool(payload.get("work_stopped")),
+                                resumable=bool(payload.get("resumable")),
+                                outcome=str(payload.get("outcome") or "failed"),
+                            )
+                        elif payload.get("success") is True:
+                            adapter_pause_result = PauseSessionResult(
+                                work_stopped=True,
+                                resumable=True,
+                                outcome="parked",
+                            )
+                        elif payload.get("success") is False:
+                            adapter_pause_result = PauseSessionResult(
+                                work_stopped=False,
+                                resumable=False,
+                                outcome="failed",
+                            )
+                    merged_pause = merge_pause_session_results(
+                        lifecycle_pause_result,
+                        adapter_pause_result,
                     )
-                elif payload.get("success") is True:
-                    adapter_pause_result = PauseSessionResult(
-                        work_stopped=True,
-                        resumable=True,
-                        outcome="parked",
+                    team_paused = merged_pause.work_stopped
+                    if isinstance(response.payload, dict):
+                        if merged_pause.resumable:
+                            merged_message = "团队已暂停"
+                        elif merged_pause.outcome == "already_idle":
+                            merged_message = "当前没有可暂停的团队任务"
+                        else:
+                            merged_message = str(
+                                response.payload.get("message")
+                                or "当前没有可暂停的团队任务"
+                            )
+                        response.payload["work_stopped"] = merged_pause.work_stopped
+                        response.payload["resumable"] = merged_pause.resumable
+                        response.payload["outcome"] = merged_pause.outcome
+                        response.payload["success"] = merged_pause.success
+                        response.payload["has_active_task"] = merged_pause.resumable
+                        response.payload["message"] = merged_message
+            cancellation_drained = True
+            executions_cancelled = False
+            # 单 Agent 的 pause 只挂起 ReAct 循环：StreamEventRail 在下一个
+            # checkpoint 阻塞，resume 后同一条流继续产出。协调器取消会直接杀掉
+            # producer 且不产终止帧，前端/Gateway 永远等不到 chat.processing_status。
+            # 团队 pause 仍需取消前台业务流，并由 lifecycle 发布 pause 终态。
+            skip_coordinator_cancel = intent == "pause" and not is_team_request
+            if (
+                request.session_id
+                and self._owns_session(request.session_id)
+                and not skip_coordinator_cancel
+            ):
+                target_request_id = str(params.get("target_request_id") or "").strip()
+                if is_team_request and intent == "pause":
+                    # The pause cleanup is bound to the executions this
+                    # request captured above: a blanket session+generation
+                    # cancel would also kill a round admitted while the
+                    # pause was in flight.
+                    cancellation = await self._drain_team_pause_executions(
+                        request.session_id,
+                        execution_ids=pause_drain_execution_ids,
+                        generation=snapshot.generation if snapshot is not None else None,
                     )
-                elif payload.get("success") is False:
-                    adapter_pause_result = PauseSessionResult(
-                        work_stopped=False,
-                        resumable=False,
-                        outcome="failed",
-                    )
-            merged_pause = merge_pause_session_results(
-                lifecycle_pause_result,
-                adapter_pause_result,
-            )
-            team_paused = merged_pause.work_stopped
-            if isinstance(response.payload, dict):
-                if merged_pause.resumable:
-                    merged_message = "团队已暂停"
-                elif merged_pause.outcome == "already_idle":
-                    merged_message = "当前没有可暂停的团队任务"
                 else:
-                    merged_message = str(
-                        response.payload.get("message")
-                        or "当前没有可暂停的团队任务"
+                    cancellation = await self._session_coordinator.cancel_execution(
+                        request.session_id,
+                        request_id=target_request_id or None,
+                        generation=snapshot.generation if snapshot is not None else None,
                     )
-                response.payload["work_stopped"] = merged_pause.work_stopped
-                response.payload["resumable"] = merged_pause.resumable
-                response.payload["outcome"] = merged_pause.outcome
-                response.payload["success"] = merged_pause.success
-                response.payload["has_active_task"] = merged_pause.resumable
-                response.payload["message"] = merged_message
-        cancellation_drained = True
-        executions_cancelled = False
-        # 单 Agent 的 pause 只挂起 ReAct 循环：StreamEventRail 在下一个
-        # checkpoint 阻塞，resume 后同一条流继续产出。协调器取消会直接杀掉
-        # producer 且不产终止帧，前端/Gateway 永远等不到 chat.processing_status。
-        # 团队 pause 仍需取消前台业务流，并由 lifecycle 发布 pause 终态。
-        skip_coordinator_cancel = intent == "pause" and not is_team_request
-        if (
-            request.session_id
-            and self._owns_session(request.session_id)
-            and not skip_coordinator_cancel
-        ):
-            target_request_id = str(params.get("target_request_id") or "").strip()
-            excluded_execution_ids: tuple[str, ...] = ()
-            if is_team_request and intent == "pause":
-                current = self._session_coordinator.snapshot_session(request.session_id)
-                excluded_execution_ids = tuple(
-                    item.execution_id
-                    for item in current.executions
-                    if item.team is not None and item.team.observation_only
+                cancellation_drained = not cancellation.timed_out
+                executions_cancelled = cancellation.cancelled > 0
+                if team_paused and not cancellation_drained:
+                    logger.warning(
+                        "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "
+                        "generation=%s timed_out_execution_ids=%s",
+                        request.session_id,
+                        snapshot.generation if snapshot is not None else None,
+                        cancellation.timed_out,
+                    )
+            # Clear once the executions stop, since a cancelled answer restores its questions as it unwinds.
+            if (
+                response.ok
+                and intent in {"cancel", "supplement"}
+                and not (
+                    isinstance(response.payload, dict)
+                    and response.payload.get("success") is False
                 )
-            cancellation = await self._session_coordinator.cancel_execution(
-                request.session_id,
-                request_id=target_request_id or None,
-                generation=snapshot.generation if snapshot is not None else None,
-                excluded_execution_ids=excluded_execution_ids,
-            )
-            cancellation_drained = not cancellation.timed_out
-            executions_cancelled = cancellation.cancelled > 0
-            if team_paused and not cancellation_drained:
-                logger.warning(
-                    "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "
-                    "generation=%s timed_out_execution_ids=%s",
-                    request.session_id,
-                    snapshot.generation if snapshot is not None else None,
-                    cancellation.timed_out,
+            ):
+                await self._clear_pending_interaction(request.session_id or "default")
+            if team_paused and cancellation_drained:
+                await self._publish_team_pause_completed(
+                    request,
+                    generation=snapshot.generation if snapshot is not None else None,
                 )
-        # Clear once the executions stop, since a cancelled answer restores its questions as it unwinds.
-        if (
-            response.ok
-            and intent in {"cancel", "supplement"}
-            and not (
-                isinstance(response.payload, dict)
-                and response.payload.get("success") is False
+            stop_confirmed = team_stopped or team_paused or executions_cancelled or (
+                response.ok and isinstance(response.payload, dict) and response.payload.get("success") is True
             )
-        ):
-            await self._clear_pending_interaction(request.session_id or "default")
-        if team_paused and cancellation_drained:
-            await self._publish_team_pause_completed(
-                request,
-                generation=snapshot.generation if snapshot is not None else None,
-            )
-        stop_confirmed = team_stopped or team_paused or executions_cancelled or (
-            response.ok and isinstance(response.payload, dict) and response.payload.get("success") is True
-        )
-        if stopped_at is not None and cancellation_drained and stop_confirmed:
-            question_ids = None
-            if target_request_id:
-                question_ids = set()
-                executions = snapshot.executions if snapshot is not None else ()
-                for execution in executions:
-                    if target_request_id in (execution.request_id, execution.root_request_id):
-                        question_ids.update(execution.waiting_control_ids)
-            await self._record_ask_user_stop(request, stopped_at, question_ids)
+            if stopped_at is not None and cancellation_drained and stop_confirmed:
+                question_ids = None
+                if target_request_id:
+                    question_ids = set()
+                    executions = snapshot.executions if snapshot is not None else ()
+                    for execution in executions:
+                        if target_request_id in (execution.request_id, execution.root_request_id):
+                            question_ids.update(execution.waiting_control_ids)
+                await self._record_ask_user_stop(request, stopped_at, question_ids)
+        finally:
+            if team_pause_hold:
+                self._team_lifecycle().end_request_stop(snapshot.session_id)
         return response
 
     async def _publish_team_pause_completed(
@@ -1686,6 +1777,34 @@ class AgentRuntime:
                 request.session_id,
                 exc,
             )
+
+    async def _drain_team_pause_executions(
+        self,
+        session_id: str,
+        *,
+        execution_ids: tuple[str, ...],
+        generation: int | None,
+    ) -> CancelExecutionResult:
+        """Cancel only the executions a Team pause request captured.
+
+        A blanket session+generation cancel would also hit a round admitted
+        while the pause was in flight; the request's own snapshot is the
+        boundary, and executions it did not see stay untouched.
+        """
+        results: list[CancelExecutionResult] = []
+        for execution_id in execution_ids:
+            results.append(
+                await self._session_coordinator.cancel_execution(
+                    session_id,
+                    execution_id=execution_id,
+                    generation=generation,
+                ),
+            )
+        return CancelExecutionResult(
+            matched=sum(item.matched for item in results),
+            cancelled=sum(item.cancelled for item in results),
+            timed_out=tuple(eid for item in results for eid in item.timed_out),
+        )
 
     async def cancel_all_inflight_work(
         self,
@@ -3809,6 +3928,7 @@ class AgentRuntime:
                     "runtime has unfinished session provisions; "
                     "commit or abort them before close"
                 )
+            self._closing = True
             cleanup_errors: list[BaseException] = []
             for snapshot in self._session_coordinator.snapshot_sessions():
                 quiesce_admission = getattr(
@@ -3865,6 +3985,28 @@ class AgentRuntime:
                 BaseException
             ) as exc:  # preserve cancellation until cleanup completes
                 cleanup_errors.append(exc)
+            owners_pending = False
+            for key, agent in list(self._stateless_agents.items()):
+                cleanup = getattr(agent, "cleanup", None)
+                if callable(cleanup):
+                    try:
+                        await cleanup()
+                    except BaseException as exc:
+                        cleanup_errors.append(exc)
+                        owners_pending = True
+                        continue
+                if self._stateless_agents.get(key) is agent:
+                    self._stateless_agents.pop(key, None)
+            try:
+                await self._tenant.cleanup()
+            except BaseException as exc:
+                cleanup_errors.append(exc)
+                owners_pending = True
+            if owners_pending:
+                # This same Runtime remains the cleanup owner. Dependencies,
+                # extensions and application leases cannot disappear beneath
+                # an adapter that still holds SDK work or Kernel references.
+                raise cleanup_errors[0]
             # All execution and manager-owned work has stopped, while extension
             # handlers and platform resources are still available. Share the
             # notification budget across sessions before releasing their targets.
@@ -3884,19 +4026,6 @@ class AgentRuntime:
                     cleanup_errors.append(exc)
                 finally:
                     self._resource_lease = None
-            for agent in self._stateless_agents.values():
-                cleanup = getattr(agent, "cleanup", None)
-                if callable(cleanup):
-                    try:
-                        await cleanup()
-                    except BaseException as exc:
-                        cleanup_errors.append(exc)
-            self._stateless_agents.clear()
-            # Manager 由 TenantStrategy 持有（Single 单例 / Multi 池）。
-            try:
-                await self._tenant.cleanup()
-            except BaseException as exc:
-                cleanup_errors.append(exc)
             async with self._agent_execution_owner_lock:
                 self._agent_execution_owners.clear()
             if self._shared_extensions_acquired:
@@ -3923,6 +4052,8 @@ class AgentRuntime:
     def _require_started(self) -> None:
         if self._closed:
             raise RuntimeStateError("runtime is already closed")
+        if self._closing:
+            raise RuntimeStateError("runtime is closing")
         if not self._started:
             raise RuntimeStateError("runtime is not started")
 
@@ -4159,17 +4290,23 @@ class AgentRuntime:
         )
         return is_team_mode(canonical)
 
-    @staticmethod
-    def _swarm_npc_chat_refusal(request: AgentRequest, metadata: dict[str, Any]) -> RuntimeEvent | None:
+    @classmethod
+    def _is_passive_chat_attachment(cls, request: AgentRequest) -> bool:
+        params = request.params if isinstance(request.params, dict) else {}
+        return (
+            request.req_method is ReqMethod.CHAT_SEND
+            and cls._is_attach_only_request(request)
+            and not any(params.get(field) for field in ("query", "content", "files", "media_items"))
+        )
+
+    @classmethod
+    def _swarm_npc_chat_refusal(cls, request: AgentRequest, metadata: dict[str, Any]) -> RuntimeEvent | None:
         """Keep the Swarm composer from changing app-owned conversation history."""
         params = request.params or {}
         if request.req_method != ReqMethod.CHAT_SEND or params.get("chat_surface") != "swarm":
             return None
-        if params.get(TEAM_ATTACH_ONLY_PARAM) is True and not any(
-            params.get(field) for field in ("query", "content", "files", "media_items")
-        ):
+        if cls._is_passive_chat_attachment(request):
             return None
-        from jiuwenswarm.runtime.app_role import is_npc_session
         from jiuwenswarm.runtime.events import RuntimeEvent
 
         if not is_npc_session(metadata):
@@ -4186,8 +4323,8 @@ class AgentRuntime:
         """Resolve the effective mode before Runtime classification and dispatch."""
         return cls._normalize_request_with_metadata(request)[0]
 
-    @staticmethod
-    def _normalize_request_with_metadata(request: AgentRequest) -> tuple[AgentRequest, dict[str, Any]]:
+    @classmethod
+    def _normalize_request_with_metadata(cls, request: AgentRequest) -> tuple[AgentRequest, dict[str, Any]]:
         params = request.params if isinstance(request.params, dict) else {}
         raw_mode = params.get("mode")
         session_id = str(request.session_id or "").strip()
@@ -4215,14 +4352,19 @@ class AgentRuntime:
         resolved_mode = metadata.get("mode")
         if not isinstance(resolved_mode, str) or not resolved_mode.strip():
             return request, metadata
+        work_mode = metadata.get("work_mode")
+        if not isinstance(work_mode, str) or work_mode.strip().lower() not in {"code", "work"}:
+            work_mode = "code" if is_code_profile_mode(resolved_mode) else "work"
+        if cls._is_passive_chat_attachment(request) and is_app_role_team(metadata):
+            # A passive observer inherits the NPC Team's locked mode. Composing
+            # the legacy Web mode "team" can otherwise select "code.team".
+            attachment_params = {**params, "mode": resolved_mode, "work_mode": work_mode}
+            return replace(request, params=attachment_params), metadata
         if isinstance(raw_mode, str) and raw_mode.strip():
             from jiuwenswarm.runtime.request import resolve_request_runtime_mode
 
             if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
                 return request, metadata
-            work_mode = metadata.get("work_mode")
-            if not isinstance(work_mode, str) or work_mode.strip().lower() not in {"code", "work"}:
-                work_mode = "code" if is_code_profile_mode(resolved_mode) else "work"
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
             if requested_mode.is_team == is_team_mode(resolved_mode):
                 return request, metadata
@@ -4302,6 +4444,10 @@ class AgentRuntime:
             return SessionWorkKind.CONTROL_INPUT
         if request.req_method is ReqMethod.COMMAND_GOAL:
             action = str(params.get("action") or "get").strip().lower()
+            # Reading a goal must not create a running execution: the UI uses
+            # its snapshot to decide whether the first input needs queueing.
+            if action == "get":
+                return None
             return (
                 SessionWorkKind.GOAL_STREAM
                 if action in {"set", "resume"}
@@ -4710,17 +4856,7 @@ class AgentRuntime:
 
     @staticmethod
     def _is_stateless_method_request(request: AgentRequest) -> bool:
-        return request.req_method is not None and request.req_method.value.startswith(
-            (
-                "skills.",
-                "skilldev.",
-                "plugins.",
-                "symphony.",
-                "agent_groups.",
-                "agent_templates.",
-                "plugin_packages.",
-            )
-        )
+        return is_stateless_method_request(request)
 
     @staticmethod
     def _is_readonly_goal_get_request(request: AgentRequest) -> bool:
@@ -4771,6 +4907,12 @@ class AgentRuntime:
             ensure_builtin_agent_groups_installed()
         except Exception as exc:  # noqa: BLE001
             logger.warning("builtin agent_group install skipped: %s", exc)
+        try:
+            from jiuwenswarm.agents.harness.common.memory.plugin import ensure_memory_plugin_installed
+
+            await asyncio.to_thread(ensure_memory_plugin_installed)
+        except (OSError, ValueError) as exc:
+            logger.warning("builtin Agent Memory plugin install skipped: %s", exc)
 
     async def _rollback_start(self) -> None:
         """Undo partially initialized owned dependencies after start failure."""
@@ -4849,9 +4991,10 @@ class AgentRuntime:
             ),
         )
 
-    @staticmethod
-    async def _trigger_before_chat_request_hook(request: AgentRequest) -> None:
-        await trigger_before_chat_request(request)
+    async def _trigger_before_chat_request_hook(self, request: AgentRequest) -> None:
+        if request.req_method not in AgentRuntime._chat_turn_methods():
+            return
+        await self._hooks.before_chat(request)
 
 
 __all__ = ["AgentRuntime", "RuntimeStateError"]

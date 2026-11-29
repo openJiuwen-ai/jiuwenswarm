@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -262,6 +263,27 @@ class ExtensionManager:
             self._accepted_roots.update(roots)
             return reports
 
+    def register_managed_root(self, package_id: str, version: str, root: Path) -> Path:
+        """Let Core load one package root that lives inside a bundle copy."""
+
+        self._require_ready()
+        return self._registry.package_manager.register_managed_root(package_id, version, root)
+
+    def unregister_managed_root(
+        self, package_id: str, version: str, *, root: Path | None = None,
+    ) -> None:
+        self._require_ready()
+        manager = self._registry.package_manager
+        candidate = (
+            Path(root).expanduser().resolve()
+            if root is not None
+            else manager.version_dir(package_id, version)
+        )
+        managed = manager.is_managed_root(candidate)
+        manager.unregister_managed_root(package_id, version, root=root)
+        if managed:
+            self._accepted_roots.discard(candidate)
+
     async def uninstall(self, package_id: str, version: str = "") -> ActivationReport:
         """Remove one stored version, or every version when ``version`` is empty."""
 
@@ -273,11 +295,18 @@ class ExtensionManager:
             was_active = self._registry.runtime.get_active(package_id) is not None
             if version:
                 report = await self._uninstall_version(package_id, version)
+            elif self._bundle_owns_id(package_id):
+                # Core's whole-package uninstall would also take the registered
+                # member root and unload it; only standalone copies are ours.
+                report = await self._uninstall_standalone_versions(package_id)
             else:
                 report = await self._registry.uninstall(package_id)
         if report.status == "SUCCESS":
             if not version:
-                self._accepted_roots.difference_update(accepted)
+                manager = self._registry.package_manager
+                self._accepted_roots.difference_update(
+                    root for root in accepted if not manager.is_managed_root(root)
+                )
             if was_active and self._registry.runtime.get_active(package_id) is None:
                 await self._notify_inactive(package_id)
             _record_recovery_change(
@@ -289,12 +318,15 @@ class ExtensionManager:
         return report
 
     async def _uninstall_version(self, package_id: str, version: str) -> ActivationReport:
-        """Delete one version copy while every other stored version keeps its files."""
+        """Delete one standalone copy while every other owner keeps its instance.
 
-        manager = self._registry.package_manager
-        root = manager.version_dir(package_id, version)
-        accepted_root = root.resolve()
-        if accepted_root not in self._accepted_roots or not root.is_dir() or not has_manifest(root):
+        The copy is addressed by the standard store path, never through
+        ``version_dir``: a same id and version bundle member may be registered
+        there, and this call must not unload or delete it.
+        """
+
+        root = (self.install_dir / package_id / version).resolve()
+        if root not in self._accepted_roots or not root.is_dir() or not has_manifest(root):
             return _not_installed(package_id, version, operation="uninstall")
         manifest = load_manifest(root, require_domain=False)
         context = context_for(self._bus)
@@ -306,11 +338,11 @@ class ExtensionManager:
             await service.validate_operation(token, manifest, "uninstall")
             active = context.runtime.get_active(package_id)
             with service.operation_scope(token):
-                if active is not None and active.version == version:
+                if active is not None and active.version == version and _resolves_to(active.root, root):
                     report = await _deactivate_keep_copy(context, self._bus, manifest)
                 if report is None or report.status == "SUCCESS":
                     await run_file_operation(
-                        lambda: manager.remove_installed(package_id, version, missing_ok=True)
+                        lambda: self._remove_standalone_copy(package_id, version, root)
                     )
             if report is None:
                 report = ActivationReport(
@@ -343,7 +375,7 @@ class ExtensionManager:
         if report is None:  # pragma: no cover - begin_operation always reports one outcome
             raise ExtensionFailure(StatusCode.EXTENSION_LOAD_FAILED, reason="uninstall produced no report")
         if report.status == "SUCCESS":
-            self._accepted_roots.discard(accepted_root)
+            self._accepted_roots.discard(root)
         return report
 
     async def reload(self, package_id: str) -> ActivationReport:
@@ -360,6 +392,7 @@ class ExtensionManager:
         version: str,
         *,
         source: Path | None = None,
+        skip_dependencies: bool = False,
     ) -> ActivationReport:
         """Load one version and keep every other installed version on disk, unloaded.
 
@@ -373,7 +406,11 @@ class ExtensionManager:
         active = self._registry.runtime.get_active(package_id)
         stored = store.version_dir(package_id, version)
         accepted_root = stored.resolve()
-        if source is None and accepted_root not in self._accepted_roots:
+        if (
+            source is None
+            and accepted_root not in self._accepted_roots
+            and not store.is_managed_root(stored)
+        ):
             return _not_installed(package_id, version, operation="enable")
         if active is not None and active.version == version and source is None:
             return ActivationReport(
@@ -401,6 +438,7 @@ class ExtensionManager:
                 self._bus,
                 load_manifest(stored, require_domain=False),
                 stored,
+                skip_dependencies=skip_dependencies,
             )
         else:
             if source is None:
@@ -422,7 +460,9 @@ class ExtensionManager:
                     )
         if report is None or report.status != "SUCCESS":
             if previous:
-                await self._restore_version(package_id, previous)
+                await self._restore_version(
+                    package_id, previous, skip_dependencies=skip_dependencies,
+                )
             return report or ActivationReport(
                 plan_id="",
                 package_id=package_id,
@@ -440,7 +480,9 @@ class ExtensionManager:
             self._accepted_roots.add(accepted_root)
         return report
 
-    async def _restore_version(self, package_id: str, version: str) -> None:
+    async def _restore_version(
+        self, package_id: str, version: str, *, skip_dependencies: bool = False,
+    ) -> None:
         """Best-effort return to the version that was active before a failed switch."""
 
         root = self._registry.package_manager.version_dir(package_id, version)
@@ -452,9 +494,48 @@ class ExtensionManager:
                 self._bus,
                 load_manifest(root, require_domain=False),
                 root,
+                skip_dependencies=skip_dependencies,
             )
         except Exception:  # noqa: BLE001 - keep the original switch failure
             logger.warning("[ExtensionsV2] failed to restore %s@%s", package_id, version, exc_info=True)
+
+    async def disable_version(self, package_id: str, version: str) -> ActivationReport:
+        """Unload one stored version while keeping its files and manifest."""
+
+        self._require_ready()
+        manager = self._registry.package_manager
+        root = manager.version_dir(package_id, version)
+        if not root.is_dir() or not has_manifest(root):
+            return ActivationReport(
+                plan_id="",
+                package_id=package_id,
+                operation="disable",
+                status="SUCCESS",
+                previous_generation=None,
+                current_generation=None,
+            )
+        manifest = load_manifest(root, require_domain=False)
+        active = self._registry.runtime.get_active(package_id)
+        if active is not None and active.version != version:
+            # Another version is loaded; never unpublish it from this version's request.
+            return ActivationReport(
+                plan_id="",
+                package_id=package_id,
+                operation="disable",
+                status="SUCCESS",
+                previous_generation=active.generation,
+                current_generation=active.generation,
+            )
+        report = await _disable_installed_package(context_for(self._bus), self._bus, manifest)
+        if report.status == "SUCCESS":
+            await self._notify_inactive(package_id)
+            _record_recovery_change(
+                self.install_dir,
+                self.report_path.parent,
+                "disable",
+                (report,),
+            )
+        return report
 
     async def set_enabled(self, package_id: str, enabled: bool) -> ActivationReport:
         """Keep an installed package while changing whether its handlers are active."""
@@ -490,23 +571,117 @@ class ExtensionManager:
         installed = tuple(root for root in result.installed if root.resolve() in self._accepted_roots)
         return replace(result, installed=installed)
 
+    def _remove_standalone_copy(self, package_id: str, version: str, root: Path) -> None:
+        """Delete one standalone copy even when a same id and version member is registered."""
+
+        manager = self._registry.package_manager
+        if manager.version_dir(package_id, version).resolve() == root:
+            manager.remove_installed(package_id, version, missing_ok=True)
+            return
+        if not root.is_dir():
+            return
+        shutil.rmtree(root)
+        package_dir = root.parent
+        if package_dir.is_dir() and not any(package_dir.iterdir()):
+            package_dir.rmdir()
+
+    def _bundle_owns_id(self, package_id: str) -> bool:
+        """Return whether a registered bundle member root serves this package id."""
+
+        manager = self._registry.package_manager
+        return any(
+            manager.is_managed_root(root) and self._accepted_root_matches(root, package_id)
+            for root in self._accepted_roots
+        )
+
+    def _standalone_versions(self, package_id: str) -> list[Path]:
+        package_dir = self.install_dir / package_id
+        if not package_dir.is_dir():
+            return []
+        versions: list[Path] = []
+        for path in package_dir.iterdir():
+            if path.is_dir() and has_manifest(path):
+                versions.append(path.resolve())
+        versions.sort(key=lambda path: path.name)
+        return versions
+
+    async def _uninstall_standalone_versions(self, package_id: str) -> ActivationReport:
+        """Remove every standalone copy while the bundle member keeps running."""
+
+        versions = self._standalone_versions(package_id)
+        if not versions:
+            return _not_installed(package_id, operation="uninstall")
+        report = None
+        try:
+            for root in versions:
+                if root in self._accepted_roots:
+                    report = await self._uninstall_version(package_id, root.name)
+                    if report.status != "SUCCESS":
+                        return report
+                    continue
+                await asyncio.to_thread(_remove_tree, root)
+            package_dir = self.install_dir / package_id
+            if package_dir.is_dir() and not any(package_dir.iterdir()):
+                await asyncio.to_thread(package_dir.rmdir)
+        except OSError as exc:
+            return _failure(
+                package_id,
+                operation_error(StatusCode.EXTENSION_LOAD_FAILED, reason=str(exc)),
+            )
+        if report is not None:
+            return report
+        return ActivationReport(
+            plan_id="",
+            package_id=package_id,
+            operation="uninstall",
+            status="SUCCESS",
+            previous_generation=None,
+            current_generation=None,
+        )
+
     def _accept_version(self, package_id: str, version: str) -> None:
-        root = self._registry.package_manager.version_dir(package_id, version)
+        # Standalone copies always live at <store>/<id>/<version>; version_dir()
+        # may resolve to a registered bundle member of the same id/version.
+        root = self.install_dir / package_id / version
         if root.is_dir() and has_manifest(root):
             self._accepted_roots.add(root.resolve())
 
     def _accepted_versions(self, package_id: str) -> tuple[Path, ...]:
-        return tuple(
-            root for root in self._accepted_roots
-            if root.parent.name == package_id and root.is_dir() and has_manifest(root)
-        )
+        accepted: list[Path] = []
+        for root in self._accepted_roots:
+            if not self._accepted_root_matches(root, package_id):
+                continue
+            if not root.is_dir():
+                continue
+            if not has_manifest(root):
+                continue
+            accepted.append(root)
+        return tuple(accepted)
 
     def accepted_roots(self, package_id: str | None = None) -> tuple[Path, ...]:
         """Return startup or explicitly installed roots without rescanning the store."""
         roots = self._accepted_roots
         if package_id is not None:
-            roots = {root for root in roots if root.parent.name == package_id}
+            roots = {root for root in roots if self._accepted_root_matches(root, package_id)}
         return tuple(sorted(roots))
+
+    def _accepted_root_matches(self, root: Path, package_id: str) -> bool:
+        """Match standard roots by directory and managed roots by manifest identity."""
+
+        if root.parent.name == package_id:
+            return True
+        manager = self._registry.package_manager
+        if not manager.is_managed_root(root):
+            return False
+        try:
+            return load_manifest(root, require_domain=False).package_id == package_id
+        except ExtensionFailure:
+            return False
+
+    def accept_version(self, package_id: str, version: str) -> None:
+        """Accept a host-materialized copy so later enable/uninstall may use it."""
+
+        self._accept_version(package_id, version)
 
     def active_packages(self) -> tuple[ActivePackageRecord, ...]:
         """Return active package facts for consumers such as the UI catalog."""
@@ -613,6 +788,22 @@ def _failure(package_id: str, error: OperationError) -> ActivationReport:
         current_generation=None,
         error=error,
     )
+
+
+def _remove_tree(path: Path) -> None:
+    """Delete one standalone directory tree that Core does not manage."""
+
+    if path.is_dir():
+        shutil.rmtree(path)
+
+
+def _resolves_to(candidate: object, expected: Path) -> bool:
+    """Return whether a recorded root is the copy at ``expected``."""
+
+    try:
+        return Path(str(candidate)).expanduser().resolve() == expected
+    except (OSError, ValueError):
+        return False
 
 
 def _not_installed(

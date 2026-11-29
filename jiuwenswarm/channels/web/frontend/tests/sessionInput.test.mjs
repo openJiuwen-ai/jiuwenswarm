@@ -262,6 +262,23 @@ test('terminal forwarding error settles the current stream without sending queue
   }
 });
 
+test('a replayed idle restores the UI without marking an in-flight metadata snapshot stale', async (context) => {
+  const c = await mount(context);
+  try {
+    const before = c.runtime().processingEndRevision;
+    c.receive('chat.processing_status', {
+      request_id: 'previous', is_processing: false,
+      runtime_event: { worker_instance: 'worker', sequence: 18, replayed: true },
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().processingEndRevision, before);
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false });
+    assert.equal(c.runtime().processingEndRevision, before + 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('late forwarding error cannot stop a newer request', async (context) => {
   const c = await mount(context);
   try {
@@ -346,6 +363,42 @@ test('MoA status events stay transient, isolate executions and clear after termi
     assert.deepEqual(c.runtime().moaOperations, {});
     status('late-verifier', 'verification');
     assert.deepEqual(c.runtime().moaOperations, {}, 'late starts must not revive a finished turn');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('duplicate execution.error adds only one conversation error', async (context) => {
+  const c = await mount(context);
+  try {
+    const error = { request_id: 'original', execution_id: 'execution-A', message: 'round failed' };
+    c.receive('execution.error', error);
+    const messages = c.runtime().messages;
+    assert.ok(messages.some(message => message.role === 'system' && message.content.includes(error.message)));
+    c.receive('execution.error', error);
+    assert.equal(c.runtime().messages, messages);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('late execution.error leaves the current conversation running', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => c.store.setThinking(c.sid, true));
+    const before = c.runtime();
+    assert.equal(before.activeExecutionId, 'execution-A');
+    assert.equal(before.isProcessing, true);
+    assert.ok(before.currentStreamId);
+    c.receive('execution.error', {
+      request_id: 'old-request', execution_id: 'old-execution', message: 'old round failed',
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().isThinking, true);
+    assert.equal(c.runtime().currentStreamId, before.currentStreamId);
+    assert.equal(c.runtime().activeExecutionId, before.activeExecutionId);
+    assert.equal(c.runtime().messages, before.messages);
+    assert.equal(c.runtime().executionError, before.executionError);
   } finally {
     await c.dispose();
   }

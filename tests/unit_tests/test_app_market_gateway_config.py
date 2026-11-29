@@ -10,6 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
 from jiuwenswarm.extensions.app_market.extension import AppMarketPlugin
 from jiuwenswarm.extensions.sdk import ApplicationPluginServices
@@ -37,7 +40,7 @@ class GatewayConfigTest(unittest.TestCase):
         )
         connection = SimpleNamespace(_web_connection_user_id="market-user")
         with tempfile.TemporaryDirectory() as directory, patch(
-            "jiuwenswarm.extensions.app_market.extension.get_user_workspace_dir",
+            "jiuwenswarm.extensions.app_market.extension.get_app_market_dir",
             return_value=Path(directory),
         ):
             plugin = AppMarketPlugin()
@@ -56,7 +59,7 @@ class GatewayConfigTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, gateway_env, clear=True), patch(
-                "jiuwenswarm.extensions.app_market.extension.get_user_workspace_dir",
+                "jiuwenswarm.extensions.app_market.extension.get_app_market_dir",
                 return_value=Path(directory),
             ):
                 plugin = AppMarketPlugin()
@@ -90,7 +93,7 @@ def _bound_publish_handler():
     )
     connection = SimpleNamespace(_web_connection_user_id="market-user")
     with tempfile.TemporaryDirectory() as directory, patch(
-        "jiuwenswarm.extensions.app_market.extension.get_user_workspace_dir",
+        "jiuwenswarm.extensions.app_market.extension.get_app_market_dir",
         return_value=Path(directory),
     ):
         plugin = AppMarketPlugin()
@@ -154,7 +157,7 @@ def test_ai_roles_are_registered_and_read_only_for_the_app_owner():
             response = channel.send_response.await_args.kwargs
             assert response["ok"] is True
             app_id = response["payload"]["app_id"]
-            assert MarketStorage(str(directory / "app_market")).load_manifest(app_id).permissions == ["ai"]
+            assert MarketStorage(str(directory)).load_manifest(app_id).permissions == ["ai"]
 
             read = methods["app_market.ai_roles"]
             await read(connection, "read", {"app_id": app_id}, None)
@@ -183,7 +186,7 @@ def test_ai_roles_are_registered_and_read_only_for_the_app_owner():
             response = channel.send_response.await_args.kwargs
             assert response["ok"] is False
             assert response["code"] == "PUBLISH_FAILED"
-            assert MarketStorage(str(directory / "app_market")).load_manifest(app_id).version == "1.0.0"
+            assert MarketStorage(str(directory)).load_manifest(app_id).version == "1.0.0"
 
             declaration.unlink()
             await read(connection, "read", {"app_id": app_id}, None)
@@ -192,12 +195,47 @@ def test_ai_roles_are_registered_and_read_only_for_the_app_owner():
     asyncio.run(run_case())
 
 
-def test_market_data_dir_follows_workspace_resolver(tmp_path, monkeypatch):
+def test_market_data_dir_follows_app_market_resolver(tmp_path, monkeypatch):
     from jiuwenswarm.extensions.app_market import extension as extension_module
 
-    monkeypatch.setattr(extension_module, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(extension_module, "get_app_market_dir", lambda: tmp_path / "app_market")
     plugin = AppMarketPlugin()
     asyncio.run(plugin.initialize(None))
 
     assert plugin._data_dir == tmp_path / "app_market"
     assert (tmp_path / "app_market").is_dir()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["app_market.start", "app_market.edit_session"])
+async def test_project_request_reaches_gateway_as_wire_method(tmp_path, monkeypatch, route):
+    methods = {}
+    channel = SimpleNamespace(channel_id="web", config=SimpleNamespace(host="127.0.0.1", port=29000),
+                              register_method=methods.__setitem__, send_response=AsyncMock())
+    ws = SimpleNamespace(_web_connection_user_id="market-user")
+    client = SimpleNamespace(send_request=AsyncMock(return_value=SimpleNamespace(ok=True, payload={"projects": []})))
+    plugin = AppMarketPlugin()
+    monkeypatch.setattr(plugin, "_data_dir", tmp_path, raising=False)
+    plugin.bind_web_channel(channel, ApplicationPluginServices(agent_client=client))
+
+    async def check(request):
+        ok, payload = await request(ReqMethod.PROJECT_LIST, {"filter": "all"})
+        assert ok
+        return payload
+
+    async def start(app_id, owner_id, consent, project_request):
+        return await check(project_request)
+
+    async def edit(app_id, owner_id, request, options):
+        return await check(request)
+
+    monkeypatch.setattr(plugin._manager, "start_app", start)
+    monkeypatch.setattr(plugin._manager, "edit_session", edit)
+    await methods[route](ws, "rpc", {"app_id": "demo"}, None)
+
+    client.send_request.assert_awaited_once()
+    envelope = client.send_request.await_args.args[0]
+    assert envelope.method == "project.list"
+    assert envelope.params == {"filter": "all"}
+    assert envelope.channel == "web" and envelope.user_id == "market-user"
+    channel.send_response.assert_awaited_once_with(ws, "rpc", ok=True, payload={"projects": []})

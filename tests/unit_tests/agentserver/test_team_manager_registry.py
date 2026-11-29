@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from openjiuwen.agent_teams.runtime.pool import RuntimeState
+from openjiuwen.agent_teams.workflow.concurrency import ConcurrencyLimits
 from openjiuwen.harness_protocol.state import HarnessState
 
 from jiuwenswarm.agents.harness.team.team_manager import (
@@ -1558,6 +1559,131 @@ async def test_pause_session_runtime_pauses_runner_owned_team_runtime(
 
 
 @pytest.mark.asyncio
+async def test_reseed_member_registry_rebaselines_parked_leader_from_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A paused team must not read busy from the previous cycle's roster.
+
+    Core persists PAUSED member statuses on pause while the parked leader
+    keeps the last in-memory registry; the busy judgment (and the runtime
+    snapshot the page reads) would report execution until the next run
+    cycle re-baselines it.
+    """
+    from types import SimpleNamespace
+
+    from openjiuwen.agent_teams.agent.member_activity import MemberActivityRegistry
+    from openjiuwen.agent_teams.schema.status import MemberStatus
+
+    from jiuwenswarm.agents.harness.team import team_manager as module
+    from jiuwenswarm.agents.harness.team.team_manager import is_team_session_running
+
+    manager = _TeamManagerHarness()
+    monkeypatch.setattr(module, "_team_manager", manager)
+
+    class _ParkedAgent:
+        def __init__(self) -> None:
+            self.registry = MemberActivityRegistry("leader")
+            self.registry.record("leader", MemberStatus.BUSY)
+            self.registry.record("analyst", MemberStatus.BUSY)
+            self._state = SimpleNamespace(member_registry=self.registry)
+
+        @staticmethod
+        def is_agent_running() -> bool:
+            return False
+
+        async def seed_member_registry(self) -> None:
+            # The real agent re-reads the team database; this fake applies
+            # the PAUSED rows the pause just persisted.
+            self.registry.seed({
+                "leader": MemberStatus.PAUSED,
+                "analyst": MemberStatus.PAUSED,
+            })
+
+    agent = _ParkedAgent()
+    manager.cache_local_team_agent_for_test("sess-parked", agent)
+
+    assert is_team_session_running("sess-parked") is True
+
+    reseeded = await manager.reseed_member_registry("sess-parked")
+
+    assert reseeded is True
+    assert is_team_session_running("sess-parked") is False
+
+    # Sessions without a live agent (or without the contract) stay no-ops.
+    assert await manager.reseed_member_registry("sess-no-agent") is False
+    manager.cache_local_team_agent_for_test("sess-bare", SimpleNamespace())
+    assert await manager.reseed_member_registry("sess-bare") is False
+
+
+@pytest.mark.asyncio
+async def test_pause_session_runtime_refuses_round_outside_fence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale pause must not stop a round admitted after its snapshot.
+
+    Consecutive rounds share one session generation, so only the round fence
+    can tell the round the user paused from a newer one that started while
+    the pause request was in flight.
+    """
+    manager = _TeamManagerHarness()
+    manager.set_active_runtime_for_test("sess-1", "demo-team")
+    manager.begin_round("sess-1", "req-old", terminal_armed=True)
+
+    async def fail_pause_agent_team(*, team_name: str, session_id: str) -> bool:
+        raise AssertionError("fenced pause must not reach Runner.pause")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.pause_agent_team",
+        fail_pause_agent_team,
+    )
+
+    paused = await manager.pause_session_runtime(
+        "sess-1",
+        reason="interrupt(intent=pause): ",
+        expected_request_ids=frozenset({"req-round-17"}),
+    )
+
+    assert paused.work_stopped is False
+    assert paused.outcome == "round_fence_refused"
+    assert manager.is_runtime_active("sess-1") is True
+
+    # An empty fence means nothing was live when the caller snapshotted:
+    # any active round is newer, so the pause must refuse instead of
+    # skipping the check.
+    paused = await manager.pause_session_runtime(
+        "sess-1",
+        reason="interrupt(intent=pause): ",
+        expected_request_ids=frozenset(),
+    )
+
+    assert paused.work_stopped is False
+    assert paused.outcome == "round_fence_refused"
+    assert manager.is_runtime_active("sess-1") is True
+
+    pause_calls: list[tuple[str, str]] = []
+
+    async def fake_pause_agent_team(*, team_name: str, session_id: str) -> bool:
+        pause_calls.append((team_name, session_id))
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.pause_agent_team",
+        fake_pause_agent_team,
+    )
+
+    paused = await manager.pause_session_runtime(
+        "sess-1",
+        reason="interrupt(intent=pause): ",
+        expected_request_ids=frozenset({"req-old"}),
+    )
+
+    assert paused.work_stopped is True
+    assert paused.outcome == "parked"
+    assert pause_calls == [("demo-team", "sess-1")]
+    assert manager.is_runtime_active("sess-1") is False
+
+
+@pytest.mark.asyncio
 async def test_pause_session_runtime_pauses_controller_before_runner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2262,6 +2388,55 @@ async def test_get_swarm_enriched_team_spec_keeps_legacy_session_scoped_team_nam
     )
 
     assert spec.team_name == "template_team_sess-legacy"
+
+
+@pytest.mark.asyncio
+async def test_get_swarm_enriched_team_spec_clamps_concurrency_down_to_enterprise_l3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """企业只下发 max_agents_total 时它是硬上限：L1 向下收敛，L3 绝不被 spec 底座抬高。"""
+    manager = _TeamManagerHarness()
+
+    class _Spec:
+        team_name = "template_team"
+        bootstrap_mode = "leader"
+        dispatch_mode = "scheduled"
+        swarmflow_concurrency = ConcurrencyLimits(
+            max_workflows=16, agents_per_run=None, max_agents_total=64
+        )
+
+    async def fake_ensure_postgresql(self, config_base: dict) -> None:
+        _ = self, config_base
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.get_config",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.get_session_metadata",
+        lambda _session_id, cache_bust=False: {},
+    )
+    monkeypatch.setattr(TeamManager, "_ensure_postgresql_for_leader", fake_ensure_postgresql)
+    monkeypatch.setattr(
+        TeamManager,
+        "_load_team_spec",
+        staticmethod(lambda _session_id, **_kwargs: _Spec()),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.swarm.enrich_team_spec_for_swarm",
+        lambda spec, **kwargs: None,
+    )
+
+    spec = await manager.get_swarm_enriched_team_spec(
+        "sess-l3-ceiling",
+        mode="team",
+        request_metadata={"mode": "team"},
+        swarmflow_config={"enable_swarmflow": True, "swarmflow_max_agents_total": 4},
+    )
+
+    assert spec.swarmflow_concurrency == ConcurrencyLimits(
+        max_workflows=4, agents_per_run=None, max_agents_total=4
+    )
 
 
 def test_register_workflow_handler() -> None:
