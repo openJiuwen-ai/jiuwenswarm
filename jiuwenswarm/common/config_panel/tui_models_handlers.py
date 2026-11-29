@@ -30,6 +30,7 @@ import inspect
 import logging
 import os
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -362,8 +363,23 @@ def persist_env_updates(updates: dict[str, str]) -> None:
             if not any(s.strip().startswith(env_key + "=") for s in new_lines):
                 new_lines.append(f'{env_key}="{value}"\n' if value else f"{env_key}=\n")
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(env_path, "w", encoding="utf-8") as f:
-            f.writelines(new_lines)
+        # 原子写入：mkstemp 以 0600 创建同目录临时文件，再 os.replace 覆盖 .env。
+        # 避免“先写明文后 chmod”的 0644 暴露窗口，同时把已存在但权限过宽的旧 .env 收紧为 0600。
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{env_path.name}.",
+            suffix=".tmp",
+            dir=str(env_path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.writelines(new_lines)
+            os.replace(tmp_path, env_path)
+        finally:
+            # replace 成功后 tmp_path 已不存在；失败时清理残留临时文件
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
     except OSError as e:
         logger.warning("[cli config.set] 写回 .env 失败: %s", e)
 
