@@ -4501,6 +4501,8 @@
       "noOutputs": "暂无输出",
       "description": "描述",
       "tasks": "任务",
+      "taskDescription": "任务描述",
+      "trace": "流程",
       "relatedEdges": "关联技能",
       "noRelatedEdges": "暂无关联技能。",
       "selectSkillHint": "从技能列表或画布中选择一个技能，查看详情",

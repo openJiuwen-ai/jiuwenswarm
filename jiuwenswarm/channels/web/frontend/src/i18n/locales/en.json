@@ -4504,6 +4504,8 @@
       "noOutputs": "No outputs",
       "description": "Description",
       "tasks": "Tasks",
+      "taskDescription": "Task description",
+      "trace": "Trace",
       "relatedEdges": "Linked skills",
       "noRelatedEdges": "No linked skills.",
       "selectSkillHint": "Select a skill from the list or graph to view its description and links.",

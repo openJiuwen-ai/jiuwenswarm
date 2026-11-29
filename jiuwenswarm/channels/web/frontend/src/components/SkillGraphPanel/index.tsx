@@ -1995,7 +1995,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
             )}
             {selectedNode.type === 'skill_pack' && (asString(selectedNode.properties.task_description) || asString(selectedNode.properties.query)) ? (
               <section data-testid="skill-graph-panel-pack-query" className="skill-graph-panel__description">
-                <h4 className="skill-graph-panel__detail-section-title">任务描述</h4>
+                <h4 className="skill-graph-panel__detail-section-title">{t('skills.graph.taskDescription')}</h4>
                 <p data-testid="skill-graph-panel-pack-query-content" className="skill-graph-panel__description-content">
                   {asString(selectedNode.properties.task_description) || asString(selectedNode.properties.query)}
                 </p>
@@ -2003,7 +2003,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
             ) : null}
             {selectedNode.type === 'skill_pack' && asString(selectedNode.properties.execution_narrative) ? (
               <section data-testid="skill-graph-panel-pack-traces" className="skill-graph-panel__description">
-                <h4 className="skill-graph-panel__detail-section-title">流程</h4>
+                <h4 className="skill-graph-panel__detail-section-title">{t('skills.graph.trace')}</h4>
                 <p data-testid="skill-graph-panel-pack-traces-content" className="skill-graph-panel__description-content skill-graph-panel__trace-content">
                   {asString(selectedNode.properties.execution_narrative)}
                 </p>
