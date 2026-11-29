@@ -1737,7 +1737,7 @@
 }
 
 .chat-team-quota-hint--blocked {
-  color: #b42318;
+  color: var(--color-danger, #b42318);
 }
 
 .chat-input-container--enterprise .chat-mode-select__trigger:disabled {
