@@ -9,7 +9,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -884,7 +884,12 @@ async def _with_input_boundaries(
                 if not pending.cancelled():
                     # Retrieve a failure the loop has not read, so that asyncio
                     # does not log it as never retrieved.
-                    pending.exception()
+                    failure = pending.exception()
+                    if failure is not None:
+                        logger.debug(
+                            "External Harness output read failed after its stream closed: %s",
+                            _visible_error(failure, type(failure).__name__),
+                        )
                 continue
             pending.cancel()
             try:
@@ -975,11 +980,20 @@ async def _close_steer_intake(
     adapter: Any,
     boundaries: asyncio.Queue[dict[str, Any]],
     merged: AsyncIterator[tuple[str, Any]],
-) -> list[dict[str, Any]]:
-    """Stop the turn taking steers; return the steered inputs it has not shown."""
+) -> None:
+    """Stop the turn taking steers; the steered inputs it has not shown stay in ``boundaries``."""
     await _stop_steer_intake(adapter, boundaries)
     await merged.aclose()
-    return [boundaries.get_nowait() for _ in range(boundaries.qsize())]
+
+
+def _unshown_steers(boundaries: asyncio.Queue[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Take the unshown steers one at a time.
+
+    Each stays in ``boundaries`` until it is about to be shown, so a consumer
+    that leaves in between leaves the rest for ``_hold_undelivered_inputs``.
+    """
+    while not boundaries.empty():
+        yield boundaries.get_nowait()
 
 
 _STEER_IMAGES_LEAD = (
@@ -1091,8 +1105,9 @@ def _steer_boundary(
         # An image-only steer has no text of its own; the prompt is not the person's words.
         content = str(params.get("content") or params.get("query") or "")
     else:
-        # The provider's text, as a steer of Swarm's own agent records it.
-        content = str(query or params.get("content") or params.get("query") or "")
+        # The provider's text, as a steer of Swarm's own agent records it; a text
+        # steer without it is refused as empty before it is sent.
+        content = str(query)
     boundary: dict[str, Any] = {
         "input_request_id": request.request_id,
         "content": content,
@@ -1434,7 +1449,8 @@ async def process_external_harness_stream(
             if chunk.type in (TURN_LIFECYCLE, INTERACTION):
                 # The provider took these steers as the turn ended or asked;
                 # they are shown, not answered by this turn's output.
-                for boundary in await _close_steer_intake(adapter, boundaries, merged):
+                await _close_steer_intake(adapter, boundaries, merged)
+                for boundary in _unshown_steers(boundaries):
                     yield input_received(boundary)
             if chunk.type == TURN_LIFECYCLE:
                 payload = chunk.payload if isinstance(chunk.payload, dict) else {}
@@ -1498,7 +1514,8 @@ async def process_external_harness_stream(
             if is_interaction:
                 return
         # The output ended without the turn's end; show the steers the provider took.
-        for boundary in await _close_steer_intake(adapter, boundaries, merged):
+        await _close_steer_intake(adapter, boundaries, merged)
+        for boundary in _unshown_steers(boundaries):
             yield input_received(boundary)
     except Exception as exc:
         logger.warning(
@@ -1507,7 +1524,8 @@ async def process_external_harness_stream(
             _visible_error(exc, "stream failed"),
         )
         # The provider took these steers before the stream failed.
-        for boundary in await _close_steer_intake(adapter, boundaries, merged):
+        await _close_steer_intake(adapter, boundaries, merged)
+        for boundary in _unshown_steers(boundaries):
             yield input_received(boundary)
         yield _response_chunk(
             request,

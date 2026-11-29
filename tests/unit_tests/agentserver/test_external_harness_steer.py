@@ -1,6 +1,7 @@
 """Input steered into a running External Harness turn."""
 
 import asyncio
+from contextlib import aclosing
 import gc
 import json
 from pathlib import Path
@@ -583,6 +584,45 @@ async def test_a_steer_the_provider_takes_as_the_stream_breaks_is_shown_before_t
 
 
 @pytest.mark.asyncio
+async def test_steers_left_when_the_client_leaves_during_their_showing_are_held(monkeypatch) -> None:
+    # Two steers land while the turn's end closes the intake. The client leaves
+    # after the first is shown; the second stays for the facade to write.
+    io = _RunningIO()
+    adapter = _adapter(io)
+    stop = external_harness_helpers._stop_steer_intake
+
+    async def steers_land_while_stopping(owner: Any, boundaries: asyncio.Queue) -> None:
+        if adapter._external_harness_boundaries is boundaries:
+            for n in (2, 3):
+                boundaries.put_nowait({
+                    "input_request_id": f"request-{n}", "content": f"steer {n}", "timestamp": 1_700_000_000_000,
+                })
+        await stop(owner, boundaries)
+
+    monkeypatch.setattr(external_harness_helpers, "_stop_steer_intake", steers_land_while_stopping)
+    shown: list[str] = []
+    stream = external_harness_helpers.process_external_harness_stream(
+        adapter, _request("request-1", "first"), {"query": "first"},
+    )
+    async with aclosing(stream):
+        consumer = asyncio.ensure_future(stream.__anext__())
+        await _wait_streaming(adapter)
+        await io.queue.put(OutputSchema(type=TURN_LIFECYCLE, index=0, payload={"turn_id": "turn-1", "kind": "started"}))
+        await io.queue.put(OutputSchema(
+            type=TURN_LIFECYCLE, index=1,
+            payload={"turn_id": "turn-1", "kind": "finished", "final_output": "done"},
+        ))
+        chunk = await asyncio.wait_for(consumer, timeout=5)
+        while chunk.payload.get("event_type") != "chat.input_received":
+            chunk = await asyncio.wait_for(stream.__anext__(), timeout=5)
+        shown.append(chunk.payload["input_request_id"])
+
+    held = external_harness_helpers.take_undelivered_input_boundaries(adapter, "request-1")
+    assert shown == ["request-2"]
+    assert [boundary["input_request_id"] for boundary in held] == ["request-3"]
+
+
+@pytest.mark.asyncio
 async def test_an_empty_steer_is_refused_before_it_is_sent() -> None:
     io = _RunningIO()
     io.state = HarnessState.RUNNING
@@ -746,7 +786,7 @@ async def _facade_turn_with_a_slow_steer(monkeypatch):
 async def test_a_steer_sending_when_the_client_disconnects_is_written_to_the_history(monkeypatch) -> None:
     # The client leaves while the provider takes the steer: the consumer of the
     # facade's stream is cancelled. The accepted steer is written once.
-    io, adapter, recorded, _payloads, consumer, steer, sent = await _facade_turn_with_a_slow_steer(monkeypatch)
+    _io, adapter, recorded, _payloads, consumer, steer, sent = await _facade_turn_with_a_slow_steer(monkeypatch)
 
     consumer.cancel()
     await _spin()
@@ -844,8 +884,6 @@ async def test_a_steer_held_by_a_blocked_queue_put_is_written_when_the_client_di
     # A slow client lets the facade's queue fill. The producer has taken the
     # accepted steer from the adapter and waits to queue it when the client
     # leaves. The steer is written to the history once.
-    from contextlib import aclosing
-
     adapter = _FloodingAdapter()
     facade, recorded = _facade_over(monkeypatch, adapter)
     first_chunk, client_gone = asyncio.Event(), asyncio.Event()
