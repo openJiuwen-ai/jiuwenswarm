@@ -427,9 +427,11 @@ class _ClaudeProjectFiles:
                 out.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     async def load(self, key: Mapping[str, str]) -> list[dict[str, Any]] | None:
+        """Return the transcript entries of the session ``key`` names, or None."""
         return await asyncio.to_thread(self._read, key)
 
     async def append(self, key: Mapping[str, str], entries: list[Any]) -> None:
+        """Append ``entries`` to the fork's transcript in the target's project."""
         await asyncio.to_thread(self._write, key, entries)
 
 
@@ -603,8 +605,9 @@ async def fork_external_harness_session(
     fork of the source's CLI session (Claude Code ``fork_session_via_store``,
     Codex ``thread/fork``), placed for the target's working folder; the
     source's own CLI session is unchanged. The fork reads the CLI's sessions
-    with the configuration and environment a normal start of the expert gets. A source that has run no turn has no CLI session
-    yet, and the target starts one of its own. Return False when the source is
+    with the configuration and environment a normal start of the expert gets.
+    A source that has run no turn has no CLI session yet, and the target starts
+    one of its own. Return False when the source is
     not an External Harness session.
 
     Args:
