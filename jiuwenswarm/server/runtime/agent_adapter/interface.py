@@ -5320,13 +5320,39 @@ class JiuWenSwarm:
             await _write_input_boundary_record(payload)
 
         async def _write_input_boundary_record(payload: dict[str, Any]) -> None:
-            """Write one supplemental input to the history, once per input_request_id."""
+            """Write one supplemental input to the history, once per input_request_id.
+
+            The stream keeps owning the input until the write has finished, and
+            counts it as written only then. A cancellation that arrives while
+            the write runs waits for it, so a record is neither lost before
+            its commit nor written twice after it; the cancellation is raised
+            once the write has ended.
+            """
             input_id = str(payload.get("input_request_id") or "")
-            unwritten_inputs.pop(input_id or str(id(payload)), None)
-            if input_id:
-                if input_id in written_input_ids:
-                    return
-                written_input_ids.add(input_id)
+            owner_key = input_id or str(id(payload))
+            if input_id and input_id in written_input_ids:
+                unwritten_inputs.pop(owner_key, None)
+                return
+            write = asyncio.ensure_future(_append_input_boundary_record(payload))
+            cancelled: asyncio.CancelledError | None = None
+            while not write.done():
+                try:
+                    await asyncio.wait({write})
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            if write.cancelled():
+                raise cancelled or asyncio.CancelledError()
+            error = write.exception()
+            if error is None:
+                if input_id:
+                    written_input_ids.add(input_id)
+                unwritten_inputs.pop(owner_key, None)
+            if cancelled is not None:
+                raise cancelled from error
+            if error is not None:
+                raise error
+
+        async def _append_input_boundary_record(payload: dict[str, Any]) -> None:
             await _run_history_io(
                 append_history_record,
                 session_id=session_id,

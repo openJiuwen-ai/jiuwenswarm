@@ -862,3 +862,47 @@ async def test_a_steer_held_by_a_blocked_queue_put_is_written_when_the_client_di
         await asyncio.wait_for(consumer, timeout=5)
 
     assert _user_records(recorded) == ["first", "one more thing"]
+
+
+@pytest.mark.asyncio
+async def test_a_steer_whose_history_write_is_suspended_is_written_once_when_the_client_disconnects(
+    monkeypatch,
+) -> None:
+    # A history write can await before it commits, as the platform history
+    # path does (quota check, history context, EventBus). The client leaves
+    # while the steer's write waits there. The write still ends, and the
+    # history has the steer once.
+    io = _RunningIO()
+    adapter = _LiveAdapter(io)
+    facade, recorded = _facade_over(monkeypatch, adapter)
+    suspended, commit = asyncio.Event(), asyncio.Event()
+
+    async def history_io(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if (kwargs.get("extra") or {}).get("is_supplemental_input"):
+            suspended.set()
+            await commit.wait()
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(interface_module, "_run_history_io", history_io)
+
+    async def consume() -> None:
+        async for _chunk in facade.process_message_stream(_request("request-1", "first", mode="agent")):
+            pass
+
+    consumer = asyncio.create_task(consume())
+    await _wait_streaming(adapter)
+    await io.queue.put(OutputSchema(type=TURN_LIFECYCLE, index=0, payload={"turn_id": "turn-1", "kind": "started"}))
+    await _spin()
+    assert await external_harness_helpers.steer_external_harness(
+        adapter, _request("request-2", "one more thing"), {"query": "one more thing"},
+    )
+    await asyncio.wait_for(suspended.wait(), timeout=5)
+
+    consumer.cancel()
+    await _spin()
+    assert not consumer.done()
+    commit.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(consumer, timeout=5)
+
+    assert _user_records(recorded) == ["first", "one more thing"]
