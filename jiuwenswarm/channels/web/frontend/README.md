@@ -118,9 +118,11 @@ npm run dev
 
 ### 启动后端
 
+后端由 `jiuwenswarm-app` 编排启动（AgentServer + Gateway）。Gateway 在 `WEB_PORT`（默认 `19000`）提供 `/api` 与 `/ws` 接口，即上文 vite 代理指向的后端地址。
+
 ```bash
-cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+# 在仓库根目录执行（不要 cd 进 jiuwenswarm 子目录）
+uv run jiuwenswarm-app
 ```
 
 ## 后端 API 要求
