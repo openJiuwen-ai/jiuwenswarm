@@ -35,9 +35,6 @@ class PathGuardExemptions:
     def __init__(self, checker: Any, skill_roots: SkillRootsProvider | None = None) -> None:
         self.checker = checker
         self._skill_roots = skill_roots
-        # The folders the provider last listed, and their resolved forms.
-        self._listed_roots: tuple[str, ...] | None = None
-        self._resolved_roots: list[str] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.checker, name)
@@ -98,7 +95,12 @@ class PathGuardExemptions:
         )
 
     def _roots(self) -> list[str]:
-        """The listed skill folders, resolved; resolved again only when the list changes."""
+        """The listed skill folders, resolved on each check.
+
+        One check resolves them once for all its paths. They are resolved again
+        at the next check, so a listed folder that is a link to another target
+        is compared with its current target.
+        """
         if self._skill_roots is None:
             return []
         try:
@@ -106,16 +108,9 @@ class PathGuardExemptions:
             items = [raw] if isinstance(raw, (str, Path)) else list(raw or ())
         except Exception:  # noqa: BLE001 - no roots means no exemption
             return []
-        listed = tuple(str(item or "").strip() for item in items)
-        if listed != self._listed_roots:
-            self._resolved_roots = self._resolve_roots(listed)
-            self._listed_roots = listed
-        return self._resolved_roots
-
-    @staticmethod
-    def _resolve_roots(listed: tuple[str, ...]) -> list[str]:
         roots = []
-        for text in listed:
+        for item in items:
+            text = str(item or "").strip()
             if not text:
                 continue
             try:
