@@ -318,6 +318,9 @@ async def test_merged_list_follows_builtin_sort_rule(
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
 
     def fake_local(mcp_filter: str) -> list[dict]:
+        # 注意两个拼写属不同域：mcp_filter 实参是 "builtin"（过滤档位），
+        # 卡片 source 字段沿用 registry 的 "built_in"（见 registry.py，
+        # 前端 McpPickerDrawer 按它判断预置卡片），不可互相替换。
         assert mcp_filter == "builtin"
         return [
             {"name": "zebra", "source": "built_in"},

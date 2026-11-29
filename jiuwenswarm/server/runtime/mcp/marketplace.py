@@ -761,8 +761,10 @@ async def list_mcps_with_hub(
         except Exception:
             # Do not mask catalogue failures as an empty success — mcp.list
             # handlers surface raised errors as ok=False for the client
-            # (aligned with list_mcps_from_enterprise above).
-            logger.exception(
+            # (aligned with list_mcps_from_enterprise above). 堆栈已由
+            # _all_remote 的分页级 warning(exc_info=True) 记录，这里只补
+            # 查询上下文，不重复打印同一异常的堆栈。
+            logger.warning(
                 "[mcp-market] hub catalogue fetch failed: query=%r", normalized_query
             )
             raise

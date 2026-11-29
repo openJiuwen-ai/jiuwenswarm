@@ -70,18 +70,24 @@ files:
 
 后端 `marketplace.py`：
 
-- `list_mcps_with_hub` 个人版分支：失败时 `logger.exception` 后 **raise**
-  （注释与企业版同款），由 `mcp.list` 处理器按既有通道返回
-  `ok=false + MCP_INTERNAL`，异常消息（HubProtocolError 的
-  「无法连接 Team Skills Hub…请检查网络后重试」等）直达前端；
+- `list_mcps_with_hub` 个人版分支：失败时 `logger.warning`（带查询上下文，
+  不带 exc_info——堆栈已由 `_all_remote` 分页级 warning 记录，避免同一
+  异常双堆栈）后 **raise**（注释与企业版同款），由 `mcp.list` 处理器按
+  既有通道返回 `ok=false + MCP_INTERNAL`；HTTP 部署下异常消息
+  （HubProtocolError 的「无法连接 Team Skills Hub…请检查网络后重试」等）
+  经 `errorFields(input.error)` 提取直达前端，WS 部署下错误详情经
+  agent-gateway（独立仓）转换后到达前端的形态本仓不可验——极端情况
+  toast 可能只显示通用标题，不影响"不再静默"这一修复目标；
 - `_all_remote`：每页拉取失败 `logger.warning(exc_info=True)`；分页无
   进展 / 超 100 页的 `ValueError` 在 raise 前单独 `logger.warning`——
   数据源信号与传输失败在日志可区分。
 
 前端 `MarketplacePage.tsx` + i18n：
 
-- 搜索请求 catch：保留空结果降级，但**同时弹出错误 Toast**（复用
-  `CONNECTOR_ERROR_TOAST_ID` 去重通道），文案走新增
+- 搜索请求 catch：保留空结果降级，但**同时弹出错误 Toast**（独立 id
+  `connector-market-hub-search-error`：搜索失败是随查询瞬态出现的信号，
+  不与 `CONNECTOR_ERROR_TOAST_ID` 共用去重通道，避免顶掉页壳/抽屉的
+  系统级错误提示），文案走新增
   `connectorMarket.errors.hubSearchFailed` 键（zh「连接器广场暂时不可用，
   请稍后重试」/ en 同义），有后端错误消息时拼接展示；
 - 仅 MCP 搜索路径弹提示；插件搜索路径不在本缺陷范围，行为不变。

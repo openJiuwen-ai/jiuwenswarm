@@ -59,12 +59,7 @@ await build({
           ? 'export const usePluginPackageStore = selector => selector(globalThis.pluginActionState); usePluginPackageStore.getState = () => globalThis.pluginActionState;'
           : path === 'system'
             ? 'export const useSystemPluginStore = selector => selector(globalThis.systemPluginActionState); useSystemPluginStore.getState = () => globalThis.systemPluginActionState;'
-            : 'export const CONNECTOR_ERROR_TOAST_ID = "connector-market-action-error"; export const useConnectorStore = selector => selector(globalThis.connectorActionState); useConnectorStore.getState = () => globalThis.connectorActionState;',
-        loader: 'js',
-      }));
-      builder.onResolve({ filter: /ui\/Toast\/toastStore$/ }, () => ({ path: 'toast', namespace: 'action-toast' }));
-      builder.onLoad({ filter: /.*/, namespace: 'action-toast' }, () => ({
-        contents: 'export const toast = { open: record => { (globalThis.connectorMarketToasts ??= []).push(record); } };',
+            : 'export const useConnectorStore = selector => selector(globalThis.connectorActionState); useConnectorStore.getState = () => globalThis.connectorActionState;',
         loader: 'js',
       }));
       builder.onResolve({ filter: /services\/(pluginPackagesApi|connectorApi|extensionsV2Api)$/ }, ({ path }) => ({
@@ -93,7 +88,7 @@ await build({
       builder.onResolve({ filter: /ui\/Toast\/toastStore$/ }, () => ({ path: 'toastStore', namespace: 'action-toast' }));
       builder.onLoad({ filter: /.*/, namespace: 'action-toast' }, () => ({
         contents: [
-          'const record = config => { (globalThis.connectorToastCalls ||= []).push(config); return 0; };',
+          'const record = config => { (globalThis.connectorToastCalls ||= []).push(config); (globalThis.connectorMarketToasts ??= []).push(config); return 0; };',
           'export const toast = { open: record, close() {}, closeAll() {} };',
           'export const toastStore = { open() {}, close() {}, closeAll() {}, subscribe: () => () => {}, getSnapshot: () => [] };',
         ].join('\n'),
@@ -581,6 +576,41 @@ test('my ready plugin detail can use the installed package', async () => {
   });
 });
 
+test('mcp marketplace search failure shows an error toast instead of a silent empty result', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  let listCalls = 0;
+  globalThis.connectorMarketApi.list = async () => {
+    listCalls += 1;
+    throw new Error('Hub unavailable');
+  };
+  await render(MarketplacePage, marketProps(calls, 'mcp'), async host => {
+    const input = host.querySelector('[data-testid="connector-market-search-input"]');
+    assert.ok(input);
+    await act(async () => {
+      Simulate.change(input, { target: { value: 'weather' } });
+    });
+    assert.ok(host.querySelector('[data-testid="connector-market-search-clear"]'));
+    // The marketplace search is debounced by 500 ms before the failing request is issued.
+    // 轮询等待失败 toast：CI 慢环境下固定 sleep 可能不够（500ms 防抖 + 请求耗时）。
+    const toastDeadline = Date.now() + 3000;
+    while ((globalThis.connectorMarketToasts ?? []).length === 0) {
+      if (Date.now() > toastDeadline) {
+        throw new Error('hub search failure toast did not appear within 3s');
+      }
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+    }
+    assert.equal(listCalls, 1);
+    assert.equal(globalThis.connectorMarketToasts.length, 1);
+    const [record] = globalThis.connectorMarketToasts;
+    assert.equal(record.id, 'connector-market-hub-search-error');
+    assert.equal(record.testId, 'connector-market-toast');
+    assert.equal(record.variant, 'error');
+    assert.match(String(record.content), /连接器广场暂时不可用/);
+    assert.match(String(record.content), /Hub unavailable/);
+  });
+});
+
 test('system plugin detail uninstall confirms once when only one version exists', async () => {
   await i18next.changeLanguage('zh');
   const calls = resetState();
@@ -1019,33 +1049,5 @@ test('system plugin detail explains a busy package instead of showing the raw er
     assert.ok(error);
     assert.equal(error.textContent, '存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。');
     assert.doesNotMatch(host.textContent, /in-flight/);
-  });
-});
-
-test('mcp marketplace search failure shows an error toast instead of a silent empty result', async () => {
-  await i18next.changeLanguage('zh');
-  const calls = resetState();
-  let listCalls = 0;
-  globalThis.connectorMarketApi.list = async () => {
-    listCalls += 1;
-    throw new Error('Hub unavailable');
-  };
-  await render(MarketplacePage, marketProps(calls, 'mcp'), async host => {
-    const input = host.querySelector('[data-testid="connector-market-search-input"]');
-    assert.ok(input);
-    await act(async () => {
-      Simulate.change(input, { target: { value: 'weather' } });
-    });
-    assert.ok(host.querySelector('[data-testid="connector-market-search-clear"]'));
-    // The marketplace search is debounced by 500 ms before the failing request is issued.
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
-    assert.equal(listCalls, 1);
-    assert.equal(globalThis.connectorMarketToasts.length, 1);
-    const [record] = globalThis.connectorMarketToasts;
-    assert.equal(record.id, 'connector-market-action-error');
-    assert.equal(record.testId, 'connector-market-toast');
-    assert.equal(record.variant, 'error');
-    assert.match(String(record.content), /连接器广场暂时不可用/);
-    assert.match(String(record.content), /Hub unavailable/);
   });
 });

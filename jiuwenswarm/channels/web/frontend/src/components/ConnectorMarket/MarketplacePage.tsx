@@ -12,7 +12,7 @@ import { RefreshCw } from 'lucide-react';
 import { canRegisterCustomConnector } from './connectorPermissions';
 // 深引入而非 ../ui barrel：本组件经 esbuild 独立打包进测试
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
-import { useConnectorStore, CONNECTOR_ERROR_TOAST_ID } from '../../stores/connectorStore';
+import { useConnectorStore } from '../../stores/connectorStore';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { localizedText } from '../../types/localized';
@@ -50,6 +50,11 @@ export type MarketKind = 'plugin' | 'mcp';
 // 应用市场（原 'app' tab）已提升为侧边栏一级入口（AppMarketPage），扩展页不再承载。
 export type PluginKind = 'agent' | 'system';
 export type TopTab = MarketKind | 'my';
+
+// Hub 搜索失败 toast 用独立 id，不与 CONNECTOR_ERROR_TOAST_ID 共用：
+// 搜索失败是随查询瞬态出现的信号，不应顶掉页壳/抽屉的系统级错误提示
+// （那几处保持共享 id 的"同类收敛"设计不变）。
+const HUB_SEARCH_ERROR_TOAST_ID = 'connector-market-hub-search-error';
 
 type MyPluginEntry =
   | { kind: 'agent'; pkg: PluginPackageSummary }
@@ -305,7 +310,7 @@ export function MarketplacePage({
           if (topTab === 'mcp') {
             const message = error instanceof Error ? error.message : '';
             toast.open({
-              id: CONNECTOR_ERROR_TOAST_ID,
+              id: HUB_SEARCH_ERROR_TOAST_ID,
               content: message
                 ? `${t('connectorMarket.errors.hubSearchFailed')}: ${message}`
                 : t('connectorMarket.errors.hubSearchFailed'),
