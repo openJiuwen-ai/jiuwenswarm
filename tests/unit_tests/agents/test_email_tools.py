@@ -26,6 +26,24 @@ def test_email_prefers_plain_text_and_lists_forwarded_message():
     assert result["body_truncated"] is False
 
 
+def test_email_falls_back_to_html_when_plain_alternative_is_blank():
+    message = EmailMessage()
+    message["Subject"] = "Alternative body"
+    message.set_content("")
+    message.add_alternative("<p>Invoice total: 100</p>", subtype="html")
+
+    assert email_tools._parse_email(message.as_bytes())["body"] == "Invoice total: 100"
+
+
+def test_email_falls_back_to_html_when_plain_alternative_is_whitespace():
+    message = EmailMessage()
+    message["Subject"] = "Alternative body"
+    message.set_content("  \n\t")
+    message.add_alternative("<p>Invoice total: 100</p>", subtype="html")
+
+    assert email_tools._parse_email(message.as_bytes())["body"] == "Invoice total: 100"
+
+
 def test_html_email_normalizes_breaks_and_omits_an_unclosed_hidden_element():
     message = EmailMessage()
     message["Subject"] = "HTML invoice"
