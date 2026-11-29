@@ -139,6 +139,8 @@ ClawHub URL: https://clawhub.ai/skills
 
 #### Import local skills
 
+Imports and marketplace installations reject external skills whose installation names match the installed built-in catalog or one of its members. Choose a different installation name before retrying.
+
 When importing a skill or installing one from a skill marketplace, fill in both `name` and `description` in the YAML frontmatter at the start of `SKILL.md`. Both must be non-empty strings. Leading blank lines are allowed; whitespace-only values, numbers, and lists are not accepted, and a missing name is not inferred from the filename. The same requirements apply to individual files, directories, ZIP files, and remote archives. Add a description to older remote packages that lack one before installing them.
 
 A ZIP containing member names with NUL characters, absolute paths, or `..` path traversal is rejected as a whole; correct the filenames and repackage it before retrying.
@@ -750,5 +752,6 @@ The `origin` provenance marker is fixed server-side to `sync_client`; client-sup
 | `SKILL_ALREADY_EXISTS` | 409 | apply name conflict (whole batch in strict mode) |
 | `SKILL_OPERATION_UNSUPPORTED` | 400 | apply contains a skillpack |
 | `SKILL_BUILTIN_READ_ONLY` | 403 | builtin skill cannot be overwritten |
+| `SKILL_NAME_CONFLICT` | 409 | installation name matches the installed built-in catalog or one of its members |
 
 Other package-validation errors (`SKILL_INVALID_PACKAGE` / `SKILL_UNSAFE_PATH` / `SKILL_INVALID_METADATA` / `SKILL_RESERVED_PATH`, etc.) keep their existing semantics, all mapped to 400.
