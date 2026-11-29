@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import type {
   SkillTreeCandidate,
@@ -449,6 +450,7 @@ export function SkillTreePath({
   stepIntervalMs = 0,
 }: SkillTreePathProps) {
   void stepIntervalMs;
+  const { t } = useTranslation();
   const allTrees = useMemo(() => collectTrees(tree, trees), [tree, trees]);
   const graph = useMemo(() => buildBrowseGraph(allTrees), [allTrees]);
   const [accumulatedViewedSkillIds, setAccumulatedViewedSkillIds] = useState<string[]>(() => viewedSkillIds || []);
@@ -523,7 +525,7 @@ export function SkillTreePath({
         aria-expanded={!collapsed}
       >
         <span className="skill-path__title" data-testid="chat-panel-skill-tree-path-title">
-          <span className="skill-path__badge" data-testid="chat-panel-skill-tree-path-badge">技能检索树</span>
+          <span className="skill-path__badge" data-testid="chat-panel-skill-tree-path-badge">{t('chat.skillTree.title')}</span>
           {graph.queryLabel && (
             <span className="skill-path__query" title={graph.queryLabel} data-testid="chat-panel-skill-tree-path-query">
               {graph.queryLabel}
@@ -531,9 +533,9 @@ export function SkillTreePath({
           )}
         </span>
         <span className="skill-path__meta" data-testid="chat-panel-skill-tree-path-meta">
-          <span data-testid="chat-panel-skill-tree-path-stat" data-variant="explore">{graph.exploreCount} 次展开</span>
-          <span data-testid="chat-panel-skill-tree-path-stat" data-variant="peek">{graph.peekCount} 次窥探</span>
-          <span data-testid="chat-panel-skill-tree-path-stat" data-variant="exposed">{graph.exposedSkillCount} 个披露技能</span>
+          <span data-testid="chat-panel-skill-tree-path-stat" data-variant="explore">{t('chat.skillTree.exploreCount', { count: graph.exploreCount })}</span>
+          <span data-testid="chat-panel-skill-tree-path-stat" data-variant="peek">{t('chat.skillTree.peekCount', { count: graph.peekCount })}</span>
+          <span data-testid="chat-panel-skill-tree-path-stat" data-variant="exposed">{t('chat.skillTree.exposedCount', { count: graph.exposedSkillCount })}</span>
           {graph.foldedBranchCount > 0 && <span data-testid="chat-panel-skill-tree-path-stat" data-variant="folded">{graph.foldedBranchCount} 个分支折叠</span>}
           <span className={clsx('skill-path__chevron', !collapsed && 'is-open')} aria-hidden="true">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">

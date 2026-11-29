@@ -2488,6 +2488,12 @@
     "npcSessionReadOnly": "这是应用的 NPC 会话。请在应用内继续对话。",
     "recordingInProgress": "正在录音，点击停止后转写。",
     "toolResultLabel": "工具结果",
+    "skillTree": {
+      "title": "技能检索树",
+      "exploreCount": "{{count}} 次展开",
+      "peekCount": "{{count}} 次窥探",
+      "exposedCount": "{{count}} 个披露技能"
+    },
     "duplexControls": {
       "sharingVideo": "WorkSwarm 正在接收共享画面",
       "screenOrWindow": "屏幕或窗口",

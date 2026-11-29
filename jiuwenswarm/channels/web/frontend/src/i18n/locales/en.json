@@ -2488,6 +2488,12 @@
     "npcSessionReadOnly": "This is an application NPC conversation. Continue the conversation in the app.",
     "recordingInProgress": "Recording. Select Stop to transcribe.",
     "toolResultLabel": "Tool result",
+    "skillTree": {
+      "title": "Skill retrieval tree",
+      "exploreCount": "{{count}} expanded",
+      "peekCount": "{{count}} peeked",
+      "exposedCount": "{{count}} revealed"
+    },
     "duplexControls": {
       "sharingVideo": "WorkSwarm is receiving shared video",
       "screenOrWindow": "Screen or window",
