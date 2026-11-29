@@ -448,7 +448,7 @@ const RsiNodeCard = memo(function RsiNodeCard({
             {rootStageHint}
             <div className="rsi-node__score-line">
               <span className="rsi-node__score-num">--</span>
-              <span className="rsi-node__score-label">分数</span>
+              <span className="rsi-node__score-label">{t('rsi.detail.score')}</span>
             </div>
           </>
         ) : (
