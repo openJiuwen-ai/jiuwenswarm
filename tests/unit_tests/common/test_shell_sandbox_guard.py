@@ -118,7 +118,6 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "pwsh -en ZgBvAG8A",
         # 子命令 / 反引号内部也要校验
         "echo `cat ../secret.txt`",
-        "type --file=..\\secret.txt",
         "type %UNKNOWN_DIR%\\secret.txt",
         "type ~/secret.txt",
         # PowerShell 反引号转义遮蔽相对路径（转义剥离与平台无关）
@@ -213,6 +212,12 @@ def test_paths_outside_sandbox_are_rejected(
         "powershell -EP Bypass -Command \"Get-Content ..\\secret.txt\"",
         "powershell -ExecutionPolicy:Bypass -Command \"Get-Content ..\\secret.txt\"",
         "powershell -comm \"Get-Content ..\\secret.txt\"",
+        # 二轮检视 SF-11234-04 残留：--file=..\ 与反引号剥离形态在 POSIX 上
+        # ..\secret.txt 无分隔符不越界，须按 Windows 语义门控
+        "type --file=..\\secret.txt",
+        "powershell -Command \"Get-Content `..\\secret.txt\"",
+        "powershell -Command \"Get-Content .`.\\secret.txt\"",
+        "powershell -Command \"Get-Content ..`\\secret.txt\"",
     ],
 )
 def test_paths_outside_sandbox_are_rejected_windows(
@@ -233,6 +238,17 @@ def test_environment_variable_expansion_is_checked(
 
     inside_env = {"JW88_DIR": str(sandbox)}
     assert _check(sandbox, "type %JW88_DIR%\\inside.txt", inside_env) is None
+
+
+def test_environment_variable_expansion_posix_equivalents(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """POSIX 等价形态（/ 分隔符）跨平台成立：${VAR} 展开同源校验。"""
+    env = {"JW88_DIR": str(tmp_path)}
+    assert _check(sandbox, "cat ${JW88_DIR}/secret.txt", env) is not None
+
+    inside_env = {"JW88_DIR": str(sandbox)}
+    assert _check(sandbox, "cat ${JW88_DIR}/inside.txt", inside_env) is None
 
 
 def test_bare_cd_makes_relative_paths_unverifiable(sandbox: Path) -> None:

@@ -504,7 +504,9 @@ def _apply_cd(
         return None, None
     target = args[0]
     expanded, unresolved = _expand_vars(target, env, cwd)
-    if unresolved or not expanded.strip().strip("\"'") or expanded.strip() in ("-",):
+    # ``cd -``（回 OLDPWD）的 ``-`` 在上方已被 _is_option 过滤进不了这里；
+    # 落到本分支的都是真实目标，unresolved/空串按无法确定拒绝
+    if unresolved or not expanded.strip().strip("\"'"):
         return (
             "shell working directory change cannot be resolved inside the sandbox",
             cwd,
