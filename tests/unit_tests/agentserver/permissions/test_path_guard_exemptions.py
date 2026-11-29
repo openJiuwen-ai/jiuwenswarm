@@ -7,6 +7,7 @@ import pytest
 from openjiuwen.harness.security.permission_engine.models import PermissionLevel
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
+from jiuwenswarm.agents.harness.common.rails.permissions import path_guard_exemptions
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 SHELL = ["bash", "powershell", "mcp_exec_command", "create_terminal"]
@@ -161,6 +162,25 @@ def test_smart_mode_path_guard_skips_reads_under_listed_skill_folder(guard):
 
     assert answer(guard.guide) is None
     assert secret is not None and answer(guard.skill / ".env.local") == secret
+
+
+async def test_skill_folders_are_resolved_again_only_when_the_list_changes(guard, monkeypatch):
+    resolved = []
+    resolve = path_guard_exemptions.PathGuardExemptions._resolve_roots
+    monkeypatch.setattr(
+        path_guard_exemptions.PathGuardExemptions, "_resolve_roots",
+        staticmethod(lambda listed: resolved.append(listed) or resolve(listed)),
+    )
+    roots = [str(guard.skills)]
+    guard.rail.set_skill_read_roots(lambda: roots)
+
+    for _ in range(3):
+        assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+    assert len(resolved) == 1
+
+    roots.append(str(guard.tmp / "more-skills"))
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+    assert len(resolved) == 2
 
 
 def test_adapter_lists_the_skill_rail_folders():

@@ -35,6 +35,9 @@ class PathGuardExemptions:
     def __init__(self, checker: Any, skill_roots: SkillRootsProvider | None = None) -> None:
         self.checker = checker
         self._skill_roots = skill_roots
+        # The folders the provider last listed, and their resolved forms.
+        self._listed_roots: tuple[str, ...] | None = None
+        self._resolved_roots: list[str] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.checker, name)
@@ -48,7 +51,8 @@ class PathGuardExemptions:
             return result
         asks = self.checker.collect_ask_accesses(tool_name, tool_args)
         roots = self._roots()
-        if asks and all(self._exempt(path, action, roots) for path, action in asks):
+        answers: dict[tuple[str, str], bool] = {}
+        if asks and all(self._exempt(path, action, roots, answers) for path, action in asks):
             return None
         return result
 
@@ -61,22 +65,30 @@ class PathGuardExemptions:
         and list exempt accesses.
         """
         roots = self._roots()
+        answers: dict[tuple[str, str], bool] = {}
         return [
             (path, action)
             for path, action in self.checker.collect_ask_accesses(tool_name, tool_args)
-            if not self._exempt(path, action, roots)
+            if not self._exempt(path, action, roots, answers)
         ]
 
-    def _exempt(self, path: str, action: str, roots: list[str]) -> bool:
+    def _exempt(self, path: str, action: str, roots: list[str], answers: dict[tuple[str, str], bool]) -> bool:
         if action == "write":
             exempt = path in DISCARD_PATHS
         elif action == "read":
             exempt = any(path == root or path.startswith(root + "/") for root in roots)
         else:
             exempt = False
-        return exempt and self._asked_by_defaults(path, action)
+        if not exempt:
+            return False
+        # One question about a path is checked once per tool call.
+        if (path, action) not in answers:
+            answers[(path, action)] = self._asked_by_defaults(path, action)
+        return answers[(path, action)]
 
     def _asked_by_defaults(self, path: str, action: str) -> bool:
+        # The tool call's own result covers all its paths and names one rule, so
+        # each candidate path is checked alone to learn which rule asks about it.
         tool = "write_file" if action == "write" else "read_file"
         single = self.checker.evaluate(tool, {"file_path": path})
         return (
@@ -86,6 +98,7 @@ class PathGuardExemptions:
         )
 
     def _roots(self) -> list[str]:
+        """The listed skill folders, resolved; resolved again only when the list changes."""
         if self._skill_roots is None:
             return []
         try:
@@ -93,9 +106,16 @@ class PathGuardExemptions:
             items = [raw] if isinstance(raw, (str, Path)) else list(raw or ())
         except Exception:  # noqa: BLE001 - no roots means no exemption
             return []
+        listed = tuple(str(item or "").strip() for item in items)
+        if listed != self._listed_roots:
+            self._resolved_roots = self._resolve_roots(listed)
+            self._listed_roots = listed
+        return self._resolved_roots
+
+    @staticmethod
+    def _resolve_roots(listed: tuple[str, ...]) -> list[str]:
         roots = []
-        for item in items:
-            text = str(item or "").strip()
+        for text in listed:
             if not text:
                 continue
             try:
