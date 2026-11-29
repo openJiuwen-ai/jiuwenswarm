@@ -837,9 +837,14 @@ def page(items: list[dict], params: dict, key: str, maximum: int) -> dict:
 # 不再读文件、不再 JSON 解析、不再 projection）。写方仍走 atomic_json 的
 # tmp+rename，rename 必更新 mtime，因此任何状态变化都会使缓存失效；文件删除
 # 由目录内容快照长度/文件集合变化捕获。缓存键含目录路径，多实例/多数据目录
-# 互不污染；进程重启自然失效，不影响 correctness，只影响性能。
+# 互不污染；条目数有上限（LRU 淘汰最久未用目录），极端多数据目录场景内存
+# 有界——淘汰只损失一次命中（下轮全量重扫重建），不影响 correctness。
+# 进程重启自然失效。
 _SNAPSHOT_CACHE: dict[str, tuple[dict[str, float], list[dict]]] = {}
 _SNAPSHOT_CACHE_LOCK = threading.Lock()
+# 单进程实际只有 1 个 lifecycle 目录（多租户/测试切换数据根才会出现多个），
+# 上限取小值兜底即可。
+_SNAPSHOT_CACHE_MAX_ENTRIES = 16
 
 
 def clear_snapshot_cache() -> None:
@@ -863,8 +868,11 @@ def event_snapshots() -> list[dict]:
         mtimes = None  # 扫描窗口内文件被删/共享冲突：退回全量重扫
     if mtimes is not None:
         with _SNAPSHOT_CACHE_LOCK:
-            cached = _SNAPSHOT_CACHE.get(str(directory))
+            key = str(directory)
+            cached = _SNAPSHOT_CACHE.get(key)
             if cached is not None and cached[0] == mtimes:
+                # LRU touch：命中移到末尾，配合存储处的上限淘汰最久未用条目。
+                _SNAPSHOT_CACHE[key] = _SNAPSHOT_CACHE.pop(key)
                 # 返回拷贝：缓存里的 list 是内部对象，调用方就地修改会
                 # 毒化后续命中（当前消费方只序列化，防御性隔离）。
                 return list(cached[1])
@@ -920,7 +928,12 @@ def event_snapshots() -> list[dict]:
         )
     if mtimes is not None:
         with _SNAPSHOT_CACHE_LOCK:
-            _SNAPSHOT_CACHE[str(directory)] = (mtimes, result)
+            key = str(directory)
+            # pop 再插回：覆盖写同样视为一次使用（否则热目录停在前端可能被淘汰）。
+            _SNAPSHOT_CACHE.pop(key, None)
+            _SNAPSHOT_CACHE[key] = (mtimes, result)
+            while len(_SNAPSHOT_CACHE) > _SNAPSHOT_CACHE_MAX_ENTRIES:
+                _SNAPSHOT_CACHE.pop(next(iter(_SNAPSHOT_CACHE)))
     return result
 
 
