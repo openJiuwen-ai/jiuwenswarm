@@ -232,7 +232,7 @@ def _match_legacy_prefix(parts: list[str]) -> tuple[list[str], list[str], list[s
     for old_prefix, new_prefix in LEGACY_PATH_REWRITES:
         old_parts = old_prefix.split("/")
         if parts[: len(old_parts)] == old_parts:
-            return old_parts, new_prefix.split("/"), parts[len(old_parts) :]
+            return old_parts, new_prefix.split("/"), parts[len(old_parts):]
     return None
 
 
