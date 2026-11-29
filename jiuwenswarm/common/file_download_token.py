@@ -24,10 +24,13 @@ import json
 import logging
 import os
 import secrets
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
+
+from filelock import FileLock, Timeout as FileLockTimeout
 
 if TYPE_CHECKING:
     from jiuwenswarm.common.verified_download_assets import (
@@ -40,6 +43,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_EXPIRES_SECONDS = 600
 _SECRET_ENV_KEY = "JIUWENSWARM_FILE_DOWNLOAD_SECRET"
 _SECRET_FILE_NAME = ".file_download_secret"
+_SECRET_LOCK_TIMEOUT_S = 10
 _DOWNLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_DOWNLOAD_HTTP_BASE"
 _UPLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_UPLOAD_HTTP_BASE"
 _LEGACY_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_HTTP_BASE"
@@ -60,29 +64,68 @@ def _get_secret_file_path() -> Path:
     return Path.home() / ".jiuwenswarm" / "config" / _SECRET_FILE_NAME
 
 
+def _read_secret_file(path: Path) -> str | None:
+    """读取密钥文件；不存在、为空或长度不足时返回 None（由调用方重新生成）。"""
+    try:
+        if path.is_file():
+            content = path.read_text(encoding="utf-8").strip()
+            if content and len(content) >= 32:
+                return content
+    except Exception:
+        logger.debug("[WebFileDownload] 读取密钥文件失败，将重新生成")
+    return None
+
+
 def _load_or_create_secret() -> str:
     secret = os.getenv(_SECRET_ENV_KEY)
     if secret and len(secret) >= 32:
         return secret
 
     secret_file = _get_secret_file_path()
-    try:
-        if secret_file.exists():
-            existing = secret_file.read_text(encoding="utf-8").strip()
-            if existing and len(existing) >= 32:
-                return existing
-    except Exception:
-        logger.debug("[WebFileDownload] 读取密钥文件失败，将重新生成")
-
     new_secret = secrets.token_hex(32)
     try:
         secret_file.parent.mkdir(parents=True, exist_ok=True)
-        secret_file.write_text(new_secret, encoding="utf-8")
-        os.chmod(secret_file, 0o600)
+        # 跨进程互斥：AgentServer / Gateway / app_web.py 首次启动可能同时生成密钥。
+        # 持锁期间完成「读文件 -> 生成 -> 原子落盘」，其余进程在锁释放后读取同一份落盘密钥，
+        # 保证所有进程的内存密钥与文件密钥一致，消除首次启动竞争导致的密钥分叉。
+        with FileLock(f"{secret_file}.lock", timeout=_SECRET_LOCK_TIMEOUT_S, mode=0o600):
+            existing = _read_secret_file(secret_file)
+            if existing is not None:
+                return existing
+            # 原子写入：mkstemp 以 0600 权限在同目录创建临时文件，再 os.replace 覆盖目标。
+            # 既避免“先写入后 chmod”的密钥暴露窗口，也会把已存在但权限过宽的旧文件收紧为 0600。
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=f".{secret_file.name}.",
+                suffix=".tmp",
+                dir=str(secret_file.parent),
+            )
+            replaced = False
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(new_secret)
+                os.replace(tmp_path, secret_file)
+                replaced = True
+            finally:
+                # 仅在 replace 未完成时清理残留临时文件；清理失败记录日志，不静默丢弃。
+                if not replaced:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError as exc:
+                        logger.debug("[WebFileDownload] 清理临时密钥文件失败: %s", exc)
+            return new_secret
+    except FileLockTimeout:
+        # 锁等待超时（极端场景）：优先以已落盘密钥为准，避免与文件分叉。
+        existing = _read_secret_file(secret_file)
+        if existing is not None:
+            return existing
+        logger.warning("[WebFileDownload] 获取密钥文件锁超时，使用内存密钥（重启后失效）")
+        return new_secret
     except Exception:
+        existing = _read_secret_file(secret_file)
+        if existing is not None:
+            return existing
         logger.warning("[WebFileDownload] 写入密钥文件失败，使用内存密钥（重启后失效）")
-
-    return new_secret
+        return new_secret
 
 
 class WebFileDownloadManager:
