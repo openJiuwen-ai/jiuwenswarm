@@ -322,17 +322,19 @@ function SuggestionCard({
               <div className="chat-suggestion-card__source-preview">
                 <span data-testid="chat-panel-topic-source-label">{t('chat.topicStarter.hotListEntry')}</span>
                 <p data-testid="chat-panel-topic-source-text">{sourceText}</p>
-                <a
-                  data-testid="chat-panel-topic-news-search"
-                  data-variant={topic.title}
-                  className="chat-suggestion-card__source"
-                  href={searchUrl || '#'}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={t('chat.topicStarter.openNewsSearch')}
-                >
-                  {t('chat.topicStarter.searchRelatedNews')} <span aria-hidden="true">↗</span>
-                </a>
+                {searchUrl ? (
+                  <a
+                    data-testid="chat-panel-topic-news-search"
+                    data-variant={topic.title}
+                    className="chat-suggestion-card__source"
+                    href={searchUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={t('chat.topicStarter.openNewsSearch')}
+                  >
+                    {t('chat.topicStarter.searchRelatedNews')} <span aria-hidden="true">↗</span>
+                  </a>
+                ) : null}
               </div>
             </details>
           ) : (
