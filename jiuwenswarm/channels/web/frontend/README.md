@@ -212,7 +212,7 @@ PORT=19000 python -m jiuwenswarm.api.app
 
 `npm run dev` 时，前端会把 `/ws` 的请求与响应写入本地日志文件，用于排查通信问题：
 
-- 日志文件：`jiuwenswarm/channels/web/frontend/logs/ws-dev.log`
+- 日志文件：`~/.jiuwenswarm/profile/agent/.logs/ws-dev.log`
 - 每行一条 JSON（JSONL）
 - 记录方向：
   - `payload.direction = "outgoing"`：前端发送的 `req`
