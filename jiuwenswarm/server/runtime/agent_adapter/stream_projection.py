@@ -54,10 +54,7 @@ class StreamResponsePipeline:
         self.is_team_mode = is_team_mode
         self.ports = ports
         self.hooks = hooks
-        self.driver = ExecutionDriver(
-            lambda: self.adapter.process_message_stream_impl(self.request, self.inputs),
-            capacity=queue_capacity,
-        )
+        self.driver = ExecutionDriver(self._owned_adapter_stream, capacity=queue_capacity)
         self.stream_queue = self.driver.queue
         self.stream_done = self.driver.done
         from jiuwenswarm.server.runtime.agent_adapter.history_committer import (
@@ -207,6 +204,23 @@ class StreamResponsePipeline:
             self._finalize_team_a2ui_block(payload, decision)
         )
 
+    async def _owned_adapter_stream(self) -> AsyncIterator[Any]:
+        """The adapter's stream; each accepted input is owned before it is queued."""
+
+        async with aclosing(self.adapter.process_message_stream_impl(self.request, self.inputs)) as stream:
+            async for chunk in stream:
+                self.history_committer.own_input(getattr(chunk, "payload", None))
+                yield chunk
+
+    async def _persist_undelivered_inputs(self) -> None:
+        from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+            take_undelivered_input_boundaries,
+        )
+
+        await self.history_committer.persist_undelivered_inputs(
+            take_undelivered_input_boundaries(self.adapter, self.rid)
+        )
+
     async def run(self) -> AsyncIterator[AgentResponseChunk]:
         self.driver.start()
         try:
@@ -253,7 +267,11 @@ class StreamResponsePipeline:
                     task.cancel()
                 if unfinished_a2ui_tasks:
                     await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
-                await self.driver.close()
+                try:
+                    await self.driver.close()
+                finally:
+                    # Once the producer has stopped, nothing more is accepted.
+                    await self._persist_undelivered_inputs()
 
         self.driver.raise_if_cancelled()
         async with aclosing(self._finish()) as stream:
