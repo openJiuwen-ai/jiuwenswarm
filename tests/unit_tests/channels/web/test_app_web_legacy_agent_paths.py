@@ -287,7 +287,7 @@ def test_legacy_log_request_survives_post_startup_log_migration(
     (dot_logs / "ws-dev.log").unlink()
     dot_logs.rmdir()
     common_paths._ensure_log_compat_symlinks(tmp_path)
-    assert app_web._is_log_link(dot_logs)
+    assert app_web.is_compat_link(dot_logs)
 
     # 迁移后新桶里有数据（链落点侧）
     (tmp_path / "logs" / "agent" / "ws-dev.log").write_text(

@@ -24,7 +24,6 @@ import select
 import signal
 import socket
 import ssl
-import stat
 import sys
 import threading
 import time
@@ -52,6 +51,7 @@ from jiuwenswarm.common.client.agent_http_bridge import (
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
+from jiuwenswarm.common.paths import LEGACY_PATH_REWRITES, is_compat_link
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -172,21 +172,9 @@ def _get_log_bucket_dir() -> Path:
     return _get_user_workspace_dir() / "logs" / "agent"
 
 
-def _is_log_link(path: Path) -> bool:
-    """path 是否是软链或 Windows 目录联接（junction）。"""
-    try:
-        info = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISLNK(info.st_mode) or (
-        os.name == "nt"
-        and getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
-    )
-
-
 def _resolve_log_link(path: Path) -> Path | None:
     """path 是兼容链时返回链落点；不是链或落点不可用时返回 None。"""
-    if not _is_log_link(path):
+    if not is_compat_link(path):
         return None
     try:
         target = path.resolve(strict=True)
@@ -228,26 +216,6 @@ def _effective_logs_dir() -> Path:
     return bucket
 
 
-_LEGACY_PATH_REWRITES = (
-    # (迁移前老布局前缀, 迁移后新布局前缀)，与 common.paths._LEGACY_COMPAT_LINKS
-    # 及 _LOG_COMPAT_LINKS 对齐。老位置仍是真实目录时不改写，见
-    # _resolve_project_path 的存在性判断。
-    ("workspace", "profile"),
-    ("application_plugins", "profile/application_plugins"),
-    (".agent_teams", "profile/.agent_teams"),
-    (".agent_history", "profile/.agent_history"),
-    ("config/runtime_state", "profile/runtime_state"),
-    ("logs/logs", "logs/core"),
-    # agent/.logs 必须排在 agent 之前（前缀匹配取第一个命中的表项）：
-    # 前端 LogsPanel 仍按 agent/.logs/... 请求，该路径已被日志吸收迁移
-    # 搬进 logs/agent，迁移后老位置不存在——改写目标不写死新桶拼写，由
-    # _canonicalize_legacy_path 按调用方传入的 logs_root（启动期与白名单
-    # 根同源）生成，兼容"链指回 .logs"与"链建不出来、数据分叉"两种形态。
-    ("agent/.logs", "logs/agent"),
-    ("agent", "profile/agent"),
-)
-
-
 def _rel_parts(rel_path: str) -> list[str] | None:
     """相对路径切段；绝对路径、含 ``..`` 的路径返回 ``None``（不改写）。"""
     normalized = rel_path.replace("\\", "/")
@@ -261,7 +229,7 @@ def _rel_parts(rel_path: str) -> list[str] | None:
 
 def _match_legacy_prefix(parts: list[str]) -> tuple[list[str], list[str], list[str]] | None:
     """返回 ``(老前缀段, 新前缀段, 剩余段)``；不匹配任何老布局根则返回 None。"""
-    for old_prefix, new_prefix in _LEGACY_PATH_REWRITES:
+    for old_prefix, new_prefix in LEGACY_PATH_REWRITES:
         old_parts = old_prefix.split("/")
         if parts[: len(old_parts)] == old_parts:
             return old_parts, new_prefix.split("/"), parts[len(old_parts) :]

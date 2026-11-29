@@ -1399,6 +1399,11 @@ def _unlink_locked(path: Path) -> None:
 def _rmdir_locked(path: Path) -> None:
     """rmdir with Windows lock-release retry."""
     _with_windows_lock_release([path], path.rmdir)
+def _is_compat_link_info(info: os.stat_result) -> bool:
+    """lstat 结果判定兼容链形态：POSIX 软链，或 Windows junction（reparse 挂载点）。"""
+    return stat.S_ISLNK(info.st_mode) or (
+        os.name == "nt" and getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
 
 
 def _is_migration_link(path: Path) -> bool:
@@ -1406,9 +1411,22 @@ def _is_migration_link(path: Path) -> bool:
         info = path.lstat()
     except FileNotFoundError:
         return False
-    return stat.S_ISLNK(info.st_mode) or (
-        os.name == "nt" and getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
-    )
+    return _is_compat_link_info(info)
+
+
+def is_compat_link(path: Path) -> bool:
+    """path 是否为软链或 Windows 目录联接（junction）。
+
+    lstat 抛 OSError（父目录权限、路径过长等）按"不是链"处理——web 文件
+    API 的保守语义；迁移路径内部保留更窄的异常策略（``_is_migration_link``
+    只吞 FileNotFoundError，其余照抛以中止迁移），两者共用
+    ``_is_compat_link_info`` 判定核心。
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return _is_compat_link_info(info)
 
 
 def _same_migration_path(old: Path, new: Path) -> bool:
@@ -1870,6 +1888,31 @@ _LOG_COMPAT_LINKS = (
     # 老版本（回滚后）的日志写入点 → 新收敛的 logs/ 桶，保证日志查询连续
     (Path(_PROFILE_DIR_NAME) / "agent" / ".logs", "agent"),
     (Path(_PROFILE_DIR_NAME) / "agent" / "process_cli_logs", "process_cli"),
+)
+
+
+# --- 老布局 → 新布局 前缀改写表（web 文件 API 用） ---
+# (迁移前老布局前缀, 迁移后新布局前缀)。与 _LEGACY_COMPAT_LINKS、
+# _LOG_COMPAT_LINKS、ensure_config_runtime_state_compat_link（config/runtime_state
+# 单独出链）及 core 的 logs/logs 链同表同源：兼容链服务"回滚后的老版本"，
+# 本表服务"当前版本前端仍按老路径请求"的文件 API 改写，消费方为
+# channels/web/app_web 的 _canonicalize_legacy_path。老位置仍是真实目录时
+# 不改写，见 app_web._resolve_project_path 的存在性判断。
+LEGACY_PATH_REWRITES = (
+    ("workspace", _PROFILE_DIR_NAME),
+    ("application_plugins", f"{_PROFILE_DIR_NAME}/application_plugins"),
+    (".agent_teams", f"{_PROFILE_DIR_NAME}/.agent_teams"),
+    (".agent_history", f"{_PROFILE_DIR_NAME}/.agent_history"),
+    ("config/runtime_state", f"{_PROFILE_DIR_NAME}/runtime_state"),
+    ("logs/logs", "logs/core"),
+    # agent/.logs 必须排在 agent 之前（前缀匹配取第一个命中的表项）：
+    # 前端 LogsPanel 仍按 agent/.logs/... 请求，该路径已被日志吸收迁移
+    # 搬进 logs/agent，迁移后老位置不存在——改写目标不写死新桶拼写，由
+    # app_web._canonicalize_legacy_path 按调用方传入的 logs_root（启动期
+    # 与白名单根同源）生成，兼容"链指回 .logs"与"链建不出来、数据分叉"
+    # 两种形态。
+    ("agent/.logs", "logs/agent"),
+    ("agent", f"{_PROFILE_DIR_NAME}/agent"),
 )
 
 
