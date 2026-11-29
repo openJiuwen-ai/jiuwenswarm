@@ -112,7 +112,7 @@ Open http://localhost:5173
 
 ```bash
 cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+WEB_PORT=19000 python -m jiuwenswarm.channels.web.app_web
 ```
 
 ## Backend API Requirements

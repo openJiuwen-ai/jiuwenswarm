@@ -120,7 +120,7 @@ npm run dev
 
 ```bash
 cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+WEB_PORT=19000 python -m jiuwenswarm.channels.web.app_web
 ```
 
 ## 后端 API 要求
