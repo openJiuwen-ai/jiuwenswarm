@@ -204,7 +204,7 @@ Common events:
 
 When running `npm run dev`, the frontend writes `/ws` requests and responses to a local log file for debugging:
 
-- Log file: `jiuwenswarm/channels/web/frontend/logs/ws-dev.log`
+- Log file: `~/.jiuwenswarm/profile/agent/.logs/ws-dev.log`
 - One JSON object per line (JSONL)
 - Directions:
   - `payload.direction = "outgoing"`: Frontend `req` messages
