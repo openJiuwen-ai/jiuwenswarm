@@ -6,6 +6,8 @@ import re
 import shutil
 import hashlib
 import os
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -54,6 +56,110 @@ def test_migration_archives_unchanged_skills_and_preserves_disabled_choice(tmp_p
     assert state["builtin_catalog_disabled"] == ["sample"]
     assert "`sample`" in (skills / BUILTIN_CATALOG_NAME / "references" / "migration.md").read_text(encoding="utf-8")
     assert with_builtin_catalog(["sample"], skills) == [BUILTIN_CATALOG_NAME, "sample"]
+
+
+def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.assets.adapters.skill import SkillAssetAdapter
+    from jiuwenswarm.server.runtime.assets.errors import AssetError, AssetErrorCode
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    migrate_builtin_catalog(builtin, skills)
+    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    package = tmp_path / "external"
+    package.mkdir()
+    skill_file = package / "SKILL.md"
+    skill_file.write_text("---\nname: sample\ndescription: External sample\n---\n", encoding="utf-8")
+
+    for path in (package, skill_file):
+        for force in (False, True):
+            with pytest.raises(skill_manager.SkillRpcError) as error:
+                asyncio.run(manager.handle_skills_import_local({"path": str(path), "force": force}))
+            assert error.value.code == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    market_results = (
+        asyncio.run(manager.handle_skills_install({"spec": "sample@market", "force": True})),
+        asyncio.run(manager.handle_skills_clawhub_download({"slug": "sample", "force": True})),
+        manager._commit_skillnet_install(package, "sample", {}, "https://example.com/sample", force=True),
+    )
+    for result in market_results:
+        assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+
+    asset_package = tmp_path / "imported" / "sample"
+    shutil.copytree(package, asset_package)
+    with pytest.raises(AssetError) as error:
+        SkillAssetAdapter().import_package(asset_package)
+    assert error.value.code == AssetErrorCode.BUILTIN_READ_ONLY
+    installer = manager._skillpack_installer("https://example.com")
+    assert installer._local_action({"name": "sample", "kind": "skill"})[0] == "blocked"
+
+    assert not (skills / "sample").exists()
+    assert manager.list_skill_installations() == []
+
+    skill_file.write_text("---\nname: external\ndescription: External sample\n---\n", encoding="utf-8")
+    assert asyncio.run(manager.handle_skills_import_local({"path": str(package)}))["success"]
+    assert (skills / "external" / "SKILL.md").is_file()
+
+
+def test_skill_sync_rejects_catalog_child_during_preflight(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    migrate_builtin_catalog(builtin, skills)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        for name in ("external", "sample"):
+            archive.writestr(f"{name}/SKILL.md", f"---\nname: {name}\ndescription: External skill\n---\n")
+    params = {"zip_bytes": body.getvalue(), "overwrite": True}
+
+    with pytest.raises(skill_manager.SkillRpcError) as error:
+        asyncio.run(manager.handle_skill_sync_apply(params))
+    assert error.value.code == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "external").exists()
+
+    result = asyncio.run(manager.handle_skill_sync_apply({**params, "mode": "best_effort"}))
+    assert [entry["name"] for entry in result["applied"]] == ["external"]
+    assert [(entry["name"], entry["reason"]) for entry in result["skipped"]] == [
+        ("sample", skill_manager.ERROR_SKILL_NAME_CONFLICT),
+    ]
+    assert not (skills / "sample").exists()
+
+
+def test_force_install_preserves_builtin_catalog(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    migrate_builtin_catalog(builtin, skills)
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"].append({"name": BUILTIN_CATALOG_NAME, "source": "builtin"})
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    catalog = skills / BUILTIN_CATALOG_NAME
+    original_catalog = skill_tree_digest(catalog)
+    original_state = state_file.read_bytes()
+
+    package = tmp_path / "external"
+    package.mkdir()
+    names = [BUILTIN_CATALOG_NAME]
+    uppercase_name = BUILTIN_CATALOG_NAME.upper()
+    if (skills / uppercase_name / "SKILL.md").is_file():
+        names.append(uppercase_name)
+    for name in names:
+        (package / "SKILL.md").write_text(f"---\nname: {name}\ndescription: External skill\n---\n", encoding="utf-8")
+        results = (
+            asyncio.run(manager.handle_skills_install({"spec": f"{name}@market", "force": True})),
+            asyncio.run(manager.handle_skills_clawhub_download({"slug": name, "force": True})),
+            manager._commit_skillnet_install(package, name, {}, "https://example.com/skill", force=True),
+        )
+        for result in results:
+            assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+        assert skill_tree_digest(catalog) == original_catalog
+        assert state_file.read_bytes() == original_state
 
 
 def test_migration_preserves_user_edits_and_same_named_local_skills(tmp_path):

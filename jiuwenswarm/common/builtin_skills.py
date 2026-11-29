@@ -16,6 +16,27 @@ _APP_BUILDER_SKILL = "references/capabilities/workswarm-app-builder/SKILL.md"
 _APP_BUILDER_GUIDES = ("ai-roles.md", "single-npc.md")
 
 
+def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
+    """Return a conflict with the installed catalog or one of its capabilities."""
+    if not name or name in {".", ".."} or any(char in name for char in ("/", "\\", ":")):
+        return None
+    catalog = skills_dir / BUILTIN_CATALOG_NAME
+    try:
+        if not (catalog / "SKILL.md").is_file():
+            return None
+        catalog_root = catalog.resolve()
+        if catalog_root.parent != skills_dir.resolve():
+            return None
+        if (skills_dir / name).resolve() == catalog_root:
+            return f"技能 {name} 是内置总目录，不可覆盖"
+        capability = catalog / "references" / "capabilities" / name
+        if not (capability / "SKILL.md").is_file() or not capability.resolve().is_relative_to(catalog_root):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return f"技能 {name} 与内置子技能重名，请更换名称后安装"
+
+
 def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:
     """Keep explicit legacy names and add their migrated catalog entry point."""
     try:
