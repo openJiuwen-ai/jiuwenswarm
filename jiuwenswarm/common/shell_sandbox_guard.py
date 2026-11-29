@@ -292,7 +292,7 @@ def _split_segments(command: str) -> list[tuple[str, str]]:
             index += 1
             continue
         if command.startswith("&&", index) or command.startswith("||", index):
-            segments.append(("".join(buffer), command[index : index + 2]))
+            segments.append(("".join(buffer), command[index:index + 2]))
             buffer = []
             index += 2
             continue
