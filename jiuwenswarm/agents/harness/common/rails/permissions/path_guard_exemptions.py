@@ -47,22 +47,31 @@ class PathGuardExemptions:
         if result is None or result.permission != PermissionLevel.ASK:
             return result
         asks = self.checker.collect_ask_accesses(tool_name, tool_args)
-        if asks and all(self._exempt(path, action) for path, action in asks):
+        roots = self._roots()
+        if asks and all(self._exempt(path, action, roots) for path, action in asks):
             return None
         return result
 
     def collect_ask_accesses(self, tool_name: str, tool_args: Mapping[str, Any]) -> list[tuple[str, str]]:
+        """The checker's questions without the exempt ones.
+
+        Swarm and the SDK call ``collect_ask_accesses`` on checkers they build
+        themselves, not through this wrapper. It is kept so the wrapper answers as
+        ``evaluate`` does; without it the attribute would reach the wrapped checker
+        and list exempt accesses.
+        """
+        roots = self._roots()
         return [
             (path, action)
             for path, action in self.checker.collect_ask_accesses(tool_name, tool_args)
-            if not self._exempt(path, action)
+            if not self._exempt(path, action, roots)
         ]
 
-    def _exempt(self, path: str, action: str) -> bool:
+    def _exempt(self, path: str, action: str, roots: list[str]) -> bool:
         if action == "write":
             exempt = path in DISCARD_PATHS
         elif action == "read":
-            exempt = any(path == root or path.startswith(root + "/") for root in self._roots())
+            exempt = any(path == root or path.startswith(root + "/") for root in roots)
         else:
             exempt = False
         return exempt and self._asked_by_defaults(path, action)

@@ -11661,9 +11661,15 @@ class JiuWenSwarmDeepAdapter:
         return [str(root) for root in roots or ()]
 
     def _bind_skill_read_roots(self) -> None:
-        bind = getattr(getattr(self, "_permission_rail", None), "set_skill_read_roots", None)
+        rail = getattr(self, "_permission_rail", None)
+        bind = getattr(rail, "set_skill_read_roots", None)
         if callable(bind):
             bind(self._skill_read_roots)
+        elif rail is not None:
+            logger.debug(
+                "[permissions] %s takes no skill read roots; skill reads keep the path guard's question",
+                type(rail).__name__,
+            )
 
     def _skill_scan_dirs(self) -> list[str]:
         """Skill scan roots: agent skills dir + project-level skill dirs + this

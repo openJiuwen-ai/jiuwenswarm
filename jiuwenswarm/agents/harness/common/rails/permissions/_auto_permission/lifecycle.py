@@ -106,6 +106,17 @@ class AutoPermissionLifecycleMixin:
 
         return deepcopy(self.permission_config)
 
+    def set_skill_read_roots(self, skill_roots: Any) -> None:
+        """Hand the skill folders the path guard reads without asking to the base rail.
+
+        Smart mode evaluates paths with the base rail's engine, so its path
+        guard needs the same folders as in manual mode.
+        """
+
+        setter = getattr(getattr(self, "base_rail", None), "set_skill_read_roots", None)
+        if callable(setter):
+            setter(skill_roots)
+
     def set_trusted_dirs(self, trusted_dirs: Any) -> None:
         """Keep the platform root while replacing request-scoped trusted dirs."""
 
