@@ -77,8 +77,10 @@ def _load_or_create_secret() -> str:
     new_secret = secrets.token_hex(32)
     try:
         secret_file.parent.mkdir(parents=True, exist_ok=True)
-        secret_file.write_text(new_secret, encoding="utf-8")
-        os.chmod(secret_file, 0o600)
+        # 先以 0600 创建再写入，避免默认 0644 创建到 chmod 之间存在密钥暴露窗口。
+        fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new_secret)
     except Exception:
         logger.warning("[WebFileDownload] 写入密钥文件失败，使用内存密钥（重启后失效）")
 
