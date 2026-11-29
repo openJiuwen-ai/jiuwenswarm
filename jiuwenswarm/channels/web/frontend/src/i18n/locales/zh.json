@@ -29,6 +29,7 @@
     "noContextNoTemplate": "当前账号没有可用的 Agent，请联系管理员在管理面新增 Agent 模板。",
     "loadFailed": "加载 Agent 上下文失败。",
     "switchFailed": "切换身份失败。",
+    "noOrganization": "无组织",
     "errorTitle": "无法进入工作空间",
     "loadingTitle": "正在加载工作空间",
     "loading": "正在读取当前账号可用的 Agent。",
@@ -216,10 +217,13 @@
     "backToMarket": "返回应用广场",
     "sourceHub": "Hub",
     "sourceLocal": "本地",
+    "sourceHubHint": "从 Hub 安装的应用，可跟随 Hub 更新或转为本地应用",
+    "sourceLocalHint": "本地应用，可直接编辑或发布到 Hub",
     "yes": "是",
     "no": "否",
     "detail": {
       "source": "来源",
+      "appId": "应用 ID",
       "version": "版本",
       "status": "状态",
       "directory": "应用目录",
@@ -319,8 +323,14 @@
     "deleteCleanFiles": "删除并清理文件",
     "removeKeepSuccess": "已下架，本地文件已保留",
     "deleteCleanSuccess": "应用已删除并清理本地文件",
-    "deleteCleanConfirm": "删除应用“{{name}}”并清理本地文件？项目不受影响。",
-    "uninstallCleanupWarning": "应用已从市场移除。本地文件未能完全清理，请检查目录 {{directory}}。",
+    "deleteCleanArchived": "应用已删除并清理本地文件，data 和 .git 已归档到 {{directory}}。",
+    "deleteCleanConfirm": "删除应用“{{name}}”并清理其应用目录？除 data 和 .git 会先归档外，目录内文件将被永久删除，无法恢复。",
+    "cleanupFailed": "应用已下架，目录 {{directory}} 未能完全清理：{{error}}",
+    "cleanupFilesystemBusy": "应用已下架，目录 {{directory}} 被占用，未能完全清理，请确认。",
+    "cleanupWithArchive": "{{message}} 归档位置：{{directory}}",
+    "cleanupKeptUnverified": "本地文件未删除：应用目录无法核验，已保留：{{directory}}",
+    "cleanupKeptProtected": "本地文件未删除：该目录受保护，已保留：{{directory}}",
+    "cleanupKeptInUse": "本地文件未删除：该目录仍被其他应用使用，已保留：{{directory}}",
     "deleteFailed": "删除失败",
     "deleteConfirm": "确定要删除此应用吗？相关实例将被停止。",
     "states": {
@@ -1012,7 +1022,7 @@
       "topicModelDelete": "将删除话题推荐模型配置并关闭话题推荐。",
       "display": "显示设置",
       "preferences": "界面与连接",
-      "language": "Language",
+      "language": "语言",
       "languageDescription": "设置应用程序界面的界面显示语言。",
       "chinese": "中文（简体）",
       "english": "English",
@@ -1243,7 +1253,8 @@
         "modelGroupNameConflict": "模型组名称必须全局唯一，不能与其他模型组名称重复"
       },
       "testConnection": "测试连接",
-      "test": "测试"
+      "test": "测试",
+      "modelsLoadFailedDraftAvailable": "已有模型配置加载失败，填写内容已保留。请重试后保存。"
     },
     "agent": {
       "skills": "技能",
@@ -1394,7 +1405,7 @@
         "description": "选择支持此能力的多模态模型"
       },
       "preferred_language": {
-        "title": "Language",
+        "title": "语言",
         "description": "设置应用程序界面的显示语言。"
       },
       "max_context_size_mb": {
@@ -6059,7 +6070,9 @@
     "confirm": "确定",
     "customOption": "自定义",
     "customPlaceholder": "没有合适的选项？输入您的答案...",
-    "skippedSummary": "已跳过"
+    "skippedSummary": "已跳过",
+    "skippedAnswer": "用户已跳过此题，未选择任何选项。",
+    "cancelledAnswer": "用户已取消本次问答，未作答。"
   },
   "skillPackagePrompt": {
     "creating": "正在创建…",
@@ -6365,6 +6378,9 @@
       "installedVersion": "已安装 v{{version}}",
       "switchVersion": "切换版本",
       "switchVersionConfirm": "将「{{name}}」从 v{{installed}} 切换到 v{{target}}？切换后当前版本将停止生效，但文件会保留在工作区（不会删除），之后可随时切回。",
+      "versionLoadFailed": "版本 v{{version}} 加载失败，已恢复到 v{{previous}}，原因：{{error}}",
+      "versionUnavailable": "该版本加载失败，无法切换",
+      "busyMessage": "存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。",
       "publish": "发布",
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
@@ -6838,12 +6854,14 @@
     "closeTag": "关闭动态工作流",
     "closeTagDisabled": "会话进行中，无法关闭",
     "readonlyHint": "团队已启动，动态工作流不可修改",
+    "forbiddenHint": "管理员已禁用动态工作流",
     "configTitle": "动态工作流配置",
     "configReadonlyHint": "会话已开启，配置不可修改",
     "budgetPanelTitle": "SwarmFlow 预算",
     "budgetPanelHint": "设置本次会话的 Token 上限。",
     "budgetPlaceholder": "输入数字",
     "budgetActualHint": "本次配置上限：{{count}} tokens",
+    "budgetCapHint": "企业上限：{{cap}} tokens（不可超出）",
     "workflowList": "工作流列表",
     "verifyReviewing": "评审中…",
     "verifyReviewingShort": "评审中",
@@ -8240,7 +8258,8 @@
       "STALE_REQUEST": "请求已过期，操作未重复执行",
       "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
       "REPLY_CHANGED": "回复已更新，请重新展开查看",
-      "REQUEST_BUSY": "操作尚在执行，请稍后再试"
+      "REQUEST_BUSY": "操作尚在执行，请稍后再试",
+      "WINDOWS_UNSUPPORTED": "请更新桌面客户端后使用多个悬浮窗"
     },
     "choose": "切换应用形态"
   },

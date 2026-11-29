@@ -29,6 +29,7 @@
     "noContextNoTemplate": "No Agent is available for this account. Please ask your administrator to add Agent Templates in the Manager console.",
     "loadFailed": "Failed to load Agent contexts.",
     "switchFailed": "Failed to switch context.",
+    "noOrganization": "No organization",
     "errorTitle": "Unable to enter workspace",
     "loadingTitle": "Loading workspace",
     "loading": "Loading the Agents available to this account.",
@@ -216,10 +217,13 @@
     "backToMarket": "Back to App Plaza",
     "sourceHub": "Hub",
     "sourceLocal": "Local",
+    "sourceHubHint": "Installed from the Hub; can be updated from it or converted to a local app",
+    "sourceLocalHint": "Local app; editable and publishable to the Hub",
     "yes": "Yes",
     "no": "No",
     "detail": {
       "source": "Source",
+      "appId": "App ID",
       "version": "Version",
       "status": "Status",
       "directory": "App directory",
@@ -319,8 +323,14 @@
     "deleteCleanFiles": "Delete and clean files",
     "removeKeepSuccess": "Removed from App Market; local files kept",
     "deleteCleanSuccess": "App deleted and local files cleaned",
-    "deleteCleanConfirm": "Delete “{{name}}” and clean its local files? The project is not affected.",
-    "uninstallCleanupWarning": "The app was removed from App Market. Local cleanup was incomplete. Check {{directory}}.",
+    "deleteCleanArchived": "App deleted and local files cleaned. data and .git were archived to {{directory}}.",
+    "deleteCleanConfirm": "Delete “{{name}}” and clean its application directory? Files other than archived data and .git will be permanently deleted and cannot be restored.",
+    "cleanupFailed": "The app was removed from App Market. Could not fully clean up {{directory}}: {{error}}",
+    "cleanupFilesystemBusy": "The app was removed from App Market. {{directory}} is in use and could not be fully cleaned up. Please check the directory.",
+    "cleanupWithArchive": "{{message}} Archive location: {{directory}}",
+    "cleanupKeptUnverified": "Local files were kept because the application directory could not be verified: {{directory}}",
+    "cleanupKeptProtected": "Local files were kept because the directory is protected: {{directory}}",
+    "cleanupKeptInUse": "Local files were kept because the directory is still used by another application: {{directory}}",
     "deleteFailed": "Failed to delete",
     "deleteConfirm": "Are you sure you want to delete this app? Running instances will be stopped.",
     "states": {
@@ -1243,7 +1253,8 @@
         "modelGroupNameConflict": "Model group name must be globally unique and cannot match another model group name"
       },
       "testConnection": "Test connection",
-      "test": "Test"
+      "test": "Test",
+      "modelsLoadFailedDraftAvailable": "Existing model configurations could not be loaded. Your entries are retained. Retry before saving."
     },
     "agent": {
       "skills": "Skills",
@@ -6062,7 +6073,9 @@
     "confirm": "Confirm",
     "customOption": "Custom",
     "customPlaceholder": "No suitable option? Type your answer...",
-    "skippedSummary": "Skipped"
+    "skippedSummary": "Skipped",
+    "skippedAnswer": "Skipped. No option selected.",
+    "cancelledAnswer": "Cancelled. No answer provided."
   },
   "skillPackagePrompt": {
     "creating": "Creating…",
@@ -6368,6 +6381,9 @@
       "installedVersion": "Installed v{{version}}",
       "switchVersion": "Switch version",
       "switchVersionConfirm": "Switch \"{{name}}\" from v{{installed}} to v{{target}}? The current version will stop running, but its files stay in the workspace and are not deleted, so you can switch back later.",
+      "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
+      "versionUnavailable": "This version failed to load and cannot be selected",
+      "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
       "publish": "Publish",
       "uninstallConfirm": "Choose how to uninstall: \"Uninstall v{{version}}\" removes only the active version and keeps other installed versions (inactive); \"Uninstall all\" deletes every version of \"{{name}}\" from the workspace and cannot be undone.",
       "uninstallSingleConfirm": "Uninstall \"{{name}}\"? v{{version}} is the only version in the workspace, so uninstalling deletes all of its files and cannot be undone.",
@@ -6841,12 +6857,14 @@
     "closeTag": "Close SwarmFlow",
     "closeTagDisabled": "Cannot close while processing",
     "readonlyHint": "The team has started; the dynamic workflow can no longer be changed",
+    "forbiddenHint": "SwarmFlow is disabled by your administrator",
     "configTitle": "SwarmFlow Configuration",
     "configReadonlyHint": "Session is active, config is read-only",
     "budgetPanelTitle": "SwarmFlow Budget",
     "budgetPanelHint": "Set the Token limit for this session.",
     "budgetPlaceholder": "Enter number",
     "budgetActualHint": "Configured limit: {{count}} tokens",
+    "budgetCapHint": "Enterprise limit: {{cap}} tokens (cannot exceed)",
     "workflowList": "Workflow List",
     "verifyReviewing": "Reviewing…",
     "verifyReviewingShort": "Reviewing",
@@ -8241,7 +8259,8 @@
       "STALE_REQUEST": "This request expired. The action was not repeated.",
       "MODEL_UNAVAILABLE": "This model is unavailable. Choose another model.",
       "REPLY_CHANGED": "The reply changed. Collapse and expand to read it again.",
-      "REQUEST_BUSY": "Actions are still in progress. Try again shortly."
+      "REQUEST_BUSY": "Actions are still in progress. Try again shortly.",
+      "WINDOWS_UNSUPPORTED": "Update the desktop client to use multiple floating windows."
     },
     "choose": "Switch application form"
   },

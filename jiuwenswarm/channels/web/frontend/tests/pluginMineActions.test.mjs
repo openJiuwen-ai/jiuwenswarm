@@ -14,6 +14,7 @@ await build({
     'src/components/ConnectorMarket/MarketplacePage.tsx',
     'src/components/ConnectorMarket/PluginDetailPage.tsx',
     'src/components/ConnectorMarket/SystemPluginDetailPage.tsx',
+    'src/components/ConnectorMarket/UploadFileCreateModal.tsx',
     'src/multi-session/state/createConversationSession.ts',
   ],
   bundle: true,
@@ -41,7 +42,10 @@ await build({
             `export { FilePreviewTree, findDefaultPreviewFile } from ${JSON.stringify(resolve('src/components/ui/FilePreviewPanel/FilePreviewTree.tsx'))};`,
             `export { getPreviewFileLabel } from ${JSON.stringify(resolve('src/components/ui/FilePreviewPanel/filePreviewShared.ts'))};`,
           ].join('\n')
-          : `export { useHorizontalScrollEdges } from ${JSON.stringify(resolve('src/hooks/useHorizontalScrollEdges.ts'))};`,
+          : [
+            `export { useHorizontalScrollEdges } from ${JSON.stringify(resolve('src/hooks/useHorizontalScrollEdges.ts'))};`,
+            'export const useDesktopLocalFilePickerReady = () => false;',
+          ].join('\n'),
         loader: 'js',
         resolveDir: process.cwd(),
       }));
@@ -67,8 +71,32 @@ await build({
       }));
       builder.onLoad({ filter: /.*/, namespace: 'action-api' }, ({ path }) => ({
         contents: path === 'extensionsV2Api'
-          ? 'export const systemPluginApi = { catalog: (...args) => globalThis.systemPluginActionApi.catalog(...args) };'
+          ? `export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+          export const systemPluginApi = {
+            catalog: (...args) => globalThis.systemPluginActionApi.catalog(...args),
+            inspectImportPath: (...args) => globalThis.systemPluginActionApi.inspectImportPath(...args),
+          };`
           : `export const ${path} = {};`,
+        loader: 'js',
+      }));
+      builder.onResolve({ filter: /ui\/Toast\/toastStore$/ }, () => ({ path: 'toastStore', namespace: 'action-toast' }));
+      builder.onLoad({ filter: /.*/, namespace: 'action-toast' }, () => ({
+        contents: [
+          'const record = config => { (globalThis.connectorToastCalls ||= []).push(config); return 0; };',
+          'export const toast = { open: record, close() {}, closeAll() {} };',
+          'export const toastStore = { open() {}, close() {}, closeAll() {}, subscribe: () => () => {}, getSnapshot: () => [] };',
+        ].join('\n'),
+        loader: 'js',
+      }));
+      builder.onResolve({ filter: /features\/workspace\/localFilePicker$/ }, () => ({
+        path: 'localFilePicker', namespace: 'action-file-picker',
+      }));
+      builder.onLoad({ filter: /.*/, namespace: 'action-file-picker' }, () => ({
+        contents: `
+          export const DESKTOP_FILE_DRAG_EVENT = 'jiuwen-desktop-file-drag';
+          export const selectLocalFiles = () => ({ ok: true, files: [globalThis.pluginActionFilePick] });
+          export const registerDesktopLocalFilesConsumer = () => () => {};
+        `,
         loader: 'js',
       }));
       builder.onResolve({ filter: /\.svg\?react$/ }, ({ path }) => ({ path, namespace: 'action-svg' }));
@@ -104,6 +132,8 @@ after(() => {
   delete globalThis.connectorActionState;
   delete globalThis.systemPluginActionState;
   delete globalThis.systemPluginActionApi;
+  delete globalThis.connectorToastCalls;
+  delete globalThis.pluginActionFilePick;
   dom.window.close();
 });
 
@@ -119,6 +149,7 @@ await i18next.use(initReactI18next).init({
 const { MarketplacePage } = await import('../node_modules/.cache/plugin-mine-actions/MarketplacePage.mjs');
 const { PluginDetailPage } = await import('../node_modules/.cache/plugin-mine-actions/PluginDetailPage.mjs');
 const { SystemPluginDetailPage } = await import('../node_modules/.cache/plugin-mine-actions/SystemPluginDetailPage.mjs');
+const { UploadFileCreateModal } = await import('../node_modules/.cache/plugin-mine-actions/UploadFileCreateModal.mjs');
 const { createConversationSession } = await import('../node_modules/.cache/plugin-mine-actions/createConversationSession.mjs');
 const plugin = {
   id: 'legacy-plugin', runtimePackageName: 'legacy-plugin', source: 'local',
@@ -130,6 +161,7 @@ const plugin = {
 
 function resetState({ installed = false, connected = false } = {}) {
   const calls = { install: [], connect: [], use: [], detail: [], systemInstall: [] };
+  globalThis.connectorToastCalls = [];
   globalThis.pluginActionState = {
     packages: [plugin], localPackages: [plugin],
     installed: { [plugin.id]: installed },
@@ -315,6 +347,61 @@ test('system plugin marketplace installs directly when no plugin is enabled', as
     assert.equal(document.querySelector('[data-testid="connector-market-confirm-dialog"]'), null);
   });
 });
+
+for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [null, 'agent-plugin.zip']]) {
+  test(`ZIP upload checks for enabled system plugins (${filename})`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    globalThis.systemPluginActionState.mine = [{
+      id: 'enabled-plugin', packageId: 'enabled-plugin', installed: true, enabled: true,
+    }];
+    const path = `/tmp/${filename}`;
+    globalThis.pluginActionFilePick = { path, filename, size: 100, mime_type: 'application/zip', kind: 'document' };
+    const inspected = [];
+    globalThis.systemPluginActionApi.inspectImportPath = async filePath => {
+      inspected.push(filePath);
+      return packageId;
+    };
+    const catalog = globalThis.systemPluginActionApi.catalog;
+    const catalogCalls = [];
+    globalThis.systemPluginActionApi.catalog = async (...args) => {
+      catalogCalls.push(args);
+      return catalog(...args);
+    };
+    const imported = [];
+    await render(UploadFileCreateModal, {
+      onCancel() {},
+      onConfirm: async filePath => { imported.push(filePath); },
+    }, async () => {
+      const upload = document.querySelector('[data-testid="connector-market-upload-modal"]');
+      const confirm = upload.querySelector('[data-testid="connector-market-upload-confirm"]');
+      const getWarning = () => document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+      await act(async () => upload.querySelector('[data-testid="connector-market-upload-dropzone"]').click());
+      await act(async () => confirm.click());
+      assert.deepEqual(inspected, [path]);
+
+      if (packageId === null) {
+        assert.equal(getWarning(), null);
+        assert.deepEqual(catalogCalls, []);
+      } else {
+        assert.deepEqual(catalogCalls, [['mine', true]]);
+        assert.deepEqual(imported, []);
+        const warning = getWarning();
+        assert.equal(warning.querySelector('h2').textContent, '开启多个系统插件');
+        assert.equal(warning.querySelector('p').textContent, '同时开启多个系统插件可能导致功能冲突，是否确认开启此插件？');
+        await act(async () => warning.querySelector('[data-testid="connector-market-confirm-cancel"]').click());
+        assert.equal(getWarning(), null);
+        assert.deepEqual(imported, []);
+
+        await act(async () => confirm.click());
+        const proceed = getWarning().querySelector('[data-testid="connector-market-confirm-ok"]');
+        assert.equal(proceed.textContent, '确认开启');
+        await act(async () => proceed.click());
+      }
+      assert.deepEqual(imported, [path]);
+    });
+  });
+}
 
 test('system plugin marketplace install continues when conflict discovery fails', async () => {
   const calls = resetState();
@@ -580,5 +667,103 @@ test('system plugin detail install shows the installing label while running', as
     assert.match(button.textContent, /安装中/);
     assert.equal(button.getAttribute('aria-busy'), 'true');
     assert.equal(button.disabled, true);
+  });
+});
+
+function themeDetail(versionStates) {
+  return {
+    id: 'theme.pkg', packageId: 'theme.pkg', version: '2.2.2',
+    versions: ['2.0.0', '2.2.2'], installedVersion: '2.2.2',
+    versionStates,
+    displayName: { zh: '主题壁纸', en: 'Theme' },
+    displayDescription: { zh: '', en: '' }, details: '', readme: '', tags: [],
+    avatar: null, preview: null, events: [], installed: true, active: true, enabled: true,
+    kind: 'plugin', overallStatus: 'enabled', source: 'hub', origin: 'hub',
+  };
+}
+
+test('system plugin detail disables a version that failed to load', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  globalThis.systemPluginActionState.detailCache['theme.pkg'] = themeDetail([
+    { version: '2.0.0', status: 'failed', error: "No module named 'demo'" },
+    { version: '2.2.2', status: 'active' },
+  ]);
+
+  await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+    const trigger = host.querySelector('[data-testid="connector-market-system-plugin-detail-versions"]');
+    assert.ok(trigger);
+    assert.match(trigger.textContent, /2\.2\.2/);
+    await act(async () => trigger.click());
+    const failed = document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]');
+    const active = document.querySelector('[data-testid="ui-select-option"][data-variant="2.2.2"]');
+    assert.ok(failed);
+    assert.equal(failed.disabled, true);
+    assert.equal(failed.getAttribute('title'), '该版本加载失败，无法切换');
+    assert.equal(active.disabled, false);
+  });
+});
+
+test('system plugin detail returns to the installed version when a switch fails', async () => {
+  await i18next.changeLanguage('zh');
+  const attempts = [];
+  const loads = [];
+  resetState();
+  globalThis.systemPluginActionState.install = async (id, version, options) => {
+    attempts.push([id, version, options]);
+    return { ok: false, error: "No module named 'demo'" };
+  };
+  globalThis.systemPluginActionState.loadDetail = async (id, version) => {
+    loads.push([id, version]);
+    return true;
+  };
+  globalThis.systemPluginActionState.detailCache['theme.pkg'] = themeDetail([
+    { version: '2.0.0', status: 'standby' },
+    { version: '2.2.2', status: 'active' },
+  ]);
+
+  await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+    const trigger = host.querySelector('[data-testid="connector-market-system-plugin-detail-versions"]');
+    await act(async () => trigger.click());
+    const target = document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]');
+    await act(async () => target.click());
+    const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    assert.ok(dialog);
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+    assert.equal(host.querySelector('[data-testid="connector-market-system-plugin-detail-error"]'), null);
+    assert.equal(globalThis.connectorToastCalls.length, 1);
+    const [notice] = globalThis.connectorToastCalls;
+    assert.ok(notice);
+    assert.equal(notice.variant, 'error');
+    assert.match(notice.content, /2\.0\.0/);
+    assert.match(notice.content, /2\.2\.2/);
+    assert.match(notice.content, /原因/);
+    assert.match(notice.content, /No module named/);
+    assert.match(trigger.textContent, /2\.2\.2/);
+  });
+  assert.deepEqual(attempts, [['theme.pkg', '2.0.0', { reportError: false }]]);
+  assert.deepEqual(loads.filter(([, version]) => version).at(-1), ['theme.pkg', '2.2.2']);
+});
+
+test('system plugin detail explains a busy package instead of showing the raw error', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  globalThis.systemPluginActionState.detailCache['theme.pkg'] = themeDetail([
+    { version: '2.2.2', status: 'active' },
+  ]);
+  globalThis.systemPluginActionState.setEnabled = async () => ({
+    ok: false,
+    error: "package has in-flight calls, package_id='theme.pkg'",
+    code: 'EXTENSION_PACKAGE_BUSY',
+  });
+
+  await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+    const toggle = host.querySelector('[data-testid="connector-market-system-plugin-detail-enabled"] button');
+    assert.ok(toggle);
+    await act(async () => toggle.click());
+    const error = host.querySelector('[data-testid="connector-market-system-plugin-detail-error"]');
+    assert.ok(error);
+    assert.equal(error.textContent, '存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。');
+    assert.doesNotMatch(host.textContent, /in-flight/);
   });
 });
