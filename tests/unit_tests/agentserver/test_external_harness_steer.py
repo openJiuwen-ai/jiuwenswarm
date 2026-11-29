@@ -948,3 +948,54 @@ async def test_a_steer_whose_history_write_is_suspended_is_written_once_when_the
         await asyncio.wait_for(consumer, timeout=5)
 
     assert _user_records(recorded) == ["first", "one more thing"]
+
+
+@pytest.mark.asyncio
+async def test_a_reader_that_fails_to_close_does_not_hide_the_streams_error(monkeypatch) -> None:
+    # The provider's output fails, and closing its reader fails too. The stream
+    # still shows the steer and ends with its chat.error.
+    original = external_harness_helpers._with_input_boundaries
+
+    class FailingClose:
+        def __init__(self, inner) -> None:
+            self.inner = inner
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await self.inner.__anext__()
+
+        async def aclose(self) -> None:
+            await self.inner.aclose()
+            raise RuntimeError("close broke")
+
+    monkeypatch.setattr(
+        external_harness_helpers, "_with_input_boundaries",
+        lambda *args, **kwargs: FailingClose(original(*args, **kwargs)),
+    )
+    accepted, payloads, adapter = await _steer_while_the_stream_ends(RuntimeError("provider gone"))
+
+    assert accepted is True
+    assert [payload["event_type"] for payload in payloads] == ["chat.input_received", "chat.error"]
+    assert adapter._external_harness_boundaries is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_stream_drops_the_steers_no_facade_took(caplog) -> None:
+    io = _RunningIO()
+    adapter = _adapter(io)
+    adapter._external_harness_undelivered_inputs = {
+        "request-0": [{"input_request_id": "steer-0", "content": "left", "timestamp": 1_700_000_000_000}],
+    }
+
+    stream = external_harness_helpers.process_external_harness_stream(
+        adapter, _request("request-1", "first"), {"query": "first"},
+    )
+    async with aclosing(stream):
+        reading = asyncio.ensure_future(stream.__anext__())
+        await _wait_streaming(adapter)
+        assert adapter._external_harness_undelivered_inputs == {}
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions=True)
+    assert "steer-0" in caplog.text
