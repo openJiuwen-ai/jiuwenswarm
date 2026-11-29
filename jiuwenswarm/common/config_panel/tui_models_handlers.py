@@ -364,6 +364,12 @@ def persist_env_updates(updates: dict[str, str]) -> None:
         env_path.parent.mkdir(parents=True, exist_ok=True)
         with open(env_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
+        try:
+            # .env 内含 API Key 等敏感凭据，收紧为仅属主可读写（与 config_persistence.atomic_write 的 0600 对齐）。
+            os.chmod(env_path, 0o600)
+        except OSError:
+            # Windows 上 chmod 语义受限，失败不影响写入结果。
+            pass
     except OSError as e:
         logger.warning("[cli config.set] 写回 .env 失败: %s", e)
 
