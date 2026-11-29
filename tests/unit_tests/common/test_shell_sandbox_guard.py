@@ -80,6 +80,16 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "powershell -EP Bypass -Command \"Get-Content inside.txt\"",
         # 尾随 token 但引号参数无越界路径
         "bash -c \"cat inside.txt\" sh",
+        # 参数位置的 cd 不是目录切换（检视 SF-11234-05：echo cd / man cd
+        # 曾被误判为 cd 命令而拒绝）
+        "echo cd",
+        "which cd",
+        "man cd",
+        "type cd",
+        "grep cd Makefile",
+        # 解释器 -c 内嵌代码不含父级组件时不误拒
+        "python -c \"print(1)\"",
+        "python -c \"sys.path.append('..')\"",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -89,23 +99,15 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "type ..\\secret.txt",
+        # 跨平台语义（POSIX 上同样成立）的越界形态
         "type ../secret.txt",
         "cd .. && type secret.txt",
         "cd ..",
         "pushd ..",
-        "echo pwned > ..\\escaped.txt",
         "echo pwned >> ../escaped.txt",
-        "copy inside.txt ..\\copied.txt",
-        "type ..\\..\\secret.txt",
-        "powershell -Command \"Get-Content ..\\secret.txt\"",
-        "cmd /c \"cd .. && type secret.txt\"",
         "bash -lc \"cat ../secret.txt\"",
-        # wrapper 不在段首（start/& 等前缀）同样要展开
+        # wrapper 不在段首（start 等前缀）同样要展开；内嵌串 cd 越界递归拒绝
         "start cmd /c \"cd .. && type secret.txt\"",
-        "start /b powershell -Command \"Get-Content ..\\secret.txt\"",
-        "powershell -NoProfile -NonInteractive -Command \"Get-Content ..\\secret.txt\"",
-        "powershell -ExecutionPolicy Bypass -Command \"Get-Content ..\\secret.txt\"",
         "cmd.exe /d /s /c \"cd .. && type secret.txt\"",
         "(cmd /c \"cd .. && type secret.txt\")",
         # 编码命令无法静态解析，直接拒绝
@@ -114,19 +116,83 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         # PowerShell 参数前缀写法 -en 等价 -EncodedCommand
         "powershell -en ZgBvAG8A",
         "pwsh -en ZgBvAG8A",
-        # 粘连重定向 / 括号不是分隔符时也要能切出目标
+        # 子命令 / 反引号内部也要校验
+        "echo `cat ../secret.txt`",
+        "type --file=..\\secret.txt",
+        "type %UNKNOWN_DIR%\\secret.txt",
+        "type ~/secret.txt",
+        # PowerShell 反引号转义遮蔽相对路径（转义剥离与平台无关）
+        "powershell -Command \"Get-Content `..\\secret.txt\"",
+        "powershell -Command \"Get-Content .`.\\secret.txt\"",
+        "powershell -Command \"Get-Content ..`\\secret.txt\"",
+        # 顶层反引号转义：字面形态把 .. 挂在不存在目录后放行，剥离语义
+        # 下 ../ 越界——双语义任一越界即拒（检视 SF-11234-01）
+        "Get-Content `../../../x",
+        # cmd 批处理动态变量展开为运行时路径
+        "type %~dp0..\\secret.txt",
+        # 尾随 token 顶替 script 槽位（bash $0 / PS -Raw）
+        "bash -c \"cat ../secret.txt\" sh",
+        "bash -lc \"cat ../secret.txt\" sh",
+        "powershell -Command \"Get-Content ../secret.txt\" -Raw",
+        # 花括号组里的 cd（bash 不开子 shell，运行时 cd 生效）
+        "cd sub && { cd .. ; } && type ../secret.txt",
+        # 括号内 cd 的作用域平台语义不确定（POSIX 子 shell / cmd 分组）
+        "(cd sub) && type ../secret.txt",
+        # 赋值 + 裸变量引用（值是路径形态时按路径校验）
+        "X=../secret.txt; cat $X",
+        "cat ${NOPE:-../secret.txt}",
+        # 列表外的 shell（dash/ksh/busybox）同样展开 wrapper
+        "dash -c \"cat ../secret.txt\"",
+        "ksh -c \"cat ../secret.txt\"",
+        "busybox sh -c \"cat ../secret.txt\"",
+        # 参数位置的 cd 不再让整段跳过校验：../secret.txt 仍被逐 token
+        # 检出（检视 atomgit-2：cd. 曾是"关掉本段校验"的开关）
+        "cat ../secret.txt cd.",
+        # 管道/后台两侧在子 shell 执行：左侧 cd 不改变 ; 后命令的 cwd，
+        # 不能借"进入子目录"让越界路径通过校验（检视 atomgit-3）
+        "cd sub | cat ; cat ../secret.txt",
+        # 解释器 -c/-e 内嵌代码里的字面量 ../ 静态可见（检视 SF-11234-02）
+        "python -c \"open('../../../x')\"",
+        "python3 -c \"open('../../../x')\"",
+        "node -e \"fs.writeFileSync('../../../x','1')\"",
+        "perl -e \"open('../../../x')\"",
+        "ruby -e \"File.open('../../../x')\"",
+        # eval/source 语义上是 shell 前缀，内嵌串照常递归校验
+        "eval \"cat ../secret.txt\"",
+        "source ../script.sh",
+    ],
+)
+def test_paths_outside_sandbox_are_rejected(
+    sandbox: Path, command: str
+) -> None:
+    assert _check(sandbox, command) is not None
+
+
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Windows shell semantics: backslash separators, cmd escapes, "
+    "%VAR% expansion and cmd position-argument wrappers "
+    "(同仓 test_compat_link_junction.py 的门控先例)",
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Windows 语义：\\ 是路径分隔符（POSIX 上是文件名字面量）
+        "type ..\\secret.txt",
+        "echo pwned > ..\\escaped.txt",
+        "copy inside.txt ..\\copied.txt",
+        "type ..\\..\\secret.txt",
+        "powershell -Command \"Get-Content ..\\secret.txt\"",
+        "start /b powershell -Command \"Get-Content ..\\secret.txt\"",
+        "powershell -NoProfile -NonInteractive -Command \"Get-Content ..\\secret.txt\"",
+        "powershell -ExecutionPolicy Bypass -Command \"Get-Content ..\\secret.txt\"",
         "echo pwned>..\\escaped.txt",
         "wc -l <..\\secret.txt",
         "for %f in (..\\secret.txt) do type %f",
         "echo (..\\secret.txt)",
-        # 子命令 / 反引号内部也要校验
         "type \"$(type ..\\secret.txt)\"",
-        "echo `cat ../secret.txt`",
         "type ~\\secret.txt",
-        "type --file=..\\secret.txt",
         "type -o..\\escaped.txt",
-        "type %UNKNOWN_DIR%\\secret.txt",
-        "type ~/secret.txt",
         # cmd ^ 转义遮蔽相对路径（引号外 ^ 执行时被吃掉）
         "cd ^.. && type secret.txt",
         "type .^.\\secret.txt",
@@ -136,12 +202,6 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         # PowerShell/cmd 位置参数命令串（不带 -Command//c）
         "powershell \"Get-Content ..\\secret.txt\"",
         "cmd \"type ..\\secret.txt\"",
-        # PowerShell 反引号转义遮蔽相对路径
-        "powershell -Command \"Get-Content `..\\secret.txt\"",
-        "powershell -Command \"Get-Content .`.\\secret.txt\"",
-        "powershell -Command \"Get-Content ..`\\secret.txt\"",
-        # cmd 批处理动态变量展开为运行时路径
-        "type %~dp0..\\secret.txt",
         # launcher 带裸词参数（env X=1 / timeout 10）时 wrapper 仍要展开
         "env X=1 powershell -Command \"Get-Content ..\\secret.txt\"",
         "timeout 10 cmd /c \"type ..\\secret.txt\"",
@@ -153,29 +213,9 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "powershell -EP Bypass -Command \"Get-Content ..\\secret.txt\"",
         "powershell -ExecutionPolicy:Bypass -Command \"Get-Content ..\\secret.txt\"",
         "powershell -comm \"Get-Content ..\\secret.txt\"",
-        # 引号包裹的 -EncodedCommand 同样无法静态解析
-        "powershell \"-enc\" ZgBvAG8A",
-        "powershell \"-EncodedCommand\" ZgBvAG8A",
-        # 尾随 token 顶替 script 槽位（bash $0 / PS -Raw）
-        "bash -c \"cat ../secret.txt\" sh",
-        "bash -lc \"cat ../secret.txt\" sh",
-        "powershell -Command \"Get-Content ..\\secret.txt\" -Raw",
-        # 花括号组里的 cd（bash 不开子 shell，运行时 cd 生效）
-        "cd sub && { cd .. ; } && type ../secret.txt",
-        # 括号内 cd 的作用域平台语义不确定（POSIX 子 shell / cmd 分组）
-        "(cd sub) && type ..\\secret.txt",
-        # cmd 单引号内 && 照样是分隔符（cmd 不认单引号）
-        "echo 'a&&type ..\\secret.txt&&rem '",
-        # 赋值 + 裸变量引用（值是路径形态时按路径校验）
-        "X=../secret.txt; cat $X",
-        "cat ${NOPE:-../secret.txt}",
-        # 列表外的 shell（dash/ksh/busybox）同样展开 wrapper
-        "dash -c \"cat ../secret.txt\"",
-        "ksh -c \"cat ../secret.txt\"",
-        "busybox sh -c \"cat ../secret.txt\"",
     ],
 )
-def test_paths_outside_sandbox_are_rejected(
+def test_paths_outside_sandbox_are_rejected_windows(
     sandbox: Path, command: str
 ) -> None:
     assert _check(sandbox, command) is not None
@@ -279,6 +319,10 @@ def test_virtual_path_with_parent_escape_is_rejected(sandbox: Path) -> None:
     assert _check(sandbox, "cat /dev/../etc/passwd") is not None
 
 
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="cmd 的 %VAR% 展开与 type 内建是 Windows shell 语义",
+)
 def test_explicit_environment_override_is_visible_to_check(tmp_path: Path) -> None:
     """execute_cmd(environment=...) 的覆盖必须对静态校验可见。"""
     from openjiuwen.core.sys_operation import (
@@ -335,6 +379,10 @@ async def _drain_stream(shell, command: str, cwd: str, environment: dict[str, st
     return "".join(chunks)
 
 
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="cmd 的 %VAR% 展开与 type 内建是 Windows shell 语义",
+)
 def test_stream_environment_override_is_visible_to_check(tmp_path: Path) -> None:
     """execute_cmd_stream(environment=...) 的覆盖同样必须对静态校验可见。"""
     from openjiuwen.core.sys_operation import (

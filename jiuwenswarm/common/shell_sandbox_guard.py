@@ -41,11 +41,27 @@ _CD_COMMANDS = re.compile(
     r"(?i)^(cd|chdir|pushd|popd|set-location|sl)(?P<inline>.*)$"
 )
 _LAUNCHER = r"(?:start(?:\.exe)?|call|xargs|env|timeout|nohup|sudo|exec|command)"
+# 解释器家族：-c/-e/--script 的内嵌代码不是 shell 命令，走独立的父级组件
+# 检查（不做 check_command_paths 递归）；eval/source 语义上是 shell 前缀，
+# 内嵌串照常递归校验。
+_INTERPRETER_SHELL_PREFIXES = (
+    "python",
+    "node",
+    "perl",
+    "ruby",
+    "php",
+)
 _WRAPPER_SHELL = (
     r"(?P<shell>powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|"
     r"bash(?:\.exe)?|sh(?:\.exe)?|zsh|dash(?:\.exe)?|ksh(?:\.exe)?|"
-    r"tcsh(?:\.exe)?|csh(?:\.exe)?|fish(?:\.exe)?|busybox(?:\.exe)?)"
+    r"tcsh(?:\.exe)?|csh(?:\.exe)?|fish(?:\.exe)?|busybox(?:\.exe)?|"
+    r"python(?:3(?:\.\d+)?(?:\.exe)?|2)?|python\d(?:\.\d+)?(?:\.exe)?|"
+    r"node(?:\.exe)?|perl(?:\.exe)?|ruby(?:\.exe)?|php(?:\.exe)?|"
+    r"eval|source)"
 )
+# wrapper 命中后，该段的 /X 短旗标按 flag 处理（不再按 POSIX 根路径校验）：
+# cmd 族（cmd /c、cmd /d /s /c）在 POSIX 上也用 /X 形态
+_SEGMENT_CMD_FLAG_SHELL_PREFIXES = ("cmd",)
 _WRAPPER_SCRIPT = re.compile(
     rf"""(?isx)
     ^\s*
@@ -240,15 +256,20 @@ def _looks_like_path(token: str) -> bool:
     )
 
 
-def _split_segments(command: str) -> list[str]:
-    """按命令分隔符切段（引号内的分隔符不切）。
+def _split_segments(command: str) -> list[tuple[str, str]]:
+    """按命令分隔符切段，返回 ``(段, 段后分隔符)``（引号内的分隔符不切）。
+
+    分隔符种类必须保留：``|``（管道）与单个 ``&``（后台）两侧在子 shell
+    中执行，段内的 ``cd`` 不影响外层后续段的 cwd——``cd sub | cat ; cat
+    ../x`` 里管道左侧的 ``cd sub`` 不改变 ``; `` 后命令的工作目录。cmd
+    的管道两侧同样在子 shell 中执行。
 
     cmd.exe 不认单引号（引号只有双引号一种），Windows 上单引号内的
     ``&&``/``&`` 照样是分隔符——nt 平台对单引号内容也保守切分，
     防止 ``echo 'a&&type ..\\x&&rem '`` 借"单引号区"走私。
     """
     treat_single_quote = os.name != "nt"
-    segments: list[str] = []
+    segments: list[tuple[str, str]] = []
     buffer: list[str] = []
     quote: str | None = None
     index = 0
@@ -271,21 +292,21 @@ def _split_segments(command: str) -> list[str]:
             index += 1
             continue
         if command.startswith("&&", index) or command.startswith("||", index):
-            segments.append("".join(buffer))
+            segments.append(("".join(buffer), command[index : index + 2]))
             buffer = []
             index += 2
             continue
         # 括号按分隔符处理：`for %f in (..\x) do type %f`、`echo (..\x)`、
         # `(cmd /c "...")` 里的内容都要被单独切出来校验。
         if char in ";&\n\r|()":
-            segments.append("".join(buffer))
+            segments.append(("".join(buffer), char))
             buffer = []
             index += 1
             continue
         buffer.append(char)
         index += 1
-    segments.append("".join(buffer))
-    return [segment for segment in segments if segment.strip()]
+    segments.append(("".join(buffer), ""))
+    return [(segment, separator) for segment, separator in segments if segment.strip()]
 
 
 def _tokenize(segment: str) -> list[str]:
@@ -324,8 +345,13 @@ def _tokenize(segment: str) -> list[str]:
     return tokens
 
 
-def _strip_flags(token: str) -> str | None:
-    """把 token 归一成需要校验的路径；纯选项返回 None。"""
+def _strip_flags(token: str, *, cmd_flags: bool = False) -> str | None:
+    """把 token 归一成需要校验的路径；纯选项返回 None。
+
+    ``cmd_flags``：本段命中 cmd 族 wrapper 时为 True——``cmd /c dir`` 的
+    ``/c`` 在 POSIX 上不是根路径而是 cmd 的 flag，须按选项跳过，否则
+    非 Windows 平台会把 cmd 族命令误拒。
+    """
     raw = _REDIRECTION_PREFIX.sub("", token).strip()
     if not raw:
         return None
@@ -342,16 +368,16 @@ def _strip_flags(token: str) -> str | None:
             if offset < 0:
                 return None
             raw = raw[offset:]
-    elif os.name == "nt" and _WINDOWS_SHORT_FLAG.fullmatch(raw):
-        # cmd 工具选项：/d /s /q
+    elif (os.name == "nt" or cmd_flags) and _WINDOWS_SHORT_FLAG.fullmatch(raw):
+        # cmd 工具选项：/d /s /q（POSIX 上仅 cmd 族 wrapper 命中的段内）
         return None
     raw = raw.strip().strip("\"'")
     return raw or None
 
 
-def _is_option(token: str) -> bool:
+def _is_option(token: str, *, cmd_flags: bool = False) -> bool:
     return token.startswith("-") or (
-        os.name == "nt" and _WINDOWS_SHORT_FLAG.fullmatch(token) is not None
+        (os.name == "nt" or cmd_flags) and _WINDOWS_SHORT_FLAG.fullmatch(token) is not None
     )
 
 
@@ -455,19 +481,13 @@ def _check_token(
 
 
 def _apply_cd(
-    tokens: list[str], cwd: Path, roots: list[Path], env: dict[str, str]
+    tokens: list[str],
+    cwd: Path,
+    roots: list[Path],
+    env: dict[str, str],
+    cd_index: int = 0,
 ) -> tuple[str | None, Path | None]:
     """跟踪段内 cd/Set-Location/pushd；返回 (错误, 新 cwd)。"""
-    cd_index = next(
-        (
-            index
-            for index, token in enumerate(tokens)
-            if _CD_COMMANDS.match(token) is not None
-        ),
-        None,
-    )
-    if cd_index is None:
-        return None, cwd
     match = _CD_COMMANDS.match(tokens[cd_index])
     inline = match.group("inline") or ""
     if inline and inline[0] not in "\\/.":
@@ -667,18 +687,26 @@ def _check_wrapped_script(
     roots: list[Path],
     env: dict[str, str],
     depth: int,
-) -> str | None:
+) -> tuple[str | None, bool, bool]:
     """展开 powershell -Command / cmd /c 内嵌脚本后递归校验。
 
     不要求 wrapper 位于段首：``start cmd /c "..."``、``& cmd /c`` 等同样展开。
+    返回 ``(错误, wrapper 是否命中, 是否为 cmd 族)``——命中后调用方对本段
+    跳过逐 token 校验（内嵌脚本已递归校验；且 cmd 族段的 ``/X`` 需按 flag
+    处理，POSIX 上不能当根路径）。
     """
     if _PS_ENCODED_COMMAND.search(segment):
         return (
-            "powershell encoded command cannot be verified inside the sandbox"
+            "powershell encoded command cannot be verified inside the sandbox",
+            True,
+            False,
         )
     match = _WRAPPER_SCRIPT.search(segment)
     if not match:
-        return None
+        return None, False, False
+    shell = match.group("shell").lower()
+    is_cmd = shell.startswith(_SEGMENT_CMD_FLAG_SHELL_PREFIXES)
+    is_interpreter = shell.startswith(_INTERPRETER_SHELL_PREFIXES)
     script = match.group("script").strip()
     # `-ExecutionPolicy Bypass` 这类"flag + 值"会被参数组切成：args 吃掉
     # flag、script 吃掉值。值的形态（Bypass/RemoteSigned…）无法静态枚举，
@@ -695,8 +723,33 @@ def _check_wrapped_script(
         # `cmd /c "..."` / `powershell -Command "..."`：去掉整体包裹的引号
         script = script[1:-1].strip()
     if not script:
-        return None
-    if match.group("shell").lower().startswith(("powershell", "pwsh")):
+        return None, True, is_cmd
+    if is_interpreter:
+        # 解释器（python/node/perl/ruby/php）的 -c/-e 内嵌代码不是 shell
+        # 命令，不做命令递归；但引号串里的 `` ../ `` 父级组件静态可见，
+        # 执行时解释器会按相对路径打开——含父级组件即拒绝。这是实际绕过
+        # 点（``python -c "open('../x')"``），不属于已声明的动态拼接限制。
+        if _contains_parent_component(script):
+            return (
+                (
+                    "interpreter inline code references parent paths "
+                    "outside the sandbox"
+                ),
+                True,
+                is_cmd,
+            )
+        for quoted_arg in re.findall(r'"[^"]*"|\'[^\']*\'', args_prefix):
+            if _contains_parent_component(quoted_arg[1:-1]):
+                return (
+                    (
+                        "interpreter inline code references parent paths "
+                        "outside the sandbox"
+                    ),
+                    True,
+                    is_cmd,
+                )
+        return None, True, is_cmd
+    if shell.startswith(("powershell", "pwsh")):
         # PowerShell 反引号转义（`.→.`、`..→..）会遮蔽相对路径，先剥再校验
         script = _strip_ps_escapes(script)
     # args 里被引号包裹的"参数"可能是真正的内嵌脚本（贪婪回溯后 script 只
@@ -708,8 +761,8 @@ def _check_wrapped_script(
                 inner, cwd, roots, env, depth=depth + 1
             )
             if inner_error:
-                return inner_error
-    return check_command_paths(script, cwd, roots, env, depth=depth + 1)
+                return inner_error, True, is_cmd
+    return check_command_paths(script, cwd, roots, env, depth=depth + 1), True, is_cmd
 
 
 def check_command_paths(
@@ -741,20 +794,52 @@ def check_command_paths(
         )
     environment = env if env is not None else _environment_view()
     try:
-        current: Path | None = Path(os.path.normpath(str(cwd))).resolve(strict=False)
+        base: Path = Path(os.path.normpath(str(cwd))).resolve(strict=False)
     except OSError:
         return "shell workdir cannot be resolved"
 
-    for segment in _split_segments(command):
+    # PowerShell 反引号转义双语义：shell_type=powershell（显式传入或
+    # Windows auto 判定）时执行期反引号会被吃掉——含反引号的 token 按
+    # "字面文件名"解析时 `` .. `` 组件挂在不存在目录后不会被收敛，越界
+    # 形态被遮蔽放行（``Get-Content `../../../x``）。bash 语义下反引号是
+    # 命令替换，已有递归校验。两种语义任一越界即拒。
+    variants = [command]
+    if "`" in command:
+        variants.append(_strip_ps_escapes(command))
+    for variant in variants:
+        error = _check_variant(variant, base, roots, environment, depth)
+        if error:
+            return error
+    return None
+
+
+def _check_variant(
+    command: str,
+    base: Path,
+    roots: list[Path],
+    environment: dict[str, str],
+    depth: int,
+) -> str | None:
+    """单语义（原样 / PowerShell 转义剥离后）的逐段校验。"""
+    current = base
+    # 进入本段前生效的分隔符：`` | ``（管道）与单个 `` & ``（后台）两侧在
+    # 子 shell 中执行，段内的 cd 不改变外层后续段的 cwd。
+    entering = ""
+    for segment, separator in _split_segments(command):
+        came_from_pipe = entering in ("|", "&")
+        entering = separator
         tokens = _tokenize(segment)
         if not tokens:
             continue
 
-        wrapper_error = _check_wrapped_script(
+        wrapper_error, wrapper_matched, wrapper_is_cmd = _check_wrapped_script(
             segment, current, roots, environment, depth
         )
         if wrapper_error:
             return wrapper_error
+        # cmd 族 wrapper 命中的段：/X 短旗标按 flag 处理（POSIX 上 /c 不是
+        # 根路径，``cmd /c dir`` 不能因 /c 被拒）
+        cmd_flags = wrapper_matched and wrapper_is_cmd
 
         # PowerShell `$(...)` / bash 反引号子命令：内部内容按命令递归校验
         for pattern in (_SUBSTITUTION, _BACKTICK_SUBSTITUTION):
@@ -767,24 +852,13 @@ def check_command_paths(
                 if sub_error:
                     return sub_error
 
-        cd_match = _CD_COMMANDS.match(tokens[0])
-        if cd_match is None:
-            # 花括号组/控制关键字后可能藏着未被段首识别的 cd：
-            # `{ cd ..; }`、`if cd ..; then`、`while cd ..; do`
-            for index, token in enumerate(tokens):
-                if index == 0:
-                    continue
-                inner_match = _CD_COMMANDS.match(token)
-                if inner_match is not None:
-                    cd_match = inner_match
-                    break
-        is_cd = cd_match is not None and (
-            not cd_match.group("inline") or cd_match.group("inline")[0] in "\\/."
-        )
-        if is_cd:
+        cd_index = _cd_command_index(tokens)
+        if cd_index is not None:
             # cd 的目标已由 _apply_cd 结合当前目录校验；不能再按"cd 之后的
             # 新目录"重复解析一遍（`cd ..` 会因此被误判为越界）。
-            cd_error, next_cwd = _apply_cd(tokens, current, roots, environment)
+            cd_error, next_cwd = _apply_cd(
+                tokens, current, roots, environment, cd_index=cd_index
+            )
             if cd_error:
                 return cd_error
             if next_cwd is None:
@@ -792,16 +866,49 @@ def check_command_paths(
                     "shell command changes working directory in a way that "
                     "cannot be verified inside the sandbox"
                 )
-            current = next_cwd
+            # 管道/后台段内的 cd 不影响外层后续段的 cwd（``cd sub | cat ;
+            # cat ../x`` 不能借"进入子目录"让越界路径通过校验）
+            if separator not in ("|", "&") and not came_from_pipe:
+                current = next_cwd
             continue
 
         for token in tokens:
-            candidate = _strip_flags(token)
+            candidate = _strip_flags(token, cmd_flags=cmd_flags)
             if candidate is None:
                 continue
             error = _check_token(candidate, current, roots, environment)
             if error:
                 return error
+    return None
+
+
+_COMMAND_POSITION_KEYWORDS = frozenset(
+    {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
+)
+
+
+def _is_cd_like(token: str) -> bool:
+    match = _CD_COMMANDS.match(token)
+    if match is None:
+        return False
+    inline = match.group("inline") or ""
+    return not inline or inline[0] in "\\/."
+
+
+def _cd_command_index(tokens: list[str]) -> int | None:
+    """段内**命令位置**的 cd 索引；参数位置的 cd（``echo cd``、``man cd``、
+    ``cat ../secret.txt cd.``）不是目录切换——既不按 cd 处理，也不能让它的
+    存在跳过本段其余 token 的校验（后者是可静态推导的越界读取）。"""
+    if _is_cd_like(tokens[0]):
+        return 0
+    if (
+        len(tokens) >= 2
+        and tokens[0].lower() in _COMMAND_POSITION_KEYWORDS
+        and _is_cd_like(tokens[1])
+    ):
+        # `{ cd ..` / `then cd ..` / `do cd ..`：控制关键字后的首 token 也是
+        # 命令位置
+        return 1
     return None
 
 

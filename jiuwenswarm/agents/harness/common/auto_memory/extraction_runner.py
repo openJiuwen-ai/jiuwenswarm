@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_guard
+
 if TYPE_CHECKING:
     from openjiuwen.core.context_engine.engine import ContextEngine
     from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import AgentAdapter
@@ -103,6 +105,12 @@ async def _create_memory_extraction_context(
             restrict_to_sandbox=True,
         ),
     )
+
+    # 加固版 LOCAL shell 按 OperationRegistry 注册（进程内幂等）：本路径
+    # 同样以 restrict_to_sandbox=True 构造 SysOperation，但不在 spec.py/
+    # sysop_builder.py 的导入链上——不显式安装会退回 SDK 只校验绝对路径的
+    # 旧实现（检视意见：加固不得依赖模块导入顺序）。
+    install_local_shell_sandbox_guard()
 
     # Register SysOperation
     add_result = Runner.resource_mgr.add_sys_operation(sysop_card)
