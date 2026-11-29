@@ -5300,6 +5300,16 @@ class JiuWenSwarm:
 
         # The supplemental inputs this stream has written, by input_request_id.
         written_input_ids: set[str] = set()
+        # The supplemental inputs the producer took from the adapter and the
+        # history has not yet written, in order. The stream owns each one from
+        # the moment it leaves the adapter, so one held in a blocked queue put
+        # or between the consumer's dequeue and its write is not lost.
+        unwritten_inputs: dict[str, dict[str, Any]] = {}
+
+        def _own_input_boundary(chunk: Any) -> None:
+            payload = getattr(chunk, "payload", None)
+            if isinstance(payload, dict) and payload.get("event_type") == "chat.input_received":
+                unwritten_inputs.setdefault(str(payload.get("input_request_id") or id(payload)), payload)
 
         async def _persist_input_boundary(payload: dict[str, Any]) -> None:
             # Flush BEFORE writing the user. This is the same ordered boundary
@@ -5312,6 +5322,7 @@ class JiuWenSwarm:
         async def _write_input_boundary_record(payload: dict[str, Any]) -> None:
             """Write one supplemental input to the history, once per input_request_id."""
             input_id = str(payload.get("input_request_id") or "")
+            unwritten_inputs.pop(input_id or str(id(payload)), None)
             if input_id:
                 if input_id in written_input_ids:
                     return
@@ -5341,16 +5352,13 @@ class JiuWenSwarm:
             """Write the supplemental inputs this stream accepted but did not deliver.
 
             A disconnect or a Stop closes the stream with ``chat.input_received``
-            events still queued here, or steers still held by the adapter. They
-            are written as that event writes them, without the pending answer:
-            a cut-off answer stays out of the history.
+            events taken from the adapter and not yet written (queued here, held
+            in a producer's blocked put, or dequeued and not yet written), or
+            with steers still held by the adapter. They are written as that
+            event writes them, without the pending answer: a cut-off answer
+            stays out of the history.
             """
-            undelivered: list[dict[str, Any]] = []
-            while not stream_queue.empty():
-                kind, item = stream_queue.get_nowait()
-                payload = getattr(item, "payload", None) if kind == "chunk" else None
-                if isinstance(payload, dict) and payload.get("event_type") == "chat.input_received":
-                    undelivered.append(payload)
+            undelivered: list[dict[str, Any]] = list(unwritten_inputs.values())
             from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
                 take_undelivered_input_boundaries,
             )
@@ -5383,6 +5391,7 @@ class JiuWenSwarm:
                             "[JiuWenSwarm] run_stream_task chunk #%s: request_id=%s event_type=%s",
                             _put_count, rid, _et,
                         )
+                    _own_input_boundary(chunk)
                     await stream_queue.put(("chunk", chunk))
             except asyncio.CancelledError as exc:
                 producer_cancellation = exc

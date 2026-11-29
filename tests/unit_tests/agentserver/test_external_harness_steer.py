@@ -804,3 +804,61 @@ async def test_a_steer_already_written_is_not_written_again_when_the_client_disc
         await asyncio.wait_for(consumer, timeout=5)
 
     assert _user_records(recorded) == ["first", "one more thing"]
+
+
+class _FloodingAdapter:
+    """An adapter that fills the facade's queue, then hands over an accepted steer."""
+
+    def __init__(self) -> None:
+        self.steer_yielded = asyncio.Event()
+
+    async def process_message_stream_impl(self, request: AgentRequest, _inputs: dict[str, Any]):
+        rid, cid = request.request_id, request.channel_id
+        for index in range(JiuWenSwarm.STREAM_QUEUE_MAXSIZE + 1):
+            yield AgentResponseChunk(
+                request_id=rid, channel_id=cid, payload={"event_type": "test.filler", "index": index},
+            )
+        self.steer_yielded.set()
+        yield AgentResponseChunk(
+            request_id=rid,
+            channel_id=cid,
+            payload={
+                "event_type": "chat.input_received",
+                "input_request_id": "request-2",
+                "content": "one more thing",
+                "timestamp": 1_700_000_000_000,
+            },
+        )
+        await asyncio.Event().wait()
+
+    async def reconcile_session_mcp(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_steer_held_by_a_blocked_queue_put_is_written_when_the_client_disconnects(monkeypatch) -> None:
+    # A slow client lets the facade's queue fill. The producer has taken the
+    # accepted steer from the adapter and waits to queue it when the client
+    # leaves. The steer is written to the history once.
+    from contextlib import aclosing
+
+    adapter = _FloodingAdapter()
+    facade, recorded = _facade_over(monkeypatch, adapter)
+    first_chunk, client_gone = asyncio.Event(), asyncio.Event()
+
+    async def slow_client() -> None:
+        async with aclosing(facade.process_message_stream(_request("request-1", "first", mode="agent"))) as stream:
+            async for _chunk in stream:
+                first_chunk.set()
+                await client_gone.wait()
+
+    consumer = asyncio.create_task(slow_client())
+    await asyncio.wait_for(first_chunk.wait(), timeout=5)
+    await asyncio.wait_for(adapter.steer_yielded.wait(), timeout=5)
+    await _spin()
+
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(consumer, timeout=5)
+
+    assert _user_records(recorded) == ["first", "one more thing"]
