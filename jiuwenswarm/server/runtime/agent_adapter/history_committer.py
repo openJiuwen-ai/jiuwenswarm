@@ -401,13 +401,18 @@ class HistoryCommitter:
         A disconnect or a Stop ends the stream with inputs the stream still owns,
         or with steers ``held`` by the adapter. They are written as
         ``chat.input_received`` writes them, without the pending answer: a
-        cut-off answer stays out of the history. Each is written once.
+        cut-off answer stays out of the history. Each is written once. The whole
+        batch is one drained operation: a cancellation that arrives during it
+        waits for every input to be written, in order, and is raised afterwards.
         """
-        for payload in [*self.unwritten_inputs.values(), *held]:
+        await self._drain_accepted(self._commit_input_batch([*self.unwritten_inputs.values(), *held]))
+
+    async def _commit_input_batch(self, payloads: list[dict[str, Any]]) -> None:
+        for payload in payloads:
             if self._input_written(payload):
                 continue
             try:
-                await self._drain_accepted(self._commit_input_record(payload))
+                await self._commit_input_record(payload)
             except Exception:
                 logger.warning(
                     "[JiuWenSwarm] supplemental input not written to history: request_id=%s input=%s",
