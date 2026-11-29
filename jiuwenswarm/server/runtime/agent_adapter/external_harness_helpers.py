@@ -416,15 +416,20 @@ class _ClaudeProjectFiles:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{key['session_id']}.jsonl"
         if path in self._created:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+            flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
         else:
             # A new transcript is private and never an existing file or link,
             # as the SDK's own fork_session creates it.
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+
+        def opener(name: str, _flags: int) -> int:
+            return os.open(name, flags, 0o600)
+
+        with open(path, "a", encoding="utf-8", opener=opener) as out:
             self._created.add(path)
-        with os.fdopen(fd, "a", encoding="utf-8") as out:
-            for entry in entries:
-                out.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+            out.writelines(
+                json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n" for entry in entries
+            )
 
     async def load(self, key: Mapping[str, str]) -> list[dict[str, Any]] | None:
         """Return the transcript entries of the session ``key`` names, or None."""
