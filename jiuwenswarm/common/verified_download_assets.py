@@ -113,6 +113,9 @@ class VerifiedDownloadAssetOwner:
         self.prune()
         asset_id = uuid.uuid4().hex
         suffix = Path(file_name).suffix[:32]
+        # Reserve the .json name for the registration, including on Windows.
+        if suffix.rstrip(" .").casefold() == ".json":
+            suffix = ".json.sealed"
         # Keep source unresolved for no-follow checks; register its canonical path.
         sealed_path = source.resolve(strict=False) if reference_only else self.root / f"{asset_id}{suffix}"
         sidecar_path = self._sidecar_path(asset_id)
