@@ -165,8 +165,7 @@
     "playwright-runtime-update": {
       "sources": [
         "scripts/update_playwright_mcp_runtime.py",
-        "jiuwenswarm/resources/runtime/playwright-mcp/manifest.json",
-        "jiuwenswarm/resources/runtime/playwright-mcp/playwright-mcp-0.0.78.zip"
+        "jiuwenswarm/resources/runtime/playwright-mcp/"
       ],
       "tests": [
         "tests/unit_tests/common/test_playwright_mcp_runtime.py",
@@ -230,8 +229,11 @@
         "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/catalog.md"
       ],
       "tests": [
-        "tests/unit_tests/agentserver/test_session_history_parallel_prepare.py",
-        "tests/unit_tests/test_builtin_catalog.py"
+        "tests/unit_tests/agentserver/test_builtin_catalog_ui_projection.py",
+        "tests/unit_tests/agentserver/test_skill_sync.py",
+        "tests/unit_tests/agentserver/test_skill_toolkits.py",
+        "tests/unit_tests/test_builtin_catalog.py",
+        "tests/unit_tests/test_utils.py"
       ]
     },
     "office-addin-registration": {
