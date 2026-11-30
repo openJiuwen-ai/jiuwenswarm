@@ -127,12 +127,26 @@ class RedisConfig:
         return f"{p}{k}"
 
 
-def _block_pubsub_until_message(pubsub: Any) -> Any:
-    """长订阅一直等到下一条消息，不用普通命令的读超时。
+def _pubsub_idle_timeout_seconds(idle_timeout: float | int | None) -> float:
+    """长订阅空闲读超时：至少 30s，避免套用普通命令的 10s。"""
+    try:
+        value = float(idle_timeout) if idle_timeout is not None else 30.0
+    except (TypeError, ValueError):
+        value = 30.0
+    return max(30.0, value)
+
+
+def _block_pubsub_until_message(
+    pubsub: Any, *, idle_timeout: float | int | None = 30.0
+) -> Any:
+    """长订阅改用有界空闲读超时，不用普通命令的短超时，也不无限等待。
 
     连接池上的 ``socket_timeout`` 是给 GET/SET 用的（默认 10 秒）。
-    订阅频道安静超过这个时间时，redis 会取消这次读取并抛 TimeoutError，
-    调用方就会把「没人说话」记成 Redis 故障。
+    订阅频道安静超过这个时间时，redis 会取消这次读取并抛 TimeoutError；
+    CronLiveBus 已将其视为 idle 并重订，不当成故障。
+
+    不能设成 ``None``：半开 TCP / NAT 静默丢连接时 listen() 会永久阻塞，
+    /live 既不结束也不报错。保留有界超时才能发现死连接。
 
     返回一个恢复函数。这条连接用完会放回连接池，必须把原来的读超时设回去，
     否则接下来的普通读写会一直等。
@@ -141,7 +155,7 @@ def _block_pubsub_until_message(pubsub: Any) -> Any:
     if connection is None or not hasattr(connection, "socket_timeout"):
         return None
     previous = connection.socket_timeout
-    connection.socket_timeout = None
+    connection.socket_timeout = _pubsub_idle_timeout_seconds(idle_timeout)
 
     def _restore() -> None:
         connection.socket_timeout = previous
@@ -201,6 +215,7 @@ class RedisClient:
             max_connections=self._cfg.pool_size,
             socket_connect_timeout=self._cfg.connect_timeout,
             socket_timeout=self._cfg.operation_timeout,
+            health_check_interval=self._cfg.health_check_interval,
         )
         self._redis = redis.Redis(connection_pool=self._pool)
 
@@ -381,8 +396,11 @@ class RedisClient:
         ch = self._cfg.effective_key(channel)
         await pubsub.subscribe(ch)
         # 普通命令的读超时（默认 10 秒）不能用在这条长订阅上。
-        # 频道安静时会把「没人说话」当成读失败，并把连接拆掉。
-        restore_read_timeout = _block_pubsub_until_message(pubsub)
+        # 改用有界空闲超时：安静可重订，死连接也能被发现（勿设 None）。
+        restore_read_timeout = _block_pubsub_until_message(
+            pubsub,
+            idle_timeout=self._cfg.health_check_interval,
+        )
         try:
             async for msg in pubsub.listen():
                 if not isinstance(msg, dict):
