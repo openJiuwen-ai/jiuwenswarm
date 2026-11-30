@@ -377,7 +377,9 @@ builder 拒挂返回 None）、`WORKSPACE_QUOTA_ENABLED`（env，默认关）、
 `enabled` 不门控装配：总开关裁决下沉 agent_shield 引擎，disabled 时仅
 `always_on_components`（yaml 模板默认 `["host_guard"]`）白名单组件继续判定
 （agent 模板 body 与 `get_effective_permissions_config()` 双源二分不变，见
-[[S_17]] N1 / N23）；ask_user / confirm rail 装配即启用。事件流域的开关：
+[[S_17]] N1 / N23）；team 成员/leader 的权限 rail 同语义恒装配（`swarm/config_specs.py`
+chat / code.team 两 builder + `member_rails.py`，team 级 `enable_permissions` 只折算进
+引擎 enabled，见 [[S_17]] N1 / F_03）；ask_user / confirm rail 装配即启用。事件流域的开关：
 `JIUWENCLAW_EARLY_CHECKPOINT`（env，默认开，0/false/no/off 关早 checkpoint）与
 `TOOL_RESULT_DISPLAY_MAX_CHARS`（env，默认 60000、上限 100000、0 不截断）归 [[S_21]]/
 [[S_20]]；发射本体装配即启用、无独立开关。

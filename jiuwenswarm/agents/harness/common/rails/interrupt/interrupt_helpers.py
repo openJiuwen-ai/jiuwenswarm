@@ -157,14 +157,54 @@ def _normalize_disabled_always_on_floor(permission_config: dict[str, Any]) -> No
     照为 base_cfg 整体 update_config）——配置源缺键 / null / 非 list（误配
     标量）时若不在此归一，构建期播种的底线会被无键快照冲掉，host_guard 静默
     失效（检视意见 1）。显式 [] 是 list，不受影响，仍表示主动关闭底线。
-    归一静默执行（误配告警在构建期已出，此处不重复）；入参须为 deepcopy
-    副本，不得传入缓存共享引用。
+    归一静默执行；误配告警由调用路径负责——主链在 build_permission_rail 内联
+    等价告警，team member 路径经 _warn_always_on_floor_misconfig。入参须为
+    deepcopy 副本，不得传入缓存共享引用。
     """
     if permission_config.get("enabled", False):
         return
     if isinstance(permission_config.get("always_on_components"), list):
         return
     permission_config["always_on_components"] = list(_DISABLED_FLOOR_DEFAULT)
+
+
+def _warn_always_on_floor_misconfig(permission_config: dict[str, Any]) -> None:
+    """disabled 底线白名单的误配告警（不改配置，播种归一归 _normalize）。
+
+    引擎对未知组件名静默跳过（_resolve_always_on_components）、对非 list 静默
+    置空——两类误配都会让底线无声收窄且无日志（team member 路径不经主链的
+    build_permission_rail 内联告警，检视意见 F-4）。与引擎一致先 strip 归一，
+    避免 " host_guard " 被误报而引擎实际接受。enabled=true 时与主链一致直接
+    跳过——引擎全组件判定、不消费白名单，告警无意义且会误描述 fallback 行为。
+    """
+    if permission_config.get("enabled", False):
+        return
+    always_on = permission_config.get("always_on_components")
+    if isinstance(always_on, list):
+        unknown = [
+            str(name)
+            for name in always_on
+            if str(name).strip() not in _ALWAYS_ON_COMPONENT_NAMES
+        ]
+        if unknown:
+            logger.warning(
+                "[InterruptHelpers] always_on_components contains unknown names %s "
+                "(engine accepts: %s); unknown names are ignored by the engine",
+                unknown,
+                sorted(_ALWAYS_ON_COMPONENT_NAMES),
+            )
+    elif always_on is None:
+        logger.info(
+            "[InterruptHelpers] always_on_components missing in disabled "
+            "permissions config; floor will be seeded template default ['host_guard']"
+        )
+    else:
+        logger.warning(
+            "[InterruptHelpers] always_on_components must be a list, got %s; "
+            "floor will fall back to template default ['host_guard'] "
+            "(engine would silently treat a scalar as empty)",
+            type(always_on).__name__,
+        )
 
 # web / tui 直接展示后端 options；其余 hosted 通道使用自定义权限卡按钮文案。
 _CUSTOM_OPTION_HINT_CHANNELS = _HOSTED_PERMISSION_CHANNELS - {"web", "tui"}
@@ -665,41 +705,15 @@ def build_permission_rail(
         # 继续判定、其余放行。禁止在此恢复"disabled 直接 return None"的旧短路——
         # 那会让 security 完全不参与判定，hostguard（拦杀宿主进程等）随总开关
         # 一起失效（历史缺陷，见 F_02）。宿主只负责透传配置，不做安全裁决。
-        always_on = permission_config.get("always_on_components")
-        if isinstance(always_on, list):
-            # 引擎对未知组件名静默跳过（_resolve_always_on_components）——拼写
-            # 错误会让底线悄悄收窄且无任何日志，宿主侧按封闭集告警（与引擎一致
-            # 先 strip 归一，避免 " host_guard " 被误报而引擎实际接受）。
-            unknown = [
-                str(name)
-                for name in always_on
-                if str(name).strip() not in _ALWAYS_ON_COMPONENT_NAMES
-            ]
-            if unknown:
-                logger.warning(
-                    "[InterruptHelpers] always_on_components contains unknown names %s "
-                    "(engine accepts: %s); unknown names are ignored by the engine",
-                    unknown,
-                    sorted(_ALWAYS_ON_COMPONENT_NAMES),
-                )
-        else:
+        # 误配告警与 team member 路径同源（检视意见 3）：未知名 / 非 list / 缺键
+        # 三段逻辑只在 _warn_always_on_floor_misconfig 维护一份。
+        _warn_always_on_floor_misconfig(permission_config)
+        if not isinstance(permission_config.get("always_on_components"), list):
             # 【误配兜底（检视意见2）】缺键 / null / 非 list（YAML 误写成标量，
             # 如少一个 "-"）统一回落模板默认 ["host_guard"]：引擎对非 list 会
             # 静默置空，一个字符级误配就会重新打开"关审批即失守卫"缺口，且与
             # 缺键分支的失效方向相反（缺键=兜底开启）。显式 [] 是 list，不走此
             # 分支，仍表示主动关闭底线。
-            if always_on is not None:
-                logger.warning(
-                    "[InterruptHelpers] always_on_components must be a list, got %s; "
-                    "falling back to template default ['host_guard'] "
-                    "(engine would silently treat a scalar as empty)",
-                    type(always_on).__name__,
-                )
-            else:
-                logger.info(
-                    "[InterruptHelpers] always_on_components missing in disabled "
-                    "permissions config; seeded template default ['host_guard']"
-                )
             permission_config["always_on_components"] = ["host_guard"]
         logger.info(
             "[InterruptHelpers] Permission system disabled; rail still built "
