@@ -713,7 +713,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="SESSION_NOT_READY",
-                message="A persisted session is required before appending Full-duplex history.",
+                error="A persisted session is required before appending Full-duplex history.",
             )
             return
         if not event_id or len(event_id) > 160:
@@ -722,7 +722,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="INVALID_EVENT_ID",
-                message="event_id is required and must not exceed 160 characters.",
+                error="event_id is required and must not exceed 160 characters.",
             )
             return
         if kind not in _CONVERSATION_EVENT_KINDS:
@@ -731,7 +731,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="INVALID_EVENT_KIND",
-                message="Unsupported Full-duplex conversation event kind.",
+                error="Unsupported Full-duplex conversation event kind.",
             )
             return
 
@@ -750,7 +750,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="CONTENT_TOO_LARGE",
-                message="Full-duplex history content exceeds 100000 characters.",
+                error="Full-duplex history content exceeds 100000 characters.",
             )
             return
 
@@ -777,7 +777,7 @@ def register_video_live_handler(
                     req_id,
                     ok=False,
                     code="INVALID_TOOL_CALL",
-                    message="tool_call must be an object.",
+                    error="tool_call must be an object.",
                 )
                 return
             event_type = "chat.tool_call"
@@ -791,7 +791,7 @@ def register_video_live_handler(
                     req_id,
                     ok=False,
                     code="INVALID_TOOL_RESULT",
-                    message="tool_result must be an object.",
+                    error="tool_result must be an object.",
                 )
                 return
             event_type = "chat.tool_result"
@@ -802,7 +802,7 @@ def register_video_live_handler(
             if not files:
                 await channel.send_response(
                     ws, req_id, ok=False, code="INVALID_FILES",
-                    message="files must contain named file resources.",
+                    error="files must contain named file resources.",
                 )
                 return
             event_type = "chat.file"
@@ -819,15 +819,16 @@ def register_video_live_handler(
                     "timestamp": timestamp,
                     "event_type": event_type,
                     "extra": extra,
+                    "wait_for_persistence": params.get("wait_for_persistence") is True,
                 },
                 visible_session_id,
                 WebChannel.connection_user_id(ws) or "",
                 metadata=getattr(ws, "_web_routing", None),
             )
-        except Exception:
+        except Exception as exc:
             await channel.send_response(
                 ws, req_id, ok=False, code="VIDEO_HISTORY_UNAVAILABLE",
-                message="Unable to append Full-duplex history.",
+                error=duplex_failure(exc, stage="全双工历史同步", request_id=req_id),
             )
             return
 
@@ -842,7 +843,8 @@ def register_video_live_handler(
             ws,
             req_id,
             ok=True,
-            payload={"persisted": True, "event_id": event_id},
+            payload={**result, "accepted": result.get("accepted", True),
+                     "persisted": result.get("persisted", True), "event_id": event_id},
         )
 
     async def _core_receipts(ws, req_id, params, session_id):

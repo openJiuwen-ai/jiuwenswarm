@@ -11,13 +11,14 @@ import math
 import os
 import queue
 import contextvars
+from contextlib import nullcontext
 import re
 import tempfile
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future, InvalidStateError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -30,7 +31,7 @@ from jiuwenswarm.common.utils import get_agent_sessions_dir
 logger = logging.getLogger(__name__)
 FILE_LOCK = threading.Lock()
 WRITE_QUEUE: queue.Queue[
-    tuple[str, dict[str, Any], str | None, Future[None] | None, int, contextvars.Context | None]
+    tuple[str, dict[str, Any] | QueuedHistoryCommit, str | None, Future[None] | None, int, contextvars.Context | None]
 ] = queue.Queue(maxsize=20000)
 _QUEUE_ENQUEUE_LOCK = threading.Lock()
 _WORKER_STARTED = False
@@ -322,6 +323,126 @@ class PreparedHistoryRecord:
     session_id: str
     record: dict[str, Any]
     metadata: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class QueuedHistoryCommit:
+    prepared: PreparedHistoryRecord
+    append_key: str
+    fingerprint: str
+    receipt: Future[None]
+
+
+_ACCEPTED_HISTORY: OrderedDict[tuple[Path, int, str], QueuedHistoryCommit] = OrderedDict()
+_ACCEPTED_HISTORY_LOCK = threading.Lock()
+
+
+def enqueue_history_commit(
+    prepared: PreparedHistoryRecord, *, append_key: str, fingerprint: str,
+) -> Future[None]:
+    """Accept an idempotent append on the original writer, without a global barrier."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    sid = prepared.session_id
+    generation = lc.state("session", sid).get("generation", 0)
+    prepared = replace(prepared, metadata={**prepared.metadata, "append_generation": generation})
+    key = (_history_jsonl_file(sid, create=False).parent, generation, append_key)
+    with _ACCEPTED_HISTORY_LOCK:
+        previous = _ACCEPTED_HISTORY.get(key)
+        if previous is not None:
+            if previous.fingerprint != fingerprint:
+                raise HistoryAppendConflict("append identity already has different content")
+            if not previous.receipt.done() or previous.receipt.exception() is None:
+                return previous.receipt
+        _precheck_workspace_quota_for_history_append(prepared.record)
+        commit = QueuedHistoryCommit(prepared, append_key, fingerprint, Future())
+        _ACCEPTED_HISTORY[key] = commit
+        # Completed entries are only a cache; their marker also lives on disk.
+        for old_key, old in list(_ACCEPTED_HISTORY.items()):
+            if len(_ACCEPTED_HISTORY) <= 1024:
+                break
+            if old.receipt.done() and old.receipt.exception() is None:
+                del _ACCEPTED_HISTORY[old_key]
+    try:
+        _enqueue_history_item(sid, commit, receipt=commit.receipt)
+    except BaseException as exc:
+        _settle_history_receipt(commit.receipt, error=exc)
+        raise
+    return commit.receipt
+
+
+def history_commit_receipt(session_id: str, append_key: str) -> Future[None] | None:
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    key = (_history_jsonl_file(session_id, create=False).parent, lc.state("session", session_id).get("generation", 0), append_key)
+    with _ACCEPTED_HISTORY_LOCK:
+        commit = _ACCEPTED_HISTORY.get(key)
+        return commit.receipt if commit else None
+
+
+def _guard_commit_order(commit: QueuedHistoryCommit) -> None:
+    """A failed earlier append must not be overtaken when a session retries."""
+    scope = _history_jsonl_file(commit.prepared.session_id, create=False).parent
+    with _ACCEPTED_HISTORY_LOCK:
+        for (path, _, _), previous in _ACCEPTED_HISTORY.items():
+            if previous is commit:
+                return
+            if (path == scope
+                    and previous.prepared.session_id == commit.prepared.session_id
+                    and previous.prepared.metadata.get("append_generation")
+                    == commit.prepared.metadata.get("append_generation")
+                    and (not previous.receipt.done() or previous.receipt.exception() is not None)):
+                raise HistoryAppendOutcomeUnknown("An earlier session event must be saved first; retry in order")
+
+
+def pending_history_records(session_id: str) -> list[dict[str, Any]]:
+    """Return accepted records, independent of their storage acknowledgement.
+
+    Callers hold the native session resource lock while reading disk and this
+    view. A failed write remains visible and retryable until the event commits.
+    """
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    generation = lc.state("session", session_id).get("generation", 0)
+    scope = _history_jsonl_file(session_id, create=False).parent
+    with _ACCEPTED_HISTORY_LOCK:
+        return [copy.deepcopy(commit.prepared.record)
+                for (path, epoch, _), commit in _ACCEPTED_HISTORY.items()
+                if path == scope and epoch == generation
+                and (not commit.receipt.done() or commit.receipt.exception() is not None)]
+
+
+def load_session_history_snapshot(session_id: str) -> list[dict[str, Any]]:
+    """Read this session's saved and accepted history without waiting for others."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    with lc.resource_lock("session", session_id):
+        lc.guard(session_id)
+        records = load_history_records(session_id)
+        seen = {record.get("id") for record in records}
+        return records + [row for row in pending_history_records(session_id) if row.get("id") not in seen]
+
+
+def read_session_history_replay(session_id: str, **kwargs):
+    """Overlay accepted records on a bounded replay without advancing its disk cursor."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+    from jiuwenswarm.server.runtime.session.history_replay import (
+        HistoryReplayError, HistoryReplayLimits, is_context_record, read_history_replay,
+    )
+
+    with lc.resource_lock("session", session_id):
+        batch = read_history_replay(session_id, **kwargs)
+        seen = {row.get("id") for row in batch.records}
+        predicate = kwargs.get("is_restorable", is_context_record)
+        pending = [row for row in pending_history_records(session_id)
+                   if row.get("id") not in seen and predicate(row)]
+        records = [*batch.records, *pending]
+        limits = kwargs.get("limits") or HistoryReplayLimits()
+        if (len(records) > limits.max_records
+                or sum(len(json.dumps(row, ensure_ascii=False).encode("utf-8")) for row in records)
+                > limits.max_retained_bytes):
+            raise HistoryReplayError("Accepted history exceeds restore limits", code="HISTORY_RESTORE_LIMIT")
+        return replace(batch, records=records)
 
 
 class HistoryAppendConflict(ValueError):
@@ -1522,7 +1643,14 @@ def _ensure_worker_started() -> None:
                         from jiuwenswarm.server.runtime.session import lifecycle as lc
                         with lc.resource_lock("session", sid):
                             lc.write_guard(sid, generation)
-                            _write_item(sid, item, subagent_id=subagent_id, require_write=receipt is not None)
+                            if isinstance(item, QueuedHistoryCommit):
+                                _guard_commit_order(item)
+                                commit_history_record(
+                                    item.prepared, append_key=item.append_key, fingerprint=item.fingerprint,
+                                    update_metadata=True, from_writer=True,
+                                )
+                            else:
+                                _write_item(sid, item, subagent_id=subagent_id, require_write=receipt is not None)
                     context.run(write)
                 except Exception as exc:  # noqa: BLE001
                     _settle_history_receipt(receipt, error=exc)
@@ -1581,7 +1709,7 @@ async def wait_for_history_receipt(
 
 def _enqueue_history_item(
     session_id: str,
-    item: dict[str, Any],
+    item: dict[str, Any] | QueuedHistoryCommit,
     *,
     subagent_id: str | None = None,
     receipt: Future[None] | None = None,
@@ -1858,12 +1986,61 @@ def _iter_committed_history(path: Path) -> Iterator[dict[str, Any]]:
                 yield row
 
 
+_APPEND_INDEX: OrderedDict[Path, tuple[tuple[int, int, int, int], dict[str, int]]] = OrderedDict()
+
+
+def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None:
+    """Index only append identities/offsets; extend the index for newly saved rows.
+
+    Access is serialized by FILE_LOCK. Replacement/truncation invalidates the
+    cache; a restart rebuilds it from the markers stored beside their content.
+    """
+    if not path.exists():
+        return None
+    if path.suffix != ".jsonl":
+        return next((row for row in _iter_committed_history(path)
+                     if (isinstance(row.get("_session_append"), dict)
+                         and row["_session_append"].get("key") == append_key)
+                     or (row.get("channel_id") == "video_duplex" and row.get("request_id") == append_key)), None)
+    stat = path.stat()
+    signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    old_signature, offsets = _APPEND_INDEX.get(path, ((0, 0, 0, 0), {}))
+    if (old_signature[:2] != signature[:2] or signature[2] < old_signature[2]
+            or (signature[2] == old_signature[2] and signature != old_signature)):
+        old_signature, offsets = (0, 0, 0, 0), {}
+    with path.open("rb") as stream:
+        stream.seek(old_signature[2])
+        while stream.tell() < signature[2]:
+            offset = stream.tell()
+            raw = stream.readline()
+            try:
+                row = json.loads(raw)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(row, dict):
+                continue
+            marker = row.get("_session_append")
+            key = marker.get("key") if isinstance(marker, dict) else (
+                row.get("request_id") if row.get("channel_id") == "video_duplex" else None)
+            if isinstance(key, str):
+                offsets.setdefault(key, offset)
+        _APPEND_INDEX[path] = (signature, offsets)
+        _APPEND_INDEX.move_to_end(path)
+        while len(_APPEND_INDEX) > 32:
+            _APPEND_INDEX.popitem(last=False)
+        if append_key in offsets:
+            stream.seek(offsets[append_key])
+            return json.loads(stream.readline())
+    return None
+
+
 def commit_history_record(
     prepared: PreparedHistoryRecord,
     *,
     append_key: str,
     fingerprint: str,
     update_metadata: bool,
+    from_writer: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Commit after queued writes, returning the stored record and duplicate flag.
 
@@ -1875,17 +2052,22 @@ def commit_history_record(
     sid = prepared.session_id
     if prepared.metadata.get("subagent_id"):
         raise ValueError("committed appends only support main session history")
-    with _QUEUE_ENQUEUE_LOCK:
-        WRITE_QUEUE.join()
-        with FILE_LOCK, lc.resource_lock("session", sid):
+    with nullcontext() if from_writer else _QUEUE_ENQUEUE_LOCK:
+        if not from_writer:
+            WRITE_QUEUE.join()
+        with lc.resource_lock("session", sid), FILE_LOCK:
             lc.write_guard(sid, generation=prepared.metadata.get("append_generation"))
             path = _ensure_legacy_json_bootstrap(sid) if use_legacy_history_json() else _ensure_jsonl_bootstrap(sid)
-            for previous in _iter_committed_history(path):
+            previous = _find_committed_append(path, append_key)
+            if previous is not None:
                 marker = previous.get("_session_append")
-                if isinstance(marker, dict) and marker.get("key") == append_key:
-                    if marker.get("fingerprint") != fingerprint:
-                        raise HistoryAppendConflict("append identity already has different content")
-                    return copy.deepcopy(previous), True
+                conflict = (marker.get("fingerprint") != fingerprint) if isinstance(marker, dict) else any(
+                    previous.get(key) != value for key, value in prepared.record.items()
+                    if key not in {"timestamp", "mode"}
+                )
+                if conflict:
+                    raise HistoryAppendConflict("append identity already has different content")
+                return copy.deepcopy(previous), True
             record = copy.deepcopy(prepared.record)
             record["_session_append"] = {"key": append_key, "fingerprint": fingerprint}
             if path.suffix == ".jsonl":
