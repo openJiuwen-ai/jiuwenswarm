@@ -385,6 +385,156 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path, monkeypa
     assert (archive / ".git").is_dir()
 
 
+def test_download_again_after_conversion_uses_a_new_id(tmp_path, monkeypatch):
+    payload = _app_zip()
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    root_a = tmp_path / "apps-a"
+    root_b = tmp_path / "apps-b"
+    root_c = tmp_path / "apps-c"
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=root_a,
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    first_id = installed["app_id"]
+    first_dir = Path(installed["work_dir"])
+    converted = asyncio.run(manager.convert_to_local(first_id, OWNER))
+    assert converted["app_id"] == first_id
+
+    async def start(install_dir):
+        response = await manager.start_install(
+            asset_id=ASSET, install_dir=str(install_dir), owner_id=OWNER,
+        )
+        if not response["job_id"]:
+            return response
+        await manager._get_job(response["job_id"], OWNER).task
+        return manager.install_status(response["job_id"], OWNER)
+
+    # The converted app still owns the original directory.
+    occupied = asyncio.run(start(root_a))
+    assert occupied["state"] == "failed"
+    assert occupied["error"]["code"] == "install_path_conflict"
+
+    # Moving the files does not release the directory while it is still registered.
+    moved_dir = first_dir.rename(tmp_path / "moved-gomoku")
+    reserved = asyncio.run(start(root_a))
+    assert reserved["state"] == "failed"
+    assert reserved["error"]["code"] == "install_path_conflict"
+    assert not first_dir.exists()
+    assert manager.service.get_app(first_id).work_dir == str(first_dir)
+    moved_dir.rename(first_dir)
+
+    # An empty directory receives an independent copy under a derived id.
+    second = asyncio.run(start(root_b))
+    assert second["state"] == "done", second
+    second_result = second["result"]
+    second_id = second_result["app_id"]
+    second_dir = (root_b / "gomoku").resolve()
+    assert Path(second_result["work_dir"]) == second_dir
+    assert second_id == hub_install.app_install_id_for_destination(first_id, second_dir)
+    assert second_id != first_id
+    local = manager.service.get_app(first_id)
+    assert local.source == "local" and local.work_dir == str(first_dir)
+    hub_copy = manager.service.get_app(second_id)
+    assert hub_copy.source == "hub" and hub_copy.hub_asset_id == ASSET
+
+    listing = asyncio.run(manager.market_list(owner_id=OWNER))
+    assert listing["items"][0]["installed"] is True
+    assert listing["items"][0]["installed_app_id"] == second_id
+    detail = asyncio.run(manager.market_detail(asset_id=ASSET, owner_id=OWNER))
+    assert detail["installed_app_id"] == second_id
+
+    # One Hub copy per asset: another directory is refused as already installed.
+    already = asyncio.run(start(root_c))
+    assert already["state"] == "done" and already["already_installed"] is True
+    assert already["app_id"] == second_id
+
+    # Converting the second copy frees the asset for the next download cycle.
+    assert asyncio.run(manager.convert_to_local(second_id, OWNER))["app_id"] == second_id
+    third = asyncio.run(start(root_c))
+    assert third["state"] == "done", third
+    third_id = third["result"]["app_id"]
+    assert third_id not in {first_id, second_id}
+    assert len([app for app in manager.storage.list_apps() if app.source == "local"]) == 2
+
+
+def test_reinstall_protects_derived_app_during_project_binding(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    open_editor = AsyncMock(return_value={"session_id": "local-editor"})
+    monkeypatch.setattr(manager.editors, "open", open_editor)
+    reinstall_params = {"asset_id": ASSET, "owner_id": OWNER, "install_dir": str(tmp_path / "second")}
+
+    async def run():
+        first = await hub_install.install_hub_app(
+            manager=manager, asset_id=ASSET, install_root=tmp_path / "first",
+            owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+        )
+        await manager.convert_to_local(first["app_id"], OWNER)
+
+        async def request(method, params):
+            if method == ReqMethod.PROJECT_LIST:
+                market = await manager.market_detail(asset_id=ASSET, owner_id=OWNER)
+                app_id = market["installed_app_id"]
+                assert app_id and app_id != first["app_id"]
+                retry = await manager.start_install(**reinstall_params)
+                assert retry["job_id"] == started["job_id"]
+                with pytest.raises(AppMarketError) as conflict:
+                    await manager.convert_to_local(app_id, OWNER)
+                assert conflict.value.code == "app_operation_conflict"
+                with pytest.raises(AppMarketError) as conflict:
+                    await asyncio.wait_for(manager.delete_app(app_id, OWNER), timeout=1)
+                assert conflict.value.code == "app_operation_conflict"
+                editor = await asyncio.wait_for(
+                    manager.edit_session(first["app_id"], OWNER, None, {}), timeout=1,
+                )
+                assert editor["session_id"] == "local-editor"
+                snapshot = manager.install_status(started["job_id"], OWNER)
+                assert snapshot["app_id"] == first["app_id"]
+                assert snapshot["resolved_app_id"] == app_id
+                rows = {item["app_id"]: item for item in manager.list_apps(OWNER)["apps"]}
+                assert rows[app_id]["installing"] is True
+                assert rows[first["app_id"]]["installing"] is False
+                return True, {"projects": []}
+            assert method == ReqMethod.PROJECT_CREATE
+            return True, {
+                "project": {
+                    "project_id": "proj_reinstalled",
+                    "project_dir": params["project_dir"],
+                    "work_mode": params["work_mode"],
+                }
+            }
+
+        started = await manager.start_install(**reinstall_params, project_request=request)
+        await manager._get_job(started["job_id"], OWNER).task
+        status = manager.install_status(started["job_id"], OWNER)
+        assert status["state"] == "done", status
+        app_id = status["result"]["app_id"]
+        assert status["resolved_app_id"] == app_id
+        assert all(not row["installing"] for row in manager.list_apps(OWNER)["apps"])
+        assert manager.service.get_app(app_id).project_id == "proj_reinstalled"
+        assert manager.storage.load_install_record(app_id) is not None
+        updating = await manager.start_update(app_id=app_id, owner_id=OWNER)
+        retry = await manager.start_install(**reinstall_params, version="2.0.0")
+        assert retry["job_id"] == updating["job_id"]
+        assert retry["app_id"] == app_id
+        await manager._get_job(updating["job_id"], OWNER).task
+        await manager.convert_to_local(app_id, OWNER)
+        assert manager.service.get_app(app_id).source == "local"
+        assert manager.storage.load_install_record(app_id) is None
+
+    asyncio.run(run())
+
+
 def test_hub_registration_does_not_inherit_project_or_editor(tmp_path):
     manager = _manager(tmp_path)
     app_dir = tmp_path / "installs" / "copy"
