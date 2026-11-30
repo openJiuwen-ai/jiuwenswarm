@@ -11,10 +11,33 @@ export function emptyLine(width: number): string {
   return " ".repeat(Math.max(0, width));
 }
 
+// Result cache: line content + width stay stable across animation frames,
+// so a hit skips both truncateToWidth and visibleWidth per line.
+const PAD_CACHE_SIZE = 8192;
+const padCache = new Map<string, string>();
+
 export function padToWidth(value: string, width: number): string {
+  if (value.length > 1024) {
+    const clipped = truncateToWidth(value, width, "");
+    const padding = Math.max(0, width - visibleWidth(clipped));
+    return clipped + " ".repeat(padding);
+  }
+  const key = `${width}\u0001${value}`;
+  const cached = padCache.get(key);
+  if (cached !== undefined) {
+    // LRU refresh
+    padCache.delete(key);
+    padCache.set(key, cached);
+    return cached;
+  }
   const clipped = truncateToWidth(value, width, "");
   const padding = Math.max(0, width - visibleWidth(clipped));
-  return clipped + " ".repeat(padding);
+  const result = clipped + " ".repeat(padding);
+  if (padCache.size >= PAD_CACHE_SIZE) {
+    padCache.delete(padCache.keys().next().value!);
+  }
+  padCache.set(key, result);
+  return result;
 }
 
 export function summarize(value: unknown, max = 88): string {
@@ -50,6 +73,25 @@ export function renderWrappedText(
   );
 }
 
+// Reuse a single Markdown instance: Markdown.render has an internal cache
+// keyed by (text, width), but constructing a new instance each call defeats it.
+const markdownCache = new Map<string, Markdown>();
+
+function getMarkdown(text: string, paddingX: number, paddingY: number, style?: DefaultTextStyle): Markdown {
+  const key = `${paddingX}\u0001${paddingY}\u0001${style === undefined ? "" : JSON.stringify(style)}\u0001${text}`;
+  let cached = markdownCache.get(key);
+  if (!cached) {
+    cached = style === undefined
+      ? new Markdown(text, paddingX, paddingY, markdownTheme)
+      : new Markdown(text, paddingX, paddingY, markdownTheme, style);
+    if (markdownCache.size >= 256) {
+      markdownCache.delete(markdownCache.keys().next().value!);
+    }
+    markdownCache.set(key, cached);
+  }
+  return cached;
+}
+
 export function renderMarkdownLines(
   width: number,
   text: string,
@@ -57,7 +99,7 @@ export function renderMarkdownLines(
   paddingY = 0,
 ): string[] {
   const processedText = preprocessTaskList(text);
-  const markdown = new Markdown(processedText, paddingX, paddingY, markdownTheme);
+  const markdown = getMarkdown(processedText, paddingX, paddingY);
   const lines = markdown.render(width);
   const filtered = filterCodeBlockBorders(lines);
   return filtered.length > 0 ? filtered : [emptyLine(width)];
@@ -77,7 +119,7 @@ export function renderStyledMarkdownLines(
   paddingY = 0,
 ): string[] {
   const processedText = preprocessTaskList(text);
-  const markdown = new Markdown(processedText, paddingX, paddingY, markdownTheme, style);
+  const markdown = getMarkdown(processedText, paddingX, paddingY, style);
   const lines = markdown.render(width);
   const filtered = filterCodeBlockBorders(lines);
   return filtered.length > 0 ? filtered : [emptyLine(width)];
