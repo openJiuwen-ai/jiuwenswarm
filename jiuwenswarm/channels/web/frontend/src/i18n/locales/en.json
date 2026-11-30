@@ -4987,6 +4987,8 @@
     "confirm": {
       "deleteTitle": "Delete Expert “{{name}}”?",
       "deleteMessage": "Are you sure you want to delete Expert “{{name}}”? This cannot be undone.",
+      "uninstallTitle": "Uninstall the Expert “{{name}}”?",
+      "uninstallMessage": "Are you sure you want to uninstall Expert “{{name}}”? You can reinstall it later.",
       "uninstallGroupTitle": "Uninstall the Expert Team “{{name}}”?",
       "uninstallGroupMessage": "Uninstall the Expert Team “{{name}}”?"
     },
