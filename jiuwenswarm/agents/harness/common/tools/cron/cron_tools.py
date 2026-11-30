@@ -920,6 +920,13 @@ class CronTools:
         return await self._run_now_submit(job_id, request_id)
 
     async def _run_now_submit(self, job_id: str, request_id: str) -> Any:
+        if not str(job_id or "").strip():
+            return {
+                "action": "run_now",
+                "status": "error",
+                "data": None,
+                "message": "job_id is required",
+            }
         ack_fut = register_gateway_run_ack(request_id, job_id) if request_id else None
         if request_id and ack_fut is None:
             # The same job already has a run_now awaiting its ack; don't start a

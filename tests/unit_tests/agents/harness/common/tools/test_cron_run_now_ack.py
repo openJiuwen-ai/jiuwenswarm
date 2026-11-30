@@ -72,6 +72,43 @@ async def test_late_ack_for_timed_out_call_is_not_claimed_by_next_run():
         ct._gateway_run_acks.clear()
 
 
+async def test_empty_job_id_returns_error_without_send(monkeypatch):
+    """空 job_id 是无效参数，不能落入「已有 pending ack」的假成功分支。"""
+    tools = ct.CronTools()
+    sent: list[dict] = []
+
+    async def fake_send(action: str, params: dict) -> dict:
+        sent.append(params)
+        return {"ok": True}
+
+    monkeypatch.setattr(tools, "_send", fake_send)
+    token = ct.CronTools.push_cron_route(
+        ct.CronToolRoute(request_id="rid-empty", session_id="sess", channel_id="web")
+    )
+    try:
+        result = await tools.run_now("  ")
+        assert result["status"] == "error"
+        assert "job_id is required" in result["message"]
+        assert sent == []
+        assert not ct._gateway_run_acks
+    finally:
+        ct.CronTools.reset_cron_route(token)
+        ct._gateway_run_acks.clear()
+
+
+async def test_clear_keeps_newer_ack_for_same_key():
+    """身份校验清理只删除本次 Future，不能删掉后来替换的新 Future。"""
+    first = ct.register_gateway_run_ack("rid-identity", "job-A")
+    try:
+        assert first is not None
+        newer = asyncio.get_running_loop().create_future()
+        ct._gateway_run_acks["rid-identity"]["job-A"] = newer
+        ct._clear_gateway_run_ack("rid-identity", "job-A", first)
+        assert ct._gateway_run_acks["rid-identity"]["job-A"] is newer
+    finally:
+        ct._gateway_run_acks.clear()
+
+
 async def test_register_refuses_to_overwrite_pending_ack():
     """同一 (request_id, job_id) 已有未完成 Future 时，新注册不得覆盖。"""
     first = ct.register_gateway_run_ack("rid-pending", "job-A")

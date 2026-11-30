@@ -54,6 +54,7 @@ design_note: 仅修正 cron run_now 的 request_id ack 注册/清理并发语义
 - `register_gateway_run_ack(request_id, job_id)`：同一 job 已有未完成 Future 时返回 `None`，既不覆盖也不重复启动；
 - `resolve_gateway_run_ack(request_id, run_id, job_id="")`：优先使用 ack 里的 `job_id`；旧版 ack 没有该字段时从 `run_id` 的 `<job_id>:<timestamp>` 前缀反推；匹配不到仍在等待的同一 job 的迟到 ack 直接丢弃；
 - 清理改为按 `(request_id, job_id)` 身份校验的 `_clear_gateway_run_ack`，只删除本次注册的 Future；
+- `_run_now_submit` 入口对空 `job_id` 显式返回 `status="error"` / `"job_id is required"`，不再把“无效参数”误判为“已有 pending ack”；
 - HTTP 与 Worker 两处 ack 入口把 `params["job_id"]` 透传给 resolve；
 - 无 `request_id` 的 legacy 路径行为不变。
 
@@ -70,20 +71,27 @@ design_note: 仅修正 cron run_now 的 request_id ack 注册/清理并发语义
 
 ```text
 pytest tests/unit_tests/agents/harness/common/tools/test_cron_run_now_ack.py -q --no-cov
-3 passed
+5 passed
 ```
 
 覆盖：
 
 - 同一 `request_id` 并发两个 `run_now`，各自拿到自己的 `run_id`（修复前：一个为空、一个拿到对方的 run_id）；
 - 超时后的迟到 ack 不会被同一 `request_id` 的下一次调用认领；
-- 同一 `(request_id, job_id)` 已有未完成 Future 时，新注册返回 `None`，不覆盖、不重复启动。
+- 同一 `(request_id, job_id)` 已有未完成 Future 时，新注册返回 `None`，不覆盖、不重复启动；
+- 空 `job_id` 返回 `status="error"` 且不发送 `run_now`；
+- `_clear_gateway_run_ack` 的身份校验只删除本次 Future，不误删同 key 下后来替换的新 Future。
 
 同时回归 `tests/unit_tests/agentserver/test_cron_runtime.py`：
 
 ```text
 pytest tests/unit_tests/agentserver/test_cron_runtime.py tests/unit_tests/agents/harness/common/tools/test_cron_run_now_ack.py -q --no-cov
-89 passed
+91 passed
 ```
+
+## 已知边界
+
+- 同一 `(request_id, job_id)` 超时后重试该 job，第一轮的迟到 ack 仍可能唤醒第二轮，使第二轮拿到第一轮的 `run_id`。这是有意的取舍：`run_id` 仍指向该 job 的真实运行，危害远小于修复前的跨 job 串线；彻底消除需要 Gateway ack 增加 `command_id` 级调用身份。
+- 旧版 Gateway ack 既无 `job_id`、`run_id` 又无冒号可反推时，仍会兜底唤醒唯一的等待者；该分支只服务旧版兼容，新版 ack 均携带 `job_id`。
 
 真实会话在修复前已复现（会话 `web_1a22a596d35_b9700ab80242`、`web_1a22a58cb13_cea6e5c3f7a5`、`web_1a22a555627_0b687686ce83`）。修复后的真实会话验证需要重启 AgentServer 进程加载新代码；为避免打断当前运行实例，本次未执行，改由上述确定性单测覆盖同一代码路径。改动仅限 AgentServer 侧的 cron 工具和两处 ack 入口，不涉及前端、Gateway ack 协议或企业版/个人版的差异路径。
