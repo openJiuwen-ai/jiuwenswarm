@@ -1,9 +1,11 @@
 """实际ToolCard/invoke模式、外层事件与资源回收。"""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.runner.callback import AbortError
 
 from _segment_fixture import segment, storage, isolated
 from test_batch_execution import batch_fixture
@@ -53,6 +55,8 @@ async def test_actual_tool_schema_and_intermediate_result(segment, invoke_segmen
     assert '任务已结束' not in str(result)
     assert segment.calls == {'first': 1, 'root': 1}
     assert invoke_segment.writes.await_count
+    outputs = [call.args[0] for call in invoke_segment.writes.await_args_list]
+    assert all(output.payload['turbo_context']['task_key'] == result['ledger']['task_key'] for output in outputs)
 
 
 async def test_actual_sdk_accepts_auto_batch_and_uses_batch_facade(segment, invoke_segment):
@@ -199,9 +203,9 @@ async def test_skill_only_lists_exact_candidates_without_model(segment, invoke_s
     assert not segment.calls
 
 
-async def test_segment_ignores_fresh_start_and_ppt_region_keywords(segment, invoke_segment):
+async def test_segment_ignores_fresh_start_for_existing_task(segment, invoke_segment):
     first = await invoke_segment.invoke()
-    second = await invoke_segment.invoke({'query': '导出已有 PPT选区 页面', 'skill': 'demo-craft',
+    second = await invoke_segment.invoke({'query': '导出已有 PPT 页面', 'skill': 'demo-craft',
                                           'accelerator': 'prep', 'auto_batch': False, 'fresh_start': True})
     assert second['already_done'] is True
     assert first['ledger']['task_key'] == second['ledger']['task_key']
@@ -291,3 +295,90 @@ async def test_unrecoverable_model_identity_fails_without_fresh_run(segment, inv
     assert 'resume_model_unavailable' in result['error']
     assert segment.calls == {'first': 1}
     assert await ResumeContextManager(segment.storage.session()).load() is None
+
+
+@pytest.mark.parametrize('selection,expected_steps', [
+    ({'accelerator': 'prep', 'auto_batch': False}, ['prep']),
+    ({'accelerator': 'prep'}, ['prep', 'outline', 'generate']),
+    ({'accelerators': [{'id': 'prep'}, {'id': 'outline'}, {'id': 'generate'}]}, ['prep', 'outline', 'generate']),
+])
+@pytest.mark.parametrize('error_type', [RuntimeError, OSError, ValueError])
+async def test_parent_stream_failure_preserves_execution_and_ledger(
+    batch_fixture, invoke_segment, monkeypatch, selection, expected_steps, error_type,
+):
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+    batch_fixture.specs[0]['batch'] = {'auto_next': 'outline'}
+    batch_fixture.specs[1]['batch'] = {'auto_next': 'generate'}
+    batch_fixture.save()
+    monkeypatch.setattr(agent, 'SkillTurbo', lambda config: batch_fixture.new())
+    invoke_segment.writes.side_effect = error_type('parent stream unavailable')
+    arguments = {'query': 'original', 'skill': 'demo-craft', **selection}
+
+    result = await invoke_segment.invoke(arguments)
+
+    assert result['status'] == 'ok', result
+    assert result['ledger']['revision'] == len(expected_steps)
+    assert invoke_segment.writes.await_count > 1
+    ledger = await SkillRunLedger.load(batch_fixture.storage.session(), skill='demo-craft',
+                                      task_key=result['ledger']['task_key'])
+    assert ledger.persisted and ledger.data['revision'] == len(expected_steps)
+    assert set(ledger.data['latest_runs']) == set(expected_steps)
+    assert all(batch_fixture.calls[step] == 1 for step in expected_steps)
+    if result['mode'] == 'batch':
+        assert result['batch_id'] and result['remaining_steps'] == []
+        assert [step['accelerator'] for step in result['results']] == expected_steps
+
+    invoke_segment.writes.side_effect = None
+    repeated = await invoke_segment.invoke(arguments)
+    assert repeated['status'] == 'ok', repeated
+    assert all(batch_fixture.calls[step] == 1 for step in expected_steps)
+
+
+@pytest.mark.parametrize('signal_type', [AbortError, asyncio.CancelledError])
+async def test_parent_stream_control_signal_propagates(segment, invoke_segment, monkeypatch, signal_type):
+    parent = segment.storage.session(turbo=False)
+    signal = signal_type('parent stream interrupted')
+    monkeypatch.setattr(parent, 'write_stream', AsyncMock(side_effect=signal))
+
+    with pytest.raises(signal_type) as raised:
+        await tools._invoke_segment_tool(
+            adapter=invoke_segment.adapter, skill='demo-craft', accelerator='prep', params=None,
+            inputs=segment.inputs, parent_session=parent, request_id='req', channel_id='test',
+            external_session_id=parent.get_session_id(), outer_task_id='', auto_batch=False,
+        )
+
+    assert raised.value is signal
+
+
+@pytest.mark.parametrize('query', [
+    r'使用模板制作 PPT，模板目录路径：C:\templates\custom',
+    'PPT选区：第一页标题；修改要求：改成红色',
+])
+@pytest.mark.parametrize('selection', [
+    {'accelerator': 'prep', 'auto_batch': False},
+    {'accelerators': [{'id': 'prep'}]},
+    {'accelerator': 'prep'},
+    {'accelerator': '__full__'},
+])
+async def test_ppt_unsupported_requests_are_blocked_in_all_modes(segment, invoke_segment, query, selection):
+    result = await invoke_segment.invoke({'query': query, 'skill': 'demo-craft', **selection})
+    assert result['success'] is False
+    assert 'skill_tool' in result['error']
+    assert not segment.calls and not invoke_segment.instances
+    assert not (segment.workspace / 'skill_runs').exists()
+
+
+@pytest.mark.parametrize('query', [
+    r'使用模板制作 Word，模板目录路径：C:\templates\custom',
+    '修改 Excel，修改要求：把表头改成红色',
+])
+@pytest.mark.parametrize('selection', [
+    {'accelerator': 'prep', 'auto_batch': False},
+    {'accelerators': [{'id': 'prep'}]},
+    {'accelerator': 'prep'},
+])
+async def test_ppt_guards_do_not_block_other_document_types(segment, invoke_segment, query, selection):
+    result = await invoke_segment.invoke({'query': query, 'skill': 'demo-craft', **selection})
+    assert result['status'] == 'ok', result
+    assert segment.calls == {'first': 1, 'root': 1}

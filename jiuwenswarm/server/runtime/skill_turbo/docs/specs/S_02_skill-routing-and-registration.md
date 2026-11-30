@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / skill-routing-and-registration |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（environment.py、planner.py、skill_meta.py、turbo_package_loader.py、tools_loader.py、skill_turbo_tools.py） |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | F_03_multi-deliverable-todo-guide.md；F_05_enable-turbo-switch.md |
 
 ## 范围 / 边界
@@ -137,6 +137,7 @@ def get_tool_function(self, tool_name) -> Callable | None
 - **超时豁免**：`card.properties["resilience"] = {"timeout_s": None}` 豁免 AbilityManager 默认 300s 工具超时（PPT 流水线常超），仍受 `MAX_TOOL_CALL_TIMEOUT_HARD_LIMIT`（3600s）硬上限约束。
 - **两块临时入口拦截**（均标注删除方式，属待退役层）：
   - 两块仅在 query 含 PPT / PPTX / PowerPoint / 幻灯片 / 演示文稿标识时启用；Word / Excel 请求中的通用模板和编辑用语不属于 PPT 信号。此处仍为启发式兜底，原始请求及上下文的语义判断由指南和 planner 承担。
+  - 两块统一覆盖精确单段、显式批次、自动批次及整流程，执行模式不豁免模板和选区能力限制；命中时在创建执行实例与业务目录前返回引导。
   - `[TEMP-TEMPLATE-BYPASS]`：PPT 请求中正则匹配"模板（目录/主文件/路径）+ 绝对路径"或字段名（模板目录路径 / 模板主文件路径 / pack_dir）→ 返回 `success=false` 引导走 skill_tool 标准流程；
   - `[REGION-EDIT-BYPASS]`：PPT 请求命中 `region_edit.REGION_EDIT_KEYWORDS` → 拦截。
   - 两块均为**语义层启发式**，可被 LLM 措辞变化击穿；主防线在 SkillTurboPromptRail 的排除提示词（[[S_09]]），两层引用**同一词源** `region_edit.REGION_EDIT_KEYWORDS`，禁止各写一份关键词。

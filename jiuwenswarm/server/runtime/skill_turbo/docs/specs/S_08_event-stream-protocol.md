@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_08 / event-stream-protocol |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`：executor.py（事件构造 / 缓冲 / task 管线）、markdown_stream.py、skill_turbo_tools.py（tool 层转发）、rails/artifact_rail.py、rails/delivery_summary_rail.py；外层 interface_deep.py（HITL 三件套 / invocation_paused） |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | [[F_12]]（所有技能统一隐藏内部阶段行）；[[F_02]]（横幅与中断协议）；[[B_03]] 为历史槽位补发策略，已由 F_12 替代 |
 
 ## 范围 / 边界
@@ -85,6 +85,8 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 - **通道 B（session 流）**：call_llm / stream_llm / StreamEventRail / artifact_rail 经 `session.write_stream(OutputSchema(...))` 写入，由 `_execute_node_stream` 的 `drain_session_stream` 协程排水、`parse_stream_chunk` 归一为带 `chat.` 前缀 event_type 的 payload，汇入通道 A。tool 层再反向映射回 OutputSchema.type（往返一轮，故映射表以 chat.\* 为键）。
 
 ### tool 层转发协议（skill_turbo_tools，3 步）
+
+普通段与批次向父会话写流时，普通异常记录 warning 并继续消费执行流，段验收、台账保存和结果返回仍正常进行；AbortError 与 CancelledError 保持透传。
 
 1. **skip 集**（`_SKILL_TURBO_SKIP_EVENT_TYPES`，plan/node 生命周期 4 类：plan.started / plan.finished / node.started / node.finished）→ 丢弃。防御动机：plan.started 的 content 会被外层 `_parse_stream_chunk` fallback 误改写为 chat.delta 泄露给用户。
 2. **统一隐藏内部阶段**：`_SKILL_TURBO_TASK_EVENT_TYPES` 中的三类事件始终 skip；其余事件经 `_without_inner_task_routing` 在副本上剥离 `task_` 前缀 task_id，保留外层 todo id。对所有技能及入口生效，不改节点执行、内容、任务状态或断点。

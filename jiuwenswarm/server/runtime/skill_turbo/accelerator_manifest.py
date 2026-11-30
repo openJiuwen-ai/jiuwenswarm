@@ -185,10 +185,11 @@ class AcceleratorSpec(DeclarationModel):
         properties = schema.get("properties", {})
         review_key = self.hitl.review_when_param
         review_schema = properties.get(review_key, {})
-        if review_key is not None and (
-            self.hitl.kind != 'review' or not isinstance(review_schema, dict) or review_schema.get('type') != 'boolean'
-        ):
-            raise ValueError('review_when_param只允许引用review段已声明的布尔输入')
+        if review_key is not None:
+            if self.hitl.kind != 'review' or not isinstance(review_schema, dict):
+                raise ValueError('review_when_param只允许引用review段已声明的布尔输入')
+            if review_schema.get('type') != 'boolean':
+                raise ValueError('review_when_param只允许引用review段已声明的布尔输入')
         if not set(schema.get("required", [])).issubset(properties):
             raise ValueError("required键必须在properties声明")
         if not set(self.defaults).issubset(properties) or _RESERVED.intersection(self.defaults):
@@ -270,8 +271,8 @@ def _parse_manifest(raw: Any, *, skill: str, skill_name: str, code_dir: Path | N
     for spec in enabled.values():
         if spec.batch.auto_next is not None:
             successor = enabled.get(spec.batch.auto_next)
-            if (successor is None or successor.order <= spec.order
-                    or not spec.batch.standalone or not successor.batch.standalone):
+            invalid_successor = successor is None or successor.order <= spec.order
+            if invalid_successor or not spec.batch.standalone or not successor.batch.standalone:
                 fatal.append(f"{spec.id}: auto_next须指向同技能启用、顺序更大且非独占的段")
         for kind, values in (("stage", spec.covers.stages + spec.covers.optional_stages), ("step", spec.covers.steps)):
             for value in set(values):

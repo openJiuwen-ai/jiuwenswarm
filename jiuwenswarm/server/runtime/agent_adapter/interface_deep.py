@@ -11814,9 +11814,8 @@ class JiuWenSwarmDeepAdapter:
                 # 宿主project_dir是本次请求显式工作区；在工具跨任务转绑前统一输出字段。
                 output_dir = meta.get("output_dir")
                 request_project_dir = runtime_config.project_dir
-                if (
-                    output_dir is None or isinstance(output_dir, str) and not output_dir.strip()
-                ) and isinstance(request_project_dir, str):
+                output_missing = output_dir is None or isinstance(output_dir, str) and not output_dir.strip()
+                if output_missing and isinstance(request_project_dir, str):
                     request_project_dir = request_project_dir.strip()
                     if request_project_dir and Path(request_project_dir).is_absolute():
                         meta["output_dir"] = request_project_dir

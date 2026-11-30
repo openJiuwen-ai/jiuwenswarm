@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -64,6 +64,7 @@ anyOf/oneOf逐分支校验；显式已经满足多个oneOf分支时不能因其�
 
 父批次持有原会话/card租约；子段复用同协程租约及任务身份，每段新建SkillTurbo/Executor。
 Ledger仍是唯一事实owner；本批持有该owner的真实工作快照，以保留常规保存失败的已验证输出及失效信息。
+子段通过ledger_override复用批次持有的同一Ledger对象，直接更新该对象；批次仍按段前择新规则读取持久化版本。
 段前读可取得最新任务状态，沿用revision/updated_at择新规则；不以落后持久层覆盖本批新事实。
 首次身份保存和实际重跑前prepare_rerun失效保存必须可靠确认，否则该段零业务执行。
 普通结果保存失败保持真实业务状态和文件、persisted=false及告警；后段按逐fact verified、producer、文件重新检查。
@@ -97,6 +98,7 @@ already_done的review不重发卡或重复停批。clarify恢复后按continue_a
 版本或无法读取均拒绝旧断点，清本次匹配状态failed，零当前/后段恢复，不fresh。工作文件修改不改变定义快照。
 
 恢复原整批调用，重建SDK Session/Checkpointer可加载原cursor。先校验整个定义，再恢复当前段原inputs/节点状态；
+进入循环前固定resume_cursor，只有对应子段接收resume_ctx；该段正常返回后清空恢复上下文。
 前段零重复，原步骤force不触发新重跑；后段才按当前文件和本批事实严格装配。
 连续卡保留同cursor和已回答工具记录。pending/in-flight归原owner，busy/重复作答不清正在执行的槽。
 can_pause=true/默认AbortError透传；false返回failed且无恢复卡；CancelledError终止，清理存储失败不得转换为普通failed。

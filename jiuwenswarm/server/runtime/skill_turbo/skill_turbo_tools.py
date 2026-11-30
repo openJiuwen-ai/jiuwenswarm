@@ -1128,10 +1128,17 @@ async def _fresh_call_artifacts_guard(
 def _wrap_segment_result(result, holder):
     clear_pending_ppt_delivery_summary()
     result = copy.deepcopy(result)
-    result['outer_work_remaining'] = bool(get_skill_turbo_outer_todo_active()) or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
-    if (result.get('delivery_confirmed') is not True or result.get('success') is not True
-            or result.get('status') != 'ok' or result.get('already_done') or result.get('resume_remaining')
-            or result.get('remaining_steps') or result.get('next_steps')):
+    result['outer_work_remaining'] = (
+        bool(get_skill_turbo_outer_todo_active())
+        or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
+    )
+    delivery_complete = (
+        result.get('delivery_confirmed') is True and result.get('success') is True and result.get('status') == 'ok'
+    )
+    remaining_work = any(result.get(key) for key in (
+        'already_done', 'resume_remaining', 'remaining_steps', 'next_steps',
+    ))
+    if not delivery_complete or remaining_work:
         return result
     owner = result.get('delivery_owner')
     entry = holder.get(owner, {})
@@ -1199,7 +1206,10 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         if auto_batch is None:
             use_auto_batch = use_auto_batch and config.get('skill_turbo', config).get('batch_enabled', True) is True
         instance = SkillTurbo(config)
-        method = instance.run_batch_stream if accelerators is not None or use_auto_batch else instance.run_accelerator_stream
+        method = (
+            instance.run_batch_stream
+            if accelerators is not None or use_auto_batch else instance.run_accelerator_stream
+        )
         selection = {'accelerators': accelerators} if accelerators is not None else {'accelerator': accelerator}
         if use_auto_batch:
             selection = {'accelerator': accelerator, 'auto_batch': True}
@@ -1222,14 +1232,27 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             if parent_session is None:
                 continue
             payload = {**payload, 'turbo_context': {
-                'skill': skill, 'accelerator': payload.get('accelerator', accelerator), 'batch_id': payload.get('batch_id', ''),
-                'task_key': payload.get('task_key') or getattr(getattr(instance._executor, 'segment_context', None), 'task_key', ''),
+                'skill': skill, 'accelerator': payload.get('accelerator', accelerator),
+                'batch_id': payload.get('batch_id', ''),
+                'task_key': payload.get('task_key') or instance.segment_task_key,
                 'outer_tool_call_id': (get_current_request_metadata() or {}).get('turbo_tool_call_id', ''),
             }}
             output_type, forwarded = _prepare_parent_stream_output(event_type, payload)
-            await parent_session.write_stream(OutputSchema(type=output_type, index=0, payload=forwarded))
+            try:
+                await parent_session.write_stream(
+                    OutputSchema(type=output_type, index=0, payload=forwarded)
+                )
+            except AbortError:
+                raise
+            except Exception:
+                logger.warning(
+                    "[SkillTurboTool] 转发父会话流失败，继续执行，event_type=%s",
+                    event_type,
+                    exc_info=True,
+                )
+                continue
         result = instance.segment_result()
-        return _wrap_segment_result(result, instance._executor.node_artifacts)
+        return _wrap_segment_result(result, instance.artifact_holder)
     except AbortError as exc:
         tic = extract_tool_interrupt(exc)
         if tic is None:
@@ -1244,7 +1267,10 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
 
 @tool(
     name="skill_acceleration_exec",
-    description="Skill acceleration: select an exact visible skill and accelerator; load the skill for schemas and progress. Intermediate success is not final delivery.",
+    description=(
+        "Skill acceleration: select an exact visible skill and accelerator; "
+        "load the skill for schemas and progress. Intermediate success is not final delivery."
+    ),
     stateless=True,
 )
 async def skill_turbo(
@@ -1260,37 +1286,47 @@ async def skill_turbo(
             true（将丢弃旧产物记录并从头执行）；默认 false。若调用被拒绝并提示"存在已完成节点产物"，
             继续旧任务应改用 skill_tool，不要靠本参数重试。
         skill: 精确技能名；与 accelerator 指定起始段，或与 accelerators 执行显式批次。
-        accelerator: 普通阶段 id 按 auto_batch 规则执行；__full__ 执行指定技能整流程，任务要求全部写入 query，省略 params（含空对象）、accelerators 和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
+        accelerator: 普通阶段 id 按 auto_batch 规则执行；__full__ 执行指定技能整流程，任务要求全部写入 query，省略 params（含空对象）、accelerators \
+和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
         params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
-        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；false只执行指定单段。完整PPT新建用prep、true一次连续准备、大纲、页面和导出，同一交付物沿用一个外层todo。outline_review默认false，仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设true，此时outline弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例行检查停批。用户限定范围仍须遵从；只生成大纲用显式prep/outline列表。params只给起始段。
+        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；false只执行指定单段。完整\
+PPT新建用prep、true一次连续准备、大纲、页面和导出，同一交付物沿用一个外层todo。outline_review默认false，仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设true，此时outli\
+ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例行检查停批。用户限定范围仍须遵从；只生成大纲用显式prep/outline列表。params只给起始段。
     """
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 
     clear_pending_ppt_delivery_summary()
-    if (auto_batch is not None and type(auto_batch) is not bool) or (auto_batch is True and (
-        not skill or not accelerator or accelerator == '__full__' or accelerators is not None
-    )):
+    invalid_auto = auto_batch is not None and not isinstance(auto_batch, bool)
+    if auto_batch is True:
+        missing_start = not skill or not accelerator
+        conflicting_start = accelerator == '__full__' or accelerators is not None
+        invalid_auto = invalid_auto or missing_start or conflicting_start
+    if invalid_auto:
         from jiuwenswarm.server.runtime.skill_turbo.batch import _result as batch_result
         error = 'invalid_auto_batch_mode'
         if skill and accelerator == '__full__' and auto_batch is True:
             error = '__full__ 模式不接受 auto_batch=true；请移除 auto_batch，任务要求通过 query 传入。'
         return batch_result(skill, 'invalid_args', error_code='invalid_auto_batch_mode', error=error)
-    if accelerators is not None and (not skill or accelerator or not isinstance(accelerators, list) or not accelerators):
+    invalid_batch = not skill or bool(accelerator) or not isinstance(accelerators, list)
+    invalid_batch = invalid_batch or not accelerators
+    if accelerators is not None and invalid_batch:
         from jiuwenswarm.server.runtime.skill_turbo.batch import _result as batch_result
         error = 'invalid_batch_execution_mode'
         if skill and accelerator == '__full__':
             error = '__full__ 模式不接受 accelerators；请移除 accelerators，任务要求通过 query 传入。'
         return batch_result(skill, 'invalid_args', error_code='invalid_batch_execution_mode', error=error)
-    if (accelerator and not skill) or (params is not None and (
-        not skill or (not accelerator and accelerators is None) or accelerator == '__full__' or not isinstance(params, dict)
-    )):
+    missing_selection = not accelerator and accelerators is None
+    invalid_params = not skill or missing_selection or accelerator == '__full__'
+    invalid_params = invalid_params or not isinstance(params, dict)
+    invalid_execution = bool(accelerator) and not skill
+    invalid_execution = invalid_execution or (params is not None and invalid_params)
+    if invalid_execution:
         error = 'invalid_execution_mode'
         if skill and accelerator == '__full__' and params is not None:
             error = '__full__ 模式不接受 params（包括空对象）；请将任务要求完整写入 query，并移除 params 后重试。'
         return _result(skill, accelerator, 'invalid_args', error_code='invalid_execution_mode', error=error)
     ordinary_segment = bool(skill and accelerator != '__full__')
-    auto_start = auto_batch is not False and bool(accelerator)
     # ── [TEMP-TEMPLATE-BYPASS] 模板请求拦截（临时措施，待 skill 加速器适配模板功能后删除整块）──
     # 拦截任何携带自定义模板路径的请求：前端选择自定义模板时会注入"模板目录路径/模板主文件路径"
     # 字段；LLM 引用历史中生成/上传的模板时会以自然语言包装路径（如"模板目录：D:\..."）。
@@ -1308,7 +1344,7 @@ async def skill_turbo(
         r"(?:[A-Za-z]:[\\/]|/|~/|\.{0,2}/)"
     )
     template_keywords = ("模板目录路径", "模板主文件路径", "pack_dir")
-    if (not ordinary_segment or auto_start) and is_ppt_query and (template_path_pattern.search(query) or any(
+    if is_ppt_query and (template_path_pattern.search(query) or any(
         kw in query for kw in template_keywords
     )):
         logger.info(
@@ -1337,7 +1373,7 @@ async def skill_turbo(
     # user message）。两层引用同一份关键词（region_edit.py），叠加降低误进概率。
     # 删除方式：待 pptx-craft 流水线支持"编辑已有 PPT"短路分支后，搜索 [REGION-EDIT-BYPASS] 删除本块。
     from jiuwenswarm.server.runtime.skill_turbo.region_edit import REGION_EDIT_KEYWORDS
-    if (not ordinary_segment or auto_start) and is_ppt_query and any(kw in query for kw in REGION_EDIT_KEYWORDS):
+    if is_ppt_query and any(kw in query for kw in REGION_EDIT_KEYWORDS):
         logger.info(
             "[SkillTurboTool] 检测到 PPT 选区/编辑已有 PPT 请求，跳过 skill 加速器，"
             "建议改用 skill_tool 走 pptx-craft 标准流程或直接编辑已有 PPT 文件"

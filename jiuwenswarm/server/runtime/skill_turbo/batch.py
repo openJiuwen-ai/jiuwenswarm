@@ -15,8 +15,12 @@ from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager, SkillStateError
 from jiuwenswarm.server.runtime.skill_turbo.segment_context import data_fingerprint, execution_snapshot
 from jiuwenswarm.server.runtime.skill_turbo.segment_execution import resolve_execution_skill
-from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import SegmentInputError, validate_batch_inputs, _CONTEXT_KEYS
-from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import LedgerBusy, LedgerError, SkillRunLedger, skill_execution_lease
+from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import (
+    SegmentInputError, validate_batch_inputs, _CONTEXT_KEYS,
+)
+from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import (
+    LedgerBusy, LedgerError, SkillRunLedger, skill_execution_lease,
+)
 from jiuwenswarm.server.runtime.skill_turbo.executor import PlanCodeLoadError
 from jiuwenswarm.server.runtime.skill_turbo.validator import PlanCodeValidationError
 
@@ -42,7 +46,7 @@ async def build_batch_plan(env, *, skill, accelerators, params, inputs, ledger=N
     if config.get('enabled', False) is not True or config.get('batch_enabled', True) is not True:
         raise SegmentInputError('blocked', 'batch_disabled')
     maximum = config.get('max_batch_steps', 8)
-    if type(maximum) is not int or maximum < 1:
+    if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
         raise SegmentInputError('invalid_args', 'invalid_batch_limit')
     if not skill or not isinstance(accelerators, list) or not 1 <= len(accelerators) <= min(maximum, 8):
         raise SegmentInputError('invalid_args', 'batch_requires_one_to_eight_steps')
@@ -59,12 +63,13 @@ async def build_batch_plan(env, *, skill, accelerators, params, inputs, ledger=N
             raise SegmentInputError('invalid_args', 'invalid_batch_step')
         ident = raw['id']
         spec = registry.get(skill, ident)
-        if ident == '__full__' or spec is None or ident in seen or (steps and spec.order <= steps[-1].spec.order):
+        invalid_selection = ident == '__full__' or spec is None or ident in seen
+        if invalid_selection or (steps and spec.order <= steps[-1].spec.order):
             raise SegmentInputError('invalid_args', 'unknown_duplicate_or_out_of_order_step', [
                 {'code': 'canonical_order', 'ids': [item.id for item in registry.list_for(skill)]}])
         if not spec.batch.standalone and len(accelerators) != 1:
             raise SegmentInputError('invalid_args', 'exclusive_step_requires_single_item_batch')
-        if type(raw.get('force', False)) is not bool or not isinstance(raw.get('params', {}), dict):
+        if not isinstance(raw.get('force', False), bool) or not isinstance(raw.get('params', {}), dict):
             raise SegmentInputError('invalid_args', 'invalid_step_params_or_force')
         merged = copy.deepcopy(params or {})
         merged.update({key: copy.deepcopy(value) for key, value in raw.get('params', {}).items() if value is not None})
@@ -99,7 +104,9 @@ async def build_batch_plan(env, *, skill, accelerators, params, inputs, ledger=N
     if p50 > config.get('max_batch_p50_seconds', 600):
         warnings.append({'code': 'batch_cost_budget_exceeded', 'p50_seconds': p50})
     snapshot = await asyncio.to_thread(execution_snapshot, root)
-    if not await asyncio.to_thread(env.validate_external_skill_code, record.name, Path(record.turbo_codes_dir) / record.name):
+    if not await asyncio.to_thread(
+        env.validate_external_skill_code, record.name, Path(record.turbo_codes_dir) / record.name,
+    ):
         raise PlanCodeValidationError(['current_skill_source_invalid'])
     return BatchPlan(tuple(steps), root, snapshot, tuple(warnings), p50)
 
@@ -108,7 +115,8 @@ def _result(skill, status='failed', **values):
     return {'mode': 'batch', 'skill': skill, 'success': status in {'ok', 'partial'}, 'status': status,
             'batch_id': '', 'results': [], 'skipped': [], 'facts': {}, 'facts_provenance': {}, 'artifacts': [],
             'covered_steps': [], 'remaining_steps': [], 'resume_remaining': [], 'warnings': [], 'ledger': {},
-            'delivery_confirmed': False, 'stop_reason': '', 'stopped_at': None, 'next_steps': [], 'metrics': {}, **values}
+            'delivery_confirmed': False, 'stop_reason': '', 'stopped_at': None,
+            'next_steps': [], 'metrics': {}, **values}
 
 
 def _aggregate(skill, state, plan, *, status, reason, cursor, stopped=None, ledger=None, elapsed=0):
@@ -126,7 +134,8 @@ def _aggregate(skill, state, plan, *, status, reason, cursor, stopped=None, ledg
         facts=copy.deepcopy(ledger.data['facts']) if ledger else {},
         facts_provenance=copy.deepcopy(ledger.data['facts_provenance']) if ledger else {},
         artifacts=copy.deepcopy(ledger.data['artifacts']) if ledger else [],
-        metrics={'executed': len(results), 'skipped': len(skipped), 'elapsed_seconds': elapsed, 'p50_seconds': plan.p50_seconds})
+        metrics={'executed': len(results), 'skipped': len(skipped),
+                 'elapsed_seconds': elapsed, 'p50_seconds': plan.p50_seconds})
     if stopped is not None:
         value['next_steps'] = [f'先修复或按需force重跑 {stopped}，再按实际前提调用余段：' + ', '.join(later)]
     elif remaining:
@@ -138,9 +147,18 @@ def _aggregate(skill, state, plan, *, status, reason, cursor, stopped=None, ledg
         value['continue_hint'] = last.get('continue_hint', '')
     eligible = [result for result in results if result.get('delivery_confirmed') is True
                 and result.get('delivery_evidence', {}).get('new_delivery') is True]
-    value['fact_updated_by'] = {key: copy.deepcopy(update) for result in results for key, update in result.get('fact_updated_by', {}).items()}
-    value['confirmed_deliveries'] = [{key: copy.deepcopy(result[key]) for key in ('accelerator', 'delivery_owner', 'delivery_evidence') if key in result} for result in eligible]
-    if eligible and status == 'ok' and not remaining and reason == 'completed':
+    value['fact_updated_by'] = {}
+    for result in results:
+        value['fact_updated_by'].update(copy.deepcopy(result.get('fact_updated_by', {})))
+    value['confirmed_deliveries'] = []
+    for result in eligible:
+        delivery = {}
+        for key in ('accelerator', 'delivery_owner', 'delivery_evidence'):
+            if key in result:
+                delivery[key] = copy.deepcopy(result[key])
+        value['confirmed_deliveries'].append(delivery)
+    completed = status == 'ok' and not remaining and reason == 'completed'
+    if eligible and completed:
         final = eligible[-1]
         for key in ('delivery_confirmed', 'delivery_owner', 'delivery_evidence', 'delivery_summary'):
             if key in final:
@@ -154,36 +172,57 @@ def _resume_state(resume, signature):
         raise SegmentInputError('failed', 'batch_control_missing')
     state = copy.deepcopy(control['batch'])
     digest = state.pop('fingerprint', None)
-    if (not digest or digest != data_fingerprint(state) or type(state.get('version')) is not int
-            or state['version'] != 1 or type(state.get('manifest_version')) is not int or state['manifest_version'] != 1):
+    if not digest or digest != data_fingerprint(state):
         raise SegmentInputError('failed', 'batch_control_corrupt')
+    for key in ('version', 'manifest_version'):
+        version = state.get(key)
+        if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+            raise SegmentInputError('failed', 'batch_control_corrupt')
     if state.get('signature') != signature:
         raise SegmentInputError('failed', 'batch_original_call_changed')
     cursor = state.get('cursor')
-    if type(cursor) is not int or not 0 <= cursor < len(signature['steps']):
+    if not isinstance(cursor, int) or isinstance(cursor, bool) or not 0 <= cursor < len(signature['steps']):
         raise SegmentInputError('failed', 'batch_cursor_invalid')
-    if (not isinstance(state.get('results'), list) or not isinstance(state.get('skipped'), list)
-            or not isinstance(state.get('warnings'), list) or type(state.get('partial')) is not bool
-            or not isinstance(state.get('ledger'), dict) or not isinstance(state.get('batch_id'), str) or not state['batch_id']
-            or type(state.get('ledger_persisted')) is not bool or not isinstance(state.get('ledger_save'), dict)
-            or not isinstance(state.get('execution_snapshot'), dict)
-            or state['ledger'].get('task_key') != control.get('task_key')
-            or state['ledger'].get('workspace_base') != signature['workspace_base']
-            or state['ledger'].get('skill') != signature['skill']):
+    for key in ('results', 'skipped', 'warnings'):
+        if not isinstance(state.get(key), list):
+            raise SegmentInputError('failed', 'batch_state_invalid')
+    for key in ('partial', 'ledger_persisted'):
+        if not isinstance(state.get(key), bool):
+            raise SegmentInputError('failed', 'batch_state_invalid')
+    for key in ('ledger', 'ledger_save', 'execution_snapshot'):
+        if not isinstance(state.get(key), dict):
+            raise SegmentInputError('failed', 'batch_state_invalid')
+    if not isinstance(state.get('batch_id'), str) or not state['batch_id']:
         raise SegmentInputError('failed', 'batch_state_invalid')
     task = state['ledger']
-    if (type(task.get('revision')) is not int or task['revision'] < 0 or type(task.get('updated_at')) is not int
-            or any(not isinstance(task.get(key), dict) for key in ('facts', 'facts_provenance', 'latest_runs', 'identity'))
-            or any(not isinstance(task.get(key), list) for key in ('artifacts', 'runs', 'covered_stages'))
-            or any(not isinstance(value, dict) or type(value.get('verified')) is not bool
-                   for value in task['facts_provenance'].values())
-            or any(not isinstance(value, dict) for value in task['latest_runs'].values())
-            or any(not isinstance(value, dict) for value in task['artifacts'] + task['runs'])
-            or any(not isinstance(value, dict) or value.get('status') not in {'ok', 'partial'}
-                   for value in state['results'] + state['skipped'])):
+    expected_identity = {
+        'task_key': control.get('task_key'), 'workspace_base': signature['workspace_base'], 'skill': signature['skill'],
+    }
+    if any(task.get(key) != value for key, value in expected_identity.items()):
+        raise SegmentInputError('failed', 'batch_state_invalid')
+    for key in ('revision', 'updated_at'):
+        number = task.get(key)
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
+    if task['revision'] < 0:
         raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
+    for key in ('facts', 'facts_provenance', 'latest_runs', 'identity'):
+        if not isinstance(task.get(key), dict):
+            raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
+    for key in ('artifacts', 'runs', 'covered_stages'):
+        if not isinstance(task.get(key), list):
+            raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
+    for value in task['facts_provenance'].values():
+        if not isinstance(value, dict) or not isinstance(value.get('verified'), bool):
+            raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
+    for value in list(task['latest_runs'].values()) + task['artifacts'] + task['runs']:
+        if not isinstance(value, dict):
+            raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
+    for value in state['results'] + state['skipped']:
+        if not isinstance(value, dict) or value.get('status') not in {'ok', 'partial'}:
+            raise SegmentInputError('failed', 'batch_ledger_or_results_corrupt')
     prefix = [step['id'] for step in signature['steps'][:cursor]]
-    completed = [result.get('accelerator') for result in state['results'] + state['skipped'] if isinstance(result, dict)]
+    completed = [result.get('accelerator') for result in state['results'] + state['skipped']]
     if len(completed) != cursor or set(completed) != set(prefix):
         raise SegmentInputError('failed', 'batch_completed_prefix_invalid')
     return state
@@ -206,12 +245,14 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                  'shared_params': copy.deepcopy(params), 'task_id': task_id,
                  'workspace_base': ''}
     try:
-        if type(auto_batch) is not bool or (accelerator and not auto_batch):
+        if not isinstance(auto_batch, bool) or (accelerator and not auto_batch):
             raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
         if not isinstance(workspace, str) or not workspace.strip() or not Path(workspace).is_absolute():
             raise SegmentInputError('blocked', 'workspace_missing')
         if auto_batch:
-            if not skill or not accelerator or accelerator == '__full__' or accelerators is not None:
+            if not skill or not accelerator:
+                raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
+            if accelerator == '__full__' or accelerators is not None:
                 raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
             if params is not None and not isinstance(params, dict):
                 raise SegmentInputError('invalid_args', 'params_must_be_object')
@@ -228,7 +269,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 if config.get('enabled', False) is not True or config.get('batch_enabled', True) is not True:
                     raise SegmentInputError('blocked', 'batch_disabled')
                 maximum = config.get('max_batch_steps', 8)
-                if type(maximum) is not int or maximum < 1:
+                if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
                     raise SegmentInputError('invalid_args', 'invalid_batch_limit')
                 record, _ = await asyncio.to_thread(resolve_execution_skill, env, skill)
                 if not record.manifest_valid:
@@ -239,10 +280,14 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                     raise SegmentInputError('invalid_args', 'unknown_or_invalid_accelerator')
                 accelerators = []
                 while spec is not None and len(accelerators) < min(maximum, 8):
-                    accelerators.append({'id': spec.id, **({'params': copy.deepcopy(params or {})} if not accelerators else {})})
-                    if (spec.batch.auto_next is None or not spec.batch.standalone
-                            or (spec.hitl.kind == 'review' and spec.hitl.review_when_param is None and not (
-                                spec.hitl.continue_after_resume and spec.batch.stop_after == 'never'))):
+                    step = {'id': spec.id}
+                    if not accelerators:
+                        step['params'] = copy.deepcopy(params or {})
+                    accelerators.append(step)
+                    continues_review = spec.hitl.continue_after_resume and spec.batch.stop_after == 'never'
+                    fixed_review = spec.hitl.kind == 'review' and spec.hitl.review_when_param is None
+                    review_boundary = fixed_review and not continues_review
+                    if spec.batch.auto_next is None or not spec.batch.standalone or review_boundary:
                         break
                     spec = registry.get(skill, spec.batch.auto_next)
             # 起始参数放在步骤内，不能变成每段共享参数；恢复使用首次实际组批列表。
@@ -252,7 +297,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
         if workspace:
             signature['workspace_base'] = str(await asyncio.to_thread(Path(workspace).resolve))
         if resume_ctx is not None:
-            if resume_ctx.get('resume_in_flight') is not None and type(resume_ctx['resume_in_flight']) is not bool:
+            if resume_ctx.get('resume_in_flight') is not None and not isinstance(resume_ctx['resume_in_flight'], bool):
                 raise SegmentInputError('failed', 'batch_inflight_invalid')
             if resume_ctx.get('resume_in_flight') is True:
                 run_state.result = _result(skill, 'busy', error='resume_in_flight')
@@ -268,7 +313,9 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 ledger.save_outcome = copy.deepcopy(state['ledger_save'])
                 if stored is None or stored.task_key != ledger.task_key:
                     raise SegmentInputError('failed', 'batch_task_identity_changed')
-                if (stored.data['revision'], stored.data['updated_at']) > (ledger.data['revision'], ledger.data['updated_at']):
+                if (stored.data['revision'], stored.data['updated_at']) > (
+                    ledger.data['revision'], ledger.data['updated_at'],
+                ):
                     ledger = stored
             else:
                 ledger = stored
@@ -284,13 +331,16 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                          'signature': signature, 'cursor': 0, 'results': [], 'skipped': [],
                          'warnings': list(plan.warnings), 'partial': False,
                          'execution_snapshot': plan.snapshot}
-            for index in range(state['cursor'], len(plan.steps)):
+            resume_cursor = state['cursor']
+            for index in range(resume_cursor, len(plan.steps)):
                 active_index = index
                 step = plan.steps[index]
                 current = await SkillRunLedger.load(session, skill=skill, task_key=ledger.task_key)
                 if current is None:
                     raise SegmentInputError('failed', 'batch_task_missing')
-                if (current.data['revision'], current.data['updated_at']) > (ledger.data['revision'], ledger.data['updated_at']):
+                if (current.data['revision'], current.data['updated_at']) > (
+                    ledger.data['revision'], ledger.data['updated_at'],
+                ):
                     ledger = current
                 state.update(cursor=index, ledger=copy.deepcopy(ledger.data), ledger_persisted=ledger.persisted,
                              ledger_save=copy.deepcopy(ledger.save_outcome))
@@ -301,7 +351,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                     async for chunk in child.run_accelerator_stream(
                         skill=skill, accelerator=step.spec.id, params=step.params, inputs=inputs,
                         session=session, request_id=request_id, channel_id=channel_id, task_id=task_id,
-                        resume_ctx=resume_ctx if index == state['cursor'] else None,
+                        resume_ctx=resume_ctx if index == resume_cursor else None,
                         user_input=user_input if resume_ctx is not None else None,
                         ledger_override=ledger, batch_control=control, force=step.force,
                     ):
@@ -317,7 +367,6 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 finally:
                     child.release_registered_tools()
                 result = child.segment_result()
-                ledger = getattr(child, '_segment_ledger', None) or ledger
                 turbo.artifact_holder.update(copy.deepcopy(child.artifact_holder))
                 resumed = resume_ctx is not None
                 resume_ctx = None
@@ -333,12 +382,15 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                     run_state.result['stopped_result'] = result
                     return
                 state['partial'] |= result['status'] == 'partial'
-                review_stop = step.spec.hitl.kind == 'review' and result.get('review_required', True) and not (
-                    step.spec.hitl.continue_after_resume and step.spec.batch.stop_after == 'never')
+                continues_review = step.spec.hitl.continue_after_resume and step.spec.batch.stop_after == 'never'
+                review_stop = (
+                    step.spec.hitl.kind == 'review' and result.get('review_required', True) and not continues_review
+                )
                 clarify_stop = resumed and step.spec.hitl.kind == 'clarify' and not step.spec.hitl.continue_after_resume
                 if not result.get('already_done') and (review_stop or clarify_stop):
                     run_state.result = _aggregate(skill, state, plan,
-                        status='partial' if state['partial'] else 'ok', reason='review_checkpoint' if review_stop else 'clarify_checkpoint',
+                        status='partial' if state['partial'] else 'ok',
+                        reason='review_checkpoint' if review_stop else 'clarify_checkpoint',
                         cursor=index + 1, ledger=ledger, elapsed=time.monotonic() - start)
                     return
             run_state.result = _aggregate(skill, state, plan, status='partial' if state['partial'] else 'ok',
@@ -355,7 +407,9 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
         raise
     except (SegmentInputError, LedgerBusy, LedgerError, SkillStateError, PlanCodeLoadError, PlanCodeValidationError,
             OSError, ValueError, TypeError, KeyError) as exc:
-        status = 'busy' if isinstance(exc, LedgerBusy) else ('failed' if resume_ctx else getattr(exc, 'status', 'failed'))
+        status = 'busy' if isinstance(exc, LedgerBusy) else (
+            'failed' if resume_ctx else getattr(exc, 'status', 'failed')
+        )
         if plan is not None and state is not None and active_index is not None:
             for future in plan.steps[active_index + 1:]:
                 state['skipped'].append({'accelerator': future.spec.id, 'reason': 'batch_stopped'})

@@ -178,7 +178,9 @@ class SkillProtocolPromptRail(DeepAgentRail):
             protocol_text += (
                 '\n阶段加速与普通工具可交替，已完成覆盖范围不重做；新增交付物先成功创建新todo再串行调用。此例外优先于搭便车要求。'
                 if language == 'cn' else
-                '\nDeclared segments may alternate with ordinary tools; do not redo completed coverage. For a new deliverable, successfully create a new todo before invoking acceleration serially. This exception overrides piggyback instructions.'
+                '\nDeclared segments may alternate with ordinary tools; do not redo completed coverage. '
+                'For a new deliverable, successfully create a new todo before invoking acceleration serially. '
+                'This exception overrides piggyback instructions.'
             )
             self.system_prompt_builder.add_section(PromptSection(
                 name=_SKILL_PROTOCOL_SECTION_NAME,

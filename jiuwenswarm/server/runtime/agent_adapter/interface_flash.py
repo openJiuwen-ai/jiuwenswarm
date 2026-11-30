@@ -1309,7 +1309,10 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             )
 
             # Keep a disabled rail so it can remove a stale guide, as the parent does.
-            return FlashTurboPromptRail(acceleration_disabled=_FLASH_TURBO_TOOL_NAME in disabled_tools, config=self._config_cache.get("skill_turbo", {}))
+            return FlashTurboPromptRail(
+                acceleration_disabled=_FLASH_TURBO_TOOL_NAME in disabled_tools,
+                config=self._config_cache.get("skill_turbo", {}),
+            )
         except Exception as exc:
             logger.warning("[FlashAdapter] FlashTurboPromptRail create failed: %s", exc, exc_info=True)
             return None

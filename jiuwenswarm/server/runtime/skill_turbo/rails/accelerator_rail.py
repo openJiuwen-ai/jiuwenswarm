@@ -12,8 +12,12 @@ from openjiuwen.harness.prompts.sections import SectionName
 from openjiuwen.harness.rails import SkillUseRail
 from openjiuwen.harness.rails.skills.skill_lifecycle_events import extract_skill_lifecycle_event, is_root_skill_load
 
-from jiuwenswarm.server.runtime.skill_turbo.accelerator_renderer import START, render_appendix, render_catalog, render_guide
-from jiuwenswarm.server.runtime.skill_turbo.rails.skill_prompt_rail import SkillTurboPromptRail, _build_skill_turbo_guide_text
+from jiuwenswarm.server.runtime.skill_turbo.accelerator_renderer import (
+    START, render_appendix, render_catalog, render_guide,
+)
+from jiuwenswarm.server.runtime.skill_turbo.rails.skill_prompt_rail import (
+    SkillTurboPromptRail, _build_skill_turbo_guide_text,
+)
 
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 
@@ -94,7 +98,10 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
         guide = render_guide(language, batch_enabled=self.config.get('batch_enabled', True),
                              max_batch_steps=self.config.get('max_batch_steps', 8)) if segmented else ''
         if legacy:
-            guide += '\nLegacy rules ONLY for ' + ', '.join(legacy) + '; never apply to declared segment skills:\n' + self._legacy_guide(language, legacy)
+            guide += (
+                '\nLegacy rules ONLY for ' + ', '.join(legacy)
+                + '; never apply to declared segment skills:\n' + self._legacy_guide(language, legacy)
+            )
         # Each model input receives its own card; ability-manager/navigation templates stay generic.
         for i, card in enumerate(tools):
             if card.name == 'skill_acceleration_exec':
@@ -105,10 +112,15 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
                 if isinstance(schema, dict) and not self.config.get('batch_enabled', True):
                     schema.get('properties', {}).pop('accelerators', None)
                     schema.get('properties', {}).pop('auto_batch', None)
-                local.description = (('当前内部支持：' if language == 'cn' else 'Currently supported: ') + '、'.join(sorted(snapshot.entries)) + '\n' + guide + '\n' + index) if guide else 'No visible accelerators.'
+                local.description = (
+                    ('当前内部支持：' if language == 'cn' else 'Currently supported: ')
+                    + '、'.join(sorted(snapshot.entries)) + '\n' + guide + '\n' + index
+                ) if guide else 'No visible accelerators.'
                 tools[i] = local
         if guide:
-            builder.add_section(PromptSection(name='skill_turbo_guide', content={language: guide}, priority=guide_priority))
+            builder.add_section(PromptSection(
+                name='skill_turbo_guide', content={language: guide}, priority=guide_priority,
+            ))
         if index and self.config.get('catalog_enabled', True) and builder.has_section(SectionName.SKILLS):
             builder.add_section(PromptSection(name='skill_accelerators', content={language: index}, priority=41))
 
@@ -146,7 +158,6 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
         from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
         from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import get_current_request_metadata
         from jiuwenswarm.agents.harness.common.rails.task_execution_rail import get_current_task_id
-        from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
         metadata = get_current_request_metadata() or {}
         workspace = metadata.get('output_dir')
         if not workspace or ctx.session is None:

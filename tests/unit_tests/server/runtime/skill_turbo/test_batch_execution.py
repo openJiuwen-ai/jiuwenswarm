@@ -203,7 +203,17 @@ async def test_review_combination_without_a_card(batch_fixture, continue_after, 
     assert result['stop_reason'] == ('completed' if expected else 'review_checkpoint')
 
 
-async def test_pause_resume_skips_completed_prefix_and_leaf(batch_fixture):
+async def test_pause_resume_skips_completed_prefix_and_leaf(batch_fixture, monkeypatch):
+    child_type = type(batch_fixture.new())
+    original = child_type.run_accelerator_stream
+    resumed_steps = []
+
+    async def run_child(self, **kwargs):
+        resumed_steps.append((kwargs['accelerator'], kwargs.get('resume_ctx')))
+        async for chunk in original(self, **kwargs):
+            yield chunk
+
+    monkeypatch.setattr(child_type, 'run_accelerator_stream', run_child)
     items = [{'id':'prep'}, {'id':'outline','params':{'pause':True}}, {'id':'generate'}]
     with pytest.raises(AbortError):
         await batch_fixture.run(items)
@@ -211,10 +221,12 @@ async def test_pause_resume_skips_completed_prefix_and_leaf(batch_fixture):
     assert checkpoint['segment']['batch']['cursor'] == 1
     assert checkpoint['resume_in_flight'] is None
     assert batch_fixture.calls['prep'] == 1 and not batch_fixture.calls['generate']
+    resumed_steps.clear()
     result, _ = await batch_fixture.run(items, resume_ctx=checkpoint, user_input={'Review outline?':'yes'})
     assert result['status'] == 'ok', result
     assert batch_fixture.calls['prep'] == 1 and batch_fixture.calls['leaf:outline'] == 1
     assert batch_fixture.calls['outline'] == batch_fixture.calls['generate'] == 1
+    assert resumed_steps == [('outline', checkpoint), ('generate', None)]
     assert await batch_fixture.state() is None
 
 
@@ -435,6 +447,49 @@ async def test_batch_switch_and_cost_warning(batch_fixture):
     assert disabled['status'] == 'blocked' and not batch_fixture.calls
     good, _ = await batch_fixture.run(config={'max_batch_p50_seconds':0})
     assert good['status'] == 'ok' and any(w['code'] == 'batch_cost_budget_exceeded' for w in good['warnings']), good
+
+
+@pytest.mark.parametrize('field,invalid,error', [
+    ('version', True, 'batch_control_corrupt'),
+    ('manifest_version', 1.0, 'batch_control_corrupt'),
+    ('cursor', True, 'batch_cursor_invalid'),
+    ('partial', 1, 'batch_state_invalid'),
+    ('ledger_persisted', 'false', 'batch_state_invalid'),
+    ('ledger.revision', True, 'batch_ledger_or_results_corrupt'),
+    ('ledger.updated_at', False, 'batch_ledger_or_results_corrupt'),
+    ('ledger.facts_provenance.prep_fact.verified', 1, 'batch_ledger_or_results_corrupt'),
+])
+async def test_resume_rejects_wrong_types_with_valid_fingerprint(batch_fixture, field, invalid, error):
+    from jiuwenswarm.server.runtime.skill_turbo.batch import _resume_state
+    from jiuwenswarm.server.runtime.skill_turbo.segment_context import data_fingerprint
+    from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import SegmentInputError
+
+    items = [{'id': 'prep'}, {'id': 'outline', 'params': {'pause': True}}, {'id': 'generate'}]
+    with pytest.raises(AbortError):
+        await batch_fixture.run(items)
+    checkpoint = await batch_fixture.state()
+    state = checkpoint['segment']['batch']
+    parent = state
+    parts = field.split('.')
+    for key in parts[:-1]:
+        parent = parent[key]
+    parent[parts[-1]] = invalid
+    state.pop('fingerprint')
+    state['fingerprint'] = data_fingerprint(state)
+    before = batch_fixture.calls.copy()
+    with pytest.raises(SegmentInputError, match=error):
+        _resume_state(checkpoint, state['signature'])
+    assert batch_fixture.calls == before
+
+
+@pytest.mark.parametrize('limit', [True, False, 1.0, '8'])
+@pytest.mark.parametrize('auto_batch', [False, True])
+async def test_batch_limit_rejects_booleans_and_non_integers(batch_fixture, limit, auto_batch):
+    result, _ = await batch_fixture.run(
+        auto_batch=auto_batch, accelerator='prep' if auto_batch else '', config={'max_batch_steps': limit},
+    )
+    assert result['status'] == 'invalid_args' and result['error'] == 'invalid_batch_limit'
+    assert not batch_fixture.calls
 
 async def test_identical_inner_tool_arguments_in_different_steps_get_distinct_call_ids(batch_fixture):
     for spec in batch_fixture.specs:

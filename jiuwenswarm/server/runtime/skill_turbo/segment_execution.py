@@ -307,7 +307,7 @@ async def run_segment_stream(
             checked['warnings'] = warnings + checked['warnings']
             if spec.hitl.review_when_param is not None:
                 review_value = (context.outputs or actual_inputs).get(spec.hitl.review_when_param, False)
-                if type(review_value) is not bool:
+                if not isinstance(review_value, bool):
                     raise SegmentInputError('failed', 'review_condition_must_be_boolean')
                 checked['review_required'] = review_value
             checked['params'] = copy.deepcopy(params or {})
