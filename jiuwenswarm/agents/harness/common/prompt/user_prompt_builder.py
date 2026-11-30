@@ -29,6 +29,7 @@ _VISION_INLINE_IMAGE_MIME_TYPES = frozenset({
 })
 _MAX_VISION_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 _MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR = "_jiuwenswarm_multimodal_image_window_mutator"
+_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY = "jiuwenswarm_multimodal_image_files"
 _CURRENT_MULTIMODAL_IMAGE_FILES: ContextVar[tuple[dict[str, Any], ...]] = ContextVar(
     "jiuwenswarm_current_multimodal_image_files",
     default=(),
@@ -204,7 +205,11 @@ def prepare_image_tool_inputs(
     line naming the route taken is emitted here, not during extraction.
     """
     language = resolve_language(language)
-    if enable_read_image_multimodal and steer_image_tool is None:
+    native = enable_read_image_multimodal and steer_image_tool is None
+    inputs = _with_multimodal_image_run_context(
+        inputs, inputs.get("_multimodal_image_files", []) if native else [],
+    )
+    if native:
         pending = inputs.get("_multimodal_image_files")
         if isinstance(pending, list) and pending:
             logger.info(
@@ -319,6 +324,43 @@ def prepare_image_tool_inputs(
             len(media_items),
         )
     return updated
+
+
+def _with_multimodal_image_run_context(
+    inputs: dict[str, Any], image_files: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Carry a turn's image snapshot through the SDK's persistent task queue."""
+    from dataclasses import fields
+
+    from openjiuwen.core.common.run_context import normalize_run_context
+
+    run = dict(inputs.get("run") or {})
+    original = normalize_run_context(run.get("context"))
+    context = (
+        {item.name: getattr(original, item.name) for item in fields(original)}
+        if original is not None else {}
+    )
+    extra = dict(context.get("extra") or {})
+    # An explicit empty snapshot also prevents a later text-only turn from
+    # inheriting images through a task's older ContextVar or window mutator.
+    extra[_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY] = _normalize_image_files(image_files)
+    context["extra"] = extra
+    run["context"] = context
+    return {**inputs, "run": run}
+
+
+def multimodal_image_files_for_context(ctx: Any) -> list[dict[str, Any]]:
+    """Read invocation resources on both the outer Agent and inner ReAct call."""
+    inputs = getattr(ctx, "inputs", None)
+    callback_extra = getattr(ctx, "extra", None)
+    bridged = callback_extra.get("run_context") if isinstance(callback_extra, dict) else None
+    for context in (getattr(inputs, "run_context", None), bridged):
+        extra = context.get("extra") if isinstance(context, dict) else getattr(context, "extra", None)
+        if isinstance(extra, dict) and _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY in extra:
+            images = extra[_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY]
+            return _normalize_image_files(images if isinstance(images, list) else [])
+    # In-process callers such as Team keep their existing context binding.
+    return current_multimodal_image_files()
 
 
 def set_current_multimodal_image_files(image_files: list[dict[str, Any]]) -> Any:
