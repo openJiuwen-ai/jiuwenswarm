@@ -1145,6 +1145,98 @@ def _is_team_relevant(item: dict[str, Any]) -> bool:
     return False
 
 
+_TEAM_MESSAGE_TRUNCATION_LEN = 512
+_TEAM_MESSAGE_TRUNCATION_SUFFIX = "…"
+_TEAM_MESSAGE_DOUBLE_WRITE_WINDOW_SECONDS = 5.0
+
+
+def _team_message_identity(item: dict[str, Any]) -> tuple[str, str, str, str]:
+    """team.message 记录的语义身份：type + from + to + 正文前 512 字。
+
+    历史里曾同时存在两份同一事件：team_helpers 专用写者截断 512 + `…`，
+    interface 通用写者保存全文。截断形态先还原成前 512 字再比较，才能
+    把两份识别为同一事件。
+    """
+    inner = item.get("event")
+    if not isinstance(inner, dict):
+        inner = {}
+    msg_type = str(inner.get("type") or item.get("type") or "").strip()
+    from_member = str(
+        inner.get("from_member") or item.get("from_member") or ""
+    ).strip()
+    to_member = str(inner.get("to_member") or item.get("to_member") or "").strip()
+    content = inner.get("content")
+    if not isinstance(content, str):
+        content = item.get("content")
+    if not isinstance(content, str):
+        content = ""
+    if (
+            len(content) == _TEAM_MESSAGE_TRUNCATION_LEN + 1
+            and content.endswith(_TEAM_MESSAGE_TRUNCATION_SUFFIX)
+    ):
+        content = content[:_TEAM_MESSAGE_TRUNCATION_LEN]
+    return msg_type, from_member, to_member, content[:_TEAM_MESSAGE_TRUNCATION_LEN]
+
+
+def _is_dedicated_team_message(item: dict[str, Any]) -> bool:
+    """专用写者写入的记录（request_id 以 team.message- 开头）。"""
+    request_id = item.get("request_id")
+    return isinstance(request_id, str) and request_id.startswith("team.message-")
+
+
+def _dedupe_double_written_team_messages(
+        records: list[dict[str, Any]],
+        *,
+        session_id: str,
+) -> list[dict[str, Any]]:
+    """收敛 team.message 双写历史：同一事件优先保留通用写者的全文记录。"""
+    generic_by_key: dict[tuple[str, str, str, str], list[int]] = {}
+    dedicated: list[tuple[int, tuple[str, str, str, str]]] = []
+    for index, item in enumerate(records):
+        if not isinstance(item, dict) or item.get("event_type") != "team.message":
+            continue
+        key = _team_message_identity(item)
+        if _is_dedicated_team_message(item):
+            dedicated.append((index, key))
+        else:
+            generic_by_key.setdefault(key, []).append(index)
+    if not dedicated:
+        return records
+
+    drop: set[int] = set()
+    for index, key in dedicated:
+        candidates = generic_by_key.get(key)
+        if not candidates:
+            continue
+        record_ts = records[index].get("timestamp")
+        best = candidates[0]
+        best_delta = float("inf")
+        if isinstance(record_ts, (int, float)):
+            for candidate in candidates:
+                other_ts = records[candidate].get("timestamp")
+                delta = (
+                    abs(float(other_ts) - float(record_ts))
+                    if isinstance(other_ts, (int, float))
+                    else float("inf")
+                )
+                if delta < best_delta:
+                    best = candidate
+                    best_delta = delta
+            if best_delta > _TEAM_MESSAGE_DOUBLE_WRITE_WINDOW_SECONDS:
+                continue
+        drop.add(index)
+        candidates.remove(best)
+
+    if not drop:
+        return records
+    logger.debug(
+        "[team.history] dedupe double-written team.message: session_id=%s dropped=%d",
+        session_id,
+        len(drop),
+    )
+    return [item for index, item in enumerate(records) if index not in drop]
+
+
 def read_team_history_records(session_id: str) -> list[dict[str, Any]]:
     """读取指定会话的历史记录，仅返回 team 模式相关的记录。"""
     fpath = get_read_history_path(session_id)
@@ -1164,7 +1256,10 @@ def read_team_history_records(session_id: str) -> list[dict[str, Any]]:
                 fpath.stat().st_size,
             )
 
-    return [item for item in all_records if isinstance(item, dict) and _is_team_relevant(item)]
+    team_records = [
+        item for item in all_records if isinstance(item, dict) and _is_team_relevant(item)
+    ]
+    return _dedupe_double_written_team_messages(team_records, session_id=session_id)
 
 
 def _read_history_by_path(path: Path) -> list[dict[str, Any]]:

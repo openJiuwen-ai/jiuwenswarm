@@ -214,5 +214,108 @@ def test_is_member_relevant_bystander_teammate_output_only_for_self():
     assert session_history._is_member_relevant(item, "reviewer-1") is False
 
 
+def _team_message_record(
+        *,
+        from_member: str,
+        content: str,
+        request_id: str,
+        timestamp: float,
+) -> dict[str, Any]:
+    return {
+        "event_type": "team.message",
+        "request_id": request_id,
+        "timestamp": timestamp,
+        "event": {
+            "type": "team.message.p2p",
+            "from_member": from_member,
+            "to_member": "reviewer-2",
+            "content": content,
+        },
+    }
+
+
+def test_dedupe_double_written_team_message_keeps_full_generic_copy():
+    """存量双写：通用全文 + 专用截断 → 只保留全文的一条。"""
+    full = "x" * 600
+    records = [
+        _team_message_record(
+            from_member="reviewer-1",
+            content=full,
+            request_id="rid-1",
+            timestamp=100.0,
+        ),
+        _team_message_record(
+            from_member="reviewer-1",
+            content=full[:512] + "…",
+            request_id="team.message-reviewer-1-p2p-100000",
+            timestamp=100.01,
+        ),
+    ]
+
+    deduped = session_history._dedupe_double_written_team_messages(
+        records, session_id="s1"
+    )
+
+    assert len(deduped) == 1
+    assert deduped[0]["event"]["content"] == full
+
+
+def test_dedupe_double_written_team_message_keeps_dedicated_when_generic_missing():
+    """通用写者漏写时，专用记录不能丢（否则历史整条消失）。"""
+    records = [
+        _team_message_record(
+            from_member="reviewer-1",
+            content="x" * 600,
+            request_id="team.message-reviewer-1-p2p-100000",
+            timestamp=100.0,
+        ),
+    ]
+
+    deduped = session_history._dedupe_double_written_team_messages(
+        records, session_id="s1"
+    )
+
+    assert deduped == records
+
+
+def test_dedupe_double_written_team_message_preserves_two_distinct_events():
+    """两条同前缀但确属不同事件：各自配对，保留两条全文，不合并成一条。"""
+    first = "a" * 600
+    second = "a" * 512 + "b" * 88
+    records = [
+        _team_message_record(
+            from_member="reviewer-1",
+            content=first,
+            request_id="rid-1",
+            timestamp=100.0,
+        ),
+        _team_message_record(
+            from_member="reviewer-1",
+            content=first[:512] + "…",
+            request_id="team.message-reviewer-1-p2p-100000",
+            timestamp=100.01,
+        ),
+        _team_message_record(
+            from_member="reviewer-1",
+            content=second,
+            request_id="rid-2",
+            timestamp=200.0,
+        ),
+        _team_message_record(
+            from_member="reviewer-1",
+            content=second[:512] + "…",
+            request_id="team.message-reviewer-1-p2p-200000",
+            timestamp=200.01,
+        ),
+    ]
+
+    deduped = session_history._dedupe_double_written_team_messages(
+        records, session_id="s1"
+    )
+
+    assert len(deduped) == 2
+    assert [item["event"]["content"] for item in deduped] == [first, second]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
