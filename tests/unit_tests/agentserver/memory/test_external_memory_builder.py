@@ -6,9 +6,10 @@ Covers the dispatch table in build_external_memory_rail() by stubbing the
 agent-core provider / rail classes via sys.modules before import.
 """
 
+import asyncio
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -626,6 +627,34 @@ def test_officeace_pc_dispatch_when_deployment_pc(monkeypatch):
     assert emb.build_external_memory_rail(cfg) is not None
     # pc provider does NOT receive space_id (only base_url/api_key/actor_id)
     assert "space_id" not in _FakeAgentArtsProvider.last_init_kwargs
+
+
+@pytest.mark.parametrize("status", ["ok", "empty_or_fallback", "cancelled"])
+async def test_officeace_pc_prefetch_timing_is_content_free(monkeypatch, status):
+    monkeypatch.setenv("OFFICE_ACE_DEPLOYMENT", "pc")
+    monkeypatch.setattr(emb, "get_perf_summary_config", lambda: SimpleNamespace(timing_logs_enabled=True))
+    monkeypatch.setattr(emb, "get_request_context", lambda **_: {"request_id": "req-1"})
+    seen = []
+    monkeypatch.setattr(emb, "emit_timing", lambda event, ms, **fields: seen.append((event, ms, fields)))
+
+    async def prefetch(self, query, **kwargs):
+        assert query == "private query"
+        if status == "cancelled":
+            raise asyncio.CancelledError
+        return "private result" if status == "ok" else ""
+
+    monkeypatch.setattr(_FakeAgentArtsProvider, "prefetch", prefetch, raising=False)
+    rail = emb.build_external_memory_rail(_officeace_cfg({"api_key": "secret"}), session_id="sid-1")
+    if status == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await rail.provider.prefetch("private query")
+    else:
+        result = await rail.provider.prefetch("private query")
+        assert result == ("private result" if status == "ok" else "")
+    [(event, ms, fields)] = seen
+    assert event == "agent.memory.recall" and ms >= 0
+    assert fields["rid"] == "req-1" and fields["sid"] == "sid-1" and fields["status"] == status
+    assert "private" not in str(seen) and "secret" not in str(seen)
 
 
 def test_officeace_pc_dispatch_when_deployment_unset(monkeypatch):
