@@ -14,13 +14,23 @@ export function isSuppressedOutput(record: Record<string, unknown>): boolean {
   return record.output_suppressed === true;
 }
 
-/** Replayed output before a restored completion must not create a second stream or alter a newer one. */
+/**
+ * Replayed output before a restored completion must not create a second stream or alter a newer one.
+ *
+ * Replay frames are normally flagged (`runtime_event.replayed`), but a Gateway routing replay can
+ * resend buffered frames verbatim after a reconnect or reload. When the restored history already
+ * holds a completed answer for the same request at or beyond this sequence, applying the frame again
+ * would duplicate the answer, so a sequence already covered by the restored output is dropped even
+ * without the marker. Phase/timestamp matching stays marker-gated: the same phase may legitimately
+ * continue with live output that is newer than the restored answer.
+ */
 export function isRestoredOutputReplay(messages: readonly Message[], payload: Record<string, unknown>): boolean {
-  const marker = payload.runtime_event as Record<string, unknown> | undefined;
-  if (marker?.replayed !== true || typeof payload.output_phase_id !== 'string') return false;
+  if (typeof payload.output_phase_id !== 'string') return false;
   const order = readOutputOrder(payload);
   const timestamp = parseTimestampToMs(payload.timestamp);
   if (!order) return false;
+  const marker = payload.runtime_event as Record<string, unknown> | undefined;
+  const markedReplay = marker?.replayed === true;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (
@@ -29,7 +39,11 @@ export function isRestoredOutputReplay(messages: readonly Message[], payload: Re
       typeof message.outputReplayUntil === 'number' &&
       (
         order.sequence <= message.outputOrder.sequence ||
-        (message.outputPhaseId === payload.output_phase_id && timestamp <= message.outputReplayUntil)
+        (
+          markedReplay &&
+          message.outputPhaseId === payload.output_phase_id &&
+          timestamp <= message.outputReplayUntil
+        )
       )
     ) {
       return true;
