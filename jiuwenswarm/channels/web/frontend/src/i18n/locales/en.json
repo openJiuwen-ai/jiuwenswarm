@@ -2818,6 +2818,8 @@
     },
     "contextCompressionCancelled": "Context compression cancelled; it will be re-evaluated on the next request",
     "contextCompressionPaused": "Context compression paused; it will be re-evaluated when the task resumes",
+    "contextCompressionFailed": "Context compression failed; it will be re-evaluated on the next request",
+    "contextCompressionBusy": "Context compression is already in progress; please wait",
     "historyPager": {
       "loadedOfTotal": "Loaded {{loaded}} / {{total}} pages",
       "loadingMore": "Loading...",

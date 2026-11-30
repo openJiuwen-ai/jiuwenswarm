@@ -14,7 +14,11 @@ import { MarkdownMessageBody } from '../ChatPanel/MessageItem';
 import { parseTeamEventMessage, type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember, isUserMember } from '../../utils/teamMemberAvatar';
-import { contextCompressionElapsedText, contextCompressionRunningText } from '../../utils/contextCompression';
+import {
+  contextCompressionElapsedText,
+  contextCompressionRunningText,
+  contextCompressionTerminalText,
+} from '../../utils/contextCompression';
 import { useContextCompressionElapsed } from '../../hooks/useCompressionElapsed';
 import { getSkillAvatar } from '../../utils/skillAvatar';
 import teamIcon from '../../assets/team.svg';
@@ -982,7 +986,9 @@ function TeamMemberContextCompressionBar({
         </span>
         {runtime?.summary && !isComplete && (
           <span className={activityClassName} data-testid="team-area-context-compression-activity">
-            {isRunning ? contextCompressionRunningText(t, runtime?.processor, runtime.summary) : runtime.summary}
+            {isRunning
+              ? contextCompressionRunningText(t, runtime?.processor, runtime.summary)
+              : contextCompressionTerminalText(t, runtime?.status, runtime?.reason) ?? runtime.summary}
           </span>
         )}
         {isRunning && runningElapsedSeconds !== undefined && (

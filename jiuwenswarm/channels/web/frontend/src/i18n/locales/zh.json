@@ -2818,6 +2818,8 @@
     },
     "contextCompressionCancelled": "上下文压缩已取消，将在下次请求时重新评估",
     "contextCompressionPaused": "上下文压缩已暂停，恢复任务后将重新评估",
+    "contextCompressionFailed": "上下文压缩失败，将在下次请求时重新评估",
+    "contextCompressionBusy": "上下文压缩已在进行中，请稍候",
     "historyPager": {
       "loadedOfTotal": "历史已加载 {{loaded}} / {{total}} 页",
       "loadingMore": "加载中…",
