@@ -69,30 +69,50 @@ async def test_model_retry_logs_each_attempt_remaining_in_same_iteration(timings
 async def test_parallel_tools_retry_and_request_end(timings):
     rows, perf, rail = timings
 
-    def tool(call_id):
+    def tool(call_id, retry_attempt=0, iteration=2):
         call = SimpleNamespace(id=call_id, name="memory", arguments={"mode": "search", "query": "private-query"})
-        inputs = SimpleNamespace(tool_call=call, tool_result="private-result", react_iteration=2)
-        return SimpleNamespace(inputs=inputs, extra={}, retry_attempt=0)
+        inputs = SimpleNamespace(tool_call=call, tool_result="private-result", react_iteration=iteration)
+        return SimpleNamespace(inputs=inputs, extra={}, retry_attempt=retry_attempt)
 
     async def fails_then_retries():
-        ctx = tool("t1")
-        await rail.before_tool_call(ctx)
+        first = tool("t1")
+        retry = tool("t1", retry_attempt=1)
+        await rail.before_tool_call(first)
         await asyncio.sleep(0)
-        await rail.on_tool_exception(ctx)
-        await rail.after_tool_call(ctx)
-        ctx.retry_attempt = 1
-        await rail.before_tool_call(ctx)
-        await rail.after_tool_call(ctx)
+        await rail.on_tool_exception(tool("t1"))
+        await rail.after_tool_call(tool("t1"))
+        await rail.before_tool_call(retry)
+        await rail.after_tool_call(tool("t1", retry_attempt=1))
 
-    await asyncio.gather(fails_then_retries(), rail.before_tool_call(tool("t2")))
+    await asyncio.gather(fails_then_retries(), rail.before_tool_call(tool("t1", iteration=3)))
     perf.finalize_request("req-1", status="cancelled")
     perf.finalize_request("req-1", status="cancelled")
-    assert [(row["tool_call_id"], row["attempt"], row["status"]) for row in rows] == [
-        ("t1", 1, "error"), ("t1", 2, "ok"), ("t2", 1, "cancelled"),
+    assert [(row["tool_call_id"], row["iteration"], row["attempt"], row["status"]) for row in rows] == [
+        ("t1", 2, 1, "error"), ("t1", 2, 2, "ok"), ("t1", 3, 1, "cancelled"),
     ]
     assert rows[-1]["timing_end"] == "request_end"
-    assert all(row["iteration"] == 2 and row["tool_category"] == "memory_recall" for row in rows)
+    assert all(row["tool_category"] == "memory_recall" for row in rows)
     assert "private-" not in str(rows)
+
+
+@pytest.mark.asyncio
+async def test_parallel_tools_without_call_ids_have_independent_timings(timings):
+    rows, perf, rail = timings
+    shared_extra = {}
+
+    def tool():
+        call = SimpleNamespace(id="", name="tool", arguments={})
+        inputs = SimpleNamespace(tool_call=call, tool_result="ok", react_iteration=2)
+        return SimpleNamespace(inputs=inputs, extra=shared_extra, retry_attempt=0)
+
+    running, cancelled = tool(), tool()
+    await rail.before_tool_call(running)
+    await rail.before_tool_call(cancelled)
+    await rail.after_tool_call(running)
+    perf.finalize_request("req-1", status="cancelled")
+
+    assert [row["status"] for row in rows] == ["ok", "cancelled"]
+    assert rows[0]["tool_call_id"] != rows[1]["tool_call_id"]
 
 
 def test_disabled_or_failing_logger_cannot_break_call(timings, monkeypatch):

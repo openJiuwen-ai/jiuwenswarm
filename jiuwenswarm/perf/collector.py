@@ -12,7 +12,7 @@ from jiuwenswarm.perf.config import get_perf_summary_config
 from jiuwenswarm.perf.events import LlmPerfEvent, TaskPerfEvent, ToolPerfEvent
 from jiuwenswarm.perf.writer import append_request_summary
 from jiuwenswarm.perf.guard import run_perf_safe
-from jiuwenswarm.perf.timing_log import CallTiming, emit_timing
+from jiuwenswarm.perf.timing_log import CallTiming, CallTimingKey, emit_timing
 
 
 def _normalize_tenant_scope_id(value: str | None, *, default: str = "default") -> str:
@@ -111,7 +111,7 @@ class PerfCollector:
         acc.record_llm(event)
 
     def begin_call_timing(
-        self, rid: str, event: str, key: str | int, started_at: float,
+        self, rid: str, event: str, key: CallTimingKey, started_at: float,
         **fields: str | int | float,
     ) -> None:
         with self._lock:
@@ -122,7 +122,7 @@ class PerfCollector:
                 acc.pending_timings = {}
             acc.pending_timings[(event, key)] = CallTiming(started_at, fields)
 
-    def finish_call_timing(self, rid: str, event: str, key: str | int, status: str) -> None:
+    def finish_call_timing(self, rid: str, event: str, key: CallTimingKey, status: str) -> None:
         ended_at = time.monotonic()
         with self._lock:
             acc = self._accumulators.get(rid)

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from jiuwenswarm.perf.config import get_perf_summary_config
 
 logger = logging.getLogger("jiuwenswarm.server.timing")
+CallTimingKey = str | int | tuple[str, int, int, str]
 
 
 @dataclass
