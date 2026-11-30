@@ -3114,6 +3114,15 @@ class AgentRuntime:
         lookup = getattr(manager, "get_agent_for_session_nowait", None)
         agent = lookup(owner_channel, request.session_id) if callable(lookup) else None
         if agent is None:
+            # 竞态窗口：首轮请求在受理时已登记 coordinator 轮次快照（否则不会进入
+            # 本补充输入分支），而 agent 适配器要等 session_assembler 装配完成后
+            # 才注册（冷启动实测 2~10s）。第二条补充输入落在该窗口内时不得按
+            # 「无 active agent」误杀——有界等待其上线（#6860 同族窗口）。
+            deadline = time.monotonic() + 20.0  # adapter 冷启动上限保护
+            while agent is None and time.monotonic() < deadline:
+                await asyncio.sleep(0.2)
+                agent = lookup(owner_channel, request.session_id) if callable(lookup) else None
+        if agent is None:
             raise SessionInputRejectedError(f"session has no active agent: {request.session_id}")
         deliver = getattr(agent, "deliver_session_input", None)
         if not callable(deliver):
