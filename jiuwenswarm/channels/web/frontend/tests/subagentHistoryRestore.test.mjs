@@ -221,6 +221,21 @@ for (const nested of [false, true]) {
   }
 }
 
+test('history omits CUA authorization and preserves clarification and plan approval', () => {
+  const records = [
+    ['cua', 'confirm_interrupt', 'allow_once'],
+    ['plan', 'confirm_interrupt', 'approve'],
+    ['clarification', 'ask_user_interrupt', 'allow_once'],
+  ].map(([id, source, value], index) => ({
+    id, role: 'assistant', event_type: 'chat.ask_user_question', request_id: id,
+    timestamp: 1792553400001 + index,
+    source,
+    questions: [{ header: id, question: id, options: [{ label: value, value }] }],
+  }));
+  const messages = parseHistoryJsonFileToPreviewMessages(records, sessionId);
+  assert.deepEqual(messages.map(message => message.id).sort(), ['qa-summary-hist-clarification', 'qa-summary-hist-plan']);
+});
+
 for (const source of [undefined, 'unknown_interrupt', ' permission_interrupt', 'ask_user_interrupt']) {
   test(`permission history preserves genuine and compatible questions in a mixed turn (${source})`, () => {
     const records = [

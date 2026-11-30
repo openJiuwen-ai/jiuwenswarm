@@ -2694,7 +2694,7 @@ class JiuWenSwarmDeepAdapter:
         # at module import) so importing this adapter has no global side
         # effects; idempotent, and guaranteed to run before any
         # DeepAgent/TaskTool is created below.
-        apply_task_tool_event_patch()
+        apply_task_tool_event_patch(self._persist_task_tool_roster_history)
         apply_mcp_dynamic_token_patch()
         self._instance: DeepAgent | None = None
         self._process_cli_run_options = None
@@ -24255,6 +24255,11 @@ class JiuWenSwarmDeepAdapter:
         )
 
     @staticmethod
+    def _persist_task_tool_roster_history(projection: dict[str, Any]) -> None:
+        web_payload = JiuWenSwarmDeepAdapter._project_subagent_updated_for_web(projection)
+        JiuWenSwarmDeepAdapter._persist_subagent_roster_history(projection, web_payload)
+
+    @staticmethod
     def _persist_subagent_roster_history(projection: dict, web_payload: dict) -> None:
         parent_session_id = str(projection.get("parent_session_id") or "").strip()
         subagent_id = str(projection.get("subagent_id") or "").strip()
@@ -24541,7 +24546,8 @@ class JiuWenSwarmDeepAdapter:
                     if not isinstance(projection, dict):
                         return None
                     web_payload = JiuWenSwarmDeepAdapter._project_subagent_updated_for_web(projection)
-                    JiuWenSwarmDeepAdapter._persist_subagent_roster_history(projection, web_payload)
+                    if not web_payload.pop("_history_persisted", False):
+                        JiuWenSwarmDeepAdapter._persist_subagent_roster_history(projection, web_payload)
                     return web_payload
 
                 if chunk_type == SUBAGENT_MESSAGE_EVENT_TYPE:
