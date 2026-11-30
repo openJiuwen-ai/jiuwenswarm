@@ -110,6 +110,8 @@ When a tool call involves **paths outside the agent workspace**, `ExternalDirect
 
 Configuring `approval_overrides` without `external_directory` may still result in `ask` on the external-directory dimension; they are commonly used together.
 
+**Two accesses the path guard does not ask about.** A read of a file under a folder of the agent's loaded skills (the folders the skill rail lists), and a write to `/dev/null` (such as `ls 2>/dev/null`). Each is exempt only when the path guard would ask because no path rule matched it and it fell back to `file_guard.defaults`. A rule in `file_guard.paths` (such as `**/.env*` or `**/.ssh/**`) and every `deny` keep their answer, and so do writes and executions under a skill folder. Paths are resolved first, so `..` and a symbolic link that leaves a skill folder are not exempt. Manual and Smart (auto) modes behave the same.
+
 ---
 
 ## 5. `approval_overrides` (User "Always Allow" Persistence)

@@ -128,10 +128,10 @@ async def test_new_turn_rejects_an_output_lease_it_cannot_claim():
     adapter = _adapter(core)
     owner = await core.attach_output()
     try:
-        with pytest.raises(RuntimeError, match="未执行"):
-            await adapter._attach_and_send_inputs(
-                _request(channel_id="web"), {"query": "next"}, send_without_output=False
-            )
+        stream, dispatched = await adapter._attach_and_send_inputs(
+            _request(channel_id="web"), {"query": "next"}, send_without_output=False
+        )
+        assert stream is None and not dispatched
         assert not core.sent
     finally:
         await owner.close(abort_active_round=False)

@@ -118,9 +118,11 @@ npm run dev
 
 ### 启动后端
 
+后端由 `jiuwenswarm-app` 编排启动（AgentServer + Gateway）。Gateway 在 `WEB_PORT`（默认 `19000`）提供 `/api` 与 `/ws` 接口，即上文 vite 代理指向的后端地址。
+
 ```bash
-cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+# 在仓库根目录执行（不要 cd 进 jiuwenswarm 子目录）
+uv run jiuwenswarm-app
 ```
 
 ## 后端 API 要求
@@ -212,7 +214,7 @@ PORT=19000 python -m jiuwenswarm.api.app
 
 `npm run dev` 时，前端会把 `/ws` 的请求与响应写入本地日志文件，用于排查通信问题：
 
-- 日志文件：`jiuwenswarm/channels/web/frontend/logs/ws-dev.log`
+- 日志文件：`~/.jiuwenswarm/profile/agent/.logs/ws-dev.log`
 - 每行一条 JSON（JSONL）
 - 记录方向：
   - `payload.direction = "outgoing"`：前端发送的 `req`

@@ -12,7 +12,7 @@ files: [jiuwenswarm/common/builtin_skills.py, jiuwenswarm/common/utils.py, jiuwe
 
 ## 入口与资源
 
-包内默认内置技能统一注册为 `workswarm-builtin`，36 个能力位于其 `references/capabilities/<name>/`，由 `references/catalog.md` 导航。模型以文件读取方式按需加载，子技能的脚本和相对资源按子目录解析。用户、项目、在线市场与 MCP 技能保持各自发现语义。
+包内默认内置技能统一注册为 `workswarm-builtin`，37 个能力位于其 `references/capabilities/<name>/`，由 `references/catalog.md` 导航。总入口 `description` 按目录顺序列出全部能力的名称与一句话简介（简介取 `references/catalog.md` 的适用任务短句，不超过 24 字），使模型在只看到总入口时也能按名称与用途判断相关性；具体读取方式仍由 `SKILL.md` 正文与 `references/catalog.md` 承担，不额外为点名写专用说明。发布测试校验能力集合、简介长度与描述上限（1800 字符），保持单条注入。模型以文件读取方式按需加载，子技能的脚本和相对资源按子目录解析。用户、项目、在线市场与 MCP 技能保持各自发现语义。
 
 Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫描和 core SkillUseRail 的首个 SKILL.md 边界保证子技能不成为初始独立候选。读取总入口不会读取子技能正文。
 
@@ -35,6 +35,8 @@ Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫�
 `workswarm-app-builder/SKILL.md` 沿用可信旧发行指纹更新。先放入缺失的单角色 AI 接入示例与角色清单规范，再替换旧入口并保留归档。用户修改的入口或与新指南同名的自定义内容保持原样。
 
 禁用选择来自旧 `skill_configs` 或插件 enabled 标志，保留原记录并写入 `builtin_catalog_disabled` 和 `references/migration.md`，由总目录提示词要求模型遵循。子技能禁用在收拢后属于提示词偏好；总目录的整体开关仍用现有机制。
+
+外部 Skill 导入或安装到技能库时，禁止替换已安装的内置总目录，也禁止使用总目录已收录的子 Skill 名称。请求确认覆盖时仍会拒绝，子 Skill 在技能库顶层没有同名目录时也会拒绝。名称使用各入口已有的安装身份，例如 ClawHub 的 slug。总目录冲突根据解析后的安装目标判定。该规则同样适用于技能同步和 SkillPack 需要独立安装的成员。
 
 ## 历史引用与限制
 
