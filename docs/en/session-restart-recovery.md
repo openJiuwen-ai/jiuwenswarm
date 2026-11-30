@@ -10,6 +10,8 @@ Reusing an earlier `HISTORY_RESTORE_LIMIT` requires validating its original hist
 
 Repeated terminal receipts and automatic compression audit rows do not count as later model activity. Real late tool results still stay with their original calls, and genuinely oversized tool groups still reject recovery. Original history is neither rewritten nor truncated.
 
+Context snapshot serialization and fsync, including the recovery hint, stage outside the session directory without holding its lifecycle lock. Publication rechecks the session generation, history file identity and covered history boundary. Normal appends may continue; replacement, truncation, archive or deletion rejects a stale snapshot. The reference in the native checkpoint remains the sole commit authority. For `HISTORY_IO_FAILED` on history reads or commits, internal logs retain the original storage exception and session ID while the public error remains stable.
+
 Cancellation during unarchive registration also marks an already persisted operation failed and wakes recovery. Execution ownership remains held until accepted file operations finish. Failure marking only affects the matching operation_id.
 
 A ready Worker does not prove session recovery. Acceptance also checks old history in new inference, durable new turns, preserved team members and tasks, and process cleanup. Continued session use does not authorize automatic replay of external tool side effects interrupted by a crash.
