@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_10 / input-side-guards |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/path_whitespace_fix.py`（纯函数库）；`.../rails/read_file_validation.py`（纯函数库）；`.../rails/workspace_quota_rail.py`（`WorkspaceQuotaRail` + `check_workspace_command_tool`）。宿主：`.../rails/stream_event_rail.py`（`JiuSwarmStreamEventRail`，挂载点 :47-56 import、:1226-1232 路径修复、:1233-1236 读拦截、:1447-1448 after 归一、:546-593 辅助方法）。装配：`agents/swarm/providers/builtin_rails.py`（`swarm.workspace_quota` :86-91）、`agents/swarm/config_specs.py`（:99 / :149 rail 名单）、`server/runtime/agent_adapter/interface.py`（:1411-1416 附件物化前配额检查） |
-| 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.core.single_agent.rail.base`（`AgentRail` / `AgentCallbackContext` / `ToolCallInputs`；`ctx.mark_tool_skipped()` / `tool_call_skipped(ctx)` 跳过执行约定，旧 `extra["_skip_tool"]` 由跨仓兼容 shim 兜底，见 [[B_10]]）、`openjiuwen.core.foundation.llm.ToolMessage`、`openjiuwen.core.sys_operation.cwd.get_cwd`（相对路径基准）、`openjiuwen.core.runner.callback`（钩子链按 priority **降序**执行——`framework.py:459` / `chain.py:67`） |
+| 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.core.single_agent.rail.base`（`AgentRail` / `AgentCallbackContext` / `ToolCallInputs`；`ctx.mark_tool_skipped()` / `tool_call_skipped(ctx)` 跳过执行约定，旧 `extra["_skip_tool"]` 由跨仓兼容 shim 兜底，见 [B_14](../bugfix/B_14_skip-tool-per-call-marker.md)）、`openjiuwen.core.foundation.llm.ToolMessage`、`openjiuwen.core.sys_operation.cwd.get_cwd`（相对路径基准）、`openjiuwen.core.runner.callback`（钩子链按 priority **降序**执行——`framework.py:459` / `chain.py:67`） |
 | 配额本体（common 域，跨域契约） | `jiuwenswarm/common/workspace/quota.py` —— 归 **common 域 S_07**（`jiuwenswarm/common/docs/specs/S_07_workspace-safety-and-quota.md`），本 spec 只登记薄挂载 |
 | 最近一次修订日期 | 2026-11-28 |
 | 关联 feature | 暂无 |
