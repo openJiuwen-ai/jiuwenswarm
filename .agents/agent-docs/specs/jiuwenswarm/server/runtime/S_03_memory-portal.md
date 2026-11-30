@@ -10,7 +10,7 @@ files: [jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/agents/harness/
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-11-26
+最近一次修订日期：2026-11-30
 
 ## 边界与请求
 
@@ -84,3 +84,20 @@ Portal 的模型配置属于 Memory，Swarm 不另存一套。只读状态、应
 Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integration/test_memory_portal.py、
 前端 tests/memoryPortal.test.mjs。Gateway 复用协议登记与 Web handler 测试夹具。
 设计取舍与边界见 [特性设计](../../../../features/F_20261125_1245_memory-portal-team-migration.md)。
+
+
+## 内置服务的默认模型继承
+
+默认值更新异步排队，不占用 Agent 配置重载的等待链路；同一监听器串行发布，合并尚未执行的连续更新。
+发布成功才缓存同步状态，失败后保留原服务供后续重试。监听器停止后丢弃属于该实例的待处理更新。
+
+个人版内置记忆 HTTP 服务未显式配置模型时，继承 `models.defaults` 中第一条
+`is_default=true` 的配置；没有标记时取第一条。选择名称、地址、凭据与提供方作为一组。
+显式 `sdk.llm`、`sdk.globals.llm_*` 连接配置或 `JIUWEN_MEMORY_*` 连接环境变量优先。
+
+全局模型配置保存后，在 Runtime 的配置重载链路更新运行中的 Memory 默认值，不要求
+重启或先创建会话；会话内选择模型不改变记忆默认值。调用在工作线程执行，保留服务
+生命周期保护，失败只记录异常类型，不阻塞聊天模型配置更新。
+
+Portal 保存的模型覆盖优先于宿主默认值；恢复整组连接后使用最新默认模型。保存覆盖、
+凭据保护及客户端切换由 Memory 负责。独立远端服务仍使用自身的配置，不推送宿主密钥。

@@ -1,6 +1,7 @@
 """The personal edition's local, authenticated Agent Memory HTTP listener."""
 
 import logging
+import os
 import sqlite3
 from collections.abc import Iterable
 from concurrent.futures import Future
@@ -142,6 +143,44 @@ def supports_managed_memory_portal() -> bool:
     return hasattr(HttpServer, "build_personal")
 
 
+def _inherits_default_model(options: dict[str, Any]) -> bool:
+    sdk = options.get("sdk", {})
+    globals_config = sdk.get("globals", {})
+    connection_keys = ("llm_model", "llm_base_url", "llm_api_key")
+    explicit = sdk.get("llm") or any(globals_config.get(key) for key in connection_keys)
+    environment_keys = ("JIUWEN_MEMORY_MODEL", "JIUWEN_MEMORY_BASE_URL", "JIUWEN_MEMORY_API_KEY")
+    return not explicit and not any(os.getenv(key) for key in environment_keys)
+
+
+def _default_model_settings(host_config: dict[str, Any]) -> dict[str, Any]:
+    from jiuwenswarm.agents.harness.common.memory.external_memory_builder import (
+        _jiuwenswarm_llm_creds,
+    )
+
+    model = _jiuwenswarm_llm_creds(host_config)
+    if not all(model.get(key) for key in ("model", "base_url", "api_key")):
+        return {}
+    return {
+        "llm.default.target": model["target"],
+        "llm.default.params.llm_model": model["model"],
+        "llm.default.params.llm_base_url": model["base_url"],
+        "llm.default.params.llm_api_key": model["api_key"],
+    }
+
+
+def _publish_model_defaults(server: Any, settings: dict[str, Any], org: str, user: str) -> bool:
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        _build_security_provider,
+    )
+
+    configuration = getattr(server, "configuration", None)
+    if configuration is None or not hasattr(configuration, "update_defaults"):
+        logger.warning("Installed memory version does not support host model updates")
+        return False
+    result = configuration.update_defaults(settings, security=_build_security_provider(org, user)())
+    return result["applied"]
+
+
 def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Path, key: str) -> Any:
     from jiuwen_memory_entry.http_server.__main__ import HttpServer, load_config
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _agent_default_config
@@ -163,6 +202,11 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
     for name in ("llm", "embedder", "extractor"):
         if name in source:
             _merge_config_dict(sdk, {name: source[name]})
+    inherited = _default_model_settings(host_config) if _inherits_default_model(options) else {}
+    if inherited:
+        sdk["globals"].update({key.rsplit(".", 1)[-1]: value for key, value in inherited.items()
+                               if ".params." in key})
+        sdk["llm"]["default"] = {"target": inherited["llm.default.target"]}
     _validate_sdk_extraction({"sdk": sdk})
     sdk["markdown_store"]["default"]["params"]["root"] = str(root)
     sdk["kv_store"]["default"] = {"target": "sqlite", "params": {"db_path": str(root / "content.sqlite3")}}
@@ -194,6 +238,16 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
     return server
 
 
+def _initial_model_defaults(server: Any, settings: dict[str, Any], org: str, user: str) -> dict[str, Any]:
+    if settings:
+        try:
+            if _publish_model_defaults(server, settings, org, user):
+                return settings
+        except Exception as exc:  # noqa: BLE001 - Keep optional publication isolated and credentials private.
+            logger.warning("Memory initial model publication failed (%s)", type(exc).__name__)
+    return {}
+
+
 @dataclass(frozen=True)
 class _Listener:
     server: Any
@@ -202,6 +256,8 @@ class _Listener:
     api_key: str = field(repr=False)
     identity_org: str
     identity_user: str
+    inherits_model: bool = False
+    model_defaults: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
     def url(self) -> str:
@@ -214,6 +270,10 @@ class ManagedMemoryHttp:
     def __init__(self) -> None:
         self._lock = Lock()
         self._revocation_lock = Lock()
+        self._model_lock = Lock()
+        self._model_queue_lock = Lock()
+        self._pending_model: tuple[_Listener, dict[str, Any]] | None = None
+        self._model_worker: Thread | None = None
         self._listener: _Listener | None = None
         self._starting: Future[None] | None = None
         self._closing: Future[None] | None = None
@@ -244,6 +304,61 @@ class ManagedMemoryHttp:
         if listener is None or not listener.thread.is_alive():
             return None
         return _collective_owner(listener.identity_org, listener.identity_user)
+
+    def schedule_default_model(self, host_config: dict[str, Any]) -> None:
+        """Coalesce pending updates without waiting for Memory during chat reload."""
+        settings = _default_model_settings(host_config)
+        listener = self._listener
+        if not settings or listener is None or not listener.inherits_model:
+            return
+        with self._model_queue_lock:
+            self._pending_model = (listener, settings)
+            if self._model_worker is None:
+                self._model_worker = Thread(target=self._drain_model_updates,
+                                            name="managed-memory-model", daemon=True)
+                try:
+                    self._model_worker.start()
+                except Exception:
+                    self._model_worker = None
+                    self._pending_model = None
+                    raise
+
+    def _drain_model_updates(self) -> None:
+        while True:
+            with self._model_queue_lock:
+                pending = self._pending_model
+                self._pending_model = None
+                if pending is None:
+                    self._model_worker = None
+                    return
+            try:
+                self._sync_model_settings(*pending)
+            except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
+                logger.warning("Memory default model update failed (%s)", type(exc).__name__)
+
+    def sync_default_model(self, host_config: dict[str, Any]) -> None:
+        """Update only the inherited base; Portal overrides keep their priority."""
+        self._sync_model_settings(self._listener, _default_model_settings(host_config))
+
+    def _sync_model_settings(self, expected: _Listener | None, settings: dict[str, Any]) -> None:
+        if not settings or expected is None:
+            return
+        with self._model_lock:
+            with self._lock:
+                listener = self._listener
+                if listener is not expected or not listener.thread.is_alive():
+                    return
+                if not listener.inherits_model or listener.model_defaults == settings:
+                    return
+                listener.httpd.begin_management_call()
+            try:
+                if _publish_model_defaults(
+                    listener.server, settings, listener.identity_org, listener.identity_user,
+                ):
+                    listener.model_defaults.clear()
+                    listener.model_defaults.update(settings)
+            finally:
+                listener.httpd.end_management_call()
 
     def call_collective_management(self, method: str, *args: Any, **kwargs: Any) -> Any:
         """Run host-only membership operations on the listener's own store."""
@@ -373,6 +488,10 @@ class ManagedMemoryHttp:
         httpd = None
         published = False
         try:
+            inherits = _inherits_default_model(options)
+            published_defaults = _initial_model_defaults(
+                server, _default_model_settings(host_config) if inherits else {}, org, user,
+            )
             server.start()
             with self._lock:
                 if startup.cancelled() or (cancelled is not None and cancelled.is_set()):
@@ -383,7 +502,8 @@ class ManagedMemoryHttp:
                 httpd = _MemoryHTTPServer((_HOST, 0), _listener_handler(server, org, user))
                 thread = Thread(target=httpd.serve_forever, name="managed-memory-http", daemon=True)
                 thread.start()
-                self._listener = _Listener(server, httpd, thread, key, org, user)
+                self._listener = _Listener(server, httpd, thread, key, org, user, inherits,
+                                           published_defaults)
                 published = True
                 return self._startup_result(self._listener)
         finally:
