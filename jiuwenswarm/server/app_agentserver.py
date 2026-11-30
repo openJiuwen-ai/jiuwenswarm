@@ -445,6 +445,7 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
     logger.info("[AgentServer] starting: ws://%s:%s", host, port)
 
     from jiuwenswarm.perf.config import init_perf_summary_config
+    from jiuwenswarm.perf.timing_log import emit_timing
 
     init_perf_summary_config()
 
@@ -637,6 +638,7 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         link_mtls_enforced=link_mtls.enforced,
     )
 
+    emit_timing("agent.process.startup", _startup_total_ms(), status="ok")
     if link_mtls.enforced:
         logger.info("[AgentServer] ready: https://%s:%s/api/v1; plaintext WS disabled  "
                     "[startup] startup_total_ms=%.0f",

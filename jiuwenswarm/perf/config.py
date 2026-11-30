@@ -15,6 +15,7 @@ class PerfSummaryConfig:
     include_tasks: bool = True
     include_errors: bool = False
     include_by_agent: bool = False
+    timing_logs_enabled: bool = False
 
 
 _CONFIG: PerfSummaryConfig | None = None
@@ -60,6 +61,8 @@ def load_perf_summary_config() -> PerfSummaryConfig:
     include_errors_default = bool(summary_cfg.get("include_errors", False))
     include_by_agent_default = bool(summary_cfg.get("include_by_agent", False))
 
+    timing_cfg = yaml_cfg.get("timing_logs", {}) if isinstance(yaml_cfg, dict) else {}
+    timing_enabled = isinstance(timing_cfg, dict) and timing_cfg.get("enabled") is True
     return PerfSummaryConfig(
         enabled=_bool_env("PERF_SUMMARY_ENABLED", enabled_default),
         bottleneck_top_n=_int_env("PERF_SUMMARY_TOP_N", top_n_default),
@@ -68,6 +71,7 @@ def load_perf_summary_config() -> PerfSummaryConfig:
         include_by_agent=_bool_env(
             "PERF_SUMMARY_INCLUDE_BY_AGENT", include_by_agent_default
         ),
+        timing_logs_enabled=timing_enabled,
     )
 
 

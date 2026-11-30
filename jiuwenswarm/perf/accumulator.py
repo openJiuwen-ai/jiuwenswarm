@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from jiuwenswarm.perf.events import LlmPerfEvent, TaskPerfEvent, ToolPerfEvent
+from jiuwenswarm.perf.timing_log import CallTiming
 from jiuwenswarm.perf.stats import (
     LlmStatsAccumulator,
     ToolStatsAccumulator,
@@ -84,6 +85,7 @@ class RequestSummaryAccumulator:
     # call / tool running right now" is tracked here, not via ContextVar.
     llm_in_flight: int = 0
     tool_in_flight: int = 0
+    pending_timings: dict[tuple[str, str | int], CallTiming] | None = None
     llm_stats: LlmStatsAccumulator = field(default_factory=LlmStatsAccumulator)
     tool_stats: ToolStatsAccumulator = field(default_factory=ToolStatsAccumulator)
     task_count: int = 0

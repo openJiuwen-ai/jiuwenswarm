@@ -12,6 +12,7 @@ from jiuwenswarm.perf.config import get_perf_summary_config
 from jiuwenswarm.perf.events import LlmPerfEvent, TaskPerfEvent, ToolPerfEvent
 from jiuwenswarm.perf.writer import append_request_summary
 from jiuwenswarm.perf.guard import run_perf_safe
+from jiuwenswarm.perf.timing_log import CallTiming, emit_timing
 
 
 def _normalize_tenant_scope_id(value: str | None, *, default: str = "default") -> str:
@@ -109,6 +110,39 @@ class PerfCollector:
             return
         acc.record_llm(event)
 
+    def begin_call_timing(
+        self, rid: str, event: str, key: str | int, started_at: float,
+        **fields: str | int | float,
+    ) -> None:
+        with self._lock:
+            acc = self._accumulators.get(rid)
+            if acc is None:
+                return
+            if acc.pending_timings is None:
+                acc.pending_timings = {}
+            acc.pending_timings[(event, key)] = CallTiming(started_at, fields)
+
+    def finish_call_timing(self, rid: str, event: str, key: str | int, status: str) -> None:
+        ended_at = time.monotonic()
+        with self._lock:
+            acc = self._accumulators.get(rid)
+            if acc is None or not acc.pending_timings:
+                return
+            timing = acc.pending_timings.pop((event, key), None)
+        if timing is not None:
+            self._emit_call_timing(acc.meta, event, timing, status, ended_at)
+
+    @staticmethod
+    def _emit_call_timing(
+        meta: RequestMeta, event: str, timing: CallTiming, status: str, ended_at: float,
+    ) -> None:
+        emit_timing(
+            event, (ended_at - timing.started_at) * 1000, status=status,
+            rid=meta.request_id, sid=meta.session_id, mode=meta.mode, trace_id=meta.trace_id,
+            ttft_ms=timing.ttft_ms if timing.stream_count == 1 else None,
+            **timing.fields,
+        )
+
     def record_external_token_usage(
         self,
         request_id: str,
@@ -202,6 +236,7 @@ class PerfCollector:
         total_ms: float,
         chunk_count: int,
         status: str,
+        call_id: str | None = None,
     ) -> None:
         acc = self.get_accumulator(request_id)
         if acc is None:
@@ -212,6 +247,14 @@ class PerfCollector:
             chunk_count=chunk_count,
             status=status,
         )
+        if call_id and acc.pending_timings:
+            with self._lock:
+                if self._accumulators.get(request_id.strip()) is not acc:
+                    return
+                timing = acc.pending_timings.get(("agent.model.call", call_id))
+                if timing is not None:
+                    timing.ttft_ms = round(ttft_ms, 1) if ttft_ms is not None else None
+                    timing.stream_count += 1
 
     def record_skill_usage(self, request_id: str, skill_name: str) -> None:
         acc = self.get_accumulator(request_id)
@@ -339,6 +382,16 @@ class PerfCollector:
                     acc.set_first_byte_latency_ms(
                         max(0.0, (time.time() - wall_start) * 1000)
                     )
+
+                if acc.pending_timings:
+                    # The SDK skips terminal callbacks on cancellation. Use the request
+                    # boundary as an upper bound for calls without a terminal callback.
+                    stopped_at = time.monotonic()
+                    pending_status = "cancelled" if status == "cancelled" else "incomplete"
+                    for (event, _), timing in acc.pending_timings.items():
+                        timing.fields["timing_end"] = "request_end"
+                        self._emit_call_timing(acc.meta, event, timing, pending_status, stopped_at)
+                    acc.pending_timings.clear()
 
                 summary = acc.finalize(status=status, ended_at=ended_at)
 

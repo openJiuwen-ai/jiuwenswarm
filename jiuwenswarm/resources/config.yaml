@@ -480,6 +480,9 @@ perf:
     include_errors: false
     # Parent+subagent breakdown in stats.by_agent (off by default).
     include_by_agent: false
+  # Structured AgentServer startup, recall and per-call timing logs.
+  timing_logs:
+    enabled: false
 
 # 生成代码可读性：Prompt 约束 + Python 源码 \uXXXX 兜底转换（仅 .py/.pyw）
 # 设为 false 可紧急关闭整套能力
