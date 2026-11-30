@@ -869,6 +869,7 @@ function AppContent({
   const historyCursorFailuresRef = useRef(new Map<string, HistoryRestoreFailure>());
   const historyRevealTargetRef = useRef(new Map<string, number>());
   const creatingSessionRef = useRef(false);
+  const [startingFirstConversation, setStartingFirstConversation] = useState(false);
   const pendingAppEditsRef = useRef(new Map<string, Promise<Session>>());
   const appEditTokensRef = useRef(new Map<string, string>());
   const [appEditSessionToReveal, setAppEditSessionToReveal] = useState<string | null>(null);
@@ -4145,7 +4146,11 @@ function AppContent({
         if (workContext.project_dir) {
           createParams.project_dir = workContext.project_dir;
         }
-        const created = await createConversationSession(request, createParams);
+        const enterpriseFirstMessage = isEnterprise();
+        if (enterpriseFirstMessage) setStartingFirstConversation(true);
+        const created = await createConversationSession(request, createParams).finally(() => {
+          if (enterpriseFirstMessage) setStartingFirstConversation(false);
+        });
         const newSid = created.session_id;
         const createdSession = registerCreatedConversation(
           created.session_id,
@@ -5671,6 +5676,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}
                         conversationCreated={sessionId !== NEW_CONVERSATION_ID}
+                        startingFirstConversation={sessionId === NEW_CONVERSATION_ID && startingFirstConversation}
                         npcSession={currentSession?.session_id === sessionId && currentSession?.npc_session === true}
                         headerActions={sessionId && sessionId !== NEW_CONVERSATION_ID ? (
                           <AppMarketEditorAction key={sessionId} sessionId={sessionId} onOpen={preview => {

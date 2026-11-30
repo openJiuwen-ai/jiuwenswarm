@@ -1594,6 +1594,56 @@ test('design landing with a saved model group hides stop and refuses a follow-up
   });
 });
 
+test('enterprise first message reports session creation and prevents duplicate submissions until retry', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
+      const actions = [];
+      const original = 'Start the first conversation';
+      const status = () => document.querySelector('[data-testid="chat-panel-first-message-status"]');
+      props.onSubmit = (text) => actions.push(text);
+      props.onCancel = () => actions.push('cancel');
+      await render();
+      await typeInput(original);
+      await click(byId('chat-panel-input-send'));
+      assert.deepEqual(actions, [original]);
+
+      props.isProcessing = true;
+      props.startingFirstConversation = true;
+      await render();
+      assert.equal(status().getAttribute('role'), 'status');
+      assert.equal(status().textContent, i18n.t('chatUi.turnStarting'));
+      const editor = byId('chat-panel-input');
+      const button = byId('chat-panel-input-send');
+      assert.equal(editor.getAttribute('contenteditable'), 'false');
+      assert.equal(button.disabled, true);
+      assert.equal(button.dataset.variant, 'submitting');
+      await click(button);
+      await act(async () => editor.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      ));
+      assert.deepEqual(actions, [original]);
+      assert.deepEqual(useChatStore.getState().getRuntime(sessionId).taskQueue, []);
+
+      props.startingFirstConversation = false;
+      props.isProcessing = false;
+      await act(async () => {
+        useChatStore.getState().setInputValue(sessionId, original);
+        window.dispatchEvent(new dom.window.CustomEvent('chat-input-sync', { detail: { sessionId, value: original } }));
+      });
+      await render();
+      assert.equal(status(), null);
+      assert.equal(editor.getAttribute('contenteditable'), 'true');
+      assert.equal(editor.textContent, original);
+      assert.equal(button.disabled, false);
+      await click(button);
+      assert.deepEqual(actions, [original, original]);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
 test('work landing still offers stop and a follow-up queue while processing', async () => {
   await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
     props.isProcessing = true;
