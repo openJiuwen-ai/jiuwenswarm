@@ -90,6 +90,7 @@ import {
 } from './slashCommands/registry';
 import {
   createComposerSkillRange,
+  materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
   splitComposerSlashChip,
@@ -2980,10 +2981,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // composition). Without this, a skill-only send produces an empty
     // `trimmed`, which the team onSubmit / plain-text onInterrupt channels
     // silently drop, and the post-send clear below swallows the selection.
-    const submitContent = selectedSkills.reduce(
-      (content, skill) => (content.includes(`{{skill:${skill}}}`) ? content : `${content}{{skill:${skill}}}`),
-      trimmed,
-    );
+    const submitContent = materializeComposerSkills(trimmed, selectedSkills);
     const hasReadyMedia = readyMediaItems.length > 0;
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.

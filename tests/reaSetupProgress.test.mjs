@@ -3,22 +3,31 @@ import test from 'node:test';
 
 import {
   ACTIVE_INSTALL_JOB_STORAGE_KEY,
+  SCAN_CACHE_STORAGE_KEY,
   aggregateCapabilityVisualState,
+  canConfigureReaCapability,
   cancelReaSetupJob,
+  clearCachedReaSetupScan,
   classifyCompletedReaSetupJob,
   classifyReaSetupRequestError,
   estimatePaceRemainingSeconds,
   estimateRemainingSeconds,
   formatProgressDuration,
+  hasPendingReaCapabilityInstall,
+  isReaSetupCardsComplete,
+  isReaSetupGroupComplete,
   messageWithoutEta,
   mergeReaSetupScan,
   persistActiveJob,
   pollReaSetupJob,
+  readCachedReaSetupScan,
   readPersistedActiveJob,
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
   stabilizeRemainingSeconds,
+  summarizeReaSetupVisualStates,
+  writeCachedReaSetupScan,
 } from '../jiuwenswarm/channels/web/frontend/node_modules/.cache/rea-setup-progress/reaSetupProgress.mjs';
 
 function createStorage() {
@@ -50,6 +59,131 @@ function createJob(overrides = {}) {
     ...overrides,
   };
 }
+
+function createScan(overrides = {}) {
+  return {
+    ready: true,
+    platform_id: 'windows-x64',
+    platform: 'windows amd64',
+    rea_version: '6.8.0',
+    base: [],
+    enhanced: [],
+    enhanced_plan: [],
+    enhanced_blocked_by_base: false,
+    rea_skill: {},
+    generated_at: 100,
+    ...overrides,
+  };
+}
+
+test('cached scan is a validated first-paint snapshot', () => {
+  const storage = createStorage();
+  const scan = createScan({ capability_cards: [{ id: 'ghidra', state: 'available' }] });
+  writeCachedReaSetupScan(storage, scan);
+  assert.deepEqual(readCachedReaSetupScan(storage), scan);
+  assert.deepEqual(JSON.parse(storage.getItem(SCAN_CACHE_STORAGE_KEY)), scan);
+});
+
+test('invalid cached scan is discarded instead of rendered', () => {
+  const storage = createStorage();
+  storage.setItem(SCAN_CACHE_STORAGE_KEY, JSON.stringify({ ready: true, platform_id: 'windows-x64' }));
+  assert.equal(readCachedReaSetupScan(storage), null);
+  assert.equal(storage.getItem(SCAN_CACHE_STORAGE_KEY), null);
+});
+
+test('clearCachedReaSetupScan removes a stale recovery snapshot', () => {
+  const storage = createStorage();
+  writeCachedReaSetupScan(storage, createScan());
+  clearCachedReaSetupScan(storage);
+  assert.equal(storage.getItem(SCAN_CACHE_STORAGE_KEY), null);
+});
+
+test('unsupported capabilities do not keep an otherwise installed group incomplete', () => {
+  const stats = summarizeReaSetupVisualStates(
+    ['available', 'partial', 'unsupported', 'unsupported'],
+    true,
+  );
+  assert.equal(stats.installed, 2);
+  assert.equal(stats.unsupported, 2);
+  assert.equal(stats.notInstalled, 0);
+  assert.equal(isReaSetupGroupComplete(stats), true);
+});
+
+test('manual or failed remaining capabilities still keep the group incomplete', () => {
+  const pending = summarizeReaSetupVisualStates(['available', 'needsAction'], true);
+  const failed = summarizeReaSetupVisualStates(['available', 'failed'], true);
+  assert.equal(isReaSetupGroupComplete(pending), false);
+  assert.equal(isReaSetupGroupComplete(failed), false);
+});
+
+test('enhanced completion only ignores unsupported members, not failed automation', () => {
+  assert.equal(
+    isReaSetupCardsComplete([
+      { visualState: 'available', members: [{ visualState: 'available' }] },
+      {
+        visualState: 'partial',
+        members: [{ visualState: 'available' }, { visualState: 'unsupported' }],
+      },
+    ]),
+    true,
+  );
+  assert.equal(
+    isReaSetupCardsComplete([
+      { visualState: 'available', members: [{ visualState: 'available' }] },
+      {
+        visualState: 'partial',
+        members: [{ visualState: 'available' }, { visualState: 'failed' }],
+      },
+    ]),
+    false,
+  );
+  assert.equal(isReaSetupCardsComplete([{ visualState: 'unsupported', members: [] }]), false);
+});
+
+test('continue install is hidden when only unsupported or manual work remains', () => {
+  assert.equal(
+    hasPendingReaCapabilityInstall([
+      { visualState: 'needsAction', members: [{ visualState: 'needsAction' }] },
+      { visualState: 'unsupported', members: [{ visualState: 'unsupported' }] },
+    ]),
+    false,
+  );
+  assert.equal(
+    hasPendingReaCapabilityInstall([
+      {
+        visualState: 'partial',
+        members: [{ visualState: 'available' }, { visualState: 'notInstalled' }],
+      },
+    ]),
+    true,
+  );
+});
+
+test('manual components remain editable after they become available', () => {
+  for (const state of ['needsAction', 'available', 'failed']) {
+    assert.equal(
+      canConfigureReaCapability({ state, memberCount: 1, hasAssistedSetup: true }),
+      true,
+      state,
+    );
+  }
+  assert.equal(
+    canConfigureReaCapability({ state: 'available', memberCount: 1, hasAssistedSetup: false }),
+    false,
+  );
+  assert.equal(
+    canConfigureReaCapability({ state: 'installing', memberCount: 1, hasAssistedSetup: true }),
+    false,
+  );
+  assert.equal(
+    canConfigureReaCapability({ state: 'verifying', memberCount: 1, hasAssistedSetup: true }),
+    false,
+  );
+  assert.equal(
+    canConfigureReaCapability({ state: 'available', memberCount: 2, hasAssistedSetup: true }),
+    false,
+  );
+});
 
 test('classifies cancellation separately from installation failure', () => {
   assert.equal(

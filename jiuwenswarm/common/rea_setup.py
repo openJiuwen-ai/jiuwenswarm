@@ -35,6 +35,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import portalocker
 
@@ -1171,6 +1172,46 @@ def _component_installer(component: dict[str, Any]) -> dict[str, Any] | None:
         return installer if isinstance(installer, dict) else None
     installer = component.get("installer")
     return installer if isinstance(installer, dict) else None
+
+
+def _is_http_url(value: str) -> bool:
+    value = value.strip()
+    if not value or any(character.isspace() for character in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in {"http", "https"}
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def _is_ida_registration(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    command = payload.get("command")
+    servers = payload.get("mcpServers")
+    return (
+        isinstance(command, str) and bool(command.strip())
+    ) or (
+        isinstance(servers, dict) and bool(servers)
+    )
+
+
+def _load_ida_registration(path: Path) -> dict[str, Any]:
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("IDA MCP JSON 文件过大")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("IDA MCP JSON 文件不是有效 JSON") from exc
+    if not _is_ida_registration(payload):
+        raise ValueError("IDA MCP JSON 必须包含非空 command 或 mcpServers")
+    return payload
 
 
 def _record_env(record: dict[str, Any] | None) -> dict[str, str]:
@@ -2975,12 +3016,18 @@ def _configured_component(
         return False, values, tshark or capinfos or None
     if component_id == "ida":
         value = values.get("REA_IDA_MCP_CONFIG")
-        if value and Path(value).expanduser().is_file():
-            return True, values, value
+        if value:
+            path = Path(value).expanduser()
+            if path.is_file():
+                try:
+                    _load_ida_registration(path)
+                    return True, values, value
+                except ValueError:
+                    pass
         return False, values, value or None
     if component_id == "jeb":
         value = values.get("REA_JEB_MCP_URL")
-        if value and value.startswith(("http://", "https://")):
+        if value and _is_http_url(value):
             return True, values, value
         return False, values, value or None
     if component_id == "firmware":
@@ -5376,6 +5423,8 @@ def configure_component(
                 raise ValueError(f"{field_id} 必须是已存在的目录")
             if field_type == "path" and not selected.is_file():
                 raise ValueError(f"{field_id} 必须是已存在的文件")
+            if component_id == "ida" and field_id == "ida_config_path":
+                _load_ida_registration(selected)
             if str(field.get("expect") or "") == "executable" and os.name != "nt":
                 if not os.access(selected, os.X_OK):
                     raise ValueError(f"{field_id} 不是可执行文件")
@@ -5394,12 +5443,12 @@ def configure_component(
                 raise ValueError(f"{field_id} 不是有效 JSON: {exc}") from exc
             if not isinstance(parsed, dict):
                 raise ValueError(f"{field_id} 必须是 JSON 对象")
+            if component_id == "ida" and field_id == "registration_json" and not _is_ida_registration(parsed):
+                raise ValueError("IDA MCP JSON 必须包含非空 command 或 mcpServers")
             content = json.dumps(parsed, ensure_ascii=False, indent=2) + "\n"
         else:
-            if str(field.get("format") or "") == "url" and not value.startswith(
-                ("http://", "https://")
-            ):
-                raise ValueError(f"{field_id} 必须是 http:// 或 https:// URL")
+            if str(field.get("format") or "") == "url" and not _is_http_url(value):
+                raise ValueError(f"{field_id} 必须是包含主机名的 HTTP(S) URL")
             content = value + ("" if value.endswith("\n") else "\n")
         if not target_rel:
             configured_env[env_key] = value
