@@ -3608,13 +3608,20 @@ def _team_spec_monitor_roots(team_spec: Any, session_id: str | None = None) -> l
 
 def _persist_team_mcp_selection(session_id: str, names: list[str]) -> None:
     """Update the MCP selection used by later turns and Cron tools."""
-    equipment = get_session_equipment(session_id, cache_bust=True)
-    save_session_equipment(
-        session_id,
-        agent_template_name=equipment.get("agent_template_name"),
-        plugin_names=equipment.get("plugin_names"),
-        mcp=names,
-    )
+    try:
+        equipment = get_session_equipment(session_id, cache_bust=True)
+        save_session_equipment(
+            session_id,
+            agent_template_name=equipment.get("agent_template_name"),
+            plugin_names=equipment.get("plugin_names"),
+            mcp=names,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[TeamHelpers] failed to persist team MCP selection: session_id=%s error_type=%s",
+            session_id,
+            type(exc).__name__,
+        )
 
 
 def _persist_team_file_monitor_roots(session_id: str, team_spec: Any) -> None:

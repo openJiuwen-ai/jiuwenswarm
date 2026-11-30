@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import typing
 from typing import get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from agent_gateway.channel_manager.tui.tui_connect import (
@@ -178,6 +178,23 @@ class TestChatSendParamsAndMcpUnion:
         assert _iface().restore_chat_send_equipment_params("saved-team", params) == {
             "mode": "team.code.normal", "mcp": expected,
         }
+
+    @pytest.mark.parametrize("explicit", [{}, {"mcp": []}, {"mcp": ["maps"]}])
+    def test_restore_team_mcp_preserves_params_when_snapshot_read_fails(self, monkeypatch, caplog, explicit):
+        from jiuwenswarm.server.runtime.session import session_metadata
+
+        read = Mock(side_effect=OSError("api_key=synthetic-snapshot-secret"))
+        monkeypatch.setattr(session_metadata, "get_session_equipment", read)
+        expected = {"mode": "team.code.normal", **explicit}
+        params = expected.copy()
+
+        assert _iface().restore_chat_send_equipment_params("saved-team", params) == expected
+        if explicit:
+            read.assert_not_called()
+        else:
+            read.assert_called_once_with("saved-team")
+            assert "failed to restore team MCP selection" in caplog.text
+        assert "synthetic-snapshot-secret" not in caplog.text
 
     def test_compute_mcp_needed_normalizes_hub_asset_uuids(
         self, extension_workspace

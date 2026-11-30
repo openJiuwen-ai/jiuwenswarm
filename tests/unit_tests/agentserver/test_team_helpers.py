@@ -4288,6 +4288,52 @@ async def test_team_chat_persists_mcp_selection_before_creating_cron(monkeypatch
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("operation", ["get_session_equipment", "save_session_equipment"])
+async def test_team_chat_continues_when_mcp_snapshot_storage_fails(monkeypatch, caplog, operation):
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def has_stream_task(session_id, *, generation=None):
+            return True
+
+        @staticmethod
+        async def get_swarm_enriched_team_spec(**kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+    manager = _FakeManager()
+    manager.interact = AsyncMock(return_value=(True, None))
+    read = Mock(return_value={})
+    write = Mock()
+    operations = {"get_session_equipment": read, "save_session_equipment": write}
+    operations[operation].side_effect = OSError("api_key=synthetic-snapshot-secret")
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: manager)
+    monkeypatch.setattr(team_helpers, "get_session_equipment", read)
+    monkeypatch.setattr(team_helpers, "save_session_equipment", write)
+
+    session_id = "sess-team-mcp-snapshot-error"
+    request = _runtime_followup_request(session_id, "req-team-mcp-snapshot-error", params={"mcp": ["maps"]})
+    chunks = [
+        chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": "continue"}, object())
+    ]
+
+    operations[operation].assert_called_once()
+    if operation == "get_session_equipment":
+        write.assert_not_called()
+    assert not any(chunk.payload and chunk.payload.get("event_type") == "chat.error" for chunk in chunks)
+    assert chunks[-1].is_complete is True
+    manager.interact.assert_awaited_once()
+    assert "failed to persist team MCP selection" in caplog.text
+    assert "synthetic-snapshot-secret" not in caplog.text
+
+
+def test_team_mcp_snapshot_storage_does_not_swallow_cancellation(monkeypatch):
+    read = Mock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(team_helpers, "get_session_equipment", read)
+
+    with pytest.raises(asyncio.CancelledError):
+        team_helpers._persist_team_mcp_selection("sess-team-mcp-cancelled", ["maps"])
+
+
+@pytest.mark.anyio
 async def test_process_team_message_stream_retries_followup_while_native_starts(monkeypatch):
     class _FakeManager(_InactiveTeamRuntimeManagerMixin):
         interact_calls: list[tuple[str, str]] = []
