@@ -1,6 +1,15 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.foundation.llm import ToolCall, ToolMessage
+from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
+from openjiuwen.core.single_agent.ability_manager import AbilityManager
+from openjiuwen.core.single_agent.rail.base import (
+    AgentCallbackContext,
+    AgentCallbackEvent,
+    ToolCallInputs,
+)
 from openjiuwen.core.sys_operation import OperationMode
 
 from jiuwenswarm.agents.harness.common.rails.cron_storage_rail import CronStorageRail
@@ -33,11 +42,44 @@ async def test_cron_storage_tool_gate(cron, mode, options, tool_name, blocked):
         mode=mode, gateway_config=SimpleNamespace(launcher_config=launcher),
     )
     rail = CronStorageRail(lambda: cron, lambda: card)
-    ctx = SimpleNamespace(inputs={"tool_name": tool_name}, extra={})
+    call = ToolCall(id="call-1", name=tool_name, type="function", arguments="{}")
+    ctx = AgentCallbackContext(agent=None, inputs=ToolCallInputs(tool_call=call, tool_name=tool_name))
 
     await rail.before_tool_call(ctx)
 
     assert bool(ctx.extra.get("_skip_tool")) is blocked
+
+
+@pytest.mark.asyncio
+async def test_cron_storage_rail_reuses_persisted_identity_for_each_turn(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    load_metadata = Mock(side_effect=[{}, {"cron_id": "job-1"}])
+    monkeypatch.setattr(session_metadata, "get_session_metadata", load_metadata)
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter.mark_as_session_scoped("web-session")
+    rail = adapter._build_cron_storage_rail()
+    call = ToolCall(id="call-1", name="bash", type="function", arguments="{}")
+
+    for blocked in (False, True):
+        tokens = adapter._bind_runtime_cron_context(
+            channel_id="web", session_id="web-session", metadata=None, request_id=None, mode="agent",
+        )
+        try:
+            for _ in range(2):
+                ctx = AgentCallbackContext(
+                    agent=adapter,
+                    inputs=ToolCallInputs(tool_call=call, tool_name=call.name),
+                )
+                await rail.before_tool_call(ctx)
+                assert bool(ctx.extra.get("_skip_tool")) is blocked
+        finally:
+            adapter._reset_runtime_cron_context(tokens)
+
+    assert load_metadata.call_count == 2
 
 
 def test_gateway_cron_directory_is_readonly_under_writable_project(tmp_path, monkeypatch):
@@ -59,17 +101,7 @@ def test_gateway_cron_directory_is_readonly_under_writable_project(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_agent_core_dispatch_skips_host_tool_for_cron(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    from openjiuwen.core.foundation.llm import ToolCall, ToolMessage
-    from openjiuwen.core.single_agent.ability_manager import AbilityManager
-    from openjiuwen.core.single_agent.rail.base import (
-        AgentCallbackContext,
-        AgentCallbackEvent,
-        ToolCallInputs,
-    )
-
+async def test_agent_core_dispatch_skips_host_tool_for_cron():
     rail = CronStorageRail(lambda: True, lambda: None)
 
     async def execute(event, ctx):
@@ -77,15 +109,16 @@ async def test_agent_core_dispatch_skips_host_tool_for_cron(monkeypatch):
             await rail.before_tool_call(ctx)
 
     agent = SimpleNamespace(agent_callback_manager=SimpleNamespace(execute=execute))
-    manager = AbilityManager()
+    manager = AbilityManager(owner_id="cron-storage-test")
     host_tool = AsyncMock()
-    monkeypatch.setattr(manager, "_execute_single_tool_call", host_tool)
+    card = ToolCard(id="cron-storage-test-tool", name="bash", description="In-memory tool")
+    manager.add_ability(card, LocalFunction(card=card, func=host_tool))
     call = ToolCall(id="call-1", name="bash", type="function", arguments="{}")
-    ctx = AgentCallbackContext(agent=agent, inputs=ToolCallInputs(tool_call=call, tool_name=call.name))
+    ctx = AgentCallbackContext(agent=agent)
 
-    result, message = await manager._railed_execute_single_tool_call(ctx, call, None)
+    [(result, message)] = await manager.execute(ctx, call, session=None, parallel_tool_calls=False)
 
-    host_tool.assert_not_awaited()
+    host_tool.assert_not_called()
     assert result["success"] is False
     assert isinstance(message, ToolMessage)
     assert message.tool_call_id == call.id

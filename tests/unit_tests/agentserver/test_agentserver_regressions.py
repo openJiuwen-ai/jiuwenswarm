@@ -91,6 +91,7 @@ def _gateway_process(connection, directory):
                                timezone="UTC", description="test", targets="web", user_id="alice")
         handler = object.__new__(MessageHandler)
         handler._stream_metadata = {}
+        handler._stream_sessions = {}
 
         class Client:
             async def send_request(self, envelope, **kwargs):
