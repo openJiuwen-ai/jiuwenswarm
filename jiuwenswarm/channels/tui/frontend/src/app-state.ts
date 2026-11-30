@@ -186,6 +186,12 @@ export interface AppSnapshot {
   runningCommand: string | null;
   streamStalled: boolean;
   streamIdleMs: number | null;
+  /**
+   * 硬降级：Responding 状态下超过 STREAM_HARD_STALL_MS 无真实事件帧。
+   * true 时动画判定视为空闲（停 220ms 重绘循环省 CPU），但 isProcessing、
+   * streamingState 等保持不变——长任务静默执行时不做破坏性状态变更。
+   */
+  streamHardStalled: boolean;
   currentQueryUsage: CurrentQueryUsage;
   /** /btw 侧问题覆盖层：独立于 transcript 渲染，不受滚动影响 */
   btwOverlay: { question: string; answer: string } | null;
@@ -263,6 +269,14 @@ const AUTO_RECAP_IDLE_THRESHOLD_MS = 5 * 60_000;
 const AUTO_RECAP_CHECK_INTERVAL_MS = 30_000;
 const ACTIVE_TURN_RECONNECT_TIMEOUT_MS = 60_000;
 const ACTIVE_NETWORK_CHECK_INTERVAL_MS = 8_000;
+/**
+ * 硬降级阈值：streamingState=Responding 且超过此时长无真实事件帧（chat.delta /
+ * reasoning / tool_call 等 progress 帧）时停动画（watchdog 续期不算真实活动）。
+ * 只停动画不改状态——防止"WS 连接正常 + 状态卡 Responding"场景下动画空转烧 CPU，
+ * 同时长任务静默执行 >10min 时不误改状态。bash 前台命令默认 5min 超时，
+ * 10min 阈值在"覆盖绝大多数工具调用"与"限制空转时长"间取平衡。
+ */
+const STREAM_HARD_STALL_MS = 10 * 60_000;
 
 function isLocalFileSearchTool(name: string): boolean {
   return LOCAL_FILE_SEARCH_TOOL_NAMES.has(name.trim().toLowerCase());
@@ -419,6 +433,15 @@ export class CliPiAppState {
   private activeTurnReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private activeTurnReconnectNoticeShown = false;
   private lastStreamActivityAt: number | null = null;
+  /** 最近一次真实事件帧（非 watchdog 续期）的时间戳，用于硬超时判断。 */
+  private lastRealStreamEventAt: number | null = null;
+  /**
+   * 硬降级标志：Responding 状态下超过 STREAM_HARD_STALL_MS 无真实事件帧时置 true。
+   * 只停动画（快照 isProcessing 对动画判定呈现 false），不改动 streamingState——
+   * 客户端无法可靠区分"流已死"与"长任务静默执行"，避免误判后做破坏性状态变更。
+   * 真实帧到达时由 noteStreamActivity 自动清除。
+   */
+  private streamHardStalled = false;
   private streamStallNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private streamStalled = false;
   /** 静默中断当前任务时置 true，抑制 chat.interrupt_result 的 UI 通知。 */
@@ -919,7 +942,13 @@ export class CliPiAppState {
     if (!this.hasActiveResponseStream()) {
       return;
     }
-    this.lastStreamActivityAt = Date.now();
+    const now = Date.now();
+    this.lastStreamActivityAt = now;
+    this.lastRealStreamEventAt = now;
+    if (this.streamHardStalled) {
+      // 真实数据帧恢复（如长任务 tool_result 到达）→ 解除降级，动画自动恢复。
+      this.streamHardStalled = false;
+    }
     this.streamStalled = false;
     this.scheduleStreamStallWatchdog();
   }
@@ -946,11 +975,32 @@ export class CliPiAppState {
   private clearStreamStallWatchdog(): void {
     this.clearStreamStallTimers();
     this.lastStreamActivityAt = null;
+    this.lastRealStreamEventAt = null;
     this.streamStalled = false;
+    this.streamHardStalled = false;
   }
 
   private async handleStreamStallNotice(): Promise<void> {
     if (!this.hasActiveResponseStream()) {
+      return;
+    }
+    // 硬超时兜底：长时间（>10min）没有收到任何真实事件帧时进入硬降级
+    // （如服务端任务结束帧丢失、TUI 重启后状态未同步）。只停动画省 CPU，
+    // 不改 streamingState：客户端无法区分"流已死"与"长任务静默执行"
+    // （如前台 bash 命令跑 >10min 无事件帧），改状态+引导重发在后者是误伤。
+    if (
+      this.lastRealStreamEventAt !== null &&
+      Date.now() - this.lastRealStreamEventAt >= STREAM_HARD_STALL_MS
+    ) {
+      this.streamHardStalled = true;
+      this.addItem(
+        addInfo(
+          this.sessionId,
+          "已超过 10 分钟未收到响应数据，已暂停动画等待。若任务已结束，可重新发送消息或使用 /rewind 回退；若任务仍在运行，输出恢复后会自动继续。",
+          "i",
+          { view: "dim" },
+        ),
+      );
       return;
     }
     // 到达此处时 connectionStatus 必为 "connected"（hasActiveResponseStream 已隐含，
@@ -1181,6 +1231,7 @@ export class CliPiAppState {
       streamStalled: this.streamStalled,
       streamIdleMs:
         this.lastStreamActivityAt === null ? null : Date.now() - this.lastStreamActivityAt,
+      streamHardStalled: this.streamHardStalled,
       currentQueryUsage: { ...this.currentQueryUsage },
       btwOverlay: this.btwOverlay,
       btwOverlayIndex: this.btwOverlayIndex,

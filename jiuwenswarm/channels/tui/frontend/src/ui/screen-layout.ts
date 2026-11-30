@@ -114,6 +114,12 @@ function renderNetworkOfflineStatus(streamIdleMs: number | null, elapsedMs: numb
   return `network offline? (${idle} since progress, ${formatElapsed(elapsedMs)} total · esc to interrupt)`;
 }
 
+function renderHardStalledStatus(elapsedMs: number | undefined): string {
+  // 硬降级（>10min 无真实事件帧）：动画已停，状态栏如实展示"仍在等待"。
+  // 不引导用户做特定动作——客户端无法区分流已死与长任务静默执行。
+  return `waiting for data (${formatElapsed(elapsedMs)} total · esc to interrupt)`;
+}
+
 function connectionStatusLabel(status: AppSnapshot["connectionStatus"]): string | null {
   switch (status) {
     case "connecting":
@@ -173,13 +179,15 @@ function buildStatusLines(
         : snapshot.isProcessing || teamWorking
           ? snapshot.connectionStatus === "reconnecting"
             ? renderReconnectingStatus(runningElapsedMs)
-            : snapshot.streamStalled
-              ? renderNetworkOfflineStatus(snapshot.streamIdleMs, runningElapsedMs)
-              : renderRunningStatus(
-                  animationPhase,
-                  runningElapsedMs,
-                  snapshot.currentQueryUsage,
-                )
+            : snapshot.streamHardStalled
+              ? renderHardStalledStatus(runningElapsedMs)
+              : snapshot.streamStalled
+                ? renderNetworkOfflineStatus(snapshot.streamIdleMs, runningElapsedMs)
+                : renderRunningStatus(
+                    animationPhase,
+                    runningElapsedMs,
+                    snapshot.currentQueryUsage,
+                  )
           : null;
 
   const lines = transientNotice ? [padToWidth(palette.status.warning(transientNotice), width)] : [];

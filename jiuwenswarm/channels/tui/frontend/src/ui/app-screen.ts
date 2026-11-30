@@ -9340,7 +9340,11 @@ export class AppScreen implements Component, Focusable {
     const shouldAnimate =
       hasBtwLoading ||
       (!snapshot.isInterrupted &&
-        (snapshot.isProcessing || hasRunningTools || teamWorking || hasRunningWorkflow));
+        (snapshot.isProcessing || hasRunningTools || teamWorking || hasRunningWorkflow) &&
+        // 硬降级：>10min 无真实事件帧时停 220ms 重绘循环省 CPU（状态不变，
+        // 真实帧到达后 streamHardStalled 自动清除、动画恢复）。
+        // hasRunningTools 等独立来源不受影响（工具状态正常更新时会发 tool 事件帧）。
+        !(snapshot.streamHardStalled && !hasRunningTools && !teamWorking && !hasRunningWorkflow));
     if (!shouldAnimate) {
       const nowMs = Date.now();
       if (this.runningStoppedAtMs === null) {
