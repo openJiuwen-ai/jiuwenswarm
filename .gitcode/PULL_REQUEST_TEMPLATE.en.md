@@ -37,7 +37,6 @@ Fixes #
 + - [ ] **Verification**: Does the PR description contains a detailed description of the verification results regarding the achievement of the expected goals for the Feature, Refactor, and Bugfix to this PR.
 + - [ ] **Interface**: Does it involve changes to external interfaces? The corresponding changes have been approved by the interface review organization, and the annotation information for the API has been correctly refreshed.
 + - [ ] **Document**: Does it involve modifications to the official website documentation? If so, please submit the materials to the Doc repository in a timely manner.
-+ - [ ] **i18n**: If the PR includes in-scope user-visible copy, zh+en are updated together (Web `locales/*.json` and/or `common/i18n/catalog`; plugin bilingual fields include both sides).
 
 <!-- **Special notes for your reviewers**: -->
 <!-- + - [ ] Whether it causes forward compatibility failure -->
