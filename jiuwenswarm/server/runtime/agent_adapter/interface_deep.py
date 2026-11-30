@@ -8808,6 +8808,17 @@ class JiuWenSwarmDeepAdapter:
                 "_deepresearch_execution_rail",
                 self._build_deepresearch_execution_rail,
             ),
+            # ProgressiveToolRail 与 StreamEventRail 同 priority=80：注册序须在
+            # _stream_event_rail 之前（rail 按 priority 降序 + 同值保序执行），
+            # 其 before_model_call 先把过滤后的可见工具集写回 ctx.inputs.tools，
+            # _ensure_tool_call_goal_prompt 才能依据过滤后可见集门控团队条款；
+            # 注册序在后时门控读到过滤前全量集，团队场景注入幽灵工具引导
+            # （spawn_teammate / send_message / build_team 等已被过滤的工具）。
+            _RailBuildInfo(
+                "_progressive_tool_rail",
+                self._build_progressive_tool_rail,
+                {"config": config},
+            ),
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
             _RailBuildInfo(
                 "_tool_result_normalize_rail",
@@ -8977,14 +8988,6 @@ class JiuWenSwarmDeepAdapter:
                 self._build_skill_sleep_rail,
                 {"config": config},
             ),
-        )
-
-        rail_infos.append(
-            _RailBuildInfo(
-                "_progressive_tool_rail",
-                self._build_progressive_tool_rail,
-                {"config": config},
-            )
         )
 
         # 统一工具开关（黑名单）：在其它工具注册后注销被禁用的工具。

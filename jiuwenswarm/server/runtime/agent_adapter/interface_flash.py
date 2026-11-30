@@ -268,11 +268,10 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                 "skill_tool",
                 "skill_complete",
                 "todo",
-                "memory",
-                "office_claw_list_wishes",
                 # FlashMemoryRail 每轮注入 memory(mode=search) 提示，
                 # 不 eager 则该 rail 引导形同虚设（deep eager 五件套同理）。
                 "memory",
+                "office_claw_list_wishes",
             ],
         },
     }

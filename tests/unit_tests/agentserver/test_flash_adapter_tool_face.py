@@ -154,12 +154,17 @@ def test_react_override_replaces_eager_tools_and_keeps_siblings() -> None:
         "web_search",
         "fetch_webpage",
         "ask_user",
+        # 97b52b5d5 起常驻：防 ProgressiveToolRail 滤掉常驻项后
+        # 提示词/rail 引导成幽灵调用（详见 bugfix 留档 B_10）。
+        "task_tool",
+        "send_file_to_user",
         "read_file",
         "write_file",
         "edit_file",
         "glob",
         "grep",
         "bash",
+        "search_skill",
         "skill_tool",
         "skill_complete",
         "todo",

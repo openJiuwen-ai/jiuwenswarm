@@ -1378,12 +1378,18 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             # 团队条款只在该轮送入 LLM 的工具集里确有团队工具时注入；否则
             # 会引导模型调用不可见的 spawn_member / send_message 等幽灵工具
             # （trace 回流里「未声明但被调用」的主要来源之一）。
+            tools_field = getattr(getattr(ctx, "inputs", None), "tools", None)
+            # 「工具面未知」（ctx / inputs.tools 读不到，非 list）才保守注入维持
+            # 旧行为；真实空集（如 ProgressiveToolRail 过滤后为空）不注入团队
+            # 条款——过滤后为空仍注入 spawn_teammate / send_message 条款即幽灵
+            # 引导。ProgressiveToolRail 写回 ctx.inputs.tools 的恒为 list。
+            tools_known = isinstance(tools_field, list)
             tool_names: set[str] = set()
-            for tool in getattr(getattr(ctx, "inputs", None), "tools", None) or []:
+            for tool in tools_field or []:
                 name = getattr(tool, "name", None)
                 if isinstance(name, str):
                     tool_names.add(name)
-            team_tools_present = (not tool_names) or bool(
+            team_tools_present = (not tools_known) or bool(
                 tool_names & {"spawn_member", "spawn_teammate", "send_message", "build_team"}
             )
             cn_text = (
@@ -1409,7 +1415,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 # 工具面未知时（ctx 缺失回退）才保留全部原名，维持旧行为。
                 spawn_names = [
                     t for t in ("spawn_member", "spawn_teammate")
-                    if not tool_names or t in tool_names
+                    if not tools_known or t in tool_names
                 ]
                 spawn_names_str = " / ".join(f"`{t}`" for t in spawn_names)
                 cn_parts = ["\n团队工具也必须填 `call_goal`，且不能用其它字段代替："]
@@ -1418,12 +1424,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                         f"- {spawn_names_str}：`call_goal` 写「为何创建该成员」；"
                         "`display_name` 仍是成员展示名，两者都要填。"
                     )
-                if (not tool_names) or ("send_message" in tool_names):
+                if (not tools_known) or ("send_message" in tool_names):
                     cn_parts.append(
                         "- `send_message`：`call_goal` 写「这次消息的目的」；"
                         "`summary` 可继续填，但不能省略 `call_goal`。"
                     )
-                if (not tool_names) or ("build_team" in tool_names):
+                if (not tools_known) or ("build_team" in tool_names):
                     cn_parts.append(
                         "- `build_team`：`call_goal` 写建队目标；`display_name` 仍是团队名。"
                     )
@@ -1434,12 +1440,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                         f"- {spawn_names_str}: `call_goal` = why spawn this member; "
                         "`display_name` remains the member label — fill both."
                     )
-                if (not tool_names) or ("send_message" in tool_names):
+                if (not tools_known) or ("send_message" in tool_names):
                     en_parts.append(
                         "- `send_message`: `call_goal` = purpose of this message; "
                         "`summary` may still be set, but `call_goal` is required too."
                     )
-                if (not tool_names) or ("build_team" in tool_names):
+                if (not tools_known) or ("build_team" in tool_names):
                     en_parts.append(
                         "- `build_team`: `call_goal` = team goal; `display_name` remains the team name."
                     )
