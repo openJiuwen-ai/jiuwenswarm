@@ -113,6 +113,45 @@ _gateway_run_acks: dict[str, asyncio.Future[str]] = {}
 _gateway_command_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
 
+@dataclass
+class _RunNowLockEntry:
+    """Per-request lock serializing run_now ack registration and cleanup."""
+
+    lock: asyncio.Lock
+    users: int = 0
+
+
+# A single request_id can carry several parallel cron run calls in one turn.
+# Serializing them guarantees only one pending ack Future exists per request_id.
+_RUN_NOW_LOCKS: dict[str, _RunNowLockEntry] = {}
+
+
+def _acquire_run_now_lock(request_id: str) -> asyncio.Lock:
+    entry = _RUN_NOW_LOCKS.get(request_id)
+    if entry is None:
+        entry = _RunNowLockEntry(lock=asyncio.Lock())
+        _RUN_NOW_LOCKS[request_id] = entry
+    entry.users += 1
+    return entry.lock
+
+
+def _release_run_now_lock(request_id: str) -> None:
+    entry = _RUN_NOW_LOCKS.get(request_id)
+    if entry is None:
+        return
+    entry.users -= 1
+    if entry.users <= 0:
+        _RUN_NOW_LOCKS.pop(request_id, None)
+
+
+def _clear_gateway_run_ack(request_id: str, ack_fut: asyncio.Future[str] | None) -> None:
+    """Drop only the Future registered by this call, never a newer one."""
+    if ack_fut is None:
+        return
+    if _gateway_run_acks.get(request_id) is ack_fut:
+        _gateway_run_acks.pop(request_id, None)
+
+
 def resolve_gateway_cron_command_ack(command_id: str, result: dict[str, Any]) -> None:
     future = _gateway_command_acks.pop(str(command_id or ""), None)
     if future is not None and not future.done():
@@ -132,6 +171,11 @@ def register_gateway_run_ack(request_id: str) -> asyncio.Future[str] | None:
     """注册等待 Gateway run_now 确认的 Future（按 request_id 关联）。"""
     normalized = str(request_id or "").strip()
     if not normalized:
+        return None
+    existing = _gateway_run_acks.get(normalized)
+    if existing is not None and not existing.done():
+        # A concurrent run_now for the same turn is still waiting for its ack;
+        # refusing to overwrite keeps its run_id from being delivered here.
         return None
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
@@ -856,23 +900,35 @@ class CronTools:
         Gateway 异步处理后经 E2A（cron.run_now.ack）按 request_id 回传 run_id。
         无 request_id（单用户 legacy）或超时/回传失败时降级返回 submitted 状态，
         不阻塞 agent 主流程。
+
+        同一轮对话里可能并行发起多个 run_now，它们共享 request_id；这里按
+        request_id 串行化“注册 → 等待 ack → 清理”，避免第二个调用覆盖第一个
+        的 Future 造成 run_id 串线。
         """
         route = self._route()
         request_id = str(route.request_id or "").strip()
+        if not request_id:
+            return await self._run_now_submit(job_id, "")
+        lock = _acquire_run_now_lock(request_id)
+        try:
+            async with lock:
+                return await self._run_now_submit(job_id, request_id)
+        finally:
+            _release_run_now_lock(request_id)
+
+    async def _run_now_submit(self, job_id: str, request_id: str) -> Any:
         ack_fut = register_gateway_run_ack(request_id) if request_id else None
         try:
             await self._send("run_now", {"job_id": job_id})
         except asyncio.CancelledError:
-            if ack_fut is not None:
-                _gateway_run_acks.pop(request_id, None)
-                if not ack_fut.done():
-                    ack_fut.cancel()
+            _clear_gateway_run_ack(request_id, ack_fut)
+            if ack_fut is not None and not ack_fut.done():
+                ack_fut.cancel()
             raise
         except Exception:
-            if ack_fut is not None:
-                _gateway_run_acks.pop(request_id, None)
-                if not ack_fut.done():
-                    ack_fut.cancel()
+            _clear_gateway_run_ack(request_id, ack_fut)
+            if ack_fut is not None and not ack_fut.done():
+                ack_fut.cancel()
             raise
         if ack_fut is None:
             return {
@@ -889,13 +945,13 @@ class CronTools:
             # shield 保护了 ack_fut 不被 wait_for 取消；超时后主动清理，
             # 避免 Future 长期滞留 _gateway_run_acks（后续 resolve 到达时
             # fut.done() 已为 True，set_result 被忽略，无副作用）。
-            _gateway_run_acks.pop(request_id, None)
+            _clear_gateway_run_ack(request_id, ack_fut)
             logger.warning(
                 "[CronTools] run_now ack timeout for request=%s job=%s", request_id, job_id
             )
             run_id = ""
         except asyncio.CancelledError:
-            _gateway_run_acks.pop(request_id, None)
+            _clear_gateway_run_ack(request_id, ack_fut)
             raise
         if not run_id:
             return {
