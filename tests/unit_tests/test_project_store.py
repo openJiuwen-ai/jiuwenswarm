@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -308,6 +309,45 @@ class TestCreateProjectChecked:
         create_project("P", "E:\\p2")
         with pytest.raises(ProjectNameConflict):
             create_project_checked("P", "E:\\p")
+
+
+@pytest.mark.parametrize("suffix", [".", " ", " ."])
+def test_project_dir_trailing_suffix_matches_platform_semantics(
+    project_store_dir, tmp_path, suffix
+):
+    from jiuwenswarm.server.runtime.session.project_store import (
+        create_project_checked, list_projects, resolve_session_project_binding,
+        ProjectDirConflict,
+    )
+
+    physical = tmp_path / "alpha"
+    physical.mkdir()
+    first, _ = create_project_checked("P1", str(physical))
+    alias = f"{physical}{suffix}"
+
+    if os.name == "nt":
+        with pytest.raises(ProjectDirConflict):
+            create_project_checked("P2", alias)
+        assert resolve_session_project_binding(first.project_id, alias) == (
+            first.project_id, str(physical), None, None,
+        )
+        expected_count = 1
+    else:
+        Path(alias).mkdir()
+        second, _ = create_project_checked("P2", alias)
+        assert second.project_id != first.project_id
+        expected_count = 2
+
+    assert len(list_projects(cache_bust=True)) == expected_count
+
+
+@pytest.mark.parametrize("path, expected", [("", "."), ("relative", "relative")])
+def test_normalize_path_for_match_non_absolute_keeps_legacy_form(path, expected):
+    from jiuwenswarm.server.runtime.session.project_store import (
+        _normalize_path_for_match,
+    )
+
+    assert _normalize_path_for_match(path) == expected
 
 
 class TestRenameProject:

@@ -336,11 +336,14 @@ def get_project_by_dir(
 
 
 def _normalize_path_for_match(path: str) -> str:
-    """规范化路径用于跨平台匹配(容忍尾部分隔符/大小写差异)。
+    """规范化路径用于跨平台匹配(容忍尾部分隔符/大小写及 Windows 尾点别名)。
 
     与 :func:`resolve_session_project_binding` 的路径比较保持一致。
     """
-    return os.path.normcase(os.path.normpath(str(path or "")))
+    normalized = os.path.normpath(str(path or ""))
+    if os.name == "nt" and os.path.isabs(normalized):
+        normalized = os.path.abspath(normalized)
+    return os.path.normcase(normalized)
 
 
 def _normalize_work_mode_value(work_mode: str) -> str:
@@ -472,9 +475,8 @@ def resolve_session_project_binding(
 
     # 规则2: 同时传 → 校验一致性(规范化后比较,容忍尾部分隔符/大小写差异)
     if expected_dir:
-        same = (
-            os.path.normcase(os.path.normpath(project_dir))
-            == os.path.normcase(os.path.normpath(expected_dir))
+        same = _normalize_path_for_match(project_dir) == _normalize_path_for_match(
+            expected_dir
         )
     else:
         same = False
