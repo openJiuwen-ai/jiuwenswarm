@@ -12,6 +12,7 @@ from openjiuwen.symphony import GraphArtifactStore, SymphonyRuntime
 
 from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import SkillRetrievalToolkit
 from jiuwenswarm.common.config import migrate_config_from_template
+from jiuwenswarm.common.legacy_graph_migration import RuntimeStorage
 from jiuwenswarm.common.symphony_config import load_symphony_config
 from jiuwenswarm.common.utils import ensure_config_migrated_from_template
 from jiuwenswarm.runtime.symphony.llm import LLMConfig
@@ -60,7 +61,8 @@ def _write_legacy_skill_graph(graph_dir):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layout", ["default", "custom", "already-copied"])
-async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch, tmp_path, layout):
+@pytest.mark.parametrize("previous_version", ["0.2.9.beta5", "0.2.9.beta5 · 2026-11-17"])
+async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch, tmp_path, layout, previous_version):
     skills = tmp_path / "skills"
     skills.mkdir()
     symphony_dir = tmp_path / "symphony"
@@ -71,7 +73,7 @@ async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch
         legacy_dir = tmp_path / "custom-graph"
         paths["graph_dir"] = str(legacy_dir)
     _, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, {
-        "config_version": "0.2.9.beta5 · 2026-11-17",
+        "config_version": previous_version,
         "symphony": {"enabled": True, "paths": paths},
     }, current_version="0.2.9.beta5 · 2026-11-28")
     runtime_root = tmp_path / "custom-graph" / "runtime" if layout == "custom" else symphony_dir / "runtime"
@@ -125,20 +127,57 @@ def test_skill_graph_migration_retries_after_import_is_interrupted(monkeypatch, 
         "orchestration": {"enabled": True},
     }}
     template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, raw)
+    template.write_text("new_option: true\n", encoding="utf-8")
 
     def interrupt_publish(*_args, **_kwargs):
         raise OSError("temporary write failure")
 
     with monkeypatch.context() as interrupted:
         interrupted.setattr(GraphArtifactStore, "activate_if_current", interrupt_publish)
-        assert migrate_config_from_template(template, config_path) is False
-        assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == raw
+        assert migrate_config_from_template(template, config_path) is True
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert saved["config_version"] == "0.2.10"
+        assert saved["new_option"] is True
         assert GraphArtifactStore(graph_dir).current_artifact() is None
         assert GraphArtifactStore(tmp_path / ".runtime-legacy-graph").read() == prior_graph
 
     assert migrate_config_from_template(template, config_path) is True
     assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["config_version"] == "0.2.10"
     assert GraphArtifactStore(graph_dir).read() == prior_graph
+    assert migrate_config_from_template(template, config_path) is False
+
+
+def test_skill_graph_migration_preserves_both_copies_after_interruption(monkeypatch, tmp_path):
+    runtime_root = tmp_path / "runtime"
+    graph_dir = runtime_root / "graph"
+    backup_dir = tmp_path / ".runtime-legacy-graph"
+    prior_graph = _write_legacy_skill_graph(graph_dir)
+    template, config_path = _write_active_upgrade_config(monkeypatch, tmp_path, {
+        "symphony": {
+            "enabled": True,
+            "paths": {"skills_root": str(tmp_path / "skills")},
+            "storage": {"artifact_root": str(runtime_root)},
+        },
+    })
+
+    def interrupt_binding(*_args, **_kwargs):
+        raise OSError("temporary binding failure")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(RuntimeStorage, "check", interrupt_binding)
+        assert migrate_config_from_template(template, config_path) is True
+    assert GraphArtifactStore(backup_dir).read() == prior_graph
+
+    new_copy = _write_legacy_skill_graph(graph_dir)
+    new_copy["edges"] = []
+    GraphArtifactStore(graph_dir).publish(new_copy, version="copied-again")
+
+    assert migrate_config_from_template(template, config_path) is True
+    assert GraphArtifactStore(graph_dir).read() == new_copy
+    assert GraphArtifactStore(backup_dir).read() == new_copy
+    archived_backup, = tmp_path.glob(".runtime-legacy-graph.*[0-9a-f]")
+    assert GraphArtifactStore(archived_backup).read() == prior_graph
+    assert migrate_config_from_template(template, config_path) is False
 
 
 @pytest.mark.asyncio
@@ -154,7 +193,12 @@ async def test_skill_graph_migration_respects_existing_collection_binding(monkey
         "config_version": "0.2.9",
         "symphony": {"enabled": True, "paths": {"skills_root": str(tmp_path / "skills"), "graph_dir": str(legacy_dir)}},
     })
+    template.write_text("new_option: true\n", encoding="utf-8")
 
+    assert migrate_config_from_template(template, config_path) is True
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert saved["config_version"] == "0.2.10"
+    assert saved["new_option"] is True
     assert migrate_config_from_template(template, config_path) is False
     result = await SwarmSymphonyService().graph()
 
@@ -193,6 +237,7 @@ async def test_native_publish_wins_if_it_completes_during_skill_graph_migration(
 @pytest.mark.parametrize("previous,current", [
     (None, "0.2.10"),
     ("0.2.10", "0.2.10"),
+    ("0.2.10 · 2026-11-28", "0.2.10"),
     ("0.2.11", "0.2.10"),
     ("unknown-build", "0.2.10"),
     ("0.2.9b5.dev20261128", "0.2.9.beta5 · 2026-11-17"),
@@ -200,6 +245,7 @@ async def test_native_publish_wins_if_it_completes_during_skill_graph_migration(
 ])
 def test_skill_graph_import_skips_startup_without_forward_upgrade(monkeypatch, tmp_path, previous, current):
     legacy = tmp_path / "legacy"
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_symphony_dir", lambda: tmp_path / "symphony")
     prior_graph = _write_legacy_skill_graph(legacy)
     runtime_root = legacy / "runtime"
     raw = {"symphony": {

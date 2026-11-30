@@ -4116,6 +4116,7 @@ def _deep_merge(
 
 
 _LEGACY_AGENT_SUBMODE_KEYS: tuple[str, ...] = ("plan", "fast", "agent.plan", "agent.fast")
+_SYMPHONY_GRAPH_MIGRATION_PENDING = "_symphony_graph_migration_pending"
 
 
 def _migrate_legacy_symphony_config(
@@ -4150,47 +4151,62 @@ def _backup_legacy_symphony_config(user_config_path: Path) -> None:
 
 
 def _migrate_symphony_graph_on_upgrade(
-    user_config_path: Path,
     user_data: dict[str, Any],
     previous_version: object,
     current_version: str,
     legacy_symphony: dict[str, Any] | None,
-) -> bool:
-    """Import a legacy workspace graph before committing the new version stamp."""
-    if not isinstance(user_data.get("symphony"), dict) or user_config_path.resolve() != get_config_file().resolve():
-        return True
-    if previous_version is None or previous_version == "":
-        if legacy_symphony is None:
-            return True
-    else:
-        from jiuwenswarm.common.version_source import is_newer_runtime_version_label
-
-        if not isinstance(previous_version, str) or not is_newer_runtime_version_label(
-            current_version, previous_version,
-        ):
-            return True
-
-    from openjiuwen.core.common.exception.errors import BaseError
-
+) -> int:
+    """Attempt the upgrade import and track interrupted work separately from config_version."""
     from jiuwenswarm.common.paths import get_symphony_dir
-    from jiuwenswarm.common.symphony_config import load_symphony_config
-    from jiuwenswarm.runtime.symphony.legacy_graph_migration import migrate_legacy_graph
+    from jiuwenswarm.common.version_source import is_newer_runtime_version_label
 
-    try:
+    pending = user_data.get(_SYMPHONY_GRAPH_MIGRATION_PENDING)
+    pending_version = pending.get("version") if isinstance(pending, dict) else None
+    if isinstance(pending_version, str):
+        if current_version != pending_version and not is_newer_runtime_version_label(current_version, pending_version):
+            return 0
+        old_graph_dir = pending.get("legacy_graph_dir")
+    elif previous_version is None or previous_version == "":
+        if legacy_symphony is None:
+            return 0
         old_graph_dir = None
-        if legacy_symphony is not None:
-            legacy_paths = legacy_symphony.get("paths")
-            graph_dir = resolve_env_vars(legacy_paths.get("graph_dir")) if isinstance(legacy_paths, dict) else None
-            old_graph_dir = (
-                Path(graph_dir.strip()).expanduser().resolve()
-                if isinstance(graph_dir, str) and graph_dir.strip()
-                else get_symphony_dir() / "graph"
-            )
-        migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=old_graph_dir)
-    except (OSError, ValueError, BaseError):
-        logger.warning("Symphony graph upgrade did not finish; will retry on the next startup", exc_info=True)
-        return False
-    return True
+    elif isinstance(previous_version, str) and is_newer_runtime_version_label(current_version, previous_version):
+        old_graph_dir = None
+    else:
+        return 0
+
+    if legacy_symphony is not None:
+        legacy_paths = legacy_symphony.get("paths")
+        graph_dir = resolve_env_vars(legacy_paths.get("graph_dir")) if isinstance(legacy_paths, dict) else None
+        old_graph_dir = graph_dir.strip() if isinstance(graph_dir, str) and graph_dir.strip() else str(
+            get_symphony_dir() / "graph"
+        )
+
+    next_pending = None
+    try:
+        from openjiuwen.core.common.exception.errors import BaseError
+
+        from jiuwenswarm.common.legacy_graph_migration import migrate_legacy_graph
+        from jiuwenswarm.common.symphony_config import load_symphony_config
+    except ImportError:
+        logger.warning("Symphony graph upgrade skipped: required Core APIs are unavailable", exc_info=True)
+    else:
+        try:
+            source = Path(old_graph_dir).expanduser().resolve() if isinstance(old_graph_dir, str) else None
+            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source)
+        except (OSError, BaseError):
+            logger.warning("Symphony graph upgrade did not finish; will retry on the next startup", exc_info=True)
+            next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
+        except ValueError:
+            logger.warning("Symphony graph upgrade skipped: incompatible configuration or storage", exc_info=True)
+
+    if next_pending is not None and next_pending != pending:
+        user_data[_SYMPHONY_GRAPH_MIGRATION_PENDING] = next_pending
+        return 1
+    if next_pending is None and _SYMPHONY_GRAPH_MIGRATION_PENDING in user_data:
+        del user_data[_SYMPHONY_GRAPH_MIGRATION_PENDING]
+        return 1
+    return 0
 
 
 def _migrate_legacy_agent_submode_memory(user_data: dict[str, Any]) -> None:
@@ -4355,11 +4371,11 @@ def migrate_config_from_template(
         from jiuwenswarm.common.version import get_runtime_version_label
 
         version_label = get_runtime_version_label()
-        if not _migrate_symphony_graph_on_upgrade(
-            user_config_path, user_data, previous_version, version_label,
-            previous_symphony if legacy_symphony_migrated else None,
-        ):
-            return False
+        if isinstance(user_data.get("symphony"), dict) and user_config_path.resolve() == get_config_file().resolve():
+            changes += _migrate_symphony_graph_on_upgrade(
+                user_data, previous_version, version_label,
+                previous_symphony if legacy_symphony_migrated else None,
+            )
         if user_data.get("config_version") != version_label:
             user_data["config_version"] = version_label
             changes += 1

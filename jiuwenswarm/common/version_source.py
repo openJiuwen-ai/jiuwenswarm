@@ -156,8 +156,12 @@ def is_newer_runtime_version_label(candidate_label: str, previous_label: str) ->
         previous_release = Version(strip_build_suffix(previous))
         if candidate_release != previous_release:
             return candidate_release > previous_release
-        candidate_build = build_date_suffix(candidate) or int(date.fromisoformat(candidate_day).strftime("%Y%m%d"))
-        previous_build = build_date_suffix(previous) or int(date.fromisoformat(previous_day).strftime("%Y%m%d"))
+        candidate_build = build_date_suffix(candidate)
+        previous_build = build_date_suffix(previous)
+        if not candidate_build and candidate_day:
+            candidate_build = int(date.fromisoformat(candidate_day).strftime("%Y%m%d"))
+        if not previous_build and previous_day:
+            previous_build = int(date.fromisoformat(previous_day).strftime("%Y%m%d"))
     except ValueError:
         return False
     return candidate_build > previous_build
