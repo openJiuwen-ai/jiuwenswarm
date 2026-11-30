@@ -6853,6 +6853,7 @@
     "enhancedGroup": "Enhanced capabilities",
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
+    "installComplete": "All applicable enhanced capabilities are installed",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",
