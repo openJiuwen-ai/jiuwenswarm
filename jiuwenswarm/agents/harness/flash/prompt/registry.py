@@ -299,8 +299,16 @@ def _render_persona(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
     # 无条件段 020/210；200/220/400 是条件段（依赖 identity 拆分），见 _render_persona_rewrites。
     cn = ctx.is_cn
     return (
-        PromptSection(name=_NAME_EXEC_PRIORITY, content={ctx.lang: _EXEC_PRIORITY_CN if cn else _EXEC_PRIORITY_EN}, priority=_PRIO_EXEC_PRIORITY),
-        PromptSection(name=_NAME_PATH_PERMISSION, content={ctx.lang: _PATH_PERMISSION_CN if cn else _PATH_PERMISSION_EN}, priority=_PRIO_PATH_PERMISSION),
+        PromptSection(
+            name=_NAME_EXEC_PRIORITY,
+            content={ctx.lang: _EXEC_PRIORITY_CN if cn else _EXEC_PRIORITY_EN},
+            priority=_PRIO_EXEC_PRIORITY,
+        ),
+        PromptSection(
+            name=_NAME_PATH_PERMISSION,
+            content={ctx.lang: _PATH_PERMISSION_CN if cn else _PATH_PERMISSION_EN},
+            priority=_PRIO_PATH_PERMISSION,
+        ),
     )
 
 
@@ -308,9 +316,21 @@ def _render_persona_rewrites(ctx: PromptRenderContext) -> tuple[PromptSection, .
     # 条件段 200/220/400：源段（identity 拆分后）存在才 add，reconcile 不产出。
     cn = ctx.is_cn
     return (
-        PromptSection(name="workspace_model", content={ctx.lang: _DIRECTORY_MODEL_CN if cn else _DIRECTORY_MODEL_EN}, priority=200),
-        PromptSection(name="output_placement", content={ctx.lang: _WRITE_LOCATION_CN if cn else _WRITE_LOCATION_EN}, priority=220),
-        PromptSection(name="execution_principles", content={ctx.lang: _EXEC_PRINCIPLES_CN if cn else _EXEC_PRINCIPLES_EN}, priority=400),
+        PromptSection(
+            name="workspace_model",
+            content={ctx.lang: _DIRECTORY_MODEL_CN if cn else _DIRECTORY_MODEL_EN},
+            priority=200,
+        ),
+        PromptSection(
+            name="output_placement",
+            content={ctx.lang: _WRITE_LOCATION_CN if cn else _WRITE_LOCATION_EN},
+            priority=220,
+        ),
+        PromptSection(
+            name="execution_principles",
+            content={ctx.lang: _EXEC_PRINCIPLES_CN if cn else _EXEC_PRINCIPLES_EN},
+            priority=400,
+        ),
     )
 
 
