@@ -62,6 +62,7 @@ interface TeamTaskEvent {
 }
 
 export interface TeamHistoryPanelState {
+  runtimeAvailable?: boolean | null;
   members: TeamMember[];
   /** 回放结束时已离队的成员：不进名册，只供按 member_id 查名字 / 头像。 */
   departedMembers: TeamMember[];
@@ -897,6 +898,7 @@ export function parseOrganizationHistoryPanelRecords(records: unknown[], session
 
 interface TeamSnapshotResponse {
   tasks?: unknown;
+  runtime_available?: boolean | null;
 }
 
 function readSnapshotSize(value: unknown): number | undefined {
@@ -973,8 +975,9 @@ async function reconcileTasksFromSnapshot(
       { signal, timeoutMs: 5000 }
     );
     const snapshotTasks = Array.isArray(response?.tasks) ? response.tasks : [];
+    const snapshotState = { ...state, runtimeAvailable: response?.runtime_available };
     if (snapshotTasks.length === 0) {
-      return state;
+      return snapshotState;
     }
 
     const existingById = new Map(state.tasks.map((task) => [task.task_id, task]));
@@ -991,7 +994,7 @@ async function reconcileTasksFromSnapshot(
       const existing = existingById.get(fromSnap.task_id);
       tasks.push(mergeTeamSnapshotTaskWithHistory(fromSnap, existing));
     }
-    return { ...state, tasks };
+    return { ...snapshotState, tasks };
   } catch {
     return state;
   }

@@ -1,0 +1,53 @@
+---
+id: B_20261130_1225_team-worker-interruption
+title: Worker 退出后 Team 运行展示与停止确认收尾
+type: B
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - jiuwenswarm/runtime
+  - jiuwenswarm/server
+  - jiuwenswarm/channels/web/frontend
+files:
+  - jiuwenswarm/runtime/request.py
+  - jiuwenswarm/server/handlers/team.py
+  - jiuwenswarm/channels/web/frontend/src/features/teamRuntimeInterruption.ts
+  - jiuwenswarm/channels/web/frontend/src/features/teamHistoryPanelRestore.ts
+  - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+  - jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
+designs: []
+design_note: 修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。
+---
+
+# Worker 退出后 Team 运行展示与停止确认收尾
+
+## 现象与根因
+
+Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC 断开，21:14:21 替换 Worker 就绪；随后原会话多次取得 `source=db` 的两成员、两任务看板。成员以进程内任务运行，读取持久化 busy/in_progress 行不能证明执行现场恢复。
+
+当前实现的受控 API / 前端回放同时暴露两个缺口：没有旧 Agent 的停止响应未回显 intent，成功响应被暂停合并逻辑误判为可续跑；Team 的 Worker 错误未统一结束聊天、Leader 流、成员及任务的运行展示。历史恢复也未消费已存在的 runtime_available 字段。
+
+## 修复与边界
+
+- 冷停止返回完整语义，明确没有活跃或可续跑的旧任务。
+- Web 复用现有成员连接展示和任务冻结状态，保留持久化历史；正常暂停、续跑仍沿原协议执行。
+- 历史恢复消费明确的 runtime_available=false；未知、缺字段和其他团队身份不推断为中断。
+- 正在准备但尚无 monitor 的精确 Team 返回未知，避免误停正在初始化的工作。
+- 请求 ID 与 turnRevision 防止旧错误、旧快照收掉新一轮。
+- 冷续跑确认无活跃任务时收尾旧流并保留冻结状态；新增用例在修正前因 Leader 流未结束而失败，修正后通过。普通暂停后的有效续跑仍恢复运行展示。
+
+没有增加模型重放、Team 冷恢复或数据库任务完成写入。模型超时和原请求的外部副作用不在本修复范围内。当前公开边界见 docs/zh/runtime-worker-team-recovery.md 及对应英文文档。
+
+## 验证记录
+
+验证分别针对 develop 与 releases/0.2.10，使用各分支锁定的 Core、Gateway 和协议依赖。执行环境为 Windows / Python 3.11。
+
+已执行后端冷中断、普通取消、暂停生命周期、Team 快照、初始化身份及既有消费者回归；前端运行实际 React hook、WebClient 与 stores 的事件测试，以及历史、成员展示和错误处理回归，并完成两分支构建。
+
+真实 Front / Gateway / Worker、AgentRuntime、Core Team pool 与 SQLite 配合受控业务输入完成浏览器验收：develop 的 Worker 从 40952 替换为 42700；0.2.10 的单次故障场景从 31112 替换为 29400。两者均验证停止确认 intent / has_active_task、聊天与 Leader 收尾、刷新后成员停止运行展示、未完成任务冻结、已完成任务保留，以及同会话新请求收到回复。浏览器未记录未处理脚本错误，刷新后的可见运行图标数为 0。独立只读 SQLite 查询确认 write=in_progress、done=completed。
+
+本地证据位于 `D:/work_space/.codex-temp/issue6795-fix-20261130/`：backend-dev.xml、backend-rel.xml、frontend-*-final.log、build-*-final.log，以及 e2e-dev / e2e-rel-final 内的 browser-result.json、independent-verification.json、killed.json、cleanup.json 和截图。develop 已覆盖 347 个后端用例；0.2.10 已覆盖 313 个同域用例并另验证新增的 3 个旧 WS 入口场景。前端分别覆盖 56 / 55 个事件、历史、成员展示和错误处理用例，两分支构建通过。测试引入的进程和监听端口已独立清理确认。
+
+受控业务替身不调用远程模型，不等同于原机器长稳或 Linux/Harmony 验收。准备阶段的测试装配错误及多次强杀触发的既有退避不作为最终验收通过证据；0.2.10 最终场景使用全新隔离数据与生产阈值。
+
+相关的正常暂停忙闲快照修复见 [B_20261121_1817_parked-team-busy-snapshot-reseed](../B_20261121_1817_parked-team-busy-snapshot-reseed.md)。该修复针对仍在池中的挂起运行时，本次处理 Worker 丢失后的展示与协议收尾，保留原有暂停修复。

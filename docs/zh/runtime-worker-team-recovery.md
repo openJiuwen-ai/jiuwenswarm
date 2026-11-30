@@ -15,6 +15,12 @@ Worker 就绪只表示新的运行进程可接收请求，不表示旧 Team 已�
 
 DB 中的 busy/running 状态原样保留为历史事实，不改写成 idle，也不当作实时执行证明。实时运行时存在但任务板回退 DB 时，runtime_available 可以为 true，而 members_live 为 false。recovery_required 不证明中断原因或保证可以恢复，更不会自动重放任务。
 
+Team 正在准备、尚未安装 monitor 时，`runtime_available` 保持 null。Web 收到本轮的 `WORKER_CLOSED` / `WORKER_UNSTABLE`，或恢复历史时确认 `runtime_available=false`，会收尾聊天及 Leader 流、冻结运行任务，并停止成员的运行图标；任务数据库中的状态和已完成结果保持原样。旧请求的错误和早于新一轮的快照不能结束新请求。普通暂停仍可续跑，续跑确认后恢复任务和成员的运行展示。
+
+替换 Worker 没有旧 Agent 时，`chat.interrupt_result` 回显请求的 `intent`，并返回 `has_active_task=false`、`work_stopped=true`、`resumable=false`、`outcome=already_idle`。此确认表示当前没有执行中的旧任务，不表示旧 Team 已恢复。
+
+续跑确认只有在 `has_active_task=true` 时恢复运行展示；没有活跃任务时同样收尾旧流并保持历史任务冻结。
+
 ## 故障排查
 
 1. 在最后活动至首次缺测的有界时间窗内查看 Supervisor WARNING、worker PID/实例、退出及重启事件。这些行常不含 session_id，不能只按会话过滤。
