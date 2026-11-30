@@ -89,6 +89,14 @@ class StreamExecutionService:
         """
         facade = self._facade
         ports = self._ports
+        # cron_guard L-WD (issue #5018) state — armed later, right before the
+        # stream producer starts (after all pre-stream awaits), so a failure
+        # in input building can never leave a registered run behind.
+        cron_ctx, cron_ctxvar_token, cron_soft_timer = (None, None, None)
+        cron_trip_reason = None
+        cron_deadline_on = False
+        cron_on_producer_error = None
+        cron_on_deadline = None
         # Streaming command.goal: get/pause/clear stay one-shot; set/resume
         # continue into the DeepAdapter attach→set/resume→read path below.
         if request.req_method == ReqMethod.COMMAND_GOAL:
@@ -372,6 +380,94 @@ class StreamExecutionService:
                     request
                 )
 
+            # cron_guard L-WD (issue #5018): resolve the trusted cron run identity
+            # here — after every pre-stream await, right before the producer task
+            # is created (the task copies the contextvar at create_task time) — so
+            # an exception in input building never leaves a registered run behind.
+            # Interactive requests return (None, None, None) and are unaffected.
+            try:
+                from jiuwenswarm.common.cron_guard.watchdog import (
+                    cron_guard_begin,
+                    cron_guard_end_async,
+                    cron_terminal_state,
+                )
+                from jiuwenswarm.common.cron_guard.checkpoint_guard import (
+                    CronCheckpointQuarantined,
+                )
+                from jiuwenswarm.common.cron_guard.budget_rail import (
+                    CronBudgetExceeded,
+                )
+
+                try:
+                    cron_ctx, cron_ctxvar_token, cron_soft_timer = cron_guard_begin(
+                        request, session_id
+                    )
+                except CronCheckpointQuarantined as q_exc:
+                    logger.warning(
+                        "[cron_guard] scheduled run refused at entry: request_id=%s %s",
+                        request.request_id, q_exc,
+                    )
+                    yield AgentResponseChunk(
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        payload={
+                            "event_type": "chat.error",
+                            "reason": "checkpoint_quarantined",
+                            "error": str(q_exc),
+                        },
+                        is_complete=True,
+                    )
+                    return
+                if cron_ctx is not None:
+                    from jiuwenswarm.common.cron_guard.config import (
+                        get_cron_guard_config as _cg_cfg,
+                    )
+
+                    cron_deadline_on = bool(
+                        (_cg_cfg().get("deadline") or {}).get("enabled", True)
+                    )
+
+                def _cron_on_producer_error(exc: BaseException) -> None:
+                    # A producer crash must not land in the ledger as a green
+                    # "finished": record a distinguishable reason —
+                    # cron_terminal_state maps it to the "failed" terminal state.
+                    nonlocal cron_trip_reason
+                    if cron_ctx is None:
+                        return
+                    if isinstance(exc, CronBudgetExceeded):
+                        # Budget rail fallback raise (request_force_finish
+                        # unavailable): the ledger must record a trip, not a
+                        # normal finish.
+                        cron_trip_reason = "budget_exceeded"
+                        logger.warning(
+                            "[cron_guard] budget rail tripped: request_id=%s run_id=%s",
+                            request.request_id, cron_ctx.run_id,
+                        )
+                    else:
+                        cron_trip_reason = "producer_error"
+
+                def _cron_on_deadline() -> Exception | None:
+                    # asyncio hard deadline fired (issue #5018).
+                    nonlocal cron_trip_reason
+                    if cron_ctx is None:
+                        return None
+                    cron_trip_reason = "deadline_exceeded"
+                    logger.warning(
+                        "[cron_guard] hard deadline fired: request_id=%s run_id=%s base=%ss",
+                        request.request_id, cron_ctx.run_id,
+                        cron_ctx.base_timeout_seconds,
+                    )
+                    return RuntimeError(
+                        "cron run deadline_exceeded: scheduled run "
+                        f"{cron_ctx.run_id} exceeded its hard deadline "
+                        f"({cron_ctx.base_timeout_seconds:g}s base)"
+                    )
+
+                cron_on_producer_error = _cron_on_producer_error
+                cron_on_deadline = _cron_on_deadline
+            except Exception as cg_exc:  # noqa: BLE001 — guard failure = run unguarded
+                logger.warning("[cron_guard] entry hook failed (fail-open): %s", cg_exc)
+
             from jiuwenswarm.server.runtime.agent_adapter.stream_projection import (
                 StreamResponsePipeline,
             )
@@ -392,6 +488,13 @@ class StreamExecutionService:
                 retry_call=facade._make_retry_without_a2ui_call(
                     adapter=adapter, request=request
                 ),
+                hard_deadline=(
+                    cron_ctx.deadline_hard
+                    if cron_ctx is not None and cron_deadline_on
+                    else None
+                ),
+                on_producer_error=cron_on_producer_error,
+                on_deadline=cron_on_deadline,
             )
             async with aclosing(pipeline.run()) as stream:
                 async for chunk in stream:
@@ -412,3 +515,21 @@ class StreamExecutionService:
             raise
         finally:
             completion.complete()
+            # cron_guard L-WD cleanup (issue #5018): cancel the soft timer,
+            # reset the contextvar, reap registered processes, write the
+            # terminal ledger state, unregister the run.
+            if cron_ctx is not None:
+                try:
+                    await cron_guard_end_async(
+                        cron_ctx,
+                        cron_ctxvar_token,
+                        cron_soft_timer,
+                        final_state=cron_terminal_state(cron_trip_reason),
+                        trip_reason=cron_trip_reason,
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "[cron_guard] end hook failed: request_id=%s",
+                        request.request_id,
+                        exc_info=True,
+                    )
