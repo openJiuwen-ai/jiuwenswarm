@@ -53,7 +53,8 @@ class RedisConfig:
     username: str | None = None
     db: int = 0
     key_prefix: str = "jiuwenswarm:"
-    pool_size: int = 10
+    # cron live 等短突发写会并发借连接；10 过小，默认抬到 50。
+    pool_size: int = 50
     connect_timeout: float = 5.0
     operation_timeout: float = 10.0
     health_check_interval: int = 30
@@ -110,7 +111,7 @@ class RedisConfig:
             username=username,
             db=_coerce_int(m.get("db"), 0),
             key_prefix=kp,
-            pool_size=max(1, _coerce_int(m.get("pool_size"), 10)),
+            pool_size=max(1, _coerce_int(m.get("pool_size"), 50)),
             connect_timeout=_coerce_float(m.get("connect_timeout"), 5.0),
             operation_timeout=_coerce_float(m.get("operation_timeout"), 10.0),
             health_check_interval=max(1, _coerce_int(m.get("health_check_interval"), 30)),
@@ -350,6 +351,31 @@ class RedisClient:
         r = self._connection()
         self._ensure_pubsub_capable(r)
         return int(await r.publish(self._cfg.effective_key(channel), message))
+
+    async def push_trim_expire_publish(
+        self,
+        *,
+        list_key: str,
+        list_value: str,
+        list_maxlen: int,
+        ttl_seconds: int,
+        channel: str,
+        message: str,
+    ) -> None:
+        """单连接 pipeline：RPUSH + LTRIM + EXPIRE + PUBLISH（cron live 扇出）。
+
+        避免四次独立命令在突发下把连接池打满。
+        """
+        r = self._connection()
+        self._ensure_pubsub_capable(r)
+        full_list = self._cfg.effective_key(list_key)
+        full_channel = self._cfg.effective_key(channel)
+        pipe = r.pipeline(transaction=False)
+        pipe.rpush(full_list, list_value)
+        pipe.ltrim(full_list, -max(1, int(list_maxlen)), -1)
+        pipe.expire(full_list, max(1, int(ttl_seconds)))
+        pipe.publish(full_channel, message)
+        await pipe.execute()
 
     async def subscribe(self, channel: str) -> AsyncIterator[str]:
         """订阅频道，仅 yield ``type==message`` 的字符串载荷。"""
