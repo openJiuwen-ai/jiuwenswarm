@@ -102,8 +102,21 @@ files:
   tests/unit_tests/runtime/test_web_cron_cancellation.py` 106 passed。
 - 前端 `node --test tests/agentGroupReinstall.test.mjs` 2 passed；
   `node --test tests/agentGroupUninstall.test.mjs` 7 passed（原有卸载导航行为不变）。
-- 真实环境复测待执行：卸载后发送失败不再转圈；重装后不刷新即可发送并正常流式回复；
-  团队记忆仍可召回；卸载 A 不影响绑定 B 的会话。
+- 前端 `npm run test:replayed-frame` 2 passed：回放帧识别与真实帧区分。
+- 真实环境（当前仓库 `fix/7233-agent-group-uninstall-recovery`，`start-fork-instance.sh`
+  启动的 dev 实例，http://127.0.0.1:6173）：
+  - 绑定探针专家团的 team 会话首轮正常回复（任务用时约 1m21s）。
+  - 卸载后发送：出现 `agent_group package not installed` 与「专家团已删除」弹窗，
+    不展示「任务执行」转圈，输入框禁用；`session.get_metadata` 返回
+    `is_processing=false / status=idle`；日志出现
+    `stop_team: team jiuwen_team_web_7233dev_01 ... removed from pool`。
+  - 重装后不刷新页面：输入框恢复，发送后正常回复（任务用时约 1m30s）。
+  - 重装后刷新页面：历史中的 `AGENT_GROUP_NOT_INSTALLED` 回放不再禁用输入框。
+  - 截图：`/root/yangtao/fork/issue-7233-shots/dev-01-bound-working.png`、
+    `dev-02-live-error.png`、`dev-03-unlocked.png`、
+    `dev-04-after-reinstall-chat.png`、`dev-05-after-reload-guard.png`。
+- 说明：PR 隔离实例验证时共享模型 API 触发 429 `max_parallel_requests`，属于外部
+  限流，不影响上述状态机结论；最终复测在 dev 实例完成。
 
 ## 遗留
 
