@@ -57,7 +57,7 @@ wheels = [
 [[package]]
 name = "agent-shield"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b#552b5801c0698fac259ecb72c0f7d9a3e5f1894b" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
 dependencies = [
     { name = "pyyaml" },
     { name = "tree-sitter" },
@@ -69,7 +69,7 @@ dependencies = [
 [[package]]
 name = "agent-ssas"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_ssas&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b#552b5801c0698fac259ecb72c0f7d9a3e5f1894b" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_ssas&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
 dependencies = [
     { name = "pyyaml" },
 ]
@@ -2187,9 +2187,10 @@ wheels = [
 [[package]]
 name = "jiuwenbox"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b#552b5801c0698fac259ecb72c0f7d9a3e5f1894b" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
 dependencies = [
     { name = "fastapi" },
+    { name = "h11" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "pydantic" },
@@ -2378,8 +2379,8 @@ requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], marker = "extra == 'test'", specifier = "==1.0.0" },
     { name = "a2ui-agent-sdk", specifier = "==0.2.1" },
     { name = "a2ui-agent-sdk", marker = "extra == 'harmony'", specifier = "==0.2.1" },
-    { name = "agent-shield", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b" },
-    { name = "agent-ssas", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_ssas&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b" },
+    { name = "agent-shield", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
+    { name = "agent-ssas", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_ssas&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "aiosqlite", marker = "extra == 'harmony'", specifier = ">=0.22.1" },
     { name = "anthropic", specifier = ">=0.40.0,<1.0.0" },
@@ -2406,7 +2407,7 @@ requires-dist = [
     { name = "httptools", marker = "extra == 'harmony'", specifier = ">=0.6.3" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.27" },
     { name = "httpx", extras = ["socks"], marker = "extra == 'harmony'", specifier = ">=0.27" },
-    { name = "jiuwenbox", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b" },
+    { name = "jiuwenbox", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
     { name = "jiuwenswarm-tui", marker = "extra == 'tui'", directory = "packages/jiuwenswarm-tui" },
     { name = "json-repair", specifier = ">=0.58.0" },
     { name = "json-repair", marker = "extra == 'harmony'", specifier = ">=0.58.0" },
@@ -2468,7 +2469,7 @@ requires-dist = [
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5.0.0" },
     { name = "ruamel-yaml", specifier = ">=0.18.0" },
     { name = "ruamel-yaml", marker = "extra == 'harmony'", specifier = ">=0.18.0" },
-    { name = "security-mask", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b" },
+    { name = "security-mask", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
     { name = "skillnet-ai", specifier = "==0.0.16" },
     { name = "skillnet-ai", marker = "extra == 'harmony'", specifier = "==0.0.16" },
     { name = "slack-bolt", specifier = ">=1.30.0" },
@@ -3567,13 +3568,14 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#52f65ce8d053e8d44b17f5f2b0e7f44a9240d288" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#41b8b05eb5866b3a97a43a46b31e627d1ea2b346" }
 dependencies = [
     { name = "agent-shield" },
     { name = "agentdescent" },
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "alembic" },
+    { name = "anthropic" },
     { name = "anyio" },
     { name = "beautifulsoup4" },
     { name = "cacheout" },
@@ -5484,7 +5486,7 @@ wheels = [
 [[package]]
 name = "security-mask"
 version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=552b5801c0698fac259ecb72c0f7d9a3e5f1894b#552b5801c0698fac259ecb72c0f7d9a3e5f1894b" }
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
 
 [[package]]
 name = "setuptools"
