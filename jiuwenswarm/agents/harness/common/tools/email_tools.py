@@ -78,6 +78,28 @@ def _html_text(html: str) -> str:
     return "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
 
 
+def _body_text(part) -> str:
+    """Return visible text from a MIME body part, or '' if the part is missing."""
+    if part is None:
+        return ""
+    try:
+        body = part.get_content()
+    except LookupError:
+        body = (part.get_payload(decode=True) or b"").decode("utf-8", errors="replace")
+    if part.get_content_type() == "text/html":
+        return _html_text(body)
+    return body
+
+
+def _message_body_text(message) -> str:
+    """Prefer a non-blank plain-text body; fall back to HTML when plain is empty."""
+    plain = _body_text(message.get_body(preferencelist=("plain",)))
+    if plain.strip():
+        return plain
+    html = _body_text(message.get_body(preferencelist=("html",)))
+    return html if html.strip() else plain
+
+
 def _read_upload(session_id: str, file_path: str) -> bytes:
     from jiuwenswarm.server.runtime.attachments.upload_storage import (
         UPLOAD_READ_CHUNK_BYTES,
@@ -113,15 +135,7 @@ def _parse_email(data: bytes) -> dict[str, Any]:
             raise _EmailReadError("The email exceeds the MIME structure limits.")
         pending.extend((child, depth + 1) for child in part.iter_parts())
 
-    body_part = message.get_body(preferencelist=("plain", "html"))
-    body = ""
-    if body_part is not None:
-        try:
-            body = body_part.get_content()
-        except LookupError:
-            body = (body_part.get_payload(decode=True) or b"").decode("utf-8", errors="replace")
-        if body_part.get_content_type() == "text/html":
-            body = _html_text(body)
+    body = _message_body_text(message)
 
     headers = {name: str(message.get(name) or "") for name in ("Subject", "From", "To", "Cc", "Date")}
     names = [part.get_filename() or "(unnamed attachment)" for part in message.iter_attachments()]
