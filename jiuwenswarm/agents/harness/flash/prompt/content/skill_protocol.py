@@ -1,11 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""技能执行规范（skill_protocol 段）的 flash 侧正文转换纯函数。
-
-从 :class:`FlashSkillProtocolRail` 拆出：旧 todo 工具名 → flash 统一 ``todo(action=…)``，
-及 todo 禁用时删除「必须使用 todo」整条。两者都是带守卫的定向改写，返回 ``None`` 表示
-守卫命中（上游已改文案/锚点缺失），调用方保留原段不盲改。
-"""
+"""skill_protocol 段 flash 侧正文转换纯函数：todo 工具名改写 + todo 禁用删规则。"""
 
 from __future__ import annotations
 
@@ -13,15 +8,7 @@ import re
 
 
 def _rewrite_todo_names(text: str) -> str | None:
-    """把 Deep 旧 todo 工具名改成 flash 统一 ``todo(action=…)``。
-
-    顺序敏感，分三步收敛、均不引入双括号：
-    1. 示例里的 ``todo_modify(action="update", …)``——旧子动作名映射为 ``modify_action``；
-    2. 带括号的其它形态——只收敛函数名并补 ``action``（``todo_modify(x)`` →
-       ``todo(action="modify", x)``，而非 ``todo(action="modify")(x)``）；
-    3. 裸名（不带 ``(``）——补 ``action`` + 括号（此时带括号形态已收敛，不会双括号）。
-    返回 ``None`` 表示旧工具名已不存在（上游已改/已移除），调用方保留原段不盲改。
-    """
+    """Deep 旧 todo 名 → flash 统一 todo(action=…)，三步收敛不引入双括号；无旧名返回 None。"""
     if "todo_create" not in text and "todo_modify" not in text:
         return None
 
@@ -30,20 +17,17 @@ def _rewrite_todo_names(text: str) -> str | None:
         'todo_modify(action="update"',
         'todo(action="modify", modify_action="update"',
     )
+    # 带括号形态：补 action、不造双括号（todo_modify(x) → todo(action="modify", x)）。
     rewritten = rewritten.replace("todo_modify(", 'todo(action="modify", ')
     rewritten = rewritten.replace("todo_create(", 'todo(action="create", ')
+    # 裸名：此时带括号形态已收敛，补 action + 括号不会双括号。
     rewritten = rewritten.replace("todo_modify", 'todo(action="modify")')
     rewritten = rewritten.replace("todo_create", 'todo(action="create")')
     return rewritten
 
 
 def _strip_todo_rules(text: str, language: str) -> str | None:
-    """todo 禁用时删掉「必须使用 todo」整条（规则 2）并把规则 9 的 todo 引用改中性。
-
-    锚点守卫：规则 2 的起止锚点任一缺失即返回 ``None``（调用方保留原正文），避免
-    上游改文案后盲删导致整段丢失。规则 9 的引用替换是 best-effort——替换不到就
-    保留原句、不抛错。
-    """
+    """todo 禁用时删「必须使用 todo」整条（规则 2）+ 规则 9 引用改中性；锚点缺失返回 None。"""
     if language == "cn":
         rule2 = "2. **必须使用 todo**："
         rule3 = "\n3. **严格顺序**"
@@ -130,11 +114,7 @@ _SOLE_ROUND_NEW = {
 
 
 def _fix_todo_status_discipline(text: str, language: str) -> tuple[str, bool]:
-    """对 skill_protocol 正文做 todo 状态纪律消歧，返回 ``(new_text, anchors_complete)``。
-
-    best-effort：锚点缺失时不改动该处（不抛错、不阻断后续工具名改写）。``anchors_complete``
-    为 True 表示两处锚点都已命中，供调用方区分「正常改写」与「上游漂移」。
-    """
+    """删批量更新句 + 扩例外句，best-effort；返回 (new_text, anchors_complete)。"""
     complete = True
 
     batch = _BATCH_UPDATE_LINE.get(language)
