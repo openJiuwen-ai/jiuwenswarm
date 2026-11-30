@@ -6,30 +6,11 @@ import logging
 from typing import Any
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
-from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-from jiuwenswarm.agents.harness.flash.prompt.content.response import (
-    _FINAL_CN,
-    _FINAL_EN,
-    _LANGUAGE_CN,
-    _LANGUAGE_EN,
-    _MODEL_CN,
-    _MODEL_EN,
-    _NAME_FINAL,
-    _NAME_LANGUAGE,
-    _NAME_MODEL,
-    _NAME_RESPONSE,
-    _NAME_THINKING,
-    _PRIO_FINAL,
-    _PRIO_LANGUAGE,
-    _PRIO_MODEL,
-    _PRIO_RESPONSE,
-    _PRIO_THINKING,
-    _RESPONSE_CN,
-    _RESPONSE_EN,
-    _THINKING_CN,
-    _THINKING_EN,
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_response,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,25 +49,16 @@ class FlashResponseRail(DeepAgentRail):
         self._migrate(builder)
 
     def _migrate(self, builder: Any) -> None:
-        # 410：三矛盾修正（修复.md ①-⑤）→ 迁号 + 改写为 06 目标正文。
-        self._rewrite(builder, _NAME_THINKING, _PRIO_THINKING, _THINKING_CN, _THINKING_EN)
-        # 500/510/520/540：迁号 + 06 目标改写（单语言注入，按当前语言取 CN/EN）。
-        self._rewrite(builder, _NAME_LANGUAGE, _PRIO_LANGUAGE, _LANGUAGE_CN, _LANGUAGE_EN)
-        self._rewrite(builder, _NAME_RESPONSE, _PRIO_RESPONSE, _RESPONSE_CN, _RESPONSE_EN)
-        self._rewrite(builder, _NAME_FINAL, _PRIO_FINAL, _FINAL_CN, _FINAL_EN)
-        self._rewrite(builder, _NAME_MODEL, _PRIO_MODEL, _MODEL_CN, _MODEL_EN)
+        """迁号 + 改写：段内容由 registry._render_response 统一产出（快照 == 运行时）。
 
-    def _rewrite(self, builder: Any, name: str, priority: int, cn: str, en: str) -> None:
-        """迁号 + 改写为 06 目标正文。源段缺失则跳过（不凭空新增段）。"""
-        if self._get_section(builder, name) is None:
-            return
+        源段缺失则跳过（不凭空新增段）——与原 _rewrite 语义一致。
+        """
         language = self._resolve_language(builder)
-        text = cn if language == "cn" else en
-        builder.add_section(PromptSection(
-            name=name,
-            content={language: text},
-            priority=priority,
-        ))
+        ctx = PromptRenderContext(lang=language)
+        for section in _render_response(ctx):
+            if self._get_section(builder, section.name) is None:
+                continue
+            builder.add_section(section)
 
     @staticmethod
     def _get_section(builder: Any, name: str) -> Any | None:

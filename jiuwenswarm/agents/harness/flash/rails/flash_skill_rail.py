@@ -39,6 +39,9 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
     _build_skill_protocol_section_text,
 )
+from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _rewrite_todo_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -418,6 +421,11 @@ class FlashSkillRail(DeepAgentRail):
                 if language == "cn"
                 else "# Skill Execution Protocol (Mandatory)\n\n"
             )
+            # 730 技术债收口：改写旧 todo 工具名（todo_create/todo_modify → todo(action=…)）。
+            # 守卫命中（旧工具名已不存在）返回 None，保留原 execution_rules 不盲改。
+            rewritten = _rewrite_todo_names(execution_rules)
+            if rewritten is not None:
+                execution_rules = rewritten
             builder.add_section(PromptSection(
                 name=_SECTION_EXECUTION,
                 content={language: execution_header + execution_rules},

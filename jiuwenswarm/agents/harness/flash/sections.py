@@ -83,7 +83,7 @@ class SectionSpec:
 
 
 # ─────────────────────────────────────────────────────────────
-# 全段登记（44 段：静态 34 + 10xx 10）
+# 全段登记（46 段：静态 36 + 10xx 10）
 # 顺序 = 编号顺序 = 渲染顺序
 #
 # carrier 语义（v1 三段分区）：
@@ -110,6 +110,10 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
                      source=":167-168",
                      current=[("uncertainty_failure", 30, "FlashSafetyRail")],
                      plan="已从安全段拆出独立小段（末两条：任务失败 / 不确定）"),
+    45: SectionSpec("技能协议（common 注入，flash 改写后剥除）", "system", "merged",
+                     source="SkillProtocolPromptRail（common，PromptPriority.SKILL_PROTOCOL=45）",
+                     current=[("skill_protocol", 45, "SkillProtocolPromptRail / FlashSkillProtocolRail 改写")],
+                     plan="common 注入 shared skill_protocol；flash 改写旧 todo 工具名；730 接管后由 FlashSectionOrderRail 剥除"),
 
     # ═══ 1xx 安全与边界 ═══
     100: SectionSpec("安全总纲", "system", "active",
@@ -251,6 +255,10 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
     750: SectionSpec("技能加速通道（原 740 顺延）", "attachment", "merged",
                      current=[("skill_turbo_guide", 45, "FlashTurboPromptRail / skill_acceleration_exec")],
                      plan="触发/排除/降级/暂停定型；终态归 750；shared skill_protocol 段在被 730 接管后剥除"),
+    999: SectionSpec("relay 尾部包 / request_system_prompt", "system", "active",
+                     source="RuntimePromptRail（relay TS 注入 request_system_prompt）",
+                     current=[("request_system_prompt", 999, "FlashRelayMergeRail 收口")],
+                     plan="relay TS 层注入的 request_system_prompt；flash 收口到 999 + 剥重复块"),
 
     # ═══ 10xx 运行事实 + 动态规则（原 8xx 上移 1000 基础；② 动态 6 段 + ③ 运行时 3 段）═══
     1000: SectionSpec("环境与 Shell", "durable", "dynamic",

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from _flash_test_utils import FakeBuilder as _FakeBuilder
 
 from jiuwenswarm.agents.harness.flash.rails.flash_section_order_rail import (
+    _CONDITIONAL_STRIP,
     _DOMAIN_HEADERS,
     _EXEMPT,
     _REHOME,
@@ -108,6 +109,10 @@ class TestStrip:
 
     def test_remove_list_minimal(self) -> None:
         assert _REMOVE == frozenset({"workspace"})
+
+    def test_conditional_strip_list(self) -> None:
+        """条件剥除白名单：skill_protocol 在 flash 技能域接管（730 存在）后剥除。"""
+        assert _CONDITIONAL_STRIP == frozenset({"skill_protocol"})
 
 
 class TestRebindHeadings:

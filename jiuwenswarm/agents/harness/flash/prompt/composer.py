@@ -210,10 +210,11 @@ class FlashPromptComposerRail(DeepAgentRail):
         safety_content = (
             self._extract_content(section, builder) if section is not None else None
         )
+        source_texts = {"safety": safety_content} if safety_content is not None else {}
         return PromptRenderContext(
             lang=self._resolve_language(builder),
             enabled_tools=frozenset(),
-            safety_content=safety_content,
+            source_texts=source_texts,
         )
 
     def _cleanup_produced(self, builder: Any, block: Any) -> None:

@@ -10,24 +10,9 @@ from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.tools import (
-    _BASH_CN,
-    _BASH_EN,
-    _BROWSER_ROUTING_CN,
-    _BROWSER_ROUTING_EN,
-    _NAME_BASH,
-    _NAME_BROWSER_ROUTING,
     _NAME_RESULT,
-    _NAME_SELECTION,
-    _PRIO_BASH,
-    _PRIO_BROWSER_ROUTING,
-    _PRIO_RESULT,
-    _PRIO_SELECTION,
-    _RESULT_BASE_CN,
-    _RESULT_BASE_EN,
     _SECTION_EXEC,
     _SECTION_TOOLS,
-    _SELECTION_CN,
-    _SELECTION_EN,
     _TOOLS_BASH_CN,
     _TOOLS_BASH_EN,
     _TOOLS_BASH_BULLETS_CN,
@@ -40,6 +25,10 @@ from jiuwenswarm.agents.harness.flash.prompt.content.tools import (
     _TOOLS_TASKTOOL_CN,
     _TOOLS_TASKTOOL_EN,
     _strip_tools_guide,
+)
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_tools,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,11 +86,11 @@ class FlashToolGuideRail(DeepAgentRail):
         language = self._resolve_language(builder)
         is_cn = language == "cn"
 
-        # ① tools → 目录 + 300 + 330
+        # ① 源段剥离（动态侧变换，留 rail）
         self._restructure_tools(builder, language, is_cn)
 
-        # ② 400 → 340（340 自包含，不再从 400 剥离 bullet）
-        self._extract_tool_result(builder, language, is_cn)
+        # ② 派生段 300/330/340/345（从 registry 拿）
+        self._apply_derived_sections(builder, language)
 
     def restore(self, builder: Any) -> None:
         """撤销 tools 域装配（评审 #6）：清派生段 + 恢复源 tools 段原文 + 重置快照。
@@ -165,44 +154,29 @@ class FlashToolGuideRail(DeepAgentRail):
             self._stripped_builder_id = id(builder)
             self._replace_section(builder, _SECTION_TOOLS, language, stripped)
 
-        self._upsert(builder, _NAME_SELECTION, _PRIO_SELECTION, language,
-                     _SELECTION_CN if is_cn else _SELECTION_EN)
-        self._upsert(builder, _NAME_BASH, _PRIO_BASH, language,
-                     _BASH_CN if is_cn else _BASH_EN)
-
     # ── ② ───────────────────────────────────────────────
-    def _extract_tool_result(self, builder: Any, language: str, is_cn: bool) -> None:
-        # 340 工具结果与失败：自 400「工具结果优先」拆出后已成为自包含段（正文按名引用
-        # 400「拒绝盲信写入」）。400 已由 FlashPersonaRail 改写为「通用+场景化」两组准则，
-        # 「工具结果优先」末条不再存在于 400，故这里不再从 400 剥离任何 bullet；仍以 400
-        # 存在为前提（persona 先跑、400 恒在），避免 340 引用悬空的 400。
+    def _apply_derived_sections(self, builder: Any, language: str) -> None:
+        """派生段 300/330/340/345 由 registry._render_tools 统一产出（快照 == 运行时）。
+
+        browser_routing@345 按 task_tool + browser_agent 门控；340 引用 400
+        （execution_principles，persona 拆出），400 不存在（persona 禁用）时移除 340。
+        """
+        enabled_tools = (
+            frozenset({"task_tool"}) if self._has_tool("task_tool") else frozenset()
+        )
+        ctx = PromptRenderContext(
+            lang=language,
+            enabled_tools=enabled_tools,
+            subagent_types=self._subagent_types,
+        )
+        sections = list(_render_tools(ctx))
+        for name in _TOOLS_PRODUCED_NAMES:
+            if self._get_section(builder, name) is not None:
+                builder.remove_section(name)
         if self._get_section(builder, _SECTION_EXEC) is None:
-            return
-
-        # 与注册表 _render_tools 同一个判断：浏览器任务强制路由只在 task_tool 存在且
-        # browser_agent 子代理可用时注入——否则会强制模型调用不存在的 browser_agent
-        # （Subagent spec not found）。340 基础段无条件注入；路由拆为独立动态段
-        # browser_routing@345（评审 C1），子代理/工具面变化时不影响静态 340。
-        result = _RESULT_BASE_CN if is_cn else _RESULT_BASE_EN
-        self._upsert(builder, _NAME_RESULT, _PRIO_RESULT, language, result)
-        if self._browser_agent_available(builder):
-            self._upsert(
-                builder,
-                _NAME_BROWSER_ROUTING,
-                _PRIO_BROWSER_ROUTING,
-                language,
-                _BROWSER_ROUTING_CN if is_cn else _BROWSER_ROUTING_EN,
-            )
-        else:
-            # 路由从「可用」翻「不可用」（如 task_tool 被 disabled_tools 禁用）时，
-            # 上一轮写入的 browser_routing@345 会残留、模型继续被要求调用已不可用的
-            # browser_agent——显式清除（评审 C1 收尾）。
-            if self._get_section(builder, _NAME_BROWSER_ROUTING) is not None:
-                builder.remove_section(_NAME_BROWSER_ROUTING)
-
-    def _browser_agent_available(self, builder: Any) -> bool:
-        """与注册表 _render_tools 同一判断：task_tool 在工具面 且 browser_agent 在子代理类型里。"""
-        return self._has_tool("task_tool") and "browser_agent" in self._subagent_types
+            sections = [s for s in sections if s.name != _NAME_RESULT]
+        for section in sections:
+            builder.add_section(section)
 
     def _has_tool(self, name: str) -> bool:
         """判断工具名是否在 ability_manager 的工具面（cards/tools/list_tool_names）。"""
@@ -239,9 +213,6 @@ class FlashToolGuideRail(DeepAgentRail):
         return frozenset(names)
 
     # ── 工具方法 ──────────────────────────────────────────
-    def _upsert(self, builder: Any, name: str, priority: int, language: str, text: str) -> None:
-        builder.add_section(PromptSection(name=name, content={language: text}, priority=priority))
-
     @staticmethod
     def _replace_section(builder: Any, name: str, language: str, text: str) -> None:
         """同名覆盖（add_section 按 name 去重）。"""

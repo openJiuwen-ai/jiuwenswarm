@@ -40,6 +40,13 @@ _REMOVE: frozenset[str] = frozenset({
     "workspace",  # 旧 工作空间@70（工作目录路径值由 1010 trusted/tui 承载，文件表由 200/620 覆盖）
 })
 
+# 条件剥除表（删除/改号白名单的「条件删除」部分）：skill_protocol 在 flash 技能域接管
+# 成功后（730 skill_execution_rules 存在）内容已分散到 710/730，剥除旧段；回退原生技能域
+# 时保留作兜底。一致性测试做端到端对比时，把它列入「会被后续步骤删除」白名单。
+_CONDITIONAL_STRIP: frozenset[str] = frozenset({
+    "skill_protocol",
+})
+
 # 段顶标题层级重整：每段标题重锚到 H2，段前 prepend 域 H1。
 # 999 relay 产品包豁免降级（其内容自带 ## 结构、由 relay 维护），但补一个域 H1 总帽，
 # 避免它视觉上挂到上一个域（技能）下面。
@@ -230,12 +237,11 @@ class FlashSectionOrderRail(DeepAgentRail):
             logger.debug("[FlashSectionOrderRail] remove redundant %s", name)
         # shared skill_protocol 段：flash 技能域接管成功（含 730 执行规范）后其内容已
         # 分散到 710（加载块）/ 730（执行规范），剥除旧段；回退到原生技能域时保留作兜底。
-        if (
-            self._get_section(builder, "skill_execution_rules") is not None
-            and self._get_section(builder, "skill_protocol") is not None
-        ):
-            builder.remove_section("skill_protocol")
-            logger.debug("[FlashSectionOrderRail] remove redundant skill_protocol")
+        if self._get_section(builder, "skill_execution_rules") is not None:
+            for name in _CONDITIONAL_STRIP:
+                if self._get_section(builder, name) is not None:
+                    builder.remove_section(name)
+                    logger.debug("[FlashSectionOrderRail] remove redundant %s", name)
 
     @staticmethod
     def _workspace_replaced(builder: Any) -> bool:
@@ -368,6 +374,7 @@ class FlashSectionOrderRail(DeepAgentRail):
 
 
 __all__ = [
+    "_CONDITIONAL_STRIP",
     "_DOMAIN_HEADERS",
     "_EXEMPT",
     "_REHOME",

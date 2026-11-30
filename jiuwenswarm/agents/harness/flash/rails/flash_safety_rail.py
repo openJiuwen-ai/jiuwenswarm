@@ -6,15 +6,15 @@ import logging
 from typing import Any
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
-from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
-    _ANCHORS_CN,
-    _ANCHORS_EN,
     _SAFETY_PRODUCED_NAMES,
     _SECTION_SAFETY,
-    _transform_safety,
+)
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_safety,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,9 +53,11 @@ class FlashSafetyRail(DeepAgentRail):
         self._maybe_transform_safety(builder)
 
     def _maybe_transform_safety(self, builder: Any) -> None:
-        """每轮拆分/改写：safety 段不存在（未装配/已拆）则跳过。
+        """每轮拆分/改写：段内容由 registry._render_safety 统一产出（快照 == 运行时）。
 
         SafetyPromptRail 每轮都会重新注入 safety 段，故本方法不设幂等 flag。
+        safety 为准动态域：builder 上的正文可能是租户自定义（非 SDK 模板），
+        故传 source_texts["safety"]=builder 正文；守卫命中（锚点缺失/乱序）回退保留原生段。
         """
         section = self._get_section(builder, _SECTION_SAFETY)
         if section is None:
@@ -63,9 +65,10 @@ class FlashSafetyRail(DeepAgentRail):
 
         content = self._extract_content(section, builder)
         language = self._resolve_language(builder)
-        anchors = _ANCHORS_CN if language == "cn" else _ANCHORS_EN
-        result = _transform_safety(content, anchors)
-        if result is None:
+        ctx = PromptRenderContext(lang=language, source_texts={"safety": content})
+        try:
+            sections = _render_safety(ctx)
+        except AssertionError:
             logger.warning(
                 "[FlashSafetyRail] safety 拆分/改写命中守卫（锚点缺失/乱序），保留原生 safety 段原样"
             )
@@ -77,12 +80,8 @@ class FlashSafetyRail(DeepAgentRail):
             return
 
         builder.remove_section(_SECTION_SAFETY)
-        for name, priority, text in result:
-            builder.add_section(PromptSection(
-                name=name,
-                content={language: text},
-                priority=priority,
-            ))
+        for section in sections:
+            builder.add_section(section)
 
     @staticmethod
     def _get_section(builder: Any, name: str) -> Any | None:
@@ -112,4 +111,4 @@ class FlashSafetyRail(DeepAgentRail):
         return "cn" if language in ("cn", "zh") else "en"
 
 
-__all__ = ["FlashSafetyRail", "_transform_safety"]
+__all__ = ["FlashSafetyRail"]

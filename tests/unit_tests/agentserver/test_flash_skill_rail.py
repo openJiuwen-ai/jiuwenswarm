@@ -125,6 +125,29 @@ async def test_skill_sections_use_h1_heading(tmp_path) -> None:
     assert builder.sections["skill_catalog"].content["cn"].startswith("# 技能清单\n")
 
 
+@pytest.mark.asyncio
+async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
+    """730 段生成时改写旧 todo 工具名（todo_create/todo_modify → todo(action=…)）。
+
+    730 技术债收口：改写归 FlashSkillRail（730 的生产者），不再由 FlashSkillProtocolRail 改写。
+    """
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "skills:\n  xlsx-craft:\n    default_enabled: true\n    description: Excel 制作\n",
+        encoding="utf-8",
+    )
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=manifest)
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    content = builder.sections["skill_execution_rules"].content["cn"]
+    assert "todo_create" not in content
+    assert "todo_modify" not in content
+    assert "todo(action=" in content
+
+
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text("skills:\n  - not a dict\n", encoding="utf-8")

@@ -59,11 +59,42 @@ from jiuwenswarm.agents.harness.flash.prompt.content.response import (
     _THINKING_CN,
     _THINKING_EN,
 )
+from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    _DIRECTORY_MODEL_CN,
+    _DIRECTORY_MODEL_EN,
+    _EXEC_PRINCIPLES_CN,
+    _EXEC_PRINCIPLES_EN,
+    _EXEC_PRIORITY_CN,
+    _EXEC_PRIORITY_EN,
+    _NAME_EXEC_PRIORITY,
+    _NAME_PATH_PERMISSION,
+    _PATH_PERMISSION_CN,
+    _PATH_PERMISSION_EN,
+    _PRIO_EXEC_PRIORITY,
+    _PRIO_PATH_PERMISSION,
+    _WRITE_LOCATION_CN,
+    _WRITE_LOCATION_EN,
+)
+from jiuwenswarm.agents.harness.flash.prompt.content.memory_names import (
+    MEMORY_NAME_REPLACEMENTS,
+)
+from jiuwenswarm.agents.harness.flash.prompt.content.relay import (
+    _PRIO_REQUEST,
+    _SECTION_REQUEST,
+    _rewrite_memory_tool_names,
+    _strip_memory_rule6,
+    _strip_relay_duplicates,
+)
 from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
     _ANCHORS_CN,
     _ANCHORS_EN,
     _SAFETY_PRODUCED_NAMES,
     _transform_safety,
+)
+from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _fix_todo_status_discipline,
+    _rewrite_todo_names,
+    _strip_todo_rules,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import FLASH_TASK_SECTION
 from jiuwenswarm.agents.harness.flash.prompt.content.todo import (
@@ -101,6 +132,8 @@ __all__ = [
 
 # 440 子代理委派段目标段号（content.subagent 未导出优先级常量，rail 内联 440）。
 _PRIO_SUBAGENT = 440
+# skill_protocol 段段号（PromptPriority.SKILL_PROTOCOL = 45）。
+_PRIO_SKILL_PROTOCOL = 45
 
 
 @dataclass(frozen=True)
@@ -118,7 +151,12 @@ class PromptRenderContext:
     subagent_types: frozenset[str] = frozenset()
     skill_catalog: str | None = None
     persona_override: str | None = None
-    safety_content: str | None = None
+    todo_disabled: bool = False
+    # 通用源文本表（段名 → 正文）：动态域的运行时源文本，rail 在调 reconcile 前从
+    # builder 取出放入；离线/默认用空表，各 render 从表里取源文本（意见稿影响点四）。
+    source_texts: Mapping[str, str] = field(default_factory=dict)
+    # relay 域：本轮是否已生成等价的 120 删除规范（决定是否剥 relay 记忆规则 6）。
+    deletion_rule_present: bool = False
     extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
@@ -164,8 +202,8 @@ def _tool_enabled(tool: str) -> Callable[[PromptRenderContext], bool]:
 def _render_safety(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
     # 运行时接管：基于当前 builder 上的 safety 段正文转换（保留上游/租户追加的自定义规则，
     # 见 FlashAgent设计/PR1/评审意见.md #6）；离线 reconcile 无 builder，回退 SDK 标准模板。
-    if ctx.safety_content is not None:
-        content = ctx.safety_content
+    if "safety" in ctx.source_texts:
+        content = ctx.source_texts["safety"]
     else:
         src = build_safety_section(ctx.lang)
         if src is None:
@@ -262,6 +300,84 @@ def _render_subagent(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
     )
 
 
+def _render_skill_protocol(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
+    """skill_protocol 段：todo 纪律消歧 + 旧工具名改写（todo 禁用时删「必须使用 todo」）。
+
+    源正文由 SkillProtocolPromptRail（common）每轮注入（单语言），rail 传入
+    ``ctx.source_texts["skill_protocol"]``；守卫命中（锚点缺失）返回空，保留源段。
+    """
+    if "skill_protocol" not in ctx.source_texts:
+        return ()
+    source = ctx.source_texts["skill_protocol"]
+    if ctx.todo_disabled:
+        new_text = _strip_todo_rules(source, ctx.lang)
+    else:
+        # 消歧（批量更新句删除 + 例外句扩展）→ 工具名改写。
+        fixed_text, _ = _fix_todo_status_discipline(source, ctx.lang)
+        rewritten = _rewrite_todo_names(fixed_text)
+        if rewritten is not None:
+            new_text = rewritten
+        elif fixed_text != source:
+            # 工具名守卫命中但消歧有改动：保留消歧结果（PR 11000 changed 语义）。
+            new_text = fixed_text
+        else:
+            # 工具名守卫命中且消歧无改动：返回空，保留源段。
+            new_text = None
+    if new_text is None:
+        return ()
+    return (
+        PromptSection(
+            name="skill_protocol",
+            content={ctx.lang: new_text},
+            priority=_PRIO_SKILL_PROTOCOL,
+        ),
+    )
+
+
+def _render_relay(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
+    """relay 尾部包 request_system_prompt：剥重复块 + 记忆块改写，收口到 999。
+
+    源文本由 RuntimePromptRail 每轮以 110 注入（rail 传 ctx.source_texts["relay"]）；
+    三步去重：剥 [文件输出约束]（守卫命中整体回退）→ 条件剥记忆规则 6（120 删除规范
+    存在时）→ 改旧记忆工具名。content 双语同内容（与 rail 原逻辑一致）。
+    """
+    if "relay" not in ctx.source_texts:
+        return ()
+    stripped = _strip_relay_duplicates(ctx.source_texts["relay"])
+    if stripped is None:
+        # 守卫命中（锚点缺失/布局漂移）——整体回退，后续记忆块改写一并跳过。
+        stripped = ctx.source_texts["relay"]
+    else:
+        # 删除=回收站：仅当本轮已生成等价的 120 删除规范时才删 relay 简版。
+        if ctx.deletion_rule_present:
+            stripped, _ = _strip_memory_rule6(stripped)
+        # 旧记忆工具名 → 统一入口。
+        stripped, _ = _rewrite_memory_tool_names(stripped, MEMORY_NAME_REPLACEMENTS)
+    return (
+        PromptSection(
+            name=_SECTION_REQUEST,
+            content={"cn": stripped, "en": stripped},
+            priority=_PRIO_REQUEST,
+        ),
+    )
+
+
+def _render_persona(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
+    """persona 域：identity 拆分后的静态段（020/200/210/220/400）。
+
+    020/210 是新段（无条件注入）；200/220/400 是 `_rewrite_workspace` 的替换目标
+    （依赖 identity 拆分，rail 层保留「源段存在才 add」守卫）。
+    """
+    cn = ctx.is_cn
+    return (
+        PromptSection(name=_NAME_EXEC_PRIORITY, content={ctx.lang: _EXEC_PRIORITY_CN if cn else _EXEC_PRIORITY_EN}, priority=_PRIO_EXEC_PRIORITY),
+        PromptSection(name=_NAME_PATH_PERMISSION, content={ctx.lang: _PATH_PERMISSION_CN if cn else _PATH_PERMISSION_EN}, priority=_PRIO_PATH_PERMISSION),
+        PromptSection(name="workspace_model", content={ctx.lang: _DIRECTORY_MODEL_CN if cn else _DIRECTORY_MODEL_EN}, priority=200),
+        PromptSection(name="output_placement", content={ctx.lang: _WRITE_LOCATION_CN if cn else _WRITE_LOCATION_EN}, priority=220),
+        PromptSection(name="execution_principles", content={ctx.lang: _EXEC_PRINCIPLES_CN if cn else _EXEC_PRINCIPLES_EN}, priority=400),
+    )
+
+
 # ── 注册表（顺序即域接管顺序；段内/跨域最终按段号排序）────────────────────────────
 FLASH_PROMPT_REGISTRY: tuple[FlashPromptBlock, ...] = (
     FlashPromptBlock(
@@ -297,6 +413,21 @@ FLASH_PROMPT_REGISTRY: tuple[FlashPromptBlock, ...] = (
         supersedes=("task_tool",),
         enabled_when=_tool_enabled("task_tool"),
         render=_render_subagent,
+    ),
+    FlashPromptBlock(
+        key="skill_protocol",
+        supersedes=("skill_protocol",),
+        render=_render_skill_protocol,
+    ),
+    FlashPromptBlock(
+        key="relay",
+        supersedes=("request_system_prompt",),
+        render=_render_relay,
+    ),
+    FlashPromptBlock(
+        key="persona",
+        supersedes=("identity",),
+        render=_render_persona,
     ),
 )
 

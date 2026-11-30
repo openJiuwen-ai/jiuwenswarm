@@ -13,9 +13,7 @@ from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
-from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.prompts.sections import SectionName
-from openjiuwen.harness.prompts.sections.todo import NO_MODEL_SELECTION_PROMPT
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.task import TodoStatus
 from openjiuwen.harness.tools.todo_store import (
@@ -45,10 +43,9 @@ from jiuwenswarm.server.runtime.agent_adapter.refusal_text_scrub import (
     is_canned_refusal_text,
 )
 
-from jiuwenswarm.agents.harness.flash.prompt.content.todo import (
-    _TODO_DISCIPLINE_CN,
-    _TODO_DISCIPLINE_EN,
-    _TODO_SECTION_PRIORITY,
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_todo,
 )
 
 logger = logging.getLogger(__name__)
@@ -498,13 +495,12 @@ class FlashTodoRail(DeepAgentRail):
         return iteration <= max_iterations - 2
 
     def _inject_todo_section(self) -> None:
-        """注入 430 todo 纪律段（三段合一目标正文 + 模型选择说明）。
+        """注入 430 todo 纪律段：段内容由 registry._render_todo 统一产出（快照 == 运行时）。
 
         仅在统一 todo 工具已注册（``self._tools`` 非空）且未被 ``react.disabled_tools``
-        禁用时注入，避免「提示词要求调用 todo，但工具不可见」（与注册表
-        ``enabled_when=_tool_enabled("todo")`` 对齐）。DisabledToolsRail priority=1 在
-        本 rail（90）之后才注销禁用工具，故须直接比对 ``disabled_tools`` 配置而非
-        读运行中的工具面。
+        禁用时注入，避免「提示词要求调用 todo，但工具不可见」。DisabledToolsRail priority=1
+        在本 rail（90）之后才注销禁用工具，故须直接比对 ``disabled_tools`` 配置而非
+        读运行中的工具面——门控保持 rail 自己的口径，不套 registry 的 enabled_when。
         """
         builder = self.system_prompt_builder
         if builder is None or not self._tools:
@@ -516,16 +512,10 @@ class FlashTodoRail(DeepAgentRail):
             builder.remove_section(SectionName.TODO)
             return
         language = builder.language
-        language = "cn" if language in ("cn", "zh") else "en"
-        discipline = _TODO_DISCIPLINE_CN if language == "cn" else _TODO_DISCIPLINE_EN
-        model_note = NO_MODEL_SELECTION_PROMPT.get(
-            language, NO_MODEL_SELECTION_PROMPT["cn"]
-        )
-        builder.add_section(PromptSection(
-            name=SectionName.TODO,
-            content={language: discipline + model_note},
-            priority=_TODO_SECTION_PRIORITY,
-        ))
+        norm_lang = "cn" if language in ("cn", "zh") else "en"
+        ctx = PromptRenderContext(lang=norm_lang)
+        for section in _render_todo(ctx):
+            builder.add_section(section)
 
     def update_disabled_tools(self, disabled_tools: list[str] | set[str] | None) -> None:
         """刷新保留实例的禁用工具配置，供后续 reload 接线使用。"""
