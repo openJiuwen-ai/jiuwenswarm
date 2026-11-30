@@ -736,6 +736,7 @@ async def test_resident_service_pins_identity_even_after_failed_first_hello(
             self.accepted = 0
             self.started = False
             self.closed = False
+            self.confirm_connection = Mock()
 
         async def start(self):
             self.started = True
