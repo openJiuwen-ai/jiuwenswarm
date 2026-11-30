@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import os
 import plistlib
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
+import time
 from collections.abc import Iterable, Iterator, Sequence
 from functools import partial
 from http.server import SimpleHTTPRequestHandler
@@ -361,6 +364,47 @@ def test_remove_deletes_only_our_manifest_and_releases_the_certificate_but_keeps
     user_id = _user_id_file(home).read_text(encoding="utf-8")
     assert addins.install("office") == INSTALLED
     assert f"?u={user_id}" in _wef_manifest(home).read_text(encoding="utf-8")
+
+
+class _KeepAliveHandler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+
+def test_closing_the_listener_disconnects_a_pane_it_already_serves(
+    tmp_path: Path, office_dist: Path, listeners: list[TlsListener],
+) -> None:
+    files = TlsFiles(tmp_path / "tls")
+    certificate.generate(files, dt.datetime.now(dt.timezone.utc))
+    listener = TlsListener(_free_port(), partial(_KeepAliveHandler, directory=str(office_dist.parent)))
+    listeners.append(listener)
+    assert listener.serve(files)
+    trusting = ssl.create_default_context(cafile=str(files.ca))
+    pane = http.client.HTTPSConnection("127.0.0.1", listener.port, context=trusting)
+    pane.request("GET", "/office/")
+    assert pane.getresponse().read()
+
+    listener.close()
+
+    pane.sock.settimeout(5)
+    assert pane.sock.recv(1) == b""
+
+
+def test_a_pane_whose_handshake_ends_after_the_listener_closed_is_not_served(
+    tmp_path: Path, office_dist: Path, listeners: list[TlsListener],
+) -> None:
+    files = TlsFiles(tmp_path / "tls")
+    certificate.generate(files, dt.datetime.now(dt.timezone.utc))
+    listener = TlsListener(_free_port(), partial(_KeepAliveHandler, directory=str(office_dist.parent)))
+    listeners.append(listener)
+    assert listener.serve(files)
+    raw = socket.create_connection(("127.0.0.1", listener.port), timeout=5)
+    time.sleep(0.5)  # The listener accepts it and waits for its handshake.
+    listener.close()
+
+    trusting = ssl.create_default_context(cafile=str(files.ca))
+    with trusting.wrap_socket(raw, server_hostname="localhost") as pane:
+        pane.sendall(b"GET /office/ HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        assert pane.recv(1) == b""
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a normal user")
