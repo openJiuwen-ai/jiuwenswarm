@@ -374,7 +374,11 @@ def enqueue_history_commit(
 def history_commit_receipt(session_id: str, append_key: str) -> Future[None] | None:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
 
-    key = (_history_jsonl_file(session_id, create=False).parent, lc.state("session", session_id).get("generation", 0), append_key)
+    key = (
+        _history_jsonl_file(session_id, create=False).parent,
+        lc.state("session", session_id).get("generation", 0),
+        append_key,
+    )
     with _ACCEPTED_HISTORY_LOCK:
         commit = _ACCEPTED_HISTORY.get(key)
         return commit.receipt if commit else None
@@ -387,11 +391,15 @@ def _guard_commit_order(commit: QueuedHistoryCommit) -> None:
         for (path, _, _), previous in _ACCEPTED_HISTORY.items():
             if previous is commit:
                 return
-            if (path == scope
-                    and previous.prepared.session_id == commit.prepared.session_id
-                    and previous.prepared.metadata.get("append_generation")
-                    == commit.prepared.metadata.get("append_generation")
-                    and (not previous.receipt.done() or previous.receipt.exception() is not None)):
+            same_session = (
+                path == scope
+                and previous.prepared.session_id == commit.prepared.session_id
+                and previous.prepared.metadata.get("append_generation")
+                == commit.prepared.metadata.get("append_generation")
+            )
+            if not same_session:
+                continue
+            if not previous.receipt.done() or previous.receipt.exception() is not None:
                 raise HistoryAppendOutcomeUnknown("An earlier session event must be saved first; retry in order")
 
 
@@ -406,10 +414,13 @@ def pending_history_records(session_id: str) -> list[dict[str, Any]]:
     generation = lc.state("session", session_id).get("generation", 0)
     scope = _history_jsonl_file(session_id, create=False).parent
     with _ACCEPTED_HISTORY_LOCK:
-        return [copy.deepcopy(commit.prepared.record)
-                for (path, epoch, _), commit in _ACCEPTED_HISTORY.items()
-                if path == scope and epoch == generation
-                and (not commit.receipt.done() or commit.receipt.exception() is not None)]
+        records = []
+        for (path, epoch, _), commit in _ACCEPTED_HISTORY.items():
+            if path != scope or epoch != generation:
+                continue
+            if not commit.receipt.done() or commit.receipt.exception() is not None:
+                records.append(copy.deepcopy(commit.prepared.record))
+        return records
 
 
 def load_session_history_snapshot(session_id: str) -> list[dict[str, Any]]:
@@ -1998,15 +2009,18 @@ def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None
     if not path.exists():
         return None
     if path.suffix != ".jsonl":
-        return next((row for row in _iter_committed_history(path)
-                     if (isinstance(row.get("_session_append"), dict)
-                         and row["_session_append"].get("key") == append_key)
-                     or (row.get("channel_id") == "video_duplex" and row.get("request_id") == append_key)), None)
+        for row in _iter_committed_history(path):
+            marker = row.get("_session_append")
+            if isinstance(marker, dict) and marker.get("key") == append_key:
+                return row
+            if row.get("channel_id") == "video_duplex" and row.get("request_id") == append_key:
+                return row
+        return None
     stat = path.stat()
     signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
     old_signature, offsets = _APPEND_INDEX.get(path, ((0, 0, 0, 0), {}))
-    if (old_signature[:2] != signature[:2] or signature[2] < old_signature[2]
-            or (signature[2] == old_signature[2] and signature != old_signature)):
+    changed_in_place = signature[2] == old_signature[2] and signature != old_signature
+    if old_signature[:2] != signature[:2] or signature[2] < old_signature[2] or changed_in_place:
         old_signature, offsets = (0, 0, 0, 0), {}
     with path.open("rb") as stream:
         stream.seek(old_signature[2])
@@ -2015,7 +2029,7 @@ def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None
             raw = stream.readline()
             try:
                 row = json.loads(raw)
-            except (ValueError, UnicodeError):
+            except ValueError:
                 continue
             if not isinstance(row, dict):
                 continue

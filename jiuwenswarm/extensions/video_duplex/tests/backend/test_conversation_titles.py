@@ -195,8 +195,10 @@ async def test_accepted_history_is_visible_once_before_and_after_storage(tmp_pat
             await asyncio.to_thread(append_video_conversation, changed)
 
         messages = [UserMessage(content="Stable prefix")]
+
         async def add(message):
             messages.append(message)
+
         from unittest.mock import AsyncMock
         agent = SimpleNamespace(react_agent=SimpleNamespace(context_engine=SimpleNamespace(
             get_context=lambda **_: context, save_contexts=AsyncMock())),
@@ -248,11 +250,13 @@ async def test_failed_write_keeps_session_order_when_retried(tmp_path, monkeypat
         return original(prepared, **kwargs)
 
     monkeypatch.setattr(session_history, "commit_history_record", commit)
+
     def submit(event):
         append_video_conversation(SimpleNamespace(session_id=sid, user_id="alice", params={
             "event_id": event, "role": "user", "content": event, "timestamp": 1,
         }))
         return session_history.history_commit_receipt(sid, "video-duplex-" + event)
+
     first, second = submit("first"), submit("second")
     failures = await asyncio.gather(asyncio.wrap_future(first), asyncio.wrap_future(second), return_exceptions=True)
     assert all(isinstance(error, OSError) for error in failures)
