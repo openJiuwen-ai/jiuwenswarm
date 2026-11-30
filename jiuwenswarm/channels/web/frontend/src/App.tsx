@@ -4692,6 +4692,13 @@ function AppContent({
       const previousMode =
         useSessionStore.getState().getRuntime(previousSessionId)?.mode ?? mode;
       const resolvedMode = targetMode ?? targetSession?.mode ?? previousMode;
+      // Enterprise live subscriptions only cover the viewed session. Its local
+      // runtime can miss output and completion events while another is viewed.
+      // Reconcile persisted history even for sessions created on this page.
+      if (isEnterprise() && isTeamAgentMode(resolvedMode) && previousSessionId !== targetSessionId) {
+        forcedHistoryRefreshRef.current.add(targetSessionId);
+        metadataDowngradeAllowedRef.current.add(targetSessionId);
+      }
       const targetHistory = useChatStore.getState().runtimes[targetSessionId]?.historyPagerMeta;
       if (!targetHistory) {
         disposeInFlightHistoryHandles(targetSessionId);
