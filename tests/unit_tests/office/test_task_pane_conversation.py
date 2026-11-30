@@ -202,12 +202,14 @@ async def test_turns_that_start_together_on_a_new_agent_load_the_template_once(
     attach_pane("deck-a", SUPPORTED)
 
     async with SessionAdapter(tmp_path, monkeypatch, "deck-a", CLIENT_APP) as pane:
-        # The task pane's message and another conversation's message arrive together.
-        # Only one of them can hold the output lease; the other is refused as busy
-        # instead of being accepted and then silently dropped.
+        # Both idle turns retain an output reader: the second waits for the
+        # first reader to drain, and both share the single installed template.
+        calls = len(pane.model.seen)
         results = await asyncio.gather(pane.send(), pane.send(**FROM_ANOTHER_CONVERSATION))
-        assert sorted(len(errors) for errors in results) == [0, 1]
-        assert "仍在处理" in next(errors for errors in results if errors)[0]
+        assert results == [[], []]
+        assert len(pane.model.seen) == calls + 2
+        for index in range(calls, len(pane.model.seen)):
+            assert_has_the_powerpoint_template(pane.model.seen[index][1], pane.model.system_prompt(index))
         assert len(pane.rails()) == 1
         assert_has_the_powerpoint_template(*await pane.turn())
 
