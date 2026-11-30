@@ -470,10 +470,16 @@ class AssetPublishAPI:
                     allowed_fields.add("requires_project")
                 if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
+                version = metadata.get("version", "")
+                if isinstance(source, AppManifest):
+                    # An app is published under the locally registered version.
+                    # The entry page declaration is aligned to it while packaging,
+                    # so the form value cannot change the distributed version.
+                    version = source.version
                 identity = PublishIdentity(
                     kind,
                     metadata.get("asset_name", ""),
-                    metadata.get("version", ""),
+                    version,
                     params.get("target_asset_id") or None,
                 )
                 force = params.get("force", False)
