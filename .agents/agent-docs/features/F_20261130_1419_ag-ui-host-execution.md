@@ -23,7 +23,7 @@ design_note: 本仓按 Gateway 与宿主的执行契约实施，当前分支没�
 
 # AG-UI 应用调用与客户端工具恢复
 
-应用通过 Gateway 的 `POST /api/ag-ui/run` 发起一轮调用。Gateway 负责浏览器接入、按调用身份和 `threadId` 关联会话，并将宿主事件转换为 SSE。JiuwenSwarm 负责模型执行、应用工具等待与恢复，以及可供 Gateway 判断本轮结果的执行状态。实现提交为 `323b3f2b0` 和 `e9c470e87`，配套 Gateway 依赖锁定在 `8fc3c877469dcc46bfaa57579340b6bac5595449`。[应用接入指南](../../../docs/zh/AG-UI.md)
+应用通过 Gateway 的 `POST /api/ag-ui/run` 发起一轮调用。Gateway 负责浏览器接入、按调用身份和 `threadId` 关联会话，并将宿主事件转换为 SSE。JiuwenSwarm 负责模型执行、应用工具等待与恢复，以及可供 Gateway 判断本轮结果的执行状态。实现提交为 `323b3f2b0` 和 `e9c470e87`，初始 Gateway 依赖为 `8fc3c877469dcc46bfaa57579340b6bac5595449`。变基到 `b2e37c55e` 后采用上游的 `83485a77de610ef75b070f339902e3dc1a48a4fd`，该版本包含上述 AG-UI 提交，并提供定时任务保护所需的 `get_gateway_cron_dir`。[应用接入指南](../../../docs/zh/AG-UI.md)
 
 ## 实现与取舍
 
