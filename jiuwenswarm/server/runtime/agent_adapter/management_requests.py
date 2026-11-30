@@ -217,6 +217,9 @@ class ManagementRequests:
                 "handle_skills_online_search_install",
                 "handle_skills_clawhub_download",
                 "handle_skills_team_skills_hub_install",
+                # 技能源 SPI / 企业广场：落盘后重建实例，当前会话立刻可用
+                "handle_skills_source_install",
+                "handle_skills_update",
                 "handle_skill_sync_reload",
             ]
             if handler_name == "handle_skill_sync_reload" and not (
