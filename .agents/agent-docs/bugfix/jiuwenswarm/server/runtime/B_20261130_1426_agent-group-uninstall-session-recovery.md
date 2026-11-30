@@ -15,6 +15,7 @@ files:
   - jiuwenswarm/server/worker/event_store.py
   - jiuwenswarm/server/worker/dispatcher.py
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+  - jiuwenswarm/channels/web/frontend/src/features/sessionOutput.ts
   - jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
   - tests/unit_tests/server/extensions/test_organization_package_uninstall.py
@@ -63,6 +64,13 @@ files:
 `agentGroupUnavailable=true`，全仓没有任何路径在重装后置回 false；
 输入框禁用直接读取该标记，因此重装后不刷新页面无法继续对话。
 
+### 4. 重连回放的历史失败会再次锁定
+
+真实服务验证发现：重装后刷新页面，worker journal 会以
+`runtime_event.replayed=true` 回放之前的 `chat.error(AGENT_GROUP_NOT_INSTALLED)`。
+前端没有区分回放帧，仍然置 `agentGroupUnavailable=true`，导致已经恢复的会话
+再次被禁用。
+
 ## 修复
 
 - 卸载扫描不再过滤普通 Team：所有 `agent_group_name` 匹配的运行实例都会处理。
@@ -79,6 +87,8 @@ files:
 - AgentGroup 安装成功（详情页安装、创建并安装、导入并安装）广播
   `agent-group-availability-changed`；ChatPanel 收到后清除对应绑定会话的不可用标记
   并刷新 `team.list`，重装后无需刷新浏览器即可继续对话。
+- `sessionOutput.isReplayedFrame` 识别 worker journal 回放帧；回放的
+  `AGENT_GROUP_NOT_INSTALLED` 不再锁定输入框，历史错误气泡仍由 history 提供。
 
 ## 验证
 
