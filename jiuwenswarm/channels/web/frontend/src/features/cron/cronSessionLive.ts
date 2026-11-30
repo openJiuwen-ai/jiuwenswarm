@@ -6,8 +6,11 @@
  * 加载历史不代表执行已结束，后续直播帧继续交给现有聊天处理；
  * 历史（或已完成的回复）已经覆盖的回放帧不再重复上屏。
  *
- * 切走页面时不能停订：后台继续盯 lastRunSessionId，直到 processing 结束，
+ * 切走页面时不能停订：后台继续盯 lastRunSessionId，直到整趟结束，
  * 否则侧边栏会一直转圈，蓝点也标不上。
+ * 整趟结束后要停订，人还在看这个会话也一样。结果已经画在页面上，
+ * 接着聊天、点允许之后的续写都不走这条连接。空挂着会让 Redis 订阅干等，
+ * 超过读超时就被记成故障。
  *
  * 重要：live_bus 会回放近一段帧。后台已订过再点进会话、或 effect 重建订阅时，
  * 若不去重就会把同一份终稿画两遍。用跨订阅的 live_seq + 终稿正文去重挡住。
@@ -195,8 +198,9 @@ function isCronLiveSettledEvent(eventName: string, payload: Record<string, unkno
 
 export type WatchCronExecutionOptions = {
   /**
-   * 后台盯梢：收到 processing=false / error 后停订，避免切走页面后无限重连。
-   * 当前正在看的会话不要开：人还在页上时保持重连。
+   * 收到 processing=false / error 后停订。
+   * 人还在页上也要停：空挂着没有新内容，只会把 Redis 订阅留到读超时。
+   * 任务还在跑、连接中途断了，循环仍会重连。
    */
   stopOnSettled?: boolean;
   /** develop：统一会话未必是 cron_ 前缀，靠 cron_id 元数据放行。 */
@@ -347,7 +351,7 @@ export function watchCronExecutionSession(
 
 /**
  * 同时盯多个 cron 执行会话：当前打开的 + 立即执行记下的后台会话。
- * 后台会话在收尾后停订；前台会话保持原样（人还在看就继续重连）。
+ * 整趟结束后都停订，包括人正在看的那个。任务进行中断线仍会重连。
  */
 export function watchCronExecutionSessions(
   sessionIds: string[],
@@ -357,7 +361,7 @@ export function watchCronExecutionSessions(
   const unique = [...new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean))];
   const stoppers = unique.map((id) =>
     watchCronExecutionSession(id, {
-      stopOnSettled: id !== foregroundSessionId,
+      stopOnSettled: true,
       // 后台会话来自 lastRun / active_session_id，已是 cron 执行会话（未必 cron_ 前缀）
       hasCronMetadata:
         id === foregroundSessionId ? foregroundHasCronMetadata : true,

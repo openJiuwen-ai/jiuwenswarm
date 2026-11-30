@@ -1089,8 +1089,9 @@ function AppContent({
   }, [sessionId]);
 
   // 企业版 cron 结果不走长连接，改订 /sessions/{id}/live。
-  // 当前打开的会话要盯（含带 cron_id 的统一会话）；切走后也要后台盯到结束，
-  // 否则 isProcessing 停不掉（一直转圈）、也收不到终稿标蓝点。
+  // 任务还在跑时要盯（含切走后的后台会话 / 带 cron_id 的统一会话），
+  // 否则转圈停不掉、蓝点也标不上。
+  // 整趟结束后关掉，人还在这个页面上也关。接着聊天不走这条连接。
   const activeCronId = useSessionStore((state) =>
     state.currentSession?.session_id === sessionId
       ? state.currentSession.cron_id

@@ -127,6 +127,28 @@ class RedisConfig:
         return f"{p}{k}"
 
 
+def _block_pubsub_until_message(pubsub: Any) -> Any:
+    """长订阅一直等到下一条消息，不用普通命令的读超时。
+
+    连接池上的 ``socket_timeout`` 是给 GET/SET 用的（默认 10 秒）。
+    订阅频道安静超过这个时间时，redis 会取消这次读取并抛 TimeoutError，
+    调用方就会把「没人说话」记成 Redis 故障。
+
+    返回一个恢复函数。这条连接用完会放回连接池，必须把原来的读超时设回去，
+    否则接下来的普通读写会一直等。
+    """
+    connection = getattr(pubsub, "connection", None)
+    if connection is None or not hasattr(connection, "socket_timeout"):
+        return None
+    previous = connection.socket_timeout
+    connection.socket_timeout = None
+
+    def _restore() -> None:
+        connection.socket_timeout = previous
+
+    return _restore
+
+
 class RedisClient:
     """§3.3.3 接口：连接池 + KV/Hash + Pub/Sub + ping + close。
 
@@ -358,6 +380,9 @@ class RedisClient:
         pubsub = r.pubsub()
         ch = self._cfg.effective_key(channel)
         await pubsub.subscribe(ch)
+        # 普通命令的读超时（默认 10 秒）不能用在这条长订阅上。
+        # 频道安静时会把「没人说话」当成读失败，并把连接拆掉。
+        restore_read_timeout = _block_pubsub_until_message(pubsub)
         try:
             async for msg in pubsub.listen():
                 if not isinstance(msg, dict):
@@ -368,6 +393,8 @@ class RedisClient:
                 if text:
                     yield text
         finally:
+            if restore_read_timeout is not None:
+                restore_read_timeout()
             try:
                 await pubsub.unsubscribe(ch)
             except Exception as exc:  # noqa: BLE001
