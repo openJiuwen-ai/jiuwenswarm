@@ -286,9 +286,20 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
   const handleNextOrConfirm = useCallback(() => {
     // Other 空输入：留在当前页提示用户填写，勿提交以免进入黄色 thinking（#2330）。
     if (incompleteCustom) return;
-    if (isLast) submit(true);
+    const unanswered = st.selected.length === 0 && !st.custom.trim();
+    if (!unanswered) {
+      if (isLast) submit(true);
+      else goNextPage();
+      return;
+    }
+    // 直接点“下一步/确定”等同于跳过当前页。末页提交时必须显式传入覆盖态，
+    // 避免异步 setState 尚未生效时由 answerFor 回落到第一个选项（#7325）。
+    const skippedState: PageState = { ...emptyPage(), skippedNoSelection: true };
+    const overridden = { ...statesRef.current, [page]: skippedState };
+    patch(() => skippedState);
+    if (isLast) submit(true, overridden);
     else goNextPage();
-  }, [incompleteCustom, isLast, submit, goNextPage]);
+  }, [incompleteCustom, st, isLast, submit, goNextPage, page, patch]);
 
   const handleSkip = useCallback(() => {
     // 跳过：无论当前页此前是否已经选中过某个选项/填过自定义输入，点击"跳过"

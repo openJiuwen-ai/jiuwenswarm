@@ -626,6 +626,7 @@ def build_capability_cards(
                 ),
                 "scenario_required": len(scenario_tools),
                 "manual_actions": list(definition.get("manual_actions") or []),
+                "open_component_id": definition.get("open_component_id"),
                 "members": members,
                 "tools": tool_items,
             }

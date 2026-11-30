@@ -13,8 +13,13 @@ export const reaSetupApi = {
   status: (
     scope: 'all' | 'base' | 'enhanced' = 'all',
     timeoutMs = 180000,
+    probeHopper = false,
   ) =>
-    webRequest<ReaSetupScan>('rea.status.get', { scope }, { timeoutMs }),
+    webRequest<ReaSetupScan>(
+      'rea.status.get',
+      { scope, ...(probeHopper ? { probe_hopper: true } : {}) },
+      { timeoutMs },
+    ),
   installBase: () => webRequest<ReaSetupJob>('rea.base.install', {}, { timeoutMs: 30000 }),
   installEnhanced: (components?: string[]) =>
     webRequest<ReaSetupJob>(
@@ -31,6 +36,12 @@ export const reaSetupApi = {
       'rea.component.configure',
       { id, values },
       { timeoutMs: 120000 },
+    ),
+  openComponent: (id: string) =>
+    webRequest<{ opened: boolean; component_id: string; path: string }>(
+      'rea.component.open',
+      { id },
+      { timeoutMs: 30000 },
     ),
   selectFile: async (_title: string) => {
     const result = await selectLocalFiles(false);
