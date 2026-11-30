@@ -1179,7 +1179,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const pending = teamConnectionGraceTimerRef.current;
     pending?.capturedBySession.delete(sessionId);
     markTeamConnectionStateChanged(sessionId);
-    useSessionStore.getState().clearTeamConnectionPresentation(sessionId);
+    useSessionStore.getState().clearTeamConnectionPresentation(sessionId, undefined, true);
   }, [markTeamConnectionStateChanged]);
   const teamMemberOutputEventRef = useRef<Map<string, string>>(new Map());
   const eventDedupDroppedRef = useRef<Record<string, number>>({});
@@ -5676,7 +5676,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             useChatStore.getState().closeReasoning(sessionId);
             // pause 不改任务 status（便于续跑），但立刻冻结进度条/停转圈，
             // 否则右侧 in_progress 会一直转，看起来像中断失败（issue #90 / #70）。
-            freezeTeamExecutionPresentation(sessionId);
+            freezeTeamExecutionPresentation(
+              sessionId,
+              !hasActiveTask && resultPayload.resumable === false ? 'runtime_unavailable' : undefined,
+            );
             const sessionPatch: Partial<Session> = {
               is_processing: false,
               updated_at: new Date().toISOString(),
@@ -5692,7 +5695,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             setOrganizationOwnerStopped(sessionId, false);
             // 直接设置所有状态值
             if (hasActiveTask) {
-              useSessionStore.getState().clearTeamConnectionPresentation(sessionId);
+              useSessionStore.getState().clearTeamConnectionPresentation(sessionId, undefined, true);
               useChatStore.getState().setPaused(sessionId, false);
               useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
               useChatStore.getState().setThinking(sessionId, true);
@@ -5738,7 +5741,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().stopStreaming(sessionId);
           // cancel 路径原先只清 processing，未冻任务板；终态 team.task 丢帧时
           // 右侧 in_progress 会继续转（#70）。与 pause 对齐立刻 freeze。
-          freezeTeamExecutionPresentation(sessionId);
+          freezeTeamExecutionPresentation(
+            sessionId,
+            !hasActiveTask && resultPayload.resumable === false ? 'runtime_unavailable' : undefined,
+          );
           // 集群模式下 team-leader 消息的 isStreaming 不经过 currentStreamId 收尾，
           // stopStreaming 对它无效；取消后本该到来的 chat.final 也不会再来兜底，
           // 这里显式收尾，避免 team-leader 气泡的光标永久闪烁（bug001）。
@@ -6070,7 +6076,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             workflow_run_id?: string;
           };
           const memberId = e.assignee || e.member_id;
-          if (memberId && e.status && isRunningTeamTaskStatus(e.status)) {
+          const normalizedTask = normalizeTaskEvent(event);
+          if (memberId && normalizedTask?.progress_frozen === false && e.status && isRunningTeamTaskStatus(e.status)) {
             clearPendingTeamConnectionMember(sessionId, memberId);
             useSessionStore.getState().clearTeamConnectionPresentation(sessionId, memberId);
           }
@@ -6093,7 +6100,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           if (timelineEntry) {
             useSessionStore.getState().appendTeamTaskTimeline(sessionId, [timelineEntry]);
           }
-          const normalizedTask = normalizeTaskEvent(event);
           if (normalizedTask) {
             useSessionStore.getState().upsertTeamTask(sessionId, normalizedTask);
           }

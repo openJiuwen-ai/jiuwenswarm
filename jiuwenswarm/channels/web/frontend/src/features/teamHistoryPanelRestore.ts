@@ -15,6 +15,7 @@ import { ownerTeamId } from './teamOrganization/conversation';
 import { useTeamSelectorStore } from '../stores/teamSelectorStore';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
 import { isDepartedTeamMemberStatus } from './teamMemberDeparture';
+import { mergeTeamTaskProgress, normalizeTeamTaskProgress } from '../stores/teamTaskNormalize';
 import {
   mergeTaskTimeline,
   toTaskTimelineEntry,
@@ -511,13 +512,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         Number.isFinite(rawTask.content_original_size)
           ? rawTask.content_original_size
           : existing?.content_original_size,
-      progress_frozen:
-        rawTask.progress_frozen === true ? true : existing?.progress_frozen,
-      progress_frozen_at:
-        typeof rawTask.progress_frozen_at === 'number' &&
-        Number.isFinite(rawTask.progress_frozen_at)
-          ? rawTask.progress_frozen_at
-          : existing?.progress_frozen_at,
+      ...mergeTeamTaskProgress(normalizeTeamTaskProgress(rawTask, timestamp), existing),
     });
     addMember(assignee, timestamp);
   };
@@ -937,8 +932,7 @@ export function mergeTeamSnapshotTaskWithHistory(
     ...fromSnap,
     skills: fromSnap.skills || existing?.skills,
     files: fromSnap.files || existing?.files,
-    progress_frozen: existing?.progress_frozen,
-    progress_frozen_at: existing?.progress_frozen_at,
+    ...mergeTeamTaskProgress({}, existing),
     timestamp: Math.max(existing?.timestamp || 0, fromSnap.timestamp || 0),
   };
 }

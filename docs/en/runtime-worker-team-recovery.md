@@ -23,6 +23,8 @@ When the replacement Worker has no old Agent, `chat.interrupt_result` echoes the
 
 A resume acknowledgement restores running presentation only when `has_active_task=true`. With no active task, Web closes the old streams and keeps historical running tasks frozen.
 
+Tasks interrupted by Worker loss, a non-resumable cold stop, or a cold runtime replacement carry `progress_frozen_reason=runtime_unavailable`, separately from an ordinary pause. A new request, another task's activity, a repeated database status snapshot, or a content-only update carrying a copied database status cannot unfreeze them. Only a live state transition for that task restores its running presentation. Before the new leader starts, cold activation persists freeze events for historical running tasks. Reloading after a subsequent request therefore preserves the freeze even when a replacement Team monitor exists. Valid resumption of an ordinarily paused Team keeps its existing behavior. Lost-execution member hints likewise survive send acknowledgement and clear for the specific member when live member or task activity arrives.
+
 ## Investigating a failure
 
 1. Inspect a bounded window from the last activity to the first missing observation for Supervisor warnings, worker PID/instance, exits and replacements. These events often have no session_id.

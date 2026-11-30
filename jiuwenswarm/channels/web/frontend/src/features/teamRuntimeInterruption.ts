@@ -3,15 +3,13 @@ import { useSessionStore } from '../stores/sessionStore';
 import { captureTeamConnectionPresentation } from './teamConnectionPresentation';
 
 /** Freeze presentation without rewriting persisted task/member history. */
-export function freezeTeamExecutionPresentation(sessionId: string): void {
+export function freezeTeamExecutionPresentation(sessionId: string, reason?: 'runtime_unavailable'): void {
   const store = useSessionStore.getState();
   const runtime = store.getRuntime(sessionId);
-  store.freezeRunningTeamTasks(sessionId);
+  store.freezeRunningTeamTasks(sessionId, undefined, reason);
   if (runtime?.mode !== 'team') return;
-  store.setTeamConnectionPresentation(
-    sessionId,
-    captureTeamConnectionPresentation(runtime.mode, runtime.teamMembers),
-  );
+  const captured = captureTeamConnectionPresentation(runtime.mode, runtime.teamMembers);
+  store.setTeamConnectionPresentation(sessionId, captured ? { ...captured, ...(reason ? { reason } : {}) } : null);
 }
 
 /** A confirmed missing Worker/Team cannot finish its old foreground stream. */
@@ -31,6 +29,6 @@ export function settleUnavailableTeamRuntime(sessionId: string, expectedTurnRevi
       chat.updateMessage(sessionId, message.id, { isStreaming: false });
     }
   }
-  freezeTeamExecutionPresentation(sessionId);
+  freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
   return true;
 }

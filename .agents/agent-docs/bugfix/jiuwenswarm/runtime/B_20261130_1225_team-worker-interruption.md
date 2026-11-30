@@ -19,6 +19,13 @@ files:
   - jiuwenswarm/channels/web/frontend/tests/webSocketStreamBoundary.test.mjs
   - tests/unit_tests/agentserver/test_team_snapshot.py
   - tests/unit_tests/runtime/test_runtime_service.py
+  - jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+  - jiuwenswarm/channels/web/frontend/src/stores/teamTaskNormalize.ts
+  - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
+  - jiuwenswarm/channels/web/frontend/tests/teamHistoryPanelRestore.test.mjs
+  - tests/unit_tests/agentserver/test_team_helpers.py
+  - jiuwenswarm/channels/web/frontend/src/features/teamConnectionPresentation.ts
+  - jiuwenswarm/channels/web/frontend/tests/teamConnectionPresentation.test.mjs
 designs: []
 design_note: 修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。
 ---
@@ -63,3 +70,27 @@ Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC �
 同时将准备中 Team 名称按相同 strip 规则比较，仅在缺少 scoped monitor 时探测可调用的 pending 快照能力，避免该能力缺失或异常跳过已经找到的实时看板。暂停/取消仍先冻结任务，再按 Team mode 捕获成员展示；旧 WS 入口同步上述判断，补齐本记录的 WS 和测试文件清单。
 
 新增回归通过实际 hook、WebClient 和原生 WebSocket 替身收发 team.snapshot，不再仅手工调用收尾 helper。覆盖无 ID 迟到错误、发送确认窗口中的旧错误与当前错误、db/empty 快照、旧 turnRevision、不依赖已恢复 mode 的冻结，以及可选 pending 能力和名称空白。评审前 hook 的负向对照与修正后全绿结果分开保存；相关后端回归为 267 passed。两分支验证与浏览器/进程清理证据见 `D:/work_space/.codex-temp/issue6795-review-20261130/`。
+
+## 2026-11-30 合并验证后的历史任务续修
+
+后续隔离合并验证发现：强杀 Worker、替换并刷新后已停止转圈，但同会话真实 Team 请求完成后，旧任务又转圈，空闲 10 秒仍未收敛。两个目标基线同样复现。此前“新请求收到回复”的证据不能证明旧任务始终保持冻结；该历史验证范围保留，不将其改写为完整闭环。
+
+根因是普通暂停与丢失执行现场共用冻结标记，新发送会统一解冻；新一轮结束时的 `team.task.status_snapshot` 还会重发数据库中的旧 in_progress 行。修复增加仅用于展示的冻结原因，统一实时事件与历史回放的合并规则：发送和普通续跑保留丢失执行的冻结；该任务自己的实时状态转换才解除冻结；状态快照和仅同步内容的更新（即使附带数据库状态）保留原标记。
+
+后端在 `cold_recover` / `new_team_in_session` 的 runtime_ready 后、推进新 Leader 之前，对精确匹配团队的历史运行任务发布并持久化 `team.task.interrupted` 展示事件。未改变任务数据库状态，也不因刷新执行写操作。普通 create / resume 不执行这项冻结；正常暂停的续跑不变。持久化事件使再次刷新时无需依赖旧页面缓存。
+
+补充回归覆盖本轮 Worker 错误和冷 pause/cancel 后的新发送、旧状态快照、内容更新、独立新任务、原任务真实接管，以及历史回放和快照合并。修复前新增 hook 场景为 4 failed / 38 passed。当前候选的前后端、构建、真实进程与完整页面验证记录保存在 `D:/work_space/.codex-temp/issue6795-followup-20261130/`，以该目录最终结果为准。
+
+完整页面的首轮还暴露成员展示的同类边界：发送确认后会全量清空成员冻结提示。修复将丢失执行的成员提示保留到真实成员/任务活动，再按成员解除；普通暂停和连接提示仍可正常清除。会话存储兼容已有数组格式，并保留新增原因。新增 hook 断言等待真实发送 ACK 后再检查，成员修正前为 3 failed / 39 passed。首轮页面失败与最终复验分开保存，不将早期失败计为最终通过。
+
+### 本次最终验证范围与结果
+
+首个冻结目标的本地合并版，后端 develop 840 passed、0.2.10 800 passed；前端分别 235 / 230 passed，另各有 5 项与对应目标基线名称、断言均一致的既有失败。两分支构建通过，42 项真实 hook / WebClient 用例及历史、成员提示、任务进度回归通过。内容更新会携带数据库状态，其负向对照为 3 failed；修正后不会解除任务或成员的丢失执行提示。0.2.10 的 1 秒启动等待曾在并发负载下超时，独立及低负载完整重验通过，首轮 XML 保留。
+
+验证期间目标推进，最终另冻结 develop `5f10394ad13968442e751ce4224720a3d0cff043` 与 releases/0.2.10 `902da6a0374d455fac30545a7585e80f2f95cc3a`，以各自新锁定环境补验。develop 新 Gateway 为 `47ffa704cce079b5fa20899bb84e5907ba1e052f`；0.2.10 新 Core 为 `0d95413363aa9ce2c0426399d64c808daff80685`、Gateway 为 `39b26ec43661b36cbff69869a3136d21dbddf6d6`。环境安装及依赖一致性检查通过；前端受管文件与此前已测版本逐字节一致。
+
+最终 develop 后端 840 passed；新版 0.2.10 后端首轮 795 passed / 5 failed，其中同一启动等待用例独立重验通过，另外 4 项完成谓词预检在未加本次修复的隔离对照版也为同名同断言失败：旧 SimpleNamespace 替身缺少新 SDK 的 settled_completion_snapshot 方法。该基线测试兼容问题未在本修复中改写或算作通过。
+
+两套新依赖下均通过生产 Front / Gateway / Worker 与完整 App 的单 Worker 强杀、替换、停止确认、刷新、同会话新发送，以及真实 Team 配合本地确定性模型的连续两次请求。每次回复完成后再空闲 10 秒并刷新，任务和成员均无运行图标，旧任务仍为 in_progress 且冻结，完成结果保留。0.2.10 首次页面连接未就绪的记录保留，重开页面后主链路通过，未将首次失败计为通过。
+
+通过只读 SQLite 与历史文件独立确认任务原始状态和持久化冻结事件；测试服务、模型进程及监听的清理记录和最终源码/远端一致性见本轮 verification.json。实际模型是本地 OpenAI 协议替身，未调用远程模型；这些证据不替代原 wheel、其他操作系统或远程模型长稳验收。

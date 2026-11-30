@@ -586,7 +586,7 @@ function assertTeamSettled(connection, sessionId) {
   assert.equal(connection.runtime(sessionId).isThinking, false);
   assert.ok(connection.runtime(sessionId).messages.every(message => !message.isStreaming));
   const team = useSessionStore.getState().getRuntime(sessionId);
-  assert.deepEqual(team.teamConnectionPresentation, { memberIds: ['writer'] });
+  assert.deepEqual(team.teamConnectionPresentation?.memberIds, ['writer']);
   assert.equal(team.teamMembers[0].status, 'busy');
   assert.equal(team.teamTasks.find(task => task.task_id === 'write').progress_frozen, true);
   assert.equal(team.teamTasks.find(task => task.task_id === 'done').status, 'completed');
@@ -653,6 +653,77 @@ test('a normally paused Team can resume and unfreeze its task and member present
     const team = useSessionStore.getState().getRuntime(sid);
     assert.equal(team.teamConnectionPresentation, null);
     assert.ok(!team.teamTasks.find(task => task.task_id === 'write').progress_frozen);
+  } finally { await connection.dispose(); }
+});
+
+for (const cause of ['worker', 'pause', 'cancel']) {
+  test(`a new Team request preserves ${cause} interrupted tasks until a real task transition`, async (context) => {
+    const sid = `team-interrupted-followup-${cause}`;
+    const connection = await mountConnection(context, [sid]);
+    let sent;
+    let request;
+    try {
+      runningTeam(connection, sid);
+      if (cause === 'worker') {
+        connection.receive('chat.error', { session_id: sid, request_id: 'running-team', code: 'WORKER_CLOSED', error: 'closed' });
+      } else {
+        connection.receive('chat.interrupt_result', {
+          session_id: sid, intent: cause, success: true, has_active_task: false, work_stopped: true, resumable: false,
+        });
+      }
+      assertTeamSettled(connection, sid);
+      ({ pending: sent } = await connection.send('Reply without resuming the old task', sid));
+      request = connection.requests.find(frame => frame.method === 'chat.send');
+      assert.ok(request);
+      await connection.respond(request, {});
+      await sent;
+      sent = undefined;
+      const task = () => useSessionStore.getState().getRuntime(sid).teamTasks.find(item => item.task_id === 'write');
+      assert.equal(task().progress_frozen, true, 'sending is not ownership of every historical task');
+      assert.deepEqual(useSessionStore.getState().getRuntime(sid).teamConnectionPresentation?.memberIds, ['writer']);
+      connection.receive('team.task', { session_id: sid, event: {
+        type: 'team.task.status_snapshot', task_id: 'write', status: 'in_progress', title: 'Write',
+      } });
+      connection.receive('team.task', { session_id: sid, event: {
+        type: 'team.task.updated', task_id: 'write', status: 'in_progress', assignee: 'writer', content: 'Historical body',
+      } });
+      connection.receive('chat.processing_status', { session_id: sid, request_id: request.id, is_processing: false, is_complete: true });
+      assert.equal(task().progress_frozen, true, 'snapshots and completed unrelated requests must preserve interruption');
+      assert.deepEqual(useSessionStore.getState().getRuntime(sid).teamConnectionPresentation?.memberIds, ['writer']);
+      assert.equal(task().status, 'in_progress');
+      connection.receive('team.task', { session_id: sid, event: {
+        type: 'team.task.started', task_id: 'new-task', status: 'in_progress', title: 'New work', assignee: 'writer',
+      } });
+      assert.ok(!useSessionStore.getState().getRuntime(sid).teamTasks.find(item => item.task_id === 'new-task').progress_frozen);
+      assert.equal(task().progress_frozen, true, 'an unrelated task start must not resume the old task');
+      connection.receive('team.task', { session_id: sid, event: {
+        type: 'team.task.started', task_id: 'write', status: 'in_progress', assignee: 'writer',
+      } });
+      assert.equal(task().progress_frozen, false, 'a real task start takes ownership of that task');
+    } finally {
+      if (request && sent) await connection.respond(request, {});
+      if (sent) await sent;
+      await connection.dispose();
+    }
+  });
+}
+
+test('cold recovery freeze events survive later sends and status snapshots', async (context) => {
+  const sid = 'team-cold-recovered-tasks';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    runningTeam(connection, sid);
+    connection.receive('team.task', { session_id: sid, event: {
+      type: 'team.task.interrupted', task_id: 'write', status: 'in_progress',
+      progress_frozen: true, progress_frozen_reason: 'runtime_unavailable',
+    } });
+    act(() => useSessionStore.getState().thawRunningTeamTasks(sid));
+    connection.receive('team.task', { session_id: sid, event: {
+      type: 'team.task.status_snapshot', task_id: 'write', status: 'in_progress',
+    } });
+    const tasks = useSessionStore.getState().getRuntime(sid).teamTasks;
+    assert.equal(tasks.find(task => task.task_id === 'write').progress_frozen, true);
+    assert.ok(!tasks.find(task => task.task_id === 'done').progress_frozen);
   } finally { await connection.dispose(); }
 });
 
