@@ -64,6 +64,25 @@ export function classifyCampaignError(input: CampaignErrorInput): CampaignError 
   return { kind: 'config', code: input.code, message: input.message };
 }
 
+/**
+ * Classify a transport-level failure from the status request.
+ *
+ * `gatewayFetch` raises an `AbortError` `DOMException` when the client context
+ * switches or a request is cancelled; that is not a network failure and must
+ * not send the user looking for connectivity problems. Other `TypeError` /
+ * `DOMException` failures come from fetch itself (DNS, firewall, TLS, timeout).
+ */
+export function classifyTransportError(error: unknown): CampaignError {
+  const message = error instanceof Error ? error.message : undefined;
+  if (error instanceof DOMException && error.name === 'AbortError') {
+    return classifyCampaignError({ message });
+  }
+  if (error instanceof TypeError || error instanceof DOMException) {
+    return classifyCampaignError({ network: true, message });
+  }
+  return classifyCampaignError({ message });
+}
+
 /** i18n key for the error kind; the `http` message takes `{{status}}` as interpolation. */
 export function campaignErrorMessageKey(error: CampaignError | null): string {
   switch (error?.kind) {
