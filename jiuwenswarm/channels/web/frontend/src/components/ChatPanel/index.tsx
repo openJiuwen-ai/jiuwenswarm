@@ -29,7 +29,14 @@ import {
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { isEnterprise } from '../../edition';
-import { useChatStore, useHarnessStore, useSessionStore, useTodoStore, useWorkspaceStore } from '../../stores';
+import {
+  useChatStore,
+  useHarnessStore,
+  useSessionStore,
+  useTeamSelectorStore,
+  useTodoStore,
+  useWorkspaceStore,
+} from '../../stores';
 import {
   AgentMode,
   MediaItem,
@@ -1223,6 +1230,28 @@ export const ChatPanel = React.memo(function ChatPanel({
   useEffect(() => {
     setAgentGroupDeletedNoticeOpen(agentGroupUnavailable);
   }, [agentGroupUnavailable, activeSessionId]);
+  // Reinstalling the AgentGroup must re-enable the conversations the uninstall
+  // blocked. The chat.error handler only latches the flag; the install happens
+  // on the management page, so it announces availability through this event.
+  useEffect(() => {
+    const onAvailabilityChanged = (event: Event) => {
+      const changedId = (event as CustomEvent<{ id?: unknown }>).detail?.id;
+      const changed = typeof changedId === 'string' ? changedId.trim() : '';
+      if (!changed) return;
+      const chatStore = useChatStore.getState();
+      if (activeSessionId && (!boundGroupId || boundGroupId === changed)) {
+        chatStore.setAgentGroupUnavailable(activeSessionId, false);
+        void useTeamSelectorStore.getState().fetchTeams(activeSessionId);
+      }
+      for (const [sessionId, runtime] of Object.entries(useSessionStore.getState().runtimes)) {
+        if (runtime?.agentGroupBinding === changed) {
+          chatStore.setAgentGroupUnavailable(sessionId, false);
+        }
+      }
+    };
+    window.addEventListener('agent-group-availability-changed', onAvailabilityChanged);
+    return () => window.removeEventListener('agent-group-availability-changed', onAvailabilityChanged);
+  }, [activeSessionId, boundGroupId]);
   const hasHarnessProgress = useHarnessStore(
     (s) => mode === 'auto_harness' && (s.runtimes[activeSessionId ?? '']?.stageResults.length ?? 0) > 0,
   );

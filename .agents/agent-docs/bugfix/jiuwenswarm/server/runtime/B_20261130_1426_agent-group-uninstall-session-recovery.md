@@ -1,0 +1,103 @@
+---
+id: B_20261130_1426_agent-group-uninstall-session-recovery
+title: 专家团卸载后旧会话永久执行中，重装后仍不可对话
+type: B
+author: weixin_44262710
+author_email: waiti518@163.com
+designs: []
+design_note: 依据 issue #7233 现场日志逐帧定位；修复沿用 TeamManager teardown、worker 运行态快照与前端 interrupt-settle 既有契约，无独立设计文档。
+modules:
+  - jiuwenswarm/server/runtime
+  - jiuwenswarm/server/worker
+  - jiuwenswarm/channels/web/frontend
+files:
+  - jiuwenswarm/server/runtime/organization_packages.py
+  - jiuwenswarm/server/worker/event_store.py
+  - jiuwenswarm/server/worker/dispatcher.py
+  - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+  - jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+  - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+  - tests/unit_tests/server/extensions/test_organization_package_uninstall.py
+  - tests/unit_tests/agentserver/test_worker_residency.py
+  - jiuwenswarm/channels/web/frontend/tests/agentGroupReinstall.test.mjs
+---
+
+# 专家团卸载后旧会话永久执行中，重装后仍不可对话
+
+## 现象
+
+普通 AgentGroup 绑定的集群（Team）会话在专家团卸载后：
+
+1. 旧会话仍可发送消息，但第一条消息即在 assembly 阶段失败，对话中出现
+   `agent_group package not installed: <name>`；
+2. 错误出现后前端「任务执行 Xs」一直转圈，不收敛；
+3. 输入框变为「专家团已删除，无法继续对话」；重新安装同一专家团后，
+   不刷新浏览器仍然不能发送消息。
+
+后端并未卡死：现场日志显示失败请求发出 `chat.error`、`chat.processing_status(false)`
+与结束帧后，worker 侧团队已 idle。
+
+## 根因
+
+### 1. 卸载只停组织专家团，普通绑定 Team 未停
+
+`organization_packages.uninstall_organization_agent_group` 只处理
+`metadata.expert_team` 或带 `org_task_manager` 的 Team，普通 AgentGroup 会话
+（只有 `metadata.agent_group_name`）在扫描时被 `continue` 跳过。现场日志中
+`agent_groups.uninstall` 之后没有任何 `stop_team` / `stop_session_runtime`，
+14:39 激活的运行时一直留在 Runner pool 与 TeamManager 标记中。重装后新消息
+仍可能被当作旧运行时的 follow-up，无法干净地冷启动。
+
+### 2. 失败请求终态后，运行时快照仍把未退役的 dispatch 算作 processing
+
+`WorkerEventStore` 收到 `chat.error` 时写入 `record.terminal` 并把
+`is_processing` 置 false，但 `record.active` 要到响应处理真正 finish 才清除。
+`WorkerDispatcher` 的运行态快照以 `record.active` 判断忙闲。前端在收到
+`chat.error` 后立即拉取 `session.get_metadata`，此时快照仍可能返回
+`is_processing=true`，把刚熄灭的「任务执行」重新点亮；此后没有新的终态帧，
+转圈永久保留（team 模式的 `chat.final` 按契约不负责灭灯）。
+
+### 3. 前端不可用标记只上锁、不解锁
+
+`useWebSocket` 收到 `AGENT_GROUP_NOT_INSTALLED` 时置
+`agentGroupUnavailable=true`，全仓没有任何路径在重装后置回 false；
+输入框禁用直接读取该标记，因此重装后不刷新页面无法继续对话。
+
+## 修复
+
+- 卸载扫描不再过滤普通 Team：所有 `agent_group_name` 匹配的运行实例都会处理。
+  会话自身当前 Team 调用 `TeamManager.stop_session_runtime()` 完成 stream task、
+  round、`_active_team_names`、`_initialized_sessions` 的完整 teardown；同会话内
+  其他组织专家 Team 保持原有 `runtime.stop_team()`，避免误伤 Owner。
+- `DispatchRecord.terminal_settles_turn` 区分真终态：`chat.error` /
+  `runtime.completed` 不再计入运行态快照忙闲；`chat.final` 仍是 Team 轮内分段边界，
+  保持原语义。`WorkerEventStore.snapshot` 与 `WorkerDispatcher._subscribe_locked`
+  同时采用该判定。
+- 前端 `AGENT_GROUP_NOT_INSTALLED` 处理补 `stopStreaming`、session/workspace
+  `is_processing=false`，并调用 `markInterruptSettled` 建立收尾窗口，使随后到达的
+  滞后 busy 快照不能重新点亮；新一轮发送会自动结束该窗口。
+- AgentGroup 安装成功（详情页安装、创建并安装、导入并安装）广播
+  `agent-group-availability-changed`；ChatPanel 收到后清除对应绑定会话的不可用标记
+  并刷新 `team.list`，重装后无需刷新浏览器即可继续对话。
+
+## 验证
+
+- `pytest tests/unit_tests/server/extensions/test_organization_package_uninstall.py`
+  42 passed：新增普通绑定 Team 卸载走完整 teardown、且不调用裸 `stop_team`。
+- `pytest tests/unit_tests/agentserver/test_worker_residency.py` 73 passed：
+  新增「chat.error 后 dispatch 未 finish 时快照必须 idle」；原有 warming/queued
+  用例保持 busy。
+- `pytest tests/unit_tests/agentserver/test_team_completion_runtime_snapshot.py
+  tests/unit_tests/agentserver/test_cron_session_runtime_snapshot.py
+  tests/unit_tests/runtime/test_web_cron_cancellation.py` 106 passed。
+- 前端 `node --test tests/agentGroupReinstall.test.mjs` 2 passed；
+  `node --test tests/agentGroupUninstall.test.mjs` 7 passed（原有卸载导航行为不变）。
+- 真实环境复测待执行：卸载后发送失败不再转圈；重装后不刷新即可发送并正常流式回复；
+  团队记忆仍可召回；卸载 A 不影响绑定 B 的会话。
+
+## 遗留
+
+- 卸载前占用检查/确认、进入已卸载模板会话时的前置横幅属于产品交互增强，本次未做；
+  当前行为是首次发送时返回带 `AGENT_GROUP_NOT_INSTALLED` 的终态错误并禁用输入。
+- 历史落盘仍会把失败写为 `role=assistant, event_type=chat.error` 的文本行与尾部空
+  assistant 记录，后续可改为结构化错误卡。
