@@ -36,10 +36,6 @@ from jiuwenswarm.common.utils import (
     get_user_workspace_dir,
 )
 
-# 构建任何 SysOperation 之前安装加固版 LOCAL shell：沙箱校验补上相对路径、
-# 命令内 cd 与环境变量展开（仅 restrict_to_sandbox=True 时生效）。
-install_local_shell_sandbox_guard()
-
 logger = logging.getLogger(__name__)
 
 
@@ -1093,6 +1089,10 @@ def create_sandbox_sysop_card(
 
 def create_local_sysop_card() -> SysOperationCard:
     """构造本地模式 SysOperationCard."""
+    # LOCAL 卡本身不设 restrict_to_sandbox，但 SDK 会按 spec 的
+    # restrict_to_work_dir 在创建 SysOperation 时打开沙箱；加固版 LOCAL
+    # shell 在卡构造入口安装，不依赖模块导入顺序（检视意见）。
+    install_local_shell_sandbox_guard()
     logger.info("[sysop_builder] local SysOperationCard created (mode=LOCAL)")
     return SysOperationCard(
         mode=OperationMode.LOCAL,

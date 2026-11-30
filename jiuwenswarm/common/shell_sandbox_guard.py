@@ -40,7 +40,21 @@ _INSTALLED = False
 _CD_COMMANDS = re.compile(
     r"(?i)^(cd|chdir|pushd|popd|set-location|sl)(?P<inline>.*)$"
 )
-_LAUNCHER = r"(?:start(?:\.exe)?|call|xargs|env|timeout|nohup|sudo|exec|command)"
+# cmd 的目录命令连写只接受路径形态：cd.、cd..、cd\、cd..\sub 合法；
+# cd.py / sl.txt / pushd.exe 是可执行名，不是目录切换。否则
+# ``sl.py ; cat ../secret.txt`` 会被误当成 ``cd .py``：整段被跳过，且
+# current 被移到 ``<cwd>/.py``，后续 ../ 反而解析成沙箱内而放行。
+_CD_INLINE_PATH = re.compile(r"(?:\.{1,2}(?:[\\/].*)?|[\\/].*)?")
+
+
+def _is_cd_inline_path(inline: str) -> bool:
+    return _CD_INLINE_PATH.fullmatch(inline) is not None
+
+
+_LAUNCHER = (
+    r"(?:start(?:\.exe)?|call|xargs|env|timeout|nohup|sudo|exec|command|"
+    r"nice|ionice|stdbuf|setsid|time)"
+)
 # 解释器家族：-c/-e/--script 的内嵌代码不是 shell 命令，走独立的父级组件
 # 检查（不做 check_command_paths 递归）；eval/source 语义上是 shell 前缀，
 # 内嵌串照常递归校验。
@@ -50,6 +64,11 @@ _INTERPRETER_SHELL_PREFIXES = (
     "perl",
     "ruby",
     "php",
+    # awk 的 system()/popen() 与管道可执行外部命令，其程序串属于内嵌代码；
+    # 与解释器 -c/-e 同等对待，含父级组件即拒
+    "awk",
+    "gawk",
+    "mawk",
 )
 _WRAPPER_SHELL = (
     r"(?P<shell>powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|"
@@ -57,6 +76,7 @@ _WRAPPER_SHELL = (
     r"tcsh(?:\.exe)?|csh(?:\.exe)?|fish(?:\.exe)?|busybox(?:\.exe)?|"
     r"python(?:3(?:\.\d+)?(?:\.exe)?|2)?|python\d(?:\.\d+)?(?:\.exe)?|"
     r"node(?:\.exe)?|perl(?:\.exe)?|ruby(?:\.exe)?|php(?:\.exe)?|"
+    r"awk(?:\.exe)?|gawk(?:\.exe)?|mawk(?:\.exe)?|"
     r"eval|source)"
 )
 # wrapper 命中后，该段的 /X 短旗标按 flag 处理（不再按 POSIX 根路径校验）：
@@ -490,8 +510,8 @@ def _apply_cd(
     """跟踪段内 cd/Set-Location/pushd；返回 (错误, 新 cwd)。"""
     match = _CD_COMMANDS.match(tokens[cd_index])
     inline = match.group("inline") or ""
-    if inline and inline[0] not in "\\/.":
-        # 前缀相同但不是目录命令，如 "cdrom" 之类
+    if not _is_cd_inline_path(inline):
+        # 前缀相同但不是目录命令，如 "cdrom"、"sl.py"、"cd.txt" 之类
         return None, cwd
     command = match.group(1).lower()
     args = ([inline] if inline else []) + tokens[cd_index + 1:]
@@ -767,6 +787,48 @@ def _check_wrapped_script(
     return check_command_paths(script, cwd, roots, env, depth=depth + 1), True, is_cmd
 
 
+# 程序内执行入口（awk system() / popen()、解释器 open()/exec*() 等）的
+# 参数里出现父级路径：与引号/分词语义无关的兜底检测。
+_SUBPROCESS_PARENT_CALL = re.compile(
+    r"(?is)\b(?:system|popen|exec[a-z]*|spawn[a-z]*|open)\s*\([^)]*\.\.[/\\]"
+)
+
+# find 的 -exec/-execdir/-ok/-okdir 直接启动子命令，不经过 shell 分词；
+# ``find . -exec sh -c "cat ../x" \;`` 里的命令串落在引号参数槽位，若按
+# 普通文件名解析会落在沙箱内而放行。从句内命令递归校验。
+_FIND_EXEC_FLAG = re.compile(
+    r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+", re.IGNORECASE
+)
+_FIND_EXEC_TERMINATOR = re.compile(r"\s*\{\}\s*(?:\+)?\s*$")
+
+
+def _check_find_exec(
+    segment: str,
+    cwd: Path,
+    roots: list[Path],
+    env: dict[str, str],
+    depth: int,
+) -> str | None:
+    """递归校验 ``find -exec`` 从句中实际执行的命令。"""
+    matches = list(_FIND_EXEC_FLAG.finditer(segment))
+    if not matches:
+        return None
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(segment)
+        clause = segment[match.end():end].strip()
+        # _split_segments 已按 ';' 切段：POSIX 的 '\;' 终结符只残留一个 '\'
+        if clause.endswith("\\"):
+            clause = clause[:-1].rstrip()
+        # `-exec ... {} +` / `-exec ... {}` 的占位与终结符不属于命令本身
+        clause = _FIND_EXEC_TERMINATOR.sub("", clause).strip()
+        if not clause:
+            continue
+        error = check_command_paths(clause, cwd, roots, env, depth=depth + 1)
+        if error:
+            return error
+    return None
+
+
 def check_command_paths(
     command: str,
     cwd: str | os.PathLike[str],
@@ -823,6 +885,16 @@ def _check_variant(
     depth: int,
 ) -> str | None:
     """单语义（原样 / PowerShell 转义剥离后）的逐段校验。"""
+    # 引号包裹的子进程调用（awk system()、python open() 等）：Windows 上
+    # 单引号不是 cmd 的引号，_split_segments 会把括号切开，引号内的命令串
+    # 退化为"带空格的单个 token"按文件名解析而漏判。下面这条不依赖引号
+    # 语义：调用参数里出现父级路径即拒绝（保守，覆盖 find -exec 之外的
+    # 程序内执行入口）。
+    if _SUBPROCESS_PARENT_CALL.search(command):
+        return (
+            "command runs inline code that references parent paths "
+            "outside the sandbox"
+        )
     current = base
     # 进入本段前生效的分隔符：`` | ``（管道）与单个 `` & ``（后台）两侧在
     # 子 shell 中执行，段内的 cd 不改变外层后续段的 cwd。
@@ -853,6 +925,10 @@ def _check_variant(
                 )
                 if sub_error:
                     return sub_error
+
+        exec_error = _check_find_exec(segment, current, roots, environment, depth)
+        if exec_error:
+            return exec_error
 
         cd_index = _cd_command_index(tokens)
         if cd_index is not None:
@@ -893,8 +969,7 @@ def _is_cd_like(token: str) -> bool:
     match = _CD_COMMANDS.match(token)
     if match is None:
         return False
-    inline = match.group("inline") or ""
-    return not inline or inline[0] in "\\/."
+    return _is_cd_inline_path(match.group("inline") or "")
 
 
 def _cd_command_index(tokens: list[str]) -> int | None:

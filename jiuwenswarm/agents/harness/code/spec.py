@@ -46,10 +46,6 @@ from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_g
 from jiuwenswarm.common.tool_ownership import register_tool
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
 
-# 代码模式显式开启 restrict_to_sandbox；在构建 spec 前安装加固版 LOCAL shell，
-# 保证相对路径 / 命令内 cd / 环境变量展开同样受沙箱约束。
-install_local_shell_sandbox_guard()
-
 CODE_RAIL_BUNDLE = "jiuwenswarm.code.rail_bundle"
 CODE_TOOL_BUNDLE = "jiuwenswarm.code.tool_bundle"
 CODE_SUBAGENT_BUNDLE = "jiuwenswarm.code.subagent_bundle"
@@ -273,6 +269,10 @@ def convert_code_config_to_deep_agent_spec(
     channel_id: str | None = None,
 ) -> tuple[DeepAgentSpec, CodeBuildContext]:
     """Convert one resolved ``config.yaml`` snapshot into a standard spec."""
+    # 本函数构造的 DeepAgentSpec 固定 restrict_to_sandbox=True，SDK 随后创建
+    # LOCAL SysOperation；加固版 shell 绑定在构造入口安装，不依赖模块导入
+    # 顺序（检视意见：加固不得依赖导入副作用）。
+    install_local_shell_sandbox_guard()
     register_code_spec_providers()
     config_snapshot = deepcopy(config_base)
     react_snapshot = deepcopy(react_config)

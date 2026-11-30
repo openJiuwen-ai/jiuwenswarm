@@ -90,6 +90,12 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         # 解释器 -c 内嵌代码不含父级组件时不误拒
         "python -c \"print(1)\"",
         "python -c \"sys.path.append('..')\"",
+        # 启动器 / find -exec / awk 的正常写法不误拒
+        "nice -n 5 cat inside.txt",
+        "find . -name '*.txt' -exec cat {} +",
+        "awk '{print $1}' inside.txt",
+        # sl.py 只是普通可执行名，不是 cd；无路径参数时正常放行
+        "sl.py --help",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -120,10 +126,8 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "echo `cat ../secret.txt`",
         "type %UNKNOWN_DIR%\\secret.txt",
         "type ~/secret.txt",
-        # PowerShell 反引号转义遮蔽相对路径（转义剥离与平台无关）
-        "powershell -Command \"Get-Content `..\\secret.txt\"",
-        "powershell -Command \"Get-Content .`.\\secret.txt\"",
-        "powershell -Command \"Get-Content ..`\\secret.txt\"",
+        # PowerShell 反引号转义的三条形态依赖 Windows 的 \ 分隔符语义，
+        # 已移入下方 Windows 门控列表（SF-11234-04 二轮残留）
         # 顶层反引号转义：字面形态把 .. 挂在不存在目录后放行，剥离语义
         # 下 ../ 越界——双语义任一越界即拒（检视 SF-11234-01）
         "Get-Content `../../../x",
@@ -159,6 +163,16 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         # eval/source 语义上是 shell 前缀，内嵌串照常递归校验
         "eval \"cat ../secret.txt\"",
         "source ../script.sh",
+        # 目录命令前缀名（sl.py/cd.txt）是可执行名，不得当成 cd 跳过整段：
+        # 否则 current 被移到伪目录后，后续 ../ 反而解析成沙箱内
+        "sl.py ; cat ../secret.txt",
+        "cd.txt ; cat ../secret.txt",
+        # 启动器 / find -exec / awk system() 内的命令串同样递归校验
+        "nice -n 5 sh -c \"cat ../secret.txt\"",
+        "setsid sh -c \"cat ../secret.txt\"",
+        "find . -exec sh -c \"cat ../secret.txt\" ;",
+        "find . -exec sh -c \"cat ../secret.txt\" {} +",
+        "awk 'BEGIN{system(\"cat ../secret.txt\")}'",
     ],
 )
 def test_paths_outside_sandbox_are_rejected(
@@ -218,12 +232,25 @@ def test_paths_outside_sandbox_are_rejected(
         "powershell -Command \"Get-Content `..\\secret.txt\"",
         "powershell -Command \"Get-Content .`.\\secret.txt\"",
         "powershell -Command \"Get-Content ..`\\secret.txt\"",
+        # 目录命令前缀名后接 Windows 相对路径：sl.py/cd.txt 是可执行名，
+        # 不是 cd，不得把 current 移到伪目录后放行 ..\secret.txt
+        "sl.py ; type ..\\secret.txt",
+        "cd.txt ; type ..\\secret.txt",
     ],
 )
 def test_paths_outside_sandbox_are_rejected_windows(
     sandbox: Path, command: str
 ) -> None:
     assert _check(sandbox, command) is not None
+
+
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="cmd 的 cd./cd.\\sub 连写语义（POSIX 上这些不是目录命令）",
+)
+def test_cd_shorthand_is_still_treated_as_cd_windows(sandbox: Path) -> None:
+    assert _check(sandbox, "cd. && type inside.txt") is None
+    assert _check(sandbox, "cd.\\sub && type nested.txt") is None
 
 
 def test_environment_variable_expansion_is_checked(
@@ -236,8 +263,19 @@ def test_environment_variable_expansion_is_checked(
     )
     assert _check(sandbox, "cat ${JW88_DIR}/secret.txt", env) is not None
 
+
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="cmd/PowerShell 以 \\ 作为路径分隔符；POSIX 上 <sandbox>\\x 是"
+    "沙箱同级的字面文件名，不能作为'沙箱内路径'断言",
+)
+def test_environment_variable_expansion_windows_inside(sandbox: Path) -> None:
     inside_env = {"JW88_DIR": str(sandbox)}
     assert _check(sandbox, "type %JW88_DIR%\\inside.txt", inside_env) is None
+    assert (
+        _check(sandbox, "Get-Content $env:JW88_DIR\\inside.txt", inside_env)
+        is None
+    )
 
 
 def test_environment_variable_expansion_posix_equivalents(
@@ -440,3 +478,20 @@ def test_stream_environment_override_is_visible_to_check(tmp_path: Path) -> None
     inside = asyncio.run(_run({"JW_TGT": "inside.txt"}))
     # 沙箱内无该文件是正常的（我们没建 inside.txt），关键是未被 Access denied
     assert "Access denied" not in inside, inside
+
+
+def test_local_card_factory_installs_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """服务端 LOCAL 卡构造入口必须安装加固 shell，不依赖模块导入顺序。"""
+    from jiuwenswarm.server.runtime.agent_adapter import sysop_builder
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        sysop_builder,
+        "install_local_shell_sandbox_guard",
+        lambda: calls.append("install"),
+    )
+    card = sysop_builder.create_local_sysop_card()
+    assert card is not None
+    assert calls == ["install"]
