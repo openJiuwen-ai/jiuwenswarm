@@ -1525,6 +1525,11 @@ function parseSessionHistoryTimelineEntry(
     if (questions.length === 0) {
       return null;
     }
+    // Tool confirmations use the allow_once action. Plan approvals use approve.
+    if (payload.source === 'confirm_interrupt'
+      && questions.some(question => question.options.some(option => option.value === 'allow_once'))) {
+      return null;
+    }
     const requestId =
       (typeof payload.request_id === 'string' ? payload.request_id : '') ||
       (typeof record.request_id === 'string' ? record.request_id : '');

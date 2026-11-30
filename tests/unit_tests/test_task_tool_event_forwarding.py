@@ -343,16 +343,17 @@ async def test_proxy_delegates_unknown_attributes() -> None:
 
 
 def test_patch_applies_once_and_wraps_seam() -> None:
-    apply_task_tool_event_patch()
-    apply_task_tool_event_patch()
+    apply_task_tool_event_patch(lambda projection: None)
+    apply_task_tool_event_patch(lambda projection: None)
 
     assert TaskTool.roster_event_patch_applied is True
     assert TaskTool.roster_event_patch_mode == "dispatch_only"
     assert TaskTool._invoke_created_subagent.__name__ == "_invoke_created_subagent_with_events"
 
 
-async def test_managed_cua_delegation_can_be_cancelled_by_request_id() -> None:
+async def test_managed_cua_cancellation_is_persisted_with_closed_stream() -> None:
     session = _RecordingSession()
+    persisted = []
     task_tool: Any = SimpleNamespace(started=asyncio.Event())
     binding = bind_managed_task_session("parent-sess-1", "managed-request-1")
     try:
@@ -362,9 +363,11 @@ async def test_managed_cua_delegation_can_be_cancelled_by_request_id() -> None:
                 _blocking_original,
                 _FakeSubagent(),
                 _kwargs(session, normalized_type="cua_agent"),
+                persist_roster_history=persisted.append,
             )
         )
         await task_tool.started.wait()
+        session._always_fail = True
         assert has_active_cua("managed-request-1")
         assert cancel_cua_execution("managed-request-1") is True
         with pytest.raises(asyncio.CancelledError):
@@ -372,6 +375,12 @@ async def test_managed_cua_delegation_can_be_cancelled_by_request_id() -> None:
     finally:
         unbind_managed_task_session(binding)
     assert not has_active_cua("managed-request-1")
+    (running,) = _roster_payloads(session)
+    (cancelled,) = persisted
+    assert cancelled["subagent_id"] == running["subagent_id"]
+    assert cancelled["revision"] > running["revision"]
+    assert cancelled["status"] == "idle"
+    assert cancelled["turn_outcome"] == "cancelled"
 
 
 async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None:

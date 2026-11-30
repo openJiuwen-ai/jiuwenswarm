@@ -230,6 +230,10 @@ class SubagentProjectionService:
     def consume(self, event: SubagentStreamEvent) -> dict[str, Any] | None:
         """Commit before returning visible output; transcript remains silent."""
         projection = dict(event.projection)
+        if event.kind == "subagent_updated":
+            persisted = projection.pop("_persisted_roster", None)
+            if isinstance(persisted, dict):
+                return persisted
         parent_session_id = str(projection.get("parent_session_id") or event.parent_session_id).strip()
         if parent_session_id:
             projection["parent_session_id"] = parent_session_id
