@@ -135,6 +135,7 @@ class SDKExecutionDriver:
                     raise RootPermissionQueueError(
                         "permission_queue_output_unavailable"
                     )
+                owner._permission_dispatch.release(inputs)
                 return None, False
             if (
                 stream is not None
