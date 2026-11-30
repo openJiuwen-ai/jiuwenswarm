@@ -2455,6 +2455,17 @@ def test_configure_component_rejects_invalid_json(tmp_path: Path, monkeypatch) -
     else:
         raise AssertionError("invalid JSON must be rejected")
 
+    try:
+        rea_setup.configure_component(
+            "ida",
+            {"registration_json": '{"1":"1"}'},
+            workspace,
+        )
+    except ValueError as exc:
+        assert "command 或 mcpServers" in str(exc)
+    else:
+        raise AssertionError("a JSON object without a registration shape must be rejected")
+
 
 def test_configure_jeb_validates_and_writes_url(tmp_path: Path, monkeypatch) -> None:
     workspace = tmp_path / "workspace"
@@ -2477,9 +2488,34 @@ def test_configure_jeb_validates_and_writes_url(tmp_path: Path, monkeypatch) -> 
     try:
         rea_setup.configure_component("jeb", {"jeb_mcp_url": "not-a-url"}, workspace)
     except ValueError as exc:
-        assert "http://" in str(exc)
+        assert "HTTP(S) URL" in str(exc)
     else:
         raise AssertionError("invalid JEB URL must be rejected")
+
+    try:
+        rea_setup.configure_component("jeb", {"jeb_mcp_url": "http://"}, workspace)
+    except ValueError as exc:
+        assert "HTTP(S) URL" in str(exc)
+    else:
+        raise AssertionError("URL without a host must be rejected")
+
+
+def test_configured_manual_components_revalidate_existing_values(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    invalid_json = tmp_path / "ida-mcp.json"
+    invalid_json.write_text('{"1":"1"}', encoding="utf-8")
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
+
+    assert rea_setup._configured_component(
+        "ida",
+        {"REA_IDA_MCP_CONFIG": str(invalid_json)},
+    )[0] is False
+    assert rea_setup._configured_component(
+        "jeb",
+        {"REA_JEB_MCP_URL": "http://"},
+    )[0] is False
 
 
 def test_configure_component_validates_required_any_and_directory_probe(
