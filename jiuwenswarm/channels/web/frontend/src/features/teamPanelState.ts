@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
+import { activateDraftNativeWebUIPanel, activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
 import type { TabType, TeamDetailTab } from '../components/teamArea/shared';
 import {
   DEFAULT_TEAM_PANEL_STATE,
@@ -92,7 +92,13 @@ export function useTeamPanelState(sessionId?: string, activeMode = true): UseTea
   }, [updateState]);
 
   const setTeamAreaActiveTab = useCallback((activeTab: TabType) => {
-    if (activeMode) activateNativeWebUIPanel('conversation.panel.right', sessionId);
+    if (activeMode) {
+      if (sessionId && sessionId !== 'new') {
+        activateNativeWebUIPanel('conversation.panel.right', sessionId);
+      } else {
+        activateDraftNativeWebUIPanel('conversation.panel.right');
+      }
+    }
     updateState({ activeTab });
   }, [activeMode, sessionId, updateState]);
 
@@ -112,7 +118,11 @@ export function useTeamPanelState(sessionId?: string, activeMode = true): UseTea
     function handleTeamPanelStateChange(event: Event) {
       const { open, ...nextState } = (event as CustomEvent<TeamPanelState & { open?: boolean }>).detail;
       if (open && sessionId) {
-        activateNativeWebUIPanel('conversation.panel.right', sessionId, true);
+        if (sessionId !== 'new') {
+          activateNativeWebUIPanel('conversation.panel.right', sessionId, true);
+        } else {
+          activateDraftNativeWebUIPanel('conversation.panel.right', true);
+        }
       }
       setState(nextState);
     }
