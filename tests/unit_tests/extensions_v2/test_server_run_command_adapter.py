@@ -212,6 +212,62 @@ async def test_web_goal_keeps_original_text_policy(host):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query,channel", [
+    ("/plan 你好", "web"),
+    ("/PLAN hello", "web"),
+    (" \n/plan\thello\nworld  ", "web"),
+    ("/fork custom title", "web"),
+    ("/FoRk\ncustom title", "web"),
+    ("/plan hello", " WEB "),
+])
+async def test_web_composer_actions_with_arguments_keep_original_text(host, query, channel):
+    await _policy(host, 'return ServerRunCommandResult(text="unexpected command dispatch")')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), query, "session-a", "agent.work.normal", channel, native,
+    )
+    assert result is None
+    native.assert_awaited_once_with(query, "session-a", "agent.work.normal", channel_id=channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["/plan 你好", "/fork custom title"])
+async def test_web_composer_arguments_pass_through_real_deep_adapter(host, monkeypatch, query):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    await _policy(host, 'return ServerRunCommandResult(text="unexpected command dispatch")')
+    adapter = JiuWenSwarmDeepAdapter()
+    native = AsyncMock(wraps=adapter._handle_native_slash_command)
+    monkeypatch.setattr(adapter, "_handle_native_slash_command", native)
+    assert await adapter._handle_slash_command(query, "session-a", "agent.work.normal", "web") is None
+    native.assert_awaited_once_with(query, "session-a", "agent.work.normal", channel_id="web")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["tui", "sdk", "process_cli", "feishu", None])
+async def test_other_channels_can_still_dispatch_argumented_plan_commands(host, channel):
+    await _policy(host, 'return ServerRunCommandResult(text="extension handled plan")')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), "/plan hello", "session-a", "agent.work.normal", channel, native,
+    )
+    assert result["output"] == "extension handled plan"
+    native.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["/plan", "/plan \t", "/fork\n"])
+async def test_web_standalone_composer_command_ingress_keeps_existing_dispatch(host, query):
+    await _policy(host, 'return ServerRunCommandResult(text="extension handled command")')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), query, "session-a", "agent.work.normal", "web", native,
+    )
+    assert result["output"] == "extension handled command"
+    native.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("query", [
     "/project_status demo\n", " \n/project_status demo\t ",
     "/project_status\tdemo", "/project_status\n demo",

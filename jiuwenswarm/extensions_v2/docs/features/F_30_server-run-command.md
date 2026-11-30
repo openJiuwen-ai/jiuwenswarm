@@ -50,6 +50,7 @@
 | Worker 的 /evolve、/evolve_list、/evolve_simplify、/evolve_rebuild、/evolve_rollback | 先经过事件，再执行已有演进命令代码 |
 | TUI 原生文本 /goal 的即时处理分支 | 在它进入原生文本命令方法时经过事件；原本延迟至 attach 后执行的 set/resume 分支继续遵守原调度 |
 | 用户包自己处理 /project_status | 同样经过事件；USER 返回结果，原生命令不执行 |
+| Web 普通消息 `/plan 你好`、`/fork custom title` | 保留输入面板的无参操作语义，带正文时原文继续普通消息路径，不触发命令事件 |
 | 普通文字、结构化 A2UI 输入 | 继续原处理，不触发本事件 |
 | Web 的普通聊天文字 /goal ... | 保留原有“普通文字”策略，不触发本事件 |
 | 跨会话内部消息 | 原流程已跳过文本命令解析，本次保持该来源边界 |
@@ -255,6 +256,8 @@ async def on_list(event, ops, next_handler):
 ### 5.2 兼容与迁移
 
 没有用户 Handler 时，已知原生命令通过 CORE 执行原实现。未知斜杠命令在 Extensions V2 已启用且进入本入口时明确报 COMMAND_UNKNOWN；这是对齐 Claude“未知命令拒绝”的行为变化。Extensions V2 不可用时保留原生行为。
+
+2026-11-30 修复 #7121：Web 已约定带正文的 `/plan`、`/fork` 是普通消息，Worker 在进入事件链前保留该语义，原文交给原有消息路径。命令名忽略大小写，参数以空白分隔并用去空白后的非空正文判定；无参输入和其他渠道不受此例外影响。没有将所有未知命令回退为模型消息，也没有用原生命令白名单限制用户自定义命令。验证范围见[故障记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md)。
 
 文本命令、单独 RPC 和前端/Gateway 命令分属不同入口。本次没有把 command.compact 等 RPC 改成文本命令，也没有改变其压缩流程。调用方不能仅凭事件类型已注册，就推定所有 UI 命令都已接入。
 
