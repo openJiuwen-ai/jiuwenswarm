@@ -961,7 +961,7 @@ def test_production_uses_only_stable_openjiuwen_symphony_imports():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if (
-                path == package_root / "runtime/symphony/legacy_graph_migration.py"
+                path == package_root / "common/legacy_graph_migration.py"
                 and isinstance(node, ast.ImportFrom)
                 and node.module == "openjiuwen.symphony.inventory"
                 and {alias.name for alias in node.names} == {"RuntimeStorage"}

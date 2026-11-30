@@ -17,6 +17,8 @@ from jiuwenswarm.common import utils
 
 logger = logging.getLogger(__name__)
 
+# The source schema is the Swarm format being imported, even if Core evolves.
+_LEGACY_GRAPH_SCHEMA = "1.0"
 _LEGACY_SNAPSHOT_SCHEMA = "JiuwenSwarm-symphony-graph-source-v2"
 _TARGET_RUNTIME_SCHEMA = "symphony.runtime.v1"
 
@@ -55,7 +57,8 @@ def migrate_legacy_graph(config: SymphonyConfig, *, legacy_graph_dir: Path | Non
     if not any((path / "current.json").is_file() for path in (graph_dir, *legacy_dirs)):
         return
 
-    with FileLock(f"{backup_dir}.lock", timeout=30):
+    # Startup can retry later if another process holds the migration lock.
+    with FileLock(f"{backup_dir}.lock", timeout=0):
         bound = lexists(binding)
         if bound and lexists(pointer):
             return
@@ -71,7 +74,7 @@ def migrate_legacy_graph(config: SymphonyConfig, *, legacy_graph_dir: Path | Non
             # Core must bind the empty runtime before the imported graph is published.
             # Keep the copied directory outside the runtime so an interrupted import can retry.
             if lexists(backup_dir):
-                raise FileExistsError(f"Legacy Symphony graph backup already exists: {backup_dir}")
+                backup_dir.rename(backup_dir.with_name(f"{backup_dir.name}.{uuid4().hex}"))
             graph_dir.rename(backup_dir)
 
         storage.check(write=True)
@@ -99,7 +102,7 @@ def _read_legacy_graph(graph_dir: Path) -> dict[str, Any] | None:
 
     snapshot = payload.get("source_snapshot")
     if (
-        payload.get("schema_version") != "1.0"
+        payload.get("schema_version") != _LEGACY_GRAPH_SCHEMA
         or not isinstance(snapshot, dict)
         or snapshot.get("schema_version") != _LEGACY_SNAPSHOT_SCHEMA
     ):
