@@ -149,6 +149,14 @@ describe('GatewayClient', () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
+  it('sends a request made just before it disconnects, as a page going away sends its last one', async () => {
+    const { client, socket } = await connected();
+    const stop = client.request('chat.interrupt', { session_id: 's1', intent: 'cancel' });
+    client.disconnect();
+    await expect(stop).rejects.toBeInstanceOf(GatewayRequestError);
+    expect(socket.sent.map(frame => frame.method)).toEqual(['chat.interrupt']);
+  });
+
   it('tells when the connection is down, which attempt comes next and when, and when it is open again', async () => {
     const { client, socket } = await connected();
     const states = vi.fn();

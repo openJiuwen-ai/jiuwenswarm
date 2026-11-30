@@ -6,7 +6,7 @@
  * the shown conversation (its history, then its live events), the document's
  * conversations, and the names of the user's other open documents.
  */
-import type { AttachmentState, ClientAttachment, SessionId } from './clientAttachment';
+import type { AttachmentState, ClientAttachment, SessionId, TookOver } from './clientAttachment';
 import {
   addNotice, addUserMessage, applyEvent, clearPrompt, emptyConversation, endTurn, promptAnswers, replayHistory,
   startTurn, withoutEntry, type Conversation, type PromptChoice,
@@ -270,6 +270,13 @@ export class TaskPaneController {
     return true;
   }
 
+  /** The page goes away, as when its document closes: the turn it runs stops, as no window would run its calls. */
+  leave(): void {
+    const sessionId = this.options.attachment.sessionId();
+    // The page is gone before any answer comes.
+    if (sessionId && busy(this.value)) this.options.sessions.interrupt(sessionId, 'cancel').catch(() => undefined);
+  }
+
   /** Answer the question the turn waits on, one choice per question. */
   async answer(choices: readonly PromptChoice[]): Promise<void> {
     const { prompt } = this.value.conversation;
@@ -340,7 +347,7 @@ export class TaskPaneController {
       loadingHistory: sessionId !== undefined, alert: undefined, queue: [],
     });
     if (!sessionId) return;
-    void this.loadHistory(sessionId, wasBusy);
+    void this.loadHistory(sessionId, wasBusy, state.kind === 'attached' ? state.tookOver : undefined);
     void this.refreshDocuments(sessionId);
     // The attachment may have started this conversation itself, as when the one it had was refused.
     void this.refreshConversations().catch(() => undefined);
@@ -349,9 +356,10 @@ export class TaskPaneController {
   /**
    * Show the conversation's history, and its turn as running while the server still runs it; history alone cannot
    * tell. A turn the pane showed running (``wasBusy``) that no longer runs ended out of its sight. A history that
-   * cannot be read, after one more try, leaves the transcript shown before the reload.
+   * cannot be read, after one more try, leaves the transcript shown before the reload. The turn of a window this one
+   * took the document from (``tookOver``) stops.
    */
-  private async loadHistory(sessionId: SessionId, wasBusy: boolean): Promise<void> {
+  private async loadHistory(sessionId: SessionId, wasBusy: boolean, tookOver?: TookOver): Promise<void> {
     const load = this.loads;
     const processing = this.options.sessions.processing(sessionId).catch(() => undefined);
     let conversation = this.value.conversation;
@@ -377,6 +385,7 @@ export class TaskPaneController {
       conversation: held.reduce((shown, event) => applyEvent(shown, event, this.options.contract), conversation),
       loadingHistory: false,
     });
+    if (tookOver && (running || tookOver.paused)) await this.stop();
   }
 
   private received(event: GatewayEvent): void {
