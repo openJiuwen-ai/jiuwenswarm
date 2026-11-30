@@ -694,6 +694,8 @@ async def test_starting_task_cancel_revokes_admission_without_scheduler_cancel(r
 
 
 async def test_transcript_append_routes_to_history_without_starting_agent(monkeypatch):
+    # Exercise the transport entry point without starting the server or Agent.
+    # pylint: disable=protected-access
     from e2a.wire_codec import parse_agent_server_wire_unary
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.handlers import video_conversation
