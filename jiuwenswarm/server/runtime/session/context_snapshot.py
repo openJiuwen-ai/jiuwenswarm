@@ -142,27 +142,26 @@ def _read_cursor(session_id: str, value: dict[str, Any]) -> HistoryReplayCursor 
 def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryReplayCursor,
                     covered: set[str], owner: str, voice_cursor: HistoryReplayCursor | None,
                     voice_ids: set[str]) -> dict[str, Any]:
+    """Stage immutable bytes outside the Session fence, then validate and publish."""
     with lc.resource_lock("session", session_id):
         lc.write_guard(session_id)
         if int(lc.state("session", session_id).get("generation", 0)) != cursor.generation:
             raise HistoryReplayError("Session changed before snapshot publication", code="HISTORY_RESTORE_CHANGED")
         if cursor.path.exists() and cursor.identity[2] and _identity(cursor.path)[:2] != cursor.identity[:2]:
             raise HistoryReplayError("History changed before snapshot publication", code="HISTORY_RESTORE_CHANGED")
-        return _write_snapshot_unfenced(session_id, states, cursor, covered, owner, voice_cursor, voice_ids)
+        value = {"version": 1, "session_id": session_id, "source": _cursor_payload(cursor),
+                 "covered_requests": sorted(covered), "contexts": states, "voice_ids": sorted(voice_ids)}
+        if voice_cursor is not None:
+            value["voice_source"] = _cursor_payload(voice_cursor)
+        _validate_snapshot_publication(session_id, value)
 
-
-def _write_snapshot_unfenced(session_id: str, states: dict[str, Any], cursor: HistoryReplayCursor,
-                             covered: set[str], owner: str, voice_cursor: HistoryReplayCursor | None,
-                             voice_ids: set[str]) -> dict[str, Any]:
-    directory = snapshot_directory(session_id)
-    directory.mkdir(parents=True, exist_ok=True)
+    # Keep open staging handles outside the Session tree so archive/delete can
+    # finish on Windows. A sibling on the same filesystem preserves atomic rename.
+    staging = get_agent_sessions_dir().parent / ".context-snapshot-staging"
+    staging.mkdir(parents=True, exist_ok=True)
     name = owner + "-" + uuid.uuid4().hex + ".json"
-    path = directory / name
-    temporary = path.with_suffix(".tmp")
-    value = {"version": 1, "session_id": session_id, "source": _cursor_payload(cursor),
-             "covered_requests": sorted(covered), "contexts": states, "voice_ids": sorted(voice_ids)}
-    if voice_cursor is not None:
-        value["voice_source"] = _cursor_payload(voice_cursor)
+    temporary = staging / (name + ".tmp")
+    hint = staging / (name + ".hint.tmp")
     digest = hashlib.sha256()
     size = 0
     try:
@@ -177,12 +176,29 @@ def _write_snapshot_unfenced(session_id: str, states: dict[str, Any], cursor: Hi
                 digest.update(chunk)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        # This is an optimization hint, never a commit pointer.
-        lc.atomic_json(directory / "checkpoint-hint.json", {"version": 1})
+        # Stage even the small hint's fsync outside the Session fence.
+        lc.atomic_json(hint, {"version": 1})
+        with lc.resource_lock("session", session_id):
+            _validate_snapshot_publication(session_id, value)
+            directory = snapshot_directory(session_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            os.replace(temporary, directory / name)
+            # This is an optimization hint, never a commit pointer.
+            os.replace(hint, directory / "checkpoint-hint.json")
         return {"version": 1, "file": name, "sha256": digest.hexdigest(), "bytes": size}
     finally:
         temporary.unlink(missing_ok=True)
+        hint.unlink(missing_ok=True)
+
+
+def _validate_snapshot_publication(session_id: str, value: dict[str, Any]) -> None:
+    """Recheck lifecycle and retained prefixes while the caller owns the fence."""
+    lc.write_guard(session_id)
+    sources = [value["source"]]
+    if "voice_source" in value:
+        sources.append(value["voice_source"])
+    if any(_read_cursor(session_id, source) is None for source in sources):
+        raise HistoryReplayError("History changed before snapshot publication", code="HISTORY_RESTORE_CHANGED")
 
 
 def _decode_contexts(session_id: str, states: Any) -> dict[str, Any]:
