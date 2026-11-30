@@ -300,10 +300,13 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
 # ─────────────────────────────────────────────────────────────
 # 现状同号组（迁移完成前有效；撞号裁决靠 audit 打点）
 # 迁移完成后应全部消除——每段独占一个段号
+# 注：45 不在此列——skill_protocol 的 45 是 PromptPriority.SKILL_PROTOCOL
+# 的 SDK 既定号（common 注入的 shared 段，flash 改写后由 FlashSectionOrderRail
+# 在 730 接管成功后剥除，回退原生技能域时保留作兜底），不是 flash 迁移期同号；
+# skill_turbo_guide 迁 750 的规划见 750 段 plan。
 # ─────────────────────────────────────────────────────────────
 _SAME_ORDER_GROUPS: list[dict[str, Any]] = [
     {"code_priority": 40, "members": {"skills", "tool_call_goal", "skill_selection"}},
-    {"code_priority": 45, "members": {"skill_turbo_guide", "skill_protocol"}},
     {"code_priority": 70, "members": {"workspace", "tool_navigation"}},
 ]
 
