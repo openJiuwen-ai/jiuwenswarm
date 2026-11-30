@@ -244,7 +244,9 @@ class RuntimeSessionCoordinator:
                         error="Team control delivery was rejected",
                     )
                     return value
-                if interaction_ids is not None:
+                if interaction_ids is not None and not (
+                    handle.team is not None and handle.team.observation_only
+                ):
                     self._registry.mark_awaiting_control(handle, interaction_ids(value))
                 if handle.waiting_control_ids:
                     self._registry.mark_waiting(handle)
@@ -800,7 +802,10 @@ class RuntimeSessionCoordinator:
                     control_ids = (
                         interaction_ids(item) if interaction_ids is not None else frozenset()
                     )
-                    if control_ids:
+                    # Observing a broadcast does not transfer its control ownership.
+                    if control_ids and not (
+                        handle.team is not None and handle.team.observation_only
+                    ):
                         self._registry.mark_awaiting_control(handle, control_ids)
                         self._refresh_control_gate(record)
                     await queue.put(_StreamItem(value=item))
@@ -1207,6 +1212,8 @@ class RuntimeSessionCoordinator:
         ):
             if handle.cancellation_requested or request_id not in handle.waiting_control_ids:
                 continue
+            if handle.team is not None and handle.team.observation_only:
+                continue
             # Team idle parks the response owner before its question is answered.
             # The matching control must still retire that owner's pending ID.
             parked_team_control = (
@@ -1219,7 +1226,18 @@ class RuntimeSessionCoordinator:
             parents.append(handle)
         if not parents:
             return None
-        return max(parents, key=lambda handle: handle.started_at or handle.created_at)
+        # A reissued interaction belongs to the nested continuation. Clock
+        # ticks can tie (notably on Windows), so ancestry must win over time.
+        selected = parents[0]
+        for candidate in parents[1:]:
+            if self._in_execution_lineage(candidate, selected.execution_id):
+                selected = candidate
+            elif not self._in_execution_lineage(selected, candidate.execution_id):
+                candidate_time = candidate.started_at or candidate.created_at
+                selected_time = selected.started_at or selected.created_at
+                if candidate_time > selected_time:
+                    selected = candidate
+        return selected
 
     def _control_target(
         self, record: _SessionRecord, answered: tuple[str, ...]

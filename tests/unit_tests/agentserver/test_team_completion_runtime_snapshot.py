@@ -151,18 +151,44 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
     observer = replace(team_request("observer"), params={"mode": "team", "attach_only": True})
     observer_record = bridge.events.register(observer, "observer-dispatch")
     release = asyncio.Event()
+    broadcast_question = asyncio.Event()
+    observer_next_round = asyncio.Event()
+    observer_release = asyncio.Event()
+    observer_stream = None
+
+    def question_event(request_id):
+        return RuntimeEvent(
+            request_id=request_id, channel_id="web", session_id=request.session_id,
+            payload={"event_type": "chat.ask_user_question", "request_id": "question-id"},
+        )
 
     async def operation(_context):
         yield RuntimeEvent(
             request_id=request.request_id, channel_id="web", session_id=request.session_id,
-            payload={"event_type": "chat.ask_user_question", "request_id": "question-id"},
+            payload={"event_type": "chat.processing_status", "is_processing": True},
         )
+        await broadcast_question.wait()
+        yield question_event(request.request_id)
         await release.wait()
         report_round(request.session_id, session.generation, False)
         yield RuntimeEvent(
             request_id=request.request_id, channel_id="web", session_id=request.session_id,
             payload={"event_type": "chat.processing_status", "is_processing": False, "is_complete": True},
         )
+
+    async def observe(_context):
+        yield RuntimeEvent(
+            request_id=observer.request_id, channel_id="web", session_id=request.session_id,
+            payload={"event_type": "chat.processing_status", "is_processing": True},
+        )
+        await broadcast_question.wait()
+        yield question_event(observer.request_id)
+        await observer_next_round.wait()
+        yield RuntimeEvent(
+            request_id=observer.request_id, channel_id="web", session_id=request.session_id,
+            payload={"event_type": "chat.delta", "content": "later round"},
+        )
+        await observer_release.wait()
 
     async def answer(_context):
         report_round(request.session_id, session.generation, True)
@@ -177,17 +203,38 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
         interaction_ids=interaction_ids, channel_id="web",
     )
     try:
+        await anext(stream)
+        observer_stream = coordinator.run_team_stream(
+            request.session_id, observer.request_id, SessionWorkKind.TEAM_REQUEST, observe,
+            details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+            interaction_ids=interaction_ids, channel_id="web",
+        )
+        await anext(observer_stream)
+        broadcast_question.set()
         question = await anext(stream)
+        observed_question = await anext(observer_stream)
         state = coordinator.snapshot_session(request.session_id)
         execution = next(item for item in state.executions if item.request_id == request.request_id)
-        bridge.events.append(
-            encode_agent_chunk_for_wire(
-                AgentResponseChunk(
-                    request_id=request.request_id, channel_id="web",
-                    payload={**question.payload, "execution_id": execution.execution_id},
-                ), response_id=request.request_id, sequence=1,
-            ), owner.dispatch_id,
+        observed_execution = next(item for item in state.executions if item.request_id == observer.request_id)
+        # Keep the later attach newer even when the platform clock ticks tie.
+        coordinator._registry.get(observed_execution.execution_id).started_at = execution.started_at + 1
+        for event, current, dispatch in [
+            (question, execution, owner),
+            (observed_question, observed_execution, observer_record),
+        ]:
+            bridge.events.append(
+                encode_agent_chunk_for_wire(
+                    AgentResponseChunk(
+                        request_id=current.request_id, channel_id="web",
+                        payload={**event.payload, "execution_id": current.execution_id},
+                    ), response_id=current.request_id, sequence=1,
+                ), dispatch.dispatch_id,
+            )
+        recovered = coordinator.recoverable_control(
+            request.session_id, "question-id", execution.execution_id,
         )
+        assert recovered is not None and recovered.execution_id == execution.execution_id
+        assert observed_execution.waiting_control_ids == frozenset()
         if idle_before_answer:
             report_round(request.session_id, session.generation, False)
         if rejection is not None:
@@ -248,8 +295,17 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
         execution = next(item for item in state.executions if item.request_id == request.request_id)
         assert execution.state is SessionExecutionState.SUCCEEDED
         assert execution.waiting_control_ids == frozenset()
+        assert not coordinator.unanswered_interactions(request.session_id)
+        observer_next_round.set()
+        assert (await anext(observer_stream)).payload["content"] == "later round"
+        assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
     finally:
         release.set()
+        broadcast_question.set()
+        observer_next_round.set()
+        observer_release.set()
+        if observer_stream is not None:
+            await observer_stream.aclose()
         await stream.aclose()
         await coordinator.close()
 
