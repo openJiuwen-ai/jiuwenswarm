@@ -18823,6 +18823,7 @@ class JiuWenSwarmDeepAdapter:
                 if answer is not None:
                     raise RootPermissionQueueError("permission_queue_output_unavailable")
                 if not send_without_output:
+                    self._permission_dispatch.release(inputs)
                     return None, False
             if (
                 stream is not None

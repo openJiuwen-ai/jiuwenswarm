@@ -123,16 +123,30 @@ async def test_next_turn_waits_for_old_owner_and_sends_once(channel_id, source):
 
 
 @pytest.mark.asyncio
-async def test_new_turn_rejects_an_output_lease_it_cannot_claim():
+@pytest.mark.parametrize("auto_permission", [False, True])
+async def test_new_turn_rejects_an_output_lease_it_cannot_claim(auto_permission):
     core = LeaseCore()
     adapter = _adapter(core)
+    adapter._enable_auto_permission = auto_permission
+    dispatch = RootPermissionDispatch(RootPermissionQueue())
+    adapter._permission_dispatch = dispatch
+    inputs = {"query": "next"}
+    if auto_permission:
+        handoff = await dispatch.acquire("session")
+        inputs = dispatch.prepare(inputs, handoff)
     owner = await core.attach_output()
     try:
         stream, dispatched = await adapter._attach_and_send_inputs(
-            _request(channel_id="web"), {"query": "next"}, send_without_output=False
+            _request(channel_id="web"), inputs, send_without_output=False
         )
         assert stream is None and not dispatched
         assert not core.sent
+        assert not dispatch.lock.locked()
+        if auto_permission:
+            assert handoff.closed
+        async with asyncio.timeout(1):
+            retry = await dispatch.acquire("session")
+        dispatch.release(dispatch.prepare({}, retry))
     finally:
         await owner.close(abort_active_round=False)
 
