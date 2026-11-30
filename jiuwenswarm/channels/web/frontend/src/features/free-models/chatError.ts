@@ -72,6 +72,29 @@ export function describeChatError(
   return t(hintKey);
 }
 
+// 会话列表的红叹号表示「最近一轮以失败收尾」。传输层错误、用户主动取消和登录预检
+// 都不属于失败轮次：错误气泡照常显示，但会话不该被永久标成失败，否则用户取消一次
+// 或断线重连就会一直挂着失败标记。未带 code 的失败按真实失败处理，避免信息不全的
+// 老记录被静默吞掉。见 GitCode #6919。
+const NON_FAILURE_TURN_CODES = new Set([
+  'REQUEST_ABORTED',
+  'REQUEST_CANCELLED',
+  'REQUEST_TIMEOUT',
+  'AGENT_SERVER_TIMEOUT',
+  'WS_DISCONNECTED',
+  'WS_CLOSED',
+  'WS_ERROR',
+  'WS_NOT_READY',
+  // 未登录/免费模型未登录：requestLogin 已经把登录框顶到用户面前，不需要再点亮标记。
+  'LOGIN_REQUIRED',
+]);
+
+export function isTurnFailureCode(code: unknown): boolean {
+  const normalized = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (!normalized) return true;
+  return !NON_FAILURE_TURN_CODES.has(normalized);
+}
+
 // 常驻 worker 关闭是 INFO 级生命周期事件。该请求已经交过本轮终结的 chat.final
 // 且当前不在处理时，说明任务已正常收尾，之后的关闭只是进程回收。
 const WORKER_LIFECYCLE_CODES = new Set(['WORKER_CLOSED', 'WORKER_UNSTABLE']);

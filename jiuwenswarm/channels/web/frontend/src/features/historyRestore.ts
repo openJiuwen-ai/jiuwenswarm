@@ -3,7 +3,7 @@ import type { OutputOrder } from '../types/message';
 import { Message, MessageRole, UsageSummary, FileDownloadItem, MediaItem, WsEvent, ToolExecution, AskUserQuestionPayload, Question, UserAnswer, SessionTokenUsageSnapshot, parseSessionTokenUsageSnapshot } from '../types';
 import { webClient } from '../services/webClient';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { describeChatError } from './free-models/chatError';
+import { describeChatError, isTurnFailureCode } from './free-models/chatError';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
 import { canMessageHostFileItems } from './chatFileAttachment';
 import { parseTimestampToMs, timestampMsToIso } from '../utils/timestamp';
@@ -1272,8 +1272,9 @@ function parseSessionHistoryTimelineEntry(
     }
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-error-${sessionId}-${at}`;
+    const errorCode = record.code ?? payload.code;
     const errorMsg = describeChatError(
-      { code: record.code ?? payload.code, upstream: record.upstream ?? payload.upstream },
+      { code: errorCode, upstream: record.upstream ?? payload.upstream },
       errContent,
       (key) => i18n.t(key),
     );
@@ -1285,7 +1286,11 @@ function parseSessionHistoryTimelineEntry(
         role: 'system',
         content: errorMsg,
         timestamp: at,
-        ...(!extractAutomation(payload) && !extractAutomation(record) ? { turnError: errorMsg } : {}),
+        // 取消/超时/登录预检不是失败轮次：气泡照样保留，但不打 turnError，
+        // 避免刷新后侧栏把用户主动取消的会话画成失败（与实时 chat.error 同口径）。
+        ...(!extractAutomation(payload) && !extractAutomation(record) && isTurnFailureCode(errorCode)
+          ? { turnError: errorMsg }
+          : {}),
         ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
       },
     };

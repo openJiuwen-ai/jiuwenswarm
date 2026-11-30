@@ -54,6 +54,7 @@ function installDom() {
     static OPEN = 1;
     readyState = 0;
     closeListeners = [];
+    sent = [];
 
     constructor() {
       sockets.push(this);
@@ -66,6 +67,15 @@ function installDom() {
     receive(event, payload) {
       assert.equal(this.readyState, TestWebSocket.OPEN);
       this.onmessage({ data: JSON.stringify({ type: 'event', event, payload }) });
+    }
+
+    respond(id, body) {
+      assert.equal(this.readyState, TestWebSocket.OPEN);
+      this.onmessage({ data: JSON.stringify({ type: 'res', id, ...body }) });
+    }
+
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
     }
 
     addEventListener(name, listener) {
@@ -85,6 +95,8 @@ function installDom() {
     document: dom.window.document,
     navigator: dom.window.navigator,
     localStorage: dom.window.localStorage,
+    Event: dom.window.Event,
+    CustomEvent: dom.window.CustomEvent,
     WebSocket: TestWebSocket,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
@@ -114,8 +126,9 @@ async function mountConnection(context, sessionIds) {
     useSessionStore.getState().ensureRuntime(sessionId);
     useSessionStore.getState().setMode(sessionId, 'agent');
   }
+  let api;
   function Probe() {
-    useWebSocket({ activeSessionId: sessionIds[0] });
+    api = useWebSocket({ activeSessionId: sessionIds[0] });
     return null;
   }
   await act(async () => root.render(createElement(Probe)));
@@ -124,6 +137,11 @@ async function mountConnection(context, sessionIds) {
   const socket = dom.sockets[0];
   return {
     runtime: (sessionId = sessionIds[0]) => useChatStore.getState().getRuntime(sessionId),
+    api: () => api,
+    sent: () => socket.sent,
+    respond(id, body) {
+      act(() => socket.respond(id, body));
+    },
     receive(event, payload) {
       act(() => socket.receive(event, payload));
     },
@@ -542,5 +560,64 @@ test('cross-session finals do not mark a request as a finished turn', async (con
       session_id: sessionId, request_id: 'req-cross', code: 'WORKER_CLOSED', error: 'runtime worker closed',
     });
     assert.ok(connection.runtime().executionError);
+  } finally { await connection.dispose(); }
+});
+
+test('a unary chat.send rejection lights the session failure mark', async (context) => {
+  const sessionId = 'unary-reject-failed';
+  const connection = await mountConnection(context, [sessionId]);
+  try {
+    // #6919：模型调用在首帧前失败时，chat.send 直接以 ok=false 拒绝，
+    // 这条路径没有 chat.error 事件，旧实现只加气泡不点亮会话标记。
+    let result;
+    await act(async () => { result = connection.api().sendMessage('hello', sessionId); });
+    const send = connection.sent().at(-1);
+    assert.equal(send.method, 'chat.send');
+    connection.respond(send.id, { ok: false, code: 'MODEL_CALL_FAILED', error: 'model call failed' });
+    assert.equal(await result, false);
+    assert.equal(connection.runtime().executionError, 'model call failed');
+    const bubble = connection.runtime().messages.at(-1);
+    assert.equal(bubble.role, 'system');
+    // 气泡带 turnError，刷新后侧栏仍能据此重建红叹号。
+    assert.equal(bubble.turnError, 'model call failed');
+  } finally { await connection.dispose(); }
+});
+
+test('a cancelled chat.send keeps the bubble without lighting the session failure mark', async (context) => {
+  const sessionId = 'unary-reject-cancelled';
+  const connection = await mountConnection(context, [sessionId]);
+  try {
+    let result;
+    await act(async () => { result = connection.api().sendMessage('hello', sessionId); });
+    const send = connection.sent().at(-1);
+    connection.respond(send.id, { ok: false, code: 'REQUEST_ABORTED', error: 'request aborted' });
+    assert.equal(await result, false);
+    // 用户主动取消不是失败轮次：气泡保留，会话标记不点亮。
+    assert.equal(connection.runtime().executionError, null);
+    const bubble = connection.runtime().messages.at(-1);
+    assert.match(bubble.content, /request aborted/);
+    assert.equal(bubble.turnError, undefined);
+  } finally { await connection.dispose(); }
+});
+
+test('chat.error lights the session failure mark only for real failed turns', async (context) => {
+  const failedSession = 'chat-error-failed';
+  const cancelledSession = 'chat-error-cancelled';
+  const connection = await mountConnection(context, [failedSession, cancelledSession]);
+  try {
+    connection.receive('chat.error', {
+      session_id: failedSession, request_id: 'req-failed', code: 'MODEL_CALL_FAILED', error: 'model call failed',
+    });
+    assert.equal(connection.runtime(failedSession).executionError, 'model call failed');
+    assert.equal(connection.runtime(failedSession).messages.at(-1).turnError, 'model call failed');
+
+    connection.receive('chat.error', {
+      session_id: cancelledSession, request_id: 'req-cancelled', code: 'REQUEST_ABORTED', error: 'request aborted',
+    });
+    // 气泡照常显示，但侧栏红叹号不该因为一次取消就永久点亮。
+    assert.equal(connection.runtime(cancelledSession).executionError, null);
+    const bubble = connection.runtime(cancelledSession).messages.at(-1);
+    assert.match(bubble.content, /request aborted/);
+    assert.equal(bubble.turnError, undefined);
   } finally { await connection.dispose(); }
 });

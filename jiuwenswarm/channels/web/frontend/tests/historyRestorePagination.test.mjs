@@ -289,3 +289,33 @@ test('each continuation retains the original per-batch restore timeout', async (
     context.mock.timers.reset();
   }
 });
+
+test('a restored cancelled turn keeps its bubble but does not drive the sidebar', async () => {
+  const state = restore();
+  const error = 'Request aborted by user';
+  const cancelledRecord = {
+    id: 'cancelled-turn',
+    role: 'assistant',
+    event_type: 'chat.error',
+    code: 'REQUEST_ABORTED',
+    content: error,
+    error,
+    timestamp: 1792980000,
+  };
+
+  batch(state, null, [cancelledRecord, ...visibleRecords.toReversed()], null);
+  await flush();
+
+  const [restored] = state.calls.ready;
+  const runtime = { messages: restored.messages };
+  // 气泡保留，让用户还能在历史里看到这一轮为什么中断。
+  assert.equal(restored.messages.at(-1).content, error);
+  // 但不打 turnError：刷新后侧栏不该把用户主动取消的会话画成失败。
+  assert.equal(restored.messages.at(-1).turnError, undefined);
+  assert.equal(getSessionErrorMessage(runtime), null);
+  assert.equal(
+    getSessionIndicator(runtime, false, false, Boolean(getSessionErrorMessage(runtime))),
+    'time',
+  );
+  state.handle.dispose();
+});

@@ -92,7 +92,7 @@ import {
   shouldClearPermissionQuestionsForLifecycleEvent,
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
-import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
+import { describeChatError, isFinishedTurnWorkerLifecycleError, isTurnFailureCode } from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -2583,12 +2583,20 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setThinking(sessionId, false);
         const errorMsg = webError.message || t('network.sendMessageFailed');
         useChatStore.getState().updateMessage(sessionId, userMessageId, { inputOutcome: 'failed' });
+        // 服务端以 ok=false 拒绝这一轮（模型调用在首帧前就抛错）同样是失败轮次：
+        // 必须点亮会话级失败标记，并让气泡带上 turnError，刷新后侧栏才能重建（#6919）。
+        const turnFailed = isTurnFailureCode(webError.code);
+        if (turnFailed) {
+          useChatStore.getState().setExecutionError(sessionId, errorMsg);
+          useChatStore.getState().setSessionError(sessionId, errorMsg);
+        }
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().addMessage(sessionId, {
           id: prefixedMessageId('error-'),
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
+          ...(turnFailed ? { turnError: errorMsg } : {}),
         });
         return false;
       }
@@ -2691,12 +2699,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
         }
         const errorMsg = webError.message || t('network.sendMessageFailed');
+        // 同 sendMessage 的失败分支：服务端拒绝这一轮时要留下会话级失败标记（#6919）。
+        const turnFailed = isTurnFailureCode(webError.code);
+        if (turnFailed) {
+          useChatStore.getState().setExecutionError(sessionId, errorMsg);
+          useChatStore.getState().setSessionError(sessionId, errorMsg);
+        }
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().addMessage(sessionId, {
           id: prefixedMessageId('error-'),
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
+          ...(turnFailed ? { turnError: errorMsg } : {}),
         });
       }
     },
@@ -5536,15 +5551,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
           }
         }
-        useChatStore.getState().setExecutionError(sessionId, errorMsg);
+        // 红叹号只表示「这一轮真的失败了」：用户取消、超时、断线、登录预检会照常
+        // 显示错误气泡，但不点亮会话级失败标记（与 sendMessage 失败分支同一口径）。
+        const turnFailed = isTurnFailureCode(payload.code);
+        if (turnFailed) {
+          useChatStore.getState().setExecutionError(sessionId, errorMsg);
+          useChatStore.getState().setSessionError(sessionId, errorMsg);
+        }
         onErrorRef.current?.(errorMsg);
-        useChatStore.getState().setSessionError(sessionId, errorMsg);
         useChatStore.getState().addMessage(sessionId, {
           id: isSessionBudgetExhausted ? sessionBudgetErrorId : prefixedMessageId('error-'),
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
-          turnError: errorMsg,
+          // 气泡自带 turnError，刷新后侧栏据此重建红叹号（sidebarModel.getSessionErrorMessage）。
+          ...(turnFailed ? { turnError: errorMsg } : {}),
         });
       }),
       webClient.on('chat.message_updated', ({ payload }) => {

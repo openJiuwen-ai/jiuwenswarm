@@ -9,8 +9,9 @@ const vite = await createServer({
 });
 let describeChatError;
 let isFinishedTurnWorkerLifecycleError;
+let isTurnFailureCode;
 try {
-  ({ describeChatError, isFinishedTurnWorkerLifecycleError } = await vite.ssrLoadModule(
+  ({ describeChatError, isFinishedTurnWorkerLifecycleError, isTurnFailureCode } = await vite.ssrLoadModule(
     '/src/features/free-models/chatError.ts',
   ));
 } finally {
@@ -172,4 +173,24 @@ test('worker lifecycle close while the same request is still running stays a tas
     ),
     true,
   );
+});
+
+test('turn failure codes exclude transport, cancellation and login precheck errors', () => {
+  // 红叹号只表示「这一轮真的失败了」：取消/超时/断线/登录预检照常显示气泡，
+  // 但不能把会话永久标成失败（GitCode #6919 检视意见）。
+  for (const code of [
+    'REQUEST_ABORTED', 'request_cancelled', 'REQUEST_TIMEOUT', 'AGENT_SERVER_TIMEOUT',
+    'WS_DISCONNECTED', 'WS_CLOSED', 'WS_ERROR', 'WS_NOT_READY', 'LOGIN_REQUIRED', 'login_required',
+  ]) {
+    assert.equal(isTurnFailureCode(code), false, `${code} must not light the session failure mark`);
+  }
+  for (const code of [
+    'MODEL_CALL_FAILED', 'GATEWAY_FORWARD_FAILED', 'WORKER_CLOSED', 'SWARMFLOW_SESSION_BUDGET_EXHAUSTED',
+  ]) {
+    assert.equal(isTurnFailureCode(code), true, `${code} is a real failed turn`);
+  }
+  // 缺 code 的老记录按真实失败处理，不能因为字段缺失把失败吞掉。
+  assert.equal(isTurnFailureCode(undefined), true);
+  assert.equal(isTurnFailureCode(null), true);
+  assert.equal(isTurnFailureCode(''), true);
 });
