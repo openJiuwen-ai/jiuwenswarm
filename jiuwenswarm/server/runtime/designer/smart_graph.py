@@ -40,6 +40,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     utc_now_ms,
 )
 from jiuwenswarm.server.runtime.designer.pipeline.content_language import node_task
+from jiuwenswarm.server.runtime.designer.pipeline.reference_led import classified_image_slots
 from jiuwenswarm.server.runtime.designer.skills_loader import attach_skills_metadata
 
 _MAX_SPLIT_CHARS = 12
@@ -810,6 +811,8 @@ def build_smart_video_graph(
     shots = [item for item in (analysis.get("clips") or []) if isinstance(item, dict)]
     audio = dict(analysis.get("audio") or {})
     sections = (("characters", characters), ("scenes", scenes), ("clips", shots))
+    if classified_image_slots(analysis):
+        sections = (("clips", shots),)
     missing = [name for name, values in sections if not values]
     if missing:
         from jiuwenswarm.server.runtime.designer.model_tools import (
@@ -1134,7 +1137,7 @@ def build_smart_video_graph(
 
     scene_id_by_setting: dict[str, str] = {}
     scene_master_by_setting: dict[str, str] = {}
-    for sid in setting_order:
+    for sid in (setting_order if scenes else []):
         scene_num = setting_num.get(sid, 1)
         scene_nid = f"n_scene_{scene_num}"
         scene_id_by_setting[sid] = scene_nid
@@ -1334,7 +1337,7 @@ def build_smart_video_graph(
             for nid in focus_char_nodes:
                 focus_names.extend(sheet_by_id.get(nid, {}).get("character_names") or [])
             focus_names = list(dict.fromkeys([n for n in focus_names if n]))
-        cast_who = ", ".join(focus_names) or "main cast"
+        cast_who = ", ".join(focus_names) or ("main cast" if characters else "no people")
         doing_line = "; ".join(
             f"{(next((c.get('name') for c in characters if str(c.get('id'))==cid), cid))}:"
             f" {cast_actions[cid]}"
@@ -1474,6 +1477,8 @@ def build_smart_video_graph(
             "The image-number binding is appended to the video call by the system. "
             "Keep the film STYLE LOCK. "
         )
+        if not focus_cids or not scene_nid:
+            layout_bits = "Use the attached visual references for this shot. "
         if not first_of_setting:
             layout_bits += (
                 f"CONTINUATION of setting {setting_id}: same room, same faces, same clothing. "
@@ -1658,7 +1663,7 @@ def build_smart_video_graph(
             "tools": ["call_video_model", "read_upstream"],
             "delegate": "agent",
             "director_task": (
-                f"Shot {idx}: on-screen character sheets plus scene specs {scene_nid}. "
+                f"Shot {idx}: use the visual references supplied for this shot. "
                 "Write ONE positive story-form video prompt from THIS storyboard row "
                 "(start_state → action/camera/speech → end_state). "
                 "No LOCK banners, no negatives, no prior-shot paste. "

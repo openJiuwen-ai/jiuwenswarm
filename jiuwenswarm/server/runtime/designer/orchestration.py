@@ -30,6 +30,7 @@ from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
     current_content_language,
     node_task,
 )
+from jiuwenswarm.server.runtime.designer.pipeline.reference_led import classified_image_slots
 from jiuwenswarm.server.runtime.designer.user_references import carry_user_references
 
 logger = logging.getLogger(__name__)
@@ -1881,6 +1882,7 @@ class Director:
             if isinstance(meta.get("script_analysis"), dict)
             else {}
         )
+        has_images = bool(classified_image_slots(analysis))
         shots = [s for s in (analysis.get("clips") or []) if isinstance(s, dict)]
         characters = list(analysis.get("characters") or [])
         user_prompt = str(graph.get("description") or meta.get("user_prompt") or "")
@@ -1926,7 +1928,7 @@ class Director:
                 "cast_actions (composer decides who appears and what they are doing). "
                 "Later same setting: edit_prior_image (architecture locked). "
                 "offscreen stay out of frame. "
-                "Scene specs ARE required — environment-only Qwen images. "
+                "Generate environment-only scene specs for each declared place. "
                 "Each shot: clip_index, timeline, camera, action, on_screen, offscreen, "
                 "cast_actions, featured_cast_ids, ensemble_cast_ids, setting_id, "
                 "crowd_spec {present,density,placement}, "
@@ -1970,6 +1972,12 @@ class Director:
                 },
                 ensure_ascii=False,
             )
+            if has_images:
+                system += (
+                    " When nobody appears in the approved storyboard, return characters: []. "
+                    "If the upload supplies the entire setting, scenes may be empty. "
+                    "Keep existing cast ids for the same people."
+                )
             # Fail closed on undeclared settings: a shot in a scene-less setting
             # has no named place to build the scene plate from, so re-ask once
             # before failing the chain (mirrors script analysis strictness).
@@ -1988,7 +1996,7 @@ class Director:
                     )
                 named_scenes = _execution_graph_named_scenes(parsed, analysis)
                 undeclared = _shots_without_named_scene(parsed, named_scenes)
-                if not undeclared:
+                if not undeclared or (has_images and not named_scenes):
                     break
                 logger.info(
                     "Director execution graph placed shots in undeclared settings %s (attempt %d)",
@@ -2011,7 +2019,7 @@ class Director:
                 cleaned_chars.append(
                     _llm_character_card(raw, i, list(analysis.get("characters") or []))
                 )
-            if not cleaned_chars:
+            if not cleaned_chars and (characters or not has_images):
                 raise DesignerLlmError(
                     "Chat model did not return usable characters while designing "
                     "the execution graph.",
@@ -3758,8 +3766,8 @@ class Director:
             "(3) enough shots cover every major character and prompt shot, "
             "(4) brief/storyboard are comprehensive enough for clip and shot prompting, "
             "(5) SPATIAL CONSISTENCY: motion + geography — landmarks/layout/light must "
-            "match the master scene specs across shot views (edit/ref, not new buildings), "
-            "(6) IDENTITY CONSISTENCY: every clip/shot must reference canonical character "
+            "match the master scene specs across views when a scene card exists, "
+            "(6) IDENTITY CONSISTENCY: for each visible character use their canonical character "
             "specs (identity_refs.character_node_ids), not reinvent costumes, "
             "(7) GRAPH USEFULNESS: every node must be useful for the final compose shot — "
             "list prune_ids for unused/orphan nodes; after prune the remaining graph must stay "

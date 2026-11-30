@@ -358,3 +358,23 @@ def test_graph_build_fails_closed_when_a_setting_has_no_named_scene(
             prompt="Ada reads, then waves goodbye.",
             analysis=analysis,
         )
+
+
+@pytest.mark.parametrize("on_screen,offscreen,included", [
+    (["ada"], [], True), (["ben"], [], True), (["chris"], [], False), (["ada"], ["ada"], False), ([], [], False),
+])
+def test_clip_scopes_matched_upload_to_its_visible_cast(
+    on_screen: list[str], offscreen: list[str], included: bool, tmp_path: Path,
+) -> None:
+    character, scene, upload = (tmp_path / name for name in ("ada.png", "library.png", "couple.png"))
+    for path in (character, scene, upload):
+        path.write_bytes(b"img")
+    graph = _wired_clip_graph(character, scene)
+    graph["metadata"] = {"user_references": [{
+        "kind": "image", "path": str(upload), "character_matches": {"ada": "left", "ben": "right"},
+    }]}
+    clip = graph["nodes"][2]
+    clip["config"]["on_screen"] = on_screen
+    clip["config"]["offscreen"] = offscreen
+    refs = collect_clip_reference_slots(_ctx(graph), 1, clip)
+    assert (upload in [s.path for s in refs]) == included

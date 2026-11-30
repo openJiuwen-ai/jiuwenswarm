@@ -364,8 +364,7 @@ def collect_clip_reference_slots(
 ) -> list[ReferenceSlot]:
     """Wan reference_images with their roles: character specs, user images, scene spec last.
 
-    Design clips always attach these as R2V refs — never as a single
-    first-frame image. Order matches Wan R2V labeling: character specs are
+    For multi-reference clips the order matches Wan R2V labeling: character specs are
     character1…, uploads and user-wired image nodes follow, and the scene spec
     stays last as the environment. The slots carry what each image is so the
     prompt binding can be rendered from the files actually sent.
@@ -410,7 +409,7 @@ def collect_clip_reference_slots(
         )
 
         graph = ctx.graph if isinstance(getattr(ctx, "graph", None), dict) else {}
-        for path in identity_reference_image_paths(graph):
+        for path in identity_reference_image_paths(graph, visible_cast=set(on_screen) - offscreen):
             add("upload", path.stem, path)
 
     if ctx is None:

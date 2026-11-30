@@ -1212,3 +1212,102 @@ def test_style_only_upload_never_seeds_a_cast_card(tmp_path: Path) -> None:
     node = next(n for n in graph["nodes"] if n["id"] == "n_character")
     ctx = NodeExecutionContext(graph=graph, run_id="run_style", node_id="n_character", run={})
     assert identity_reference_images_for_node(ctx, node) == []
+
+
+@pytest.mark.asyncio
+async def test_shared_portrait_reaches_only_matched_character_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from jiuwenswarm.common.schema.designer_graph import node_pipeline
+    from jiuwenswarm.server.runtime.designer import media_generation
+    from jiuwenswarm.server.runtime.designer.handlers.image_nodes import CharacterDesignNodeHandler
+    from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import stamp_creative_intent
+    from jiuwenswarm.server.runtime.designer.smart_graph import build_smart_video_graph
+    from jiuwenswarm.server.runtime.designer.user_references import carry_user_references, classify_reference_images
+
+    photo = tmp_path / "couple.png"
+    photo.write_bytes(_png_bytes())
+    refs = normalize_user_references([{"kind": "image", "path": str(photo)}], dest_dir=tmp_path / "refs")
+    cast = [
+        {"id": "a", "name": "Ada", "description": "the bride"},
+        {"id": "b", "name": "Ben", "description": "the groom"},
+        {"id": "c", "name": "Chris", "description": "the guest"},
+    ]
+    analysis = {
+        "source": "llm",
+        "characters": cast,
+        "clips": [{"clip_index": 1, "action": "wedding", "on_screen": ["a", "b", "c"], "setting_id": "hall"}],
+        "scenes": [{"id": "hall", "name": "Hall"}],
+    }
+    matches = {"a": "left, wearing pearls", "b": "right, wearing a crown"}
+
+    async def classify(*, images, system, **kwargs):
+        assert images == [refs[0]["path"]]
+        assert "character_matches" in system
+        return {"ok": True, "text": json.dumps({"reference_reads": [
+            {"slot": 1, "subject": "character", "character_matches": matches},
+        ]})}
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.designer.model_tools.call_model_tool", classify)
+    reads = await classify_reference_images("wedding", refs, analysis)
+    analysis = stamp_creative_intent(analysis, reads, refs)
+    graph = build_smart_video_graph(project_id="wedding", prompt="wedding", analysis=analysis)
+    attach_user_references_to_graph(graph, refs)
+    rebuilt = build_smart_video_graph(project_id="wedding", prompt="wedding", analysis=analysis)
+    carry_user_references(graph["metadata"], rebuilt)
+
+    requests = []
+    output = tmp_path / "sheet.png"
+    output.write_bytes(_png_bytes())
+
+    async def generate(target, prompt, aspect_ratio, save_dir, options):
+        requests.append((prompt, options.reference_image_uris))
+        return f"Saved to: {output}"
+
+    monkeypatch.setattr(media_generation, "generation_enabled", lambda kind: True)
+    monkeypatch.setattr(media_generation, "_target", lambda kind: media_generation.gen_toolkits.GenerationTarget(
+        "dashscope", "test", "test", "test",
+    ))
+    monkeypatch.setattr(media_generation.gen_toolkits, "generate_image", generate)
+    cards = {
+        node["config"]["character_id"]: node for node in rebuilt["nodes"]
+        if node_pipeline(node) == "character"
+    }
+    assert cards.keys() == {"a", "b", "c"}
+    wired = {e["target"] for e in rebuilt["edges"] if e["source"] == "n_ref_01"}
+    assert wired == {"n_brief", cards["a"]["id"], cards["b"]["id"]}
+    for cid, node in cards.items():
+        ctx = NodeExecutionContext(graph=rebuilt, run_id="run", node_id=node["id"], run={})
+        await CharacterDesignNodeHandler().execute(node, ctx)
+        prompt, uris = requests[-1]
+        if cid in matches:
+            assert uris == ("data:image/png;base64," + base64.b64encode(photo.read_bytes()).decode("ascii"),)
+            assert matches[cid] in prompt
+            assert all(other not in prompt for key, other in matches.items() if key != cid)
+        else:
+            assert uris == ()
+    assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["Cannot determine file type", "InvalidParameter: content rejected", "181001"])
+async def test_image_rejection_reports_error_without_retry(
+    error: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.designer.handlers import image_nodes
+
+    photo = tmp_path / "ref.png"
+    photo.write_bytes(_png_bytes())
+    calls = []
+
+    async def reject(prompt, *, reference_images, **kwargs):
+        calls.append(reference_images)
+        return {"error": error}
+
+    monkeypatch.setattr(image_nodes.handler_io, "generate_designer_image", reject)
+    with pytest.raises(RuntimeError, match=error):
+        await image_nodes._require_image(prompt="portrait", stem="bride", reference_images=[str(photo)])
+    assert calls == [[str(photo.resolve())]]
