@@ -190,10 +190,14 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
         answer.custom_input = customText;
       }
       // 兜底：既无选择也无输入、且不是显式跳过时，默认第一个普通选项（避免后端拿到空答案）。
-      // 该分支对应「点确定/下一步但什么都没选」这种情况，维持原有行为，不在本次改动范围内。
+      // 未作答就是 skipped，不能替用户选择第一个选项；该兜底覆盖页签等未显式标记跳过的前进路径。
       if (answer.selected_options.length === 0 && !customText) {
-        const first = (q?.options ?? []).find((o) => o.label !== CUSTOM_OPTION_LABEL);
-        if (first) answer.selected_options = [first.value || first.label];
+        return {
+          question: q?.question,
+          selected_options: [],
+          custom_input: ASK_USER_SKIPPED,
+          disposition: 'skipped',
+        };
       }
       return answer;
     },
@@ -226,6 +230,14 @@ export function InteractionPrompt({ pending, onSubmit, echoAnswer = true, varian
       const s = overrides?.[idx] ?? states[idx] ?? emptyPage();
       const customText = s.custom.trim();
       if (s.skippedNoSelection && s.selected.length === 0 && !customText) {
+        return {
+          header: q.header,
+          question: q.question,
+          answers: [t('interactionPrompt.skippedSummary')],
+          answerSources: ['skipped'],
+        };
+      }
+      if (s.selected.length === 0 && !customText) {
         return {
           header: q.header,
           question: q.question,

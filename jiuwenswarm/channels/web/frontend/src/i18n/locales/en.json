@@ -7007,6 +7007,7 @@
     "stats": {
       "all": "All",
       "available": "Available",
+      "partial": "Partial",
       "needsAction": "Needs setup",
       "installed": "Installed",
       "installing": "Installing",

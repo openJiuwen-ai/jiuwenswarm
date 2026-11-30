@@ -104,6 +104,7 @@ test('unsupported capabilities do not keep an otherwise installed group incomple
     ['available', 'partial', 'unsupported', 'unsupported'],
     true,
   );
+  assert.equal(stats.partial, 1);
   assert.equal(stats.installed, 2);
   assert.equal(stats.unsupported, 2);
   assert.equal(stats.notInstalled, 0);
@@ -265,7 +266,7 @@ test('base detection keeps the cached enhanced capability snapshot', () => {
     enhanced: [],
     enhanced_plan: [],
     capability_cards: [],
-    rea_inventory_diagnostics: {},
+    rea_inventory_diagnostics: { hopper_ready: true },
   };
 
   const merged = mergeReaSetupScan(previous, next, 'base');
@@ -275,7 +276,10 @@ test('base detection keeps the cached enhanced capability snapshot', () => {
   assert.deepEqual(merged.enhanced, previous.enhanced);
   assert.deepEqual(merged.enhanced_plan, previous.enhanced_plan);
   assert.deepEqual(merged.capability_cards, previous.capability_cards);
-  assert.deepEqual(merged.rea_inventory_diagnostics, previous.rea_inventory_diagnostics);
+  assert.deepEqual(merged.rea_inventory_diagnostics, {
+    mcp_verified: true,
+    hopper_ready: true,
+  });
 });
 
 test('full and enhanced detection replace the cached enhanced snapshot', () => {
@@ -316,7 +320,7 @@ test('base detection without a previous snapshot does not import enhanced eviden
   assert.deepEqual(merged.enhanced, []);
   assert.deepEqual(merged.enhanced_plan, []);
   assert.deepEqual(merged.capability_cards, []);
-  assert.deepEqual(merged.rea_inventory_diagnostics, {});
+  assert.deepEqual(merged.rea_inventory_diagnostics, { mcp_verified: false });
 });
 
 test('enhanced state requires direct availability while preserving manifest states', () => {
