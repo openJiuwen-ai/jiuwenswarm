@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppWindow, ArrowLeft, Circle, CircleCheck, Download, Ellipsis, HardDrive, Info, Loader2, LogOut, Pencil, Pin, PinOff, Play, RefreshCw, Square, Trash2, ExternalLink, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import ReactMarkdown from 'react-markdown';
 import { webRequest } from '../../services/webClient';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { matchesAssetName } from '../../features/assetNameSearch';
 import { Pagination } from '../common/Pagination';
-import { EntityHeader } from '../ui/EntityHeader/EntityHeader';
+import { EntityHeader, type EntityHeaderTagItem } from '../ui/EntityHeader/EntityHeader';
 import { PageCard } from '../ui/PageCard/PageCard';
 import { PageHeader } from '../ui/PageHeader/PageHeader';
 import { PageToolbar } from '../ui/PageToolbar/PageToolbar';
@@ -47,6 +48,13 @@ function showNotice(content: string, variant: ToastVariant = 'success') {
     dataVariant: variant,
   });
 }
+
+const CLEANUP_NOTICE_KEYS: Record<string, string> = {
+  unverified_directory: 'appMarket.cleanupKeptUnverified',
+  protected_directory: 'appMarket.cleanupKeptProtected',
+  directory_in_use: 'appMarket.cleanupKeptInUse',
+  filesystem_busy: 'appMarket.cleanupFilesystemBusy',
+};
 
 interface AppInfo {
   app_id: string;
@@ -173,6 +181,14 @@ function formatBytes(value?: number | null): string {
   return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
+/** Size suffix for the install/update confirm prompt; empty when the Hub omits the size. */
+function confirmSizeSuffix(value?: number | null): string {
+  if (!value || value <= 0) return '';
+  // Keep the separator inside the value so the prompt reads "v1.2.3 4.0 KB" instead of
+  // "v1.2.34.0 KB", and so a missing size leaves no dangling space before the punctuation.
+  return ` ${formatBytes(value)}`;
+}
+
 function appDirectory(app: AppInfo): string {
   const entry = (app.entry_path || '').trim();
   if (!entry) return '';
@@ -183,6 +199,17 @@ function appDirectory(app: AppInfo): string {
 function appDescriptionParts(description: string) {
   const [summary, ...details] = description.trim().split(/\r?\n[ \t]*\r?\n/);
   return { summary, introduction: details.join('\n\n') };
+}
+
+/** Source tag shown next to the version so Hub and local apps are distinguishable. */
+function appSourceTag(app: AppInfo, t: TFunction, testId: string): EntityHeaderTagItem {
+  const hub = app.source === 'hub';
+  return {
+    label: t(hub ? 'appMarket.sourceHub' : 'appMarket.sourceLocal'),
+    testId,
+    variant: hub ? 'source-hub' : 'source-local',
+    tooltip: t(hub ? 'appMarket.sourceHubHint' : 'appMarket.sourceLocalHint'),
+  };
 }
 
 function DetailPageShell({ backLabel, onBack, children }: {
@@ -223,7 +250,7 @@ function InstalledAppDetailPage({ app, state, onBack, actions, memoryLabel }: {
         variant="card"
         avatar={{ name: app.name, iconUrl: app.icon_url }}
         title={app.name}
-        tags={[`v${app.version}`, ...(memoryLabel ? [memoryLabel] : [])]}
+        tags={[`v${app.version}`, appSourceTag(app, t, 'app-market-detail-source'), ...(memoryLabel ? [memoryLabel] : [])]}
         titleEnd={state !== 'stopped' ? <StateIcon state={state} label={t(`appMarket.states.${state}`)} /> : undefined}
         actions={actions}
       />
@@ -248,6 +275,7 @@ function InstalledAppDetailPage({ app, state, onBack, actions, memoryLabel }: {
       )}
       <dl className="app-market-detail__grid">
         <DetailRow label={t('appMarket.detail.source')} value={t(app.source === 'hub' ? 'appMarket.sourceHub' : 'appMarket.sourceLocal')} />
+        <DetailRow label={t('appMarket.detail.appId')} value={app.app_id} mono />
         <DetailRow label={t('appMarket.detail.status')} value={t(`appMarket.states.${state}`)} />
         <DetailRow label={t('appMarket.detail.directory')} value={appDirectory(app)} mono />
       </dl>
@@ -516,7 +544,7 @@ export function AppMarketPanel({
         showNotice(t('appMarket.alreadyInstalled'), 'info');
         return;
       }
-      const size = detail.source_size ? `${(detail.source_size / 1024 / 1024).toFixed(1)} MB` : '';
+      const size = confirmSizeSuffix(detail.source_size);
       const warnings = [
         detail.has_server_script ? t('appMarket.installServerWarning') : '',
         detail.permissions?.length
@@ -604,7 +632,7 @@ export function AppMarketPanel({
       if (!window.confirm(t('appMarket.updateConfirm', {
         name: app.name,
         version: detail.version,
-        size: detail.source_size ? `${(detail.source_size / 1024 / 1024).toFixed(1)} MB` : '',
+        size: confirmSizeSuffix(detail.source_size),
       }))) return;
       const start = await webRequest<{ job_id: string }>('app_market.update', {
         app_id: app.app_id,
@@ -819,18 +847,38 @@ export function AppMarketPanel({
     if (removeFiles && !window.confirm(t('appMarket.deleteCleanConfirm', { name: app.name }))) return;
     if (!beginAction(app.app_id, 'deleting')) return;
     try {
-      let messageKey = removeFiles ? 'appMarket.deleteCleanSuccess' : 'appMarket.removeKeepSuccess';
-      let directory = '';
-      const result = await webRequest<{ cleanup_warning?: string; work_dir?: string }>(
+      const result = await webRequest<{
+        cleanup_warning?: string;
+        cleanup_code?: string;
+        work_dir?: string;
+        preserved_dir?: string;
+      }>(
         app.source === 'hub' ? 'app_market.uninstall' : 'app_market.delete',
-        { app_id: app.app_id, remove_files: removeFiles },
+        {
+          app_id: app.app_id,
+          remove_files: removeFiles,
+          // A local app directory may be the user's project directory, so the
+          // server requires the caller to name it back before deleting files.
+          ...(removeFiles && app.source !== 'hub' ? { confirm_work_dir: appDirectory(app) } : {}),
+        },
+        // Large local trees (node_modules) can take minutes to remove.
+        removeFiles ? { timeoutMs: 180000 } : undefined,
       );
-      if (result?.cleanup_warning) {
-        messageKey = 'appMarket.uninstallCleanupWarning';
-        directory = result.work_dir || '';
-      }
+      const cleanupError = result?.cleanup_warning;
+      const cleanupKey = cleanupError ? CLEANUP_NOTICE_KEYS[result?.cleanup_code || ''] : '';
       removeInstalledApp(app.app_id);
-      showNotice(t(messageKey, { directory }), messageKey === 'appMarket.uninstallCleanupWarning' ? 'warning' : 'success');
+      if (cleanupError) {
+        const directory = result?.work_dir || appDirectory(app);
+        const message = cleanupKey
+          ? t(cleanupKey, { directory })
+          : t('appMarket.cleanupFailed', { directory, error: cleanupError });
+        const archive = result?.preserved_dir;
+        showNotice(archive ? t('appMarket.cleanupWithArchive', { message, directory: archive }) : message, 'error');
+      } else if (removeFiles && result?.preserved_dir) {
+        showNotice(t('appMarket.deleteCleanArchived', { directory: result.preserved_dir }), 'success');
+      } else {
+        showNotice(t(removeFiles ? 'appMarket.deleteCleanSuccess' : 'appMarket.removeKeepSuccess'), 'success');
+      }
       await closeApplication(app);
       window.dispatchEvent(new Event('app-market-apps-changed'));
     } catch (error) {
@@ -1315,6 +1363,9 @@ export function AppMarketPanel({
                   title={app.name}
                   label={[
                     `v${app.version}`,
+                    // The tag row is single-line and drops trailing tags on narrow cards, so a
+                    // running card keeps the memory tag visible and hides the source tag instead.
+                    ...(memoryLabel ? [] : [appSourceTag(app, t, 'app-market-card-source')]),
                     ...(memoryLabel ? [memoryLabel] : []),
                     ...(missing ? [t('appMarket.workDirMissing')] : []),
                   ]}
