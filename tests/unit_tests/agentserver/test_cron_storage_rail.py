@@ -44,6 +44,7 @@ def test_gateway_cron_directory_is_readonly_under_writable_project(tmp_path, mon
     from jiuwenswarm.server.runtime.agent_adapter import sysop_builder
 
     data_root = tmp_path / "data"
+    (data_root / "agent").mkdir(parents=True)
     project = tmp_path
     monkeypatch.setattr("agent_gateway.common.paths.get_user_workspace_dir", lambda: data_root)
     policy, _ = sysop_builder.build_filesystem_policy({}, project_dir=project)
