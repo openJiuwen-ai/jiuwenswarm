@@ -1495,6 +1495,43 @@ async def test_session_admission_reservation_does_not_double_active_count():
 
 
 @pytest.mark.asyncio
+async def test_smart_admission_does_not_conflict_with_own_equipment_change(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    child = interface_deep.JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    child._enable_auto_permission = True
+    monkeypatch.setattr(interface_deep, "get_config", lambda: {})
+    monkeypatch.setattr(child, "_uses_smart_permission_lifecycle", lambda config: True)
+    monkeypatch.setattr(child, "_validate_auto_permission_workspace_request", MagicMock())
+    monkeypatch.setattr(
+        child, "_capture_permission_version", lambda: (child._permission_state.permission_epoch, {}, {})
+    )
+    request = AgentRequest(
+        request_id="first-with-expert", channel_id="web", req_method=ReqMethod.CHAT_SEND,
+        session_id="session-a", params={"agent_template_name": "hive"},
+    )
+
+    async def peer_observes_conflict():
+        return child._has_conflicting_inflight_turn("session-a")
+
+    async with child._permission_request_admission(request, {}):
+        assert child._is_session_active("session-a")
+        assert not child._has_conflicting_inflight_turn("session-a")
+        assert await asyncio.create_task(peer_observes_conflict())
+        child._mark_session_active("session-a")
+        try:
+            assert child._has_conflicting_inflight_turn("session-a")
+        finally:
+            child._unmark_session_active("session-a")
+
+    assert not child._is_session_active("session-a")
+    assert not child._has_conflicting_inflight_turn("session-a")
+    assert not child._permission_admission_reservations
+
+
+@pytest.mark.asyncio
 async def test_deep_adapter_failed_lazy_reload_is_not_retried_immediately(monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         JiuWenSwarmDeepAdapter,
