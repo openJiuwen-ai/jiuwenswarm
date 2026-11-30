@@ -1162,7 +1162,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
           </div>
         )}
 
-        {error && (
+        {error && !configuring && (
           <div className="rea-error" role="alert" data-testid="rea-setup-error">
             <strong>{t('reaSetup.errorTitle')}</strong>
             <span>{error}</span>
@@ -1321,6 +1321,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                 </label>
               ))}
             </div>
+            {error && (
+              <div className="rea-error" role="alert" data-testid="rea-setup-config-error">
+                <strong>{t('reaSetup.errorTitle')}</strong>
+                <span>{error}</span>
+              </div>
+            )}
             <div className="rea-config-footer">
               <div className="rea-config-footer__guide">
                 {hasSensitiveInput && <p className="rea-config-warning rea-sr-only">{t('reaSetup.secretWarning')}</p>}
