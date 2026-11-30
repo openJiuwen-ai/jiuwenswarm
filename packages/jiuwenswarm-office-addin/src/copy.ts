@@ -55,7 +55,7 @@ export const copy = {
   connecting: (noun: string) => `正在连接${noun}…`,
   connectionDown: (seconds: number, attempt: number) => `连接已中断，${seconds} 秒后重连（第 ${attempt} 次）`,
   reconnecting: '连接已中断，正在重连…',
-  displaced: (noun: string) => `这份${noun}已在另一个窗口中打开，那里会继续执行它的操作。`,
+  displaced: (noun: string) => `这份${noun}已在另一个窗口中打开，现在由那个窗口使用。`,
   continueHere: '在这里继续',
   failed: (noun: string, reason: string) => `无法连接${noun}：${reason}`,
   retry: '重试',
