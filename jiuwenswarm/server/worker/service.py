@@ -49,7 +49,11 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
     signals = RuntimeSignalSink(holder, on_ready=dispatcher.mark_ready)
-    server = session_source if session_source is not None else IpcServer(socket_path)
+    server = session_source
+    resident_server = None
+    if server is None:
+        resident_server = IpcServer(socket_path)
+        server = resident_server
     await server.start()
     beat.enable_tracking()
     signals.ipc_ready()
@@ -87,11 +91,11 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                     instance=instance,
                     code_identity_value=worker_code_identity,
                 )
-                if isinstance(server, IpcServer):
-                    server.confirm_connection()
+                if os.name == "nt" and resident_server is not None:
+                    resident_server.confirm_connection()
             except (OSError, RuntimeError) as exc:
-                if isinstance(server, IpcServer):
-                    server.confirm_connection()
+                if os.name == "nt" and resident_server is not None:
+                    resident_server.confirm_connection()
                 from jiuwenswarm.server.worker.diagnostics import write_worker_failure
 
                 write_worker_failure(exc, stage="HELLO")

@@ -999,17 +999,17 @@ class RuntimeSupervisor:
                                         and (process.pid is None or process.returncode is not None)):
                                     self._process = None
                                     self._owns_process = False
-                        if (os.name == "nt" and reattaching and not attempt
-                                and isinstance(exc, TimeoutError)
-                                and not self._stopping and not self._terminating
-                                and await retire_unresponsive_worker(
-                                    self._socket_path,
-                                    conn.server_identity if isinstance(conn, PipeConnection) else pipe_peers.peer(),
-                                    deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT,
-                                )):
-                            deadline = time.monotonic() + self._connect_timeout
-                            continue
-                        raise
+                        if os.name != "nt" or not reattaching or attempt:
+                            raise
+                        if not isinstance(exc, TimeoutError) or self._stopping or self._terminating:
+                            raise
+                        peer = conn.server_identity if isinstance(conn, PipeConnection) else pipe_peers.peer()
+                        if not await retire_unresponsive_worker(
+                            self._socket_path, peer, deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT,
+                        ):
+                            raise
+                        deadline = time.monotonic() + self._connect_timeout
+                        continue
         return hello, validated_process, validated_created
 
     async def _connect_attached(self) -> str | None:

@@ -196,10 +196,14 @@ def _read_retirement_record(path: Path) -> tuple[int, int] | None:
         record = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if (not isinstance(record, dict) or type(record.get("pid")) is not int
-            or record["pid"] <= 0 or type(record.get("birth")) is not int or record["birth"] <= 0):
+    if not isinstance(record, dict):
         raise RuntimeError("Invalid resident Worker retirement record")
-    return record["pid"], record["birth"]
+    pid, birth = record.get("pid"), record.get("birth")
+    if type(pid) is not int or type(birth) is not int:
+        raise RuntimeError("Invalid resident Worker retirement record")
+    if pid <= 0 or birth <= 0:
+        raise RuntimeError("Invalid resident Worker retirement record")
+    return pid, birth
 
 
 async def wait_for_resident_retirement(socket_path: str, *, deadline: float) -> None:
@@ -298,8 +302,9 @@ async def retire_unresponsive_worker(
         )
         try:
             birth = windows_process_birth_time(handle)
-            if (birth != peer[1] or _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT
-                    or created != record.get("process_created") or not _alive(process, created)):
+            if birth != peer[1] or created != record.get("process_created"):
+                return False
+            if _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT or not _alive(process, created):
                 return False
             if not _worker_is_idle(socket_path, process.pid):
                 return False
