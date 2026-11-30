@@ -58,8 +58,16 @@ definitions 里，轻则调用失败浪费轮次，重则模型以错误格式�
   已知空集不再命中豁免，不注入团队条款。
 - **逐工具点名门控**：注入条款内的具体条目（spawn_member / spawn_teammate /
   send_message / build_team）逐一比对过滤后可见集，只点名本轮真实可见的
-  工具；工具面未知时保留全部原名维持旧行为。基础 call_goal 条款（填参数
-  `call_goal` 的通用要求）不受团队门控影响，按原逻辑注入。
+  工具；工具面未知的保守回退也只点名 spawn_teammate——spawn_member 在两仓
+  均无注册（团队模式真名为 spawn_teammate），回退分支不再注入未注册名，
+  与去幽灵目标一致（审查收口）。基础 call_goal 条款（填参数 `call_goal`
+  的通用要求）不受团队门控影响，按原逻辑注入。
+- **注册序契约显式校验**（审查收口）：调注册序的依赖原本只写在注释里，
+  priority 或注册序被改动会让门控静默读到过滤前全量集。新增模块级
+  `_validate_call_goal_rail_contract`（`interface_deep.py`），在
+  `_instantiate_rails` 装配期显式校验 progressive 先于 stream（priority
+  降序 + 同值保序），错序即 RuntimeError fail fast；单侧缺席（如
+  progressive 构建失败被跳过）无从谈错序，放行。
 
 ## 验证
 
@@ -71,17 +79,26 @@ definitions 里，轻则调用失败浪费轮次，重则模型以错误格式�
     可见集只有非团队工具（bash）不注入。
   - `test_visible_team_tools_inject_team_clauses`：可见集确有 spawn_teammate
     时正常注入，正向行为不回归。
-  - `test_unknown_tool_face_keeps_legacy_conservative_injection`：工具面
-    未知（inputs.tools 读不到 None）保守注入，旧行为保留。
-- **回归**：`test_stream_event_call_goal_gating.py` 4 passed +
-  `tests/unit_tests/telemetry/test_provider.py` 44 passed（含 B_11 新用例），
-  合计 48 passed / 0 failed（.venv）。
+  - `test_unknown_tool_face_fallback_names_only_spawn_teammate`：工具面
+    未知（inputs.tools 读不到 None）保守注入，且回退只点名 spawn_teammate、
+    不注入未注册的 spawn_member（审查收口）。
+- **注册序契约用例**（同文件追加 4 例，锁 `_validate_call_goal_rail_contract`
+  校验器自身行为）：正序（progressive 注册在前）放行；逆序（stream 注册在
+  前）RuntimeError；stream priority 抬到 81（与 deepresearch_execution_rail
+  同级会插队）RuntimeError；单侧缺席（progressive 构建失败被跳过等）放行
+  不报错。
+- **回归**：`test_stream_event_call_goal_gating.py` 8 passed（4 门控 + 4 契约）
+  + rail 装配回归（`test_deep_adapter_rail_build_timing.py` /
+  `test_agentserver_modes.py` / `test_excluded_spawn_tools.py` /
+  `test_officeclaw_team_recovery.py`）合计 179 passed / 0 failed（.venv），
+  契约校验未误伤冷启动 / 热重载 / 团队模式装配。
 
 ## 防错教训
 
 - **同 priority 的 rail 注册序是行为契约**：两个 rail 在同一钩子（before_model_
-  call）上存在「写回→读取」数据流依赖时，注册序决定谁读到什么；这种隐式
-  依赖没有任何静态检查兜底，调序必须配回归测试锁行为。
+  call）上存在「写回→读取」数据流依赖时，注册序决定谁读到什么；这类隐式
+  依赖不能只写在注释里——已由装配期显式校验（`_validate_call_goal_rail_
+  contract`）+ 回归测试双锁，调序或改 priority 都会 fail fast 而非静默破裂。
 - **门控集合必须等于真实可见集合**：以 `ctx.inputs.tools` 做门控源的前提是
   「本轮所有过滤/写回都已完成」；否则门控的是「名义工具面」而非「实际
   工具面」，等于把系统提示条款写在了与 function definitions 不一致的集合上。

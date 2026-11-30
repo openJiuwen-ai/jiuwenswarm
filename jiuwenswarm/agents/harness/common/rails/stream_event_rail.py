@@ -1410,13 +1410,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 "string — do not invent a second near-duplicate phrase."
             )
             if team_tools_present:
-                # 逐工具门控：只点名本轮真实可见的团队工具。
-                # spawn_member 在两仓均无注册（团队模式真名为 spawn_teammate），
-                # 工具面未知时（ctx 缺失回退）才保留全部原名，维持旧行为。
-                spawn_names = [
-                    t for t in ("spawn_member", "spawn_teammate")
-                    if not tools_known or t in tool_names
-                ]
+                # 逐工具门控：只点名本轮真实可见的团队工具。spawn_member 在两仓
+                # 均无注册（团队模式真名为 spawn_teammate）——工具面未知的保守
+                # 回退也只点名 spawn_teammate，回退分支同样不注入未注册名，
+                # 与去幽灵目标保持一致。
+                if tools_known:
+                    spawn_names = [
+                        t for t in ("spawn_member", "spawn_teammate") if t in tool_names
+                    ]
+                else:
+                    spawn_names = ["spawn_teammate"]
                 spawn_names_str = " / ".join(f"`{t}`" for t in spawn_names)
                 cn_parts = ["\n团队工具也必须填 `call_goal`，且不能用其它字段代替："]
                 if spawn_names:

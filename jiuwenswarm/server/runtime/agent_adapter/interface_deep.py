@@ -1030,6 +1030,41 @@ def _log_prepared_session_result(sid: str, *, reloaded: bool, wait_ms: float) ->
     )
 
 
+def _validate_call_goal_rail_contract(rails: list) -> None:
+    """call_goal 门控 rail 执行序契约的显式校验（bugfix 留档 B_10）。
+
+    ProgressiveToolRail 与 StreamEventRail 依赖「同 priority + 注册序」
+    （rail 按 priority 降序、同值保序执行）：progressive 在前保证其
+    before_model_call 先把过滤后的可见工具集写回 ctx.inputs.tools，
+    _ensure_tool_call_goal_prompt 才能依据过滤后可见集门控团队条款。
+    错序或 priority 改动会让门控读到过滤前全量集——团队场景重新注入
+    幽灵工具引导且静默失败；本函数把该隐式契约固化为装配期报错。
+    """
+    positions: dict = {}
+    priorities: dict = {}
+    for idx, rail in enumerate(rails):
+        if isinstance(rail, ProgressiveToolRail):
+            positions.setdefault("progressive", idx)
+            priorities.setdefault("progressive", rail.priority)
+        elif isinstance(rail, JiuSwarmStreamEventRail):
+            positions.setdefault("stream", idx)
+            priorities.setdefault("stream", rail.priority)
+    if len(positions) < 2:
+        # 单侧缺席（如 progressive 构建失败被跳过）无从谈错序，放行。
+        return
+    violated = priorities["progressive"] < priorities["stream"] or (
+        priorities["progressive"] == priorities["stream"]
+        and positions["progressive"] > positions["stream"]
+    )
+    if violated:
+        raise RuntimeError(
+            "rail order contract violated: ProgressiveToolRail must execute before "
+            "StreamEventRail (priority desc + stable order), otherwise call_goal "
+            "gating reads the unfiltered tool face and team clauses inject "
+            "ghost-tool guidance (B_10)"
+        )
+
+
 class JiuWenSwarmDeepAdapter:
 
     # auto_harness / agent_ws_server 通过 getattr(类, ...) 查找，拆分后需挂回类属性。
@@ -8706,6 +8741,11 @@ class JiuWenSwarmDeepAdapter:
             else:
                 logger.warning("%s Rail %s build returned None", log_prefix, info.attr_name)
 
+        # 隐式契约显式校验（见 _validate_call_goal_rail_contract）：progressive /
+        # stream 同 priority=80 保序，注册序或 priority 被改动会让 call_goal
+        # 门控读到过滤前工具集（团队幽灵引导）——装配期 fail fast，不静默。
+        _validate_call_goal_rail_contract(rails_list)
+
         # 从环境变量加载额外 Rails（非侵入式扩展；仅企业版）
         extra_rails = _load_extra_rails_from_env()
         if extra_rails:
@@ -8814,6 +8854,7 @@ class JiuWenSwarmDeepAdapter:
             # _ensure_tool_call_goal_prompt 才能依据过滤后可见集门控团队条款；
             # 注册序在后时门控读到过滤前全量集，团队场景注入幽灵工具引导
             # （spawn_teammate / send_message / build_team 等已被过滤的工具）。
+            # 契约由 _validate_call_goal_rail_contract 在装配期显式校验，错序即报错。
             _RailBuildInfo(
                 "_progressive_tool_rail",
                 self._build_progressive_tool_rail,
