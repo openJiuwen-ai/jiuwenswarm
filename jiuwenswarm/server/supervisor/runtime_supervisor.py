@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 import time
 import uuid
@@ -25,7 +26,12 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.supervisor.resident_lifecycle import WorkerShutdownIncomplete
 from jiuwenswarm.server.front.protocol import encode_response
-from jiuwenswarm.server.ipc.client import connect_with_retry, endpoint_is_listening, try_connect
+from jiuwenswarm.server.ipc.client import (
+    connect_with_retry,
+    endpoint_is_listening,
+    observe_resident_pipe_peer,
+    try_connect,
+)
 from jiuwenswarm.server.ipc.protocol import (
     KIND_GATEWAY_ATTACH,
     KIND_DELIVERY_ACK,
@@ -43,7 +49,7 @@ from jiuwenswarm.server.ipc.protocol import (
     PROTOCOL_VERSION,
     dump_agent_request,
 )
-from jiuwenswarm.server.ipc.stream import IpcConnection
+from jiuwenswarm.server.ipc.stream import IpcConnection, PipeConnection
 from jiuwenswarm.server.ipc.loopback import FrontLoopbackListener
 from jiuwenswarm.server.ipc.session import FRONT_LOOPBACK, runtime_ipc_mode
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
@@ -826,8 +832,11 @@ class RuntimeSupervisor:
         from jiuwenswarm.server.supervisor.identity import code_identity, data_scope, deployment_scope
         from jiuwenswarm.server.supervisor.resident_lifecycle import (
             force_retire_worker,
+            remember_resident_worker,
+            retire_unresponsive_worker,
             retire_worker,
             startup_lock,
+            wait_for_resident_retirement,
         )
 
         async with self._session_lock:
@@ -835,7 +844,8 @@ class RuntimeSupervisor:
             self._worker_pid = None
             self._worker_create_time = None
             deadline = time.monotonic() + self._connect_timeout
-            async with startup_lock(self._socket_path, deadline):
+            async with (startup_lock(self._socket_path, deadline),
+                        observe_resident_pipe_peer(self._socket_path) as pipe_peers):
                 if self._stopping or self._terminating:
                     raise RuntimeError("Worker startup cancelled by supervisor stop")
                 await self._migrate_legacy_workers(deadline=deadline)
@@ -848,23 +858,34 @@ class RuntimeSupervisor:
                     existing = None
                     process = None
                     conn = None
+                    reattaching = False
                     try:
                         existing = await try_connect(self._socket_path, timeout=0.05)
                         conn = existing
                         if self._stopping or self._terminating:
                             raise RuntimeError("Worker startup cancelled by supervisor stop")
                         if existing is not None:
+                            reattaching = True
                             self._owns_process = False
                             self._process = None
                             logger.info("[Supervisor] reattached to resident runtime worker")
                         elif endpoint_is_listening(self._socket_path):
                             self._owns_process = False
                             self._process = None
+                            reattaching = True
                             conn = await connect_with_retry(
                                 self._socket_path, timeout=max(0.001, deadline - time.monotonic())
                             )
                             existing = conn
                         else:
+                            if os.name == "nt":
+                                await wait_for_resident_retirement(self._socket_path, deadline=deadline)
+                                if self._stopping or self._terminating:
+                                    raise RuntimeError("Worker startup cancelled by supervisor stop")
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError("Worker election startup deadline exhausted")
+                                if endpoint_is_listening(self._socket_path):
+                                    raise TimeoutError("Worker IPC lifetime lease is still held")
                             # EOF may precede process exit. Charge a lost ready
                             # resident before replacing it, never for reattachment.
                             self._record_post_ready_exit("resident worker replacement after disconnect")
@@ -889,6 +910,7 @@ class RuntimeSupervisor:
                         if conn is None:
                             raise ConnectionError("runtime worker ipc missing after bring-up")
                         hello = await asyncio.wait_for(conn.recv(), timeout=_HELLO_TIMEOUT)
+                        reattaching = False
                         if self._stopping or self._terminating:
                             raise RuntimeError("Worker startup cancelled by supervisor stop")
                         if not isinstance(hello, dict) or hello.get("kind") != KIND_HELLO:
@@ -955,6 +977,8 @@ class RuntimeSupervisor:
                             self._fatal = True
                             self._fatal_reason = str(exc)
                             raise
+                        if isinstance(conn, PipeConnection) and hello.get("deployment_scope") is not None:
+                            remember_resident_worker(self._socket_path, hello, validated_created, conn.server_identity)
                         break
                     except (Exception, asyncio.CancelledError) as exc:
                         self._conn = None
@@ -975,6 +999,16 @@ class RuntimeSupervisor:
                                         and (process.pid is None or process.returncode is not None)):
                                     self._process = None
                                     self._owns_process = False
+                        if (os.name == "nt" and reattaching and not attempt
+                                and isinstance(exc, TimeoutError)
+                                and not self._stopping and not self._terminating
+                                and await retire_unresponsive_worker(
+                                    self._socket_path,
+                                    conn.server_identity if isinstance(conn, PipeConnection) else pipe_peers.peer(),
+                                    deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT,
+                                )):
+                            deadline = time.monotonic() + self._connect_timeout
+                            continue
                         raise
         return hello, validated_process, validated_created
 

@@ -67,6 +67,10 @@ def _peer_uid(sock: object) -> int | None:
     return int(uid)
 
 
+def resident_idle_lease_path(socket_path: str, pid: int) -> str:
+    return f"{socket_path}.idle-{pid}.lock"
+
+
 class IpcServer:
     """Accept supervisor connections on a Unix socket or a Windows named pipe."""
 
@@ -83,6 +87,8 @@ class IpcServer:
         self._released = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._owner_lease: object | None = None
+        self._idle_lease: object | None = None
+        self._idle_lease_lock = threading.Lock()
 
     @ipc_io
     async def start(self) -> None:
@@ -168,8 +174,42 @@ class IpcServer:
         await self._queue.put(StreamConnection(reader, writer))
 
     @ipc_io
-    async def accept(self) -> IpcConnection:
+    async def _take_connection(self) -> IpcConnection:
         return await self._queue.get()
+
+    async def accept(self) -> IpcConnection:
+        if os.name != "nt":
+            return await self._take_connection()
+        # Keep the idle proof until the business loop resumes to send HELLO.
+        # The transport loop can dequeue a connection even if this loop stalls.
+        lease = self._acquire_idle_lease()
+        return await self._take_connection()
+
+    def confirm_connection(self) -> None:
+        """End the idle proof only after the business loop completes HELLO."""
+        self._release_idle_lease()
+
+    def _acquire_idle_lease(self):
+        from filelock import FileLock, Timeout
+
+        with self._idle_lease_lock:
+            if self._closed or self._owner_lease is None or self._idle_lease is not None:
+                return None
+            lease = FileLock(resident_idle_lease_path(self.path, os.getpid()), timeout=0, thread_local=False)
+            try:
+                lease.acquire()
+            except (OSError, Timeout):
+                logger.warning("Could not publish resident Worker idle lease", exc_info=True)
+                return None
+            self._idle_lease = lease
+            return lease
+
+    def _release_idle_lease(self, *, expected=None) -> None:
+        # The business loop releases on acceptance; IPC close can also release.
+        with self._idle_lease_lock:
+            if self._idle_lease is not None and (expected is None or self._idle_lease is expected):
+                self._idle_lease.release()
+                self._idle_lease = None
 
     @ipc_io
     async def stop_accepting(self) -> None:
@@ -205,6 +245,7 @@ class IpcServer:
                 Path(self.path).unlink()
             except OSError:
                 pass
+        self._release_idle_lease()
         if self._owner_lease is not None:
             self._owner_lease.release()
             self._owner_lease = None

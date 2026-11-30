@@ -87,7 +87,11 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                     instance=instance,
                     code_identity_value=worker_code_identity,
                 )
+                if isinstance(server, IpcServer):
+                    server.confirm_connection()
             except (OSError, RuntimeError) as exc:
+                if isinstance(server, IpcServer):
+                    server.confirm_connection()
                 from jiuwenswarm.server.worker.diagnostics import write_worker_failure
 
                 write_worker_failure(exc, stage="HELLO")
