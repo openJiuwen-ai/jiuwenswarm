@@ -90,8 +90,12 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                 from jiuwenswarm.server.ipc.startup import await_startup_acceptance
 
                 await await_startup_acceptance(conn, hello)
+                if isinstance(server, IpcServer):
+                    server.confirm_connection()
                 holder.activate_session(conn, generation)
             except (OSError, RuntimeError, asyncio.IncompleteReadError) as exc:
+                if isinstance(server, IpcServer):
+                    server.confirm_connection()
                 from jiuwenswarm.server.worker.diagnostics import write_worker_failure
 
                 write_worker_failure(exc, stage="HELLO")
