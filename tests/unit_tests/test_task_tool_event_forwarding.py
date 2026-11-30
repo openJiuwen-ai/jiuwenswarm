@@ -11,6 +11,7 @@ mirroring, the running heartbeat, and the failure isolation of the emitter.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
@@ -351,9 +352,20 @@ def test_patch_applies_once_and_wraps_seam() -> None:
     assert TaskTool._invoke_created_subagent.__name__ == "_invoke_created_subagent_with_events"
 
 
-async def test_managed_cua_cancellation_is_persisted_with_closed_stream() -> None:
+@pytest.mark.parametrize("stream_closed", [True, False])
+async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) -> None:
     session = _RecordingSession()
     persisted = []
+    loop = asyncio.get_running_loop()
+    write_started = asyncio.Event()
+    release_write = threading.Event()
+
+    def persist(projection):
+        loop.call_soon_threadsafe(write_started.set)
+        assert release_write.wait(timeout=5)
+        persisted.append(projection)
+        return projection
+
     task_tool: Any = SimpleNamespace(started=asyncio.Event())
     binding = bind_managed_task_session("parent-sess-1", "managed-request-1")
     try:
@@ -363,19 +375,29 @@ async def test_managed_cua_cancellation_is_persisted_with_closed_stream() -> Non
                 _blocking_original,
                 _FakeSubagent(),
                 _kwargs(session, normalized_type="cua_agent"),
-                persist_roster_history=persisted.append,
+                persist_roster_history=persist,
             )
         )
         await task_tool.started.wait()
-        session._always_fail = True
+        session._always_fail = stream_closed
         assert has_active_cua("managed-request-1")
         assert cancel_cua_execution("managed-request-1") is True
+        await asyncio.wait_for(write_started.wait(), timeout=5)
+        invocation.cancel()
+        release_write.set()
         with pytest.raises(asyncio.CancelledError):
             await invocation
     finally:
+        release_write.set()
         unbind_managed_task_session(binding)
     assert not has_active_cua("managed-request-1")
-    (running,) = _roster_payloads(session)
+    assert session.write_attempts == 2
+    running, *terminal_frames = _roster_payloads(session)
+    if stream_closed:
+        assert not terminal_frames
+    else:
+        (terminal,) = terminal_frames
+        assert terminal["_persisted_roster"]["turn_outcome"] == "cancelled"
     (cancelled,) = persisted
     assert cancelled["subagent_id"] == running["subagent_id"]
     assert cancelled["revision"] > running["revision"]

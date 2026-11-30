@@ -15,6 +15,7 @@ import {
 } from '../utils/crossSessionMessage';
 import { isA2UIClientEventContent } from './a2ui/a2uiContent';
 import { buildQaSummaryContent } from '../components/InteractionSlot/qaSummary';
+import { classifyAuthOption } from '../components/InteractionSlot/promptRouting';
 import {
   askUserDispositionDisplayKey,
   remapAskUserDispositionLine,
@@ -1491,6 +1492,7 @@ function parseSessionHistoryTimelineEntry(
     if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
       return null;
     }
+    const toolConfirmation = payload.source === 'confirm_interrupt' && payload.plan_approval_kind !== 'plan_approval';
     const questions: Question[] = [];
     for (const q of rawQuestions) {
       if (!isRecord(q)) continue;
@@ -1511,6 +1513,14 @@ function parseSessionHistoryTimelineEntry(
         }
         options.push(option);
       }
+      // Older plan records can lack plan_approval_kind.
+      if (
+        toolConfirmation &&
+        q.header !== 'Exit Plan and Execute' &&
+        options.some(option => classifyAuthOption(option.value || option.label) === 'allow-once')
+      ) {
+        continue;
+      }
       const item: Question = {
         question: questionText,
         header: typeof q.header === 'string' && q.header.trim() ? q.header : 'Question',
@@ -1523,11 +1533,6 @@ function parseSessionHistoryTimelineEntry(
       questions.push(item);
     }
     if (questions.length === 0) {
-      return null;
-    }
-    // Tool confirmations use the allow_once action. Plan approvals use approve.
-    if (payload.source === 'confirm_interrupt'
-      && questions.some(question => question.options.some(option => option.value === 'allow_once'))) {
       return null;
     }
     const requestId =

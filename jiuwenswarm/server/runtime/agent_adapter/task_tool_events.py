@@ -368,7 +368,14 @@ async def _invoke_with_event_forwarding(
         unregister_cua_execution(cua_execution)
         await _stop_heartbeat(heartbeat)
         if isinstance(exc, asyncio.CancelledError):
-            await emit_status(SubagentStatus.interrupted(), include_avatar=True, persist_history=True)
+            notification = asyncio.create_task(
+                emit_status(SubagentStatus.interrupted(), include_avatar=True, persist_history=True),
+            )
+            # A repeated stop must still let the terminal status reach an open stream.
+            while not notification.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(notification)
+            notification.result()
         else:
             await emit_status(SubagentStatus.errored(str(exc) or "subagent failed"), include_avatar=True)
         raise
