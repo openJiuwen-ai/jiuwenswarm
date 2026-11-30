@@ -901,6 +901,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     const statItems = ([
       ['all', stats.total],
       ['available', stats.available],
+      ['partial', stats.partial],
       ['needsAction', stats.needsAction],
       ['installing', stats.installing],
       ['uninstalled', stats.notInstalled],

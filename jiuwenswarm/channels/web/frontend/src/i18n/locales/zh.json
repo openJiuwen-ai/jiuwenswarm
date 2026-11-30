@@ -6892,6 +6892,7 @@
     "stats": {
       "all": "全部",
       "available": "可用",
+      "partial": "部分可用",
       "needsAction": "需配置",
       "installed": "已安装",
       "installing": "安装中",

@@ -41,6 +41,7 @@ export type VisualState =
 export interface ReaSetupVisualStats {
   total: number;
   available: number;
+  partial: number;
   installed: number;
   installing: number;
   needsAction: number;
@@ -56,6 +57,7 @@ export function summarizeReaSetupVisualStates(
   return {
     total: states.length,
     available: states.filter((state) => state === 'available').length,
+    partial: states.filter((state) => state === 'partial').length,
     installed: states.filter(
       (state) => state === 'available' || (includePartialAsInstalled && state === 'partial'),
     ).length,
@@ -395,7 +397,10 @@ export function mergeReaSetupScan(
     enhanced: previous?.enhanced ?? [],
     enhanced_plan: previous?.enhanced_plan ?? [],
     capability_cards: previous?.capability_cards ?? [],
-    rea_inventory_diagnostics: previous?.rea_inventory_diagnostics ?? {},
+    rea_inventory_diagnostics: {
+      ...(previous?.rea_inventory_diagnostics ?? {}),
+      ...(next.rea_inventory_diagnostics ?? {}),
+    },
   };
 }
 
