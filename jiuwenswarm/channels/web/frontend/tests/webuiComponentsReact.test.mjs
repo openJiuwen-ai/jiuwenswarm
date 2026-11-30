@@ -48,7 +48,7 @@ after(() => {
   dom.window.close();
 });
 
-const { act, createElement, useEffect, useState } = await import('react');
+const { act, createElement, useEffect, useState, useSyncExternalStore } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { theme } = await import('antd');
@@ -58,9 +58,26 @@ const {
   WebUISlotProvider, WebUIContentActivity, resolveWebUITheme, i18n, buttonIcon, browserClientCapabilities, GatewayImage,
   usePluginSettings,
   SettingsServicesProvider,
+  clearPanelNavigationSession,
   panelNavigation,
+  requestHostPanelOpen,
   requestPanelOpen,
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  getSessionHostPanelSignals,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  resetHostPanelSignals,
   useWebUIPanels,
+  useWebUIPluginPanelTabs,
+  chooseWebUIPluginPanel,
+  clearConversationPluginPanelTabs,
+  createWebUIPluginPanelTabsStore,
+  getWebUIPluginPanelTabsStore,
+  setConversationPanelExpanded,
   WebUINavigationHost,
   WebUIPageHost,
   WebUIBackgroundHost,
@@ -5450,4 +5467,546 @@ test('the brand name follows the welcome highlight as a colour or a gradient', a
       await view.unmount();
     }
   });
+});
+
+test('host panel signal normalization and open_when token matching cover wildcards and qualified names', () => {
+  assert.deepEqual(normalizeSignalCandidates('mcp__filesystem__Write-File'), [
+    'mcp__filesystem__Write-File',
+    'mcp__filesystem__write_file',
+    'Write-File',
+    'write_file',
+  ]);
+  const mcpWrite = { kind: 'tool.done', candidates: normalizeSignalCandidates('mcp__fs__write_file') };
+  assert.equal(matchesOpenWhenToken('tool.done:write_file', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.done:mcp__fs__*', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.done:*', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.call:write_file', mcpWrite), false);
+
+  const browserCall = { kind: 'tool.call', candidates: normalizeSignalCandidates('browser_navigate') };
+  assert.equal(matchesOpenWhenToken('tool.call:browser_*', browserCall), true);
+  assert.equal(matchesOpenWhenToken('tool.call:search_*', browserCall), false);
+
+  assert.equal(matchesOpenWhenToken('file', { kind: 'file' }), true);
+  assert.equal(matchesOpenWhenToken('mode:team', { kind: 'mode', mode: 'team' }), true);
+  assert.equal(matchesOpenWhenToken('mode:agent', { kind: 'mode', mode: 'team' }), false);
+});
+
+test('host mode signals require a known previous mode and a real transition', () => {
+  const sessionId = 'mode-signal-session';
+  try {
+    emitModeSignal(sessionId, undefined, 'agent');
+    emitModeSignal(sessionId, 'agent', 'agent');
+    assert.deepEqual(getSessionHostPanelSignals(sessionId), []);
+
+    emitModeSignal(sessionId, 'agent', 'team');
+    const events = getSessionHostPanelSignals(sessionId);
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0].signal, { kind: 'mode', mode: 'team' });
+  } finally {
+    resetHostPanelSignals(sessionId);
+  }
+});
+
+test('a fresh right panel restores its own plugin and keeps the saved choice after a timeout', async (t) => {
+  const sessionId = 'saved-right-panel';
+  const otherSessionId = 'other-right-panel';
+  const lateSessionId = 'late-right-panel';
+  const slotId = 'conversation.panel.right';
+  const panelId = 'pkg.preview|web';
+  const otherPanelId = 'pkg.preview|tree';
+  const previousStore = createWebUIPluginPanelTabsStore(sessionId);
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', otherPanelId));
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', panelId));
+  previousStore.setExpanded(true);
+  window.sessionStorage.setItem(`jiuwenswarm:conversation-panel:expanded:${lateSessionId}`, 'true');
+  window.sessionStorage.setItem(`jiuwenswarm:conversation-panel:plugin:${lateSessionId}`, panelId);
+  const setTimeout = window.setTimeout.bind(window);
+  let expireRestore;
+  t.mock.method(window, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 5000) expireRestore = callback;
+    return setTimeout(callback, delay, ...args);
+  });
+
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  let panel;
+  function Panel({ currentSessionId }) {
+    const store = getWebUIPluginPanelTabsStore(slotId, currentSessionId);
+    const expanded = useSyncExternalStore(store.subscribe, store.getPreference).expanded ?? false;
+    const discovery = useWebUIPanels({ slotId, sessionId: currentSessionId });
+    const tabs = useWebUIPluginPanelTabs({ slotId, sessionId: currentSessionId, expanded, ...discovery });
+    panel = { expanded, ...tabs };
+    return expanded ? tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null : null;
+  }
+  const render = (currentSessionId) => act(async () => {
+    root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(Panel, { currentSessionId })));
+  });
+  const discover = (id = sessionId, instanceKey = 'web') => act(async () => {
+    transport.injectRenderFrame({
+      target: { session_id: id, slot_id: slotId, package_id: 'pkg.preview', instance_key: instanceKey },
+      revision: 1,
+      mode: 'replace',
+      schema_version: 1,
+      root: {
+        component: 'Panel',
+        props: { title: 'Remembered preview' },
+        children: [{ component: 'Text', props: { value: 'Restored plugin body' } }],
+      },
+    });
+  });
+
+  try {
+    await render(sessionId);
+    assert.equal(panel.expanded, true);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'));
+    await discover();
+    assert.deepEqual(panel.tabs.map((tab) => tab.key), [`webui:plugin:${panelId}`]);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.match(container.textContent, /Restored plugin body/);
+    assert.equal(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), null);
+    await discover(sessionId, 'tree');
+    assert.deepEqual(panel.tabs.map((tab) => tab.key), [`webui:plugin:${otherPanelId}`, `webui:plugin:${panelId}`]);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+
+    await act(async () => setConversationPanelExpanded(sessionId, false));
+    assert.equal(panel.expanded, false);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: false, panelId, panelIds: [otherPanelId, panelId],
+    });
+    await render(otherSessionId);
+    assert.equal(panel.expanded, false);
+    assert.deepEqual(panel.tabs, []);
+    await act(async () => setConversationPanelExpanded(otherSessionId, true));
+    await render(sessionId);
+    await discover();
+    await discover(sessionId, 'tree');
+    assert.equal(panel.expanded, false);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    await act(async () => panel.selectNativeTab());
+    const restoredNative = createWebUIPluginPanelTabsStore(sessionId);
+    assert.equal(restoredNative.getState().activeId, null);
+    assert.deepEqual(restoredNative.getPreference().panelIds, [otherPanelId, panelId]);
+    await act(async () => panel.closeTab(`webui:plugin:${otherPanelId}`));
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference().panelIds, [panelId]);
+    await render(lateSessionId);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), 'the previous storage format still restores');
+    await act(async () => expireRestore());
+    assert.equal(panel.activeTabKey, null);
+    await discover(lateSessionId);
+    assert.equal(panel.activeTabKey, null, 'a late frame does not select the plugin after fallback');
+    assert.deepEqual(createWebUIPluginPanelTabsStore(lateSessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    });
+    await act(async () => panel.selectNativeTab());
+    assert.equal(createWebUIPluginPanelTabsStore(lateSessionId).getPreference().panelId, null);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    for (const id of [sessionId, otherSessionId, lateSessionId]) {
+      clearConversationPluginPanelTabs(id);
+    }
+  }
+});
+
+test('host panel auto-open, FIFO multi-plugin queue, dedup after manual close, refresh, and preference suppression', async () => {
+  resetHostPanelSignals();
+  getWebUIPluginPanelTabsStore('conversation.panel.right', 's1').reset();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  const rightTarget = (sessionId, packageId, instanceKey) => ({
+    session_id: sessionId,
+    slot_id: 'conversation.panel.right',
+    package_id: packageId,
+    instance_key: instanceKey,
+  });
+  const panelFrame = (sessionId, packageId, instanceKey, title, revision, extra = {}) => ({
+    target: rightTarget(sessionId, packageId, instanceKey),
+    revision,
+    mode: 'replace',
+    schema_version: 1,
+    root: {
+      component: 'Panel',
+      props: { title },
+      children: [{ component: 'Text', props: { value: `${title}@r${revision}` } }],
+    },
+    ...extra,
+  });
+
+  let hostApi = null;
+  let tabsApi = null;
+  const expandEvents = [];
+
+  function WorkspaceHarness({ sessionId, autoOpenEnabled = true }) {
+    const webUIPanels = useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      autoOpenEnabled,
+    });
+    const pluginTabs = useWebUIPluginPanelTabs({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      panels: webUIPanels.panels,
+      hiddenPanels: webUIPanels.hiddenPanels,
+      renderPanel: webUIPanels.renderPanel,
+      openRequest: webUIPanels.openRequest,
+      consumeOpenRequest: webUIPanels.consumeOpenRequest,
+      enabled: autoOpenEnabled,
+    });
+    hostApi = webUIPanels;
+    tabsApi = pluginTabs;
+    useEffect(() => {
+      if (webUIPanels.openRequest && webUIPanels.openRequest.sessionId === sessionId && autoOpenEnabled) {
+        expandEvents.push(webUIPanels.openRequest.key);
+      }
+    }, [webUIPanels.openRequest, sessionId, autoOpenEnabled]);
+    const activeTab = pluginTabs.tabs.find((tab) => tab.key === pluginTabs.activeTabKey);
+    return createElement(
+      'div',
+      {
+        'data-testid': 'host-auto-open-harness',
+        'data-active-tab': pluginTabs.activeTabKey ?? 'native',
+        'data-tab-keys': pluginTabs.tabs.map((tab) => tab.key).join(','),
+      },
+      activeTab ? activeTab.content : createElement('span', null, 'Native view'),
+    );
+  }
+
+  const renderSession = async (sessionId, autoOpenEnabled = true) =>
+    act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WorkspaceHarness, { sessionId, autoOpenEnabled }),
+        ),
+      ),
+    );
+
+  try {
+    await renderSession('s1');
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.files', 'tree', 'File Tree', 1, {
+          open_when: ['tool.done:write_file', 'file'],
+        }),
+      );
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.preview', 'web', 'Web Preview', 1, {
+          open_when: ['tool.call:browser_*', 'subagent:browser_agent'],
+        }),
+      );
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.hidden', 'sec', 'Hidden Panel', 1, {
+          open_when: ['file'],
+          visible_when: { key: 'showHidden', default: false },
+        }),
+      );
+    });
+
+    // 1. Initial discovery does not auto-open any plugin tab.
+    assert.equal(tabsApi.tabs.length, 0);
+    assert.equal(tabsApi.activeTabKey, null);
+
+    // 2. Host programmatic open works across packages and queues multiple requests without loss.
+    await act(async () => {
+      assert.equal(hostApi.openPanel('pkg.files|tree'), true);
+      assert.equal(requestHostPanelOpen(runtime, { sessionId: 's1', packageId: 'pkg.preview', instanceKey: 'web' }), true);
+    });
+    assert.deepEqual(
+      tabsApi.tabs.map((tab) => tab.key),
+      ['webui:plugin:pkg.files|tree', 'webui:plugin:pkg.preview|web'],
+    );
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+    assert.equal(expandEvents.length >= 1, true);
+
+    // Close both manually opened tabs before testing stage-driven auto-open.
+    await act(async () => {
+      tabsApi.closeTab('webui:plugin:pkg.preview|web');
+      tabsApi.closeTab('webui:plugin:pkg.files|tree');
+    });
+    assert.equal(tabsApi.tabs.length, 0);
+
+    // 3. Live tool.done signal auto-opens pkg.files AND triggers targeted refreshPackage(ui.ready).
+    const dispatchesBeforeDone = transport.dispatches.length;
+    await act(async () => {
+      emitToolDoneSignal('s1', 'mcp__fs__write_file');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.files|tree');
+    const doneRefreshes = transport.dispatches.slice(dispatchesBeforeDone);
+    assert.equal(doneRefreshes.length, 1);
+    assert.equal(doneRefreshes[0].event, 'ui.ready');
+    assert.equal(doneRefreshes[0].target.packageId, 'pkg.files');
+
+    // 4. Subsequent file signal while tab stays open refreshes pkg.files without duplicating tabs;
+    //    preference-hidden pkg.hidden stays closed and does not open when preference is later enabled.
+    const dispatchesBeforeFile = transport.dispatches.length;
+    await act(async () => {
+      emitFileSignal('s1');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(transport.dispatches.slice(dispatchesBeforeFile).length, 1);
+    assert.equal(transport.dispatches.at(-1).target.packageId, 'pkg.files');
+
+    // 5. After the user manually closes pkg.files, another write_file in s1 does NOT force-reopen it.
+    await act(async () => {
+      tabsApi.closeTab('webui:plugin:pkg.files|tree');
+    });
+    assert.equal(tabsApi.tabs.length, 0);
+    const dispatchesAfterClose = transport.dispatches.length;
+    await act(async () => {
+      emitToolDoneSignal('s1', 'write_file');
+    });
+    assert.equal(tabsApi.tabs.length, 0, 'manual close in the same session is respected');
+    assert.equal(transport.dispatches.length, dispatchesAfterClose, 'closed tab does not trigger refreshPackage');
+
+    // 6. New-session promotion race: signal emitted for s2 BEFORE s2 mounts/discovers still auto-opens on arrival.
+    emitSubagentSignal('s2', 'browser_agent');
+    await renderSession('s2');
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s2', 'pkg.preview', 'web', 'Web Preview', 1, {
+          open_when: ['subagent:browser_agent'],
+        }),
+      );
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.preview|web']);
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+    for (const id of ['s1', 's2']) clearConversationPluginPanelTabs(id);
+    resetHostPanelSignals();
+  }
+});
+
+test('switching sessions before tab mount or mounting a disabled secondary host never drops or suppresses auto-open, and session state is LRU-bounded', async () => {
+  resetHostPanelSignals();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const nav = panelNavigation(runtime);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  const panelFrame = (sessionId, packageId, instanceKey, title, revision, openWhen) => ({
+    target: {
+      session_id: sessionId,
+      slot_id: 'conversation.panel.right',
+      package_id: packageId,
+      instance_key: instanceKey,
+    },
+    revision,
+    mode: 'replace',
+    schema_version: 1,
+      ...(openWhen ? { open_when: openWhen } : {}),
+    root: {
+      component: 'Panel',
+      props: { title },
+      children: [{ component: 'Text', props: { value: title } }],
+    },
+  });
+
+  let tabsApi = null;
+  let mainPanelsApi = null;
+
+  function DualHostShell({ sessionId, groupId, expanded, mode = 'agent' }) {
+    const mainPanels = useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      autoOpenEnabled: mode !== 'auto_harness',
+    });
+    // Mirrors GroupChatWorkspace: mounted concurrently with autoOpenEnabled: false and no tab consumer.
+    useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId: groupId,
+      autoOpenEnabled: false,
+    });
+    mainPanelsApi = mainPanels;
+
+    useEffect(() => {
+      const request = mainPanels.openRequest;
+      if (!request || request.sessionId !== sessionId) return;
+      if (mode === 'auto_harness') {
+        mainPanels.consumeOpenRequest(request.id, false);
+      }
+    }, [mainPanels, sessionId, mode]);
+
+    if (!expanded) {
+      tabsApi = null;
+      return createElement('div', { 'data-testid': 'collapsed-shell' });
+    }
+    return createElement(ExpandedTabConsumer, { sessionId, mainPanels });
+  }
+
+  function ExpandedTabConsumer({ sessionId, mainPanels }) {
+    const pluginTabs = useWebUIPluginPanelTabs({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      panels: mainPanels.panels,
+      hiddenPanels: mainPanels.hiddenPanels,
+      renderPanel: mainPanels.renderPanel,
+      openRequest: mainPanels.openRequest,
+      consumeOpenRequest: mainPanels.consumeOpenRequest,
+      enabled: true,
+    });
+    tabsApi = pluginTabs;
+    return createElement('div', { 'data-testid': 'expanded-shell' });
+  }
+
+  const renderShell = async (props) =>
+    act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(DualHostShell, props),
+        ),
+      ),
+    );
+
+  try {
+    // 1. Mount s1 collapsed alongside group-1 secondary host.
+    await renderShell({ sessionId: 's1', groupId: 'group-1', expanded: false });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s1', 'pkg.files', 'tree', 'Files S1', 1, ['tool.done:write_file']));
+      transport.injectRenderFrame(panelFrame('group-1', 'pkg.files', 'tree', 'Files Group', 1, ['tool.done:write_file']));
+    });
+
+    // Signal on group-1 must not enqueue or mark autoOpened because autoOpenEnabled is false.
+    await act(async () => {
+      emitToolDoneSignal('group-1', 'write_file');
+    });
+    assert.equal(nav.getSnapshot('group-1'), null);
+    assert.equal(nav.hasAutoOpened('group-1', 'pkg.files|tree'), false);
+
+    // 2. Signal on s1 while collapsed enqueues s1's request WITHOUT prematurely marking autoOpened.
+    await act(async () => {
+      emitToolDoneSignal('s1', 'write_file');
+    });
+    assert.notEqual(nav.getSnapshot('s1'), null);
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), false, 'must wait for tab attachment before marking');
+
+    // 3. Immediately switch to s2 BEFORE s1's ToolPanel mounts; s2 must neither drop s1's request nor be blocked by it.
+    await renderShell({ sessionId: 's2', groupId: 'group-1', expanded: true });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s2', 'pkg.preview', 'web', 'Preview S2', 1, ['file']));
+    });
+    assert.notEqual(nav.getSnapshot('s1'), null, 'switching to s2 preserves s1 pending request');
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), false);
+
+    await act(async () => {
+      emitFileSignal('s2');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.preview|web']);
+    assert.equal(nav.hasAutoOpened('s2', 'pkg.preview|web'), true);
+
+    // 4. Switch back to s1 and expand ToolPanel: s1 re-discovers its contribution, attaches the tab, and NOW marks autoOpened.
+    await renderShell({ sessionId: 's1', groupId: 'group-1', expanded: true });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s1', 'pkg.files', 'tree', 'Files S1', 1, ['tool.done:write_file']));
+    });
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.files|tree');
+    assert.equal(nav.getSnapshot('s1'), null);
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), true);
+
+    // 5. Explicit cancellation (`consume(id, false)`) does not set autoOpened.
+    await renderShell({ sessionId: 's3', groupId: 'group-1', expanded: false });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s3', 'pkg.files', 'tree', 'Files S3', 1, ['file']));
+      emitFileSignal('s3');
+    });
+    const pendingS3 = nav.getSnapshot('s3');
+    assert.ok(pendingS3);
+    await act(async () => {
+      mainPanelsApi.consumeOpenRequest(pendingS3.id, false);
+    });
+    assert.equal(nav.hasAutoOpened('s3', 'pkg.files|tree'), false);
+
+    // 6. Signals emitted while `auto_harness` (`autoOpenEnabled: false`) are consumed into the
+    //    disabled cutoff so switching back to `agent` does NOT retroactively pop open old backlog,
+    //    while a fresh signal after switching to `agent` still auto-opens.
+    await renderShell({ sessionId: 's4', groupId: 'group-1', expanded: false, mode: 'auto_harness' });
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s4', 'pkg.files', 'tree', 'Files S4', 1, ['tool.done:write_file', 'file']),
+      );
+      emitToolDoneSignal('s4', 'write_file');
+      emitFileSignal('s4');
+    });
+    assert.equal(nav.getSnapshot('s4'), null);
+    const dispatchesBeforeResume = transport.dispatches.length;
+    await renderShell({ sessionId: 's4', groupId: 'group-1', expanded: true, mode: 'agent' });
+    assert.equal(nav.getSnapshot('s4'), null, 'disabled-mode backlog must not enqueue after re-enabling');
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), []);
+    assert.equal(
+      transport.dispatches.filter((d) => d.target.sessionId === 's4' && d.target.packageId === 'pkg.files').length,
+      0,
+      'disabled-mode backlog must not trigger refreshPackage after re-enabling',
+    );
+    assert.ok(transport.dispatches.length >= dispatchesBeforeResume);
+
+    await act(async () => {
+      emitFileSignal('s4');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(nav.hasAutoOpened('s4', 'pkg.files|tree'), true);
+
+    // A queued panel can disappear while the tab consumer is still unmounted.
+    await renderShell({ sessionId: 's5', groupId: 'group-1', expanded: false });
+    const cleared = panelFrame('s5', 'pkg.files', 'tree', 'Files S5', 1, ['file']);
+    const remaining = panelFrame('s5', 'pkg.preview', 'web', 'Preview S5', 1);
+    await act(async () => {
+      transport.injectRenderFrame(cleared);
+      transport.injectRenderFrame(remaining);
+      emitFileSignal('s5');
+    });
+    const staleHead = nav.getSnapshot('s5');
+    assert.equal(staleHead?.panelId, 'pkg.files|tree');
+    await act(async () => {
+      transport.injectClearFrame({ target: cleared.target, revision: 2 });
+    });
+    assert.equal(mainPanelsApi.openRequest, null);
+    await act(async () => {
+      assert.equal(requestHostPanelOpen(runtime, {
+        sessionId: 's5',
+        packageId: 'pkg.preview',
+        instanceKey: 'web',
+      }), true);
+    });
+    assert.equal(mainPanelsApi.openRequest?.panelId, 'pkg.preview|web');
+    await renderShell({ sessionId: 's5', groupId: 'group-1', expanded: true });
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+    assert.equal(nav.getSnapshot('s5'), null);
+    assert.equal(nav.hasAutoOpened('s5', 'pkg.files|tree'), false);
+
+    // Per-session navigation bookkeeping is bounded to 64 sessions via LRU and cleared on session.deleted.
+    for (let i = 0; i < 70; i += 1) {
+      nav.markAutoOpened(`lru-${i}`, 'pkg.files|tree');
+    }
+    assert.equal(nav.trackedSessionCount(), 64);
+    assert.equal(nav.hasAutoOpened('lru-0', 'pkg.files|tree'), false);
+    assert.equal(nav.hasAutoOpened('lru-69', 'pkg.files|tree'), true);
+    clearPanelNavigationSession('lru-69');
+    assert.equal(nav.hasAutoOpened('lru-69', 'pkg.files|tree'), false);
+    assert.equal(nav.trackedSessionCount(), 63);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+    for (const id of ['s1', 's2', 's3', 's4', 's5']) clearConversationPluginPanelTabs(id);
+    resetHostPanelSignals();
+  }
 });

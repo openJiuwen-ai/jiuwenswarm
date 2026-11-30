@@ -139,6 +139,12 @@ import { attachTeamSession, resetTeamAttachments } from './services/teamAttach';
 import type { WorkflowRun } from './components/teamArea/workflowTypes';
 import { useTeamPanelState } from './features/teamPanelState';
 import { useSingleAgentPanelState } from './features/singleAgentPanelState';
+import {
+  adoptConversationPanelState,
+  getWebUIPluginPanelTabsStore,
+  resetDraftConversationPanelState,
+  setConversationPanelExpanded,
+} from './features/webui/react/pluginPanelTabsStore';
 import { useDesktopBrowserAutoOpen } from './features/desktopBrowserFile';
 import { useBrowserAgentActivity } from './features/browserAgentActivity';
 import {
@@ -1008,28 +1014,32 @@ function AppContent({
     };
   }, []);
 
+  const mode = useSessionStore((s) => s.runtimes[sessionId]?.mode ?? 'agent');
+  const panelStore = getWebUIPluginPanelTabsStore('conversation.panel.right', sessionId);
+  const panelPreference = useSyncExternalStore(panelStore.subscribe, panelStore.getPreference, panelStore.getPreference);
+  const temporarilyCollapsed = useSyncExternalStore(
+    panelStore.subscribe, panelStore.isTemporarilyCollapsed, panelStore.isTemporarilyCollapsed,
+  );
+  const setPanelExpanded = panelStore.setExpanded;
   const {
-    teamAreaExpanded,
     teamAreaActiveTab,
     teamAreaActiveDetailTab,
     teamAreaSelectedMemberId,
     teamAreaSelectedArtifactId,
-    setTeamAreaExpanded,
     setTeamAreaActiveTab,
     setTeamAreaActiveDetailTab,
     setTeamAreaSelectedMemberId,
     setTeamAreaSelectedArtifactId,
-  } = useTeamPanelState();
+  } = useTeamPanelState(sessionId, mode === 'team');
   const {
-    singleAgentPanelExpanded,
     singleAgentPanelActiveTab,
     singleAgentPanelSelectedArtifactId,
     singleAgentPanelSelectedSubagentId,
-    setSingleAgentPanelExpanded,
     setSingleAgentPanelActiveTab,
     setSingleAgentPanelSelectedArtifactId,
     setSingleAgentPanelSelectedSubagentId,
-  } = useSingleAgentPanelState();
+  } = useSingleAgentPanelState(sessionId, mode === 'agent');
+  const panelExpanded = !temporarilyCollapsed && (panelPreference.expanded ?? false);
 
   useEffect(() => {
     if (route.kind === 'chat-session') {
@@ -1045,8 +1055,7 @@ function AppContent({
       sessionIdRef.current = NEW_CONVERSATION_ID;
       setSessionId(NEW_CONVERSATION_ID);
       setIsJiuwenMate(true);
-      setTeamAreaExpanded(false);
-      setSingleAgentPanelExpanded(false);
+      setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
     } else if (route.kind === 'design-project' && !isEnterprise()) {
       let cancelled = false;
       const nextSessionId = route.sessionId ?? NEW_CONVERSATION_ID;
@@ -1061,8 +1070,6 @@ function AppContent({
         useWorkspaceStore.getState().setSelectedProject(project ?? null);
       });
       setDesignSidebarCollapsed(true);
-      setTeamAreaExpanded(false);
-      setSingleAgentPanelExpanded(false);
       setToolPanelHidden(true);
       return () => { cancelled = true; };
     } else if (route.kind === 'chat-new') {
@@ -1075,13 +1082,13 @@ function AppContent({
       if (!preserveProject) {
         useWorkspaceStore.getState().setSelectedProject(null);
       }
+      if (sessionIdRef.current !== NEW_CONVERSATION_ID) resetDraftConversationPanelState();
       sessionIdRef.current = 'new';
       setSessionId('new');
       setActiveNav('chat');
-      setTeamAreaExpanded(false);
-      setSingleAgentPanelExpanded(false);
+      setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
     }
-  }, [navigate, route, setSingleAgentPanelExpanded, setTeamAreaExpanded, setToolPanelHidden]);
+  }, [navigate, route, setToolPanelHidden]);
 
   useEffect(() => {
     ensureSessionRuntimes(sessionId);
@@ -1158,7 +1165,6 @@ function AppContent({
   }, [currentSession, projects, sessions, sessionId]);
   const topicStarterProjectId =
     sessionId === NEW_CONVERSATION_ID ? newConversationProjectId : (sessionProject?.project_id ?? null);
-  const mode = useSessionStore((s) => s.runtimes[sessionId]?.mode ?? 'agent');
   const surfaceModeSupported = mode === 'agent' || mode === 'team';
   // The diagnosis view has its own switch: it needs an Agent or Team session that exists, but not the trajectory UI.
   const diagnosisEntryAvailable = trajectoryDiagnosisEnabled
@@ -1238,8 +1244,7 @@ function AppContent({
     setHeartbeatPanelOpen(false);
     if (expanded === null) {
       setToolPanelHidden(true);
-      setTeamAreaExpanded(false);
-      setSingleAgentPanelExpanded(false);
+      setPanelExpanded(false);
       return;
     }
     setToolPanelHidden(false);
@@ -1250,14 +1255,14 @@ function AppContent({
       // 渲染时始终最新，不存在"滞后短路"的竞态窗口），且会导致真正在 Team 模式、
       // 停留在 team tab 的用户每次收起/展开面板都被强制踢回 planning——teamArea
       // 组件把 'team' 当合法 tab，没有兜底。这个 early return 就是隔离本身。
-      setTeamAreaExpanded(expanded);
+      setPanelExpanded(expanded);
       return;
     }
     if (expanded && teamAreaActiveTab === 'team') {
       setTeamAreaActiveTab('planning');
     }
-    setSingleAgentPanelExpanded(expanded);
-  }, [mode, setSingleAgentPanelExpanded, setTeamAreaActiveTab, setTeamAreaExpanded, teamAreaActiveTab]);
+    setPanelExpanded(expanded);
+  }, [mode, setPanelExpanded, setTeamAreaActiveTab, teamAreaActiveTab]);
 
   const browserAutoExpandedSessionRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1272,16 +1277,18 @@ function AppContent({
     if (mode === 'team') return;
     if (browserAutoExpandedSessionRef.current === sessionId) return;
     browserAutoExpandedSessionRef.current = sessionId;
+    if (panelPreference.panelId) return;
     setToolPanelHidden(false);
     setSingleAgentPanelActiveTab('browser');
-    setSingleAgentPanelExpanded(true);
+    setPanelExpanded(true);
   }, [
     browserAgentActive,
     browserHeadless,
     mode,
+    panelPreference.panelId,
     sessionId,
     setSingleAgentPanelActiveTab,
-    setSingleAgentPanelExpanded,
+    setPanelExpanded,
     setToolPanelHidden,
   ]);
   const handleBrowserTaskOpen = useCallback(() => {
@@ -1289,17 +1296,15 @@ function AppContent({
     setToolPanelHidden(false);
     if (mode === 'team') {
       setTeamAreaActiveTab('browser');
-      setTeamAreaExpanded(true);
     } else {
       setSingleAgentPanelActiveTab('browser');
-      setSingleAgentPanelExpanded(true);
     }
+    setPanelExpanded(true);
   }, [
     mode,
     setSingleAgentPanelActiveTab,
-    setSingleAgentPanelExpanded,
+    setPanelExpanded,
     setTeamAreaActiveTab,
-    setTeamAreaExpanded,
     setToolPanelHidden,
   ]);
   useDesktopBrowserAutoOpen(sessionId, handleBrowserTaskOpen);
@@ -1310,12 +1315,11 @@ function AppContent({
     setToolPanelHidden(false);
     if (mode === 'team') {
       setTeamAreaActiveTab('review');
-      setTeamAreaExpanded(true);
     } else {
       setSingleAgentPanelActiveTab('review');
-      setSingleAgentPanelExpanded(true);
     }
-  }, [mode, setSingleAgentPanelActiveTab, setSingleAgentPanelExpanded, setTeamAreaActiveTab, setTeamAreaExpanded, setToolPanelHidden]);
+    setPanelExpanded(true);
+  }, [mode, setPanelExpanded, setSingleAgentPanelActiveTab, setTeamAreaActiveTab, setToolPanelHidden]);
 
   const handleDividerPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || chatPanelResizeDragRef.current) return;
@@ -1541,22 +1545,25 @@ function AppContent({
     slotId: 'conversation.panel.right',
     sessionId: sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null,
     styles: rightPanelWebUIStyles,
+    autoOpenEnabled: mode !== 'auto_harness',
   });
   useEffect(() => {
     const request = webUIPanels.openRequest;
-    if (!request) return;
-    if (request.sessionId !== sessionId || mode === 'auto_harness') {
-      webUIPanels.consumeOpenRequest(request.id);
+    if (!request || request.sessionId !== sessionId) return;
+    if (mode === 'auto_harness' || !webUIPanels.panels.some((panel) => panel.key === request.key)) {
+      webUIPanels.consumeOpenRequest(request.id, false);
       return;
     }
     handleToggleDetailPanel(true);
-  }, [webUIPanels.openRequest, webUIPanels.consumeOpenRequest, sessionId, mode, handleToggleDetailPanel]);
+  }, [webUIPanels.openRequest, webUIPanels.consumeOpenRequest, webUIPanels.panels, sessionId, mode, handleToggleDetailPanel]);
   const toolPanelHasContent = useMemo(() => {
     if (appMarketPreview) return true;
     // Electron 下工具面板始终可达（内置浏览器页签等桌面能力），但新建会话首页
     // 没有任何会话内容，悬浮收起条不应出现（tool-panel-collapsed 首页闪现 bug）。
     if (isElectron) return sessionId !== NEW_CONVERSATION_ID;
-    if (mode !== 'auto_harness' && webUIPanels.panels.length > 0) return true;
+    if (mode !== 'auto_harness' && (webUIPanels.panels.length > 0 || (panelExpanded && panelPreference.panelId))) {
+      return true;
+    }
     const hasMessages = messages.length > 0;
     const hasCodeEnvironment = sessionProject?.work_mode === 'code' && sessionId !== NEW_CONVERSATION_ID;
     switch (mode) {
@@ -1570,10 +1577,9 @@ function AppContent({
           || hasMessages
           || hasCodeEnvironment;
     }
-  }, [appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, webUIPanels.panels.length]);
+  }, [appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, webUIPanels.panels.length]);
   // 单 agent 模式同样复用集群模式的展开布局（百分比宽度 + 可拖拽分割线），
   // 避免右侧面板与聊天面板平分空间导致宽度与集群模式不一致；auto_harness 走收起态分支。
-  const panelExpanded = mode === 'team' ? teamAreaExpanded : singleAgentPanelExpanded;
   // 心跳面板打开时，团队/代码审核面板让出右侧工作区（两者互斥，不共同占用宽度）。
   const isTeamAreaExpanded = mode !== 'auto_harness' && panelExpanded && toolPanelHasContent && !heartbeatPanelOpen && !toolPanelHidden;
 
@@ -1586,8 +1592,8 @@ function AppContent({
   const { shouldFullscreen, sidebarAutoCollapsed } = useResponsivePanelResize({
     isTeamAreaExpanded,
     conversationSidebarCollapsed: designCanvasOpen ? designSidebarCollapsed : secondarySidebarCollapsed,
-    setSingleAgentPanelExpanded,
-    setTeamAreaExpanded,
+    setSingleAgentPanelExpanded: panelStore.collapseTemporarily,
+    setTeamAreaExpanded: panelStore.collapseTemporarily,
     mode,
   });
   const conversationSidebarCollapsed = (designCanvasOpen ? designSidebarCollapsed : secondarySidebarCollapsed) || isMobile || sidebarAutoCollapsed;
@@ -1977,8 +1983,8 @@ function AppContent({
         subagentStore.applyResult(sid, recovered.result);
       }
     }
-    if (recoveredItems.length > 0) {
-      setSingleAgentPanelActiveTab('subagents');
+    if (recoveredItems.length > 0 && !getWebUIPluginPanelTabsStore('conversation.panel.right', sid).getPreference().panelId) {
+      setSingleAgentPanelActiveTab('subagents', sid);
     }
     restoreSubagentHistory(sid);
   }, [restoreSubagentHistory, setSingleAgentPanelActiveTab]);
@@ -3926,11 +3932,11 @@ function AppContent({
     } else {
       setSelectedProject(null);
     }
+    resetDraftConversationPanelState();
     sessionIdRef.current = NEW_CONVERSATION_ID;
     setSessionId(NEW_CONVERSATION_ID);
     setCurrentSession(null);
-    setTeamAreaExpanded(false);
-    setSingleAgentPanelExpanded(false);
+    setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
     // 删除/归档当前会话后 replace，避免后退回到已失效的 /chat/session/:id
     navigate(
       { kind: 'chat-new' },
@@ -3938,7 +3944,7 @@ function AppContent({
     );
     setActiveNav('chat');
     requestComposerFocus();
-  }, [disposeInFlightHistoryHandles, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject, setSingleAgentPanelExpanded, setTeamAreaExpanded]);
+  }, [disposeInFlightHistoryHandles, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject]);
 
   // 监听从 SkillPanel 发来的"新建会话并插入技能"事件
   useEffect(() => {
@@ -4170,6 +4176,7 @@ function AppContent({
       sessionIdsCreatedInThisPageRef.current.add(newSid);
       useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
       useChatStore.getState().setProcessing(newSid, false);
+      adoptConversationPanelState(newSid);
       sessionIdRef.current = newSid;
       setSessionId(newSid);
       navigate({ kind: 'chat-session', sessionId: newSid }, { replace: true });
@@ -4446,6 +4453,7 @@ function AppContent({
         useWorkspaceStore.getState().upsertSession(createdSession, { isNew: true });
         sessionIdsCreatedInThisPageRef.current.add(newSid);
         useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
+        adoptConversationPanelState(newSid);
         sessionIdRef.current = newSid;
         setSessionId(newSid);
         navigate({ kind: 'chat-session', sessionId: newSid }, { replace: true });
@@ -4940,8 +4948,6 @@ function AppContent({
       return;
     }
     if (isToolPanelAutoHideViewport) {
-      setTeamAreaExpanded(false);
-      setSingleAgentPanelExpanded(false);
       setToolPanelHidden(true);
     }
     setSelectedProject(project.is_default ? null : project);
@@ -4956,8 +4962,6 @@ function AppContent({
     isToolPanelAutoHideViewport,
     navigate,
     setSelectedProject,
-    setSingleAgentPanelExpanded,
-    setTeamAreaExpanded,
     setToolPanelHidden,
   ]);
 
@@ -4993,8 +4997,6 @@ function AppContent({
         return;
       }
       if (isToolPanelAutoHideViewport) {
-        setTeamAreaExpanded(false);
-        setSingleAgentPanelExpanded(false);
         setToolPanelHidden(true);
       }
       void handleRestoreSession(target.session_id, target.mode, target);
@@ -5007,8 +5009,6 @@ function AppContent({
       handleRestoreSession,
       isToolPanelAutoHideViewport,
       mode,
-      setSingleAgentPanelExpanded,
-      setTeamAreaExpanded,
       setToolPanelHidden,
     ],
   );
@@ -5048,8 +5048,6 @@ function AppContent({
       if (nav === 'chat') {
         if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
         if (isMobile) {
-          setTeamAreaExpanded(false);
-          setSingleAgentPanelExpanded(false);
           setToolPanelHidden(true);
         }
       }
@@ -5061,7 +5059,6 @@ function AppContent({
       if (nav === 'skills') setHasVisitedSkills(true);
       if (nav === 'personalContext') setHasVisitedPersonalContext(true);
       if (nav === 'design') {
-        setTeamAreaExpanded(false);
         setToolPanelHidden(true);
       }
       return true;
@@ -5074,10 +5071,8 @@ function AppContent({
       confirmLeaveSettings,
       isMobile,
       modelSetupGuideStep,
-      setSingleAgentPanelExpanded,
       setHasVisitedPersonalContext,
       setRequestedSettingsNavigation,
-      setTeamAreaExpanded,
       setToolPanelHidden,
     ],
   );
@@ -5160,8 +5155,8 @@ function AppContent({
       });
       setHeartbeatPanelOpen(false);
       setToolPanelHidden(false);
-      setSingleAgentPanelActiveTab('app');
-      setSingleAgentPanelExpanded(true);
+      setSingleAgentPanelActiveTab('app', session.session_id);
+      setConversationPanelExpanded(session.session_id, true);
     },
     [
       t,
@@ -5169,7 +5164,6 @@ function AppContent({
       handleRestoreSession,
       setHeartbeatPanelOpen,
       setSingleAgentPanelActiveTab,
-      setSingleAgentPanelExpanded,
       setToolPanelHidden,
     ],
   );
@@ -5179,8 +5173,7 @@ function AppContent({
     if (target === 'chat' && designCanvasOpen) setDesignSidebarCollapsed(false);
     else setSecondarySidebarCollapsed(false);
     if (target === 'chat' && sidebarAutoCollapsed) {
-      setTeamAreaExpanded(false);
-      setSingleAgentPanelExpanded(false);
+      panelStore.collapseTemporarily();
     }
   };
 
@@ -5883,7 +5876,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                             setHeartbeatPanelOpen(false);
                             setToolPanelHidden(false);
                             setSingleAgentPanelActiveTab('app');
-                            setSingleAgentPanelExpanded(true);
+                            setPanelExpanded(true);
                           }} />
                         ) : undefined}
                         onForkSession={handleForkSession}
@@ -6000,23 +5993,23 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     sessionId={sessionId}
                     project={sessionProject}
                     isNewSessionPromotion={isNewSessionPromotion}
-                    teamAreaExpanded={teamAreaExpanded}
+                    teamAreaExpanded={panelExpanded}
                     teamAreaActiveTab={teamAreaActiveTab}
                     teamAreaActiveDetailTab={teamAreaActiveDetailTab}
                     teamAreaSelectedMemberId={teamAreaSelectedMemberId}
                     codeReviewTarget={codeReviewTarget}
                     teamAreaSelectedArtifactId={teamAreaSelectedArtifactId}
-                    singleAgentPanelExpanded={singleAgentPanelExpanded}
+                    singleAgentPanelExpanded={panelExpanded}
                     singleAgentPanelActiveTab={singleAgentPanelActiveTab}
                     singleAgentPanelSelectedArtifactId={singleAgentPanelSelectedArtifactId}
                     singleAgentPanelSelectedSubagentId={singleAgentPanelSelectedSubagentId}
-                    setTeamAreaExpanded={setTeamAreaExpanded}
+                    setTeamAreaExpanded={setPanelExpanded}
                     setTeamAreaActiveTab={setTeamAreaActiveTab}
                     setTeamAreaActiveDetailTab={setTeamAreaActiveDetailTab}
                     setTeamAreaSelectedMemberId={setTeamAreaSelectedMemberId}
                     setCodeReviewTarget={setCodeReviewTarget}
                     setTeamAreaSelectedArtifactId={setTeamAreaSelectedArtifactId}
-                    setSingleAgentPanelExpanded={setSingleAgentPanelExpanded}
+                    setSingleAgentPanelExpanded={setPanelExpanded}
                     setSingleAgentPanelActiveTab={setSingleAgentPanelActiveTab}
                     setSingleAgentPanelSelectedArtifactId={setSingleAgentPanelSelectedArtifactId}
                     setSingleAgentPanelSelectedSubagentId={setSingleAgentPanelSelectedSubagentId}

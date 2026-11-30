@@ -46,7 +46,31 @@ export { readSettingsCatalog } from '../../src/features/settings/registry/usePlu
 export { readPreference, writePreference } from '../../src/features/webui/client/preferences.ts';
 export { usePluginSettings } from '../../src/features/settings/registry/usePluginSettings.tsx';
 export { SettingsServicesProvider } from '../../src/features/settings/services/SettingsServicesProvider.tsx';
-export { panelNavigation, requestPanelOpen } from '../../src/features/webui/client/panelNavigation.ts';
+export {
+  clearPanelNavigationSession,
+  panelNavigation,
+  requestHostPanelOpen,
+  requestPanelOpen,
+} from '../../src/features/webui/client/panelNavigation.ts';
+export {
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  getSessionHostPanelSignals,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  resetHostPanelSignals,
+} from '../../src/features/webui/client/hostPanelSignals.ts';
 export { useWebUIPanels } from '../../src/features/webui/react/useWebUIPanels.tsx';
+export { useWebUIPluginPanelTabs } from '../../src/features/webui/react/useWebUIPluginPanelTabs.tsx';
+export {
+  clearConversationPluginPanelTabs,
+  createWebUIPluginPanelTabsStore,
+  getWebUIPluginPanelTabsStore,
+  setConversationPanelExpanded,
+} from '../../src/features/webui/react/pluginPanelTabsStore.ts';
+export { chooseWebUIPluginPanel } from '../../src/features/webui/react/pluginPanelTabs.ts';
 export * as transfersModule from '../../src/features/webui/transfers/index.ts';
 export { WebUIUploadContext } from '../../src/features/webui/renderer/adapters/webuiFileImport/uploadContext.ts';
