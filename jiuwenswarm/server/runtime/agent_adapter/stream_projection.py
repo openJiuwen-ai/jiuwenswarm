@@ -1103,7 +1103,7 @@ class StreamResponsePipeline:
 
         await self.completion.wait()
         if application_terminal is not None:
-            yield application_terminal
+            yield replace(application_terminal, is_complete=True)
             return
         yield AgentResponseChunk(
             request_id=self.rid,
