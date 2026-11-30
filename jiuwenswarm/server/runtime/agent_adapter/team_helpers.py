@@ -4415,17 +4415,15 @@ def _persist_team_history_event(
             return
         request_key = f"{member_id}-{member_event_type.rsplit('.', 1)[-1]}"
     elif evt_type == "team.message":
-        # 团队动态（成员间通信）：只收 p2p/broadcast，正文截断防历史膨胀
+        # 团队动态（成员间通信）：只收 p2p/broadcast。落盘保留全文——同一事件
+        # 只由本函数写历史，前端实时/历史按摘要去重的前提是两份文本一致；
+        # 长度上限统一在 team.history.get 的 wire 层控制，不在落盘时截断。
         message_event_type = str(payload.get("type") or "").strip()
         if message_event_type not in {"team.message.p2p", "team.message.broadcast"}:
             return
         from_member = str(payload.get("from_member") or payload.get("member_name") or "").strip()
         if not from_member:
             return
-        # 内容截断（落盘字段级，不改事件本体）
-        content = payload.get("content")
-        if isinstance(content, str) and len(content) > 512:
-            payload = {**payload, "content": content[:512] + "…"}
         request_key = f"{from_member}-{message_event_type.rsplit('.', 1)[-1]}-{int(time.time() * 1000)}"
     else:
         task_id = str(payload.get("task_id") or payload.get("id") or "").strip()

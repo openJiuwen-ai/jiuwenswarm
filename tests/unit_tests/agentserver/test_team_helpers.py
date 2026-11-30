@@ -7020,10 +7020,10 @@ def test_persist_member_final_output_writes_attributed_history(
     assert len(persisted) == 1
 
 
-def test_persist_team_history_event_accepts_p2p_message_with_truncation(
+def test_persist_team_history_event_accepts_p2p_message_with_full_content(
         monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """team.message p2p/broadcast 入白名单，正文超 512 截断。"""
+    """team.message p2p/broadcast 入白名单，正文保留全文（不落盘截断）。"""
     persisted: list[dict[str, Any]] = []
     monkeypatch.setattr(
         team_helpers, "append_history_record", lambda **kw: persisted.append(kw)
@@ -7044,8 +7044,8 @@ def test_persist_team_history_event_accepts_p2p_message_with_truncation(
     assert len(persisted) == 1
     assert persisted[0]["event_type"] == "team.message"
     saved_content = persisted[0]["extra"]["event"]["content"]
-    assert saved_content.endswith("…")
-    assert len(saved_content) == 513
+    assert saved_content == "x" * 600
+    assert not saved_content.endswith("…")
 
 
 def test_persist_team_history_event_rejects_non_whitelisted_message_types(

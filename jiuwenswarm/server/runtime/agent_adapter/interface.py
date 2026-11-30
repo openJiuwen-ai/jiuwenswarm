@@ -56,7 +56,7 @@ from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
 from jiuwenswarm.server.xiaoyi_invocation import request_billing_trace_id
 from jiuwenswarm.common.app_version import xiaoyi_ask_user_tabs_supported
-from jiuwenswarm.common.schema.message import EventType, ReqMethod
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.utils.stream_utils import is_retry_notice_payload
 from jiuwenswarm.common.utils import (
     get_agent_home_dir,
@@ -3126,9 +3126,11 @@ class JiuWenSwarm:
                                 ):
                                     stream_recovery_output_seen = False
                                     stream_error_payload = None
+                            # team.message 的历史落盘所有权在 team_helpers
+                            # （_persist_team_history_event，monitor 消费链）；通用路径
+                            # 不再落盘，避免同一事件双份（一份全文一份截断）导致前端
+                            # 成员回话重复。
                             should_record = et.startswith("chat.")
-                            if not should_record and et == EventType.TEAM_MESSAGE.value:
-                                should_record = True
                             if et == "chat.error" and not is_retry_notice_payload(data.payload):
                                 _schedule_rewind_for_error()
                             # DeepAgent round 级异常（round_execution_error，如模型调用失败）：
@@ -3303,12 +3305,6 @@ class JiuWenSwarm:
                                 # 且与回答记录共用 <rid>:assistant id 混淆对账
                                 extra_fields = {k: v for k, v in payload_dict.items() if
                                                 k not in ("event_type", "content", "role")}
-                                if et == EventType.TEAM_MESSAGE.value and "event" in payload_dict:
-                                    event_data = payload_dict.get("event", {})
-                                    if isinstance(event_data, dict):
-                                        for k, v in event_data.items():
-                                            if k not in ("type", "timestamp", "content"):
-                                                extra_fields[k] = v
                                 if et in {"chat.final", "chat.tool_call", "chat.error"}:
                                     extra_fields = _attach_reasoning_content(extra_fields)
                                 # 主应答落盘携带专家身份（无绑定显式写空串=默认角色作答标记）——
@@ -3365,9 +3361,8 @@ class JiuWenSwarm:
                             ):
                                 stream_recovery_output_seen = False
                                 stream_error_payload = None
+                        # team.message 落盘所有权在 team_helpers（与上方 chunk 分支同规）
                         should_record = et.startswith("chat.")
-                        if not should_record and et == EventType.TEAM_MESSAGE.value:
-                            should_record = True
                         if et == "context.compression_state" and _should_persist_generic_compaction(
                             request.params
                         ):
@@ -3466,12 +3461,6 @@ class JiuWenSwarm:
                             should_record = False
                         if should_record:
                             extra_fields = {k: v for k, v in data.items() if k not in ("event_type", "content")}
-                            if et == EventType.TEAM_MESSAGE.value and "event" in data:
-                                event_data = data.get("event", {})
-                                if isinstance(event_data, dict):
-                                    for k, v in event_data.items():
-                                        if k not in ("type", "timestamp", "content"):
-                                            extra_fields[k] = v
                             if et in {"chat.final", "chat.tool_call", "chat.error"}:
                                 extra_fields = _attach_reasoning_content(extra_fields)
                             # 主应答落盘携带专家身份（无绑定显式写空串=默认角色作答标记）
