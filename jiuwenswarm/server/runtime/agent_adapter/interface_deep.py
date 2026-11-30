@@ -18823,7 +18823,7 @@ class JiuWenSwarmDeepAdapter:
                 if answer is not None:
                     raise RootPermissionQueueError("permission_queue_output_unavailable")
                 if not send_without_output:
-                    raise RuntimeError("会话仍有活动的输出流，本条消息未执行，请稍后重试。")
+                    return None, False
             if (
                 stream is not None
                 and answer is None
@@ -21468,6 +21468,14 @@ class JiuWenSwarmDeepAdapter:
                         send_without_output=False,
                     )
                 )
+                if interaction_stream is None:
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        ok=False,
+                        payload=self._output_busy_payload(),
+                        metadata=request.metadata,
+                    )
             # ``update_state`` alone is process-local. Checkpoint the resolved
             # turn before waiting on the runner so a server restart cannot
             # reset this session's next turn number to 1.
@@ -23088,6 +23096,20 @@ class JiuWenSwarmDeepAdapter:
                         send_without_output=False,
                     )
                 )
+                if interaction_stream is None:
+                    busy = self._output_busy_payload()
+                    run_failure = (busy["code"], busy["error"])
+                    yield AgentResponseChunk(
+                        request_id=rid,
+                        channel_id=cid,
+                        payload={"event_type": "chat.error", "request_id": rid, **busy},
+                        is_complete=False,
+                    )
+                    yield AgentResponseChunk(
+                        request_id=rid, channel_id=cid, payload=None, is_complete=True,
+                    )
+                    interaction_stream_abort = False
+                    return
                 server_logger.info(
                     "[AgentServer] message dispatched to runner streaming: session_id=%s "
                     "request_id=%s channel_id=%s mode=%s dispatch_ms=%.1f query=%s",

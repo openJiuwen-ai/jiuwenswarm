@@ -507,7 +507,9 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
                         timeout=getattr(memory_module, "_SYNC_TURN_TIMEOUT", 130.0),
                     )
                 except asyncio.TimeoutError:
-                    self._record_sync_failure("sync_turn timed out")
+                    self._record_sync_failure(
+                        f"sync_turn timed out after {getattr(memory_module, '_SYNC_TURN_TIMEOUT', 130.0)}s"
+                    )
                 except Exception as exc:
                     self._record_sync_failure(str(exc))
                 else:
