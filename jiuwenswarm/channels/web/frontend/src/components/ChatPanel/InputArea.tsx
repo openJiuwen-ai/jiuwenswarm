@@ -379,6 +379,7 @@ interface InputAreaProps {
   onCancel: () => void;
   onSwitchMode: (mode: AgentMode) => void;
   isProcessing: boolean;
+  startingFirstConversation?: boolean;
   autoFocusKey?: string | null;
   /** 跳转到技能管理页 */
   onNavigateToSkills?: () => void;
@@ -824,6 +825,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onCancel,
     onSwitchMode,
     isProcessing,
+    startingFirstConversation = false,
     autoFocusKey = null,
     onNavigateToSkills,
     onNavigateToAgents,
@@ -994,21 +996,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // Design mode reuses this composer for the old DesignerLanding page. The first
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
   const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
-  const designLandingSubmitting = isDesignLanding && isProcessing;
+  const landingSubmitting = (isDesignLanding && isProcessing) || startingFirstConversation;
   const composerDisabled =
     agentGroupUnavailable ||
     organizationTeamUnavailable ||
     isCompactRunning ||
     (hasPendingQuestion && !hasRunningAgent) ||
-    designLandingSubmitting;
+    landingSubmitting;
 
   useEffect(() => {
-    if (!designLandingSubmitting) return;
+    if (!landingSubmitting) return;
     setAttachMenuOpen(false);
     setAgentPickerOpen(false);
     setExtensionPanelOpen(false);
     setSkillPanelOpen(false);
-  }, [designLandingSubmitting]);
+  }, [landingSubmitting]);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const collaborationEnabled = useMultiModelCollaborationEnabled();
   const selectedModelSelection = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection);
@@ -1775,7 +1777,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const taskAsrEnabled = useTaskAsrEnabled();
 
   const imageInputDisabled =
-    designLandingSubmitting ||
+    landingSubmitting ||
     isImageInputDisabled({
       isListening: isListening || isTranscribing,
       isCompactRunning,
@@ -3134,7 +3136,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hasDraft = hasTextDraft || attachments.length > 0 || isListening || isTranscribing;
   const isImageInterruptBlocked = isInterruptible && !isTeamMode && !isAgentMode && readyMediaItems.length > 0;
   const hasRunningWork = (isProcessing && !isPaused) || ownerOrganizationIsProcessing;
-  const showStop = !designLandingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
+  const showStop = !landingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
   const hasReadyMedia = readyMediaItems.length > 0;
   const canSubmit =
     showStop ||
@@ -3151,14 +3153,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       !isPreparingFiles);
 
   const handleSendButtonClick = useCallback(() => {
-    if (designLandingSubmitting) return;
+    if (landingSubmitting) return;
     if (showStop) {
       onCancel();
       return;
     }
 
     handleSubmit();
-  }, [designLandingSubmitting, handleSubmit, showStop, onCancel]);
+  }, [landingSubmitting, handleSubmit, showStop, onCancel]);
 
   const fullDuplexActionEligible =
     !showStop &&
@@ -4565,7 +4567,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ? t('chat.placeholderAwaitingApproval')
                     : isListening
                       ? t('chat.placeholderVoice')
-                      : designLandingSubmitting
+                      : landingSubmitting
                         ? t('chat.placeholder')
                         : suggestionPlaceholder
                           ? suggestionPlaceholder
@@ -5724,6 +5726,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </div>
 
               <div className="chat-input-actions" data-testid="chat-panel-input-actions">
+                {startingFirstConversation && (
+                  <span className="text-xs text-text-muted" role="status" data-testid="chat-panel-first-message-status">
+                    {t('chatUi.turnStarting')}
+                  </span>
+                )}
                 {/* {speechSupported && (
             <button
               type="button"
@@ -5818,12 +5825,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           showStop && 'chat-input-btn--stop',
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
-                        data-tooltip={designLandingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
-                        data-variant={designLandingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
+                        data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
                       >
-                        {designLandingSubmitting ? (
+                        {landingSubmitting ? (
                           <Loader2
                             className="chat-input-btn-icon chat-input-btn-icon--spin"
                             strokeWidth={1.8}
