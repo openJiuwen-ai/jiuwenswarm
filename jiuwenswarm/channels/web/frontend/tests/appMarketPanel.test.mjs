@@ -379,6 +379,34 @@ test('install confirm prompt separates the version from a human-readable package
 
 const response = (method, instances = []) => (method === 'app_market.list' ? { apps: [app] } : { instances });
 
+test('shows an app installed by another page after project binding finishes', async () => {
+  let installing = true;
+  const originalTimeout = window.setTimeout;
+  let poll;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (delay === 1000) {
+      poll = callback;
+      return 987654;
+    }
+    return originalTimeout.call(window, callback, delay, ...args);
+  };
+  let ctx;
+  try {
+    ctx = await mount(method => method === 'app_market.list'
+      ? { apps: [app, { ...secondApp, source: 'hub', installing }] }
+      : response(method));
+    assert.ok(card(app.app_id));
+    assert.equal(card(secondApp.app_id), null);
+    assert.equal(typeof poll, 'function');
+    installing = false;
+    await act(async () => poll());
+    assert.ok(card(secondApp.app_id));
+  } finally {
+    window.setTimeout = originalTimeout;
+    await ctx?.close();
+  }
+});
+
 test('installed app details load AI role cards and show the session policy', async () => {
   const ctx = await mount((method) => {
     if (method !== 'app_market.ai_roles') return response(method);
