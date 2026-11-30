@@ -351,6 +351,42 @@ test('MoA status events stay transient, isolate executions and clear after termi
   }
 });
 
+test('duplicate execution.error adds only one conversation error', async (context) => {
+  const c = await mount(context);
+  try {
+    const error = { request_id: 'original', execution_id: 'execution-A', message: 'round failed' };
+    c.receive('execution.error', error);
+    const messages = c.runtime().messages;
+    assert.ok(messages.some(message => message.role === 'system' && message.content.includes(error.message)));
+    c.receive('execution.error', error);
+    assert.equal(c.runtime().messages, messages);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('late execution.error leaves the current conversation running', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => c.store.setThinking(c.sid, true));
+    const before = c.runtime();
+    assert.equal(before.activeExecutionId, 'execution-A');
+    assert.equal(before.isProcessing, true);
+    assert.ok(before.currentStreamId);
+    c.receive('execution.error', {
+      request_id: 'old-request', execution_id: 'old-execution', message: 'old round failed',
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().isThinking, true);
+    assert.equal(c.runtime().currentStreamId, before.currentStreamId);
+    assert.equal(c.runtime().activeExecutionId, before.activeExecutionId);
+    assert.equal(c.runtime().messages, before.messages);
+    assert.equal(c.runtime().executionError, before.executionError);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('MoA terminal-first events stay closed and only a new execution reopens cleared hints', async (context) => {
   const c = await mount(context);
   try {
@@ -2276,6 +2312,30 @@ for (const tailOnly of [false, true]) {
     }
   });
 }
+
+test('a routing replay without the worker marker still keeps one final answer', async context => {
+  const c = await mount(context);
+  try {
+    const restored = restoreCompletedSteerReply(c);
+    const replay = sequence => ({
+      request_id: restored.requestId,
+      execution_id: 'restored-execution',
+      output_phase_id: restored.phase,
+      output_order: { request_id: restored.requestId, sequence },
+      timestamp: restored.completedAt - 100,
+    });
+    c.receive('chat.output_phase', { ...replay(8), content: undefined });
+    c.receive('chat.delta', { ...replay(9), content: '9' });
+    await c.tick(16);
+    c.receive('chat.final', { ...replay(9), content: restored.content, timestamp: restored.completedAt });
+    await c.flush();
+    const answers = c.runtime().messages.filter(message => message.role === 'assistant');
+    assert.deepEqual(answers.map(message => [message.id, message.content]), [['restored-answer', restored.content]]);
+    assert.equal(c.runtime().currentStreamId, null);
+  } finally {
+    await c.dispose();
+  }
+});
 
 test('an old replay cannot reset the phase or close a newer running answer', async context => {
   const c = await mount(context);

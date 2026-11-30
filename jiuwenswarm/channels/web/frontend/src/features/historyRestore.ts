@@ -2326,6 +2326,21 @@ function isHistoryBatchEnd(payload: Record<string, unknown>): boolean {
 }
 
 /**
+ * Identify one record so re-delivery does not append it twice.
+ *
+ * Frames carry no request id, so a superseded `history.get` that is still streaming is
+ * indistinguishable from the active one. Its records are byte-identical, and applying the same
+ * record twice would duplicate the user turn and the answer in the restored timeline.
+ */
+function historyRecordFingerprint(record: Record<string, unknown>): string | null {
+  try {
+    return JSON.stringify(record);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 仅处理属于当前 `history.get` 会话的帧，避免多标签/乱序下的串台。
  * 无 `session_id` 时：丢弃数据行；仍接受明确的结束帧（兼容未注入 id 的旧链路）。
  */
@@ -2407,6 +2422,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
   let finalized = false;
   let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   const reassembler = new HistoryRecordReassembler();
+  const appliedRecordFingerprints = new Set<string>();
 
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) {
@@ -2469,6 +2485,11 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       const full = reassembler.feed(record);
       if (!full) {
         return;
+      }
+      const fingerprint = historyRecordFingerprint(full);
+      if (fingerprint !== null) {
+        if (appliedRecordFingerprints.has(fingerprint)) return;
+        appliedRecordFingerprints.add(fingerprint);
       }
       const entry = parseHistoryTimelineEntry(full, options.sessionId, options.subagentId);
       if (entry) {
@@ -2717,6 +2738,7 @@ export function fetchHistoryCursorBatch(
   let finalized = false;
   let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   const reassembler = new HistoryRecordReassembler();
+  const appliedRecordFingerprints = new Set<string>();
 
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) return;
@@ -2764,6 +2786,11 @@ export function fetchHistoryCursorBatch(
     if (record) {
       const full = reassembler.feed(record);
       if (!full) return;
+      const fingerprint = historyRecordFingerprint(full);
+      if (fingerprint !== null) {
+        if (appliedRecordFingerprints.has(fingerprint)) return;
+        appliedRecordFingerprints.add(fingerprint);
+      }
       const entry = parseHistoryTimelineEntry(full, options.sessionId, options.subagentId);
       if (entry) entries.unshift(entry);
       const reasoningText = extractHistoryReasoningText(full);

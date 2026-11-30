@@ -3020,6 +3020,7 @@
       "loadFiles": "Failed to load session files",
       "deleteSession": "Failed to delete session: {{sessionId}}",
       "restoreFailed": "Failed to restore session: {{sessionId}}",
+      "authRequired": "Please sign in to open this session: {{sessionId}}",
       "switchSession": "Failed to switch session. Please try again."
     }
   },
@@ -4425,6 +4426,7 @@
         "saving": "Saving…",
         "saveFailed": "Failed to save the skill orchestration setting. Please try again.",
         "toggleLabel": "Enable skill orchestration",
+        "disabledEmptyGraph": "Enable skill orchestration to build the graph.",
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
@@ -6853,11 +6855,12 @@
     "enhancedGroup": "Enhanced capabilities",
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
+    "installComplete": "All applicable enhanced capabilities are installed",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",
     "memberDetails": "Components",
-    "installCancelled": "Installation was cancelled.",
+    "installCancelled": "Installation was cancelled. Installed capabilities are kept for later.",
     "mcpDetailsTitle": "REA MCP details",
     "tools": "Tools",
     "inventoryGroups": "Tool groups / available tools",
@@ -6893,6 +6896,7 @@
     "visualState": {
       "available": "Available",
       "installing": "Installing",
+      "verifying": "Verifying",
       "detecting": "Detecting",
       "needsAction": "Needs setup",
       "detected": "Detected",

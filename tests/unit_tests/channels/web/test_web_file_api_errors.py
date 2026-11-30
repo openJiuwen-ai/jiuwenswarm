@@ -54,7 +54,8 @@ class _FileApiHandlerHarness(_SpaStaticHandler):
         # IndexError 而掩盖真实错误。
         self.sent_responses: list[tuple[int, dict | None]] = []
 
-    def send_response(self, status: int) -> None:
+    def send_response(self, status: int, message: str | None = None) -> None:
+        # message 形参兼容 stdlib send_error（code, message）双参调用。
         self.sent_responses.append((status, None))
 
     def send_header(self, name: str, value: str) -> None:
@@ -233,12 +234,30 @@ def test_send_head_nul_rejected_even_when_resolve_does_not_raise(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cross-drive paths only exist on Windows")
-def test_send_head_cross_drive_path_returns_400(tmp_path: Path) -> None:
-    """``/D:/x`` resolves onto another drive, so ``commonpath`` raises ValueError."""
+def test_send_head_cross_drive_path_falls_back_to_spa(tmp_path: Path) -> None:
+    """``/D:/x`` 解析到另一个盘符，Windows 上 ``commonpath`` 会抛 ValueError。
+
+    锚点判等把它视为不在静态目录内，走 SPA 回退到 ``/index.html`` 而不是
+    400 断连（#3764，语义对齐 !5862）。
+    """
+    (tmp_path / "index.html").write_text("<html>ok</html>", encoding="utf-8")
     handler = _make_handler(tmp_path, "/D:/x")
 
+    assert handler.send_head() is not None
+    assert handler.path == "/index.html"
+    assert _last(handler) == (200, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cross-drive paths only exist on Windows")
+def test_send_head_cross_drive_static_asset_returns_404(tmp_path: Path) -> None:
+    """跨盘符的静态资源请求拿不到文件，必须 404 而不是 HTML 回退。"""
+    (tmp_path / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+    handler = _make_handler(tmp_path, "/D:/missing.png")
+    handler.client_address = ("127.0.0.1", 0)
+    handler.requestline = "GET /D:/missing.png HTTP/1.1"
+
     assert handler.send_head() is None
-    assert _last(handler) == (400, {"error": "invalid_path"})
+    assert _last(handler)[0] == 404
 
 
 def test_send_head_clean_path_is_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
