@@ -185,9 +185,15 @@ export function getWebUIPluginPanelTabsStore(slotId: string, sessionId?: string 
   return store;
 }
 
-/** Give a native page ownership even when the panel host is currently unmounted. */
-export function activateNativeWebUIPanel(slotId: string, sessionId?: string, expand?: boolean): void {
+/** Give a native page ownership for a conversation even when the panel host is currently unmounted. */
+export function activateNativeWebUIPanel(slotId: string, sessionId: string, expand?: boolean): void {
+  if (!sessionId || sessionId === 'new') return;
   getWebUIPluginPanelTabsStore(slotId, sessionId).selectNative(expand);
+}
+
+/** Give a native page ownership in the draft workspace before a conversation id is assigned. */
+export function activateDraftNativeWebUIPanel(slotId: string, expand?: boolean): void {
+  getWebUIPluginPanelTabsStore(slotId).selectNative(expand);
 }
 
 export function setConversationPanelExpanded(sessionId: string, expanded: boolean): void {

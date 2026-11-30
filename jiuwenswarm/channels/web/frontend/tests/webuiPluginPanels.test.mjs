@@ -30,6 +30,8 @@ import {
   webUIPluginPanelTabKey,
 } from '../node_modules/.cache/webui-plugin-panels/pluginPanelTabs.js';
 import {
+  activateDraftNativeWebUIPanel,
+  activateNativeWebUIPanel,
   adoptConversationPanelState,
   createWebUIPluginPanelTabsStore,
   getWebUIPluginPanelTabsStore,
@@ -455,3 +457,32 @@ for (const request of [
     }
   });
 }
+
+test('activateNativeWebUIPanel requires a real sessionId and activateDraftNativeWebUIPanel targets the draft store', () => {
+  const restoreDom = installPanelDom();
+  const slotId = 'conversation.panel.right';
+  const draftStore = getWebUIPluginPanelTabsStore(slotId);
+  const sessionStore = getWebUIPluginPanelTabsStore(slotId, 'session-native-activate');
+  try {
+    draftStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+    sessionStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.b|preview'));
+
+    activateNativeWebUIPanel(slotId, '');
+    activateNativeWebUIPanel(slotId, 'new');
+    assert.equal(draftStore.getState().activeId, PLUGIN_A);
+    assert.equal(sessionStore.getState().activeId, PLUGIN_B);
+
+    activateNativeWebUIPanel(slotId, 'session-native-activate', true);
+    assert.equal(sessionStore.getState().activeId, null);
+    assert.equal(sessionStore.getPreference().expanded, true);
+    assert.equal(draftStore.getState().activeId, PLUGIN_A);
+
+    activateDraftNativeWebUIPanel(slotId, true);
+    assert.equal(draftStore.getState().activeId, null);
+    assert.equal(draftStore.getPreference().expanded, true);
+  } finally {
+    draftStore.reset();
+    sessionStore.reset();
+    restoreDom();
+  }
+});

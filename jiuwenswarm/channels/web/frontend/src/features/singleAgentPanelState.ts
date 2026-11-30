@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
+import { activateDraftNativeWebUIPanel, activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
 
 export type SingleAgentToolTab = 'planning' | 'subagents' | 'artifacts' | 'review' | 'browser' | 'app';
 
@@ -84,7 +84,11 @@ export function useSingleAgentPanelState(sessionId?: string, activeMode = true):
     const handleStateChange = (event: Event) => {
       const nextState = (event as CustomEvent<SingleAgentPanelState & { open?: boolean }>).detail;
       if (nextState.open && sessionId) {
-        activateNativeWebUIPanel('conversation.panel.right', sessionId, true);
+        if (sessionId !== 'new') {
+          activateNativeWebUIPanel('conversation.panel.right', sessionId, true);
+        } else {
+          activateDraftNativeWebUIPanel('conversation.panel.right', true);
+        }
       }
       setState(normalizeState(nextState));
     };
@@ -101,7 +105,13 @@ export function useSingleAgentPanelState(sessionId?: string, activeMode = true):
 
   const setSingleAgentPanelActiveTab = useCallback(
     (activeTab: SingleAgentToolTab, targetSessionId = sessionId) => {
-      if (activeMode) activateNativeWebUIPanel('conversation.panel.right', targetSessionId);
+      if (activeMode) {
+        if (targetSessionId && targetSessionId !== 'new') {
+          activateNativeWebUIPanel('conversation.panel.right', targetSessionId);
+        } else {
+          activateDraftNativeWebUIPanel('conversation.panel.right');
+        }
+      }
       updateState({ activeTab });
     },
     [activeMode, sessionId, updateState],
