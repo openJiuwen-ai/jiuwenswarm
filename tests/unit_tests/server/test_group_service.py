@@ -1521,3 +1521,132 @@ async def test_remove_colleague_invokes_canceller_and_marks_departed_history(ser
         content="请选方案 A 或 B", timestamp=1700000000000, mentions=[], attachments=[],
     )
     assert converted(updated, msg).sender_name == "小九 (已离群)"
+
+
+@pytest.mark.asyncio
+async def test_sync_group_roster_normalizes_model_name_for_model_group_pool(service):
+    group = await create(service)
+    state = gs.read_group(group["group_id"])
+    state["compiled"] = {
+        "expert-a": {
+            "member": {
+                "member_name": "expert-a",
+                "display_name": "Expert A",
+                "desc": "Normal expert",
+                "prompt": "be helpful",
+                "model_name": "legacy-single-model",
+            },
+        },
+        "cli-b": {
+            "member": {
+                "member_name": "cli-b",
+                "display_name": "CLI B",
+                "desc": "CLI expert",
+                "prompt": "use cli",
+                "model_name": "claude-sonnet",
+                "external_cli": {"cli_agent": "claude"},
+            },
+        },
+    }
+    allocated = []
+
+    def fake_allocate(model_name=None):
+        allocated.append(model_name)
+        return SimpleNamespace(model_name=model_name)
+
+    backend = SimpleNamespace(
+        conversation_mode="group_chat",
+        team_name=state["team_name"],
+        leader_member_name="team_leader",
+        teammate_mode="inprocess",
+        group_chat_spec=SimpleNamespace(predefined_members=[]),
+        is_model_group_pool=lambda: True,
+        allocate_model=fake_allocate,
+        db=SimpleNamespace(
+            initialize=AsyncMock(),
+            team=SimpleNamespace(get_team=AsyncMock(return_value=SimpleNamespace(team_name=state["team_name"]))),
+            member=SimpleNamespace(get_member=AsyncMock(return_value=None)),
+        ),
+        spawn_member=AsyncMock(return_value=SimpleNamespace(ok=True, reason="")),
+        spawn_external_cli_agent=AsyncMock(return_value=SimpleNamespace(ok=True, reason="")),
+        message_manager=SimpleNamespace(send_message=AsyncMock()),
+    )
+
+    await gs.sync_group_roster(state, backend)
+    assert allocated == ["*", "claude-sonnet"]
+
+
+def test_sync_child_model_config_aligns_private_team_with_outer_model_group():
+    from openjiuwen.agent_teams.schema.team import TeamRole
+    from jiuwenswarm.agents.swarm.group_chat import _sync_child_model_config
+
+    outer_entry = SimpleNamespace(model_copy=lambda deep=True: SimpleNamespace(model_name="*", api_provider="intelli_router"))
+    normal_member = SimpleNamespace(role_type=TeamRole.TEAMMATE, model_name="old-model")
+    cli_member = SimpleNamespace(role_type=TeamRole.EXTERNAL_CLI, model_name="claude-sonnet")
+    child = SimpleNamespace(
+        model_pool=[SimpleNamespace(model_name="old-model")],
+        model_pool_strategy="by_model_name",
+        model_router="stale-router",
+        model_intelli_router="stale-intelli",
+        leader=SimpleNamespace(model_name="old-model"),
+        predefined_members=[normal_member, cli_member],
+    )
+    backend = SimpleNamespace(
+        is_model_group_pool=lambda: True,
+        group_chat_spec=SimpleNamespace(
+            model_pool=[outer_entry],
+            model_pool_strategy="intelli_router",
+        ),
+    )
+
+    _sync_child_model_config(child, backend)
+    assert child.model_pool_strategy == "intelli_router"
+    assert len(child.model_pool) == 1 and child.model_pool[0].model_name == "*"
+    assert child.model_router is None and child.model_intelli_router is None
+    assert child.leader.model_name == "*"
+    assert normal_member.model_name == "*"
+    assert cli_member.model_name == "claude-sonnet"
+
+
+def test_sync_child_model_config_aligns_single_model_pool_and_skips_multi_entry_pool():
+    from openjiuwen.agent_teams.schema.team import TeamRole
+    from jiuwenswarm.agents.swarm.group_chat import _sync_child_model_config
+
+    single_entry = SimpleNamespace(model_name="new-model", model_copy=lambda deep=True: SimpleNamespace(model_name="new-model"))
+    normal_member = SimpleNamespace(role_type=TeamRole.TEAMMATE, model_name="old-model")
+    cli_member = SimpleNamespace(role_type=TeamRole.EXTERNAL_CLI, model_name="claude-sonnet")
+    child = SimpleNamespace(
+        model_pool=[SimpleNamespace(model_name="old-model")],
+        model_pool_strategy="by_model_name",
+        model_router="keep-router",
+        model_intelli_router="keep-intelli",
+        leader=SimpleNamespace(model_name="old-model"),
+        predefined_members=[normal_member, cli_member],
+    )
+    single_backend = SimpleNamespace(
+        is_model_group_pool=lambda: False,
+        group_chat_spec=SimpleNamespace(
+            model_pool=[single_entry],
+            model_pool_strategy="by_model_name",
+        ),
+    )
+
+    _sync_child_model_config(child, single_backend)
+    assert child.model_pool_strategy == "by_model_name"
+    assert len(child.model_pool) == 1 and child.model_pool[0].model_name == "new-model"
+    assert child.model_router == "keep-router" and child.model_intelli_router == "keep-intelli"
+    assert child.leader.model_name == "new-model"
+    assert normal_member.model_name == "new-model"
+    assert cli_member.model_name == "claude-sonnet"
+
+    # Multi-entry non-group pool leaves child config untouched.
+    multi_backend = SimpleNamespace(
+        is_model_group_pool=lambda: False,
+        group_chat_spec=SimpleNamespace(
+            model_pool=[SimpleNamespace(model_name="m1"), SimpleNamespace(model_name="m2")],
+            model_pool_strategy="round_robin",
+        ),
+    )
+    _sync_child_model_config(child, multi_backend)
+    assert child.model_pool_strategy == "by_model_name"
+    assert child.leader.model_name == "new-model"

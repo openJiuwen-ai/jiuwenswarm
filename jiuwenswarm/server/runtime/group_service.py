@@ -1315,12 +1315,14 @@ async def sync_group_roster(state: dict, backend) -> None:
                 if not result.ok:
                     raise GroupError("MEMBER_REGISTRATION_FAILED", result.reason)
                 continue
+            is_model_group = callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool()
+            requested_model = "*" if is_model_group and "external_cli" not in raw else raw.get("model_name")
             common = dict(
                 member_name=name,
                 display_name=raw["display_name"],
                 desc=raw["desc"],
                 prompt=raw["prompt"],
-                allocation=backend.allocate_model(raw.get("model_name")),
+                allocation=backend.allocate_model(requested_model),
             )
             if "external_cli" in raw:
                 member = ExternalCliMemberSpec.model_validate(raw)

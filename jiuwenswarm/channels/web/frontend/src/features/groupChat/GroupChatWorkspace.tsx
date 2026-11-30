@@ -183,6 +183,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     if (!connected) return;
     const store = useSessionStore.getState();
     const runtime = store.ensureRuntime(groupId);
+    if (runtime.mode !== 'team') store.setMode(groupId, 'team');
     // Keep unsent choices when the workspace is remounted for another group.
     if (runtime.selectedModelSelection || runtime.selectedModelName) {
       setModelReady(true);
@@ -199,7 +200,16 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
         const selection = parseModelSelection(metadata.model_selection);
         if (selection) current.setSelectedModelSelection(groupId, selection);
         else if (metadata.model) current.setSelectedModelName(groupId, metadata.model);
-        else current.initializeDefaultModel(groupId);
+        else {
+          const defaultGroup = current.availableModelGroups.find(
+            (item) => item.enabled !== false && item.is_default && Boolean(item.model_group_id),
+          );
+          if (defaultGroup?.model_group_id) {
+            current.setSelectedModelSelection(groupId, { type: 'model_group', id: defaultGroup.model_group_id });
+          } else {
+            current.initializeDefaultModel(groupId);
+          }
+        }
       }
       setModelReady(true);
     }).catch((reason: unknown) => {
@@ -719,7 +729,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
                 aria-label={t('groupChat.mention')} title={t('groupChat.mention')} aria-expanded={mentionMenu}
                 data-testid="group-chat-mention"><AtSign size={17} /></button>
               <span className="group-chat-muted" data-testid="group-chat-send-hint">{t('groupChat.sendHint')}</span>
-              {modelReady && <ChatModelSelector sessionId={groupId} includeModelGroups={false}
+              {modelReady && <ChatModelSelector sessionId={groupId} includeModelGroups={true}
                 disabled={sending || !connected} locked={modelLocked} lockedTitle={t('groupChat.modelLocked')}
                 testIdPrefix="group-chat-model" />}
               <button type="submit" className="group-chat-send" disabled={!input.trim() || sending || !connected || !modelReady}
