@@ -385,6 +385,15 @@ def test_platform_id_uses_manifest_macos_names(monkeypatch) -> None:
     assert rea_setup._platform_id() == "macos-x64"
 
 
+def test_macos_12_is_the_minimum_supported_release(monkeypatch) -> None:
+    monkeypatch.setattr(rea_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_setup.platform, "mac_ver", lambda: ("11.7.10", (), ""))
+    assert rea_setup._macos_version_supported() is False
+
+    monkeypatch.setattr(rea_setup.platform, "mac_ver", lambda: ("12.0", (), ""))
+    assert rea_setup._macos_version_supported() is True
+
+
 def test_resolve_node_runtime_includes_bound_node_outside_search_paths(
     tmp_path: Path,
     monkeypatch,
@@ -845,6 +854,46 @@ def test_discovered_managed_component_is_uninstalled_not_needing_config() -> Non
     assert _component_state(chrome, [], {}) == "missing"
 
 
+def test_managed_component_with_unmet_dependency_is_uninstalled() -> None:
+    from jiuwenswarm.common.rea_capability import _component_state
+
+    component = {
+        "id": "jadx",
+        "install_mode": "managed",
+        "install_supported": False,
+        "available": False,
+        "status": "not_configured",
+        "inventory": {"state": "missing"},
+    }
+
+    assert _component_state(component, [], {}) == "missing"
+
+
+def test_configured_manual_component_is_available_after_user_setup() -> None:
+    from jiuwenswarm.common.rea_capability import _component_state
+
+    component = {
+        "id": "hopper",
+        "install_mode": "manual",
+        "install_supported": False,
+        "available": True,
+        "status": "configured",
+        "inventory": {"state": "configured"},
+    }
+
+    assert _component_state(component, [], {}) == "available"
+    assert _component_state(
+        {
+            **component,
+            "available": False,
+            "status": "missing",
+            "inventory": {"state": "missing"},
+        },
+        [],
+        {},
+    ) == "needs_action"
+
+
 def test_all_unavailable_components_follow_fixed_status_taxonomy() -> None:
     from jiuwenswarm.common.rea_capability import _component_state
 
@@ -870,6 +919,39 @@ def test_all_unavailable_components_follow_fixed_status_taxonomy() -> None:
     assert checked > 0
 
 
+@pytest.mark.parametrize("inventory_state", ["discovered", "partial", "cached"])
+def test_local_inventory_never_makes_component_available(
+    tmp_path: Path,
+    monkeypatch,
+    inventory_state: str,
+) -> None:
+    monkeypatch.setattr(
+        rea_setup,
+        "_component_inventory",
+        lambda *_args, **_kwargs: {
+            "state": inventory_state,
+            "detected": inventory_state == "discovered",
+            "configured": False,
+            "path": "/tmp/component",
+            "paths": ["/tmp/component"],
+            "reason": inventory_state,
+        },
+    )
+
+    enriched = rea_setup._with_component_inventory(
+        {
+            "id": "hopper",
+            "available": True,
+            "status": "available",
+        },
+        {},
+        tmp_path,
+    )
+
+    assert enriched["available"] is False
+    assert enriched["local_state"] == inventory_state
+
+
 def test_card_with_unsupported_member_cannot_be_fully_available() -> None:
     from jiuwenswarm.common.rea_capability import _card_state
 
@@ -884,6 +966,32 @@ def test_card_with_unsupported_member_cannot_be_fully_available() -> None:
         [{"id": "gdb", "state": "unsupported"}],
         platform_matches=True,
     ) == "unsupported"
+
+
+def test_capability_card_projects_manifest_open_action() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    cards, _diagnostics = build_capability_cards(
+        {"platform_id": "macos-arm64", "enhanced": []},
+        {},
+        [],
+    )
+    hopper = next(card for card in cards if card["id"] == "hopper")
+
+    assert hopper["open_component_id"] == "hopper"
+
+
+def test_available_non_prerequisite_member_makes_card_partial() -> None:
+    from jiuwenswarm.common.rea_capability import _card_state
+
+    members = [
+        {"id": "java", "state": "available", "prerequisite": True},
+        {"id": "jadx", "state": "missing"},
+        {"id": "adb", "state": "available"},
+        {"id": "apktool", "state": "missing"},
+    ]
+
+    assert _card_state(members, platform_matches=True) == "partial"
 
 
 def test_base_only_scan_skips_enhanced_probes(tmp_path: Path, monkeypatch) -> None:
@@ -1215,23 +1323,61 @@ def test_ghidra_builds_macos_native_decompiler_through_gradle(
     assert "networkTimeout=60000" in wrapper
 
 
-def test_hopper_demo_is_automatically_installable_on_macos(monkeypatch) -> None:
+def test_hopper_is_automatic_on_macos_and_linux(monkeypatch) -> None:
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
 
     hopper = rea_setup._apply_manifest_overlay({"id": "hopper"})
+    macos_plan = {
+        item["id"]: item for item in rea_setup.enhanced_component_plan(["hopper"])
+    }
 
     assert hopper["install_mode"] == "rea_setup"
     assert hopper["default_selected"] is True
     assert hopper["install_supported"] is True
+    assert hopper["assisted_setup"]["inputs"][0]["env_key"] == "HOPPER_LAUNCHER_PATH"
+    assert macos_plan["hopper"]["state"] == "planned"
+    assert macos_plan["hopper"]["auto_install"] is True
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-arm64")
+    linux_plan = {
+        item["id"]: item for item in rea_setup.enhanced_component_plan(["hopper"])
+    }
+    assert linux_plan["hopper"]["install_mode"] == "rea_setup"
+    assert linux_plan["hopper"]["state"] == "planned"
+    assert linux_plan["hopper"]["auto_install"] is True
 
 
-def test_macos_hopper_installer_downloads_verifies_and_installs_bundle(
+def test_macos_hopper_uses_native_bundle_installer(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    monkeypatch.setattr(
+        rea_setup,
+        "_install_macos_hopper",
+        lambda _workspace: {"HOPPER_LAUNCHER_PATH": "/Applications/Hopper"},
+    )
+
+    env = rea_setup._install_rea_hopper(
+        {},
+        tmp_path / "workspace",
+        None,
+        component_start=0,
+        component_end=1,
+        label="Hopper",
+    )
+
+    assert env == {"HOPPER_LAUNCHER_PATH": "/Applications/Hopper"}
+
+
+def test_macos_hopper_installer_places_signed_bundle_without_opening_it(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     home = tmp_path / "home"
     package = tmp_path / "Hopper-6.6.2-demo.dmg"
     package.write_bytes(b"dmg")
+    commands: list[list[str]] = []
     release = {
         "OS X": {
             "version": "6.6.2",
@@ -1255,6 +1401,7 @@ def test_macos_hopper_installer_downloads_verifies_and_installs_bundle(
             return json.dumps(release).encode("utf-8")
 
     def fake_run(argv, **_kwargs):
+        commands.append(list(argv))
         if argv[0] == "hdiutil" and argv[1] == "attach":
             mount = Path(argv[argv.index("-mountpoint") + 1])
             app = mount / "Hopper Disassembler.app"
@@ -1280,6 +1427,158 @@ def test_macos_hopper_installer_downloads_verifies_and_installs_bundle(
     launcher = home / "Applications" / "Hopper Disassembler.app" / "Contents" / "MacOS" / "hopper"
     assert env == {"HOPPER_LAUNCHER_PATH": str(launcher)}
     assert launcher.is_file()
+    assert all(command[0] != "open" for command in commands)
+
+
+def test_macos_hopper_verification_accepts_configured_launcher(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    launcher = tmp_path / "hopper"
+    launcher.write_text("", encoding="utf-8")
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    monkeypatch.setattr(
+        rea_setup,
+        "_rea_cli_json",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("macOS Hopper verification must not require a GUI launch")
+        ),
+    )
+
+    verification = rea_setup._verify_component(
+        "hopper",
+        None,
+        {"HOPPER_LAUNCHER_PATH": str(launcher)},
+    )
+
+    assert verification["ok"] is True
+    assert "Demo" in verification["detail"]
+
+
+def test_open_rea_component_requires_manifest_authorization(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="不支持"):
+        rea_setup.open_rea_component("ida", tmp_path / "workspace")
+
+
+def test_open_rea_component_opens_macos_app_bundle(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    launcher = (
+        tmp_path
+        / "Hopper Disassembler.app"
+        / "Contents"
+        / "MacOS"
+        / "Hopper"
+    )
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("", encoding="utf-8")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
+    monkeypatch.setattr(
+        rea_setup,
+        "_configured_component",
+        lambda *_args: (True, {"HOPPER_LAUNCHER_PATH": str(launcher)}, str(launcher)),
+    )
+    monkeypatch.setattr(
+        rea_setup,
+        "_run",
+        lambda argv, **_kwargs: (
+            commands.append(list(argv))
+            or subprocess.CompletedProcess(argv, 0, "", "")
+        ),
+    )
+
+    result = rea_setup.open_rea_component("hopper", tmp_path / "workspace")
+
+    app_bundle = tmp_path / "Hopper Disassembler.app"
+    assert result["opened"] is True
+    assert result["path"] == str(app_bundle)
+    assert commands == [["open", str(app_bundle)]]
+
+
+def test_open_rea_component_uses_manifest_discovered_launcher(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    launcher = (
+        tmp_path
+        / "Hopper Disassembler.app"
+        / "Contents"
+        / "MacOS"
+        / "Hopper"
+    )
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("", encoding="utf-8")
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
+    monkeypatch.setattr(
+        rea_setup,
+        "_configured_component",
+        lambda *_args: (False, {}, None),
+    )
+    monkeypatch.setattr(
+        rea_setup,
+        "_reuse_existing_component",
+        lambda *_args: ({"HOPPER_LAUNCHER_PATH": str(launcher)}, "installed"),
+    )
+    monkeypatch.setattr(
+        rea_setup,
+        "_run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
+    )
+
+    result = rea_setup.open_rea_component("hopper", tmp_path / "workspace")
+
+    assert result["opened"] is True
+    assert result["path"] == str(tmp_path / "Hopper Disassembler.app")
+
+
+def test_persist_detected_component_env_writes_discovered_hopper(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    launcher = (
+        tmp_path
+        / "Hopper Disassembler.app"
+        / "Contents"
+        / "MacOS"
+        / "Hopper"
+    )
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("", encoding="utf-8")
+    persisted = []
+    monkeypatch.setattr(rea_setup, "_platform_supported", lambda *_args: True)
+    monkeypatch.setattr(rea_setup, "_auto_install_supported", lambda *_args: True)
+    monkeypatch.setattr(
+        rea_setup,
+        "rea_mcp_record",
+        lambda _workspace=None: {"command": "node", "env": {}},
+    )
+    monkeypatch.setattr(
+        rea_setup,
+        "_configured_component",
+        lambda *_args: (False, {}, None),
+    )
+    monkeypatch.setattr(
+        rea_setup,
+        "_reuse_existing_component",
+        lambda *_args: ({"HOPPER_LAUNCHER_PATH": str(launcher)}, "installed"),
+    )
+    monkeypatch.setattr(
+        rea_setup,
+        "_persist_rea_env",
+        lambda path, env: persisted.append((path, env)),
+    )
+
+    result = rea_setup.persist_detected_component_env("hopper", workspace)
+
+    assert result == {"HOPPER_LAUNCHER_PATH": str(launcher)}
+    assert persisted == [
+        (workspace, {"HOPPER_LAUNCHER_PATH": str(launcher)}),
+    ]
 
 
 def test_pcap_is_automatically_installed_from_verified_macos_dmg(monkeypatch) -> None:
@@ -1290,7 +1589,9 @@ def test_pcap_is_automatically_installed_from_verified_macos_dmg(monkeypatch) ->
 
     assert pcap["install_supported"] is True
     assert pcap.get("code") != "unsupported_host"
-    assert artifact["url"].startswith("https://mirrors.tuna.tsinghua.edu.cn/")
+    assert artifact["url"].startswith("https://mirrors.aliyun.com/")
+    assert any("mirror.nju.edu.cn" in url for url in artifact["fallback_urls"])
+    assert any("mirrors.tuna.tsinghua.edu.cn" in url for url in artifact["fallback_urls"])
     assert artifact["archive_type"] == "dmg"
     assert artifact["sha256"] == (
         "10bd54ccdc3f40457f6a1f0c517bc93703fcb327c4cd4b93002e7a623dacbf38"
@@ -1440,6 +1741,55 @@ def test_install_writes_pinned_mcp_record(tmp_path: Path, monkeypatch) -> None:
     refreshed = rea_setup.scan_rea_setup(workspace)
     assert refreshed["base"][2]["ok"] is True
     assert refreshed["base"][2]["tool_count"] == 229
+
+
+def test_macos_base_install_defers_frida_to_enhanced_capability(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    runtime = _runtime(tmp_path)
+    workspace = tmp_path / "workspace"
+    npx_envs: list[dict[str, str] | None] = []
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    monkeypatch.setattr(rea_setup, "_macos_version_supported", lambda: True)
+    monkeypatch.setattr(rea_setup, "ensure_node_runtime", lambda *_args: runtime)
+
+    def fake_npx(*_args, **kwargs):
+        npx_envs.append(kwargs.get("extra_env"))
+        return subprocess.CompletedProcess([], 0, "6.8.0\n", "")
+
+    monkeypatch.setattr(rea_setup, "_npx_command", fake_npx)
+    monkeypatch.setattr(rea_setup, "scan_rea_setup", lambda _workspace=None: {"ready": True})
+    monkeypatch.setattr(
+        rea_setup,
+        "_install_rea_macos_frida_prebuild",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("base install must not install Frida")
+        ),
+    )
+
+    result = rea_setup.install_rea_base(workspace)
+
+    assert result == {"ready": True, "enhanced_install_results": []}
+    assert npx_envs == [{"npm_config_ignore_scripts": "true"}]
+
+
+def test_old_macos_fails_base_install_before_writing(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    monkeypatch.setattr(rea_setup, "_macos_version_supported", lambda: False)
+    workspace = tmp_path / "workspace"
+
+    try:
+        rea_setup.install_rea_base(workspace)
+    except RuntimeError as exc:
+        assert "macOS 12" in str(exc)
+    else:
+        raise AssertionError("macOS versions below 12 must be rejected")
+
+    assert not (workspace / "mcp" / "state.json").exists()
 
 
 def test_cancelled_base_install_stops_before_writing(tmp_path: Path, monkeypatch) -> None:
@@ -1817,6 +2167,7 @@ def test_enhanced_plan_is_os_aware_and_lists_manual_and_unsupported(monkeypatch)
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
     macos = {item["id"]: item for item in rea_setup.enhanced_component_plan()}
     assert macos["hopper"]["state"] == "planned"
+    assert macos["hopper"]["auto_install"] is True
     assert macos["pcap"]["state"] == "planned"
     assert macos["ida"]["state"] == "needs_action"
     assert macos["kuna"]["state"] == "planned"
@@ -1829,6 +2180,7 @@ def test_enhanced_plan_is_os_aware_and_lists_manual_and_unsupported(monkeypatch)
     assert linux_arm["java"]["state"] == "planned"
     assert linux_arm["ghidra"]["state"] == "planned"
     assert linux_arm["hopper"]["state"] == "planned"
+    assert linux_arm["hopper"]["auto_install"] is True
     assert linux_arm["jadx"]["state"] == "unsupported"
     assert linux_arm["adb"]["state"] == "unsupported"
     assert linux_arm["apktool"]["state"] == "unsupported"
@@ -3085,6 +3437,7 @@ def test_hopper_verification_uses_scoped_doctor_check(
 ) -> None:
     runtime = _runtime(tmp_path)
     launcher = str(tmp_path / "hopper")
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-x64")
     monkeypatch.setattr(
         rea_setup,
         "_rea_cli_json",
