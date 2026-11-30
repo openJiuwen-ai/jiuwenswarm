@@ -299,8 +299,6 @@ def session_owner_identity(session_id: str) -> Any | None:
     request contextvar to read. The session metadata written when the user
     started the Team keeps the owner identity.
     """
-    from jiuwenswarm.enterprise.team.control_store import OwnerIdentity
-
     sid = str(session_id or "").strip()
     if not sid:
         return None
@@ -318,12 +316,17 @@ def session_owner_identity(session_id: str) -> Any | None:
         channel_metadata.get("routing") if isinstance(channel_metadata, dict) else {}
     ) or {}
     # Reuse the central helper so group_id/bot_id fall back to the channel
-    # metadata top level when routing is absent (issue #110).
+    # metadata top level when routing is absent (issue #110). Pass the session
+    # metadata top-level user_id explicitly so the owner is still resolved when
+    # channel_metadata carries no user_id (e.g. TUI-created sessions); this
+    # keeps the dual-level fallback in sync with interface_deep cron lookup
+    # (CR-11166-01).
     from jiuwenswarm.enterprise.team.handlers import owner_from_metadata
 
     candidate = owner_from_metadata(
         channel_metadata if isinstance(channel_metadata, dict) else {},
         routing,
+        user_id=metadata.get("user_id"),
     )
     return candidate if candidate.user_id else None
 

@@ -1159,14 +1159,24 @@ class TeamQuotaService(TeamQuotaPolicyStore):
                                 limit=int(org_limit),
                                 default=int(org_default),
                             )
-                    elif kind == KIND_TEAM_CREATE and gid and int(org_limit) <= 0:
-                        # Only warn when gid is non-empty but the org cap is
-                        # configured as "no limit" (Z=0): that is the issue-110
-                        # silent-skip signal. An empty gid is the personal-edition
-                        # by-design path and stays quiet.
+                    elif kind == KIND_TEAM_CREATE and int(org_limit) > 0 and not gid:
+                        # An org cap is configured (org_limit>0) but the group
+                        # identity is missing, so the org-team quota check is
+                        # silently skipped. This is the issue #110 silent-skip
+                        # signal (identity resolution dropped the group scope);
+                        # surface it so the skip is observable.
                         logger.warning(
-                            "[TeamQuota] org check skipped: gid=%r org_limit=%r identity=%s",
-                            gid, org_limit, identity.as_dict(),
+                            "[TeamQuota] org check skipped: org_limit=%r gid=%r identity=%s",
+                            org_limit, gid, identity.as_dict(),
+                        )
+                    elif kind == KIND_TEAM_CREATE and gid and int(org_limit) <= 0:
+                        # No org-level cap configured: the org check is
+                        # intentionally not enforced. Debug-level for
+                        # observability without per-request WARNING noise.
+                        logger.debug(
+                            "[TeamQuota] org check not enforced (no org limit): "
+                            "gid=%r org_limit=%r",
+                            gid, org_limit,
                         )
                     conn.execute(
                         "INSERT OR IGNORE INTO team_quota_account "
@@ -1470,14 +1480,24 @@ class TeamQuotaService(TeamQuotaPolicyStore):
                                 limit=int(org_limit),
                                 default=int(org_default),
                             )
-                    elif kind == KIND_TEAM_CREATE and gid and int(org_limit) <= 0:
-                        # Only warn when gid is non-empty but the org cap is
-                        # configured as "no limit" (Z=0): that is the issue-110
-                        # silent-skip signal. An empty gid is the personal-edition
-                        # by-design path and stays quiet.
+                    elif kind == KIND_TEAM_CREATE and int(org_limit) > 0 and not gid:
+                        # An org cap is configured (org_limit>0) but the group
+                        # identity is missing, so the org-team quota check is
+                        # silently skipped. This is the issue #110 silent-skip
+                        # signal (identity resolution dropped the group scope);
+                        # surface it so the skip is observable.
                         logger.warning(
-                            "[TeamQuota] org check skipped: gid=%r org_limit=%r identity=%s",
-                            gid, org_limit, identity.as_dict(),
+                            "[TeamQuota] org check skipped: org_limit=%r gid=%r identity=%s",
+                            org_limit, gid, identity.as_dict(),
+                        )
+                    elif kind == KIND_TEAM_CREATE and gid and int(org_limit) <= 0:
+                        # No org-level cap configured: the org check is
+                        # intentionally not enforced. Debug-level for
+                        # observability without per-request WARNING noise.
+                        logger.debug(
+                            "[TeamQuota] org check not enforced (no org limit): "
+                            "gid=%r org_limit=%r",
+                            gid, org_limit,
                         )
                     await conn.execute(
                         text(

@@ -124,6 +124,87 @@ def test_owner_from_metadata_falls_back_to_top_level():
     assert identity.bot_id == "bot"
 
 
+def test_owner_from_metadata_user_id_override_wins_over_channel_metadata():
+    """Session metadata top-level user_id wins when channel_metadata lacks it (CR-11166-01).
+
+    The session rebuild paths pass the session metadata top-level ``user_id``
+    explicitly; on sessions whose ``channel_metadata`` carries no ``user_id``
+    (e.g. TUI-created sessions) the owner is still resolved instead of being
+    silently dropped, keeping the dual-level fallback in sync with
+    ``interface_deep`` cron owner lookup.
+    """
+    # channel_metadata has cwd/project_dir but no user_id, mirroring the TUI path.
+    channel_metadata = {"cwd": "/tmp", "group_id": "grp", "bot_id": "bot"}
+    identity = handlers.owner_from_metadata(
+        channel_metadata,
+        {},
+        user_id="u-session-owner",
+    )
+    assert identity.user_id == "u-session-owner"
+    assert identity.group_id == "grp"
+    assert identity.bot_id == "bot"
+
+    # Explicit user_id takes priority over channel_metadata.user_id too.
+    identity = handlers.owner_from_metadata(
+        {"user_id": "u-channel"},
+        {},
+        user_id="u-session-owner",
+    )
+    assert identity.user_id == "u-session-owner"
+
+
+def test_owner_from_metadata_normalizes_list_typed_routing_fields():
+    """List-typed routing fields take their first element (tenant identity contract).
+
+    Without ``normalize_routing_identity`` a list-typed ``group_id`` would stringify
+    to ``"['g1']"`` and split the owner scope from the tenant key; this mirrors the
+    contract used by ``tenant_identity.extract_triple``.
+    """
+    identity = handlers.owner_from_metadata(
+        {"group_id": ["g1", "g2"], "bot_id": ["b1"]},
+        {},
+    )
+    assert identity.group_id == "g1"
+    assert identity.bot_id == "b1"
+
+
+def test_owner_from_metadata_falls_back_to_metadata_query_bag():
+    """Routing fields carried in ``metadata['query']`` are recovered (issue #110).
+
+    The Web HTTP entry puts X-Group/Bot/User into the query bag; when E2A drops
+    ``metadata.routing`` the org-team quota check must still resolve the group
+    scope from the query bag, matching ``tenant_identity.extract_triple``.
+    """
+    identity = handlers.owner_from_metadata(
+        {"query": {"user_id": "u-owner", "group_id": "grp", "bot_id": "bot"}},
+        {},
+    )
+    assert identity.user_id == "u-owner"
+    assert identity.group_id == "grp"
+    assert identity.bot_id == "bot"
+
+
+def test_request_identity_reads_query_bag_when_routing_absent():
+    """``request_identity`` recovers the group scope from ``metadata['query']`` (issue #110).
+
+    When ``metadata.routing`` is absent but the Web HTTP entry left the routing
+    fields in the query bag, the org-team quota check must not be silently
+    skipped because ``group_id`` resolved empty.
+    """
+    req = AgentRequest(
+        request_id="req-1",
+        channel_id="web",
+        session_id=None,
+        req_method=ReqMethod.TEAM_CREATE,
+        params={},
+        metadata={"user_id": "u-owner", "query": {"group_id": "grp", "bot_id": "bot"}},
+    )
+    identity = handlers.request_identity(req)
+    assert identity.user_id == "u-owner"
+    assert identity.group_id == "grp"
+    assert identity.bot_id == "bot"
+
+
 @pytest.mark.asyncio
 async def test_team_get_by_session_for_owner(store, entity):
     ok, payload = await _call(handlers.handle_team_get, _request(ReqMethod.TEAM_GET, OWNER, {}, session_id="sess-1"))
