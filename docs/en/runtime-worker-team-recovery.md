@@ -17,6 +17,8 @@ Persisted busy/running rows remain unchanged historical evidence, not proof of l
 
 While a Team is preparing without a monitor, `runtime_available` stays null. For the current turn's `WORKER_CLOSED` / `WORKER_UNSTABLE`, or an explicitly unavailable runtime during history restoration, Web closes the foreground and leader streams, freezes running tasks and stops member activity indicators. Persisted statuses and completed results remain intact. An older request error or a snapshot predating a new turn cannot stop that new turn. A normally paused Team remains resumable, and a successful resume restores task and member presentation.
 
+Member reconciliation handles an explicit `runtime_available=false` before rejecting a `db`/`empty` source or an empty roster. A local send records its request ID before `processing_status` acknowledgement. A request-less or differently attributed Worker error cannot settle an active request; that request's own error is still handled. Untracked historical presentation can still settle, and snapshot settlement checks the `turnRevision` captured when the probe started.
+
 When the replacement Worker has no old Agent, `chat.interrupt_result` echoes the requested `intent` with `has_active_task=false`, `work_stopped=true`, `resumable=false` and `outcome=already_idle`. This confirms that no old task is executing; it does not claim Team recovery.
 
 A resume acknowledgement restores running presentation only when `has_active_task=true`. With no active task, Web closes the old streams and keeps historical running tasks frozen.

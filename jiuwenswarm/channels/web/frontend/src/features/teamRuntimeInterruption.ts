@@ -6,8 +6,8 @@ import { captureTeamConnectionPresentation } from './teamConnectionPresentation'
 export function freezeTeamExecutionPresentation(sessionId: string): void {
   const store = useSessionStore.getState();
   const runtime = store.getRuntime(sessionId);
-  if (runtime?.mode !== 'team') return;
   store.freezeRunningTeamTasks(sessionId);
+  if (runtime?.mode !== 'team') return;
   store.setTeamConnectionPresentation(
     sessionId,
     captureTeamConnectionPresentation(runtime.mode, runtime.teamMembers),

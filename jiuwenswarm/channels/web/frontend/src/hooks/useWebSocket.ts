@@ -1082,7 +1082,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // 标记本地 sendMessage 刚发起但后端尚未确认 processing_status=true 的 session。
   // 用于区分"旧任务被打断的 false"和"任务正常结束的 false"——前者应跳过自动排空，
   // 因为新任务即将由后端启动（会紧跟一条 processing_status=true）。
-  const localSendPendingRef = useRef<Set<string>>(new Set());
+  const localSendPendingRef = useRef<Map<string, string | undefined>>(new Map());
   // sendMessage 登记的乐观 user 气泡（request_id -> 气泡）。乐观气泡只能盖浏览器钟，
   // 与执行机钟有偏差时，本轮首个输出事件会按时间戳排到用户消息之前（「任务用时」行
   // 插到时间线顶部）。runtime.accepted 由执行机在产出任何输出事件之前盖章，到达时
@@ -1428,6 +1428,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         teamMemberSnapshotRequestRef.current.get(sessionId) !== requestState ||
         requestState.revision !== 0
       ) return;
+      if (response?.runtime_available === false) {
+        settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
+        return;
+      }
       if (response?.members_source !== 'live') return;
       if (!Array.isArray(response?.members)) return;
       // 旧后端不带 departed_members；新后端在队友全部离队时 members 为空，靠它收敛。
@@ -1500,10 +1504,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       useSessionStore.getState().setTeamMembers(sessionId, members);
       for (const member of departedMembers) {
         useSessionStore.getState().rememberDepartedTeamMember(sessionId, member);
-      }
-      if (response.runtime_available === false) {
-        settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
-        return;
       }
       if (changedMemberIds.size === 0) {
         useSessionStore.getState().clearTeamConnectionPresentation(sessionId);
@@ -2348,7 +2348,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       useChatStore.getState().clearInterruptSettled(sessionId);
       // 标记本地发起的发送，用于 processing_status 处理器区分"旧任务被打断"
       // 和"任务正常结束"——前者跳过自动排空
-      localSendPendingRef.current.add(sessionId);
+      localSendPendingRef.current.set(sessionId, undefined);
 
       // 正常调用接口
       const workContext = getSessionWorkContext(sessionId);
@@ -2518,6 +2518,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
+            localSendPendingRef.current.set(sessionId, requestId);
             useChatStore.getState().updateMessage(sessionId, userMessageId, { inputRequestId: requestId });
             const registry = optimisticUserBubblesRef.current;
             // 兜底清理：accepted 丢失（发送失败/断连）时登记项不会被消费，限制驻留规模
@@ -5357,6 +5358,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
+        const workerUnavailable = payload.code === 'WORKER_CLOSED' || payload.code === 'WORKER_UNSTABLE';
+        const localSendPending = localSendPendingRef.current.has(sessionId);
+        const currentRequestId = localSendPending
+          ? localSendPendingRef.current.get(sessionId)
+          : processingRequestIdsRef.current.get(sessionId);
+        const errorRequestId = getPayloadRequestId(payload);
+        // An unattributed or older Worker error cannot own a newer Team turn.
+        // A local send has already advanced the turn before processing_status arrives.
+        if (
+          workerUnavailable && useSessionStore.getState().getRuntime(sessionId)?.mode === 'team' &&
+          ((localSendPending && !currentRequestId) ||
+            (currentRequestId && currentRequestId !== errorRequestId))
+        ) return;
         if (pendingAgentGroupBindingRef.current.has(sessionId)) {
           void reconcileAgentGroupBinding(sessionId);
         }
@@ -5412,12 +5426,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         )) {
           return;
         }
-        const workerUnavailable = payload.code === 'WORKER_CLOSED' || payload.code === 'WORKER_UNSTABLE';
-        const currentRequestId = processingRequestIdsRef.current.get(sessionId);
-        const errorRequestId = getPayloadRequestId(payload);
         if (
           workerUnavailable &&
-          (!currentRequestId || !errorRequestId || currentRequestId === errorRequestId) &&
+          currentRequestId === errorRequestId &&
           settleUnavailableTeamRuntime(sessionId)
         ) {
           localSendPendingRef.current.delete(sessionId);
