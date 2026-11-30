@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import socket
 import ssl
 import sys
 import threading
@@ -33,6 +35,9 @@ class _TlsHTTPServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], handler: Callable[..., Any], context: ssl.SSLContext) -> None:
         super().__init__(address, handler)
         self.ssl_context = context
+        self._connections: set[ssl.SSLSocket] = set()
+        self._connections_lock = threading.Lock()
+        self._closed = False
 
     def finish_request(self, request: Any, client_address: Any) -> None:
         request.settimeout(_HANDSHAKE_TIMEOUT_SECONDS)
@@ -41,11 +46,29 @@ class _TlsHTTPServer(ThreadingHTTPServer):
         except OSError as exc:
             logger.debug("[office-addins] TLS handshake with %s failed: %s", client_address, exc)
             return
+        with self._connections_lock:
+            if self._closed:
+                # Its handshake ended after the listener closed: it would serve a pane of a removed add-in.
+                tls_request.close()
+                return
+            self._connections.add(tls_request)
         try:
             tls_request.settimeout(None)
             super().finish_request(tls_request, client_address)
         finally:
+            with self._connections_lock:
+                self._connections.discard(tls_request)
             tls_request.close()
+
+    def server_close(self) -> None:
+        """Also ends the connections still open, so the panes they serve go offline."""
+        super().server_close()
+        with self._connections_lock:
+            self._closed = True
+            for connection in self._connections:
+                # Shutdown, not close: it wakes the request thread blocked reading this socket.
+                with contextlib.suppress(OSError):
+                    connection.shutdown(socket.SHUT_RDWR)
 
 
 class TlsListener:
