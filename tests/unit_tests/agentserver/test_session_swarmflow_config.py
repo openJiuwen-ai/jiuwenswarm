@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -237,67 +237,138 @@ def test_normalize_swarmflow_invalid_numeric_keys_absent() -> None:
     assert out == {"allowed": True}
 
 
+# ---------------------------------------------------------------------------
+# 集群策略来源：resolve_enterprise_swarmflow（team_swarmflow_policy）
+# ---------------------------------------------------------------------------
+
+
+def _fake_swarmflow_request() -> SimpleNamespace:
+    return SimpleNamespace(
+        metadata={"user_id": "u1", "routing": {"group_id": "g1", "bot_id": "b1"}},
+        params={},
+    )
+
+
 @pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_first_non_empty(monkeypatch) -> None:
-    rows = [
-        {"template_id": "a", "swarmflow": None},
-        {"template_id": "b", "swarmflow": json.dumps(_POLICY_FULL)},
-    ]
+async def test_resolve_enterprise_swarmflow_normalizes_store_payload(monkeypatch) -> None:
+    """命中策略经 _normalize_swarmflow 归一化：非法数值键删除，bool 保留。"""
+    from types import SimpleNamespace as _NS
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
     seen: dict = {}
 
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        seen["table"] = table
-        seen["filters"] = filters
-        return rows
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": True, "max_workflows": 0, "swarmflow_budget": 500}
 
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    result = await db_queries.fetch_expert_package_swarmflow(["a", "b"])
-    assert result["allowed"] is True
-    assert result["swarmflow_budget"] == 1000
-    assert seen["table"] == "expert_package_template"
-    assert seen["filters"]["template_id"] == ["a", "b"]
-    assert seen["filters"]["enabled"] is True
-
-
-@pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_follows_ref_order(monkeypatch) -> None:
-    """命中顺序跟随入参引用顺序,与存储层返回顺序无关。"""
-    policy_a = {"allowed": False, "max_workflows": 1}
-    policy_b = {"allowed": True, "max_workflows": 9}
-    rows = [
-        {"template_id": "b", "swarmflow": json.dumps(policy_b)},
-        {"template_id": "a", "swarmflow": json.dumps(policy_a)},
-    ]
-
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        return rows
-
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    result = await db_queries.fetch_expert_package_swarmflow(["a", "b"])
-    assert result == {"allowed": False, "max_workflows": 1}
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    result = await swarmflow_policy.resolve_enterprise_swarmflow(_fake_swarmflow_request())
+    assert result == {"allowed": True, "swarmflow_budget": 500}
+    ident = seen["identity"]
+    assert (ident.user_id, ident.group_id, ident.bot_id) == ("u1", "g1", "b1")
 
 
 @pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_skips_bad_json(monkeypatch) -> None:
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        return [{"swarmflow": "not-json"}]
+async def test_resolve_enterprise_swarmflow_no_policy_returns_none(monkeypatch) -> None:
+    from jiuwenswarm.enterprise.team import swarmflow_policy
 
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    assert await db_queries.fetch_expert_package_swarmflow(["a"]) is None
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            return None
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    assert await swarmflow_policy.resolve_enterprise_swarmflow(None) is None
 
 
 @pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_empty_ids_skips_query(monkeypatch) -> None:
-    called = False
+async def test_resolve_enterprise_swarmflow_without_request_uses_empty_identity(
+    monkeypatch,
+) -> None:
+    """无请求上下文（透传调用）时空身份只命中无条件策略。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
 
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        nonlocal called
-        called = True
-        return []
+    seen: dict = {}
 
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    assert await db_queries.fetch_expert_package_swarmflow([]) is None
-    assert called is False
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": False}
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    result = await swarmflow_policy.resolve_enterprise_swarmflow(None)
+    assert result == {"allowed": False}
+    assert (seen["identity"].user_id, seen["identity"].group_id, seen["identity"].bot_id) == (
+        "",
+        "",
+        "",
+    )
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_request_identity_error_propagates(
+    monkeypatch,
+) -> None:
+    """身份解析异常上抛（loader fail-closed），不得静默退化为空身份跳过条件门禁。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    class _BrokenRequest:
+        metadata = {"user_id": "u1"}
+
+        @property
+        def params(self):
+            raise RuntimeError("malformed request wrapper")
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            raise AssertionError("must not resolve with a degraded identity")
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    with pytest.raises(RuntimeError, match="malformed request wrapper"):
+        await swarmflow_policy.resolve_enterprise_swarmflow(_BrokenRequest())
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_string_payload_parsed(monkeypatch) -> None:
+    """字符串载荷先 JSON 解析再归一化（深度防御）。"""
+    import json as _json
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            return _json.dumps({"allowed": False}, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    result = await swarmflow_policy.resolve_enterprise_swarmflow(None)
+    assert result == {"allowed": False}
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_non_dict_payload_fails_closed(monkeypatch) -> None:
+    """载荷不是 dict（如整行记录）时上抛走 fail-closed，不得静默按未配置放行。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            return ["not", "a", "dict"]
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    with pytest.raises(ValueError, match="must be an object"):
+        await swarmflow_policy.resolve_enterprise_swarmflow(None)
 
 
 # ---------------------------------------------------------------------------
