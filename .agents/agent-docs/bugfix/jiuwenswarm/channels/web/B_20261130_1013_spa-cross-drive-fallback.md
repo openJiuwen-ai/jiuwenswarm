@@ -92,9 +92,20 @@ files:
   historyPatch 覆盖为 !10548 不采纳的 Nice-to-Have、开关锁死语义为用户
   三审定稿），与本修复无关，维持 develop 裁决。
 
+> 移植注记（2026-11-30）：本修复已 cherry-pick 到 dev_1130 线（提交
+> `6942402ee2`，索引修正 `8bf3ee54ce`）。上述"回退语义 + 分叉契约"在
+> dev_1130b 与 dev_1130 两条 0.2.10 工作线上同时生效；两线 app_web.py
+> 其余区域各自演进（存在 271 行周边差异），develop 同步触及 `send_head`
+> 时须与两条线分别核对。
+
 ## 回归证据与适用范围
 
 修复提交 `04a87af5b7`（2026-11-30，分支 `dev_1130b`，关联 issue #3764）。
+
+- dev_1130 线移植提交：`6942402ee2`（同内容 cherry-pick，上下文与
+  dev_1130b 一致故干净落位）；INDEX 修正 `8bf3ee54ce`；E2E 在 dev_1130
+  复跑 8/8（跨盘符回退 200、普通路由不变、NUL 400），目标用例 19/19、
+  web 通道 347 passed。
 
 - 新增 `test_send_head_cross_drive_path_falls_back_to_spa`（Windows-only，
   tmp 盘 + `/D:/x` 构造真实锚点差异）：断言 `handler.path` 被改写为
