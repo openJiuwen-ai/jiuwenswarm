@@ -2383,6 +2383,33 @@ function AppContent({
         useSessionStore.getState().freezeRunningTeamTasks(targetSessionId);
         session.is_processing = false;
       }
+      const runtime = useChatStore.getState().getRuntime(targetSessionId);
+      // Cursor recovery still owns the wire order while recovery_pending=true.
+      // Preserve the one-shot reconnect allowance until a non-pending snapshot;
+      // a response without an activity field must not consume it either.
+      const hasProcessingSnapshot = typeof session.is_processing === 'boolean';
+      const allowDowngrade = hasProcessingSnapshot && response.runtime?.recovery_pending !== true
+        ? metadataDowngradeAllowedRef.current.delete(targetSessionId)
+        : false;
+      let interruptSettled = runtime?.interruptSettledEpoch != null;
+      // A Goal terminal (and pause/cancel) is authoritative for this turn, but
+      // Gateway metadata can remain busy until its stream bookkeeping retires.
+      // Filter that stale snapshot before either session store sees it; otherwise
+      // the sidebar spinner can relight even when the chat runtime stays idle.
+      if (
+        session.is_processing === true
+        && !recoveringExecution
+        && snapshotMatchesCurrentTurn
+        && !maySnapshotRelightProcessing(true, interruptSettled, allowDowngrade)
+      ) {
+        session.is_processing = false;
+        if (session.status === 'processing') session.status = 'idle';
+      } else if (session.is_processing === true && interruptSettled && allowDowngrade) {
+        // The first snapshot after a reconnect is allowed to restore genuine
+        // work. End the old settle window so later recovery echoes stay valid.
+        useChatStore.getState().clearInterruptSettled(targetSessionId);
+        interruptSettled = false;
+      }
       upsertSessionMetadata(session, { setCurrent: sessionIdRef.current === targetSessionId });
       useWorkspaceStore.getState().upsertSession(session);
       // is_processing 由 Gateway 在 session.get_metadata 响应入队前读取当前
@@ -2393,14 +2420,11 @@ function AppContent({
       // 企业版 cron 执行态走 /sessions/{id}/live，不写进 web channel 的 busy 表，
       // metadata 常误报 false。乐观宽限期内挡住误报；权威 idle / 宽限过期必须放行。
       if (typeof session.is_processing === 'boolean' && !recoveryPending) {
-        const runtime = useChatStore.getState().getRuntime(targetSessionId);
         const localProcessing = runtime?.isProcessing ?? false;
         const locallyBusy = runtime?.foregroundIsProcessing === true;
-        const interruptSettled = runtime?.interruptSettledEpoch != null;
         const trackedLastRun = Object.values(useCronStore.getState().lastRunSessionId).includes(
           targetSessionId,
         );
-        const allowDowngrade = metadataDowngradeAllowedRef.current.delete(targetSessionId);
         // The cursor recovery owns settlement while it can still replay the terminal output.
         const mayDowngrade = allowDowngrade && !recoveringExecution && snapshotMatchesCurrentTurn;
         if (
@@ -4746,6 +4770,9 @@ function AppContent({
       // 必须放在上面 ensureRuntime 默认 setProcessing(false) 之后，否则会被盖掉。
       // mark 开启宽限期：挡住紧随其后的 metadata 误报，超时后仍放行以免永久卡住。
       if (seedUserMessage?.trim()) {
+        // An immediate cron run is a new execution. Do not let a settle barrier
+        // retained from the previous Goal rewrite its busy metadata to idle.
+        useChatStore.getState().clearInterruptSettled(targetSessionId);
         markCronOptimisticProcessing(targetSessionId);
         setProcessing(targetSessionId, true);
       }
