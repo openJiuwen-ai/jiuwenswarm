@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import inspect
 import json
 import os
 import sys
@@ -28,6 +29,7 @@ from agent_gateway.channel_manager.web.app_web_handlers import (
     _validate_wechat_numeric_params,
 )
 from agent_gateway.channel_manager.web.web_connect import WebChannel
+from agent_gateway.cron import scheduler as cron_scheduler_module
 from agent_gateway.cron.scheduler import CronSchedulerService
 from agent_gateway.heartbeat import HeartbeatServiceUnavailableError
 from agent_gateway.runtime.cron import factory as _cron_factory_module
@@ -701,9 +703,17 @@ def _previous_run_active_guard_available() -> bool:
     this repo only through the ``pyproject.toml`` pin rev. While the pin still
     points at a pre-guard rev these regressions would fail deterministically
     on a bare checkout, so they are skipped until the pin moves (fail-closed:
-    a partially landed guard still fails the assertions below).
+    a partially landed guard still fails the assertions below). The companion
+    PR may land the guard under a different private name, so the gate also
+    accepts the observable rejection reason instead of keying on one symbol.
     """
-    return hasattr(CronSchedulerService, "_find_active_run")
+    if hasattr(CronSchedulerService, "_find_active_run"):
+        return True
+    try:
+        scheduler_source = inspect.getsource(cron_scheduler_module)
+    except (OSError, TypeError):
+        return False
+    return "previous_run_active" in scheduler_source
 
 
 _JW77_GUARD_SKIP = pytest.mark.skipif(

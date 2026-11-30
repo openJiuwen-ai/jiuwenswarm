@@ -975,7 +975,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     const job = confirmState.job;
     try {
       const result = await webRequest<{
-        accepted: boolean;
+        accepted?: boolean;
         run_id: string;
         session_id?: string;
         awaiting_approval?: boolean;

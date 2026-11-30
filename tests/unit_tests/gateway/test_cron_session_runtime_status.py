@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -179,14 +180,17 @@ class _AgentClient:
 async def _harness_factory_fixture(tmp_path):
     harnesses = []
 
-    async def create(mode="agent", user_id="alice", timeout_seconds=None, configured=True):
+    async def create(
+        mode="agent", user_id="alice", timeout_seconds=None, configured=True,
+        channel_cls=_TestWebChannel,
+    ):
         store = CronJobStore(path=tmp_path / f"jobs-{len(harnesses)}.json")
         client = _AgentClient()
         handler = _TestMessageHandler(client, session_login_bindings=NullSessionLoginBindings())
         scheduler = _TestScheduler(store=store, agent_client=client, message_handler=handler)
         controller = CronController(store=store, scheduler=scheduler)
         handler.set_cron_controller(controller)
-        channel = _TestWebChannel(WebChannelConfig(), RobotMessageRouter(), agent_client=client)
+        channel = channel_cls(WebChannelConfig(), RobotMessageRouter(), agent_client=client)
         _register_web_handlers(WebHandlersBindParams(
             channel=channel, agent_client=client, cron_controller=controller if configured else None,
         ))
@@ -529,9 +533,17 @@ def _previous_run_active_guard_available() -> bool:
     through the ``pyproject.toml`` pin rev; while the pin still points at a
     pre-guard rev these regressions would fail deterministically on a bare
     checkout. Skipped fail-closed: a partially landed guard still fails the
-    assertions below.
+    assertions below. The companion PR may land the guard under a different
+    private name, so the gate also accepts the observable rejection reason
+    instead of keying on one symbol.
     """
-    return hasattr(CronSchedulerService, "_find_active_run")
+    if hasattr(CronSchedulerService, "_find_active_run"):
+        return True
+    try:
+        scheduler_source = inspect.getsource(cron_scheduler_module)
+    except (OSError, TypeError):
+        return False
+    return "previous_run_active" in scheduler_source
 
 
 _JW77_GUARD_SKIP = pytest.mark.skipif(
@@ -552,8 +564,7 @@ async def test_run_now_rejected_while_previous_run_active(harness_factory, mode)
     finishes, run_now is accepted again (guard blocks parallelism, not
     consecutive manual triggers).
     """
-    harness = await harness_factory(mode=mode)
-    harness.channel.__class__ = _RunNowWebChannel
+    harness = await harness_factory(mode=mode, channel_cls=_RunNowWebChannel)
     run_id = await _start(harness)
     active_sid = harness.scheduler.state(run_id).exec_session_id
     created_before = [
@@ -615,8 +626,7 @@ async def test_concurrent_run_now_starts_only_one_run(harness_factory, monkeypat
     a session each (the second run state also overwrites the first because
     run ids are second-granular).
     """
-    harness = await harness_factory()
-    harness.channel.__class__ = _RunNowWebChannel
+    harness = await harness_factory(channel_cls=_RunNowWebChannel)
     allocate = harness.scheduler._allocate_execution_session
     entered = asyncio.Event()
     gate = asyncio.Event()

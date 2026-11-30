@@ -841,6 +841,8 @@ async function _handleRun(ctx: CommandContext, parts: string[]): Promise<void> {
     const payload = await ctx.request("cron.job.run_now", { id: jobId }) as {
       accepted?: boolean;
       run_id: string;
+      // Kept for the future multi-reason mapping (heartbeat-style); the current
+      // guard only emits previous_run_active and the fixed copy below covers it.
       reason?: string;
     };
     if (payload.accepted === false) {
