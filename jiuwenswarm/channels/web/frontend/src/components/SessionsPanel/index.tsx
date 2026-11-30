@@ -462,6 +462,15 @@ export function SessionsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t, workMode]);
 
+  // 登录态或账号切换后，列表里可能还留着上一个账号的会话，重新拉一次。
+  useEffect(() => {
+    const handler = () => {
+      void loadSessions();
+    };
+    window.addEventListener('jiuwen:sessions-refresh', handler);
+    return () => window.removeEventListener('jiuwen:sessions-refresh', handler);
+  }, [loadSessions]);
+
   // 聊天处理完成后刷新会话列表，拾取自动生成的标题
   const prevProcessingRef = useRef(false);
   useEffect(() => {
