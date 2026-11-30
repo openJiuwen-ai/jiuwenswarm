@@ -4976,6 +4976,8 @@
     "confirm": {
       "deleteTitle": "删除专家「{{name}}」？",
       "deleteMessage": "确定要删除专家「{{name}}」吗？此操作不可恢复。",
+      "uninstallTitle": "卸载专家「{{name}}」？",
+      "uninstallMessage": "确定要卸载专家「{{name}}」吗？卸载后可重新安装。",
       "uninstallGroupTitle": "卸载专家团「{{name}}」？",
       "uninstallGroupMessage": "确定要卸载专家团「{{name}}」吗？"
     },
