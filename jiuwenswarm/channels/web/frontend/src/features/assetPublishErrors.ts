@@ -10,6 +10,7 @@ const SAFE_FAILURE_KEYS = {
   INVALID_AGENT_MCP: 'invalidAgentMcp',
   INVALID_PACKAGE: 'invalidPackage',
   APP_INVALID_ENTRY: 'appInvalidEntry',
+  APP_ENTRY_HEAD_TOO_LARGE: 'appEntryHeadTooLarge',
   APP_CONVERT_REQUIRED: 'appConvertRequired',
   APP_VERSION_MISMATCH: 'appVersionMismatch',
   FILE_TOO_LARGE: 'fileTooLarge',
