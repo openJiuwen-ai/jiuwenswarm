@@ -3464,10 +3464,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         # 内嵌 NUL 必须在 resolve() 之前显式拦截：POSIX 上 Path.resolve() 会抛
         # ValueError，但 Windows 上各 Python 版本行为不一致（3.11 静默在 NUL 处截断、
-        # 3.12 抛异常、3.13 原样返回含 NUL 的路径），靠捕获异常无法跨平台覆盖。
-        # 跨盘符（/D:/x）则由下面的 os.path.commonpath 抛 ValueError。两类都要转成
-        # 400：handle_one_request 只捕获 TimeoutError，异常会穿透到 socketserver，
-        # 连接被直接关掉且客户端收不到任何 HTTP 响应。
+        # 3.12 抛异常、3.13 原样返回含 NUL 的路径），靠捕获异常无法跨平台覆盖 → 400。
+        # 跨盘符（/D:/x）不再等 os.path.commonpath 抛 ValueError：commonpath 一旦
+        # 抛错，handle_one_request 只捕获 TimeoutError，异常穿透到 socketserver
+        # 会直接断连且客户端收不到任何 HTTP 响应（#3764）。改由下面的锚点判等把
+        # 跨盘符请求视为不在静态目录内，走 SPA 回退到 index.html（语义对齐
+        # !5862）；其余畸形路径仍由 except (OSError, ValueError) 转成 400。
         parsed = urlparse(self.path)
         req_path = unquote(parsed.path)
         if "\x00" in req_path:
@@ -3480,7 +3482,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
             base_dir = Path(self.directory or os.getcwd()).resolve()
             target = (base_dir / rel_path).resolve()
-            in_base = os.path.commonpath([str(base_dir), str(target)]) == str(base_dir)
+            # 锚点（盘符/UNC 根）不同时 commonpath 在 Windows 上必抛 ValueError：
+            # 先判等短路，把跨盘符/UNC 请求视为不在静态目录内，落到 SPA 回退。
+            in_base = target.anchor == base_dir.anchor and os.path.commonpath(
+                [str(base_dir), str(target)]
+            ) == str(base_dir)
 
             # Relative Vite URLs on nested SPA routes resolve to /chat/assets/...
             # (or deeper prefixes). Match the nginx deployment's assets alias.
