@@ -32,6 +32,7 @@ Fixes #
 + - [ ] Whether there is UT test case && the test case is a valid (if there is no test case, please explain the reason)
 + - [ ] Whether the API change is involved
 + - [ ] Whether official document modification is involved
++ - [ ] **i18n**: If the PR includes in-scope user-visible copy, zh+en are updated together (Web `locales/*.json` and/or `common/i18n/catalog`; plugin bilingual fields include both sides)
 
 <!-- **Special notes for your reviewers**: -->
 <!-- + - [ ] Whether it causes forward compatibility failure -->
