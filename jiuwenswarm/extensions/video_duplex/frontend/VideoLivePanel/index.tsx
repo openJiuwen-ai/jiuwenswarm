@@ -700,9 +700,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
   const startCamera = async (): Promise<boolean> => {
     if (duplexRef.current?.supportsImageInput === false) {
-      screenFallbackNoticeRef.current = t('videoLive.screenCapture.imagePreviouslyRejected');
-      if (allowUnsupported) return 'unsupported';
-      rejectImageSharing(screenFallbackNoticeRef.current);
+      rejectImageSharing(t('videoLive.screenCapture.imagePreviouslyRejected'));
       return false;
     }
     resetSource();

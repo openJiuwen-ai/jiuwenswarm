@@ -261,3 +261,12 @@ def test_parse_qwen_answer_accepts_empty_job_id_for_typed_chat_card() -> None:
         parse_qwen_omni_tool_call({
             "name": "jiuwen_task_cancel", "call_id": "c2", "arguments": json.dumps({"job_id": ""}),
         })
+
+
+def test_realtime_tools_leave_task_and_card_identity_to_jiuwen():
+    tools = {tool["function"]["name"]: tool["function"]["parameters"]
+             for tool in qwen_omni_tools(queue_manager=True)}
+    assert set(tools["jiuwen_delegate"]["properties"]) == {"task", "title"}
+    assert set(tools["jiuwen_task_answer"]["properties"]) == {"answers"}
+    assert tools["jiuwen_task_answer"]["required"] == ["answers"]
+    assert set(tools["jiuwen_queue_manage"]["properties"]) == {"instruction"}

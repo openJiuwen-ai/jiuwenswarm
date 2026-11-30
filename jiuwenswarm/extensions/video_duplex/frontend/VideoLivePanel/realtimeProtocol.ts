@@ -1,25 +1,42 @@
-import {
-  createQwenOmniSessionUpdate, createQwenOmniTextTurnEvents, createQwenOmniToolResultEvents,
-  QwenOmniMediaSequencer, type QwenOmniSessionOptions,
-} from './qwenOmniProtocol.js';
-import { createQwenOmniOperationResponseEvent, createQwenOmniToolOutputEvent,
-  type QwenOmniToolResultContext } from './qwenOmniTools.js';
-import { createDoubaoContext, createDoubaoSession, createDoubaoToolOutput,
-  DOUBAO_AUDIO_CHUNK_MS, DOUBAO_FRAME_INTERVAL_MS, normalizeDoubaoEvents } from './doubaoRealtimeProtocol.js';
-import { taskResultNotice } from './taskPrompts.js';
+export { DEFAULT_RESULT_SPEECH } from './omniModelProtocol.js';
+import { QwenOmniProtocol, QwenOmniMediaSequencer, type QwenOmniSessionOptions } from './qwenOmniProtocol.js';
+import { DoubaoOmniProtocol } from './doubaoRealtimeProtocol.js';
+import type { OmniModelProtocol } from './omniModelProtocol.js';
+import type { QwenOmniToolResultContext } from './qwenOmniTools.js';
 import type { RealtimeBrief } from './types.js';
 
-export const DEFAULT_RESULT_SPEECH = '请查看任务卡片中的最新结果。';
+type RealtimeProvider = 'qwen_omni' | 'doubao';
 
-/** Wire format and transport capabilities only. Task/card state belongs to the shared session. */
+export function createOmniModelProtocol(provider: RealtimeProvider = 'qwen_omni',
+  media = new QwenOmniMediaSequencer()): OmniModelProtocol {
+  return provider === 'doubao' ? new DoubaoOmniProtocol() : new QwenOmniProtocol(media);
+}
+
+function normalizeCardAnswers(call: Record<string, unknown>): Record<string, unknown> {
+  if (call.type !== 'response.function_call_arguments.done') return call;
+  if (!['jiuwen_form_answer', 'jiuwen_task_answer'].includes(String(call.name))) return call;
+  try {
+    const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments;
+    if (!args || typeof args !== 'object' || Array.isArray(args) || typeof args.answers !== 'string') return call;
+    // Models can encode an array parameter as JSON text. Decode it once, then let
+    // the shared validator and original card submission validate its contents.
+    const answers: unknown = JSON.parse(args.answers);
+    if (Array.isArray(answers)) return { ...call, arguments: JSON.stringify({ ...args, answers }) };
+  } catch {
+    // Leave malformed arguments unchanged for the normal rejection path.
+  }
+  return call;
+}
+
+/** Shared protocol entry point; task/card state remains in the shared session. */
 export class RealtimeProtocol {
-  private readonly seed: boolean;
+  private readonly model: OmniModelProtocol;
   private imageAttempted = false;
   private imageRejected = false;
   readonly media = new QwenOmniMediaSequencer();
 
-  constructor(provider: 'qwen_omni' | 'doubao' = 'qwen_omni') {
-    this.seed = provider === 'doubao';
+  constructor(provider: RealtimeProvider = 'qwen_omni') {
+    this.model = createOmniModelProtocol(provider, this.media);
   }
 
   get supportsImageInput(): boolean { return !this.imageRejected; }
@@ -38,102 +55,53 @@ export class RealtimeProtocol {
     return true;
   }
 
-  get supportsTextInput(): boolean { return !this.seed; }
-  get clientControlsReplies(): boolean { return !this.seed; }
-  get directSpeech(): boolean { return this.seed; }
-  get immediateAudio(): boolean { return this.seed; }
-  get captureOptions(): AudioWorkletNodeOptions | undefined {
-    return this.seed ? {processorOptions: {chunkMs: DOUBAO_AUDIO_CHUNK_MS}} : undefined;
+  get supportsTextInput(): boolean { return this.model.capabilities.supportsTextInput; }
+  get clientControlsReplies(): boolean { return this.model.capabilities.clientControlsReplies; }
+  get directSpeech(): boolean { return this.model.capabilities.directSpeech; }
+  get immediateAudio(): boolean { return this.model.capabilities.immediateAudio; }
+  get captureOptions(): AudioWorkletNodeOptions | undefined { return this.model.capabilities.captureOptions; }
+  get tickMs(): number { return this.model.capabilities.tickMs; }
+  static frameIntervalMs(provider?: RealtimeProvider): number {
+    return createOmniModelProtocol(provider).capabilities.frameIntervalMs;
   }
-  get tickMs(): number { return this.seed ? DOUBAO_FRAME_INTERVAL_MS : 200; }
-  static frameIntervalMs(provider?: 'qwen_omni' | 'doubao'): number {
-    return provider === 'doubao' ? DOUBAO_FRAME_INTERVAL_MS : 1_000;
-  }
-  get name(): string { return this.seed ? '豆包' : '千问'; }
+  get name(): string { return this.model.name; }
 
-  session(options: QwenOmniSessionOptions, model: string | undefined, ready: boolean): Record<string, unknown> {
-    return this.seed ? { ...createDoubaoSession(options, model),
-      type: ready ? 'session.update' : 'session.create' } : createQwenOmniSessionUpdate(options);
+  session(options: QwenOmniSessionOptions, model: string | undefined, ready: boolean) {
+    return this.model.session(options, model, ready);
   }
-
-  waitForReady(restore: boolean): boolean { return this.seed || restore; }
-  readyAck(type: string, restore: boolean): boolean {
-    if (this.seed) return type === 'session.created';
-    return type === 'session.updated' || (!restore && type === 'session.created');
-  }
+  waitForReady(restore: boolean): boolean { return this.model.waitForReady(restore); }
+  readyAck(type: string, restore: boolean): boolean { return this.model.readyAck(type, restore); }
 
   normalize(event: Record<string, unknown>, responseId: string | null): Array<Record<string, unknown>> {
-    return this.seed ? normalizeDoubaoEvents(event, responseId) : [event];
+    return this.model.normalizeEvents(event, responseId).map(normalizeCardAnswers);
   }
 
   audio(audio: string, video: boolean, frame: string | null) {
-    const batch = this.seed ? {events: [{type: 'input_audio_buffer.append', audio}], diagnostics: []}
-      : this.media.createBatch(audio, video && this.supportsImageInput, frame);
+    const batch = this.model.audio(audio, video && this.supportsImageInput, frame);
     if (batch.events.some(event => event.type === 'input_image_buffer.append')) this.imageAttempted = true;
     return batch;
   }
-
   video(frame: string | null): Array<Record<string, unknown>> {
-    if (!this.seed || !frame || !this.supportsImageInput) return [];
-    this.imageAttempted = true;
-    return [{type: 'input_image_buffer.append', image: frame}];
+    if (!this.supportsImageInput) return [];
+    const events = this.model.video(frame);
+    if (events.some(event => event.type === 'input_image_buffer.append')) this.imageAttempted = true;
+    return events;
   }
-
-  mute(muted: boolean): Array<Record<string, unknown>> {
-    return this.seed ? [{type: muted ? 'input_audio_mute.commit' : 'input_audio_unmute.commit'}] : [];
-  }
-
-  text(text: string): Array<Record<string, unknown>> {
-    return this.supportsTextInput ? createQwenOmniTextTurnEvents(text) : [];
-  }
-
-  context(text: string): Record<string, unknown> {
-    return this.seed ? createDoubaoContext(text) : { type: 'conversation.item.create', item: {
-      type: 'message', role: 'user', content: [{type: 'input_text', text}],
-    } };
-  }
-
-  toolOutput(callId: string, output: string): Record<string, unknown> {
-    return this.seed ? createDoubaoToolOutput(callId, output) : createQwenOmniToolOutputEvent(callId, output);
-  }
+  mute(muted: boolean) { return this.model.mute(muted); }
+  text(text: string) { return this.model.text(text); }
+  context(text: string) { return this.model.context(text); }
+  toolOutput(callId: string, output: string) { return this.model.toolOutput(callId, output); }
 
   toolAvailable(name: string, tools?: Array<Record<string, unknown>>): boolean {
     return !tools || tools.some(tool => (tool.function as {name?: string} | undefined)?.name === name
       || tool.name === name);
   }
 
-  response(operation = false, speech?: string): Record<string, unknown> {
-    return this.seed ? {type: 'speech_text_buffer.commit', text: speech || DEFAULT_RESULT_SPEECH}
-      : operation ? createQwenOmniOperationResponseEvent() : {type: 'response.create'};
-  }
-
+  response(operation = false, speech?: string) { return this.model.response(operation, speech); }
   toolResult(callId: string, brief: RealtimeBrief, context: QwenOmniToolResultContext,
-    language: string | undefined, includeOutput: boolean): Array<Record<string, unknown>> {
-    if (this.seed) return [this.context(taskResultNotice(brief, context.question, language, context.jobId)),
-      this.response(false, brief.summary)];
-    const events = createQwenOmniToolResultEvents(callId, brief, context, language);
-    return includeOutput ? events : events.slice(1);
+    language: string | undefined, includeOutput: boolean) {
+    return this.model.toolResult(callId, brief, context, language, includeOutput);
   }
-
-  cancel(): Record<string, unknown> { return {type: 'response.cancel'}; }
-
-  close(socket: WebSocket | null): void {
-    if (!socket) return;
-    if (this.seed && socket.readyState === WebSocket.OPEN) {
-      // The bounded wait is transport cleanup, not a task/card lifetime limit.
-      const timer = window.setTimeout(() => socket.close(1000, 'client stop'), 2_000);
-      socket.onmessage = ({data}) => {
-        try {
-          if (JSON.parse(String(data)).type !== 'session.closed') return;
-          window.clearTimeout(timer);
-          socket.close(1000, 'client stop');
-        } catch { /* Ignore unrelated events after local stop. */ }
-      };
-      socket.onclose = () => window.clearTimeout(timer);
-      socket.send(JSON.stringify({type: 'session.close'}));
-      return;
-    }
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type: 'session.finish'}));
-    socket.close(1000, 'client stop');
-  }
+  cancel() { return this.model.cancel(); }
+  close(socket: WebSocket | null): void { this.model.close(socket); }
 }

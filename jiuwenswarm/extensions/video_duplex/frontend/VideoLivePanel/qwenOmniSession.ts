@@ -164,6 +164,7 @@ export class RealtimeDuplexSession {
   // Open approval cards (job:interaction -> header), kept in the session instructions.
   // Card identity and option labels, so the model can answer by voice in one call.
   private pendingApprovals = new Map<string, Record<string, unknown>>();
+  private cardOpenedEpochs = new Map<string, number>();
   private pendingForms = new Map<string, Record<string, unknown>>();
   // While a card is open the provider does not answer speech by itself; the client adds the card's
   // status after the user's audio and then requests the reply, so the status is the last thing read.
@@ -399,6 +400,7 @@ export class RealtimeDuplexSession {
     this.pendingQuestions = [];
     this.pendingApprovals.clear();
     this.pendingForms.clear();
+    this.cardOpenedEpochs.clear();
     this.cardTurn = false;
     this.spokenCardCalls.clear();
     this.cardAnswers.clear();
@@ -499,7 +501,8 @@ export class RealtimeDuplexSession {
       this.toolFailures.set(call.target, (this.toolFailures.get(call.target) || 0) + 1);
       this.rejectedToolCalls.add(call.signature);
     }
-    if (this.protocol.directSpeech && call?.responseId && call.responseId === this.responseId && this.responseActive
+    if (this.protocol.directSpeech && call?.epoch === this.inputEpoch
+        && call.responseId && call.responseId === this.responseId && this.responseActive
         && !this.interruptedResponseIds.has(call.responseId)) {
       // Seed requires the result while its function-call response is still open.
       this.send(this.protocol.toolOutput(callId, JSON.stringify(output)));
@@ -523,11 +526,13 @@ export class RealtimeDuplexSession {
     if (interaction.source === 'permission_interrupt') this.closeApprovals(jobId, interactionId);
     const key = `question:${jobId}:${interactionId}`;
     if (interaction.source === 'ask_user_interrupt' && !this.pendingForms.has(key)) {
+      this.cardOpenedEpochs.set(key, this.inputEpoch);
       this.pendingForms.set(key, { job_id: jobId, interaction_id: interactionId, questions: interaction.questions || [] });
       this.syncApprovalInstructions();
       if (this.protocol.clientControlsReplies) this.redirectSpeechReply();
     }
     if (interaction.source && APPROVAL_SOURCES.has(interaction.source) && !this.pendingApprovals.has(key)) {
+      this.cardOpenedEpochs.set(key, this.inputEpoch);
       this.pendingApprovals.set(key, approvalCardHeader(jobId, interaction));
       this.syncApprovalInstructions();
       if (this.protocol.clientControlsReplies) this.redirectSpeechReply();
@@ -545,6 +550,7 @@ export class RealtimeDuplexSession {
       for (const [key, card] of cards) {
         if (jobId ? card.job_id === jobId : Boolean(interactionId) && key === `question::${interactionId}`) {
           cards.delete(key);
+          this.cardOpenedEpochs.delete(key);
           changed = true;
         }
       }
@@ -804,7 +810,9 @@ export class RealtimeDuplexSession {
             rejectOnce(new Error(duplexErrorDetail(event.error || event, { stage: 'session_start', event_id: event.event_id })));
           }
           if (this.protocol.waitForReady(Boolean(this.config.restoreInstructions)) && !this.sessionReady) return;
-          for (const normalized of this.protocol.normalize(event, this.responseId)) this.handleEvent(normalized, data);
+          const activeResponseId = event.type === 'response.function_call_arguments.done' && !this.responseActive
+            ? null : this.responseId;
+          for (const normalized of this.protocol.normalize(event, activeResponseId)) this.handleEvent(normalized, data);
         } catch (error) {
           const message = duplexErrorDetail(error, { stage: 'event_parse_or_handle', event_chars: data.length });
           this.emitDiagnostic('realtime_event_processing_failed', { message, error_type: error instanceof Error ? error.name : 'UnknownError' });
@@ -970,6 +978,10 @@ export class RealtimeDuplexSession {
       ).join('。') || '任务需要您的确认，请查看问题卡片。';
       this.requestResponse(false, question.interaction.source === 'permission_interrupt'
         ? `${speech}。请在屏幕上的权限卡片中手动操作，语音不能授权。` : speech);
+      this.emitDiagnostic('qwen_question_dispatched', {
+        job_id: question.jobId, item_id: question.interaction.request_id,
+        source: question.interaction.source,
+      });
       return;
     }
     const operation = this.pendingOperations.shift();
@@ -1026,6 +1038,15 @@ export class RealtimeDuplexSession {
 
   private handleEvent(event: Record<string, unknown>, rawEvent = ''): void {
     const type = String(event.type || '');
+    // Local VAD and provider-confirmed speech use the same interruption path.
+    // ASR can follow a tool-only reply for that same input, so it interrupts
+    // playback/notifications only; explicit speech-start also stops generation.
+    if (type === 'input_audio_buffer.speech_started'
+        || (type === 'conversation.item.input_audio_transcription.started'
+          && (this.assistantPlaying || this.notificationSpeechResponseId))) {
+      this.interruptResponse(String(event.item_id || this.newTurnId('provider-speech')),
+        0, 0, 0, 'provider_speech');
+    }
     const response = event.response as Record<string, unknown> | undefined;
     const eventResponseId = String(event.response_id || response?.id || '') || null;
     const outputResponseId = eventResponseId || this.responseId || '';
@@ -1182,6 +1203,8 @@ export class RealtimeDuplexSession {
         this.callbacks.onError(duplexErrorDetail(details?.error || details || 'Realtime 模型响应失败，服务端未提供具体原因', { stage: type, response_id: eventResponseId }));
       }
       if (type === 'response.done' && affectsActive) {
+        if (this.protocol.directSpeech && !this.interruptedResponseIds.has(outputResponseId))
+          this.awaitingProviderResponse = false;
         this.clearNotificationSpeech();
         this.responseActive = false;
         this.pendingResponseInterrupt = false;
@@ -1306,7 +1329,8 @@ export class RealtimeDuplexSession {
     this.playbackNode?.port.postMessage({type: 'clear', cancelResponse: false});
   }
 
-  private interruptResponse(turnId: string, speechMs: number, level: number, threshold: number): boolean {
+  private interruptResponse(turnId: string, speechMs: number, level: number, threshold: number,
+    source = 'silero-v5'): boolean {
     if (!this.responseActive && !this.assistantPlaying) return false;
     const interruptedResponseId = this.responseId;
     if (this.pendingResponseInterrupt) return false;
@@ -1332,7 +1356,7 @@ export class RealtimeDuplexSession {
       audio_level: Math.round(level),
       speech_threshold: Math.round(threshold),
       cancel_event_sent: cancelEventSent,
-      source: 'silero-v5',
+      source,
     });
     this.callbacks.onState('listening');
     return true;
@@ -1341,6 +1365,27 @@ export class RealtimeDuplexSession {
   private forwardFunctionCall(call: QwenOmniFunctionCall): void {
     if (['jiuwen_form_answer', 'jiuwen_task_answer'].includes(call.name)) {
       const args = JSON.parse(call.arguments) as Record<string, unknown>;
+      const cards = call.name === 'jiuwen_form_answer' ? this.pendingForms : this.pendingApprovals;
+      const openedEpoch = cards.size === 1 ? this.cardOpenedEpochs.get(cards.keys().next().value!) : undefined;
+      if (openedEpoch !== undefined && (this.inputEpoch <= openedEpoch
+          || (call.inputId && call.inputId !== this.latestInputId))) {
+        this.enqueueOperationResult(call.callId, {
+          state: 'rejected', error: 'The user has not answered this card. Ask its questions and wait; do not choose answers.',
+        });
+        return;
+      }
+      if (call.name === 'jiuwen_task_answer' && !('job_id' in args) && !('interaction_id' in args)) {
+        const cards = [...this.pendingApprovals.values()];
+        if (cards.length !== 1) {
+          this.enqueueOperationResult(call.callId, {
+            state: 'rejected', error: 'No unique pending confirmation card; use the on-screen card.',
+          });
+          return;
+        }
+        args.job_id = cards[0].job_id;
+        args.interaction_id = cards[0].interaction_id;
+        call = {...call, arguments: JSON.stringify(args)};
+      }
       const key = JSON.stringify([call.inputId || this.latestInputId, call.name,
         Object.keys(args).sort().map(name => [name, args[name]])]);
       if (this.cardAnswers.has(key)) {
