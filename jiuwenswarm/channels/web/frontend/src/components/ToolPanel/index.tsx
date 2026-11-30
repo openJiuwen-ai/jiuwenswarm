@@ -537,6 +537,7 @@ export function ToolPanel({
     openRequest: webUIPanels.openRequest,
     consumeOpenRequest: webUIPanels.consumeOpenRequest,
     enabled: mode !== 'auto_harness',
+    expanded: panelExpanded,
   });
 
   const handleTabClose = (tab: string) => {
