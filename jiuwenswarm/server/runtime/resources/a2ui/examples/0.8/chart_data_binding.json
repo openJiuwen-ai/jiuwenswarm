@@ -1,0 +1,125 @@
+[
+  {
+    "beginRendering": {
+      "surfaceId": "product-compare",
+      "root": "root"
+    }
+  },
+  {
+    "surfaceUpdate": {
+      "surfaceId": "product-compare",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "Chart": {
+              "type": "column",
+              "title": {
+                "path": "/compare/title"
+              },
+              "categories": {
+                "path": "/compare/categories"
+              },
+              "series": {
+                "path": "/compare/series"
+              },
+              "legend": true,
+              "height": 360
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "dataModelUpdate": {
+      "surfaceId": "product-compare",
+      "path": "/",
+      "contents": [
+        {
+          "key": "compare",
+          "valueMap": [
+            {
+              "key": "title",
+              "valueString": "Product comparison"
+            },
+            {
+              "key": "categories",
+              "valueMap": [
+                {
+                  "key": "0",
+                  "valueString": "Product A"
+                },
+                {
+                  "key": "1",
+                  "valueString": "Product B"
+                },
+                {
+                  "key": "2",
+                  "valueString": "Product C"
+                }
+              ]
+            },
+            {
+              "key": "series",
+              "valueMap": [
+                {
+                  "key": "0",
+                  "valueMap": [
+                    {
+                      "key": "name",
+                      "valueString": "Price"
+                    },
+                    {
+                      "key": "data",
+                      "valueMap": [
+                        {
+                          "key": "0",
+                          "valueNumber": 199
+                        },
+                        {
+                          "key": "1",
+                          "valueNumber": 299
+                        },
+                        {
+                          "key": "2",
+                          "valueNumber": 399
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "key": "1",
+                  "valueMap": [
+                    {
+                      "key": "name",
+                      "valueString": "Rating"
+                    },
+                    {
+                      "key": "data",
+                      "valueMap": [
+                        {
+                          "key": "0",
+                          "valueNumber": 4.5
+                        },
+                        {
+                          "key": "1",
+                          "valueNumber": 4.2
+                        },
+                        {
+                          "key": "2",
+                          "valueNumber": 4.8
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

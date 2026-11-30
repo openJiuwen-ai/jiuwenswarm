@@ -131,7 +131,20 @@
     "unavailable": "界面内容暂时无法显示，请稍后重试或重新生成结果。",
     "unavailableTitle": "界面内容暂时无法显示",
     "retry": "请稍后重试或重新生成结果",
-    "unsupportedProtocol": "不支持的 A2UI 协议版本：{{version}}"
+    "unsupportedProtocol": "不支持的 A2UI 协议版本：{{version}}",
+    "chart": {
+      "loading": "图表加载中…",
+      "empty": "暂无图表数据",
+      "invalidData": "图表数据无效，无法显示",
+      "renderFailed": "图表渲染失败，以下为数据摘要：",
+      "kindLine": "折线图",
+      "kindBar": "条形图",
+      "kindColumn": "柱状图",
+      "ariaSummary": "{{kind}}，共 {{seriesCount}} 个系列、{{pointCount}} 个数据点",
+      "ariaSummaryWithTitle": "{{kind}}“{{title}}”，共 {{seriesCount}} 个系列、{{pointCount}} 个数据点",
+      "summaryCategory": "分类",
+      "summaryTruncated": "仅显示前 {{count}} 行数据"
+    }
   },
   "webui": {
     "entryLabel": "应用界面",

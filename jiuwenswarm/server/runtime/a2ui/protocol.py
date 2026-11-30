@@ -10,7 +10,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from a2ui.basic_catalog.provider import BasicCatalog
 from a2ui.schema.common_modifiers import remove_strict_validation
 from a2ui.schema.constants import A2UI_CLOSE_TAG, A2UI_OPEN_TAG, VERSION_0_8
 from a2ui.schema.manager import A2uiSchemaManager
@@ -20,6 +19,7 @@ from jiuwenswarm.server.runtime.a2ui.parser import (
     may_contain_a2ui_content,
     parse_a2ui_response,
 )
+from jiuwenswarm.server.runtime.a2ui.project_catalog import get_project_catalog_config
 from jiuwenswarm.server.runtime.a2ui.prompt_instructions import (
     build_a2ui_autonomy_instruction,
     build_a2ui_browser_workflow_instruction,
@@ -83,7 +83,12 @@ class A2UIProtocolSpec:
         self.examples_dir = _examples_dir(version)
         self.schema_manager = A2uiSchemaManager(
             version=version,
-            catalogs=[BasicCatalog.get_config(version=version)],
+            catalogs=[
+                get_project_catalog_config(
+                    version=version,
+                    examples_path=str(self.examples_dir),
+                )
+            ],
             schema_modifiers=[remove_strict_validation],
         )
 

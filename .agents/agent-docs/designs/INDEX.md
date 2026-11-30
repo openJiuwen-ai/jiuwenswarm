@@ -37,6 +37,8 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
+| [scripts](#module-scripts) |
+| [tests](#module-tests) |
 
 <a id="module-agent_teams"></a>
 
@@ -69,6 +71,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
 
 <a id="module-jiuwenswarm"></a>
 
@@ -112,6 +115,12 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [SDD-0026](proposals/SDD-0026-trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -233,6 +242,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -274,3 +284,23 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
+
+<a id="module-scripts"></a>
+
+## scripts
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
+
+<a id="module-tests"></a>
+
+## tests
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |

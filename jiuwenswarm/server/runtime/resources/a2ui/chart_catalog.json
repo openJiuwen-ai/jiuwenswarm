@@ -1,0 +1,156 @@
+{
+  "components": {
+    "Chart": {
+      "type": "object",
+      "description": "A declarative cartesian chart for visualizing numeric series over shared categories. Use 'line' for trends, 'bar' for horizontal bar comparison, and 'column' for vertical column comparison. Supports multiple series, an optional title, axis configuration, a legend, and a fixed pixel height. Data may be provided inline (literalArray) or bound to the data model (path). Raw charting-library options, HTML, JavaScript, functions, executable formatters, and remote scripts are NOT allowed. Limits: at most 8 series, 2000 categories, 2000 points per series, and 10000 points in total. A non-empty series must contain exactly one data point per category, and series names must be non-empty and unique. Empty categories together with empty series is a valid empty state.",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "The chart type: 'line' renders a line chart, 'bar' renders horizontal bars, and 'column' renders vertical columns.",
+          "enum": ["line", "bar", "column"]
+        },
+        "title": {
+          "type": "object",
+          "description": "Optional chart title (at most 256 characters). Either a literal string or a reference to a string value in the data model ('path', e.g., '/chart/title').",
+          "additionalProperties": false,
+          "properties": {
+            "literalString": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        "categories": {
+          "type": "object",
+          "description": "The shared category labels (at most 2000 entries, each at most 128 characters). Either a literal string array or a reference to a string array in the data model ('path', e.g., '/chart/categories').",
+          "additionalProperties": false,
+          "properties": {
+            "literalArray": {
+              "type": "array",
+              "maxItems": 2000,
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        "series": {
+          "type": "object",
+          "description": "The numeric series to render (at most 8 series). Each series has a non-empty unique 'name' (at most 128 characters) and a 'data' array of finite numbers (at most 2000 points) whose length must equal the number of categories. Either a literal array or a reference to an array of the same shape in the data model ('path', e.g., '/chart/series').",
+          "additionalProperties": false,
+          "properties": {
+            "literalArray": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "data": {
+                    "type": "array",
+                    "maxItems": 2000,
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "required": ["name", "data"]
+              }
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        "xAxis": {
+          "type": "object",
+          "description": "Optional x-axis configuration. 'show' toggles axis visibility; 'title' is an optional axis title (at most 128 characters) as a literal string or data-model path.",
+          "additionalProperties": false,
+          "properties": {
+            "show": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "literalString": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "yAxis": {
+          "type": "object",
+          "description": "Optional y-axis configuration. 'show' toggles axis visibility; 'title' is an optional axis title (at most 128 characters) as a literal string or data-model path.",
+          "additionalProperties": false,
+          "properties": {
+            "show": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "literalString": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "legend": {
+          "description": "Optional legend configuration. Either a boolean toggling legend visibility, or an object with optional 'show' (boolean) and 'position' ('top' or 'bottom'). Defaults to a visible legend at the top.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "show": {
+                  "type": "boolean"
+                },
+                "position": {
+                  "type": "string",
+                  "enum": ["top", "bottom"]
+                }
+              }
+            }
+          ]
+        },
+        "height": {
+          "type": "integer",
+          "description": "Optional chart height in pixels. Defaults to 320; allowed range is 200 to 640.",
+          "minimum": 200,
+          "maximum": 640,
+          "default": 320
+        }
+      },
+      "required": ["type", "categories", "series"]
+    }
+  }
+}

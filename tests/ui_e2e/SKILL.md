@@ -12,6 +12,7 @@ description: 运行 JiuwenSwarm Web UI 端到端测试并收集截图、日志�
 - `todo_ui_report.py`：验证待办创建、状态更新、Tool Panel 展示。
 - `cron_ui_report.py`：验证定时任务面板中的创建、预览、立即执行、开关和删除。
 - `task_multimodal_ui_report.py`：验证任务输入框 ASR 录音态、实验功能 ASR 配置和全双工入口。
+- `a2ui_chart_report.py`：启动独立 Vite fixture，以真实浏览器验证 A2UI Chart 像素、更新、隔离、历史、状态、交互、安全、响应式和性能观察。
 - `run_suite.py`：顺序执行多个场景并汇总结果。
 
 ## 准备环境
@@ -55,6 +56,17 @@ python3 -m tests.ui_e2e.run_suite --build
 ```bash
 python3 tests/ui_e2e/todo_ui_report.py --build
 python3 tests/ui_e2e/cron_ui_report.py --build
+python3 tests/ui_e2e/a2ui_chart_report.py --report-dir .local/a2ui-chart/browser
+```
+
+A2UI Chart 场景不启动完整业务服务，也不依赖真实模型；它在浏览器执行前用后端 `A2UIProtocolSpec` 校验同一批确定性消息。报告只覆盖实际记录的浏览器版本，不能据此推断其他浏览器版本或真实模型/Gateway 端到端已验证。
+
+需要指定已安装的 Chrome/Chromium（例如最低版本回归）时，使用 `A2UI_CHART_BROWSER_EXECUTABLE` 传入可执行文件绝对路径：
+
+```bash
+A2UI_CHART_BROWSER_EXECUTABLE=/absolute/path/to/Chromium \
+  python3 tests/ui_e2e/a2ui_chart_report.py \
+  --report-dir .local/a2ui-chart/browser-chromium-107
 ```
 
 指定解释器或输出目录时，显式传参：

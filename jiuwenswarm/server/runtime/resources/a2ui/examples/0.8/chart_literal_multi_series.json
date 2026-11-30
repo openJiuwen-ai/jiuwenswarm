@@ -1,0 +1,81 @@
+[
+  {
+    "beginRendering": {
+      "surfaceId": "sales-trend",
+      "root": "root"
+    }
+  },
+  {
+    "surfaceUpdate": {
+      "surfaceId": "sales-trend",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "Column": {
+              "children": {
+                "explicitList": ["trend-title", "trend-chart"]
+              },
+              "distribution": "start",
+              "alignment": "stretch"
+            }
+          }
+        },
+        {
+          "id": "trend-title",
+          "component": {
+            "Text": {
+              "text": {
+                "literalString": "Weekly sales trend"
+              },
+              "usageHint": "h3"
+            }
+          }
+        },
+        {
+          "id": "trend-chart",
+          "component": {
+            "Chart": {
+              "type": "line",
+              "title": {
+                "literalString": "Weekly sales trend"
+              },
+              "categories": {
+                "literalArray": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+              },
+              "series": {
+                "literalArray": [
+                  {
+                    "name": "2025",
+                    "data": [120, 132, 101, 134, 90, 230, 210]
+                  },
+                  {
+                    "name": "2026",
+                    "data": [220, 182, 191, 234, 290, 330, 310]
+                  }
+                ]
+              },
+              "xAxis": {
+                "show": true,
+                "title": {
+                  "literalString": "Day"
+                }
+              },
+              "yAxis": {
+                "show": true,
+                "title": {
+                  "literalString": "Sales"
+                }
+              },
+              "legend": {
+                "show": true,
+                "position": "top"
+              },
+              "height": 320
+            }
+          }
+        }
+      ]
+    }
+  }
+]

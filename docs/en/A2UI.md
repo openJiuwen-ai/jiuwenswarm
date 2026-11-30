@@ -56,9 +56,92 @@ A2UI is disabled by default. It must be explicitly enabled before the Web channe
 
 Legacy `JIUWENCLAW_A2UI_*` environment variables are not supported after this PR update on June 4, 2026. Use the `JIUWENSWARM_A2UI_*` prefix for all A2UI runtime overrides.
 
+## Declarative Charts
+
+The A2UI 0.8 project Catalog adds `Chart` on top of the Basic components for structured data workflows such as sales trends, task statistics, resource monitoring, and product comparisons. A Chart remains a component inside `surfaceUpdate`; it does not add a top-level message, HTTP/WebSocket API, or client event.
+
+The first version supports:
+
+- `line`: line charts;
+- `bar`: horizontal bar charts;
+- `column`: vertical column charts.
+
+### Fields and Limits
+
+| Field | Contract |
+| --- | --- |
+| `type` | Required: `line`, `bar`, or `column` |
+| `title` | Optional `{ "literalString": "..." }` or `{ "path": "/report/title" }` |
+| `categories` | Required `{ "literalArray": ["..."] }` or `{ "path": "/report/categories" }` |
+| `series` | Required `{ "literalArray": [{ "name": "...", "data": [1, 2] }] }` or `{ "path": "/report/series" }` |
+| `xAxis` / `yAxis` | Optional objects supporting only `show: boolean` and a literal/path `title` |
+| `legend` | Optional boolean or `{ "show": true, "position": "top" }`; position may also be `bottom`. Defaults to visible at the top |
+| `height` | Optional pixel height; defaults to 320 and accepts 200–640 |
+
+Both frontend and backend enforce these limits:
+
+- At most 8 series, 2000 categories, 2000 points per series, and 10000 total numeric points per chart;
+- Titles are limited to 256 characters; categories, series names, and axis titles are limited to 128 characters;
+- Values must be finite numbers, not booleans or numeric strings, with absolute value no greater than `1e15`;
+- Series names must be non-empty and unique; every non-empty series must have exactly as many points as categories;
+- A Chart with no plottable points (empty categories, zero series, or all-empty series data) is a valid empty state. Invalid paths, missing data, length mismatches, and limit violations reject the current Chart without truncation or implicit point filling.
+
+### Literal Multi-Series Example
+
+The following object can be the properties of a `Chart` component in `surfaceUpdate.components`:
+
+```json
+{
+  "type": "line",
+  "title": { "literalString": "Quarterly Sales" },
+  "categories": { "literalArray": ["Q1", "Q2", "Q3", "Q4"] },
+  "series": {
+    "literalArray": [
+      { "name": "Enterprise", "data": [120, 168, 204, 260] },
+      { "name": "Team", "data": [80, 112, 146, 190] }
+    ]
+  },
+  "xAxis": { "show": true, "title": { "literalString": "Quarter" } },
+  "yAxis": { "show": true, "title": { "literalString": "Revenue" } },
+  "legend": { "show": true, "position": "top" },
+  "height": 360
+}
+```
+
+Use `bar` for a horizontal bar chart or `column` for a vertical column chart.
+
+### Data Binding and Updates
+
+`title`, `categories`, `series`, and axis titles can read from the owning surface data model. Bound `series` data has the same shape as the `literalArray` content:
+
+```json
+{
+  "type": "column",
+  "title": { "path": "/report/title" },
+  "categories": { "path": "/report/categories" },
+  "series": { "path": "/report/series" }
+}
+```
+
+When a later `dataModelUpdate` changes `/report` for the same surface, the Web frontend validates the new values, rebuilds the chart view, and reuses the chart instance. Data models remain isolated between messages and surfaces. Complete authoritative literal and path + `dataModelUpdate` messages live under `jiuwenswarm/server/runtime/resources/a2ui/examples/0.8/`.
+
+### Security, Degradation, and Export
+
+Chart does not expose raw ECharts `option`, arbitrary HTML, JavaScript, functions, executable `formatter`, `renderItem`, remote scripts, or chart-click actions. Titles, categories, and series names are handled only as text; tooltip and legend interactions do not send backend actions.
+
+The Web frontend uses official ECharts modules with dynamic imports. Empty data does not load the chart runtime. Invalid input produces a local error, while a runtime loading or rendering failure for valid data produces a textual summary without affecting other components on the surface. Charts support themes, container resizing, accessible text summaries, and history restoration.
+
+Long-image sharing uses the existing `data-share-image-render-state` protocol to wait for the first completed render. Completion or a bounded two-second fallback ends the wait; empty and error states also finish waiting, so a runtime that never emits its completion event cannot block export indefinitely.
+
+### Release Compatibility
+
+Chart requires coordinated releases: deploy the Web frontend with the Chart renderer first, then deploy the backend that generates Charts. Older Web versions may render unknown components as empty content. Mixed old/new frontend deployments and runtime Catalog capability negotiation are not supported in this first version. The existing A2UI toggle and non-Web channel behavior remain unchanged.
+
 ## Dependency Versioning
 
 The backend SDK dependency is pinned as `a2ui-agent-sdk==0.2.1` for repeatable builds. Upgrades should update the dependency lock, rerun protocol validation tests, and verify the Web renderer build in the same change.
+
+Web Charts use the official `echarts@6.1.0` package (Apache-2.0), with resolved dependencies locked in `package-lock.json`. Upgrades should recheck browser compatibility, dependency security, the allowlisted option adapter, and asynchronous build output.
 
 ## Boundary Rules
 
@@ -75,6 +158,7 @@ Related tests live in:
 
 - `tests/unit_tests/a2ui/`
 - `tests/system_tests/test_a2ui_system_flow.py`
+- `tests/ui_e2e/a2ui_chart_report.py` (a deterministic real-browser fixture, not a full model/Gateway conversation)
 - `jiuwenswarm/channels/web/frontend/scripts/test-a2ui-action-defaults.mjs`
 
 Common verification commands:
@@ -83,5 +167,14 @@ Common verification commands:
 uv run pytest tests/unit_tests/a2ui tests/system_tests/test_a2ui_system_flow.py -q
 cd jiuwenswarm\channels\web\frontend
 npm run build
+npm run test:a2ui-chart
 node scripts/test-a2ui-action-defaults.mjs
 ```
+
+Run the deterministic real-browser Chart suite from the repository root (local Chrome/Chromium and frontend dependencies required):
+
+```bash
+uv run python tests/ui_e2e/a2ui_chart_report.py --report-dir .local/a2ui-chart/browser
+```
+
+The suite records the actual browser version and local performance observations; it does not establish Chrome/Chromium 107 coverage or a real model/Gateway conversation.

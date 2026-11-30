@@ -76,11 +76,28 @@ function yieldToBrowser(): Promise<void> {
 
 const shareImageStyleProperties: string[] = [];
 const shareImageStylePropertySet = new Set<string>();
+// The expanded `all` property names are node-independent, so they are
+// computed once instead of re-reading every computed style per node.
+let cachedAllStyleProperties: string[] | null = null;
 
-function addShareImageStyleProperty(property: string): void {
+function addShareImageStyleProperty(property: string, node: Element): void {
   if (property.startsWith('--')) return;
   if (property === 'all') {
-    throw new Error('share_image_all_style_unsupported');
+    // A2UI's scoped reset uses `all: revert`. html-to-image needs the actual
+    // computed properties instead; copying none would lose the reset appearance.
+    if (cachedAllStyleProperties === null) {
+      const computed = getComputedStyle(node);
+      const expanded: string[] = [];
+      for (let index = 0; index < computed.length; index++) {
+        const name = computed.item(index);
+        if (name !== 'all' && !name.startsWith('--')) expanded.push(name);
+      }
+      cachedAllStyleProperties = expanded;
+    }
+    for (const name of cachedAllStyleProperties) {
+      addShareImageStyleProperty(name, node);
+    }
+    return;
   }
   if (!shareImageStylePropertySet.has(property)) {
     shareImageStylePropertySet.add(property);
@@ -199,12 +216,12 @@ function setShareImageStylePropertiesForNode(node: HTMLElement, authorStyles: Sh
   shareImageStyleProperties.length = 0;
   shareImageStylePropertySet.clear();
   for (const property of authorStyles.unconditionalProperties) {
-    addShareImageStyleProperty(property);
+    addShareImageStyleProperty(property, node);
   }
   for (const rule of authorStyles.rules) {
     if (!shareImageSelectorMatchesSubtree(node, rule.selector)) continue;
     for (const property of rule.properties) {
-      addShareImageStyleProperty(property);
+      addShareImageStyleProperty(property, node);
     }
   }
   let ancestor: Node | null = node;
@@ -217,7 +234,7 @@ function setShareImageStylePropertiesForNode(node: HTMLElement, authorStyles: Sh
 function collectShareImageInlineStyleProperties(node: Node): void {
   if (!(node instanceof HTMLElement) && !(node instanceof SVGElement)) return;
   for (let index = 0; index < node.style.length; index++) {
-    addShareImageStyleProperty(node.style.item(index));
+    addShareImageStyleProperty(node.style.item(index), node);
   }
 }
 
