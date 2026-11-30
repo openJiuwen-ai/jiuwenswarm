@@ -215,3 +215,38 @@ async def test_model_scope_change_is_not_deduped_against_non_model_reload(monkey
     assert len(xiaoyi_agent.reload_calls) == 1, (
         "model-scope reload must reach xiaoyi even after a prior web-only permissions reload"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scopes, updates", [({"model"}, True), ({"permissions"}, False)])
+async def test_model_reload_publishes_defaults_to_memory_without_sessions(monkeypatch, scopes, updates):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+    manager, _ = _build_manager(monkeypatch, agents={})
+    monkeypatch.setattr(manager.warm_pool, "refresh", AsyncMock())
+    publish = MagicMock()
+    monkeypatch.setattr(managed_memory_http, "schedule_default_model", publish)
+    config = {"models": {"defaults": []}}
+    await manager.reload_agents_config(config, {}, reload_scopes=scopes)
+    if updates:
+        publish.assert_called_once_with(config)
+    else:
+        publish.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_memory_schedule_failure_does_not_block_chat_reload(monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+    agent = FakeAgent()
+    manager, _ = _build_manager(monkeypatch, agents={"web": {"agent": agent}})
+    monkeypatch.setattr(manager.warm_pool, "refresh", AsyncMock())
+    schedule = MagicMock(side_effect=RuntimeError("synthetic-private-value"))
+    monkeypatch.setattr(managed_memory_http, "schedule_default_model", schedule)
+    await manager.reload_agents_config({"models": {"defaults": []}}, {}, reload_scopes={"model"})
+    assert len(agent.reload_calls) == 1
+    assert "synthetic-private-value" not in caplog.text
