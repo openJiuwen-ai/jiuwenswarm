@@ -40,7 +40,9 @@ from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
     _build_skill_protocol_section_text,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _fix_todo_status_discipline,
     _rewrite_todo_names,
+    _strip_todo_rules,
 )
 
 logger = logging.getLogger(__name__)
@@ -433,10 +435,17 @@ class FlashSkillRail(DeepAgentRail):
                 if language == "cn"
                 else "# Skill Execution Protocol (Mandatory)\n\n"
             )
-            # 730 技术债收口：改写旧 todo 工具名（todo_create/todo_modify → todo(action=…)）。
-            # todo 禁用时跳过改写（旧工具名不会被调用，且「必须使用 todo」等规则已不适用）；
-            # 守卫命中（旧工具名已不存在）返回 None，保留原 execution_rules 不盲改。
-            if not self._todo_disabled():
+            # 730 收口：与 registry._render_skill_protocol（45 段）同构——先消歧（删批量更新句
+            # + 扩放弃例外，PR 11000），再按 todo 可用性中和/改写。45 在默认路径会被
+            # FlashSectionOrderRail 剥除，730 是主路径，必须在这里一并落地消歧与中和，
+            # 否则 PR 11000 的消歧在主路径静默失效（F1 检视意见）。
+            if self._todo_disabled():
+                neutralized = _strip_todo_rules(execution_rules, language)
+                if neutralized is not None:
+                    execution_rules = neutralized
+            else:
+                fixed_text, _ = _fix_todo_status_discipline(execution_rules, language)
+                execution_rules = fixed_text
                 rewritten = _rewrite_todo_names(execution_rules)
                 if rewritten is not None:
                     execution_rules = rewritten

@@ -52,6 +52,7 @@ class FlashSkillProtocolRail(DeepAgentRail):
         super().__init__()
         self._system_prompt_builder: Any = None
         self._disabled_tools_provider = disabled_tools_provider
+        self._warned_guard_miss = False
 
     def _todo_disabled(self) -> bool:
         """每轮现读禁用工具集，判断 todo 是否被禁（provider 缺省时 false，保持旧行为）。"""
@@ -105,11 +106,22 @@ class FlashSkillProtocolRail(DeepAgentRail):
             source_texts={"skill_protocol": text},
         )
         category = getattr(section, "category", None)
-        for rendered in _render_skill_protocol(ctx):
-            # 保留源段 category（registry 的 render 不产 category，原 rail 保留之）。
+        rendered_sections = _render_skill_protocol(ctx)
+        if not rendered_sections and not self._warned_guard_miss:
+            # 守卫命中（锚点缺失/上游改文案）时告警一次，避免静默回退（F5 检视意见）。
+            self._warned_guard_miss = True
+            logger.warning(
+                "[FlashSkillProtocolRail] skill_protocol 改写守卫命中（锚点缺失/上游改文案），"
+                "保留原段不盲改"
+            )
+        for rendered in rendered_sections:
+            # 保留源段其余语言键（F3 检视意见）：common rail 注入的可能是多语言段，
+            # 只改写目标语言、其余语言原样保留，避免静默丢弃另一语言内容。
+            new_content = dict(content)
+            new_content.update(rendered.content)
             builder.add_section(PromptSection(
                 name=rendered.name,
-                content=rendered.content,
+                content=new_content,
                 priority=rendered.priority,
                 category=category,
             ))

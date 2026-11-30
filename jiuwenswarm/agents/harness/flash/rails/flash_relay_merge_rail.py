@@ -11,10 +11,11 @@ relay TS 层（RelayClawAgentService.ts buildRequest）把产品内容包经 ``s
   挪走），消除此前两个段同号拼进最终提示词的问题；
 - **位置收口**：relay 产品包恒在静态段（0xx–7xx）之后、动态段（1000+）之前渲染。
 
-同时剥除段内与 flash 域 rail 重复的 ``[文件输出约束]``（220 已接管）一块，并保留
-``[记忆纠正规则]``（六条）——记忆域已回退 deep 原样（stock 五件套工具 + 巨石记忆段），
-640 归并撤销，故该块不再剥除、原样保留（其旧工具名 read_memory / edit_memory /
-write_memory 与 stock MemoryRail 五件套一致）。
+同时剥除段内与 flash 域 rail 重复的 ``[文件输出约束]``（220 已接管）一块；``[记忆纠正规则]``
+（六条）由 registry._render_relay 处理：120 已生成等价删除规范时条件剥除规则 6
+（删除=回收站归并），其余五条保留；旧记忆工具名（read_memory / edit_memory /
+write_memory）改写为统一 ``memory(mode=…)`` 入口——FlashMemoryRail 仍挂载、统一入口
+工具仍在，记忆域**未**回退 deep 原样。
 
 剥除机制：按锚点 ``[文件输出约束]`` 定位；其后若紧跟 ``[记忆纠正规则]``，只剥中间的
 ``[文件输出约束]`` 块、保留 ``[记忆纠正规则]`` 及其后内容；``[文件输出约束]`` 锚点缺失
