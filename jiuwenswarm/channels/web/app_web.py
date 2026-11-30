@@ -103,6 +103,19 @@ def _get_user_workspace_dir() -> Path:
     return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
 
 
+def _profile_data_root() -> Path:
+    """获取统一用户数据目录。
+
+    ``JIUWENSWARM_DATA_LAYOUT=legacy`` 旧布局开关，设置后业务路径回到老平铺布局。
+    """
+    from jiuwenswarm.common.paths import _legacy_data_layout_enabled
+
+    project_root = _get_user_workspace_dir()
+    if _legacy_data_layout_enabled():
+        return project_root
+    return project_root / "profile"
+
+
 #: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
 #: answered locally because the page may load before the Gateway is up.
 SPLASH_HINT_PATH = "/extension-splash/hint"
@@ -141,7 +154,7 @@ def _appearance_providers() -> bool:
 def _get_agent_root_dir() -> Path:
     # profile 契约：agent 子树挂 profile/agent（个人版 Web 进程无租户上下文，
     # 企业版用户面经 web-server 代理，不走本进程的这条链）。
-    return _get_user_workspace_dir() / "profile" / "agent"
+    return _profile_data_root() / "agent"
 
 
 def _get_agent_sessions_dir() -> Path:
@@ -364,7 +377,7 @@ def _text_content_type(
     return f"{normalized_mime_type}; charset={_guess_text_charset(file_path)}"
 
 
-def _get_agent_teams_root(project_root: Path) -> Path:
+def _get_agent_teams_root() -> Path:
     """Return the team state root without importing the agent runtime.
 
     profile 契约：.agent_teams 挂工作空间根（``<root>/profile/.agent_teams``），
@@ -373,7 +386,7 @@ def _get_agent_teams_root(project_root: Path) -> Path:
     under it, so importing OpenJiuwen solely to calculate the same path adds
     startup work without providing any Web-side behaviour.
     """
-    return (project_root / "profile" / ".agent_teams").resolve()
+    return (_profile_data_root() / ".agent_teams").resolve()
 
 
 def _get_package_dir() -> Path:
@@ -417,9 +430,9 @@ def _normalize_lang_suffix(name: str) -> str:
     return f"{stem}.{suffix}" if stem else name
 
 
-def _generate_agent_data(project_root: Path) -> None:
+def _generate_agent_data() -> None:
     """Generate agent/workspace/agent-data.json from agent tree."""
-    agent_root = (project_root / "profile" / "agent").resolve()
+    agent_root = (_profile_data_root() / "agent").resolve()
     workspace_root = (agent_root / "workspace").resolve()
     output_path = (workspace_root / "agent-data.json").resolve()
     root_folder_key = "__root__"
@@ -574,7 +587,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
-    agent_teams_root = _get_agent_teams_root(project_root)
+    agent_teams_root = _get_agent_teams_root()
     logs_root = _get_logs_dir()
     auto_harness_root = project_root / "auto-harness"
     # Team-organization summaries live under <home>/.organizations, outside
@@ -2357,7 +2370,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             if not full_path.exists():
                 if file_arg.replace("\\", "/") == "agent/workspace/agent-data.json":
                     try:
-                        _generate_agent_data(self.project_root)
+                        _generate_agent_data()
                     except Exception as exc:  # noqa: BLE001
                         self._write_json(500, {"error": "generate_failed", "detail": str(exc)})
                         return
@@ -2997,7 +3010,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/file-api/rebuild-agent-data":
             try:
-                _generate_agent_data(self.project_root)
+                _generate_agent_data()
             except Exception as exc:  # noqa: BLE001
                 self._write_json(500, {"error": "rebuild_failed", "detail": str(exc)})
                 return
@@ -3767,8 +3780,8 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
 
     project_root = _get_user_workspace_dir()
-    workspace_root = (project_root / "profile" / "agent").resolve()
-    agent_teams_root = _get_agent_teams_root(project_root)
+    workspace_root = (_profile_data_root() / "agent").resolve()
+    agent_teams_root = _get_agent_teams_root()
     logs_root = _get_logs_dir().resolve()
     # Start with the process logger.  The file handler and diagnostic hook are
     # installed in a post-listen worker below, so static HTML/CSS/JS can be
