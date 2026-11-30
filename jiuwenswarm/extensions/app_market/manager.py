@@ -991,15 +991,13 @@ class AppMarketManager:
         return {"job_id": job.job_id, "state": job.state, "app_id": app_id}
 
     def _active_job(self, app_id: str) -> InstallJob | None:
-        return next(
-            (
-                job
-                for job in self._jobs.values()
-                if job.is_active
-                and app_id == (job.resolved_app_id if job.kind == "install" else job.app_id)
-            ),
-            None,
-        )
+        for job in self._jobs.values():
+            if not job.is_active:
+                continue
+            job_app_id = job.resolved_app_id if job.kind == "install" else job.app_id
+            if job_app_id == app_id:
+                return job
+        return None
 
     def _new_job(self, kind: str, owner_id: str, app_id: str) -> InstallJob:
         if len(self._jobs) >= 100:
