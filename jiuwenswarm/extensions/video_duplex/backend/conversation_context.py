@@ -13,7 +13,6 @@ from jiuwenswarm.server.runtime.session import session_history
 from jiuwenswarm.server.runtime.session.history_replay import (
     HistoryReplayCursor,
     HistoryReplayError,
-    read_history_replay,
 )
 
 HISTORY_ID = "duplex_history_id"
@@ -39,10 +38,11 @@ def _is_voice_input(record):
 
 
 async def _load_voice_batch(session_id, cursor=None):
-    if not await asyncio.to_thread(session_history.flush_pending_writes, timeout=5):
-        raise RuntimeError("Voice history is still saving; retry the request")
-    return await asyncio.to_thread(read_history_replay, session_id, cursor=cursor,
-                                   is_restorable=_is_voice_input, voice_only=True)
+    # Pending records have stable IDs but never advance the durable replay cursor.
+    return await asyncio.to_thread(
+        session_history.read_session_history_replay, session_id, cursor=cursor,
+        is_restorable=_is_voice_input, voice_only=True,
+    )
 
 
 async def load_voice_history(session_id: str) -> list[dict]:
@@ -139,7 +139,9 @@ async def _sync_conversation_context(agent, session_id, context, react):
     context.duplex_history_cursor = cursor if cursor is not None and cursor.path.suffix.lower() == ".jsonl" else None
     if context.duplex_history_cursor is not None:
         # The durable cursor fences all older imports, including messages that
-        # Core has compacted. Keep only IDs still present in the active window.
+        # Core has compacted. Retain this batch too: accepted records can still
+        # be ahead of that cursor even after Core compacts their messages.
         retained_ids = {(getattr(message, "metadata", None) or {}).get(HISTORY_ID)
                         for message in context.get_messages()}
+        retained_ids.update(conversation_record_id(record) for record in records)
         seen.intersection_update(retained_ids)
