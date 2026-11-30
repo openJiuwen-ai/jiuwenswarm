@@ -217,10 +217,13 @@
     "backToMarket": "Back to App Plaza",
     "sourceHub": "Hub",
     "sourceLocal": "Local",
+    "sourceHubHint": "Installed from the Hub; can be updated from it or converted to a local app",
+    "sourceLocalHint": "Local app; editable and publishable to the Hub",
     "yes": "Yes",
     "no": "No",
     "detail": {
       "source": "Source",
+      "appId": "App ID",
       "version": "Version",
       "status": "Status",
       "directory": "App directory",
@@ -899,7 +902,13 @@
       "endedTitle": "Campaign ended",
       "endedDescription": "This round of limited-time free models has ended. Thanks for taking part.",
       "configTitle": "Free model settings",
-      "configDescription": "Set the context window and other options for the limited-time free models"
+      "configDescription": "Set the context window and other options for the limited-time free models",
+      "unavailableTitle": "Free models status unavailable",
+      "unavailableDescription": "Unable to load the free-model configuration. Please try again later.",
+      "certificateError": "The server certificate is invalid, so the free-model configuration cannot be loaded.",
+      "networkError": "Network error: unable to reach the free-model configuration service.",
+      "httpError": "The free-model configuration endpoint returned HTTP {{status}}. Please try again later.",
+      "retry": "Retry"
     },
     "categories": {
       "memory": "Memory",
@@ -2149,6 +2158,9 @@
     "elapsedTime": "Elapsed time: {{value}}",
     "duration": "Duration",
     "noTasks": "No tasks currently",
+    "inProgress": "In progress",
+    "completed": "Completed",
+    "pending": "Pending",
     "moreTasks": "{{count}} more tasks",
     "noMemberData": "No member data",
     "selectMember": "Select a team member",
@@ -2414,12 +2426,25 @@
       "unsafePath": "The package contains symlinks or unsafe paths and was rejected",
       "credentialDetected": "Plaintext credentials detected in package files; remove them and retry",
       "limitExceeded": "File count, single file, or archive size exceeds the limit",
-      "alreadyExists": "An asset with the same id already exists; overwriting is not supported",
+      "alreadyExists": "An asset with the same id already exists. Delete or rename it first",
+      "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
+      "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
+      "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
       "saveFailed": "Failed to save the file, please try again",
       "requestFailed": "Request failed, please try again"
+    },
+    "actions": {
+      "export": "Export",
+      "exporting": "Exporting…"
+    },
+    "messages": {
+      "exportSavedDesktop": "Saved to your computer",
+      "exportSavedBrowser": "Saved to the selected location",
+      "exportStartedBrowser": "Download started; check your browser downloads",
+      "exportCancelled": "Save cancelled"
     }
   },
   "artifacts": {
@@ -2488,6 +2513,13 @@
     "npcSessionReadOnly": "This is an application NPC conversation. Continue the conversation in the app.",
     "recordingInProgress": "Recording. Select Stop to transcribe.",
     "toolResultLabel": "Tool result",
+    "skillTree": {
+      "title": "Skill retrieval tree",
+      "exploreCount": "{{count}} expanded",
+      "peekCount": "{{count}} peeked",
+      "exposedCount": "{{count}} revealed",
+      "foldedCount": "{{count}} branches folded"
+    },
     "duplexControls": {
       "sharingVideo": "WorkSwarm is receiving shared video",
       "screenOrWindow": "Screen or window",
@@ -3048,6 +3080,7 @@
       "loadFiles": "Failed to load session files",
       "deleteSession": "Failed to delete session: {{sessionId}}",
       "restoreFailed": "Failed to restore session: {{sessionId}}",
+      "authRequired": "Please sign in to open this session: {{sessionId}}",
       "switchSession": "Failed to switch session. Please try again."
     }
   },
@@ -4468,6 +4501,7 @@
         "saving": "Saving…",
         "saveFailed": "Failed to save the skill orchestration setting. Please try again.",
         "toggleLabel": "Enable skill orchestration",
+        "disabledEmptyGraph": "Enable skill orchestration to build the graph.",
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
@@ -4495,6 +4529,8 @@
       "noOutputs": "No outputs",
       "description": "Description",
       "tasks": "Tasks",
+      "taskDescription": "Task description",
+      "trace": "Trace",
       "relatedEdges": "Linked skills",
       "noRelatedEdges": "No linked skills.",
       "selectSkillHint": "Select a skill from the list or graph to view its description and links.",
@@ -4772,7 +4808,7 @@
       "skillNetInstallFailedHint": "SkillNet install failed. Check the skill URL or dependencies.",
       "importFailed": "Import failed",
       "importFailedHint": "Import failed. Check the path or permissions.",
-      "localSkillUploadDisabled": "Local Skill upload is not enabled for this Agent template.",
+      "localSkillUploadDisabled": "\"Allow local Skill upload\" is not enabled for this Agent template.",
       "localSkillUploadUnavailable": "Could not verify the current Agent configuration. Please try again later.",
       "knowledgeSkillExists": "Skill \"{{name}}\" already exists. Use another name or uninstall it first.",
       "knowledgeSkillExistsGeneric": "A skill with this name already exists. Use another name or uninstall it first.",
@@ -5079,10 +5115,11 @@
       "personaLabel": "Persona",
       "personaPlaceholder": "Keep Markdown and line breaks in the persona",
       "personaPreview": "Persona Markdown preview",
-      "uploadHint": "Supports .zip and .tar files; once extracted, the folder must include manifest.json, persona files, and README.md, and the .json file must declare package_type.",
+      "uploadHint": "Supports .zip files; once extracted, the folder must include manifest.json and persona files, and the .json file must declare package_type. A missing README.md is synthesized from the manifest.",
       "uploadPlaceholder": "Click or drag a file here",
-      "webUploadPlaceholder": "Click to upload a file",
-      "uploadInvalidType": "Only .zip and .tar files are supported",
+      "webUploadPlaceholder": "Click to choose or drag a .zip file here",
+      "webUploadInvalidType": "Browser upload only supports .zip asset packages",
+      "uploadInvalidType": "Only .zip files are supported",
       "uploadDirectoryUnsupported": "Folders cannot be dragged here. Compress the folder into a .zip or .tar file before uploading.",
       "uploadVirtualFileUnsupported": "Files cannot be dragged directly from WinRAR or another archive app. Extract or copy the file to a local folder before uploading.",
       "uploadPickerUnsupported": "Local file selection is not supported in this environment",
@@ -5213,8 +5250,8 @@
         "uploadKindLabel": "Category",
         "uploadGroupTab": "Expert Team",
         "uploadAgentTab": "Expert",
-        "uploadHint": "Supports uploading .zip and .tar Expert Team packages. The extracted package root must contain manifest.json, declare package_type: \"agent_group\", and configure the Expert Team name, Leader, and expert members. The package must include the member definitions, personas, and other files referenced by the configuration; README.md documentation is recommended.",
-        "uploadInvalidType": "Only .zip, .tar and .tar.gz Expert Team packages are supported",
+        "uploadHint": "Supports uploading .zip Expert Team packages. The extracted package root must contain manifest.json, declare package_type: \"agent_group\", and configure the Expert Team name, Leader, and expert members. The package must include the member definitions, personas, and other files referenced by the configuration; README.md documentation is recommended.",
+        "uploadInvalidType": "Only .zip Expert Team packages are supported",
         "errors": {
           "nameRequired": "Enter an Expert Team name",
           "descriptionRequired": "Enter an Expert Team capability description",
@@ -6770,6 +6807,16 @@
       "changeSummary": "Changes in this version",
       "evaluationResult": "Evaluation result",
       "score": "Score",
+      "scoreLabel": {
+        "potential": "Potential",
+        "other": "Other",
+        "overall": "Overall",
+        "quality": "Quality",
+        "correctness": "Correctness",
+        "gate": "Gate",
+        "reward": "Reward",
+        "rollout": "Rollout"
+      },
       "parentScore": "Parent",
       "scoreDelta": "Delta",
       "failureReason": "Failure reason",
@@ -6934,11 +6981,12 @@
     "enhancedGroup": "Enhanced capabilities",
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
+    "installComplete": "All applicable enhanced capabilities are installed",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",
     "memberDetails": "Components",
-    "installCancelled": "Installation was cancelled.",
+    "installCancelled": "Installation was cancelled. Installed capabilities are kept for later.",
     "mcpDetailsTitle": "REA MCP details",
     "tools": "Tools",
     "inventoryGroups": "Tool groups / available tools",
@@ -6974,6 +7022,7 @@
     "visualState": {
       "available": "Available",
       "installing": "Installing",
+      "verifying": "Verifying",
       "detecting": "Detecting",
       "needsAction": "Needs setup",
       "detected": "Detected",
@@ -8237,6 +8286,7 @@
   "webuiPresentation": {
     "autoStartBusy": "An application form is already in use. Close it, then enable the floating plugin again.",
     "closeOverlay": "Close floating form",
+    "hideLauncher": "Hide application form launcher",
     "enter": "Open {{title}}",
     "opening": "Opening application form…",
     "desktopRequired": "Desktop forms require the desktop app",

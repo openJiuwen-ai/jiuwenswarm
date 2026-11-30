@@ -470,6 +470,7 @@ def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> 
         AppInstallError,
         app_package_validator,
         read_entry_metadata,
+        rewrite_entry_version,
         validate_package_name,
     )
 
@@ -494,10 +495,18 @@ def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> 
             changes.append(f"index.html: copied from {entry.name}")
     try:
         app_package_validator(root, identity.package_name)
+        previous_version = rewrite_entry_version(root, identity.version)
         entry_metadata = read_entry_metadata(root, identity.version)
     except AppInstallError as exc:
-        code = "APP_VERSION_MISMATCH" if exc.code == "app_artifact_changed" else "INVALID_PACKAGE"
-        _fail(code, "index.html", str(exc))
+        codes = {
+            "app_artifact_changed": "APP_VERSION_MISMATCH",
+            "app_entry_head_too_large": "APP_ENTRY_HEAD_TOO_LARGE",
+        }
+        _fail(codes.get(exc.code, "INVALID_PACKAGE"), "index.html", str(exc))
+    if previous_version is not None:
+        changes.append(
+            f"index.html: application-version {previous_version} -> {identity.version}"
+        )
 
     display_name = _text(metadata.get("display_name"), "display_name").strip()
     description = metadata.get("description", "")

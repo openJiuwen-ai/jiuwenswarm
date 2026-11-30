@@ -53,9 +53,9 @@ Text-only NPCs can create sessions with `execution_profile:"app_role"` and `role
 
 ## Hub 应用更新与二次开发 / Updates and local development
 
-在已安装的 Hub 应用卡片点击「转为本地应用」，即可在原目录编辑、运行或发布。转换保留同一张卡片、数据和 Git 历史。项目目录一致时保留原项目和编辑会话。项目目录不一致时，市场尝试为应用目录绑定独立项目，并停止使用旧绑定的运行实例。应用退出原 Hub 资产的更新流程。
+在已安装的 Hub 应用卡片点击「转为本地应用」，即可在原目录编辑、运行或发布。转换保留同一张卡片、数据和 Git 历史。项目目录一致时保留原项目和编辑会话。项目目录不一致时，市场尝试为应用目录绑定独立项目，并停止使用旧绑定的运行实例。应用退出原 Hub 资产的更新流程。此后可从 Hub 重新下载同一应用。请选择其他安装位置，确保新副本的目录与已有应用目录独立。
 
-Choose **Convert to Local App** on an installed Hub app to edit, run, or publish it from its current directory. The card, data, and Git history stay in place. A project rooted in the app directory keeps its editor sessions. If the directory differs, the market tries to bind an independent project and stops instances using the old binding. The app stops receiving updates for the original Hub asset.
+Choose **Convert to Local App** on an installed Hub app to edit, run, or publish it from its current directory. The card, data, and Git history stay in place. A project rooted in the app directory keeps its editor sessions. If the directory differs, the market tries to bind an independent project and stops instances using the old binding. The app stops receiving updates for the original Hub asset. You can download the same app from Hub again. Choose an install location that keeps the new copy's directory separate from existing apps.
 
 发布抽屉顶部预览应用图标、名称、版本和简介。停止、删除等市场操作的结果显示在右上角，卡片列表保持原位。
 

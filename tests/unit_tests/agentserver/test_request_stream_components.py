@@ -269,3 +269,36 @@ def test_stream_projector_schedules_block_and_preserves_visible_prefix():
     direct, remainder = projector.process_team_payload(payload, lambda *args: scheduled.append(args))
     assert direct == [{**payload, "content": "prefix"}] and remainder is None
     assert scheduled == [(payload, decision)]
+
+
+@pytest.mark.asyncio
+async def test_undelivered_inputs_are_all_written_when_cancelled_again_during_the_first():
+    # A stream closes with two accepted inputs. While the first is written, the
+    # closing task is cancelled again; both inputs still reach the history, in order.
+    writes = []
+    first_waits, release = asyncio.Event(), asyncio.Event()
+
+    async def write(**record):
+        if record["request_id"] == "input-a":
+            first_waits.set()
+            await release.wait()
+        writes.append(record["request_id"])
+
+    committer = make_committer(write)
+    for input_id in ("input-a", "input-b"):
+        committer.own_input({
+            "event_type": "chat.input_received", "input_request_id": input_id,
+            "content": input_id, "timestamp": 1_700_000_000_000,
+        })
+    closing = asyncio.create_task(committer.persist_undelivered_inputs([]))
+    await asyncio.wait_for(first_waits.wait(), timeout=5)
+    closing.cancel()
+    await asyncio.sleep(0)
+    closing.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(closing, timeout=5)
+    assert writes == ["input-a", "input-b"]
+    assert committer.unwritten_inputs == {}

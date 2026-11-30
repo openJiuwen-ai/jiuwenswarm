@@ -171,6 +171,8 @@ class SessionCreateInput:
     npc_session: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.role_instructions, str):
+            raise SessionProvisionError("role_instructions must be text", code="BAD_REQUEST")
         if self.client_app:
             # A client app creates its conversations with its id as ``client_app``.
             from jiuwenswarm.server.client_attachments.registry import client_apps
@@ -660,7 +662,7 @@ class RuntimeSessionProvisioner:
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
-                    provision_input.execution_profile, provision_input.role_instructions,
+                    provision_input.execution_profile, provision_input.role_instructions, channel_id=channel_id,
                 )
                 npc_team: dict[str, Any] | None = None
                 if provision_input.role_tools:
@@ -852,6 +854,10 @@ class RuntimeSessionProvisioner:
                     )
                 if any(member["name"] in RESERVED_MEMBER_NAMES | {"leader"} for member in npc_team["members"]):
                     raise SessionProvisionError("NPC Team member name is reserved", code="BAD_REQUEST")
+            if channel_id == "ag-ui":
+                ordinary_work = final_work_mode == "work" and canonical_mode in {"agent", "agent.work.normal"}
+                if not ordinary_work or is_swarm or provision_input.cron_id:
+                    raise SessionProvisionError("AG-UI requires an ordinary Work session", code="BAD_REQUEST")
             from jiuwenswarm.common.config import get_config
             from agent_gateway.common.model_selection import ModelSelection
             from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
@@ -937,9 +943,15 @@ class RuntimeSessionProvisioner:
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
+                stored_instructions = stored.get("role_instructions", "")
+                if channel_id == "ag-ui" and isinstance(stored_instructions, str):
+                    stored_instructions = stored_instructions.strip()
+                    stored = {**stored, "role_instructions": stored_instructions}
                 if _stored_profile_conflicts(
                     stored, execution_profile, role_instructions, npc_team, npc_session,
                 ):
+                    if channel_id == "ag-ui" and stored_instructions != role_instructions:
+                        raise SessionProvisionError("create_token has different role instructions", code="CONFLICT")
                     raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
                     channel_id=channel_id,
@@ -1211,9 +1223,11 @@ class RuntimeSessionProvisioner:
             if not sid:
                 continue
             try:
-                shutil.rmtree(root / sid, ignore_errors=True)
-            except OSError:
-                logger.warning("Failed to remove half-created session dir: %s", sid)
+                shutil.rmtree(root / sid)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("Failed to remove half-created session dir %s: %s", sid, exc)
 
     @staticmethod
     def _log_create_kvc_failure(task: asyncio.Task[None]) -> None:
@@ -1509,6 +1523,16 @@ class RuntimeSessionProvisioner:
             )
 
         try:
+            from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+                check_external_harness_fork,
+            )
+
+            # Refuse a copy of an External Harness session before anything is created or copied.
+            check_external_harness_fork(
+                source_session_id,
+                at_message=has_message_cutoff,
+                session_equipment_override=provision_input.session_equipment_override,
+            )
             if not target_session_id:
                 target_session_id = await self._agent_manager.create_session(
                     channel_id=channel_id,
@@ -1555,9 +1579,7 @@ class RuntimeSessionProvisioner:
                     session_equipment_override=provision_input.session_equipment_override,
                 )
             except BaseException:
-                from jiuwenswarm.common.utils import get_agent_sessions_dir
-
-                shutil.rmtree(get_agent_sessions_dir() / target_session_id, ignore_errors=True)
+                self._remove_created_session_dirs([target_session_id])
                 raise
 
             agent = self._agent_manager.get_agent_nowait(channel_id)

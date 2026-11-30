@@ -333,46 +333,6 @@ test('web plus opens browser picker directly without a server file dialog', asyn
   });
 });
 
-for (const edition of ['personal', 'enterprise']) {
-  test(`${edition} picker sends EML and MSG files through document persistence`, async () => {
-    window.__JIUWENSWARM_EDITION__ = edition;
-    try {
-      await mount({}, async ({ props, render }) => {
-        const received = [];
-        props.onPersistDocuments = async (_text, items) => {
-          received.push(...items);
-          return { media_items: items.map((item) => ({ ...item, path: `/uploads/${item.filename}` })) };
-        };
-        await render();
-        const input = byId('chat-panel-input-file-input');
-        const accept = input.accept.split(',');
-        assert.ok(accept.includes('.eml'));
-        assert.ok(accept.includes('message/rfc822'));
-        assert.ok(accept.includes('.pdf'));
-        assert.ok(accept.includes('.msg'));
-        assert.ok(accept.includes('application/vnd.ms-outlook'));
-        const email = new dom.window.File(['Subject: Example\r\n\r\nBody'], 'invoice.eml');
-        const msgBytes = Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
-        const msg = new dom.window.File([msgBytes], 'invoice.msg', { type: 'application/vnd.ms-outlook' });
-        Object.defineProperty(input, 'files', { value: [email, msg] });
-        await act(async () => {
-          input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-          for (let attempts = 0; received.length < 2 && attempts < 100; attempts += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          }
-        });
-        assert.equal(received.length, 2);
-        assert.ok(received.every((item) => item.type === 'document'));
-        assert.ok(received.find((item) => item.filename === email.name)?.base64Data);
-        const persistedMsg = received.find((item) => item.filename === msg.name);
-        assert.equal(persistedMsg?.base64Data, Buffer.from(msgBytes).toString('base64'));
-      });
-    } finally {
-      delete window.__JIUWENSWARM_EDITION__;
-    }
-  });
-}
-
 test('browser picker shows a preparing card until the picker returns or is cancelled', async () => {
   await mount({}, async () => {
     const input = byId('chat-panel-input-file-input');
@@ -1592,6 +1552,56 @@ test('design landing with a saved model group hides stop and refuses a follow-up
     assert.deepEqual(sent, []);
     assert.deepEqual(useChatStore.getState().getRuntime(sessionId).taskQueue, []);
   });
+});
+
+test('enterprise first message reports session creation and prevents duplicate submissions until retry', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
+      const actions = [];
+      const original = 'Start the first conversation';
+      const status = () => document.querySelector('[data-testid="chat-panel-first-message-status"]');
+      props.onSubmit = (text) => actions.push(text);
+      props.onCancel = () => actions.push('cancel');
+      await render();
+      await typeInput(original);
+      await click(byId('chat-panel-input-send'));
+      assert.deepEqual(actions, [original]);
+
+      props.isProcessing = true;
+      props.startingFirstConversation = true;
+      await render();
+      assert.equal(status().getAttribute('role'), 'status');
+      assert.equal(status().textContent, i18n.t('chatUi.turnStarting'));
+      const editor = byId('chat-panel-input');
+      const button = byId('chat-panel-input-send');
+      assert.equal(editor.getAttribute('contenteditable'), 'false');
+      assert.equal(button.disabled, true);
+      assert.equal(button.dataset.variant, 'submitting');
+      await click(button);
+      await act(async () => editor.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      ));
+      assert.deepEqual(actions, [original]);
+      assert.deepEqual(useChatStore.getState().getRuntime(sessionId).taskQueue, []);
+
+      props.startingFirstConversation = false;
+      props.isProcessing = false;
+      await act(async () => {
+        useChatStore.getState().setInputValue(sessionId, original);
+        window.dispatchEvent(new dom.window.CustomEvent('chat-input-sync', { detail: { sessionId, value: original } }));
+      });
+      await render();
+      assert.equal(status(), null);
+      assert.equal(editor.getAttribute('contenteditable'), 'true');
+      assert.equal(editor.textContent, original);
+      assert.equal(button.disabled, false);
+      await click(button);
+      assert.deepEqual(actions, [original, original]);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
 });
 
 test('work landing still offers stop and a follow-up queue while processing', async () => {

@@ -217,6 +217,9 @@ class ManagementRequests:
                 "handle_skills_online_search_install",
                 "handle_skills_clawhub_download",
                 "handle_skills_team_skills_hub_install",
+                # 技能源 SPI / 企业广场：落盘后重建实例，当前会话立刻可用
+                "handle_skills_source_install",
+                "handle_skills_update",
                 "handle_skill_sync_reload",
             ]
             if handler_name == "handle_skill_sync_reload" and not (
@@ -239,6 +242,16 @@ class ManagementRequests:
                 _reload_after_skills = False
             if _reload_after_skills:
                 await self._host.create_instance()
+                if (
+                    handler_name == "handle_skills_toggle"
+                    and payload.get("success")
+                    and not params.get("dry_run")
+                ):
+                    # create_instance rebuilds only the root instance. Each live
+                    # session keeps its own skill rail and skill baseline; refresh
+                    # them as after an uninstall, so the switch reaches the next
+                    # turn of every open session.
+                    await self._host._refresh_skill_rails_after_change()
                 await self._host._reload_team_skill_rails(request.session_id)
             elif handler_name == "handle_skills_uninstall" and payload.get("success"):
                 # 卸载只需轻量刷新 skill rail，不需要全量重建 agent 实例。
@@ -568,11 +581,25 @@ class ManagementRequests:
                 for name in sorted(after_names - before_names)
                 if name not in skip_names
             ]
-            result = self._host._skill_manager.finalize_create_from_knowledge(
-                output_dir,
-                workspace_candidates=workspace_candidates,
-                existing_skill_names=before_names,
+            finalize_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._host._skill_manager.finalize_create_from_knowledge,
+                    output_dir,
+                    workspace_candidates=workspace_candidates,
+                    existing_skill_names=before_names,
+                )
             )
+            try:
+                result = await asyncio.shield(finalize_task)
+            except asyncio.CancelledError:
+                try:
+                    await finalize_task
+                except Exception as exc:
+                    logger.warning(
+                        "skills.create_from_knowledge finalize failed during cancellation: %s",
+                        exc,
+                    )
+                raise
             if result.get("success"):
                 await self._host._refresh_skill_rails_after_change()
             return result
@@ -816,7 +843,8 @@ class ManagementRequests:
 
 
     async def handle_assets_package_request(self, request: AgentRequest) -> AgentResponse | None:
-        """Handle unified asset import and export requests.
+        """Handle unified asset transfer requests (assets.export / assets.import /
+        assets.stage_local).
 
         Args:
             request: The incoming asset transfer request.
@@ -825,15 +853,21 @@ class ManagementRequests:
             The transfer response, or None for an unrelated request method.
         """
         host = self._host
-        if request.req_method not in (ReqMethod.ASSETS_EXPORT, ReqMethod.ASSETS_IMPORT):
+        if request.req_method not in (
+            ReqMethod.ASSETS_EXPORT,
+            ReqMethod.ASSETS_IMPORT,
+            ReqMethod.ASSETS_STAGE_LOCAL,
+        ):
             return None
         from jiuwenswarm.server.runtime.assets import service
         from jiuwenswarm.server.runtime.assets.errors import converge_error_payload
 
         params = dict(request.params) if isinstance(request.params, dict) else {}
         try:
-            # 打包/解包为同步磁盘操作，移出事件循环；与 HTTP 北向
-            # （dispatch.HANDLERS → handlers/assets.py）共用同一编排层。
+            # 打包/解包为同步磁盘操作，移出事件循环；assets.export /
+            # assets.import 另有 HTTP 北向入口（dispatch.HANDLERS →
+            # handlers/assets.py）共用同一编排层，assets.stage_local
+            # 仅有本 WS 入口（有意不注册 HTTP 北向，见 dispatch.py 注释）。
             if request.req_method == ReqMethod.ASSETS_EXPORT:
                 payload = await asyncio.to_thread(
                     service.export_asset,
@@ -841,8 +875,10 @@ class ManagementRequests:
                     session_id=str(request.session_id or ""),
                     user_id=str(request.user_id or ""),
                 )
-            else:
+            elif request.req_method == ReqMethod.ASSETS_IMPORT:
                 payload = await asyncio.to_thread(service.import_asset, params)
+            else:
+                payload = await asyncio.to_thread(service.stage_local_asset, params)
         except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
             err_payload = converge_error_payload(exc)
             log = logger.error if err_payload.get("code") == "INTERNAL_ERROR" else logger.warning

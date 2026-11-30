@@ -217,10 +217,13 @@
     "backToMarket": "返回应用广场",
     "sourceHub": "Hub",
     "sourceLocal": "本地",
+    "sourceHubHint": "从 Hub 安装的应用，可跟随 Hub 更新或转为本地应用",
+    "sourceLocalHint": "本地应用，可直接编辑或发布到 Hub",
     "yes": "是",
     "no": "否",
     "detail": {
       "source": "来源",
+      "appId": "应用 ID",
       "version": "版本",
       "status": "状态",
       "directory": "应用目录",
@@ -899,7 +902,13 @@
       "endedTitle": "活动已结束",
       "endedDescription": "本期限时免费模型活动已结束，感谢参与",
       "configTitle": "免费模型配置",
-      "configDescription": "为限时免费模型单独设置上下文窗口等参数"
+      "configDescription": "为限时免费模型单独设置上下文窗口等参数",
+      "unavailableTitle": "免费模型状态暂不可用",
+      "unavailableDescription": "暂时无法获取免费模型配置，请稍后重试。",
+      "certificateError": "服务端证书异常，无法获取免费模型配置。",
+      "networkError": "网络异常，无法连接免费模型配置服务。",
+      "httpError": "免费模型配置接口返回 HTTP {{status}}，请稍后重试。",
+      "retry": "重试"
     },
     "categories": {
       "memory": "记忆",
@@ -2149,6 +2158,9 @@
     "elapsedTime": "已花费时间: {{value}}",
     "duration": "耗时",
     "noTasks": "当前暂无任务",
+    "inProgress": "进行中",
+    "completed": "已完成",
+    "pending": "待处理",
     "moreTasks": "还有 {{count}} 个任务",
     "noMemberData": "暂无成员数据",
     "selectMember": "请选择 Team 成员",
@@ -2414,12 +2426,25 @@
       "unsafePath": "资产包包含符号链接或非法路径，已拒绝",
       "credentialDetected": "资产文件中检测到明文敏感凭证，请清理后重试",
       "limitExceeded": "文件数量、单文件或压缩包体积超出限制",
-      "alreadyExists": "同 id 资产已存在，不支持覆盖，请先删除或改名",
+      "alreadyExists": "同 id 资产已存在，请先删除或改名",
+      "alreadyExistsAgent": "同 id 专家已存在，请先删除或改名",
+      "alreadyExistsGroup": "同 id 专家团已存在，请先删除或改名",
       "builtinReadOnly": "与系统内置资产冲突，不可覆盖",
       "uploadFailed": "文件上传失败，请重试",
       "downloadFailed": "导出包下载失败，请重新导出或稍后重试",
+      "checksumMismatch": "导出文件完整性校验失败，内容可能已损坏，请重新导出",
       "saveFailed": "文件保存失败，请重试",
       "requestFailed": "请求失败，请重试"
+    },
+    "actions": {
+      "export": "导出",
+      "exporting": "导出中…"
+    },
+    "messages": {
+      "exportSavedDesktop": "已保存到本地",
+      "exportSavedBrowser": "已保存到所选位置",
+      "exportStartedBrowser": "已开始下载，请查看浏览器下载列表",
+      "exportCancelled": "已取消保存"
     }
   },
   "artifacts": {
@@ -2488,6 +2513,13 @@
     "npcSessionReadOnly": "这是应用的 NPC 会话。请在应用内继续对话。",
     "recordingInProgress": "正在录音，点击停止后转写。",
     "toolResultLabel": "工具结果",
+    "skillTree": {
+      "title": "技能检索树",
+      "exploreCount": "{{count}} 次展开",
+      "peekCount": "{{count}} 次窥探",
+      "exposedCount": "{{count}} 个披露技能",
+      "foldedCount": "{{count}} 个分支折叠"
+    },
     "duplexControls": {
       "sharingVideo": "WorkSwarm 正在接收共享画面",
       "screenOrWindow": "屏幕或窗口",
@@ -3048,6 +3080,7 @@
       "loadFiles": "会话文件列表加载失败",
       "deleteSession": "删除会话失败：{{sessionId}}",
       "restoreFailed": "恢复会话失败：{{sessionId}}",
+      "authRequired": "请先登录后再打开该会话：{{sessionId}}",
       "switchSession": "切换会话失败，请重试。"
     }
   },
@@ -4465,6 +4498,7 @@
         "saving": "正在保存…",
         "saveFailed": "技能编排开关保存失败，请稍后重试。",
         "toggleLabel": "启用技能编排",
+        "disabledEmptyGraph": "开启技能编排后即可构建图谱。",
         "connectionRequired": "连接服务器后可修改技能编排开关"
       },
       "stats": {
@@ -4492,6 +4526,8 @@
       "noOutputs": "暂无输出",
       "description": "描述",
       "tasks": "任务",
+      "taskDescription": "任务描述",
+      "trace": "流程",
       "relatedEdges": "关联技能",
       "noRelatedEdges": "暂无关联技能。",
       "selectSkillHint": "从技能列表或画布中选择一个技能，查看详情",
@@ -4769,7 +4805,7 @@
       "skillNetInstallFailedHint": "SkillNet 安装失败，请检查 skill URL 或依赖",
       "importFailed": "导入失败",
       "importFailedHint": "导入失败，请检查路径或权限",
-      "localSkillUploadDisabled": "当前 Agent 配置模板未开启「上传本地Skill」。",
+      "localSkillUploadDisabled": "当前 Agent 配置模板未开启「允许上传本地Skill」。",
       "localSkillUploadUnavailable": "无法确认当前 Agent 配置，请稍后重试。",
       "knowledgeSkillExists": "技能「{{name}}」已存在，请更换名称或先卸载后再试",
       "knowledgeSkillExistsGeneric": "同名技能已存在，请更换名称或先卸载后再试",
@@ -5076,10 +5112,11 @@
       "personaLabel": "专家人设",
       "personaPlaceholder": "输入保留 Markdown 和换行的人设内容",
       "personaPreview": "专家人设 Markdown 预览",
-      "uploadHint": "支持.zip和.tar文件，解压后的文件夹需要至少包含 manifest.json 文件、persona目录文件和 README.md，.json 文件需包含 package_type 声明包类型",
+      "uploadHint": "支持.zip文件，解压后的文件夹需要至少包含 manifest.json 文件和 persona目录文件，.json 文件需包含 package_type 声明包类型；README.md 缺失时将按 manifest 自动补全",
       "uploadPlaceholder": "点击或拖动文件到此处",
-      "webUploadPlaceholder": "点击上传文件",
-      "uploadInvalidType": "仅支持 .zip 和 .tar 文件",
+      "webUploadPlaceholder": "点击选择或拖拽 .zip 文件到此处",
+      "webUploadInvalidType": "浏览器上传仅支持 .zip 格式的资产包",
+      "uploadInvalidType": "仅支持 .zip 文件",
       "uploadDirectoryUnsupported": "不支持直接拖拽文件夹，请先将文件夹压缩为 .zip 或 .tar 文件后再上传",
       "uploadVirtualFileUnsupported": "不支持直接从 WinRAR 等压缩软件中拖入文件，请先解压或复制到本地磁盘后再上传",
       "uploadPickerUnsupported": "当前环境暂不支持选择本地文件",
@@ -5210,8 +5247,8 @@
         "uploadKindLabel": "类别",
         "uploadGroupTab": "专家团",
         "uploadAgentTab": "专家",
-        "uploadHint": "支持上传 .zip、.tar 格式的专家团包。解压后的包根目录须包含 manifest.json，声明 package_type: \"agent_group\"，并配置专家团名称、Leader 及专家成员。包内须包含配置引用的成员定义、人设等文件；推荐提供 README.md 说明文档。",
-        "uploadInvalidType": "仅支持 .zip、.tar 和 .tar.gz 专家团包",
+        "uploadHint": "支持上传 .zip 格式的专家团包。解压后的包根目录须包含 manifest.json，声明 package_type: \"agent_group\"，并配置专家团名称、Leader 及专家成员。包内须包含配置引用的成员定义、人设等文件；推荐提供 README.md 说明文档。",
+        "uploadInvalidType": "仅支持 .zip 专家团包",
         "errors": {
           "nameRequired": "请输入专家团名称",
           "descriptionRequired": "请输入专家团能力介绍",
@@ -6767,6 +6804,16 @@
       "changeSummary": "本次改动",
       "evaluationResult": "评测结果",
       "score": "得分",
+      "scoreLabel": {
+        "potential": "潜力分",
+        "other": "其他分",
+        "overall": "总分",
+        "quality": "质量分",
+        "correctness": "正确性",
+        "gate": "门槛分",
+        "reward": "奖励分",
+        "rollout": "执行分"
+      },
       "parentScore": "父节点",
       "scoreDelta": "差值",
       "failureReason": "失败原因",
@@ -6931,11 +6978,12 @@
     "enhancedGroup": "增强能力",
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
+    "installComplete": "适用增强能力已全部安装",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
     "memberDetails": "组件情况",
-    "installCancelled": "安装已取消。",
+    "installCancelled": "安装已取消，已安装的能力会保留，可以稍后继续。",
     "mcpDetailsTitle": "REA MCP 详情",
     "tools": "工具数量",
     "inventoryGroups": "工具组 / 工具可用项",
@@ -6971,6 +7019,7 @@
     "visualState": {
       "available": "可用",
       "installing": "安装中",
+      "verifying": "待验证",
       "detecting": "检测中",
       "needsAction": "需配置",
       "detected": "已检测",
@@ -8236,6 +8285,7 @@
   "webuiPresentation": {
     "autoStartBusy": "已有应用形态正在使用中。请先关闭，再重新启用悬浮插件。",
     "closeOverlay": "关闭悬浮形态",
+    "hideLauncher": "隐藏应用形态入口",
     "enter": "进入{{title}}",
     "opening": "正在打开应用形态…",
     "desktopRequired": "桌面模式的形态需要桌面客户端",

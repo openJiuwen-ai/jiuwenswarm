@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import time
 from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS
+
+logger = logging.getLogger(__name__)
 
 
 class HistoryCommitter:
@@ -58,6 +61,12 @@ class HistoryCommitter:
         self.output_phase_metadata: dict[str, Any] = {}
         self.saw_goal_stream_output = False
         self._team_member_history = None
+        # Supplemental inputs: those written, by input_request_id, and those the
+        # stream took from the adapter and the history has not written yet, in
+        # order. The stream owns each one until its write has ended, so an input
+        # held in a blocked queue put, or dequeued and not yet written, is not lost.
+        self.written_input_ids: set[str] = set()
+        self.unwritten_inputs: dict[str, dict[str, Any]] = {}
 
     async def persist_team_member_pending(self, *, completed_at: float | None = None) -> None:
         """Drain member buckets independently, retaining failed writes for retry."""
@@ -357,6 +366,8 @@ class HistoryCommitter:
             await self.persist_pending_final_text()
             await self.persist_pending_reasoning()
         extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
+        if event_type == "chat.client_tool_request":
+            extra["tool_call_id"] = extra.pop("request_id", "")
         record = self._assistant_record(
             event_type, payload.get("content") or payload.get("error") or "",
             self._decorate_record(event_type, extra, payload),
@@ -368,19 +379,68 @@ class HistoryCommitter:
 
         await self._commit_record(record, accepted)
 
+    def own_input(self, payload: Any) -> None:
+        """Keep a ``chat.input_received`` payload the stream took from the adapter."""
+
+        if isinstance(payload, dict) and payload.get("event_type") == "chat.input_received":
+            self.unwritten_inputs.setdefault(self._input_key(payload), payload)
+
     async def persist_input_boundary(self, payload: dict[str, Any]) -> None:
         """Drain the whole accepted-input boundary before propagating cancellation.
 
         Shielding individual writes only protects the old assistant record: a
         cancelled caller would then skip the accepted user input. Keep their
         ordered sequence together, including repeated cancellation requests.
+        An input already written is not written again.
         """
+        if self._input_written(payload):
+            return
         await self._drain_accepted(self._commit_input_boundary(payload))
+
+    async def persist_undelivered_inputs(self, held: list[dict[str, Any]]) -> None:
+        """Write the supplemental inputs the stream accepted and did not write.
+
+        A disconnect or a Stop ends the stream with inputs the stream still owns,
+        or with steers ``held`` by the adapter. They are written as
+        ``chat.input_received`` writes them, without the pending answer: a
+        cut-off answer stays out of the history. Each is written once. The whole
+        batch is one drained operation: a cancellation that arrives during it
+        waits for every input to be written, in order, and is raised afterwards.
+        """
+        await self._drain_accepted(self._commit_input_batch([*self.unwritten_inputs.values(), *held]))
+
+    async def _commit_input_batch(self, payloads: list[dict[str, Any]]) -> None:
+        for payload in payloads:
+            if self._input_written(payload):
+                continue
+            try:
+                await self._commit_input_record(payload)
+            except Exception:
+                logger.warning(
+                    "[JiuWenSwarm] supplemental input not written to history: request_id=%s input=%s",
+                    self.request_id, payload.get("input_request_id"), exc_info=True,
+                )
+
+    @staticmethod
+    def _input_key(payload: dict[str, Any]) -> str:
+        return str(payload.get("input_request_id") or id(payload))
+
+    def _input_written(self, payload: dict[str, Any]) -> bool:
+        key = self._input_key(payload)
+        if key in self.written_input_ids:
+            self.unwritten_inputs.pop(key, None)
+            return True
+        return False
 
     async def _commit_input_boundary(self, payload: dict[str, Any]) -> None:
         await self.persist_pending_final_text(completed_at=payload["timestamp"] / 1000)
         await self.persist_pending_reasoning()
         await self.persist_team_member_pending(completed_at=payload["timestamp"] / 1000)
+        await self._commit_input_record(payload)
+
+    async def _commit_input_record(self, payload: dict[str, Any]) -> None:
+        """Write one supplemental input; count it as written once the write succeeded."""
+
         await self._write_record(
             session_id=self.session_id,
             request_id=payload["input_request_id"],
@@ -403,3 +463,6 @@ class HistoryCommitter:
             },
             mode=self.params.get("mode", "unknown"),
         )
+        key = self._input_key(payload)
+        self.written_input_ids.add(key)
+        self.unwritten_inputs.pop(key, None)

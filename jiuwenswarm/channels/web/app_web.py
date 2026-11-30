@@ -103,6 +103,19 @@ def _get_user_workspace_dir() -> Path:
     return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
 
 
+def _profile_data_root() -> Path:
+    """获取统一用户数据目录。
+
+    ``JIUWENSWARM_DATA_LAYOUT=legacy`` 旧布局开关，设置后业务路径回到老平铺布局。
+    """
+    from jiuwenswarm.common.paths import _legacy_data_layout_enabled
+
+    project_root = _get_user_workspace_dir()
+    if _legacy_data_layout_enabled():
+        return project_root
+    return project_root / "profile"
+
+
 #: Startup gate hint: splash candidates and appearance providers (Gateway S_09 section 4);
 #: answered locally because the page may load before the Gateway is up.
 SPLASH_HINT_PATH = "/extension-splash/hint"
@@ -141,7 +154,7 @@ def _appearance_providers() -> bool:
 def _get_agent_root_dir() -> Path:
     # profile 契约：agent 子树挂 profile/agent（个人版 Web 进程无租户上下文，
     # 企业版用户面经 web-server 代理，不走本进程的这条链）。
-    return _get_user_workspace_dir() / "profile" / "agent"
+    return _profile_data_root() / "agent"
 
 
 def _get_agent_sessions_dir() -> Path:
@@ -364,7 +377,7 @@ def _text_content_type(
     return f"{normalized_mime_type}; charset={_guess_text_charset(file_path)}"
 
 
-def _get_agent_teams_root(project_root: Path) -> Path:
+def _get_agent_teams_root() -> Path:
     """Return the team state root without importing the agent runtime.
 
     profile 契约：.agent_teams 挂工作空间根（``<root>/profile/.agent_teams``），
@@ -373,7 +386,7 @@ def _get_agent_teams_root(project_root: Path) -> Path:
     under it, so importing OpenJiuwen solely to calculate the same path adds
     startup work without providing any Web-side behaviour.
     """
-    return (project_root / "profile" / ".agent_teams").resolve()
+    return (_profile_data_root() / ".agent_teams").resolve()
 
 
 def _get_package_dir() -> Path:
@@ -417,9 +430,9 @@ def _normalize_lang_suffix(name: str) -> str:
     return f"{stem}.{suffix}" if stem else name
 
 
-def _generate_agent_data(project_root: Path) -> None:
+def _generate_agent_data() -> None:
     """Generate agent/workspace/agent-data.json from agent tree."""
-    agent_root = (project_root / "profile" / "agent").resolve()
+    agent_root = (_profile_data_root() / "agent").resolve()
     workspace_root = (agent_root / "workspace").resolve()
     output_path = (workspace_root / "agent-data.json").resolve()
     root_folder_key = "__root__"
@@ -574,7 +587,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
-    agent_teams_root = _get_agent_teams_root(project_root)
+    agent_teams_root = _get_agent_teams_root()
     logs_root = _get_logs_dir()
     auto_harness_root = project_root / "auto-harness"
     # Team-organization summaries live under <home>/.organizations, outside
@@ -908,6 +921,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         stream_sse: bool = False, login_surface: str | None = None,
         stream_body: bool = False, upstream_host: str | None = None,
         omit_request_headers: frozenset[str] = frozenset(),
+        stream_response: bool = False,
     ) -> None:
         outer_host = self._clean_outer_host()
         if outer_host is None:
@@ -977,8 +991,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 and self.command != "HEAD"
                 and resp.getheader("Content-Type", "").startswith("text/event-stream")
             )
-            stream_response = streaming or self._is_extension_asset_route() or self._is_extension_transfer_route()
-            resp_body = b"" if stream_response else resp.read()
+            # ``stream_response`` forces chunked forwarding for callers whose
+            # upstream body may be large (e.g. file downloads) — ``resp.read()``
+            # buffers the whole response in memory with no size cap.
+            should_stream = (
+                streaming or stream_response
+                or self._is_extension_asset_route() or self._is_extension_transfer_route()
+            )
+            resp_body = b"" if should_stream else resp.read()
 
             self.send_response(resp.status, resp.reason)
             document_policy = self._host_document_policy()
@@ -993,7 +1013,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self.send_header("Connection", "close")
             self.end_headers()
             headers_sent = True
-            if stream_response and self.command != "HEAD":
+            if should_stream and self.command != "HEAD":
                 # Keep SSE flushing and start extension media before the upstream finishes.
                 try:
                     chunk = resp.read1(self._HTTP_PROXY_CHUNK_BYTES)
@@ -1001,7 +1021,17 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                         self.wfile.write(chunk)
                         self.wfile.flush()
                         chunk = resp.read1(self._HTTP_PROXY_CHUNK_BYTES)
-                except (OSError, http.client.HTTPException):
+                except (OSError, http.client.HTTPException) as exc:
+                    if stream_response:
+                        # Download semantics (mirrors _proxy_file_download): a body
+                        # truncated mid-flight is a failed transfer, not silence.
+                        # Log it and mark the connection for closure — the abort
+                        # itself is the client-visible failure signal. SSE client
+                        # disconnects stay silent; they are routine for streams.
+                        self.logger.warning(
+                            "[file-api/download] 流式代理中断: %s", exc
+                        )
+                        self.close_connection = True
                     return
             elif self.command != "HEAD":
                 self.wfile.write(resp_body)
@@ -2340,7 +2370,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             if not full_path.exists():
                 if file_arg.replace("\\", "/") == "agent/workspace/agent-data.json":
                     try:
-                        _generate_agent_data(self.project_root)
+                        _generate_agent_data()
                     except Exception as exc:  # noqa: BLE001
                         self._write_json(500, {"error": "generate_failed", "detail": str(exc)})
                         return
@@ -2453,7 +2483,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         # 已在 URL 中附带 user_id；直接将同一请求转发到 WebChannel，避免再按
         # 单机 AgentServer HTTP bridge（18092）解析并错误返回 503。
         if _uses_agentos_routing() and query.get("user_id", "").strip():
-            self._proxy_http()
+            # Download bodies can be arbitrarily large; forward them chunked
+            # instead of buffering the whole upstream response in memory.
+            self._proxy_http(stream_response=True)
             return
 
         try:
@@ -2647,8 +2679,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         - 透传上游全部相关响应头（Content-Type/Length/Disposition、
           Accept-Ranges/Content-Range、Cache-Control）与状态码（200/206/416）；
         - 上游 4xx/5xx（如 AgentServer 校验 token 失败 403、文件缺失 404）
-          原样透传，避免误报 503；仅网络级不可达返回 False（→ 503）。
+          原样透传，避免误报 503；仅网络级不可达返回 False（→ 503）；
+        - 返回值语义：True 表示响应头已完整写出（含 body 中途断流——此时
+          连接已标记关闭，截断即错误信号）；False 仅表示请求尚未发出或
+          响应头尚未写出，调用方才可以安全回退本地下载或返回 503。
         """
+        headers_sent = False
         try:
             import urllib.error
             import urllib.request
@@ -2696,6 +2732,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     (content_type or "text/html") if inline_document else ""
                 )
                 self.end_headers()
+                headers_sent = True
                 if self.command != "HEAD":
                     shutil.copyfileobj(upstream, self.wfile, length=65536)
             return True
@@ -2726,6 +2763,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return True
         except Exception as exc:  # noqa: BLE001
             self.logger.warning("[file-api/download] 代理转发失败: %s", exc)
+            if headers_sent:
+                # The response head (and likely a partial body) already went out
+                # on this socket. Writing a second response — a local-file retry
+                # or an error JSON — would corrupt the download stream, so mark
+                # the connection for closure and report the response as handled;
+                # the truncation itself is the client-visible failure signal.
+                self.close_connection = True
+                return True
             return False
 
     def _handle_file_upload_proxy(self, parsed) -> None:
@@ -2965,7 +3010,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/file-api/rebuild-agent-data":
             try:
-                _generate_agent_data(self.project_root)
+                _generate_agent_data()
             except Exception as exc:  # noqa: BLE001
                 self._write_json(500, {"error": "rebuild_failed", "detail": str(exc)})
                 return
@@ -3735,8 +3780,8 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
 
     project_root = _get_user_workspace_dir()
-    workspace_root = (project_root / "profile" / "agent").resolve()
-    agent_teams_root = _get_agent_teams_root(project_root)
+    workspace_root = (_profile_data_root() / "agent").resolve()
+    agent_teams_root = _get_agent_teams_root()
     logs_root = _get_logs_dir().resolve()
     # Start with the process logger.  The file handler and diagnostic hook are
     # installed in a post-listen worker below, so static HTML/CSS/JS can be

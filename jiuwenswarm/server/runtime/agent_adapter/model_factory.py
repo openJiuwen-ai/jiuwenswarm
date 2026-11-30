@@ -417,7 +417,6 @@ def build_model_from_entry(mcc: dict, mco: dict) -> Any:
         按该条目配置构建的 Model 实例。
     """
     from openjiuwen.core.foundation.llm import (
-        Model,
         ModelClientConfig,
         ModelRequestConfig,
     )
@@ -425,6 +424,7 @@ def build_model_from_entry(mcc: dict, mco: dict) -> Any:
     from jiuwenswarm.common.reasoning_injector import (
         build_reasoning_model_request_kwargs,
     )
+    from jiuwenswarm.server.runtime.model_transport import build_runtime_model
 
     name = mcc.get("model_name", "")
     mcc_fields = {k: v for k, v in mcc.items() if k != "model_name"}
@@ -467,7 +467,6 @@ def build_model_from_entry(mcc: dict, mco: dict) -> Any:
         model_name=name,
     )
     m_config = ModelRequestConfig(**request_kwargs)
-    model = Model(
+    return build_runtime_model(
         model_client_config=ModelClientConfig(**mcc_fields), model_config=m_config
     )
-    return model
