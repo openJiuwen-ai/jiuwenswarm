@@ -217,6 +217,29 @@ test('initial restore skips filtered batches and publishes older messages before
   }
 });
 
+test('a record delivered twice by overlapping history requests is applied once', async () => {
+  const state = restore();
+  const meta = {
+    cursor: null,
+    subagent_id: '',
+    next_cursor: null,
+    has_more: false,
+    snapshot_id: 'snapshot',
+    snapshot_end: 100000,
+  };
+  for (const record of [...visibleRecords, ...visibleRecords]) {
+    emit(state.sessionId, 'history.message', { ...meta, message: record });
+  }
+  emit(state.sessionId, 'history.message', { ...meta, status: 'done' });
+  await flush();
+  assert.equal(state.calls.ready.length, 1);
+  assert.deepEqual(
+    state.calls.ready[0].messages.map((message) => message.content),
+    ['Earlier user message', 'Earlier reply'],
+  );
+  state.handle.dispose();
+});
+
 test('a non-empty first batch preserves its next cursor for ordinary pagination', async () => {
   const state = restore();
   batch(state, null, visibleRecords, 'older-1');

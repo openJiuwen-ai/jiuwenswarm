@@ -2108,12 +2108,14 @@ def _is_link_stat(info: os.stat_result) -> bool:
 
 
 def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
-    """Reject linked Team roots, workspaces and documents before traversing them."""
+    """Allow Team links only while every component stays inside the resolved home."""
     try:
+        # SDK metadata paths retain the configured spelling, including home aliases.
         root = teams_home.absolute()
         relative = path.absolute().relative_to(root)
         if ".." in relative.parts:
             raise ValueError(f"Team migration path leaves its home: {path}")
+        resolved_root = root.resolve()
         current = root
         for part in (None, *relative.parts):
             if part is not None:
@@ -2123,9 +2125,9 @@ def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> 
             except FileNotFoundError:
                 # A missing tail is safe to create; no descendant can exist yet.
                 return True
-            if _is_link_stat(info):
+            if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
                 raise ValueError(f"linked Team migration path is not supported: {current}")
-        if not path.resolve().is_relative_to(root.resolve()):
+        if not path.resolve().is_relative_to(resolved_root):
             raise ValueError(f"Team migration path leaves its home: {path}")
         return True
     except (OSError, ValueError) as exc:
@@ -2388,7 +2390,10 @@ def _remove_empty_skill_view(view_dir: Path, library: Path, *, strict: bool = Fa
         if not _remove_skill_view_entry(entry, library, strict=strict):
             return
     try:
-        view_dir.rmdir()
+        if view_dir.is_symlink():
+            view_dir.unlink()
+        else:
+            view_dir.rmdir()
     except OSError as exc:
         if strict:
             raise
@@ -2459,7 +2464,10 @@ def _migrate_one_skill_view(
             kept += 1
     if kept == 0:
         try:
-            view_dir.rmdir()
+            if view_dir.is_symlink():
+                view_dir.unlink()
+            else:
+                view_dir.rmdir()
         except OSError as exc:
             if strict:
                 raise
@@ -2484,6 +2492,10 @@ def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = 
     so each view directory is read once, turned into the workspace's initial
     allow list, and then removed. Single-agent workspaces are never scanned:
     only ``agent_teams`` homes ever carried these view directories.
+
+    The configured Team home may itself be a compatibility link. Workspace
+    links are supported when every linked component resolves inside that home;
+    a link outside it is rejected before its view or visibility is touched.
 
     Idempotent: a second run writes no metadata, because the documents it wrote
     already carry ``AUTHORITY_MIGRATION`` and a seed never overwrites its own

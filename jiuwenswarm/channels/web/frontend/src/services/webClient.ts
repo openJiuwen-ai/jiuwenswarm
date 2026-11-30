@@ -208,6 +208,11 @@ class WebClient {
     return this.sessionEventGate.suspend(sessionId);
   }
 
+  /** 丢弃已缓冲的会话事件，不再回放（用于账号切换后清理上一个账号的数据）。 */
+  discardSessionEvents(sessionId: string): void {
+    this.sessionEventGate.discard(sessionId);
+  }
+
   async connect(options: WebConnectOptions = {}): Promise<void> {
     this.lastConnectOptions = options;
     if (this.ws?.readyState === WebSocket.OPEN) {

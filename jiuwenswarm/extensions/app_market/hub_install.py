@@ -28,7 +28,7 @@ import zipfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.server.runtime.marketplace.hub_asset_installer import (
@@ -566,6 +566,36 @@ def default_install_root(configured_root: str = "", user_workspace: Path | None 
     return get_market_apps_dir()
 
 
+def app_install_id_for_destination(app_id: str, destination: Path) -> str:
+    """Give a second copy of one asset its own deterministic id.
+
+    The base id stays reserved by a converted local app, so a fresh copy needs
+    an id derived from the directory the user picked. The same directory always
+    maps to the same id, which keeps retries and recovery stable.
+    """
+    try:
+        key = os.path.normcase(str(destination.expanduser().resolve()))
+    except (OSError, RuntimeError):
+        key = os.path.normcase(str(destination))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    return f"{app_id}-{digest}"
+
+
+def _ensure_install_destination_available(storage: MarketStorage, destination: Path) -> None:
+    if destination.exists() or destination.is_symlink():
+        raise AppInstallError(
+            "install_path_conflict",
+            f"Install destination already exists: {destination}. "
+            "Choose another install directory or remove the existing folder first.",
+        )
+    if storage.has_overlapping_work_dir(destination):
+        raise AppInstallError(
+            "install_path_conflict",
+            f"Install destination overlaps a registered application directory: {destination}. "
+            "Choose another install directory.",
+        )
+
+
 async def install_hub_app(
     *,
     manager: Any,
@@ -582,6 +612,7 @@ async def install_hub_app(
     job_id: str = "",
     project_request: CoreRequest | None = None,
     on_committed: Callable[[dict[str, Any]], None] | None = None,
+    on_app_id_resolved: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Register a Hub app and report its committed result before project binding."""
     asset = str(asset_id or "").strip()
@@ -612,7 +643,6 @@ async def install_hub_app(
     _check_detail(detail)
 
     root = Path(install_root).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
     package_name = validate_package_name(detail.package_name)
     destination = root / package_name
     if os.name == "nt" and len(str(destination)) > 240:
@@ -620,12 +650,18 @@ async def install_hub_app(
             "invalid_plugin_structure",
             f"Install path is too long for Windows: {destination}",
         )
-    if destination.exists() or destination.is_symlink():
-        raise AppInstallError(
-            "install_path_conflict",
-            f"Install destination already exists: {destination}. "
-            "Choose another install directory or remove the existing folder first.",
-        )
+    _ensure_install_destination_available(manager.storage, destination)
+    if manager.service.get_app(app_id) is not None:
+        # A converted local app keeps the deterministic id. Only the registration
+        # collides, so a fresh copy in another directory gets a derived id.
+        app_id = app_install_id_for_destination(app_id, destination)
+        if manager.service.get_app(app_id) is not None:
+            raise AppInstallError(
+                "app_operation_conflict", "Application id is already in use"
+            )
+    if on_app_id_resolved is not None:
+        await on_app_id_resolved(app_id)
+    root.mkdir(parents=True, exist_ok=True)
     _ensure_disk_space(root, detail.source_size or detail.file_size or 0)
     operation = _prepare_operation(operation_dir, job_id, app_id, root, destination, "install")
     try:
@@ -663,8 +699,7 @@ async def install_hub_app(
         operation["record"] = record
         _write_operation(operation_dir, operation)
         progress("committing")
-        if destination.exists() or destination.is_symlink():
-            raise AppInstallError("install_path_conflict", f"Install destination already exists: {destination}")
+        _ensure_install_destination_available(manager.storage, destination)
         result.destination.rename(destination)
         progress("registering")
         manifest = await _register_installed_app(

@@ -3067,6 +3067,7 @@
       "loadFiles": "Failed to load session files",
       "deleteSession": "Failed to delete session: {{sessionId}}",
       "restoreFailed": "Failed to restore session: {{sessionId}}",
+      "authRequired": "Please sign in to open this session: {{sessionId}}",
       "switchSession": "Failed to switch session. Please try again."
     }
   },
@@ -4487,6 +4488,7 @@
         "saving": "Saving…",
         "saveFailed": "Failed to save the skill orchestration setting. Please try again.",
         "toggleLabel": "Enable skill orchestration",
+        "disabledEmptyGraph": "Enable skill orchestration to build the graph.",
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
@@ -4793,7 +4795,7 @@
       "skillNetInstallFailedHint": "SkillNet install failed. Check the skill URL or dependencies.",
       "importFailed": "Import failed",
       "importFailedHint": "Import failed. Check the path or permissions.",
-      "localSkillUploadDisabled": "Local Skill upload is not enabled for this Agent template.",
+      "localSkillUploadDisabled": "\"Allow local Skill upload\" is not enabled for this Agent template.",
       "localSkillUploadUnavailable": "Could not verify the current Agent configuration. Please try again later.",
       "knowledgeSkillExists": "Skill \"{{name}}\" already exists. Use another name or uninstall it first.",
       "knowledgeSkillExistsGeneric": "A skill with this name already exists. Use another name or uninstall it first.",
@@ -6965,6 +6967,7 @@
     "enhancedGroup": "Enhanced capabilities",
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
+    "installComplete": "All applicable enhanced capabilities are installed",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",

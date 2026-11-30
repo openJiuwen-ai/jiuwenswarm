@@ -3067,6 +3067,7 @@
       "loadFiles": "会话文件列表加载失败",
       "deleteSession": "删除会话失败：{{sessionId}}",
       "restoreFailed": "恢复会话失败：{{sessionId}}",
+      "authRequired": "请先登录后再打开该会话：{{sessionId}}",
       "switchSession": "切换会话失败，请重试。"
     }
   },
@@ -4484,6 +4485,7 @@
         "saving": "正在保存…",
         "saveFailed": "技能编排开关保存失败，请稍后重试。",
         "toggleLabel": "启用技能编排",
+        "disabledEmptyGraph": "开启技能编排后即可构建图谱。",
         "connectionRequired": "连接服务器后可修改技能编排开关"
       },
       "stats": {
@@ -4790,7 +4792,7 @@
       "skillNetInstallFailedHint": "SkillNet 安装失败，请检查 skill URL 或依赖",
       "importFailed": "导入失败",
       "importFailedHint": "导入失败，请检查路径或权限",
-      "localSkillUploadDisabled": "当前 Agent 配置模板未开启「上传本地Skill」。",
+      "localSkillUploadDisabled": "当前 Agent 配置模板未开启「允许上传本地Skill」。",
       "localSkillUploadUnavailable": "无法确认当前 Agent 配置，请稍后重试。",
       "knowledgeSkillExists": "技能「{{name}}」已存在，请更换名称或先卸载后再试",
       "knowledgeSkillExistsGeneric": "同名技能已存在，请更换名称或先卸载后再试",
@@ -6962,6 +6964,7 @@
     "enhancedGroup": "增强能力",
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
+    "installComplete": "适用增强能力已全部安装",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
