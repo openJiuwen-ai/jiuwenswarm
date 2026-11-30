@@ -51,22 +51,29 @@ def request(rid, **params):
 
 
 @pytest_asyncio.fixture
-async def host(monkeypatch):
+async def host(monkeypatch, tmp_path):
     from openjiuwen.harness import create_deep_agent
     from openjiuwen.core.single_agent import AgentCard
     from openjiuwen.core.session.agent import create_agent_session
-    from jiuwenswarm.runtime.checkpointer import ensure_persistent_checkpointer, close_persistent_checkpointer
+    from jiuwenswarm.runtime import checkpointer
     from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
     from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import RuntimePromptRail
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
+    # The full suite can leave a process-owned checkpointer installed. Use a
+    # fresh SQLite store per test, including when that test reopens its session.
+    monkeypatch.setattr(checkpointer, "_PERSISTENT_CHECKPOINTER_READY", False)
+    monkeypatch.setattr(checkpointer, "_shared_engine", None)
+    monkeypatch.setattr(checkpointer, "_shared_engine_kind", None)
+    monkeypatch.setattr(checkpointer, "get_checkpoint_dir", lambda: tmp_path / "checkpoint")
+    monkeypatch.setattr(checkpointer, "is_enterprise", lambda: False)
     init_session_metadata(session_id="client-session", channel_id="ag-ui", mode="agent", user_id="u")
-    await ensure_persistent_checkpointer()
     await Runner.start()
+    await checkpointer.ensure_persistent_checkpointer()
     model = ScriptedModel([])
     agent = create_deep_agent(
         model=model, card=AgentCard(id="existing-agent", name="existing-agent"),
-        tool_owner_id="existing-agent-session", workspace=str(__import__('tempfile').mkdtemp()),
+        tool_owner_id="existing-agent-session", workspace=str(tmp_path / "workspace"),
         enable_task_loop=True, enable_subagent_runtime=False, add_general_purpose_agent=False,
         enable_sys_operation=False, enable_read_image_multimodal=False,
         enable_model_anomaly_detection_rail=False, enable_security_rail=False,
@@ -87,10 +94,16 @@ async def host(monkeypatch):
     monkeypatch.setattr(adapter, "_update_runtime_config", __import__('unittest.mock', fromlist=['AsyncMock']).AsyncMock())
     monkeypatch.setattr(adapter, "_bind_runtime_cron_context", lambda **kwargs: None)
     monkeypatch.setattr(adapter, "_reset_runtime_cron_context", lambda _tokens: None)
-    yield adapter, model
-    await agent.stop()
-    await Runner.stop()
-    await close_persistent_checkpointer()
+    try:
+        yield adapter, model
+    finally:
+        try:
+            await adapter._instance.stop()
+        finally:
+            try:
+                await Runner.stop()
+            finally:
+                await checkpointer.close_persistent_checkpointer()
 
 
 async def collect(host, rid, **params):
@@ -205,7 +218,7 @@ async def test_ask_user_is_hidden_and_hallucinated_call_cannot_wait(host):
 
 @pytest.mark.asyncio
 async def test_context_raw_data_absent_from_persisted_checkpoint(host):
-    from jiuwenswarm.common.utils import get_checkpoint_dir
+    from jiuwenswarm.runtime.checkpointer import get_checkpoint_dir
     from jiuwenswarm.runtime.client_tools import _APPLICATION_RUNS
 
     marker = "raw-invocation-only-7418"
@@ -213,7 +226,9 @@ async def test_context_raw_data_absent_from_persisted_checkpoint(host):
     assert events[-1]["state"] == "completed", events
     assert any(marker in str(message.content) for message in host[1].seen[-1][0])
     assert marker not in host[0]._instance.system_prompt_builder.build()
-    for path in get_checkpoint_dir().rglob("*"):
+    checkpoint_dir = get_checkpoint_dir()
+    assert (checkpoint_dir / "checkpoint.db").is_file()
+    for path in checkpoint_dir.iterdir():
         if path.is_file():
             assert marker.encode() not in path.read_bytes(), path
     assert not _APPLICATION_RUNS
@@ -496,8 +511,8 @@ async def reopen_host(host):
     old.ability_manager.teardown_tools()
     await Runner.stop()
     await close_persistent_checkpointer()
-    await ensure_persistent_checkpointer()
     await Runner.start()
+    await ensure_persistent_checkpointer()
     agent = create_deep_agent(
         model=model, card=card, tool_owner_id="existing-agent-session", workspace=workspace,
         enable_task_loop=True, enable_subagent_runtime=False, add_general_purpose_agent=False,

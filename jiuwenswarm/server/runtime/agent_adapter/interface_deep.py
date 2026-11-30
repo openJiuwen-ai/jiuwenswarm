@@ -6178,7 +6178,7 @@ class JiuWenSwarmDeepAdapter:
             ],
             should_add_general_purpose,
         )
-        if self._channel_id == "ag-ui":
+        if getattr(self, "_channel_id", None) == "ag-ui":
             from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
             for spec in subagents:
                 if isinstance(spec, SubAgentConfig):
@@ -11533,7 +11533,7 @@ class JiuWenSwarmDeepAdapter:
             PromptSuggestionForkRail,
         )
 
-        if self._channel_id != "ag-ui":
+        if getattr(self, "_channel_id", None) != "ag-ui":
             rails_list.append(PromptSuggestionForkRail())
         stage_timer.mark("prompt_suggestion_rail")
 
@@ -11837,7 +11837,7 @@ class JiuWenSwarmDeepAdapter:
                 root_context_rail=group["_root_context_rail"],
                 stream_event_rail=group["_stream_event_rail"], permission_rail=group["_permission_rail"],
             )
-        if self._channel_id == "ag-ui":
+        if getattr(self, "_channel_id", None) == "ag-ui":
             from jiuwenswarm.runtime.client_tools import ApplicationInteractionRail
 
             rails.insert(0, ApplicationInteractionRail())
@@ -11914,7 +11914,7 @@ class JiuWenSwarmDeepAdapter:
         config_base: dict[str, Any] | None = None,
     ) -> bool:
         """Return whether persistent subagent runtime tools should be enabled."""
-        if self._channel_id == "ag-ui" or not getattr(self, "_subagent_runtime_supported", True):
+        if getattr(self, "_channel_id", None) == "ag-ui" or not getattr(self, "_subagent_runtime_supported", True):
             return False
         return is_subagent_runtime_enabled(config_base or get_config())
 

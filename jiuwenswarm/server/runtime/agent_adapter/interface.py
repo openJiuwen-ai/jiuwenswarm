@@ -1453,6 +1453,15 @@ def build_user_prompt(content: str | dict, files: dict, channel: str, language: 
     ).render()
 
 
+def _validate_application_channel(request: AgentRequest) -> None:
+    from jiuwenswarm.runtime.client_tools import validate_application_request
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    if request.session_id:
+        metadata = get_session_metadata(request.session_id, enable_writeback=False)
+        validate_application_request(request, metadata)
+
+
 class JiuWenSwarm:
     """JiuWenSwarm 统一门面.
 
@@ -2758,14 +2767,6 @@ class JiuWenSwarm:
         plan_language = str(params.get("plan_language") or "").strip().lower()
         return plan_language in {"cn", "en"}
 
-    @staticmethod
-    def _validate_application_channel(request: AgentRequest) -> None:
-        from jiuwenswarm.runtime.client_tools import validate_application_request
-        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
-
-        if request.session_id:
-            validate_application_request(request, get_session_metadata(request.session_id, enable_writeback=False))
-
     @history_context_request
     async def process_message(self, request: AgentRequest) -> AgentResponse:
         """Process a request through the facade-owned Session scheduler."""
@@ -2821,7 +2822,7 @@ class JiuWenSwarm:
 
         支持多 session 并发执行，同 session 内任务按先进后出顺序执行.
         """
-        self._validate_application_channel(request)
+        _validate_application_channel(request)
         if request.channel_id == "ag-ui" and request.req_method == ReqMethod.CHAT_SEND:
             payload = {}
             async with aclosing(self._process_message_stream(request)) as stream:
@@ -3363,7 +3364,7 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Dispatch execution through request-owned projection/history services."""
-        self._validate_application_channel(request)
+        _validate_application_channel(request)
         from jiuwenswarm.server.runtime.agent_adapter.stream_execution import (
             StreamExecutionPorts, StreamExecutionService,
         )
@@ -3927,7 +3928,7 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Delegate continuation execution and persistence to its owned service."""
-        self._validate_application_channel(request)
+        _validate_application_channel(request)
         from jiuwenswarm.server.runtime.agent_adapter.control_input_execution import (
             ControlInputExecutionService, ControlInputPorts,
         )
