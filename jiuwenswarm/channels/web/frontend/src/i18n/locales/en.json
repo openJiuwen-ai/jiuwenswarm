@@ -3020,6 +3020,7 @@
       "loadFiles": "Failed to load session files",
       "deleteSession": "Failed to delete session: {{sessionId}}",
       "restoreFailed": "Failed to restore session: {{sessionId}}",
+      "authRequired": "Please sign in to open this session: {{sessionId}}",
       "switchSession": "Failed to switch session. Please try again."
     }
   },

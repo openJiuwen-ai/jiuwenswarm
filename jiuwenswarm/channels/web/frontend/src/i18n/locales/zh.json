@@ -3020,6 +3020,7 @@
       "loadFiles": "会话文件列表加载失败",
       "deleteSession": "删除会话失败：{{sessionId}}",
       "restoreFailed": "恢复会话失败：{{sessionId}}",
+      "authRequired": "请先登录后再打开该会话：{{sessionId}}",
       "switchSession": "切换会话失败，请重试。"
     }
   },

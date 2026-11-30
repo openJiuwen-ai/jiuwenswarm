@@ -2277,6 +2277,30 @@ for (const tailOnly of [false, true]) {
   });
 }
 
+test('a routing replay without the worker marker still keeps one final answer', async context => {
+  const c = await mount(context);
+  try {
+    const restored = restoreCompletedSteerReply(c);
+    const replay = sequence => ({
+      request_id: restored.requestId,
+      execution_id: 'restored-execution',
+      output_phase_id: restored.phase,
+      output_order: { request_id: restored.requestId, sequence },
+      timestamp: restored.completedAt - 100,
+    });
+    c.receive('chat.output_phase', { ...replay(8), content: undefined });
+    c.receive('chat.delta', { ...replay(9), content: '9' });
+    await c.tick(16);
+    c.receive('chat.final', { ...replay(9), content: restored.content, timestamp: restored.completedAt });
+    await c.flush();
+    const answers = c.runtime().messages.filter(message => message.role === 'assistant');
+    assert.deepEqual(answers.map(message => [message.id, message.content]), [['restored-answer', restored.content]]);
+    assert.equal(c.runtime().currentStreamId, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('an old replay cannot reset the phase or close a newer running answer', async context => {
   const c = await mount(context);
   try {
