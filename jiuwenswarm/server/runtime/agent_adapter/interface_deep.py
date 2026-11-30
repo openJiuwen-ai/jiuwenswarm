@@ -483,7 +483,6 @@ from jiuwenswarm.agents.harness.common.tools.archive_tools import (
 )
 from jiuwenswarm.agents.harness.common.tools.diff_tools import diff_files
 from jiuwenswarm.agents.harness.common.tools.docx_tools import read_docx
-from jiuwenswarm.agents.harness.common.tools.email_tools import read_email
 from jiuwenswarm.agents.harness.common.tools.pdf_tools import read_pdf
 from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
 from jiuwenswarm.agents.harness.common.tools.spreadsheet_tools import read_spreadsheet
@@ -766,6 +765,10 @@ _CRON_TOOL_SESSION_ID: ContextVar[str | None] = ContextVar(
     "cron_tool_session_id",
     default=None,
 )
+_CRON_TOOL_HAS_PERSISTED_ID: ContextVar[bool | None] = ContextVar(
+    "cron_tool_has_persisted_id",
+    default=None,
+)
 _CRON_TOOL_METADATA: ContextVar[dict[str, Any] | None] = ContextVar(
     "cron_tool_metadata",
     default=None,
@@ -913,6 +916,7 @@ def _model_name_names_selection(model_name: str, selection: ModelSelection) -> b
 class _RuntimeCronContextTokens:
     channel: Token[str]
     session: Token[str | None]
+    has_persisted_id: Token[bool | None]
     metadata: Token[dict[str, Any] | None]
     mode: Token[str | None]
     bound: Token[bool]
@@ -3055,7 +3059,9 @@ class JiuWenSwarmDeepAdapter:
         for adapter in self._session_adapters.values():
             adapter.set_heartbeat_service(service)
 
-    def _is_cron_execution_session(self, session_id: str | None) -> bool:
+    def _is_cron_execution_session(
+        self, session_id: str | None, *, has_persisted_id: bool | None = None,
+    ) -> bool:
         """Whether this adapter serves a cron execution session (old or new link).
 
         判定与 ``_ensure_cron_tools_registered`` 的 cron 执行会话识别对齐并
@@ -3072,6 +3078,8 @@ class JiuWenSwarmDeepAdapter:
             return False
         if normalized.startswith(("__cron__", "cron")):
             return True
+        if has_persisted_id is not None:
+            return has_persisted_id
         try:
             from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
@@ -9322,6 +9330,77 @@ class JiuWenSwarmDeepAdapter:
             )
             return None
 
+    @staticmethod
+    def _registered_card_for(sys_operation: SysOperation) -> SysOperationCard | None:
+        """Return a card whose gateway config *sys_operation*'s providers read.
+
+        ``_resolve_sys_operation`` may reuse an operation another registrar
+        (the MCP CLI sandbox) already registered under the same isolation
+        key. The reused operation's providers read the gateway config of the
+        *registered* card, not the locally built one, so runtime patches must
+        target that card. Look it up from the resource manager's id→card
+        cache first; when neither that cache nor the operation's own sandbox
+        run config yields a card, return None so callers keep the local card
+        (best effort, mirrors ``cli_sandbox._sandbox_key_owner``'s tolerance).
+
+        ``ResourceMgr`` publishes the operation to the sys-operation registry
+        before caching its card, so a resolver that loses the isolation-key
+        race can observe the operation while the id→card entry is still
+        missing. In that case wrap the operation's own sandbox run config:
+        it holds the very ``SandboxGatewayConfig`` object its providers read,
+        so runtime patches still reach the live sandbox.
+        """
+        try:
+            id_to_card = getattr(Runner.resource_mgr, "_id_to_card", None) or {}
+            card = id_to_card.get(str(sys_operation.id))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] failed to look up registered card: %s",
+                exc,
+            )
+            card = None
+        if isinstance(card, SysOperationCard):
+            return card
+        try:
+            if getattr(sys_operation, "mode", None) != OperationMode.SANDBOX:
+                return None
+            run_config = getattr(sys_operation, "_run_config", None)
+            gateway_config = getattr(run_config, "config", None)
+            if gateway_config is None:
+                return None
+            return SysOperationCard(
+                id=str(sys_operation.id),
+                mode=OperationMode.SANDBOX,
+                gateway_config=gateway_config,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] failed to derive card from reused "
+                "sys_operation: %s",
+                exc,
+            )
+            return None
+
+    def _sync_card_to_reused_sys_operation(self, sys_operation: SysOperation) -> None:
+        """Point ``_sys_operation_card`` at the card its providers read.
+
+        Called on every reuse branch of ``_resolve_sys_operation``. Without
+        this, ``apply_sandbox_runtime_patch`` and the other card consumers
+        (effective-files display, ``sandboxed`` probes) keep mutating the
+        never-registered local card while the reused operation's providers
+        read the registered card — ``/sandbox files deny`` would silently
+        never reach the running sandbox.
+        """
+        registered_card = JiuWenSwarmDeepAdapter._registered_card_for(sys_operation)
+        if registered_card is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] reused sys_operation %s exposes no "
+                "usable sandbox card; runtime patches stay on the local card",
+                sys_operation.id,
+            )
+            return
+        self._sys_operation_card = registered_card
+
     def _create_sys_operation(self) -> SysOperation | None:
         """Resolve this adapter's sys operation and take a reference on it.
 
@@ -9444,7 +9523,9 @@ class JiuWenSwarmDeepAdapter:
         ``/sandbox enable`` 会动态写入这两个字段。
 
         副作用: 在 ``self._sys_operation_card`` 保存生成或复用的 SysOperationCard，
-        供 ``apply_sandbox_runtime_patch`` 等运行时热更使用。
+        供 ``apply_sandbox_runtime_patch`` 等运行时热更使用。复用已注册的
+        sys_operation 时（隔离键撞键，如 CLI 连接器先注册的沙箱），
+        card 指向被复用 op 的注册卡——热更与 provider 读取的是同一对象。
         """
         try:
             endpoint = get_sandbox_endpoint()
@@ -9481,6 +9562,7 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] reuse registered sys_operation: %s",
                     registered_sys_operation.id,
                 )
+                self._sync_card_to_reused_sys_operation(registered_sys_operation)
                 return registered_sys_operation
 
             result = Runner.resource_mgr.add_sys_operation(sysop_card)
@@ -9495,6 +9577,7 @@ class JiuWenSwarmDeepAdapter:
                         "[JiuWenSwarmDeepAdapter] reuse registered sys_operation after add failure: %s",
                         registered_sys_operation.id,
                     )
+                    self._sync_card_to_reused_sys_operation(registered_sys_operation)
                     return registered_sys_operation
                 logger.warning("[JiuWenSwarmDeepAdapter] add sys_operation failed: %s", result.msg())
                 return None
@@ -11064,6 +11147,20 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("[JiuWenSwarmDeepAdapter] AvatarPromptRail create failed: %s", exc)
             return None
 
+    def _build_cron_storage_rail(self) -> Any:
+        from jiuwenswarm.agents.harness.common.rails.cron_storage_rail import CronStorageRail
+
+        def is_cron_session() -> bool:
+            request_session_id = _CRON_TOOL_SESSION_ID.get()
+            session_id = self._parent_session_id or request_session_id
+            # Reuse the turn's metadata only for the session it was read for.
+            has_persisted_id = (
+                _CRON_TOOL_HAS_PERSISTED_ID.get() if session_id == request_session_id else None
+            )
+            return self._is_cron_execution_session(session_id, has_persisted_id=has_persisted_id)
+
+        return CronStorageRail(is_cron_session, lambda: self._sys_operation_card)
+
     @staticmethod
     def _build_memory_forbidden_rail() -> Any | None:
         """Build the execution-time sensitive-memory write guard."""
@@ -11633,6 +11730,7 @@ class JiuWenSwarmDeepAdapter:
             _RailBuildInfo("_circuit_breaker_rail", self._build_circuit_breaker_rail),
             _RailBuildInfo("_avatar_rail", self._build_avatar_rail),
             _RailBuildInfo("_memory_forbidden_rail", self._build_memory_forbidden_rail),
+            _RailBuildInfo("_cron_storage_rail", self._build_cron_storage_rail),
             *([] if self._leaves_out(Capability.SUBAGENTS) else [_RailBuildInfo(
                 "_subagent_rail",
                 self._build_subagent_rail,
@@ -12730,7 +12828,6 @@ class JiuWenSwarmDeepAdapter:
             read_docx,
             read_spreadsheet,
             read_pptx,
-            read_email,
             inspect_archive,
             extract_archive,
             diff_files,
@@ -13881,6 +13978,7 @@ class JiuWenSwarmDeepAdapter:
                 normalized_channel = cron_targets
 
         session_metadata: dict[str, Any] = {}
+        has_persisted_id: bool | None = None
         if isinstance(session_id, str) and session_id.strip():
             try:
                 from jiuwenswarm.server.runtime.session.session_metadata import (
@@ -13890,6 +13988,7 @@ class JiuWenSwarmDeepAdapter:
                 loaded_metadata = get_session_metadata(session_id.strip(), cache_bust=True)
                 if isinstance(loaded_metadata, dict):
                     session_metadata = loaded_metadata
+                    has_persisted_id = bool(session_metadata.get("cron_id"))
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] failed to load session metadata for cron context: %s",
@@ -13923,6 +14022,7 @@ class JiuWenSwarmDeepAdapter:
         return _RuntimeCronContextTokens(
             channel=_CRON_TOOL_CHANNEL_ID.set(normalized_channel),
             session=_CRON_TOOL_SESSION_ID.set(session_id),
+            has_persisted_id=_CRON_TOOL_HAS_PERSISTED_ID.set(has_persisted_id),
             metadata=_CRON_TOOL_METADATA.set(normalized_metadata),
             mode=_CRON_TOOL_MODE.set(normalized_mode),
             bound=_CRON_TOOL_BOUND.set(True),
@@ -13942,6 +14042,7 @@ class JiuWenSwarmDeepAdapter:
         _CRON_TOOL_BOUND.reset(tokens.bound)
         _CRON_TOOL_MODE.reset(tokens.mode)
         _CRON_TOOL_METADATA.reset(tokens.metadata)
+        _CRON_TOOL_HAS_PERSISTED_ID.reset(tokens.has_persisted_id)
         _CRON_TOOL_SESSION_ID.reset(tokens.session)
         _CRON_TOOL_CHANNEL_ID.reset(tokens.channel)
         _CRON_TOOL_USER_ID.reset(tokens.user_id)

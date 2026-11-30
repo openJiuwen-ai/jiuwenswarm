@@ -36,6 +36,7 @@ const PANE_HINT_DISMISSED = 'app-market-pane-hint-dismissed';
 // The plaza search runs on the server; debounce keystrokes the same way the
 // skills page does so typing does not fire one Hub request per character.
 const MARKET_SEARCH_DEBOUNCE_MS = 300;
+const INSTALLING_APPS_POLL_MS = 1000;
 
 function showNotice(content: string, variant: ToastVariant = 'success') {
   toast.open({
@@ -68,6 +69,7 @@ interface AppInfo {
   created_at?: string;
   pinned?: boolean;
   source?: string;
+  installing?: boolean;
   hub_asset_id?: string;
   artifact_sha256?: string;
   project_id?: string;
@@ -353,6 +355,8 @@ export function AppMarketPanel({
   const [paneExpanded, setPaneExpanded] = useState(false);
   const openRevision = useRef(0);
   const [apps, setApps] = useState<AppInfo[]>([]);
+  const [hasInstallingApps, setHasInstallingApps] = useState(false);
+  const appListRevision = useRef(0);
   const [instances, setInstances] = useState<InstanceInfo[]>([]);
   const [listState, setListState] = useState<LoadState>('loading');
   const [pending, setPending] = useState<Record<string, PendingAction>>({});
@@ -412,8 +416,12 @@ export function AppMarketPanel({
   }, [instances]);
 
   const fetchApps = useCallback(async () => {
+    const revision = ++appListRevision.current;
     const data = await webRequest<{ apps?: AppInfo[] }>('app_market.list', {});
-    setApps(data.apps || []);
+    if (revision !== appListRevision.current) return;
+    const appList = data.apps || [];
+    setHasInstallingApps(appList.some(app => app.installing));
+    setApps(appList.filter(app => !app.installing));
   }, []);
 
   const fetchInstances = useCallback(async () => {
@@ -771,6 +779,25 @@ export function AppMarketPanel({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!hasInstallingApps) return;
+    let cancelled = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        await fetchApps();
+      } catch {
+        // Keep the current list and retry if the connection is interrupted.
+      }
+      if (!cancelled) timer = window.setTimeout(poll, INSTALLING_APPS_POLL_MS);
+    };
+    timer = window.setTimeout(poll, INSTALLING_APPS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [fetchApps, hasInstallingApps]);
 
   useEffect(() => watchAppMarketInstances(fetchInstances), [fetchInstances]);
 

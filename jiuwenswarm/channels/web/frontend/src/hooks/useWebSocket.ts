@@ -9,7 +9,7 @@ import { parseModelSelection } from '../features/settings/modules/models/modelGr
 import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
 import { isMultiModelCollaborationEnabled } from '../features/multiModelCollaboration/featureConfig';
 import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
-import { isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
+import { isReplayedFrame, isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
 import { isEnterprise } from '../edition';
 import { persistEnterpriseAttachments } from '../services/obsUpload';
 import { handleTaskInputReceipt, sendQueuedTaskInput, handleSessionOutputBoundary, shouldIgnoreSessionOutput } from '../features/sessionInput';
@@ -5450,10 +5450,22 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
         }
         if (payload.code === 'AGENT_GROUP_NOT_INSTALLED') {
+          // Reconnect replays the journal. A terminal failure already in
+          // history must not re-disable a conversation whose AgentGroup has
+          // since been reinstalled; a fresh live error still latches it.
+          if (isReplayedFrame(payload)) return;
           const chatStore = useChatStore.getState();
           chatStore.setAgentGroupUnavailable(sessionId, true);
           chatStore.setProcessing(sessionId, false);
+          chatStore.stopStreaming(sessionId);
+          // The failure happened before a Team round existed. A runtime
+          // snapshot issued right after the error can still count the not-yet
+          // retired dispatch as busy; settle the turn so that stale
+          // processing=true cannot relight the spinner.
+          chatStore.markInterruptSettled(sessionId);
           localSendPendingRef.current.delete(sessionId);
+          updateSession(sessionId, { is_processing: false });
+          useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
         }
         // 忽略 "invalid page_idx or session history not found" 错误，因为这是新会话的正常情况
         if (rawErrorMsg.includes('invalid page_idx or session history not found')) {

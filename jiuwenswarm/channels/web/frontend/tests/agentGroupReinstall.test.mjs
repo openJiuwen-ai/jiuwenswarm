@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const source = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
+const announce = source
+  .slice(
+    source.indexOf('  const announceAgentGroupAvailability ='),
+    source.indexOf('  const getSelectableGroup ='),
+  )
+  .replace('(id: string)', '(id)');
+const handler = source
+  .slice(source.indexOf('  const handleInstallGroup ='), source.indexOf('  const requestUninstallGroup ='))
+  .replace('const handleInstallGroup = async (id: string) =>', 'async function handleInstallGroup(id)');
+
+test('a successful AgentGroup install announces availability for blocked sessions', async () => {
+  const calls = [];
+  const context = {
+    window: {
+      dispatchEvent: event => calls.push(['dispatch', event.type, event.detail?.id]),
+    },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    groupClient: {
+      installGroup: async id => calls.push(['install', id]),
+    },
+    refreshAfterGroupAction: async id => calls.push(['refresh', id]),
+    formatActionError: error => error.message,
+    t: key => key,
+  };
+  for (const name of ['markBusy', 'clearBusy', 'setActionNotice', 'showActionError']) {
+    context[name] = value => calls.push([name, value]);
+  }
+  await vm.runInNewContext(`${announce}\n${handler}\nhandleInstallGroup('technology-insight')`, context);
+
+  const installIndex = calls.findIndex(([name]) => name === 'install');
+  const announceIndex = calls.findIndex(([name]) => name === 'dispatch');
+  assert.ok(installIndex >= 0);
+  assert.ok(announceIndex > installIndex, 'announcement must follow the successful install');
+  assert.deepEqual(calls[announceIndex], [
+    'dispatch',
+    'agent-group-availability-changed',
+    'technology-insight',
+  ]);
+});
+
+test('a failed install does not announce availability', async () => {
+  const calls = [];
+  const context = {
+    window: {
+      dispatchEvent: event => calls.push(['dispatch', event.type, event.detail?.id]),
+    },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    groupClient: {
+      installGroup: async () => {
+        throw new Error('install failed');
+      },
+    },
+    refreshAfterGroupAction: async id => calls.push(['refresh', id]),
+    formatActionError: error => error.message,
+    t: key => key,
+  };
+  for (const name of ['markBusy', 'clearBusy', 'setActionNotice', 'showActionError']) {
+    context[name] = value => calls.push([name, value]);
+  }
+  await vm.runInNewContext(`${announce}\n${handler}\nhandleInstallGroup('technology-insight')`, context);
+
+  assert.equal(calls.some(([name]) => name === 'dispatch'), false);
+  assert.ok(calls.some(([name]) => name === 'showActionError'));
+});
