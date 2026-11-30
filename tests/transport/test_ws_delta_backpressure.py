@@ -57,6 +57,17 @@ async def test_tool_result_does_not_wait_for_backlog():
     assert elapsed < 0.05
 
 
+def test_sink_congestion_uses_hysteresis():
+    ws = _Ws([0, 0, 8 * 1024, 4 * 1024, 2 * 1024, 0])
+    sink = WSSink(ws, asyncio.Lock())
+    assert sink.is_congested() is False
+    assert sink.is_congested() is False
+    assert sink.is_congested() is True, "high watermark starts coalescing"
+    assert sink.is_congested() is True, "between the marks keeps the current state"
+    assert sink.is_congested() is False, "low watermark resumes direct streaming"
+    assert sink.is_congested() is False
+
+
 class _UnimplementedTransport:
     def get_write_buffer_size(self) -> int:
         raise NotImplementedError
@@ -69,6 +80,27 @@ class _UnimplementedWs:
 
     async def send(self, payload: str) -> None:
         self.sent.append(payload)
+
+
+def test_unimplemented_write_buffer_is_not_congested():
+    sink = WSSink(_UnimplementedWs(), asyncio.Lock())
+    assert sink.is_congested() is False
+
+
+class _FailingTransport:
+    def get_write_buffer_size(self) -> int:
+        raise RuntimeError("probe failed")
+
+
+class _FailingWs(_UnimplementedWs):
+    def __init__(self) -> None:
+        self.transport = _FailingTransport()
+        self.sent: list[str] = []
+
+
+def test_failed_write_buffer_probe_is_not_congested():
+    sink = WSSink(_FailingWs(), asyncio.Lock())
+    assert sink.is_congested() is False
 
 
 async def test_unimplemented_write_buffer_still_sends_delta():

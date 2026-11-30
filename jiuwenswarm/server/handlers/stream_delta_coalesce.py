@@ -3,17 +3,22 @@
 """把 Deep 外层流的增量按时间片合并后再写上 WebSocket。
 
 复杂任务的外层模型推理原来一块一帧。团队流已在 team_helpers 合并，
-这里不重复处理团队请求。第一块仍马上发出，连续增量攒满 100 毫秒再拼成一帧。
+这里不重复处理团队请求。只有连接写缓冲进入拥堵时才合并：第一块马上发出，
+连续增量攒满 100 毫秒再拼成一帧；通道不拥堵时逐帧直发，保持正常流式的平滑度。
 同一来源从思考切到正文（或反过来）时，先把另一种已经攒着的字发出去。
 工具、任务和结束事件也会先冲出缓存。并行页面用 stream_source_id 分桶。
 """
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
+
+logger = logging.getLogger(__name__)
 
 _DELTA_EVENT_TYPES = frozenset({"chat.delta", "chat.reasoning"})
 # 100 毫秒仍像流式。心跳靠帧数下降和发送缓冲让路，不必收成 1 秒一帧。
@@ -30,10 +35,22 @@ class _HeldDelta:
 
 
 class StreamDeltaCoalescer:
-    """按来源把 chat.delta / chat.reasoning 收成较少的帧。"""
+    """按来源把 chat.delta / chat.reasoning 收成较少的帧。
 
-    def __init__(self, *, enabled: bool) -> None:
+    ``is_congested`` 非空时只在连接写缓冲进入拥堵后合并；不拥堵时把攒着的
+    先冲出、当前增量直发。为空时保持原来的常开合并，供没有写缓冲探针的出口
+    （SSE/HTTP）使用。
+    """
+
+    def __init__(
+        self,
+        *,
+        enabled: bool,
+        is_congested: Callable[[], bool] | None = None,
+    ) -> None:
         self._enabled = enabled
+        self._is_congested = is_congested
+        self._merging = False
         self._buckets: dict[tuple[str, str, str, str], _HeldDelta] = {}
 
     def push(self, chunk: AgentResponseChunk) -> list[AgentResponseChunk]:
@@ -44,6 +61,8 @@ class StreamDeltaCoalescer:
             return self._boundary(chunk)
         text = _delta_text(chunk.payload)
         if text is None:
+            return self._boundary(chunk)
+        if self._is_congested is not None and not self._observe_congestion(chunk):
             return self._boundary(chunk)
         now = time.monotonic()
         key = _bucket_key(chunk.payload)
@@ -62,6 +81,18 @@ class StreamDeltaCoalescer:
             if merged is not None:
                 ready.append(merged)
         return ready
+
+    def _observe_congestion(self, chunk: AgentResponseChunk) -> bool:
+        """采样写缓冲拥堵状态；状态翻转时打一条日志，便于线上验收。"""
+        congested = bool(self._is_congested and self._is_congested())
+        if congested != self._merging:
+            self._merging = congested
+            logger.debug(
+                "[StreamDeltaCoalescer] congestion gate %s request_id=%s",
+                "on" if congested else "off",
+                chunk.request_id,
+            )
+        return congested
 
     def flush(self) -> list[AgentResponseChunk]:
         """流结束时发出还攒着的增量。"""

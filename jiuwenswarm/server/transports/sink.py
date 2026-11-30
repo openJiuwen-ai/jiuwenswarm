@@ -32,6 +32,12 @@ _WS_BACKLOG_BYTES = 32 * 1024
 _WS_BACKLOG_POLL_S = 0.05
 _WS_BACKLOG_MAX_POLLS = 40
 
+#: 增量合并的拥堵水位（带迟滞）：高水位进入合并，低水位退出。
+#: 高水位取暂停阈值（32KiB）的 1/4，让合并在 `ws.send` 真正被 drain 阻塞之前
+#: 就介入，避免先堆到暂停线才收帧；低水位再降一档，防止在阈值附近反复切换。
+_WS_COALESCE_HIGH_WATER_BYTES = _WS_BACKLOG_BYTES // 4
+_WS_COALESCE_LOW_WATER_BYTES = _WS_BACKLOG_BYTES // 16
+
 
 @runtime_checkable
 class ResponseSink(Protocol):
@@ -80,9 +86,9 @@ def _write_buffer_size(ws: Any) -> int | None:
         return None
     try:
         return int(getter())
-    except (TypeError, ValueError, OSError, NotImplementedError):
+    except Exception:  # noqa: BLE001 - 探测失败不能拦截发送
         # asyncio.WriteTransport 基类直接抛 NotImplementedError。云上适配
-        # 往往只有这个方法、没有真正的写缓冲；探测失败就当没有积压。
+        # 往往只有这个方法、没有真正的写缓冲；任何探测失败都当没有积压。
         return None
 
 
@@ -114,11 +120,28 @@ class WSSink:
     每请求构造、但持有连接的锁引用，保证写不交错。
     """
 
-    __slots__ = ("_ws", "_send_lock")
+    __slots__ = ("_congested", "_send_lock", "_ws")
 
     def __init__(self, ws: Any, send_lock: asyncio.Lock) -> None:
         self._ws = ws
         self._send_lock = send_lock
+        self._congested = False
+
+    def is_congested(self) -> bool:
+        """连接写缓冲是否已积压到需要合并增量帧。
+
+        带迟滞：超过高水位置为拥堵，低于低水位才退出。探测不到写缓冲时按
+        不拥堵处理，保持原来的逐帧发送行为。只给 :class:`WSSink` 提供——
+        SSE/HTTP 没有同一条 TCP 上的心跳，不需要这层门控。
+        """
+        size = _write_buffer_size(self._ws)
+        if size is None:
+            self._congested = False
+        elif size >= _WS_COALESCE_HIGH_WATER_BYTES:
+            self._congested = True
+        elif size <= _WS_COALESCE_LOW_WATER_BYTES:
+            self._congested = False
+        return self._congested
 
     async def send_unary(self, resp: AgentResponse, *, response_id: str | None = None) -> bool:
         wire = encode_agent_response_for_wire(

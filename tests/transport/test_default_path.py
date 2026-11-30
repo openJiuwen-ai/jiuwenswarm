@@ -353,6 +353,30 @@ def test_restored_plan_pushes_mode_exited(dp, server, monkeypatch):
     assert pushed[0].get("session_id") == req.session_id
 
 
+def test_deep_stream_coalescer_uses_sink_congestion_probe():
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.handlers._default import _stream_delta_coalescer
+
+    class _Sink:
+        def __init__(self, congested: bool) -> None:
+            self.congested = congested
+
+        def is_congested(self) -> bool:
+            return self.congested
+
+    request = SimpleNamespace(metadata={}, params={"mode": "agent"})
+    cold = _stream_delta_coalescer(request, _Sink(False))
+    assert len(cold.push(_chunk("r1", "a")) + cold.push(_chunk("r1", "b"))) == 2
+
+    hot = _stream_delta_coalescer(request, _Sink(True))
+    assert len(hot.push(_chunk("r1", "a")) + hot.push(_chunk("r1", "b"))) == 1
+
+    team_request = SimpleNamespace(metadata={}, params={"team": True})
+    team = _stream_delta_coalescer(team_request, _Sink(True))
+    assert len(team.push(_chunk("r1", "a")) + team.push(_chunk("r1", "b"))) == 2
+
+
 def test_unary_normal_branch_sends_single_response(dp, server, monkeypatch):
     req = _request(stream=False)
     resp = AgentResponse(request_id=req.request_id, channel_id="web", ok=True,

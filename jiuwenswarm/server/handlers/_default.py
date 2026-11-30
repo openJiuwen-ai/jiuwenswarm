@@ -78,6 +78,18 @@ def _deep_stream_should_coalesce(request: AgentRequest) -> bool:
     return not is_team_mode(mode)
 
 
+def _stream_delta_coalescer(request: AgentRequest, sink: Any) -> StreamDeltaCoalescer:
+    """Deep 外层流增量合并器：只在连接写缓冲进入拥堵时启用。
+
+    team 流已在 team_helpers 合并，这里不重复。SSE/HTTP 出口没有写缓冲探针，
+    ``is_congested`` 为 None，保持原来的常开合并行为。
+    """
+    return StreamDeltaCoalescer(
+        enabled=_deep_stream_should_coalesce(request),
+        is_congested=getattr(sink, "is_congested", None),
+    )
+
+
 def _is_stateless_method_request(request: AgentRequest) -> bool:
     """skills / skilldev / plugins / symphony 为无状态 RPC，无需 mode 解析与 adapter.
 
@@ -1046,7 +1058,7 @@ async def _handle_stream_impl(
         try:
             prepared = await _prepare_tenant_code_mode_chat_turn(ctx, request, channel_id)
             chunk_count = 0
-            coalescer = StreamDeltaCoalescer(enabled=_deep_stream_should_coalesce(request))
+            coalescer = _stream_delta_coalescer(request, ctx.sink)
 
             async def _emit_tenant(batch: list[AgentResponseChunk]) -> bool:
                 nonlocal chunk_count
@@ -1109,7 +1121,7 @@ async def _handle_stream_impl(
                 await _push_plan_mode_exited(ctx, request)
 
     chunk_count = 0
-    coalescer = StreamDeltaCoalescer(enabled=_deep_stream_should_coalesce(request))
+    coalescer = _stream_delta_coalescer(request, ctx.sink)
     # 心跳控制：当有真实 chunk 发送时重置，空闲时发送心跳
     heartbeat_event = asyncio.Event()
     heartbeat_task: asyncio.Task | None = None
