@@ -361,9 +361,11 @@ class RedisClient:
         channel: str,
         message: str,
     ) -> None:
-        """单连接 pipeline：RPUSH + LTRIM + EXPIRE + PUBLISH（cron live 扇出）。
+        """pipeline 合并 RPUSH+LTRIM+EXPIRE，再单独 PUBLISH（cron live 扇出）。
 
-        避免四次独立命令在突发下把连接池打满。
+        List 写入走单连接 pipeline，减少突发下连接池占用；PUBLISH 必须走
+        ``r.publish``（与 ``publish()`` 一致），以便 cluster 模式下保留
+        RedisCluster 客户端层的广播语义，避免管道只派发到单节点导致漏订阅。
         """
         r = self._connection()
         self._ensure_pubsub_capable(r)
@@ -373,8 +375,8 @@ class RedisClient:
         pipe.rpush(full_list, list_value)
         pipe.ltrim(full_list, -max(1, int(list_maxlen)), -1)
         pipe.expire(full_list, max(1, int(ttl_seconds)))
-        pipe.publish(full_channel, message)
         await pipe.execute()
+        await r.publish(full_channel, message)
 
     async def subscribe(self, channel: str) -> AsyncIterator[str]:
         """订阅频道，仅 yield ``type==message`` 的字符串载荷。"""
