@@ -2444,7 +2444,7 @@ class TeamManager:
                 agents_per_run=agents_per_run,
                 max_agents_total=max_agents_total,
             )
-            logger.debug(
+            logger.info(
                 "[TeamManager] swarmflow config consumed (team=%s, session=%s): "
                 "enable_swarmflow=%s, swarmflow_budget=%s, max_workflows=%s, "
                 "agents_per_run=%s, max_agents_total=%s, raw_config=%s",
