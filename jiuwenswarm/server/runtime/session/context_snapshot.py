@@ -153,15 +153,16 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
                  "covered_requests": sorted(covered), "contexts": states, "voice_ids": sorted(voice_ids)}
         if voice_cursor is not None:
             value["voice_source"] = _cursor_payload(voice_cursor)
-        _validate_snapshot_publication(session_id, value)
 
-    # Keep open staging handles outside the Session tree so archive/delete can
-    # finish on Windows. A sibling on the same filesystem preserves atomic rename.
-    staging = get_agent_sessions_dir().parent / ".context-snapshot-staging"
+    # Stage beside Session directories on the sessions mount, even when its
+    # parent is read-only or on another volume. Open handles stay outside each
+    # Session tree so archive/delete can finish on Windows. Use files, not a
+    # shared directory that session inventory could mistake for a Session.
+    staging = get_agent_sessions_dir()
     staging.mkdir(parents=True, exist_ok=True)
     name = owner + "-" + uuid.uuid4().hex + ".json"
-    temporary = staging / (name + ".tmp")
-    hint = staging / (name + ".hint.tmp")
+    temporary = staging / (".context-snapshot-" + name + ".tmp")
+    hint = staging / (".context-snapshot-" + name + ".hint.tmp")
     digest = hashlib.sha256()
     size = 0
     try:

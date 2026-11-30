@@ -1,6 +1,7 @@
 """Recovery reads the installed window; audit projections are not checkpoint authority."""
 import asyncio
 import copy
+import errno
 import json
 import os
 import shutil
@@ -158,6 +159,42 @@ def start_snapshot(stored, *, voice_cursor=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["sessions_mount", "readonly_agent_parent"])
+async def test_snapshot_stages_on_sessions_volume_without_creating_a_session(stored, tmp_path, monkeypatch, layout):
+    """Model EXDEV/EROFS at the sessions boundary while using real file writes."""
+    sessions = stored.path.parent.parent
+    directory = snapshots.snapshot_directory(stored.sid)
+    replace, mkdir = snapshots.os.replace, Path.mkdir
+    published_from = []
+
+    def mounted_replace(source, destination):
+        source, destination = Path(source), Path(destination)
+        if destination.parent == directory:
+            if layout == "sessions_mount" and source.parent != sessions:
+                raise OSError(errno.EXDEV, "controlled separate sessions filesystem")
+            published_from.append(source)
+        return replace(source, destination)
+
+    def readonly_parent_mkdir(path, *args, **kwargs):
+        if (layout == "readonly_agent_parent" and not path.exists()
+                and path.is_relative_to(tmp_path) and not path.is_relative_to(sessions)):
+            raise OSError(errno.EROFS, "controlled read-only agent parent")
+        return mkdir(path, *args, **kwargs)
+
+    stored.write([user("old")])
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots.os, "replace", mounted_replace)
+        patch.setattr(Path, "mkdir", readonly_parent_mkdir)
+        await save(stored, [UserMessage(content="COMMITTED ON SESSIONS VOLUME")])
+    assert len(published_from) == 2
+    assert all(path.parent == sessions and path.name.startswith(".context-snapshot-") for path in published_from)
+    assert {path.name for path in sessions.iterdir() if path.is_dir()} == {stored.sid}
+    assert not list(sessions.glob("*context-snapshot-*.tmp"))
+    loaded = snapshots.load_checkpoint_snapshot(stored.sid, stored.session.disk[snapshots.SNAPSHOT_KEY])
+    assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED ON SESSIONS VOLUME"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["serialize", "fsync", "hint_fsync"])
 async def test_slow_snapshot_allows_native_append_and_other_session_read(stored, pause_snapshot, phase):
     from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
@@ -196,7 +233,7 @@ async def test_slow_snapshot_allows_native_append_and_other_session_read(stored,
     loaded = snapshots.load_checkpoint_snapshot(stored.sid, reference)
     assert loaded.contexts["default_context_id"]["messages"][0].content == "saved window"
     assert loaded.cursor.offset < stored.path.stat().st_size
-    assert not list((stored.path.parent.parent.parent / ".context-snapshot-staging").glob("*.tmp"))
+    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
 
 
 @pytest.mark.asyncio
@@ -238,7 +275,7 @@ async def test_staged_snapshot_rejects_changed_history(stored, pause_snapshot, c
     assert isinstance(outcome, HistoryReplayError)
     assert outcome.code == "HISTORY_RESTORE_CHANGED"
     assert not snapshots.snapshot_directory(stored.sid).exists()
-    assert not list((stored.path.parent.parent.parent / ".context-snapshot-staging").glob("*.tmp"))
+    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
 
 
 @pytest.mark.asyncio
@@ -274,7 +311,7 @@ async def test_open_snapshot_staging_does_not_block_session_removal(stored, tmp_
     assert outcome.code == "OPERATION_IN_PROGRESS"
     assert not directory.exists()
     assert archived.exists() == (action == "archive")
-    assert not list((tmp_path / ".context-snapshot-staging").glob("*.tmp"))
+    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
 
 
 @pytest.mark.asyncio
@@ -300,7 +337,7 @@ async def test_failed_staging_cleans_temp_and_keeps_committed_snapshot(stored, m
                                                    consumed_request_ids={"old"})
     assert stored.session.disk == original
     assert stored.session.values[snapshots.SNAPSHOT_KEY] == original[snapshots.SNAPSHOT_KEY]
-    assert not list((stored.path.parent.parent.parent / ".context-snapshot-staging").glob("*.tmp"))
+    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
     loaded = snapshots.load_checkpoint_snapshot(stored.sid, original[snapshots.SNAPSHOT_KEY])
     assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED"
 
@@ -328,7 +365,7 @@ async def test_cancelled_staging_drains_then_keeps_previous_checkpoint(stored, p
     assert stored.session.values[snapshots.SNAPSHOT_KEY] == original[snapshots.SNAPSHOT_KEY]
     loaded = snapshots.load_checkpoint_snapshot(stored.sid, original[snapshots.SNAPSHOT_KEY])
     assert loaded.contexts["default_context_id"]["messages"][0].content == "COMMITTED"
-    assert not list((stored.path.parent.parent.parent / ".context-snapshot-staging").glob("*.tmp"))
+    assert not list(stored.path.parent.parent.glob("*context-snapshot-*.tmp"))
 
 
 @pytest.mark.asyncio

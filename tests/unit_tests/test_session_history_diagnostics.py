@@ -3,6 +3,7 @@
 """Keep stable public history failures and their internal storage diagnostics."""
 
 import logging
+import traceback
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,8 @@ def test_history_io_failure_logs_cause_without_exposing_it_to_caller(monkeypatch
     assert caught.value.code == "HISTORY_IO_FAILED"
     assert "private storage" not in str(caught.value)
     assert caught.value.__suppress_context__
+    assert caught.value.__cause__ is None
+    assert "private storage" not in "".join(traceback.format_exception(caught.value))
     record = next(record for record in caplog.records if record.name == ops.__name__)
     assert record.getMessage() == f"Session history {operation} failed: session_id=diagnostic-test"
     # The logging sanitizer formats the traceback and clears exc_info before
