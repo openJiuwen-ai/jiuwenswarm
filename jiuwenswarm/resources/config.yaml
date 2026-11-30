@@ -963,8 +963,7 @@ redis:
   username: ${REDIS_USER:-}
   db: ${REDIS_DB:-0}
   key_prefix: ${REDIS_KEY_PREFIX:-jiuwenclaw:}
-  # cron live 每帧会写 Redis；默认 10 在密集 delta 下易 MaxConnectionsError。
-  pool_size: ${REDIS_POOL_SIZE:-50}
+  pool_size: ${REDIS_POOL_SIZE:-10}
   connect_timeout: ${REDIS_CONNECT_TIMEOUT:-5}
   operation_timeout: ${REDIS_OPERATION_TIMEOUT:-10}
   health_check_interval: ${REDIS_HEALTH_CHECK_INTERVAL:-30}

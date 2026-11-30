@@ -53,8 +53,7 @@ class RedisConfig:
     username: str | None = None
     db: int = 0
     key_prefix: str = "jiuwenswarm:"
-    # cron live 等短突发写会并发借连接；10 过小，默认抬到 50。
-    pool_size: int = 50
+    pool_size: int = 10
     connect_timeout: float = 5.0
     operation_timeout: float = 10.0
     health_check_interval: int = 30
@@ -111,7 +110,7 @@ class RedisConfig:
             username=username,
             db=_coerce_int(m.get("db"), 0),
             key_prefix=kp,
-            pool_size=max(1, _coerce_int(m.get("pool_size"), 50)),
+            pool_size=max(1, _coerce_int(m.get("pool_size"), 10)),
             connect_timeout=_coerce_float(m.get("connect_timeout"), 5.0),
             operation_timeout=_coerce_float(m.get("operation_timeout"), 10.0),
             health_check_interval=max(1, _coerce_int(m.get("health_check_interval"), 30)),
