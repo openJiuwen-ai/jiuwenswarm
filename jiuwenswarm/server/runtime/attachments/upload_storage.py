@@ -31,7 +31,6 @@ def read_session_upload_chunk(
     session_id: str, raw_path: str, offset: int, limit: int, *, allow_personal: bool = False,
 ) -> dict:
     """Read a bounded chunk from the active workspace's direct session uploads."""
-    from jiuwenswarm.common.obs_files import MAX_FILE_BYTES
     from jiuwenswarm.common.paths import get_agent_root_dir
     from jiuwenswarm.enterprise import is_enterprise
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
@@ -52,11 +51,22 @@ def read_session_upload_chunk(
         raise PermissionError("path outside session uploads")
     if not uploads.is_relative_to(root):
         raise PermissionError("path outside session uploads")
-    if not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
-        raise OSError("secure session upload reads are unavailable on this server")
-    # Anchor every directory and the leaf by descriptor; never follow a symlink.
+    if hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+        return _read_session_upload_chunk_fd(root, uploads, path, offset, limit)
+    # Windows lacks O_DIRECTORY/O_NOFOLLOW and dir_fd, so the descriptor walk is
+    # unavailable; fall back to lstat-guarded plain reads that still refuse to
+    # follow symlinks/junctions (reparse points) anywhere on the path.
+    return _read_session_upload_chunk_windows(root, uploads, path, offset, limit)
+
+
+def _read_session_upload_chunk_fd(
+    root: Path, uploads: Path, path: Path, offset: int, limit: int,
+) -> dict:
+    """Anchor every directory and the leaf by descriptor; never follow a symlink."""
     # Pair each os.open with os.close in the same try/finally arm (G.PRM.03);
     # a deferred list-close is opaque to that static check.
+    from jiuwenswarm.common.obs_files import MAX_FILE_BYTES
+
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(root, directory_flags, 0o700)
     try:
@@ -82,6 +92,48 @@ def read_session_upload_chunk(
             os.close(descriptor)
     finally:
         os.close(directory)
+    return {
+        "data_base64": base64.b64encode(data).decode("ascii"),
+        "offset": offset, "chunk_size": len(data), "size": info.st_size,
+        "eof": offset + len(data) >= info.st_size,
+        "name": path.name, "mime_type": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+    }
+
+
+def _read_session_upload_chunk_windows(
+    root: Path, uploads: Path, path: Path, offset: int, limit: int,
+) -> dict:
+    """lstat-guarded read used when the platform has no dir_fd secure walk."""
+    from jiuwenswarm.common.obs_files import MAX_FILE_BYTES
+    from jiuwenswarm.common.utils import _is_link_stat
+
+    # The fd walk opens root itself with O_NOFOLLOW; mirror that by lstat-ing
+    # root before walking into it, so a reparse point there is refused too.
+    info = os.lstat(root)
+    if _is_link_stat(info):
+        raise PermissionError("upload path traverses a symbolic link")
+    current = root
+    for part in uploads.relative_to(root).parts + (path.name,):
+        # lstat does not resolve reparse points (symlinks/junctions), so a link
+        # planted anywhere on the path is refused instead of followed.
+        info = os.lstat(current / part)
+        if _is_link_stat(info):
+            raise PermissionError("upload path traverses a symbolic link")
+        current = current / part
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise PermissionError("upload must be a single-link regular file")
+    if info.st_size > MAX_FILE_BYTES or offset > info.st_size:
+        raise ValueError("invalid upload size or offset")
+    with open(path, "rb") as handle:
+        # The checks above used the name; re-verify the opened file is the same
+        # object (steer_images does the same) so a swap between stat and open
+        # cannot turn this into reading an unchecked file.
+        opened = os.fstat(handle.fileno())
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(opened.st_mode):
+            raise PermissionError("upload changed during validation")
+        handle.seek(offset)
+        data = handle.read(min(limit, info.st_size - offset))
     return {
         "data_base64": base64.b64encode(data).decode("ascii"),
         "offset": offset, "chunk_size": len(data), "size": info.st_size,

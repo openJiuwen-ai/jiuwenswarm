@@ -2,6 +2,8 @@
 
 import base64
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -63,6 +65,7 @@ def test_upload_reader_bounds_chunks(upload, offset, limit):
         read_session_upload_chunk("session-a", str(upload.path), offset, limit)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
 @pytest.mark.parametrize("level", ["file", "uploads", "session"])
 def test_upload_reader_never_follows_symlinks(upload, tmp_path, level):
     outside = tmp_path / "outside"
@@ -80,6 +83,8 @@ def test_upload_reader_never_follows_symlinks(upload, tmp_path, level):
 
 
 def test_upload_reader_directory_swap_keeps_open_descriptor(upload, tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("the open-descriptor anchoring contract only exists on the fd path")
     original_open = os.open
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -104,11 +109,111 @@ def test_upload_reader_rejects_linked_or_special_files(upload, tmp_path, kind):
         outside.write_bytes(b"private outside bytes")
         os.link(outside, upload.path)
     elif kind == "fifo":
+        if sys.platform == "win32":
+            pytest.skip("mkfifo is unavailable on Windows")
         os.mkfifo(upload.path)
     else:
         upload.path.mkdir()
     with pytest.raises(PermissionError):
         read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+def test_upload_reader_windows_fallback_reads_regular_uploads(upload, monkeypatch):
+    """The lstat-guarded fallback used without O_DIRECTORY must read uploads."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    chunks = []
+    for offset in range(0, len(upload.data), UPLOAD_READ_CHUNK_BYTES):
+        chunk = read_session_upload_chunk("session-a", str(upload.path), offset, UPLOAD_READ_CHUNK_BYTES)
+        assert chunk["offset"] == offset and chunk["size"] == len(upload.data)
+        assert chunk["name"] == upload.path.name and chunk["mime_type"] == "image/png"
+        chunks.append(base64.b64decode(chunk["data_base64"]))
+    assert b"".join(chunks) == upload.data and chunk["eof"]
+
+
+def test_upload_reader_windows_fallback_rejects_hardlinked_leaf(upload, tmp_path, monkeypatch):
+    """Without the fd walk the fallback still refuses a hardlinked leaf."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    outside = tmp_path / "private.txt"
+    outside.write_bytes(b"private outside bytes")
+    upload.path.unlink()
+    os.link(outside, upload.path)
+    with pytest.raises(PermissionError):
+        read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
+def test_upload_reader_windows_fallback_rejects_symlinked_leaf(upload, tmp_path, monkeypatch):
+    """Without O_NOFOLLOW the fallback still refuses to follow a symlink leaf."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / upload.path.name).write_bytes(b"private outside bytes")
+    upload.path.unlink()
+    upload.path.symlink_to(outside / upload.path.name)
+    with pytest.raises(PermissionError):
+        read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs SeCreateSymbolicLinkPrivilege on Windows")
+def test_upload_reader_windows_fallback_rejects_symlinked_directory(upload, tmp_path, monkeypatch):
+    """Without O_DIRECTORY the fallback still refuses a symlinked session dir."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = upload.directory.parent
+    target.rename(target.with_name(target.name + "-saved"))
+    target.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PermissionError):
+        read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are Windows-only and need no privilege")
+@pytest.mark.parametrize("level", ["file", "session"])
+def test_upload_reader_windows_fallback_rejects_junction(upload, tmp_path, level):
+    """Junctions are not S_ISLNK; the fallback must still refuse them."""
+    import jiuwenswarm.server.runtime.attachments.upload_storage as storage
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(storage.os, "O_DIRECTORY", "flag", raising=False)
+    monkeypatch.delattr(storage.os, "O_NOFOLLOW", raising=False)
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / upload.path.name).write_bytes(b"private outside bytes")
+        if level == "file":
+            upload.path.unlink()
+            subprocess.run(["cmd", "/c", "mklink", "/J", upload.path, outside],
+                           check=True, capture_output=True)
+        else:
+            target = upload.directory.parent
+            target.rename(target.with_name(target.name + "-saved"))
+            subprocess.run(["cmd", "/c", "mklink", "/J", target, outside],
+                           check=True, capture_output=True)
+        with pytest.raises(PermissionError):
+            read_session_upload_chunk("session-a", str(upload.path), 0, 20)
+    finally:
+        # A junction must be removed with rmdir; os.rmdir removes the link only,
+        # even when the target holds files. iterdir() would traverse into the
+        # target, so never gate the removal on the junction being "empty".
+        for junction in (upload.path, upload.directory.parent):
+            if junction.exists() and junction.is_dir():
+                try:
+                    os.rmdir(junction)
+                except OSError:
+                    pass
+        monkeypatch.undo()
 
 
 @pytest.mark.asyncio
