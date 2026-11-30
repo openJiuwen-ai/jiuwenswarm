@@ -352,6 +352,85 @@ describe('chatting', () => {
       { kind: 'notice', tone: 'info', text: '连接中断期间，这一轮已结束。' }]);
   });
 
+  it('shows whole turns, and the turns before them once the reader asks', async () => {
+    // The history's pages, newest first, each oldest first: they end mid-turn.
+    const pages: Record<string, JsonObject> = {
+      latest: { messages: [{ role: 'assistant', content: '三好了。' }], next_cursor: 'k1', has_more: true },
+      k1: { messages: [{ role: 'assistant', content: '二好了。' }, { role: 'user', content: '第三轮' },
+        { role: 'assistant', content: '三在改。' }], next_cursor: 'k2', has_more: true },
+      k2: { messages: [{ role: 'user', content: '第一轮' }, { role: 'assistant', content: '一好了。' },
+        { role: 'user', content: '第二轮' }, { role: 'assistant', content: '二在改。' }], next_cursor: null, has_more: false },
+    };
+    gateway.answer('client.conversation.messages', params => pages[String(params.cursor ?? 'latest')]);
+    const controller = pane();
+    await controller.open();
+    await settle();
+    expect(transcript(controller)).toEqual([
+      { kind: 'user', text: '第三轮' }, { kind: 'assistant', text: '三在改。' }, { kind: 'assistant', text: '三好了。' }]);
+
+    await controller.loadEarlier();
+    await controller.loadEarlier();
+    expect(transcript(controller)).toEqual([
+      { kind: 'user', text: '第一轮' }, { kind: 'assistant', text: '一好了。' },
+      { kind: 'user', text: '第二轮' }, { kind: 'assistant', text: '二在改。' }, { kind: 'assistant', text: '二好了。' },
+      { kind: 'user', text: '第三轮' }, { kind: 'assistant', text: '三在改。' }, { kind: 'assistant', text: '三好了。' }]);
+    expect(gateway.sent('client.conversation.messages').map(params => params.cursor)).toEqual([undefined, 'k1', 'k2']);
+    expect(controller.state().earlier).toBe(false);
+  });
+
+  it('loads page after page while a listener asks for earlier turns as each page comes in', async () => {
+    const pages: Record<string, JsonObject> = {
+      latest: { messages: [{ role: 'user', content: '第三轮' }], next_cursor: 'k1', has_more: true },
+      k1: { messages: [{ role: 'user', content: '第二轮' }], next_cursor: 'k2', has_more: true },
+      k2: { messages: [{ role: 'user', content: '第一轮' }], next_cursor: null, has_more: false },
+    };
+    gateway.answer('client.conversation.messages', params => pages[String(params.cursor ?? 'latest')]);
+    const controller = pane();
+    // As the transcript does while the turns shown are too short to scroll.
+    controller.subscribe(state => {
+      if (state.earlier) void controller.loadEarlier();
+    });
+    await controller.open();
+    await settle();
+
+    expect(gateway.sent('client.conversation.messages').map(params => params.cursor)).toEqual([undefined, 'k1', 'k2']);
+    expect(transcript(controller)).toEqual([
+      { kind: 'user', text: '第一轮' }, { kind: 'user', text: '第二轮' }, { kind: 'user', text: '第三轮' }]);
+  });
+
+  it('asks for earlier turns again after a page that timed out', async () => {
+    gateway.answer('client.conversation.messages',
+      { messages: [{ role: 'user', content: '第二轮' }], next_cursor: 'k1', has_more: true },
+      new GatewayRequestError('Gateway request timed out'),
+      { messages: [{ role: 'user', content: '第一轮' }], next_cursor: null, has_more: false });
+    const controller = pane();
+    await controller.open();
+    await settle();
+
+    await controller.loadEarlier();
+    expect(controller.state().earlier).toBe(true);
+    await controller.loadEarlier();
+    expect(gateway.sent('client.conversation.messages').map(params => params.cursor)).toEqual([undefined, 'k1', 'k1']);
+    expect(transcript(controller)).toEqual([{ kind: 'user', text: '第一轮' }, { kind: 'user', text: '第二轮' }]);
+  });
+
+  it.each(['INVALID_HISTORY_CURSOR', 'HISTORY_SNAPSHOT_CHANGED'])('stops asking for earlier turns once the server '
+    + 'refuses the cursor with %s', async code => {
+    gateway.answer('client.conversation.messages',
+      { messages: [{ role: 'user', content: '第二轮' }], next_cursor: 'k1', has_more: true },
+      new GatewayRequestError('history changed', code));
+    const controller = pane();
+    await controller.open();
+    await settle();
+
+    await controller.loadEarlier();
+    await controller.loadEarlier();
+    expect(gateway.sent('client.conversation.messages').map(params => params.cursor)).toEqual([undefined, 'k1']);
+    expect(controller.state().earlier).toBe(false);
+    expect(controller.state().alert?.text).toBe('历史消息暂时无法加载：history changed');
+    expect(transcript(controller)).toEqual([{ kind: 'user', text: '第二轮' }]);
+  });
+
   it('keeps the transcript shown when the history cannot be read again after a reconnect', async () => {
     const controller = pane();
     await controller.open();
