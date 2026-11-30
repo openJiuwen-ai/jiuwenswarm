@@ -166,6 +166,22 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     _refresh_written_cache(session_id, written, options)
     return written
 
+def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
+    """Keep the newest durable failure without replacing Worker-owned fields."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    metadata = lc.raw_metadata(session_id)
+    with lc.resource_lock("project", lc.project_id_for(metadata)), lc.resource_lock("session", session_id):
+        lc.write_guard(session_id)
+        current = lc.raw_metadata(session_id)
+        if not current:
+            return
+        previous = current.get("last_turn_error")
+        if isinstance(previous, dict) and previous.get("timestamp", 0) > error["timestamp"]:
+            return
+        patch_session_metadata(session_id, {"last_turn_error": error})
+
+
 # 会话级 project 重绑版本号: 每次 rebind_session_project 自增。
 # _enqueue_write 入队时捕获当前值; worker 处理时若发现入队值 < 当前值,
 # 说明该快照早于一次重绑, 需从磁盘保留 rebind 写入的 project 字段

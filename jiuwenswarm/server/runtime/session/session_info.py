@@ -63,4 +63,5 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
         "lifecycle_operation": meta.get("lifecycle_operation"),
         "execution_blocked": bool(meta.get("execution_blocked", False)),
         "stop_pending": bool(meta.get("stop_pending", False)),
+        "last_turn_error": deepcopy(meta.get("last_turn_error")),
     }

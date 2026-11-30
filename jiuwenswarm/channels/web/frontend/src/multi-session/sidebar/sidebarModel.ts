@@ -1,4 +1,5 @@
 import type { Message } from '../../types/message';
+import type { Session } from '../../types';
 
 export type SessionIndicator = 'waiting' | 'processing' | 'unread' | 'error' | 'time';
 
@@ -75,20 +76,33 @@ export function formatSessionTime(
     : { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
-export function getSessionErrorMessage(runtime: RuntimeLike | undefined, sessionProcessing = false): string | null {
+export function getSessionErrorMessage(
+  runtime: RuntimeLike | undefined,
+  sessionProcessing = false,
+  session?: Pick<Session, 'last_turn_error' | 'last_user_message_at'>,
+): string | null {
   const liveError = runtime?.error || runtime?.executionError;
   if (liveError) return liveError;
-  if (sessionProcessing || runtime?.isProcessing || runtime?.pendingQuestions?.length || !runtime?.messages) return null;
+  if (sessionProcessing || runtime?.isProcessing || runtime?.pendingQuestions?.length) return null;
 
-  const { messages } = runtime;
+  const failure = session?.last_turn_error;
+  const failureAt = typeof failure?.timestamp === 'number' ? failure.timestamp * 1000 : 0;
+  const storedError = Number.isFinite(failureAt) && failureAt > 0 &&
+    !(typeof session?.last_user_message_at === 'number' && session.last_user_message_at * 1000 > failureAt)
+    ? failure?.error || null : null;
+
+  const messages = runtime?.messages ?? [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message.forkedFromSessionId || message.teamId || message.sourceTeamId || message.automation) continue;
     if (message.turnError) return message.turnError;
-    if (message.role === 'user' && !message.supplementalInput) break;
-    if (message.role === 'assistant' && message.content && !message.unansweredQuestion) break;
+    if ((message.role === 'user' && !message.supplementalInput) ||
+        (message.role === 'assistant' && message.content && !message.unansweredQuestion)) {
+      // Optimistic user messages clear the old marker before a list refresh.
+      return storedError && Date.parse(message.timestamp) < failureAt ? storedError : null;
+    }
   }
-  return null;
+  return storedError;
 }
 
 export function getSessionIndicator(

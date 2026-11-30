@@ -50,6 +50,8 @@ export interface Session {
   updated_at: string;
   is_active?: boolean;
   is_processing?: boolean;
+  /** Front-persisted failure, retained across Worker and browser restarts. */
+  last_turn_error?: { request_id: string; error: string; code: string; timestamp: number } | null;
   organization_owner_stopped?: boolean;
   /** Team runtime parked in Runner pool (RuntimeState.PAUSED); enterprise HTTP refresh source. */
   is_paused?: boolean;

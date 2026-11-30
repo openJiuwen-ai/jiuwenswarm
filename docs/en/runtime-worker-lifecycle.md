@@ -73,6 +73,12 @@ The 90-second budget applies to transport recovery, not normal execution time. C
 
 If both IPC send and close fail, Front retains the original recovery waiters. A failed recovery subscription retires that connection before all preserved streams resume. Service stop cleans up waiters and background tasks even when IPC close raises.
 
+### Worker failure messages in conversations
+
+When a chat request in an existing conversation fails with `WORKER_CLOSED` or `WORKER_UNSTABLE`, the Front saves the error in conversation history and records an error summary for the sidebar. Switching conversations, refreshing the page, or automatic Worker recovery preserves the failure message and red session indicator. An unopened conversation can restore its indicator from the session list. Starting the next user turn clears the current indicator while retaining the failure message in history.
+
+Repeated delivery of the same request failure does not append another error. Requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If persistence fails, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
+
 ## Process identity
 
 IPC protocol 2 HELLO messages must include a valid creation timestamp or process start counter. Missing or null values for both fields reject the handshake. Protocol 1 retains compatibility with missing birth fields and still requires OS ownership checks. Timestamps and start counters retain separate units; booleans and nonpositive values are invalid.

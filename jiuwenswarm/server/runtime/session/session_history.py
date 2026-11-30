@@ -1900,6 +1900,59 @@ def commit_history_record(
     return record, False
 
 
+def persist_worker_failure(
+    *, session_id: str, request_id: str, channel_id: str, error: str, code: str, timestamp: float,
+) -> dict[str, Any] | None:
+    """Commit a Front-observed failure even when the Runtime Worker is gone.
+
+    Use the same cross-process fence as normal history writes. A completed
+    request or an already recorded error must not acquire a second failure.
+    """
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+    from jiuwenswarm.server.runtime.session.session_metadata import record_session_turn_error
+
+    lc.validate_id(session_id)
+    prepared = prepare_history_record(
+        session_id=session_id, request_id=request_id, channel_id=channel_id,
+        role="assistant", content=error, timestamp=timestamp, event_type="chat.error",
+        extra={"id": f"{request_id}:worker-error", "error": error, "code": code,
+               "supervisor_failure_record": True, "is_complete": True},
+    )
+    if prepared is None:
+        return None
+    record = prepared.record
+    with _QUEUE_ENQUEUE_LOCK:
+        WRITE_QUEUE.join()
+        with FILE_LOCK, lc.resource_lock("session", session_id):
+            lc.write_guard(session_id)
+            # Never recreate a deleted or never-created conversation on a late error.
+            if not lc.raw_metadata(session_id):
+                return None
+            path = _ensure_legacy_json_bootstrap(session_id) if use_legacy_history_json() else _ensure_jsonl_bootstrap(session_id)
+            for previous in _iter_committed_history(path):
+                if previous.get("request_id") != request_id:
+                    continue
+                if previous.get("supervisor_failure_record"):
+                    record = previous
+                    break
+                if previous.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT or _is_error_record(previous):
+                    return None
+            else:
+                if path.suffix == ".jsonl":
+                    _append_record_unfenced(path, record)
+                else:
+                    from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
+
+                    rewrite_legacy_json(session_id, path, path, append_record=record)
+    # Metadata owns project -> session lock order; update after releasing the
+    # history writer's locks. Repeating this also repairs an interrupted projection.
+    record_session_turn_error(session_id, {
+        "request_id": request_id, "error": record["content"], "code": record["code"],
+        "timestamp": record["timestamp"],
+    })
+    return record
+
+
 def enqueue_history_request_completion(
     session_id: str,
     request_id: str,
