@@ -6785,6 +6785,16 @@
       "changeSummary": "Changes in this version",
       "evaluationResult": "Evaluation result",
       "score": "Score",
+      "scoreLabel": {
+        "potential": "Potential",
+        "other": "Other",
+        "overall": "Overall",
+        "quality": "Quality",
+        "correctness": "Correctness",
+        "gate": "Gate",
+        "reward": "Reward",
+        "rollout": "Rollout"
+      },
       "parentScore": "Parent",
       "scoreDelta": "Delta",
       "failureReason": "Failure reason",

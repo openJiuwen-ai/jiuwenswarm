@@ -6782,6 +6782,16 @@
       "changeSummary": "本次改动",
       "evaluationResult": "评测结果",
       "score": "得分",
+      "scoreLabel": {
+        "potential": "潜力分",
+        "other": "其他分",
+        "overall": "总分",
+        "quality": "质量分",
+        "correctness": "正确性",
+        "gate": "门槛分",
+        "reward": "奖励分",
+        "rollout": "执行分"
+      },
       "parentScore": "父节点",
       "scoreDelta": "差值",
       "failureReason": "失败原因",
