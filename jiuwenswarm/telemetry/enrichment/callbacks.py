@@ -827,6 +827,28 @@ class RichTelemetryCallbacks:
                     warning,
                     lambda: self._set_if_empty(span, key, value),
                 )
+        # 口径 B（激活覆盖）：消息里没有 skill_tool 显式调用时，读会话激活
+        # 状态补 gen_ai.context.skill，使技能使用按「激活期间发生的 llm 调用」
+        # 归因。激活状态由 SkillActiveStateRail 维护（会话文件持久化，跨任务
+        # 存续）；读取失败静默跳过（观测 fail-open，不弄坏业务路径）。
+        # 终态：get_session_active_skill 下沉到 common，消除本处反向导入。
+        if not context_tokens or not context_tokens.skill:
+            try:
+                from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
+                    get_session_active_skill,
+                )
+                from jiuwenswarm.common.log_context import current_log_session_id
+
+                active_skill = get_session_active_skill(current_log_session_id())
+                if active_skill:
+                    self._best_effort(
+                        warning,
+                        lambda: self._set_if_empty(
+                            span, GEN_AI_CONTEXT_SKILL, active_skill
+                        ),
+                    )
+            except Exception:
+                pass
 
     def _record_llm_metrics(
         self,
