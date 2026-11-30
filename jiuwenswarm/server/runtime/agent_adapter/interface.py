@@ -409,14 +409,15 @@ def restore_chat_send_equipment_params(
     if not session_id:
         return params
     mode = str(params.get("mode") or "").strip().lower()
-    if mode == "auto_harness" or is_team_runtime_mode(mode):
+    if mode == "auto_harness":
         return params
     from jiuwenswarm.server.runtime.session.session_metadata import (
         get_session_equipment,
     )
 
     saved = get_session_equipment(session_id)
-    for key in ("agent_template_name", "plugin_names", "mcp"):
+    fields = ("mcp",) if is_team_runtime_mode(mode) else ("agent_template_name", "plugin_names", "mcp")
+    for key in fields:
         if key not in params and key in saved:
             value = saved[key]
             params[key] = list(value) if isinstance(value, list) else value

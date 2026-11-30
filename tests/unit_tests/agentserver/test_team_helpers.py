@@ -4240,6 +4240,54 @@ async def test_process_team_message_stream_applies_selected_skills_before_follow
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "params,expected", [({"mcp": ["maps"]}, ["maps"]), ({"mcp": []}, []), ({}, ["previous"])],
+)
+async def test_team_chat_persists_mcp_selection_before_creating_cron(monkeypatch, params, expected):
+    from openjiuwen.harness.tools.cron import CronToolContext
+
+    from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import _CronToolsCronBackend
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_equipment,
+        save_session_equipment,
+    )
+
+    session_id = "sess-team-cron-mcp"
+    save_session_equipment(session_id, plugin_names=["memory"], mcp=["previous"])
+    created = []
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def has_stream_task(session_id, *, generation=None):
+            return True
+
+        @staticmethod
+        async def get_swarm_enriched_team_spec(**kwargs):
+            return SimpleNamespace(team_name="unit-team")
+
+        @staticmethod
+        async def interact(session_id, query, *, run_context=None):
+            created.append(_CronToolsCronBackend._inherit_session_mcp(
+                {"name": "job"}, context=CronToolContext(channel_id="web", session_id=session_id),
+            ))
+            return True, None
+
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: _FakeManager())
+    request = _runtime_followup_request(session_id, "req-team-cron-mcp", params=params)
+    chunks = [
+        chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": "create job"}, object())
+    ]
+
+    assert chunks[-1].is_complete is True
+    assert get_session_equipment(session_id) == {
+        "agent_template_name": "",
+        "plugin_names": ["memory"],
+        "mcp": expected,
+    }
+    assert created == [{"name": "job", **({"mcp": expected} if expected else {})}]
+
+
+@pytest.mark.anyio
 async def test_process_team_message_stream_retries_followup_while_native_starts(monkeypatch):
     class _FakeManager(_InactiveTeamRuntimeManagerMixin):
         interact_calls: list[tuple[str, str]] = []

@@ -166,6 +166,19 @@ class TestChatSendParamsAndMcpUnion:
             "mcp": ["filesystem"],
         }
 
+    @pytest.mark.parametrize("explicit,expected", [({}, ["maps"]), ({"mcp": []}, [])])
+    def test_restore_team_mcp_only(self, extension_workspace, explicit, expected) -> None:
+        from jiuwenswarm.server.runtime.session import session_metadata
+
+        session_metadata.save_session_equipment(
+            "saved-team", agent_template_name="alpha", plugin_names=["beta"], mcp=["maps"],
+        )
+        params = {"mode": "team.code.normal", **explicit}
+
+        assert _iface().restore_chat_send_equipment_params("saved-team", params) == {
+            "mode": "team.code.normal", "mcp": expected,
+        }
+
     def test_compute_mcp_needed_normalizes_hub_asset_uuids(
         self, extension_workspace
     ) -> None:
