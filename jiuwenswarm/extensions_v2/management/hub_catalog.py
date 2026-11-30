@@ -147,7 +147,7 @@ def hub_detail(
         container = store.get_bundle(package_name, detail.version) or store.active_bundle(package_name)
     is_bundle = container is not None or _profile_is_bundle(profile)
     events: list[dict[str, Any]] = []
-    raw_events = profile.get("events") if not is_bundle else None
+    raw_events = profile.get("events")
     if isinstance(raw_events, list):
         for item in raw_events:
             if not isinstance(item, dict):

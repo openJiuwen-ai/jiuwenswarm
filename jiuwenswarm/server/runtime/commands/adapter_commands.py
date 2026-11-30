@@ -24,12 +24,17 @@ from jiuwenswarm.server.runtime.session.model_selection_store import (
 
 def _command_session_context(adapter: Any, session_id: str) -> SessionContext:
     """Collect already-bound facts without resolving models or process cwd."""
+    scoped = getattr(adapter, "_is_session_scoped_adapter", False)
+    owner = getattr(adapter, "_parent_session_id", None)
+    normalize = getattr(adapter, "_session_adapter_key", None)
+    if scoped and callable(normalize):
+        session_id = normalize(session_id)
+        owner = normalize(owner)
     bound = bound_history_context(session_id)
     cwd = bound.cwd if bound is not None else None
     metadata = dict(bound.metadata) if bound is not None else {}
-    scoped = getattr(adapter, "_is_session_scoped_adapter", False)
     if scoped and (
-        getattr(adapter, "_parent_session_id", None) != session_id
+        owner != session_id
         or getattr(adapter, "_external_harness_binding", None) is not None
     ):
         return bound if bound is not None else SessionContext(session_id)
@@ -37,7 +42,8 @@ def _command_session_context(adapter: Any, session_id: str) -> SessionContext:
     directory = getattr(adapter, "_project_dir", None)
     project_root = _absolute_command_path(directory)
     if scoped:
-        paths = adapter.get_session_workspace_paths(session_id)
+        get_paths = getattr(adapter, "get_session_workspace_paths", None)
+        paths = get_paths(session_id) if callable(get_paths) else None
         if paths is None:
             paths = getattr(adapter, "_permission_runtime_paths", None)
         if paths is not None:
@@ -52,7 +58,9 @@ def _command_session_context(adapter: Any, session_id: str) -> SessionContext:
             # time; Core's ambient CwdState may belong to a different session.
             cwd = project_root or _absolute_command_path(getattr(adapter, "_workspace_dir", None))
         if SESSION_MODEL_INFO_KEY not in metadata:
-            snapshot = capture_runtime_model_info(getattr(config, "model", None))
+            # Build-time defaults may differ from this session's saved choice.
+            # This slot is populated only after the native model is applied.
+            snapshot = capture_runtime_model_info(getattr(adapter, "_active_request_model", None))
             if snapshot is not None:
                 metadata[SESSION_MODEL_INFO_KEY] = snapshot
     elif cwd is None:
@@ -107,6 +115,7 @@ async def run_adapter_slash_command(
     ):
         return await native(query, session_id, mode, channel_id=channel_id)
     context = _command_session_context(adapter, session_id)
+    session_id = context.session_id
 
     async def execute(rewritten_args: str) -> NativeCommandResult:
         text = "/" + command + (" " + rewritten_args if rewritten_args else "")

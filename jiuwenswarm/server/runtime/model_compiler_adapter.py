@@ -60,12 +60,13 @@ def compile_model_selection(resolved: ResolvedSelection) -> Any:
 
 
 def build_model_from_selection(resolved: ResolvedSelection) -> Any:
-    from openjiuwen.core.foundation.llm import Model
+    from jiuwenswarm.server.runtime.model_transport import build_runtime_model
+
     # Single-Agent uses a manual pool; Team compiles the original routing directly.
     if isinstance(resolved, ResolvedModelGroup):
         resolved = resolved.model_copy(update={"routing": {}})
     compiled = compile_model_selection(resolved)
-    return Model(
+    return build_runtime_model(
         model_client_config=compiled.model_client_config,
         model_config=compiled.model_request_config,
     )

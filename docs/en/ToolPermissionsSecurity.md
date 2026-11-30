@@ -108,6 +108,12 @@ When a tool call involves **paths outside the agent workspace**, `ExternalDirect
   - **Shell**: `bash`, `mcp_exec_command`, `create_terminal` (path extraction from command strings per rules).
   - **Path tools**: same set as in tiered path-tool matching (`read_file`, `write_file`, `list_dir`, `grep`, etc. — paths collected from arguments).
 
+With a Core version that provides POSIX path analysis, Smart approval can show explicit
+path candidates for a local shell, including targets reachable only after a prior
+directory change fails. Native FileGuard checks confirmed candidates. When structured
+analysis is unavailable, Smart approval marks the compatibility evidence incomplete.
+
+
 Configuring `approval_overrides` without `external_directory` may still result in `ask` on the external-directory dimension; they are commonly used together.
 
 **Two accesses the path guard does not ask about.** A read of a file under a folder of the agent's loaded skills (the folders the skill rail lists), and a write to `/dev/null` (such as `ls 2>/dev/null`). Each is exempt only when the path guard would ask because no path rule matched it and it fell back to `file_guard.defaults`. A rule in `file_guard.paths` (such as `**/.env*` or `**/.ssh/**`) and every `deny` keep their answer, and so do writes and executions under a skill folder. Paths are resolved first, so `..` and a symbolic link that leaves a skill folder are not exempt. Manual and Smart (auto) modes behave the same.

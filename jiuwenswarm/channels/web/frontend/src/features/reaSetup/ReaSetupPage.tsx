@@ -12,20 +12,29 @@ import SkillIcon from '../../assets/agent-management/agent-skill.svg?react';
 import { reaSetupApi } from './reaSetupApi';
 import {
   cancelReaSetupJob,
+  canConfigureReaCapability,
+  clearCachedReaSetupScan,
   classifyCompletedReaSetupJob,
   estimatePaceRemainingSeconds,
   estimateRemainingSeconds,
   formatProgressDuration,
+  hasPendingReaCapabilityInstall,
+  isReaSetupCardsComplete,
+  isReaSetupGroupComplete,
   mergeReaSetupScan,
   messageWithoutEta,
   persistActiveJob,
   pollReaSetupJob,
+  readCachedReaSetupScan,
   readPersistedActiveJob,
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
   stabilizeRemainingSeconds,
+  summarizeReaSetupVisualStates,
+  writeCachedReaSetupScan,
   aggregateCapabilityVisualState,
+  type ReaSetupVisualStats,
   type VisualState,
 } from './reaSetupProgress';
 import type {
@@ -42,15 +51,6 @@ type GroupKind = 'base' | 'enhanced';
 
 interface ReaSetupPageProps {
   onUseRea: (prompt: string) => void;
-}
-
-interface GroupStats {
-  total: number;
-  available: number;
-  installed: number;
-  installing: number;
-  notInstalled: number;
-  failed: number;
 }
 
 interface CapabilityCardView {
@@ -132,36 +132,6 @@ function mergePlan(
   });
 }
 
-function groupStats(
-  items: Array<{ visualState: VisualState }>,
-  includePartialAsInstalled = false,
-): GroupStats {
-  return {
-    total: items.length,
-    available: items.filter((item) => item.visualState === 'available').length,
-    installed: items.filter(
-      (item) => (
-        item.visualState === 'available'
-        || (includePartialAsInstalled && item.visualState === 'partial')
-      ),
-    ).length,
-    installing: items.filter(
-      (item) => item.visualState === 'installing' || item.visualState === 'verifying',
-    ).length,
-    notInstalled: items.filter(
-      (item) => (
-        item.visualState === 'notInstalled'
-        || item.visualState === 'needsAction'
-        || item.visualState === 'detected'
-        || item.visualState === 'downloaded'
-        || (!includePartialAsInstalled && item.visualState === 'partial')
-        || item.visualState === 'unsupported'
-      ),
-    ).length,
-    failed: items.filter((item) => item.visualState === 'failed').length,
-  };
-}
-
 function statusLabel(state: VisualState, t: (key: string) => string): string {
   return t(`reaSetup.visualState.${state}`);
 }
@@ -173,9 +143,16 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   if (initialActiveJobRef.current === undefined) {
     initialActiveJobRef.current = readPersistedActiveJob(activeJobStorage);
   }
-  const [scan, setScan] = useState<ReaSetupScan | null>(null);
+  const cachedScanRef = useRef<ReaSetupScan | null | undefined>(undefined);
+  if (cachedScanRef.current === undefined) {
+    cachedScanRef.current = readCachedReaSetupScan(activeJobStorage);
+  }
+  const initialCachedScan = cachedScanRef.current;
+  const [scan, setScan] = useState<ReaSetupScan | null>(initialCachedScan);
   const [job, setJobState] = useState<ReaSetupJob | null>(initialActiveJobRef.current);
-  const [loading, setLoading] = useState(initialActiveJobRef.current === null);
+  const [loading, setLoading] = useState(
+    initialCachedScan === null && initialActiveJobRef.current === null,
+  );
   const [refreshingScope, setRefreshingScope] = useState<'all' | GroupKind | null>(null);
   const [error, setError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
@@ -229,7 +206,8 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const applyScan = useCallback((next: ReaSetupScan) => {
     scanRef.current = next;
     setScan(next);
-  }, []);
+    writeCachedReaSetupScan(activeJobStorage, next);
+  }, [activeJobStorage]);
 
   const refresh = useCallback(async (
     scope: 'all' | GroupKind = 'all',
@@ -281,8 +259,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     setCancelNotice('');
     stableRemainingRef.current = null;
     displayedRemainingRef.current = null;
+    clearCachedReaSetupScan(activeJobStorage);
     await refresh('all');
-  }, [refresh, setJob]);
+  }, [activeJobStorage, refresh, setJob]);
 
   const pollJob = useCallback(async (initial: ReaSetupJob): Promise<ReaSetupJob | null> => {
     const generation = pollGenerationRef.current + 1;
@@ -620,12 +599,10 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       );
     }
     const actionMember = memberItems.find(
-      (item) => (
-        item.visualState === 'needsAction'
-        || item.visualState === 'detected'
-        || item.visualState === 'downloaded'
-      )
-      && item.enhanced?.assisted_setup
+      (item) => item.enhanced?.assisted_setup
+        && ['manual', 'manual_license', 'system'].includes(item.enhanced.install_mode ?? '')
+        && item.enhanced.code !== 'unsupported_host'
+        && item.enhanced.inventory?.state !== 'unsupported',
     );
     return {
       id: spec.id,
@@ -639,8 +616,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       members,
     };
   });
-  const baseStats = groupStats(baseDisplayItems);
-  const enhancedStats = groupStats(capabilityCards, true);
+  const baseStats = summarizeReaSetupVisualStates(baseDisplayItems.map((item) => item.visualState));
+  const enhancedStats = summarizeReaSetupVisualStates(
+    capabilityCards.map((item) => item.visualState),
+    true,
+  );
+  const enhancedInstallComplete = !installing && isReaSetupCardsComplete(capabilityCards);
   const componentSteps = (job?.steps ?? []).filter((step) => (step.id || '').startsWith('component_'));
   const componentStepGroups = new Map<string, ReaSetupStep[]>();
   componentSteps.forEach((step) => {
@@ -753,6 +734,10 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       ? t('reaSetup.enhancedProgressHint', { range: enhancedEstimateRange })
       : t('reaSetup.progressHint');
   const showProgress = Boolean(installing || decisionPending);
+  const showEnhancedContinue =
+    !showProgress
+    && !enhancedInstallComplete
+    && hasPendingReaCapabilityInstall(capabilityCards);
   const showWorkspace = Boolean(!loading && scan && (baseReady || job?.status === 'succeeded'));
   const assistedInputs = configuring?.assisted_setup?.inputs ?? [];
   const assistedRequiredMissing = assistedInputs.some(
@@ -787,9 +772,11 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
 
   const renderCapabilityCard = (item: CapabilityCardView, compact: boolean) => {
     const singleMember = item.members.length <= 1;
-    const showConfigure = singleMember && (
-      item.visualState === 'needsAction' || item.visualState === 'detected'
-    );
+    const showConfigure = canConfigureReaCapability({
+      state: item.visualState,
+      memberCount: item.members.length,
+      hasAssistedSetup: Boolean(item.actionItem),
+    });
     const showGuide =
       item.visualState === 'partial'
       || (!singleMember && (
@@ -851,13 +838,15 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const renderGroup = (
     kind: GroupKind,
     title: string,
-    stats: GroupStats,
+    stats: ReaSetupVisualStats,
     expanded: boolean,
     onToggle: () => void,
     children: ReactNode,
   ) => {
     const showBadge = !installing && stats.installed > 0;
-    const badgeState = stats.available === stats.total ? 'complete' : 'partial';
+    const badgeState = kind === 'enhanced'
+      ? enhancedInstallComplete ? 'complete' : 'partial'
+      : isReaSetupGroupComplete(stats) ? 'complete' : 'partial';
     return (
       <section className="rea-group">
         <div className="rea-group__header">
@@ -1056,7 +1045,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
         {!loading && (showProgress || showWorkspace) && (
           <section className="rea-install-area">
             <h2>{showProgress ? t('reaSetup.installComponents') : t('reaSetup.environmentTitle')}</h2>
-            {!showProgress && (enhancedStats.notInstalled > 0 || enhancedStats.failed > 0) && (
+            {showEnhancedContinue && (
               <div className="rea-section-action">
                 <button
                   type="button"
@@ -1065,6 +1054,11 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                 >
                   {t('reaSetup.continueInstall')}
                 </button>
+              </div>
+            )}
+            {!showProgress && enhancedInstallComplete && (
+              <div className="rea-section-action" data-testid="rea-enhanced-install-complete">
+                <span className="rea-text-action">{t('reaSetup.installComplete')}</span>
               </div>
             )}
             {renderGroup(
@@ -1168,7 +1162,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
           </div>
         )}
 
-        {error && (
+        {error && !configuring && (
           <div className="rea-error" role="alert" data-testid="rea-setup-error">
             <strong>{t('reaSetup.errorTitle')}</strong>
             <span>{error}</span>
@@ -1327,6 +1321,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                 </label>
               ))}
             </div>
+            {error && (
+              <div className="rea-error" role="alert" data-testid="rea-setup-config-error">
+                <strong>{t('reaSetup.errorTitle')}</strong>
+                <span>{error}</span>
+              </div>
+            )}
             <div className="rea-config-footer">
               <div className="rea-config-footer__guide">
                 {hasSensitiveInput && <p className="rea-config-warning rea-sr-only">{t('reaSetup.secretWarning')}</p>}

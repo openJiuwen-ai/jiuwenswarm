@@ -171,6 +171,50 @@ def test_hub_detail_exposes_profile_and_preview() -> None:
     ]
 
 
+def test_bundle_detail_includes_member_events(tmp_path: Path) -> None:
+    root = tmp_path / "demo.bundle" / "1.0.0"
+    member = root / "plugins" / "demo.member"
+    member.mkdir(parents=True)
+    (member / "extension.py").write_text("def create_extension():\n    return None\n", encoding="utf-8")
+    (member / "manifest.json").write_text(
+        """
+        {
+          "schemaVersion": 1,
+          "package_type": "extension",
+          "package": {"id": "demo.member", "version": "1.0.0", "domain": "agentserver"},
+          "display": {
+            "events": [
+              {"name": "ui.ready", "description": {"zh": "成员", "en": "member"}},
+              {"name": "ui.click", "description": {"zh": "点击", "en": "click"}}
+            ]
+          },
+          "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+        }
+        """,
+        encoding="utf-8",
+    )
+    (root / "manifest.json").write_text(
+        """
+        {
+          "schemaVersion": 1,
+          "package_type": "extension",
+          "is_bundle": true,
+          "package": {"id": "demo.bundle", "version": "1.0.0"},
+          "display": {
+            "events": [{"name": "ui.ready", "description": {"zh": "根", "en": "root"}}]
+          },
+          "members": [{"path": "plugins/demo.member"}]
+        }
+        """,
+        encoding="utf-8",
+    )
+    entry = entry_from_root(root)
+    assert entry is not None
+    detail = project_detail(entry, SimpleNamespace(active=[], installed=[]))
+    assert [item["name"] for item in detail["events"]] == ["ui.ready", "ui.click"]
+    assert detail["events"][0]["description"]["zh"] == "根"
+
+
 def test_version_detail_reads_preview_url() -> None:
     detail = HubVersionDetail.from_payload(
         {

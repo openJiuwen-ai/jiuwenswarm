@@ -622,7 +622,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           </DetailSection>
         )}
 
-        {!isBundle && detail.events.length > 0 && (
+        {detail.events.length > 0 && (
           <DetailSection
             testId="connector-market-system-plugin-detail-events"
             titleTestId="connector-market-system-plugin-detail-events-title"

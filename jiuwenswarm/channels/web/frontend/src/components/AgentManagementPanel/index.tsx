@@ -1023,6 +1023,13 @@ export function AgentManagementPanel({
     [groupSelectedId, loadGroups, openGroupDetail, view],
   );
 
+  // A reinstall restores the AgentGroup for sessions that were blocked by
+  // AGENT_GROUP_NOT_INSTALLED. Chat surfaces clear their local disabled state
+  // on this event instead of requiring a browser refresh.
+  const announceAgentGroupAvailability = (id: string) => {
+    window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
+  };
+
   const getSelectableGroup = async (id: string) => {
     const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
     if (!item?.installed || !item.capabilities.canUse) return null;
@@ -1067,6 +1074,7 @@ export function AgentManagementPanel({
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
@@ -1208,6 +1216,7 @@ export function AgentManagementPanel({
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
       await groupClient.installGroup(result.id);
+      announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
       setMineKind('group');
@@ -1278,6 +1287,7 @@ export function AgentManagementPanel({
       if (kind === 'group') {
         try {
           await groupClient.installGroup(result.id);
+          announceAgentGroupAvailability(result.id);
         } catch (installError) {
           // The package is already imported at this point; keep the imported
           // group visible and report "imported but install failed" instead of
