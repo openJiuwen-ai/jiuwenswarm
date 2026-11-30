@@ -89,14 +89,16 @@ class FlashSkillProtocolRail(DeepAgentRail):
         content = getattr(section, "content", None)
         if not isinstance(content, dict) or not content:
             return
-        # 单语言段（SkillProtocolPromptRail 注入 {language: text}）：取唯一语言键。
-        lang = next(iter(content), None)
-        if lang is None:
-            return
-        text = content[lang]
+        # 按目标语言取值（builder.language 归一化），取不到再回退任意非空语言键，
+        # 不依赖 dict 插入顺序（评审意见：单语言键不应靠 next(iter(...)) 猜测）。
+        lang = getattr(builder, "language", None) or "cn"
+        lang = "cn" if lang in ("cn", "zh") else "en"
+        text = content.get(lang)
+        if not text:
+            text = next((v for v in content.values() if v), "")
         if not isinstance(text, str):
             return
-        norm_lang = "cn" if lang in ("cn", "zh") else "en"
+        norm_lang = lang
         ctx = PromptRenderContext(
             lang=norm_lang,
             todo_disabled=self._todo_disabled(),

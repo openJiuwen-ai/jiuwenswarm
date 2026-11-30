@@ -288,6 +288,7 @@ class FlashSkillRail(DeepAgentRail):
         catalog_max_entries: int = _DEFAULT_MAX_ENTRIES,
         fallback_skills_provider: Any = None,
         config_provider: Any = None,
+        disabled_tools_provider: Any = None,
     ) -> None:
         super().__init__()
         self._manifest_path = Path(manifest_path) if manifest_path else None
@@ -300,6 +301,7 @@ class FlashSkillRail(DeepAgentRail):
         self._max_entries = catalog_max_entries
         self._fallback_skills_provider = fallback_skills_provider
         self._config_provider = config_provider
+        self._disabled_tools_provider = disabled_tools_provider
 
         self._system_prompt_builder: Any = None
         # 缓存清单路径与解析结果；manifest 属于部署配置，会话内不变。解析结果按
@@ -319,6 +321,16 @@ class FlashSkillRail(DeepAgentRail):
         except Exception:
             return True
         return bool(config.get("enabled", True)) if isinstance(config, dict) else True
+
+    def _todo_disabled(self) -> bool:
+        """每轮现读禁用工具集，判断 todo 是否被禁（provider 缺省时 false，保持旧行为）。"""
+        provider = self._disabled_tools_provider
+        if provider is None:
+            return False
+        try:
+            return "todo" in set(provider() or ())
+        except Exception:
+            return False
 
     def init(self, agent: Any) -> None:
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
@@ -422,10 +434,12 @@ class FlashSkillRail(DeepAgentRail):
                 else "# Skill Execution Protocol (Mandatory)\n\n"
             )
             # 730 技术债收口：改写旧 todo 工具名（todo_create/todo_modify → todo(action=…)）。
+            # todo 禁用时跳过改写（旧工具名不会被调用，且「必须使用 todo」等规则已不适用）；
             # 守卫命中（旧工具名已不存在）返回 None，保留原 execution_rules 不盲改。
-            rewritten = _rewrite_todo_names(execution_rules)
-            if rewritten is not None:
-                execution_rules = rewritten
+            if not self._todo_disabled():
+                rewritten = _rewrite_todo_names(execution_rules)
+                if rewritten is not None:
+                    execution_rules = rewritten
             builder.add_section(PromptSection(
                 name=_SECTION_EXECUTION,
                 content={language: execution_header + execution_rules},

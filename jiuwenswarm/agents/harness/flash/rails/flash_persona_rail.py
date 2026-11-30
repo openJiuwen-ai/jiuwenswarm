@@ -23,6 +23,7 @@ from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
 from jiuwenswarm.agents.harness.flash.prompt.registry import (
     PromptRenderContext,
     _render_persona,
+    _render_persona_rewrites,
 )
 
 logger = logging.getLogger(__name__)
@@ -128,13 +129,14 @@ class FlashPersonaRail(DeepAgentRail):
                 content={language: text},
                 priority=priority,
             ))
-        # 静态段（020/200/210/220/400）从 registry 拿；200/220/400 依赖 identity 拆分，
+        # 静态段从 registry 拿：020/210 无条件注入；200/220/400 依赖 identity 拆分，
         # 源段存在才 add（保留 _rewrite_workspace 的存在性守卫语义）。
         ctx = PromptRenderContext(lang=language)
         for section in _render_persona(ctx):
-            if section.name in ("workspace_model", "output_placement", "execution_principles"):
-                if self._get_section(builder, section.name) is None:
-                    continue
+            builder.add_section(section)
+        for section in _render_persona_rewrites(ctx):
+            if self._get_section(builder, section.name) is None:
+                continue
             builder.add_section(section)
         self._split_builder_id = id(builder)
 

@@ -48,14 +48,11 @@ _EXPECTED_ORDER = [
     (100, "safety_general"),
     (110, "refusal_behavior"),
     (120, "deletion_protocol"),
-    (200, "workspace_model"),
     (210, "path_permission"),
-    (220, "output_placement"),
     (300, "tool_selection"),
     (330, "bash_discipline"),
     (340, "tool_result"),
     (345, "browser_routing"),
-    (400, "execution_principles"),
     (410, "thinking_discipline"),
     (430, "todo"),
     (440, "task_tool"),
@@ -88,7 +85,7 @@ def test_reconcile_outputs_registered_priorities() -> None:
 
 def test_reconcile_gates_tool_domains() -> None:
     empty = reconcile(PromptRenderContext(lang="cn", enabled_tools=frozenset()))
-    assert len(empty) == 17
+    assert len(empty) == 14
     names = {section.name for section in empty}
     assert "todo" not in names
     assert "task_tool" not in names

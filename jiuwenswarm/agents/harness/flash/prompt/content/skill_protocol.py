@@ -15,10 +15,12 @@ import re
 def _rewrite_todo_names(text: str) -> str | None:
     """把 Deep 旧 todo 工具名改成 flash 统一 ``todo(action=…)``。
 
-    顺序敏感：先处理示例里的 ``todo_modify(action="update", …)`` 结构（其 ``action``
-    是旧子动作名，须映射成 ``modify_action``），再替换裸 ``todo_modify``，最后
-    ``todo_create``。返回 ``None`` 表示旧工具名已不存在（上游已改/已移除），调用方
-    应保留原段不盲改。
+    顺序敏感，分三步收敛、均不引入双括号：
+    1. 示例里的 ``todo_modify(action="update", …)``——旧子动作名映射为 ``modify_action``；
+    2. 带括号的其它形态——只收敛函数名并补 ``action``（``todo_modify(x)`` →
+       ``todo(action="modify", x)``，而非 ``todo(action="modify")(x)``）；
+    3. 裸名（不带 ``(``）——补 ``action`` + 括号（此时带括号形态已收敛，不会双括号）。
+    返回 ``None`` 表示旧工具名已不存在（上游已改/已移除），调用方保留原段不盲改。
     """
     if "todo_create" not in text and "todo_modify" not in text:
         return None
@@ -28,6 +30,8 @@ def _rewrite_todo_names(text: str) -> str | None:
         'todo_modify(action="update"',
         'todo(action="modify", modify_action="update"',
     )
+    rewritten = rewritten.replace("todo_modify(", 'todo(action="modify", ')
+    rewritten = rewritten.replace("todo_create(", 'todo(action="create", ')
     rewritten = rewritten.replace("todo_modify", 'todo(action="modify")')
     rewritten = rewritten.replace("todo_create", 'todo(action="create")')
     return rewritten

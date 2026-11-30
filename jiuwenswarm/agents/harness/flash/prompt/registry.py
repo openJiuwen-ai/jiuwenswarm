@@ -126,6 +126,7 @@ __all__ = [
     "FLASH_PROMPT_REGISTRY",
     "FlashPromptBlock",
     "PromptRenderContext",
+    "_render_persona_rewrites",
     "build_default_context",
     "reconcile",
 ]
@@ -363,15 +364,29 @@ def _render_relay(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
 
 
 def _render_persona(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
-    """persona 域：identity 拆分后的静态段（020/200/210/220/400）。
+    """persona 域的无条件段（020/210）：不依赖 identity 拆分，reconcile 恒产出。
 
-    020/210 是新段（无条件注入）；200/220/400 是 `_rewrite_workspace` 的替换目标
-    （依赖 identity 拆分，rail 层保留「源段存在才 add」守卫）。
+    020/210 是 identity 拆分之外的新段（执行优先级 / 路径权限），无条件注入。
+    200/220/400 是 `_rewrite_workspace` 的替换目标（依赖 identity 拆分，源段存在才
+    改写），见 `_render_persona_rewrites`——不放进本函数，避免 reconcile 恒产出
+    「运行时未拆分 identity 时并不存在」的段，破坏快照 == 运行时（评审意见）。
     """
     cn = ctx.is_cn
     return (
         PromptSection(name=_NAME_EXEC_PRIORITY, content={ctx.lang: _EXEC_PRIORITY_CN if cn else _EXEC_PRIORITY_EN}, priority=_PRIO_EXEC_PRIORITY),
         PromptSection(name=_NAME_PATH_PERMISSION, content={ctx.lang: _PATH_PERMISSION_CN if cn else _PATH_PERMISSION_EN}, priority=_PRIO_PATH_PERMISSION),
+    )
+
+
+def _render_persona_rewrites(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
+    """persona 域的条件段（200/220/400）：依赖 identity 拆分，源段存在才 add。
+
+    这三个是 `_rewrite_workspace` 的替换目标——identity 拆分成功产出同名源段后，rail
+    才用本函数的结果覆盖；未拆分（persona 域禁用 / 拆分守卫命中）时源段不存在，
+    rail 层跳过 add。不放进 `_render_persona`，避免 reconcile 恒产出运行时不会出现的段。
+    """
+    cn = ctx.is_cn
+    return (
         PromptSection(name="workspace_model", content={ctx.lang: _DIRECTORY_MODEL_CN if cn else _DIRECTORY_MODEL_EN}, priority=200),
         PromptSection(name="output_placement", content={ctx.lang: _WRITE_LOCATION_CN if cn else _WRITE_LOCATION_EN}, priority=220),
         PromptSection(name="execution_principles", content={ctx.lang: _EXEC_PRINCIPLES_CN if cn else _EXEC_PRINCIPLES_EN}, priority=400),

@@ -137,9 +137,10 @@ def test_golden_excludes_complete_tools_mother_section() -> None:
     for language in LANGUAGES:
         names = {s.name for s in assemble(language)}
         assert "tools" not in names
-        # execution_principles@400 是 persona 域产物（identity 拆分 + _EXEC_PRINCIPLES_* 改写），
-        # 非 tools 目录母段（tools 只按名引用拆 340）；应在 assemble 里。
-        assert "execution_principles" in names
+        # execution_principles@400 是 persona 域条件段（identity 拆分 + _EXEC_PRINCIPLES_* 改写，
+        # 由 FlashPersonaRail 的 _render_persona_rewrites 源段存在才 add），非 tools 目录母段、
+        # 也不在 reconcile 无条件产出里。
+        assert "execution_principles" not in names
         # 300/330/340 才是 Flash 自有剥离段，缺一即工具域提取不完整。
         assert {"tool_selection", "bash_discipline", "tool_result"} <= names
 
@@ -184,13 +185,10 @@ def test_registry_enabled_when_gates_tool_domains() -> None:
         (100, "safety_general"),
         (110, "refusal_behavior"),
         (120, "deletion_protocol"),
-        (200, "workspace_model"),
         (210, "path_permission"),
-        (220, "output_placement"),
         (300, "tool_selection"),
         (330, "bash_discipline"),
         (340, "tool_result"),
-        (400, "execution_principles"),
         (410, "thinking_discipline"),
         (500, "language_output"),
         (510, "response"),
