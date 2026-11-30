@@ -15,6 +15,9 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/teamHistoryPanelRestore.ts
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
+  - jiuwenswarm/channels/web/frontend/tests/webSocketStreamBoundary.test.mjs
+  - tests/unit_tests/agentserver/test_team_snapshot.py
+  - tests/unit_tests/runtime/test_runtime_service.py
 designs: []
 design_note: 修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。
 ---
@@ -51,3 +54,11 @@ Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC �
 受控业务替身不调用远程模型，不等同于原机器长稳或 Linux/Harmony 验收。准备阶段的测试装配错误及多次强杀触发的既有退避不作为最终验收通过证据；0.2.10 最终场景使用全新隔离数据与生产阈值。
 
 相关的正常暂停忙闲快照修复见 [B_20261121_1817_parked-team-busy-snapshot-reseed](../B_20261121_1817_parked-team-busy-snapshot-reseed.md)。该修复针对仍在池中的挂起运行时，本次处理 Worker 丢失后的展示与协议收尾，保留原有暂停修复。
+
+## 2026-11-30 PR 评审续修
+
+针对 !11295 / !11296 的评审，两分支同步修正以下边界：成员对账在名册来源与空值检查之前消费明确的 runtime_available=false，覆盖 db/empty 快照；Worker 错误必须归属当前请求，无 ID 错误不再结束已有活跃请求。本地待确认发送记录自身请求 ID，既阻止旧 Worker 错误误停新发送，也保留当前发送在 processing_status 确认前失败时的正常收尾。
+
+同时将准备中 Team 名称按相同 strip 规则比较，仅在缺少 scoped monitor 时探测可调用的 pending 快照能力，避免该能力缺失或异常跳过已经找到的实时看板。暂停/取消仍先冻结任务，再按 Team mode 捕获成员展示；补齐本记录的测试文件清单。
+
+新增回归通过实际 hook、WebClient 和原生 WebSocket 替身收发 team.snapshot，不再仅手工调用收尾 helper。覆盖无 ID 迟到错误、发送确认窗口中的旧错误与当前错误、db/empty 快照、旧 turnRevision、不依赖已恢复 mode 的冻结，以及可选 pending 能力和名称空白。评审前 hook 的负向对照与修正后全绿结果分开保存；后端新增用例的评审前对照为 6 failed / 38 passed，修正后相关回归为 296 passed。两分支验证与浏览器/进程清理证据见 `D:/work_space/.codex-temp/issue6795-review-20261130/`。

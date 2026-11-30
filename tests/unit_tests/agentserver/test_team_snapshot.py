@@ -471,6 +471,7 @@ async def test_scoped_probe_miss_keeps_a_running_session_monitor_available() -> 
 @pytest.mark.anyio
 @pytest.mark.parametrize("session_id,team_name,expected", [
     ("sess-1", "team-sess-1", None),
+    ("sess-1", "  team-sess-1\t", None),
     ("other-session", "team-sess-1", False),
     ("sess-1", "other-team", False),
 ])
@@ -491,3 +492,22 @@ async def test_preparing_team_is_unknown_until_its_monitor_exists(session_id, te
         )
     assert response.payload["runtime_available"] is expected
     assert response.payload["recovery_required"] is (None if expected is None else True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("broken_getter", [None, mock.Mock(side_effect=RuntimeError("pending probe failed"))])
+async def test_pending_probe_cannot_hide_a_scoped_live_board(broken_getter) -> None:
+    from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+    from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
+
+    live = {"members": [{"member_id": "writer", "status": "busy"}],
+            "tasks": [{"task_id": "write", "status": "in_progress"}], "team_id": "team-sess-1"}
+    with (
+        mock.patch.object(GLOBAL_RUNNER, "get_agent_team_monitor", new=mock.AsyncMock(return_value=object())),
+        mock.patch.object(_FakeTeamManager, "get_runtime_team_snapshot", new=broken_getter),
+        mock.patch.object(TeamMonitorHandler, "get_team_snapshot", new=mock.AsyncMock(return_value=live)),
+    ):
+        response, *_ = await _invoke(monitor=None, db_snapshot=None)
+    assert response.payload["members_source"] == "live-scoped"
+    assert response.payload["runtime_available"] is True
+    assert response.payload["tasks"][0]["task_id"] == "write"

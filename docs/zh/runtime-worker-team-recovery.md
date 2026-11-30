@@ -17,6 +17,8 @@ DB 中的 busy/running 状态原样保留为历史事实，不改写成 idle，�
 
 Team 正在准备、尚未安装 monitor 时，`runtime_available` 保持 null。Web 收到本轮的 `WORKER_CLOSED` / `WORKER_UNSTABLE`，或恢复历史时确认 `runtime_available=false`，会收尾聊天及 Leader 流、冻结运行任务，并停止成员的运行图标；任务数据库中的状态和已完成结果保持原样。旧请求的错误和早于新一轮的快照不能结束新请求。普通暂停仍可续跑，续跑确认后恢复任务和成员的运行展示。
 
+成员对账先处理明确的 `runtime_available=false`，不受 `members_source=db/empty` 或空名册的提前返回影响。本地发送在 `processing_status` 确认前就记录其请求 ID；已有活跃请求时，无 ID 或不同 ID 的 Worker 错误不会收尾该请求，当前请求自身的错误仍会处理。没有跟踪请求的历史展示仍可收尾，快照收尾继续校验发起时的 `turnRevision`。
+
 替换 Worker 没有旧 Agent 时，`chat.interrupt_result` 回显请求的 `intent`，并返回 `has_active_task=false`、`work_stopped=true`、`resumable=false`、`outcome=already_idle`。此确认表示当前没有执行中的旧任务，不表示旧 Team 已恢复。
 
 续跑确认只有在 `has_active_task=true` 时恢复运行展示；没有活跃任务时同样收尾旧流并保持历史任务冻结。

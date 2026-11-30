@@ -651,15 +651,15 @@ async def resolve_team_snapshot(
             if runtime_available is None:
                 # A running session monitor already proved the runtime is up.
                 runtime_available = scoped_monitor is not None
-                pending = team_manager.get_runtime_team_snapshot().get(session_id, {})
-                if (
-                    scoped_monitor is None
-                    and pending.get("team_name") == snapshot_team_name
-                    and pending.get("state") == "pending"
-                ):
-                    # Preparation has not installed a monitor yet. This is not
-                    # evidence that an admitted Team execution has been lost.
-                    runtime_available = None
+                if scoped_monitor is None:
+                    snapshot_getter = getattr(team_manager, "get_runtime_team_snapshot", None)
+                    pending = snapshot_getter().get(session_id, {}) if callable(snapshot_getter) else {}
+                    if (
+                        str(pending.get("team_name") or "").strip() == snapshot_team_name.strip()
+                        and pending.get("state") == "pending"
+                    ):
+                        # An admitted Team is still preparing its monitor.
+                        runtime_available = None
             if scoped_monitor is not None:
                 scoped_snapshot = await TeamMonitorHandler(scoped_monitor, session_id).get_team_snapshot()
                 if scoped_snapshot is not None:
