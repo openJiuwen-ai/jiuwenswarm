@@ -487,7 +487,7 @@ async def test_cold_chat_reclassifies_after_remote_switch_before_claim(mode_sess
         lifecycle.claim_runtime("one-session")
 
     monkeypatch.setattr(runtime, "_ensure_session_registered", claim_after_remote_commit)
-    normalized = await runtime._normalize_chat_after_claim(request)
+    normalized, _ = await runtime._normalize_chat_after_claim(request)
     assert normalized.params["mode"] == "team.work.normal"
     assert AgentRuntime.session_work_kind(normalized) is SessionWorkKind.TEAM_REQUEST
 
@@ -516,7 +516,7 @@ async def test_adopted_chat_reads_authoritative_metadata_once(mode_session, sess
         request_id="warm-chat", channel_id=session_channel, session_id="one-session",
         req_method=ReqMethod.CHAT_SEND, params={"mode": "agent.code.normal", "query": "hello"},
     )
-    normalized = await runtime._normalize_chat_after_claim(request)
+    normalized, _ = await runtime._normalize_chat_after_claim(request)
     assert normalized.params["mode"] == "agent.code.normal"
     assert len(reads) == 1
     assert reads[0]["cache_bust"] is True
@@ -550,7 +550,7 @@ async def test_chat_on_never_switched_session_keeps_its_route(
         request_id="plain-chat", channel_id=session_channel, session_id="one-session",
         req_method=ReqMethod.CHAT_SEND, params=dict(params),
     )
-    normalized = await runtime._normalize_chat_after_claim(request)
+    normalized, _ = await runtime._normalize_chat_after_claim(request)
     assert normalized.params["mode"] == params["mode"]
     assert AgentRuntime.session_work_kind(normalized) is work_kind
     assert runtime._non_team_attachment_completion(normalized) is None

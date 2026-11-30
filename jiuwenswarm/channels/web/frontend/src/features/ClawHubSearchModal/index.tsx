@@ -2,7 +2,7 @@
  * ClawHub 在线搜索弹窗
  * �?ClawHub 检索并安装技�?
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { webRequest } from "../../services/webClient";
 import { getSkillAvatar } from "../../utils/skillAvatar";
@@ -59,6 +59,9 @@ export function ClawHubSearchModal({
   const [installedSlugs, setInstalledSlugs] = useState<Set<string>>(new Set());
   const [tokenLoading, setTokenLoading] = useState(true);
   const [showToken, setShowToken] = useState(false);
+  // Latest-wins sequence: responses from superseded searches must not write state.
+  const searchSeqRef = useRef(0);
+  const messageTimerRef = useRef<number | null>(null);
 
   const withSession = useCallback(
     (params?: Record<string, unknown>) => ({
@@ -70,8 +73,21 @@ export function ClawHubSearchModal({
 
   const showMessage = useCallback((type: "success" | "error", text: string) => {
     setMessage({ type, text });
-    setTimeout(() => setMessage(null), 3000);
+    // Re-arm a single slot: a slow older timer must not clear a newer message early.
+    if (messageTimerRef.current !== null) {
+      window.clearTimeout(messageTimerRef.current);
+    }
+    messageTimerRef.current = window.setTimeout(() => setMessage(null), 3000);
   }, []);
+
+  useEffect(
+    () => () => {
+      if (messageTimerRef.current !== null) {
+        window.clearTimeout(messageTimerRef.current);
+      }
+    },
+    []
+  );
 
   const fetchToken = useCallback(async () => {
     setTokenLoading(true);
@@ -119,6 +135,7 @@ export function ClawHubSearchModal({
   useEffect(() => {
     if (embedded && query.trim()) {
       const q = query.trim();
+      const seq = ++searchSeqRef.current;
       setLoadState("loading");
       setMessage(null);
       void (async () => {
@@ -129,6 +146,7 @@ export function ClawHubSearchModal({
             detail_key?: string;
             skills?: ClawHubSkillItem[];
           }>("skills.clawhub.search", withSession({ q, limit: 50 }));
+          if (seq !== searchSeqRef.current) return;
           if (!data.success) {
             const message = data.detail_key
               ? t(data.detail_key)
@@ -138,6 +156,7 @@ export function ClawHubSearchModal({
           setResults(data.skills || []);
           setLoadState("success");
         } catch (err) {
+          if (seq !== searchSeqRef.current) return;
           console.error(err);
           setResults([]);
           setLoadState("error");
@@ -165,7 +184,7 @@ export function ClawHubSearchModal({
   const handleSearch = useCallback(async () => {
     const q = query.trim();
     if (!q) return;
-
+    const seq = ++searchSeqRef.current;
     setLoadState("loading");
     setMessage(null);
     try {
@@ -175,6 +194,7 @@ export function ClawHubSearchModal({
         detail_key?: string;
         skills?: ClawHubSkillItem[];
       }>("skills.clawhub.search", withSession({ q, limit: 50 }));
+      if (seq !== searchSeqRef.current) return;
       if (!data.success) {
         const message = data.detail_key
           ? t(data.detail_key)
@@ -184,6 +204,7 @@ export function ClawHubSearchModal({
       setResults(data.skills || []);
       setLoadState("success");
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       console.error(err);
       setResults([]);
       setLoadState("error");
@@ -232,7 +253,7 @@ export function ClawHubSearchModal({
         success: boolean;
         detail?: string;
         detail_key?: string;
-        skill?: { name: string };
+        skill?: { name: string; display_name?: string };
       }>(
         "skills.clawhub.download",
         withSession({
@@ -267,7 +288,9 @@ export function ClawHubSearchModal({
       // 更新本地已安装状态（含 owner，避免同 slug 误标）
       const installedKey = item.owner_handle ? `${item.owner_handle}/${slug}` : slug;
       setInstalledSlugs(prev => new Set([...prev, installedKey]));
-      showMessage("success", t("skills.clawhub.messages.installed", { name: slug }));
+      showMessage("success", t("skills.clawhub.messages.installed", {
+        name: item.display_name || data.skill?.display_name || slug,
+      }));
       // 通知父组件刷新技能列�?
       await onInstalled?.(skillName);
     } catch (err) {
@@ -292,18 +315,18 @@ export function ClawHubSearchModal({
       <div data-testid="claw-hub-search-modal-embedded-root" className="flex flex-col h-full">
         <div data-testid="claw-hub-search-modal-embedded-scroll" className="overflow-auto flex-1 min-h-0">
           {message && message.type === "success" && (
-            <div data-testid="claw-hub-search-modal-toast-embedded" data-variant="success" className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", width: "564px", height: "40px" }}>
+            <div data-testid="claw-hub-search-modal-toast-embedded" data-variant="success" className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", maxWidth: "564px", height: "40px" }}>
               <span className="w-4 h-4 rounded-full bg-[var(--color-feedback-success-indicator)] flex items-center justify-center flex-shrink-0">
                 <svg className="w-3 h-3 text-text-inverse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                 </svg>
               </span>
-              {message.text.replace("√", "")}
+              <span className="truncate">{message.text.replace("√", "")}</span>
               <button
                 type="button"
                 onClick={() => showMessage("success", "")}
                 data-testid="claw-hub-search-modal-toast-close-embedded"
-                className="ml-auto w-6 h-6 flex items-center justify-center hover:bg-card/30 rounded-full "
+                className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
               >
                 <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -457,18 +480,18 @@ export function ClawHubSearchModal({
           aria-label={t("common.close")}
         />
         {message && message.type === "success" && (
-          <div data-testid="claw-hub-search-modal-toast-token-config" data-variant="success" className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", width: "564px", height: "40px" }}>
+          <div data-testid="claw-hub-search-modal-toast-token-config" data-variant="success" className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", maxWidth: "564px", height: "40px" }}>
             <span className="w-4 h-4 rounded-full bg-[var(--color-feedback-success-indicator)] flex items-center justify-center flex-shrink-0">
               <svg className="w-3 h-3 text-text-inverse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
               </svg>
             </span>
-            {message.text.replace("√", "")}
+            <span className="truncate">{message.text.replace("√", "")}</span>
             <button
               type="button"
               onClick={() => showMessage("success", "")}
               data-testid="claw-hub-search-modal-toast-close-token-config"
-              className="ml-auto w-6 h-6 flex items-center justify-center hover:bg-card/30 rounded-full "
+              className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
             >
               <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -542,7 +565,7 @@ export function ClawHubSearchModal({
                     : "bg-control-emphasis text-control-emphasis-foreground hover:bg-control-emphasis-hover"
                 }`}
               >
-                {loading ? t("common.saving") : "确定"}
+                {loading ? t("common.saving") : t("common.ok")}
               </button>
             </div>
           </div>
@@ -608,18 +631,18 @@ export function ClawHubSearchModal({
 
         <div data-testid="claw-hub-search-modal-body" className="p-5 overflow-auto flex-1 min-h-0">
           {message && message.type === "success" && (
-            <div data-testid="claw-hub-search-modal-toast-modal" data-variant="success" className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", width: "564px", height: "40px" }}>
+            <div data-testid="claw-hub-search-modal-toast-modal" data-variant="success" className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", maxWidth: "564px", height: "40px" }}>
               <span className="w-4 h-4 rounded-full bg-[var(--color-feedback-success-indicator)] flex items-center justify-center flex-shrink-0">
                 <svg className="w-3 h-3 text-text-inverse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                 </svg>
               </span>
-              {message.text.replace("√", "")}
+              <span className="truncate">{message.text.replace("√", "")}</span>
               <button
                 type="button"
                 onClick={() => showMessage("success", "")}
                 data-testid="claw-hub-search-modal-toast-close-modal"
-                className="ml-auto w-6 h-6 flex items-center justify-center hover:bg-card/30 rounded-full "
+                className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
               >
                 <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -637,7 +660,7 @@ export function ClawHubSearchModal({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+              onKeyDown={(e) => e.key === "Enter" && loadState !== "loading" && handleSearch()}
               data-testid="claw-hub-search-modal-search-input"
               placeholder={t("skills.clawhub.searchPlaceholder")}
               className="flex-1 min-w-0 px-3 py-2 rounded-md bg-secondary border border-border text-sm text-text placeholder:text-text-muted"

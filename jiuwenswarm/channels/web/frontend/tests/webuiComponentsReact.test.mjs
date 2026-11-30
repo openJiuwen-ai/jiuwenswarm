@@ -48,7 +48,7 @@ after(() => {
   dom.window.close();
 });
 
-const { act, createElement, useEffect, useState } = await import('react');
+const { act, createElement, useEffect, useState, useSyncExternalStore } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { theme } = await import('antd');
@@ -58,14 +58,32 @@ const {
   WebUISlotProvider, WebUIContentActivity, resolveWebUITheme, i18n, buttonIcon, browserClientCapabilities, GatewayImage,
   usePluginSettings,
   SettingsServicesProvider,
+  clearPanelNavigationSession,
   panelNavigation,
+  requestHostPanelOpen,
   requestPanelOpen,
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  getSessionHostPanelSignals,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  resetHostPanelSignals,
   useWebUIPanels,
+  useWebUIPluginPanelTabs,
+  chooseWebUIPluginPanel,
+  clearConversationPluginPanelTabs,
+  createWebUIPluginPanelTabsStore,
+  getWebUIPluginPanelTabsStore,
+  setConversationPanelExpanded,
   WebUINavigationHost,
   WebUIPageHost,
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
-  WebUIAppearanceHost, appearanceModule, splashModule, WebUISplashGate,
+  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
+  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
 const target = {
@@ -440,6 +458,28 @@ const frame = (root, revision = 1, scope = target) => ({
   target: scope, schema_version: 1, revision, mode: 'replace', root,
 });
 const events = { 'ui.click': { id: 'confirm', args: { source: 'toolbar' } } };
+
+for (const [slotId, limit] of [
+  ['conversation.header.title.after', 2],
+  ['conversation.header.actions', 3],
+]) {
+  test(`${slotId} renders at most ${limit} list instances`, async () => {
+    const base = { session_id: 'sess-1', slot_id: slotId, package_id: 'pkg.0', instance_key: 'main' };
+    const app = await setup({ component: 'Text', props: { value: '0' } }, base);
+    try {
+      for (let index = 1; index <= limit; index += 1) {
+        await act(async () => app.transport.injectRenderFrame(frame(
+          { component: 'Text', props: { value: String(index) } },
+          1,
+          { ...base, package_id: `pkg.${index}` },
+        )));
+      }
+      assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, limit);
+    } finally {
+      await app.close();
+    }
+  });
+}
 async function click(element) {
   assert.ok(element, 'click target must exist');
   await act(async () => element.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
@@ -503,8 +543,7 @@ test('a confirmed restore in settings removes the application presentation launc
   document.body.append(container);
   const root = createRoot(container);
   const path = window.location.href;
-  // Enter through the recovery route so navigation is already settled.
-  window.history.replaceState(null, '', '/system-plugin-recovery');
+  window.history.replaceState(null, '', '/chat/new');
   const render = (settings) => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
     createElement(ApplicationPresentationHost, { sessionId: 'sess-1', connected: true }),
     settings && createElement(SystemPluginRecoverySettings)));
@@ -517,6 +556,7 @@ test('a confirmed restore in settings removes the application presentation launc
   });
   try {
     await act(async () => render(true));
+    assert.equal(window.location.pathname, '/chat/new');
     const source = container.querySelector('iframe').contentWindow;
     const message = (type, data, from = source, fromOrigin = origin) =>
       window.dispatchEvent(new window.MessageEvent('message', { origin: fromOrigin, source: from,
@@ -597,6 +637,113 @@ test('Button opens only its own live panel after an accepted receipt; renders ne
   } finally {
     owner.release();
     await app.close();
+  }
+});
+
+test('an application-scope button opens its own live right panel in the current chat session', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const source = {
+    scope: 'application', slot_id: 'application.sidebar.footer', package_id: 'pkg.demo', instance_key: 'footer',
+  };
+  const destination = { ...target, slot_id: 'conversation.panel.right', instance_key: 'details' };
+  const sourceTree = {
+    component: 'Button',
+    props: { value: 'Open details', openPanel: 'details' },
+    events: { 'ui.click': { id: 'open.details' } },
+  };
+  const details = {
+    component: 'Panel',
+    props: { title: 'Details' },
+    children: [{ component: 'Text', props: { value: 'Body' } }],
+  };
+  const targetOwner = runtime.mountSlot(target.session_id, destination.slot_id, { notifyReady: false });
+  const render = (sessionId) => act(async () => root.render(
+    createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(WebUISlotProvider, { sessionId },
+        createElement(WebUIHost, { slotId: source.slot_id, sessionId: '' }))),
+  ));
+  try {
+    await act(async () => transport.injectRenderFrame(frame(details, 1, destination)));
+    await render(null);
+    await act(async () => transport.injectRenderFrame(frame(sourceTree, 1, source)));
+    const navigation = panelNavigation(runtime);
+    const button = container.querySelector('[data-testid="webui-button"]');
+    await click(button);
+    assert.equal(transport.dispatches.at(-1).payload.action_id, 'open.details');
+    assert.equal(navigation.getSnapshot(), null);
+    await render(target.session_id);
+    assert.equal(container.querySelector('[data-testid="webui-button"]'), button);
+    await click(button);
+    const request = navigation.getSnapshot();
+    assert.equal(request.sessionId, target.session_id);
+    assert.equal(request.key, 'sess-1|conversation.panel.right|pkg.demo|details');
+    navigation.consume(request.id);
+  } finally {
+    targetOwner.release();
+    await act(async () => root.unmount());
+    runtime.dispose();
+    container.remove();
+  }
+});
+
+test('two same-package buttons select their own right-panel instances', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const source = {
+    scope: 'application', slot_id: 'application.sidebar.footer', package_id: 'pkg.demo', instance_key: 'footer',
+  };
+  const details = { ...target, slot_id: 'conversation.panel.right', instance_key: 'details' };
+  const notes = { ...target, slot_id: 'conversation.panel.right', instance_key: 'notes' };
+  const sourceTree = {
+    component: 'Box',
+    props: { direction: 'row' },
+    children: [
+      {
+        component: 'Button',
+        props: { value: 'Details', openPanel: 'details' },
+        events: { 'ui.click': { id: 'open.details' } },
+      },
+      {
+        component: 'Button',
+        props: { value: 'Notes', openPanel: 'notes' },
+        events: { 'ui.click': { id: 'open.notes' } },
+      },
+    ],
+  };
+  const panel = title => ({
+    component: 'Panel', props: { title }, children: [{ component: 'Text', props: { value: title } }],
+  });
+  const targetOwner = runtime.mountSlot(target.session_id, details.slot_id, { notifyReady: false });
+  try {
+    await act(async () => transport.injectRenderFrame(frame(panel('Details'), 1, details)));
+    await act(async () => transport.injectRenderFrame(frame(panel('Notes'), 1, notes)));
+    await act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(WebUISlotProvider, { sessionId: target.session_id },
+        createElement(WebUIHost, { slotId: source.slot_id, sessionId: '' })))));
+    await act(async () => transport.injectRenderFrame(frame(sourceTree, 1, source)));
+    const navigation = panelNavigation(runtime);
+    const buttons = container.querySelectorAll('[data-testid="webui-button"]');
+    assert.equal(buttons.length, 2);
+    await click(buttons[0]);
+    let request = navigation.getSnapshot();
+    assert.equal(request.key, 'sess-1|conversation.panel.right|pkg.demo|details');
+    navigation.consume(request.id);
+    await click(buttons[1]);
+    request = navigation.getSnapshot();
+    assert.equal(request.key, 'sess-1|conversation.panel.right|pkg.demo|notes');
+    navigation.consume(request.id);
+  } finally {
+    targetOwner.release();
+    await act(async () => root.unmount());
+    runtime.dispose();
+    container.remove();
   }
 });
 
@@ -1249,6 +1396,41 @@ test('TreeSelect sends the whole checked selection for change in treeCheckable m
   } finally { await app.close(); }
 });
 
+test('keep-mounted TreeSelect preserves local multi-selection until the default changes', async () => {
+  const slot = { ...target, slot_id: 'conversation.panel.right' };
+  const tree = (defaults) => ({
+    component: 'Panel', props: { title: 'Controls' },
+    children: [treeSelectTree({ multiple: true, defaultValue: defaults })],
+  });
+  const app = await setup(tree(['alpha']), slot);
+  try {
+    await changeInput(app.container.querySelector('input'), 'Beta');
+    await click(document.querySelector('.ant-select-tree-node-content-wrapper'));
+    assert.match(app.container.textContent, /Alpha/);
+    assert.match(app.container.textContent, /Beta/);
+    await app.replace(tree(['alpha']));
+    assert.match(app.container.textContent, /Beta/, 'equivalent defaults must preserve the local selection');
+    await app.replace(tree(['beta']), 3);
+    assert.doesNotMatch(app.container.textContent, /Alpha/);
+    assert.match(app.container.textContent, /Beta/);
+  } finally { await app.close(); }
+});
+
+test('keep-mounted TreeSelect removes unavailable selections before dispatching changes', async () => {
+  const slot = { ...target, slot_id: 'conversation.panel.right' };
+  const tree = (options, defaults) => ({ component: 'Panel', props: { title: 'Controls' }, children: [
+    treeSelectTree({ multiple: true, treeData: options, ...(defaults ? { defaultValue: defaults } : {}) }),
+  ] });
+  const options = [{ value: 'alpha', title: 'Alpha' }, { value: 'beta', title: 'Beta' }];
+  const app = await setup(tree(options, ['alpha']), slot);
+  try {
+    await app.replace(tree([options[1]]));
+    await changeInput(app.container.querySelector('input'), 'Beta');
+    await click(document.querySelector('.ant-select-tree-node-content-wrapper'));
+    assert.deepEqual(app.business().find((request) => request.event === 'ui.change').payload.data, { value: ['beta'] });
+  } finally { await app.close(); }
+});
+
 const sliderTree = (props = {}, bindings = { 'ui.change': { id: 'slide', args: { field: 'level' } } }) => ({
   component: 'Slider', props, events: bindings,
 });
@@ -1338,6 +1520,142 @@ test('Tabs reinitializes hidden content when destroyOnHidden is set', async () =
     await click(tabLabel(app, 'two'));
     await click(tabLabel(app, 'one'));
     assert.equal(input().value, 'draft');
+  } finally { await app.close(); }
+});
+
+const rightPanelTree = child => ({
+  component: 'Panel', props: { title: 'Test panel' }, children: [child],
+});
+const rightPanelTarget = { ...target, slot_id: 'conversation.panel.right' };
+const activeTabLabel = app => app.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+
+test('Tabs in a retained panel follow the server selection across frames', async () => {
+  const page = activeKey => rightPanelTree(tabsTree({ activeKey }));
+  const app = await setup(page('one'), rightPanelTarget);
+  try {
+    await click(tabLabel(app, 'two'));
+    assert.deepEqual(app.business().map(request => request.payload.data), [{ activeKey: 'two' }]);
+    await app.replace(page('one'));
+    assert.equal(activeTabLabel(app), 'One');
+    await app.replace(page('two'), 3);
+    assert.equal(activeTabLabel(app), 'Two');
+    assert.equal(app.business().length, 1);
+  } finally { await app.close(); }
+});
+
+test('Tabs in a retained panel fall back when the local selection disappears or is disabled', async () => {
+  const [one, two] = tabsTree().props.items;
+  const page = items => rightPanelTree(tabsTree({ items }));
+  const app = await setup(page([one, two]), rightPanelTarget);
+  try {
+    await click(tabLabel(app, 'two'));
+    await app.replace(page([one]));
+    assert.equal(activeTabLabel(app), 'One');
+    await app.replace(page([{ ...one, disabled: true }, two]), 3);
+    assert.equal(activeTabLabel(app), 'Two');
+    await app.replace(page([one, two]), 4);
+    assert.equal(activeTabLabel(app), 'Two');
+    await app.replace(page([{ ...one, disabled: true }, { ...two, disabled: true }]), 5);
+    assert.equal(activeTabLabel(app), undefined);
+    assert.equal(app.business().length, 1);
+  } finally { await app.close(); }
+});
+
+test('Input in a retained panel keeps a draft for the same field and resets it on field replacement', async () => {
+  const page = (ariaLabel, defaultValue, args, placeholder) => rightPanelTree({
+    component: 'Input', props: { ariaLabel, defaultValue, placeholder },
+    events: { 'ui.change': { id: 'edit', args } },
+  });
+  const app = await setup(page('Field A', 'A', { record: 'a', field: 'text' }, 'Edit'), rightPanelTarget);
+  const input = () => app.container.querySelector('input');
+  try {
+    const original = input();
+    await changeInput(original, 'my draft');
+    await app.replace(page('Field A', 'A', { field: 'text', record: 'a' }, 'Continue editing'));
+    assert.equal(input(), original);
+    assert.equal(input().placeholder, 'Continue editing');
+    assert.equal(input().value, 'my draft');
+
+    await app.replace(page('Field B', 'B', { field: 'text', record: 'a' }, 'Edit'), 3);
+    assert.equal(input().getAttribute('aria-label'), 'Field B');
+    assert.equal(input().value, 'B');
+    await changeInput(input(), 'another draft');
+    await app.replace(page('Field B', 'B', { field: 'text', record: 'b' }, 'Edit'), 4);
+    assert.equal(input().value, 'B');
+    await changeInput(input(), 'new draft');
+    assert.deepEqual(app.business().at(-1).payload.args, { record: 'b', field: 'text' });
+  } finally { await app.close(); }
+});
+
+test('Input in a retained panel applies a repeated server value without remounting', async () => {
+  const page = () => rightPanelTree(inputTree({ value: 'Server' }));
+  const app = await setup(page(), rightPanelTarget);
+  try {
+    const input = app.container.querySelector('input');
+    await changeInput(input, 'Draft');
+    assert.equal(input.value, 'Draft');
+    await app.replace(page());
+    assert.equal(app.container.querySelector('input'), input);
+    assert.equal(input.value, 'Server');
+    assert.deepEqual(app.business().map(request => request.payload.data), [{ value: 'Draft', isComposing: false }]);
+  } finally { await app.close(); }
+});
+
+test('Input in a retained panel preserves an in-progress composition when a server frame arrives', async () => {
+  const page = value => rightPanelTree(inputTree({ value }));
+  const app = await setup(page('Server'), rightPanelTarget);
+  try {
+    const input = app.container.querySelector('input');
+    await act(async () => input.dispatchEvent(new window.CompositionEvent('compositionstart', { bubbles: true })));
+    await changeInput(input, '北', true);
+    await app.replace(page('Server'));
+    assert.equal(input.value, '北');
+    await changeInput(input, '北京', true);
+    await act(async () => input.dispatchEvent(new window.CompositionEvent('compositionend', { bubbles: true })));
+    assert.deepEqual(app.business().map(request => [request.payload.revision, request.payload.data]), [
+      [1, { value: '北', isComposing: true }],
+      [2, { value: '北京', isComposing: true }],
+      [2, { value: '北京', isComposing: false }],
+    ]);
+    await app.replace(page('Server'), 3);
+    assert.equal(input.value, 'Server');
+  } finally { await app.close(); }
+});
+
+test('Select in a retained panel falls back or clears when the selected option disappears', async () => {
+  const page = props => rightPanelTree(selectTree(props));
+  const app = await setup(page({ defaultValue: 'a' }), rightPanelTarget);
+  const control = () => app.container.querySelector('[data-testid="webui-select"]');
+  try {
+    const original = control();
+    await app.replace(page({ options: [{ value: 'c', label: 'Tianjin' }], defaultValue: 'c' }));
+    assert.equal(control(), original);
+    assert.equal(control().textContent, 'Tianjin');
+    await app.replace(page({ placeholder: 'Pick a city' }), 3);
+    assert.equal(control().textContent, 'Pick a city');
+    assert.equal(app.business().length, 0);
+  } finally { await app.close(); }
+});
+
+test('Select in a retained panel prunes invalid choices and preserves custom tags', async () => {
+  const page = props => rightPanelTree(selectTree(props, { 'ui.change': { id: 'selection' } }));
+  const app = await setup(page({ mode: 'multiple', defaultValue: ['a', 'b'] }), rightPanelTarget);
+  const input = () => app.container.querySelector('input');
+  const choices = () => [...app.container.querySelectorAll('.ant-select-selection-item')].map(item => item.title);
+  try {
+    await app.replace(page({ mode: 'multiple', options: [selectOptions[1]] }));
+    assert.deepEqual(choices(), ['Shanghai']);
+    await app.replace(page({ mode: 'tags', options: [] }), 3);
+    await changeInput(input(), 'custom');
+    await pressEnter(input());
+    assert.deepEqual(app.business().map(request => request.payload.data), [{ value: ['b', 'custom'] }]);
+    await app.replace(page({ mode: 'tags', options: [{ value: 'c', label: 'Tianjin' }] }), 4);
+    assert.deepEqual(choices(), ['Shanghai', 'custom']);
+    await app.replace(page({ mode: 'tags', options: [], maxCount: 1 }), 5);
+    assert.deepEqual(choices(), ['Shanghai']);
+    await app.replace(page({ mode: 'tags', options: [] }), 6);
+    assert.deepEqual(choices(), ['Shanghai']);
+    assert.equal(app.business().length, 1);
   } finally { await app.close(); }
 });
 
@@ -1820,6 +2138,14 @@ test('Text semantic types and Button variant/type props map to antd classes', as
     await app.replace({ component: 'Button', props: { value: 'Default', size: 'lg' } }, 7);
     assert.doesNotMatch(app.container.querySelector('button').className, /ant-btn-variant-filled/);
     assert.match(app.container.querySelector('button').className, /ant-btn-lg/);
+    await app.replace({ component: 'Button', props: { value: 'Color', type: 'primary', color: 'green' } }, 8);
+    assert.match(app.container.querySelector('button').className, /ant-btn-color-green/);
+    assert.match(app.container.querySelector('button').className, /ant-btn-variant-solid/);
+    await app.replace({ component: 'Button', props: { value: 'Color', color: 'blue', variant: 'outlined' } }, 9);
+    assert.match(app.container.querySelector('button').className, /ant-btn-color-blue/);
+    assert.match(app.container.querySelector('button').className, /ant-btn-variant-outlined/);
+    await app.replace({ component: 'Select', props: { options: [{ value: 'a', label: 'A' }] } }, 10);
+    assert.equal(app.container.querySelector('[data-testid="webui-select"]').style.width, '180px');
   } finally { await app.close(); }
 });
 
@@ -1886,8 +2212,56 @@ test('Iframe releases inactive documents and resets loading on source changes an
     await act(async () => iframe().dispatchEvent(new window.Event('error')));
     assert.ok(!iframe(), 'failed frame releases its iframe'); assert.equal(state().dataset.variant, 'error');
     assert.notEqual(getComputedStyle(state()).pointerEvents, 'none');
+    await app.replace(tree('https://example.com/third'), 3);
+    assert.equal(iframe().src, 'https://example.com/third');
+    assert.equal(iframe().getAttribute('aria-busy'), 'true');
+    assert.equal(state().dataset.variant, 'loading');
+    await fire(iframe(), 'load');
+    await app.replace({ component: 'Iframe', props: { srcDoc: '<p>New document</p>', title: 'Preview' } }, 4);
+    assert.equal(iframe().getAttribute('srcdoc'), '<p>New document</p>');
     assert.equal(app.business().length, 0);
   } finally { await app.close(); }
+});
+
+test('keep-mounted form controls replay controlled values and changed defaults on new frames', async () => {
+  const panel = (component, props) => ({ component: 'Panel', props: { title: 'Controls' }, children: [{ component, props }] });
+  const slot = { ...target, slot_id: 'conversation.panel.right' };
+  const switchApp = await setup(panel('Switch', { checked: false }), slot);
+  try {
+    const control = () => switchApp.container.querySelector('[role="switch"]');
+    await click(control());
+    assert.equal(control().getAttribute('aria-checked'), 'true');
+    await switchApp.replace(panel('Switch', { checked: false }));
+    assert.equal(control().getAttribute('aria-checked'), 'false');
+    await switchApp.replace(panel('Switch', { defaultChecked: true }), 3);
+    assert.equal(control().getAttribute('aria-checked'), 'true');
+    await switchApp.replace(panel('Switch', { defaultChecked: false }), 4);
+    assert.equal(control().getAttribute('aria-checked'), 'false');
+  } finally { await switchApp.close(); }
+
+  const sliderApp = await setup(panel('Slider', { value: 20 }), slot);
+  try {
+    const handle = () => sliderApp.container.querySelector('[role="slider"]');
+    await pressKey(handle(), 'ArrowRight', 39);
+    await sliderApp.replace(panel('Slider', { value: 20 }));
+    assert.equal(handle().getAttribute('aria-valuenow'), '20');
+    await sliderApp.replace(panel('Slider', { defaultValue: 30 }), 3);
+    await sliderApp.replace(panel('Slider', { defaultValue: 40 }), 4);
+    assert.equal(handle().getAttribute('aria-valuenow'), '40');
+  } finally { await sliderApp.close(); }
+
+  const props = (value) => ({ treeData: treeSelectOptions, ...value });
+  const treeApp = await setup(panel('TreeSelect', props({ value: 'alpha' })), slot);
+  try {
+    await changeInput(treeApp.container.querySelector('input'), 'Beta');
+    await click(document.querySelector('.ant-select-tree-node-content-wrapper'));
+    assert.match(treeApp.container.textContent, /Beta/);
+    await treeApp.replace(panel('TreeSelect', props({ value: 'alpha' })));
+    assert.match(treeApp.container.textContent, /Alpha/);
+    await treeApp.replace(panel('TreeSelect', props({ defaultValue: 'alpha' })), 3);
+    await treeApp.replace(panel('TreeSelect', props({ defaultValue: 'beta' })), 4);
+    assert.match(treeApp.container.textContent, /Beta/);
+  } finally { await treeApp.close(); }
 });
 
 for (const source of [{ src: 'https://example.com/wide' }, { srcDoc: '<p>Wide page</p>' }]) {
@@ -2225,6 +2599,103 @@ test('task navigation and its page mount without a session and retain their inst
   }
 });
 
+test('application menu navigation and page mount without a session and stay mounted across session switches', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  function Harness({ sessionId }) {
+    const [page, setPage] = useState(null);
+    return createElement(
+      WebUIProvider,
+      { runtime, registry: componentRendererRegistry },
+      createElement(
+        WebUISlotProvider,
+        { sessionId, onOpenPage: setPage, activePage: page },
+        createElement(WebUINavigationHost, { slotId: 'application.menu' }),
+        page ? createElement(WebUIPageHost, { target: page }) : null,
+      ),
+    );
+  }
+  const render = async (sessionId) => act(async () => root.render(createElement(Harness, { sessionId })));
+  const menuTarget = {
+    scope: 'application',
+    slot_id: 'application.menu',
+    package_id: 'probe.slot-app-menu',
+    instance_key: 'menu-probe',
+  };
+  try {
+    await render(null);
+    const ready = transport.dispatches[0];
+    assert.equal(ready.event, 'ui.ready');
+    assert.equal(ready.target.scope, 'application');
+    assert.equal(ready.target.sessionId, '');
+    await act(async () =>
+      transport.injectRenderFrame(
+        frame(
+          {
+            component: 'Button',
+            props: { value: '菜单探针' },
+            events: { 'ui.click': { id: 'menu.open' } },
+          },
+          1,
+          menuTarget,
+        ),
+      ),
+    );
+    const entry = container.querySelector('[data-testid="webui-button"]');
+    assert.ok(entry);
+    assert.equal(entry.textContent, '菜单探针');
+
+    for (const sessionId of ['session-a', 'session-b', null, 'session-c']) {
+      await render(sessionId);
+      assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
+      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 1);
+    }
+
+    await click(entry);
+    const pageReady = transport.dispatches.find((request) => request.target.slotId === 'application.menu.main');
+    assert.ok(pageReady);
+    assert.deepEqual(pageReady.target, {
+      scope: 'application',
+      sessionId: '',
+      slotId: 'application.menu.main',
+      packageId: menuTarget.package_id,
+      instanceKey: menuTarget.instance_key,
+    });
+    await act(async () =>
+      transport.injectRenderFrame(
+        frame(
+          {
+            component: 'Box',
+            children: [{ component: 'Text', props: { value: '菜单探针主页面' } }],
+          },
+          1,
+          { ...menuTarget, slot_id: 'application.menu.main' },
+        ),
+      ),
+    );
+    const pageText = container.querySelector('[data-testid="webui-text"]');
+    assert.ok(pageText);
+    assert.equal(pageText.textContent, '菜单探针主页面');
+
+    for (const sessionId of ['session-a', 'session-b', null]) {
+      await render(sessionId);
+      assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
+      assert.equal(container.querySelector('[data-testid="webui-text"]'), pageText);
+      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 2);
+    }
+    assert.equal(runtime.getScopeSnapshot('', 'application.menu').instanceKeys.length, 1);
+    assert.equal(runtime.getScopeSnapshot('', 'application.menu.main').instanceKeys.length, 1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+  }
+});
+
 test('WebUIEntryHost renders application.entry with Avatar and closes on clear frame', async () => {
   window.localStorage.removeItem('workswarm.webui.entry.visited');
   const transport = createMockTransport();
@@ -2347,6 +2818,25 @@ const formTree = (rules = [{ required: true, message: '请输入账号' }, { min
   ],
 });
 
+test('keep-mounted panel resets form fields to the new frame before submission', async () => {
+  const tree = (initial) => ({ component: 'Panel', props: { title: 'Form' }, children: [
+    { component: 'Form', props: { name: 'profile' }, children: [
+      { component: 'Form.Item', props: { name: 'account' }, children: [
+        { component: 'Input', props: { defaultValue: initial } },
+      ] },
+    ] },
+    { component: 'Button', props: { value: 'Submit', form: 'profile' }, events },
+  ] });
+  const app = await setup(tree('first'), { ...target, slot_id: 'conversation.panel.right' });
+  try {
+    await changeInput(app.container.querySelector('input'), 'draft');
+    await app.replace(tree('second'));
+    assert.equal(app.container.querySelector('input').value, 'second');
+    await click(app.container.querySelector('[data-testid="webui-button"]'));
+    assert.deepEqual(app.business()[0].payload.data, { account: 'second' });
+  } finally { await app.close(); }
+});
+
 test('Form validates on blur and click locally, then sends exactly its current fields', async () => {
   const app = await setup(formTree());
   try {
@@ -2461,16 +2951,55 @@ test('Dropdown renders plugin-composed labels and native popup width without ini
   } finally { await app.close(); }
 });
 
-test('application footer mounts multiple contributions without a session', async () => {
+test('application footer keeps three contributions without a session', async () => {
   const scope = { scope: 'application', slot_id: 'application.sidebar.footer', package_id: 'pkg.one', instance_key: 'main' };
   const app = await setup({ component: 'Text', props: { value: 'First' } }, scope);
   try {
-    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Second' } }, 1,
-      { ...scope, package_id: 'pkg.two' })));
+    for (const [packageId, value] of [['pkg.two', 'Second'], ['pkg.three', 'Third']]) {
+      await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value } }, 1,
+        { ...scope, package_id: packageId })));
+    }
     assert.match(app.container.textContent, /First/);
     assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Fourth' } }, 1,
+      { ...scope, package_id: 'pkg.four' })));
+    assert.doesNotMatch(app.container.textContent, /Fourth/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
     assert.equal(app.transport.dispatches[0].target.scope, 'application');
     assert.equal(app.transport.dispatches[0].target.sessionId, '');
+    await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
+    assert.doesNotMatch(app.container.textContent, /First/);
+    assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.match(app.container.textContent, /Fourth/, 'the next mounted contribution takes the freed slot');
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+  } finally { await app.close(); }
+});
+
+test('footer errors do not hide delivered contributions and recovered errors update the slot', async () => {
+  const scope = { scope: 'application', slot_id: 'application.sidebar.footer', package_id: 'pkg.initial', instance_key: 'main' };
+  const failed = { ...scope, package_id: 'pkg.failed' };
+  const app = await setup({ component: 'Text', props: { value: 'Initial' } }, scope);
+  try {
+    await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
+    await act(async () => app.transport.injectErrorFrame({
+      target: failed, revision: 0, code: 'SCHEMA_ERROR', message: 'bad tree',
+    }));
+    for (const [packageId, value] of [['pkg.one', 'One'], ['pkg.two', 'Two'], ['pkg.three', 'Three']]) {
+      await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value } }, 1,
+        { ...scope, package_id: packageId })));
+    }
+    assert.match(app.container.textContent, /One/);
+    assert.match(app.container.textContent, /Two/);
+    assert.match(app.container.textContent, /Three/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+
+    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Recovered' } }, 1,
+      failed)));
+    assert.match(app.container.textContent, /Recovered/);
+    assert.doesNotMatch(app.container.textContent, /Three/);
   } finally { await app.close(); }
 });
 
@@ -2871,7 +3400,7 @@ test('FileTree retains scrolling across directory expansion and preview data fra
     assert.equal(body().scrollTop, 320);
     assert.deepEqual(app.business()[0].payload.data.expandedKeys, ['dir']);
     await app.replace(tree(true));
-    assert.notEqual(body(), original, 'the existing frame remount behavior is unchanged');
+    assert.equal(body(), original, 'the keep-mounted panel updates the existing tree in place');
     assert.equal(body().scrollTop, 320);
     await click(app.container.querySelector('[data-variant="child"][data-testid="webui-file-tree-item"]'));
     await app.replace(tree(true, 'selected child'), 3);
@@ -2978,6 +3507,123 @@ for (const operation of ['expand', 'select']) {
   });
 }
 
+test('FileTree treats stale accepted receipt as success, clears stale error on new frame, and supports last-write-wins selection', async () => {
+  const selection = createComponentState({ selectedKey: null, expandedKeys: [] });
+  const makeTree = () => [
+    { key: 'file-a', title: 'A.md', path: 'A.md', kind: 'file' },
+    { key: 'file-b', title: 'B.md', path: 'B.md', kind: 'file' },
+  ];
+  const pending = [];
+  const onSelect = (key) => new Promise((resolve, reject) => { pending.push({ key, resolve, reject }); });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: makeTree(), selection, onSelect, onExpand: async () => ({ status: 'sent', receipt: { accepted: true } }),
+    })));
+    // 1. Stale result with accepted receipt (frame arrived before receipt) must not show error or roll back.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await act(async () => pending.shift().resolve({ status: 'stale', receipt: { accepted: true } }));
+    assert.equal(container.querySelector('[data-testid="webui-file-tree-message"]'), null);
+    assert.equal(selection.getSnapshot().selectedKey, 'file-a');
+
+    // 2. Last-write-wins: clicking file-b while file-a is in flight supersedes file-a without disabling the tree.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-b"]'));
+    assert.equal(pending.length, 2);
+    const first = pending.shift();
+    const second = pending.shift();
+    await act(async () => first.resolve({ status: 'failed' }));
+    assert.equal(container.querySelector('[data-testid="webui-file-tree-message"]'), null, 'superseded request failure is ignored');
+    assert.equal(selection.getSnapshot().selectedKey, 'file-b');
+    await act(async () => second.resolve({ status: 'sent', receipt: { accepted: true } }));
+    assert.equal(selection.getSnapshot().selectedKey, 'file-b');
+
+    // 3. Stale result with unknown (null) receipt is treated as failed without rolling back newer frame state.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await act(async () => pending.shift().resolve({ status: 'stale', receipt: null }));
+    assert.ok(container.querySelector('[data-testid="webui-file-tree-message"]'));
+    assert.equal(selection.getSnapshot().selectedKey, 'file-a');
+
+    // 4. Thrown request rejects selection and shows error, then a new treeData frame clears the transient error.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await act(async () => pending.shift().reject(new Error('network')));
+    assert.ok(container.querySelector('[data-testid="webui-file-tree-message"]'));
+    assert.equal(selection.getSnapshot().selectedKey, 'file-a');
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: makeTree(), selection, onSelect, onExpand: async () => ({ status: 'sent', receipt: { accepted: true } }),
+    })));
+    assert.equal(container.querySelector('[data-testid="webui-file-tree-message"]'), null);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
+});
+
+test('FileTree concurrent directory expand retains pending sibling expansion across intermediate render frames', async () => {
+  const selection = createComponentState({ selectedKey: null, expandedKeys: [] });
+  const initialTree = () => [
+    { key: 'dir-a', title: 'DirA', path: 'dir-a', kind: 'directory', loaded: false },
+    { key: 'dir-b', title: 'DirB', path: 'dir-b', kind: 'directory', loaded: false },
+  ];
+  const treeWithALoaded = () => [
+    {
+      key: 'dir-a', title: 'DirA', path: 'dir-a', kind: 'directory', loaded: true,
+      children: [{ key: 'a-file', title: 'a.txt', path: 'dir-a/a.txt', kind: 'file' }],
+    },
+    { key: 'dir-b', title: 'DirB', path: 'dir-b', kind: 'directory', loaded: false },
+  ];
+  const pending = new Map();
+  const onExpand = (data) => new Promise((resolve) => { pending.set(data.key, resolve); });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: initialTree(), selection, onSelect: async () => ({ status: 'sent', receipt: { accepted: true } }), onExpand,
+    })));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-a"]'));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-b"]'));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+
+    // Frame with only dir-a loaded arrives while dir-b is still pending: dir-b must stay expanded.
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: treeWithALoaded(), selection, onSelect: async () => ({ status: 'sent', receipt: { accepted: true } }), onExpand,
+    })));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+    await act(async () => pending.get('dir-a')({ status: 'stale', receipt: { accepted: true } }));
+    await act(async () => pending.get('dir-b')({ status: 'sent', receipt: { accepted: true } }));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
+});
+
+test('FileTree concurrent directory expand rollback does not revert sibling expansion', async () => {
+  const selection = createComponentState({ selectedKey: null, expandedKeys: [] });
+  const treeData = [
+    { key: 'dir-a', title: 'DirA', path: 'dir-a', kind: 'directory', loaded: false },
+    { key: 'dir-b', title: 'DirB', path: 'dir-b', kind: 'directory', loaded: false },
+  ];
+  const pending = new Map();
+  const onExpand = (data) => new Promise((resolve) => { pending.set(data.key, resolve); });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(FileTree, {
+      treeData, selection, onSelect: async () => ({ status: 'sent', receipt: { accepted: true } }), onExpand,
+    })));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-a"]'));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-b"]'));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+    await act(async () => pending.get('dir-a')({ status: 'sent', receipt: { accepted: false } }));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-b']);
+    assert.ok(container.querySelector('[data-testid="webui-file-tree-message"]'));
+    await act(async () => pending.get('dir-b')({ status: 'stale', receipt: { accepted: true } }));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-b']);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
+});
+
 test('Dropdown with a non-preview Image trigger opens only its menu', async () => {
   const app = await setup({ component: 'Dropdown', props: { items: [{ key: 'one', label: 'One' }] }, events: { 'ui.select': events['ui.click'] },
     children: [{ component: 'Box', children: [
@@ -3053,10 +3699,13 @@ test('a plugin display preference hides bars and detail tabs across conversation
   });
   const visibleFrame = (tree, revision, owner) => ({ ...frame(tree, revision, owner), visible_when: binding });
   function Panels({ sessionId }) {
-    const { panels, renderPanel } = useWebUIPanels({ slotId: 'conversation.panel.right', sessionId });
+    const { panels, hiddenPanels, renderPanel } = useWebUIPanels({ slotId: 'conversation.panel.right', sessionId });
     return createElement(
       'section',
-      null,
+      {
+        'data-testid': 'webui-test-discovery',
+        'data-hidden-ids': hiddenPanels.map((panel) => panel.panelId).join(','),
+      },
       ...panels.map((panel) =>
         createElement(
           'div',
@@ -3100,12 +3749,17 @@ test('a plugin display preference hides bars and detail tabs across conversation
     assert.equal(container.querySelectorAll('[data-variant="conversation.input.above"]').length, 2);
     assert.equal(tabs().length, 3);
     assert.equal(iframes().length, 3);
+    const hiddenIds = () => [...container.querySelectorAll('[data-testid="webui-test-discovery"]')]
+      .map((node) => node.dataset.hiddenIds);
+    assert.deepEqual(hiddenIds(), ['', ''], 'visible panels are never reported as hidden');
     const originalDocument = iframes()[0];
     const control = () => container.querySelector('[data-testid="webui-switch"]');
     await click(control());
     assert.equal(control().getAttribute('aria-checked'), 'false');
     assert.equal(container.querySelectorAll('[data-variant="conversation.input.above"]').length, 0);
     assert.equal(tabs().length, 1, 'the unrelated package keeps its tab');
+    assert.deepEqual(hiddenIds(), [`${packageId}|details`, `${packageId}|details`],
+      'discovery reports preference-hidden detail panels as hidden, not gone');
     assert.equal(iframes().length, 1, 'hidden documents release their browsing contexts');
     assert.equal(originalDocument.isConnected, false);
     await act(async () => {
@@ -3125,6 +3779,7 @@ test('a plugin display preference hides bars and detail tabs across conversation
     assert.equal(container.querySelectorAll('[data-variant="conversation.input.above"]').length, 2);
     assert.equal(tabs().length, 3);
     assert.equal(iframes().length, 3);
+    assert.deepEqual(hiddenIds(), ['', ''], 're-enabling the preference clears the hidden result');
     assert.ok([...iframes()].some((node) => node.getAttribute('srcdoc').includes('Updated history while hidden')));
     assert.equal(panelNavigation(runtime).getSnapshot(), null, 'enabling does not request panel selection');
     const storageKey = Object.keys(window.localStorage).find((key) => !keysBefore.has(key));
@@ -3378,11 +4033,17 @@ test('one settings tree mounts application and session items with independent id
 });
 
 const appearanceCases = JSON.parse(readFileSync(new URL('./fixtures/gatewayAppearanceCases.json', import.meta.url), 'utf8'));
-for (const { name, appearance, valid } of appearanceCases) {
+const COLOR_FIELDS = ['accent', 'surface', 'surfaceOpacity', 'tokens'];
+for (const { name, appearance, valid, normalized } of appearanceCases) {
   test(`Gateway appearance contract: ${name}`, () => {
     const result = appearanceModule.validateAppearance(appearance);
-    if (valid) assert.deepEqual(result, appearance);
-    else assert.equal(result, null);
+    if (!valid) {
+      assert.equal(result, null);
+      return;
+    }
+    // An object made only of color fields is the colors part; the Gateway reports the same normalized parts.
+    const flat = Object.keys(appearance).every((key) => COLOR_FIELDS.includes(key));
+    assert.deepEqual(result, normalized ?? (flat ? { colors: appearance } : appearance));
   });
 }
 
@@ -3445,12 +4106,14 @@ test('WebUIAppearanceHost writes the contribution layer and removes it on revoke
   const root = createRoot(container);
   const html = document.documentElement;
   const style = () => document.getElementById('webui-appearance');
+  const titleBefore = document.title = 'Recorded';
   html.setAttribute('data-theme', 'default'); html.setAttribute('data-color-mode', 'light');
   try {
     await act(async () => root.render(createElement(WebUIAppearanceHost, { runtime })));
     assert.equal(style(), null);
-    await act(async () => transport.injectAppearanceFrame({ package_id: 'pkg.theme', revision: 1,
-      appearance: { accent: '#b45309', surface: 'translucent', surfaceOpacity: 0.6 } }));
+    assert.equal(document.title, titleBefore, 'without the gate the tab keeps what index.html applied');
+    await act(async () => transport.injectAppearanceFrame({ revision: 1, parts: { colors: { package_id: 'pkg.theme',
+      value: { accent: '#b45309', surface: 'translucent', surfaceOpacity: 0.6 } } } }));
     assert.match(style().textContent, /--color-action-primary:#b45309/);
     assert.match(style().textContent, /rgba\(245, 247, 249, 0\.252\)/);
     assert.equal(html.getAttribute('data-webui-surface'), 'translucent');
@@ -3462,13 +4125,16 @@ test('WebUIAppearanceHost writes the contribution layer and removes it on revoke
     assert.notEqual(html.getAttribute('data-webui-appearance'), firstWrite);
     assert.equal(html.getAttribute('data-color-mode'), 'dark', 'the host never changes the color mode');
 
-    await act(async () => transport.injectAppearanceFrame({ package_id: 'pkg.theme', revision: 2, appearance: null }));
+    // Another package's identity does not bring the colors back.
+    await act(async () => transport.injectAppearanceFrame({ revision: 2, parts: {
+      identity: { package_id: 'pkg.logo', value: { name: 'Acme' } } } }));
     assert.equal(style(), null);
     assert.equal(html.hasAttribute('data-webui-appearance'), false);
     assert.equal(html.hasAttribute('data-webui-surface'), false);
     assert.equal(html.getAttribute('data-color-mode'), 'dark');
 
-    await act(async () => transport.injectAppearanceFrame({ package_id: 'pkg.theme', revision: 3, appearance: { accent: '#2f6fae' } }));
+    await act(async () => transport.injectAppearanceFrame({ revision: 3, parts: {
+      colors: { package_id: 'pkg.theme', value: { accent: '#2f6fae' } } } }));
     assert.equal(html.getAttribute('data-webui-surface'), 'opaque');
     await act(async () => root.unmount());
     assert.equal(style(), null, 'unmounting the host removes the layer');
@@ -3506,8 +4172,21 @@ function splashTransport(answers, { connected = true } = {}) {
       revision += 1;
       for (const handler of handlers) handler.onClearFrame({ target: target(packageId), revision });
     },
+    appearance(snapshot) {
+      for (const handler of handlers) handler.onAppearanceFrame?.(snapshot);
+    },
+    packagesChanged(packageIds) {
+      for (const handler of handlers) handler.onPackagesChanged?.(packageIds);
+    },
     async dispatch(request) {
       dispatches.push(request);
+      if (request.event === 'ui.ready' && request.target.slotId === 'application.appearance') {
+        // Appearance providers apply their parts before the receipt (Gateway S_09 section 3.4).
+        const answer = answers['@appearance'] ?? 'unhandled';
+        if (answer === 'hang') return new Promise(() => undefined);
+        if (typeof answer === 'function') return answer(transport, request);
+        return answer === 'ready' ? { accepted: true, status: 'ready' } : { accepted: false, status: 'unhandled' };
+      }
       if (request.event !== 'ui.ready' || request.target.slotId !== 'application.splash') {
         return { accepted: true, status: request.event === 'ui.closed' ? 'closed' : 'ready' };
       }
@@ -3552,23 +4231,33 @@ const providerList = (...entries) => ({ providers: entries.map(([packageId, skip
   package_id: packageId, skippable, max_duration_ms: max,
 })) });
 
-function splashSetup({ answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected } = {}) {
+/** The Web server hint; a bare string is the splash part with an unknown appearance. */
+const startupHint = (hint, appearance = null) => (typeof hint === 'string' ? { splash: hint, appearance } : hint);
+
+function splashSetup({
+  answers = {}, providers = providerList(), hint = 'candidates', launch = splashLaunch(), preferred, connected, appearance = false,
+} = {}) {
   const transport = splashTransport(answers, { connected });
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
   runtime.start();
   const timers = fakeTimers();
   const requests = [];
+  const preparation = appearance ? appearanceModule.createAppearancePreparation({ runtime, timers }) : undefined;
   const controller = splashModule.createSplashController({
-    runtime, launch, timers, preferredProvider: preferred, reducedMotion: () => false,
-    hint: async () => hint,
+    runtime, launch, timers, reducedMotion: () => false, appearance: preparation,
+    preferredProvider: typeof preferred === 'function' ? preferred : preferred === undefined ? undefined : () => preferred,
+    hint: async () => startupHint(hint),
     requestProviders: async () => { requests.push('providers'); return providers; },
   });
   const phases = [];
   controller.subscribe(() => phases.push(`${controller.getState().phase}:${controller.getState().provider?.packageId ?? ''}`));
-  const readies = () => transport.dispatches.filter((request) => request.event === 'ui.ready').map((request) => request.target.packageId);
+  const readies = () => transport.dispatches.filter((request) => request.event === 'ui.ready'
+    && request.target.slotId === 'application.splash').map((request) => request.target.packageId);
+  const appearanceReadies = () => transport.dispatches.filter((request) => request.event === 'ui.ready'
+    && request.target.slotId === 'application.appearance');
   const closes = () => transport.dispatches.filter((request) => request.event === 'ui.closed')
     .map((request) => [request.target.packageId, request.payload.reason, request.payload.revision]);
-  return { transport, runtime, timers, controller, requests, phases, readies, closes, launch };
+  return { transport, runtime, timers, controller, preparation, requests, phases, readies, appearanceReadies, closes, launch };
 }
 
 test('splash provider lists are validated and the appearance provider plays first', () => {
@@ -3722,7 +4411,7 @@ test('WebUISplashGate shows the splash backdrop while it waits after a candidate
     const overlay = () => document.querySelector('[data-testid="webui-splash"]');
     try {
       await act(async () => reactRoot.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
-        createElement(WebUISplashGate, { launch: splashLaunch(), timers: fakeTimers(), hint: async () => hint,
+        createElement(WebUISplashGate, { launch: splashLaunch(), timers: fakeTimers(), hint: async () => startupHint(hint),
           requestProviders: async () => providerList(['pkg.theme']) }, createElement('main', null, 'Workspace')))));
       await act(async () => settle());
       assert.equal(overlay().dataset.variant, 'deciding', `${hint}: still waiting for the Gateway`);
@@ -3747,7 +4436,7 @@ test('WebUISplashGate holds the workspace and entry until the queue ends and ski
   const overlay = () => document.querySelector('[data-testid="webui-splash"]');
   try {
     await act(async () => reactRoot.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
-      createElement(WebUISplashGate, { launch, hint: async () => 'candidates',
+      createElement(WebUISplashGate, { launch, hint: async () => startupHint('candidates'),
         requestProviders: async () => providerList(['pkg.theme', true, 9500]) },
         createElement(WebUIEntryHost, null, createElement('main', { 'data-testid': 'workspace' }, 'Workspace'))))));
     assert.equal(document.getElementById('workswarm-neutral'), null, 'the gate takes over the first-paint layer');
@@ -4101,7 +4790,7 @@ test('WebUISplashGate plays a requested preview over the open workspace', async 
   const overlay = () => document.querySelector('[data-testid="webui-splash"]');
   try {
     await act(async () => reactRoot.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
-      createElement(WebUISplashGate, { launch: splashLaunch(true), hint: async () => 'none',
+      createElement(WebUISplashGate, { launch: splashLaunch(true), hint: async () => startupHint('none'),
         requestProviders: async () => providerList(), subscribePreview },
         createElement('main', { 'data-testid': 'workspace' }, 'Workspace')))));
     await act(async () => settle());
@@ -4157,5 +4846,1167 @@ test('resource controls change visible and accessible labels with the host langu
   } finally {
     await view.unmount(); runtime.dispose();
     await act(async () => i18n.changeLanguage(previousLanguage));
+  }
+});
+
+// ── Layered appearance and home-page brand (Gateway F_16) ─────────────────────
+
+const colorsPart = (packageId = 'pkg.theme') => ({ package_id: packageId, value: { accent: '#b45309' } });
+const logoIdentity = { package_id: 'pkg.logo', value: { name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg' } };
+const readyReceipt = { accepted: true, status: 'ready' };
+
+/** Run with the first-frame and splash records restored afterwards. */
+async function withBrandRecords(run) {
+  const keys = [
+    splashModule.APPEARANCE_EXPECTED_KEY, splashModule.APPEARANCE_IDENTITY_KEY, splashModule.APPEARANCE_PROVIDER_KEY,
+    splashModule.SPLASH_EXPECTED_KEY, splashModule.SPLASH_PLAYED_KEY,
+  ];
+  const saved = keys.map((key) => [key, window.localStorage.getItem(key)]);
+  const title = document.title;
+  try {
+    for (const key of keys) window.localStorage.removeItem(key);
+    await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    }
+    document.title = title;
+  }
+}
+
+test('the startup hint reads splash candidates and appearance providers', async () => {
+  const respond = (body, ok = true) => async () => ({ ok, json: async () => body });
+  assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: true, appearance: true })),
+    { splash: 'candidates', appearance: true });
+  assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: false })),
+    { splash: 'none', appearance: null }, 'a server without the field leaves the appearance unknown');
+  assert.deepEqual(await splashModule.fetchStartupHint(respond({ candidates: false, appearance: 'yes' })),
+    { splash: 'none', appearance: null });
+  for (const fetcher of [
+    respond({ appearance: true }), respond({ candidates: true }, false), respond('<!doctype html>'),
+    async () => { throw new Error('offline'); },
+  ]) {
+    assert.deepEqual(await splashModule.fetchStartupHint(fetcher), { splash: 'unknown', appearance: null });
+  }
+});
+
+test('the welcome suffix follows the work mode, then the default, then the host', () => {
+  const { welcomeSuffix, localizedText } = appearanceModule;
+  const welcome = { default: { zh: '默认', en: 'default' }, modes: { code: { en: 'writes code' } } };
+  assert.equal(welcomeSuffix(welcome, 'code', 'zh-CN'), 'writes code', 'a missing language falls back to the other one');
+  assert.equal(welcomeSuffix(welcome, 'design', 'zh-CN'), '默认');
+  assert.equal(welcomeSuffix(welcome, 'work', 'en-US'), 'default');
+  assert.equal(welcomeSuffix(welcome, 'chat', 'en'), 'default', 'an unknown mode uses the default');
+  assert.equal(welcomeSuffix({ modes: { work: { zh: '工作' } } }, 'design', 'en'), null, 'the host text remains');
+  assert.equal(welcomeSuffix(undefined, 'work', 'en'), null);
+  assert.equal(localizedText({ zh: '中文' }, 'fr'), '中文');
+  assert.equal(localizedText({ zh: '中文', en: 'English' }, 'ZH-tw'), '中文');
+});
+
+test('appearance preparation holds snapshots until the providers answer and keeps the identity record', async () => {
+  await withBrandRecords(async () => {
+    window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY,
+      JSON.stringify({ name: 'Old', logo: '/extension-assets/pkg.logo/g0/logo.svg' }));
+    const transport = splashTransport({
+      '@appearance': (gateway) => {
+        // Providers answer side by side; the first one applies before the second.
+        gateway.appearance({ revision: 1, parts: { colors: colorsPart() } });
+        gateway.appearance({ revision: 2, parts: { colors: colorsPart(), identity: logoIdentity } });
+        return readyReceipt;
+      },
+    }, { connected: false });
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    const shown = [];
+    runtime.subscribeAppearance(() => shown.push(runtime.getAppearance()?.revision ?? null));
+    const preparation = appearanceModule.createAppearancePreparation({ runtime, timers: fakeTimers() });
+    try {
+      assert.equal(preparation.getIdentity().name, 'Old', 'the last identity shows until the providers answer');
+      assert.equal(transport.dispatches.length, 0, 'the ready waits for the connection');
+      transport.setConnectionState('connected');
+      assert.deepEqual(await preparation.ready(), readyReceipt);
+      const [ready] = transport.dispatches;
+      assert.deepEqual([ready.event, ready.target, ready.payload], ['ui.ready',
+        { sessionId: '', slotId: 'application.appearance', packageId: '', instanceKey: 'main', scope: 'application' }, {}]);
+      assert.deepEqual(shown, [2], 'the partial snapshot never showed');
+      assert.equal(preparation.getIdentity().name, 'Acme');
+      assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '1');
+      assert.deepEqual(JSON.parse(window.localStorage.getItem(splashModule.APPEARANCE_IDENTITY_KEY)), {
+        name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', favicon: '/extension-assets/pkg.logo/g1/logo.svg',
+      });
+
+      // Without an identity provider the host brand returns and the record goes.
+      transport.appearance({ revision: 3, parts: { colors: colorsPart() } });
+      assert.equal(preparation.getIdentity(), null);
+      assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_IDENTITY_KEY), null);
+      // Invalid records are ignored by the next page.
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, '{"logo":"https://example.com/logo.svg"}');
+      assert.equal(appearanceModule.readIdentityRecord(), null);
+    } finally {
+      preparation.dispose();
+      runtime.dispose();
+    }
+  });
+});
+
+test('a slow appearance provider holds snapshots for at most three seconds', async () => {
+  await withBrandRecords(async () => {
+    const transport = splashTransport({
+      '@appearance': (gateway) => {
+        gateway.appearance({ revision: 1, parts: { identity: logoIdentity } });
+        return new Promise(() => undefined);
+      },
+    });
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    const timers = fakeTimers();
+    const preparation = appearanceModule.createAppearancePreparation({ runtime, timers });
+    try {
+      await settle();
+      assert.equal(runtime.getAppearance(), null);
+      await timers.advance(appearanceModule.APPEARANCE_READY_MS - 1);
+      assert.equal(runtime.getAppearance(), null);
+      await timers.advance(1);
+      assert.equal(runtime.getAppearance().revision, 1, 'held snapshots show after the limit');
+      preparation.finish();
+      assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '0', 'no answer counts as no provider');
+      assert.equal(preparation.getIdentity().name, 'Acme');
+    } finally {
+      preparation.dispose();
+      runtime.dispose();
+    }
+  });
+});
+
+test('every page load waits for appearance providers, at most three seconds', async () => {
+  await withBrandRecords(async () => {
+    // The last page had appearance providers, so a reload of the completed launch waits for them too.
+    window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '1');
+    const slow = splashSetup({
+      launch: splashLaunch(true), hint: { splash: 'candidates', appearance: true }, appearance: true,
+      answers: { '@appearance': 'hang' },
+    });
+    const done = slow.controller.start();
+    await settle();
+    assert.equal(slow.controller.getState().phase, 'deciding', 'a completed launch still waits for the appearance');
+    assert.equal(slow.appearanceReadies().length, 1);
+    await slow.timers.advance(splashModule.SPLASH_TIMEOUTS.appearance - 1);
+    assert.equal(slow.controller.getState().phase, 'deciding');
+    await slow.timers.advance(1);
+    await done;
+    assert.equal(slow.controller.getState().phase, 'open');
+    assert.deepEqual([slow.readies(), slow.requests], [[], []], 'a completed launch plays no splash');
+    assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '0');
+    slow.preparation.dispose(); slow.runtime.dispose();
+
+    window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '1');
+    const answered = splashSetup({
+      launch: splashLaunch(true), hint: { splash: 'none', appearance: null }, appearance: true,
+      answers: { '@appearance': 'ready' },
+    });
+    await answered.controller.start();
+    assert.equal(answered.controller.getState().phase, 'open', 'an unknown appearance hint waits for the answer only');
+    assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '1');
+    answered.preparation.dispose(); answered.runtime.dispose();
+
+    // A reload that expects no appearance opens at once; the answer still corrects the record.
+    window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '0');
+    const reload = splashSetup({
+      launch: splashLaunch(true), hint: { splash: 'none', appearance: true }, appearance: true, answers: { '@appearance': 'ready' },
+    });
+    let hinted = false;
+    const reloadController = splashModule.createSplashController({
+      runtime: reload.runtime, launch: splashLaunch(true), timers: reload.timers, reducedMotion: () => false,
+      appearance: reload.preparation, hint: async () => { hinted = true; return { splash: 'none', appearance: true }; },
+      requestProviders: async () => providerList(),
+    });
+    const opened = reloadController.start();
+    assert.equal(reloadController.getState().phase, 'open', 'opened before any await');
+    await opened;
+    await settle();
+    assert.equal(hinted, false, 'the hint is not needed');
+    assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '1');
+    reloadController.dispose(); reload.controller.dispose(); reload.preparation.dispose(); reload.runtime.dispose();
+
+    window.localStorage.removeItem(splashModule.APPEARANCE_EXPECTED_KEY);
+    const unexpected = splashSetup({
+      hint: { splash: 'none', appearance: false }, appearance: true, connected: false, answers: { '@appearance': 'ready' },
+    });
+    // After a "none" hint the controller still confirms with the Gateway once connected.
+    const confirmed = unexpected.controller.start();
+    await settle();
+    assert.equal(unexpected.phases[0], 'open:', 'without appearance providers the gate does not wait');
+    assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '0');
+    unexpected.transport.setConnectionState('connected');
+    await confirmed;
+    await settle();
+    assert.equal(unexpected.appearanceReadies().length, 1, 'the ready still goes out once connected');
+    assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '1', 'the next page expects the appearance');
+    unexpected.preparation.dispose(); unexpected.runtime.dispose();
+  });
+});
+
+test('with a splash the appearance is prepared after the connection and before the queue', async () => {
+  await withBrandRecords(async () => {
+    const app = splashSetup({
+      hint: { splash: 'candidates', appearance: true }, appearance: true, connected: false,
+      providers: providerList(['pkg.a'], ['pkg.b']),
+      answers: { 'pkg.a': 'skip', 'pkg.b': 'skip', '@appearance': 'hang' },
+    });
+    const done = app.controller.start();
+    await settle();
+    assert.equal(app.appearanceReadies().length, 0, 'nothing is sent before the connection');
+    await app.timers.advance(splashModule.SPLASH_TIMEOUTS.appearance);
+    assert.equal(app.controller.getState().phase, 'deciding', 'with a splash the connection wait follows the splash rule');
+    app.transport.setConnectionState('connected');
+    await settle();
+    assert.deepEqual(app.requests, [], 'the providers wait for the appearance');
+    await app.timers.advance(splashModule.SPLASH_TIMEOUTS.appearance);
+    await done;
+    const order = app.transport.dispatches.filter((request) => request.event === 'ui.ready')
+      .map((request) => (request.target.slotId === 'application.appearance' ? 'appearance' : request.target.packageId));
+    assert.deepEqual(order, ['appearance', 'pkg.a', 'pkg.b']);
+    assert.equal(app.controller.getState().phase, 'open');
+    app.preparation.dispose(); app.runtime.dispose();
+  });
+});
+
+test('WebUISplashGate shows the recorded brand, then the providers\' parts, and plays the colors provider first', async () => {
+  await withBrandRecords(async () => {
+    window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY,
+      JSON.stringify({ name: 'Old', logo: '/extension-assets/pkg.logo/g0/logo.svg' }));
+    window.localStorage.setItem(splashModule.APPEARANCE_PROVIDER_KEY, 'pkg.a');
+    const welcome = { default: { en: 'gets it done' } };
+    const mascot = { src: '/extension-assets/pkg.theme/g2/idle.webp' };
+    const transport = splashTransport({
+      'pkg.a': 'skip', 'pkg.b': 'skip',
+      '@appearance': (gateway) => {
+        gateway.appearance({ revision: 1, parts: {
+          colors: colorsPart('pkg.b'), identity: logoIdentity,
+          welcome: { package_id: 'pkg.theme', value: welcome }, mascot: { package_id: 'pkg.theme', value: mascot },
+        } });
+        return readyReceipt;
+      },
+    }, { connected: false });
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    const rootElement = document.createElement('div'); rootElement.id = 'root'; document.body.append(rootElement);
+    const reactRoot = createRoot(rootElement);
+    const overlay = () => document.querySelector('[data-testid="webui-splash"]');
+    function Probe() {
+      const identity = brandModule.useBrandIdentity();
+      const text = brandModule.useAppearancePart('welcome');
+      const image = brandModule.useAppearancePart('mascot');
+      return createElement('output', { 'data-testid': 'brand-probe' },
+        JSON.stringify([identity?.name ?? null, text?.default?.en ?? null, image?.src ?? null]));
+    }
+    const probe = () => JSON.parse(document.querySelector('[data-testid="brand-probe"]').textContent);
+    try {
+      await act(async () => reactRoot.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+        createElement(WebUISplashGate, {
+          launch: splashLaunch(), hint: async () => ({ splash: 'candidates', appearance: true }),
+          requestProviders: async () => providerList(['pkg.a'], ['pkg.b']),
+        }, createElement(WebUIAppearanceHost), createElement(Probe)))));
+      await act(async () => settle());
+      assert.equal(overlay().dataset.variant, 'deciding');
+      assert.equal(overlay().querySelector('[data-testid="webui-splash-neutral-name"]').textContent, 'Old');
+      assert.match(overlay().querySelector('[data-testid="webui-splash-neutral-logo"]').getAttribute('src'), /g0\/logo\.svg$/);
+      assert.equal(document.title, 'Old', 'the tab shows the recorded brand meanwhile');
+      assert.deepEqual(probe(), ['Old', null, null]);
+
+      await act(async () => transport.setConnectionState('connected'));
+      await act(async () => settle());
+      assert.equal(overlay(), null, 'both splashes were skipped');
+      const order = transport.dispatches.filter((request) => request.event === 'ui.ready'
+        && request.target.slotId === 'application.splash').map((request) => request.target.packageId);
+      assert.deepEqual(order, ['pkg.b', 'pkg.a'], 'the current colors provider plays first, not the recorded one');
+      assert.equal(document.title, 'Acme');
+      assert.deepEqual(probe(), ['Acme', 'gets it done', mascot.src]);
+      assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_PROVIDER_KEY), 'pkg.b');
+    } finally {
+      await act(async () => reactRoot.unmount());
+      runtime.dispose();
+      rootElement.remove();
+    }
+    assert.equal(document.title, 'WorkSwarm', 'the host title returns when the host goes away');
+  });
+});
+
+test('tab icons replace the active link after loading and ignore obsolete image requests', () => {
+  const doc = document.implementation.createHTMLDocument();
+  const originalImage = globalThis.Image;
+  const probes = [];
+  globalThis.Image = class {
+    constructor() { probes.push(this); }
+  };
+  const tabIcon = () => doc.head.querySelector('link[rel="icon"]');
+  try {
+    setFavicon(doc, '/favicon.png');
+    const initial = tabIcon();
+    assert.equal(initial.type, 'image/png');
+    const stale = '/extension-assets/pkg.theme/g/old.svg';
+    const current = '/extension-assets/pkg.theme/g/favicon.png?content=2';
+    const cancel = setFavicon(doc, stale);
+    cancel();
+    setFavicon(doc, current);
+    assert.equal(tabIcon(), initial, 'the displayed icon stays in place while the new one loads');
+    probes[1].onload();
+    assert.notEqual(tabIcon(), initial);
+    assert.equal(tabIcon().getAttribute('href'), current);
+    assert.equal(tabIcon().type, 'image/png');
+    probes[0].onload();
+    assert.equal(tabIcon().getAttribute('href'), current, 'a cancelled load cannot replace the active icon');
+    setFavicon(doc, '/extension-assets/pkg.theme/g/missing.png');
+    probes[2].onerror();
+    assert.equal(tabIcon().getAttribute('href'), '/favicon.png');
+    assert.equal(doc.head.querySelectorAll('link[rel="icon"]').length, 1);
+  } finally {
+    if (originalImage === undefined) delete globalThis.Image;
+    else globalThis.Image = originalImage;
+  }
+});
+
+test('a brand image falls back to the host image once it fails to load', async () => {
+  function Logo({ src }) {
+    const image = brandModule.useBrandImage(src, brandModule.DEFAULT_BRAND_LOGO);
+    return createElement('img', { 'data-testid': 'brand-logo', src: image.src, onError: image.onError });
+  }
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const logo = () => container.querySelector('[data-testid="brand-logo"]');
+  try {
+    await act(async () => root.render(createElement(Logo, { src: undefined })));
+    assert.equal(logo().getAttribute('src'), '/logo.svg');
+    await act(async () => root.render(createElement(Logo, { src: '/extension-assets/pkg.logo/g1/logo.svg' })));
+    assert.equal(logo().getAttribute('src'), '/extension-assets/pkg.logo/g1/logo.svg');
+    await act(async () => logo().dispatchEvent(new window.Event('error')));
+    assert.equal(logo().getAttribute('src'), '/logo.svg');
+    await act(async () => root.render(createElement(Logo, { src: '/extension-assets/pkg.logo/g2/logo.svg' })));
+    assert.equal(logo().getAttribute('src'), '/extension-assets/pkg.logo/g2/logo.svg', 'a new image is tried again');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test('the standalone login logo uses a valid saved brand and falls back if the asset fails', async () => {
+  function LoginLogo() {
+    const image = brandModule.useWorkSwarmLogo(true);
+    return createElement('img', { src: image.src, onError: image.onError });
+  }
+  await withBrandRecords(async () => {
+    const container = document.createElement('div'); document.body.append(container);
+    const root = createRoot(container);
+    const logo = () => container.querySelector('img');
+    try {
+      const saved = '/extension-assets/pkg.logo/g1/logo.svg';
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({ logo: saved }));
+      await act(async () => root.render(createElement(LoginLogo)));
+      assert.equal(logo().getAttribute('src'), saved);
+      await act(async () => logo().dispatchEvent(new window.Event('error')));
+      assert.equal(logo().getAttribute('src'), '/logo.svg');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});
+
+/** Runs the first-paint script of index.html over a full neutral layer and a tab icon. */
+function firstPaint() {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1])
+    .find((body) => body.includes('workswarm-neutral'));
+  const neutral = document.createElement('div'); neutral.id = 'workswarm-neutral';
+  neutral.innerHTML = '<img src="/logo.svg" alt="" /><div class="workswarm-neutral__name">WorkSwarm</div>';
+  document.body.append(neutral);
+  const icon = document.createElement('link'); icon.rel = 'icon'; icon.type = 'image/png'; icon.href = '/favicon.png';
+  document.head.prepend(icon);
+  const title = document.title;
+  try {
+    new Function('window', 'document', 'localStorage', 'sessionStorage', script)(
+      window, document, window.localStorage, window.sessionStorage);
+    return {
+      kept: neutral.isConnected,
+      name: neutral.querySelector('.workswarm-neutral__name').textContent,
+      logo: neutral.querySelector('img').getAttribute('src'),
+      title: document.title,
+      icon: icon.getAttribute('href'),
+      iconType: icon.type,
+    };
+  } finally {
+    neutral.remove();
+    icon.remove();
+    document.title = title;
+  }
+}
+
+test('the first-paint script keeps the neutral layer for the appearance wait and shows the recorded brand', async () => {
+  const sessionBefore = sessionEntries();
+  await withBrandRecords(async () => {
+    try {
+      openTab();
+      window.localStorage.setItem(splashModule.SPLASH_EXPECTED_KEY, '0');
+      assert.deepEqual(firstPaint(), {
+        kept: false, name: 'WorkSwarm', logo: '/logo.svg', title: document.title, icon: '/favicon.png', iconType: 'image/png',
+      });
+      window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '1');
+      assert.equal(firstPaint().kept, true, 'a page that expects appearance providers keeps the layer');
+
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({
+        name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', favicon: '/extension-assets/pkg.logo/g1/icon.png',
+      }));
+      assert.deepEqual(firstPaint(), {
+        kept: true, name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', title: 'Acme',
+        icon: '/extension-assets/pkg.logo/g1/icon.png', iconType: 'image/png',
+      });
+      window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '0');
+      const removed = firstPaint();
+      assert.deepEqual([removed.kept, removed.title, removed.icon], [false, 'Acme', '/extension-assets/pkg.logo/g1/icon.png'],
+        'the tab uses the record even without the layer');
+
+      window.localStorage.setItem(splashModule.APPEARANCE_EXPECTED_KEY, '1');
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, JSON.stringify({
+        logo: 'https://example.com/logo.svg', favicon: 'javascript:alert(1)',
+      }));
+      const foreign = firstPaint();
+      assert.deepEqual([foreign.logo, foreign.icon], ['/logo.svg', '/favicon.png'], 'only package asset paths are used');
+      window.localStorage.setItem(splashModule.APPEARANCE_IDENTITY_KEY, '{broken');
+      assert.equal(firstPaint().kept, true, 'an unreadable record leaves the layer to the expectation');
+    } finally {
+      openTab(sessionBefore);
+    }
+  });
+});
+
+/** Render the home-page brand spots inside a gate-less host with one appearance preparation. */
+async function renderBrandSpots(transport, workMode = 'work', onTrigger = () => undefined) {
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const preparation = appearanceModule.createAppearancePreparation({ runtime, timers: fakeTimers() });
+  preparation.finish();
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const render = (mode) => act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+    createElement(brandModule.AppearanceBrandContext.Provider, { value: preparation },
+      createElement('h2', { 'data-testid': 'heading' }, createElement(WelcomeHeading, { workMode: mode })),
+      createElement(WelcomeMascot, { className: 'chat-welcome__banner', altText: 'mascot', onTrigger, onLeave: () => undefined }),
+      createElement(SidebarBrandLogo)))));
+  await render(workMode);
+  const query = (id) => container.querySelector(`[data-testid="${id}"]`);
+  return {
+    runtime, render, query,
+    heading: () => [query('chat-panel-welcome-heading-brand').textContent, query('chat-panel-welcome-heading-suffix').textContent],
+    async unmount() { await act(async () => root.unmount()); container.remove(); preparation.dispose(); runtime.dispose(); },
+  };
+}
+
+test('home-page brand spots show host defaults without an appearance', async () => {
+  const previousLanguage = i18n.language;
+  await withBrandRecords(async () => {
+    const view = await renderBrandSpots(splashTransport({}));
+    try {
+      await act(async () => i18n.changeLanguage('zh'));
+      assert.deepEqual(view.heading(), ['WorkSwarm', '轻松解决工作每个问题！']);
+      await view.render('design');
+      assert.deepEqual(view.heading(), ['WorkSwarm', '轻松解决每个设计问题！']);
+      await act(async () => i18n.changeLanguage('en'));
+      assert.deepEqual(view.heading(), ['WorkSwarm', 'solves every design problem!']);
+      await view.render('code');
+      assert.deepEqual(view.heading(), ['WorkSwarm', 'makes work easier!'], 'code uses the work text as before');
+      const mascot = view.query('chat-panel-welcome-banner');
+      assert.deepEqual([mascot.getAttribute('src'), mascot.dataset.variant], ['/assets/bee-static.png', 'default']);
+      const logo = view.query('session-sidebar-logo-image');
+      assert.deepEqual([logo.getAttribute('src'), logo.dataset.variant], ['/logo.svg', 'default']);
+    } finally {
+      await view.unmount();
+      await act(async () => i18n.changeLanguage(previousLanguage));
+    }
+  });
+});
+
+test('home-page brand spots follow the identity, welcome and mascot parts and fall back on errors', async () => {
+  const previousLanguage = i18n.language;
+  await withBrandRecords(async () => {
+    const transport = splashTransport({});
+    let triggers = 0;
+    const view = await renderBrandSpots(transport, 'code', () => { triggers += 1; });
+    const mascotValue = { src: '/extension-assets/pkg.theme/g2/idle.webp', hoverSrc: '/extension-assets/pkg.theme/g2/fly.gif', hoverMs: 600 };
+    try {
+      await act(async () => i18n.changeLanguage('zh'));
+      await act(async () => transport.appearance({ revision: 1, parts: {
+        identity: logoIdentity,
+        welcome: { package_id: 'pkg.theme', value: { default: { zh: '默认后半句' }, modes: { code: { en: 'writes code' } } } },
+        mascot: { package_id: 'pkg.theme', value: mascotValue },
+      } }));
+      assert.deepEqual(view.heading(), ['Acme', 'writes code'], 'the mode text in the other language beats the default');
+      await view.render('work');
+      assert.deepEqual(view.heading(), ['Acme', '默认后半句']);
+      const logo = view.query('session-sidebar-logo-image');
+      assert.deepEqual([logo.getAttribute('src'), logo.dataset.variant], ['/extension-assets/pkg.logo/g1/logo.svg', 'custom']);
+
+      const mascot = () => view.query('chat-panel-welcome-banner');
+      assert.deepEqual([mascot().getAttribute('src'), mascot().dataset.variant], [mascotValue.src, 'custom']);
+      assert.match(mascot().className, /chat-welcome__banner--mascot/);
+      await act(async () => mascot().dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+      assert.equal(triggers, 1);
+      assert.equal(mascot().getAttribute('src'), mascotValue.hoverSrc);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, mascotValue.hoverMs + 50)));
+      assert.equal(mascot().getAttribute('src'), mascotValue.src, 'the hover image shows for hoverMs');
+
+      // Broken images bring back the host artwork.
+      await act(async () => logo.dispatchEvent(new window.Event('error')));
+      assert.equal(view.query('session-sidebar-logo-image').getAttribute('src'), '/logo.svg');
+      await act(async () => mascot().dispatchEvent(new window.Event('error')));
+      assert.deepEqual([mascot().getAttribute('src'), mascot().dataset.variant], ['/assets/bee-static.png', 'default']);
+
+      // A still mascot without a hover image keeps its image on hover; the bubble still opens.
+      await act(async () => transport.appearance({ revision: 2, parts: {
+        mascot: { package_id: 'pkg.theme', value: { src: '/extension-assets/pkg.theme/g3/idle.png' } },
+      } }));
+      assert.deepEqual(view.heading(), ['WorkSwarm', '轻松解决工作每个问题！'], 'withdrawn parts return to the host');
+      await act(async () => mascot().dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+      assert.equal(triggers, 2);
+      assert.equal(mascot().getAttribute('src'), '/extension-assets/pkg.theme/g3/idle.png');
+
+      await act(async () => transport.appearance({ revision: 3, parts: {} }));
+      assert.equal(mascot().getAttribute('src'), '/assets/bee-static.png');
+      await act(async () => mascot().dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+      assert.equal(mascot().getAttribute('src'), '/assets/bee-flying.webp', 'the bee keeps its own animation');
+      assert.equal(BEE_ANIMATION_DURATION, 4536);
+    } finally {
+      await view.unmount();
+      await act(async () => i18n.changeLanguage(previousLanguage));
+    }
+  });
+});
+
+test('a ready for one changed package does not touch the first-paint record', async () => {
+  await withBrandRecords(async () => {
+    // Every provider answers the page's own ready; a reloaded package without an appearance does not.
+    const transport = splashTransport({
+      '@appearance': (gateway, request) => (request.target.packageId === '' ? readyReceipt : { accepted: false, status: 'unhandled' }),
+    });
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    const preparation = appearanceModule.createAppearancePreparation({ runtime, timers: fakeTimers() });
+    try {
+      await preparation.ready();
+      assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '1');
+      transport.packagesChanged(['pkg.other']);
+      await settle();
+      const targeted = transport.dispatches.filter((request) => request.target.slotId === 'application.appearance');
+      assert.deepEqual(targeted.map((request) => request.target.packageId), ['', 'pkg.other']);
+      assert.equal(window.localStorage.getItem(splashModule.APPEARANCE_EXPECTED_KEY), '1');
+    } finally {
+      preparation.dispose();
+      runtime.dispose();
+    }
+  });
+});
+
+test('the welcome highlight stays readable on light and dark pages', () => {
+  const { readableOn, readableHighlight, contrastRatio, parseColor } = appearanceModule;
+  const light = [245, 247, 249];
+  const dark = [17, 17, 17];
+  for (const color of ['#ffdd00', '#17b893', '#5b4fc4', '#ffffff', '#000000']) {
+    const rgb = parseColor(color);
+    assert.ok(contrastRatio(readableOn(rgb, light), light) >= 3, `${color} on light`);
+    assert.ok(contrastRatio(readableOn(rgb, dark), dark) >= 3, `${color} on dark`);
+  }
+  // A colour that already reads well is kept as given.
+  assert.deepEqual(readableHighlight(['#5b4fc4'], light), ['#5b4fc4']);
+  assert.notDeepEqual(readableHighlight(['#ffdd00'], light), ['#ffdd00'], 'pale yellow is darkened on a light page');
+  assert.deepEqual(readableHighlight(['#5b4fc4', 'red'], light), ['#5b4fc4'], 'unreadable values are dropped');
+});
+
+test('the brand name follows the welcome highlight as a colour or a gradient', async () => {
+  await withBrandRecords(async () => {
+    const transport = splashTransport({});
+    const view = await renderBrandSpots(transport);
+    const brand = () => view.query('chat-panel-welcome-heading-brand');
+    try {
+      assert.equal(brand().dataset.variant, 'default');
+      assert.equal(brand().getAttribute('style'), null, 'the host colour applies without a highlight');
+      await act(async () => transport.appearance({ revision: 1, parts: {
+        welcome: { package_id: 'pkg.theme', value: { highlight: ['#5b4fc4'] } },
+      } }));
+      assert.equal(brand().dataset.variant, 'custom');
+      assert.equal(brand().style.color, 'rgb(91, 79, 196)');
+      await act(async () => transport.appearance({ revision: 2, parts: {
+        welcome: { package_id: 'pkg.theme', value: { highlight: ['#5b4fc4', '#17b893'] } },
+      } }));
+      assert.match(brand().style.backgroundImage, /linear-gradient\(90deg, #5b4fc4, #/);
+      assert.equal(brand().style.color, 'transparent');
+      // The suffix keeps the host text colour; only the brand name changes.
+      const suffix = () => view.query('chat-panel-welcome-heading-suffix');
+      assert.equal(suffix().getAttribute('style'), null);
+      assert.equal(suffix().dataset.variant, 'default');
+      // highlightScope 'line' colours the second half the same way.
+      await act(async () => transport.appearance({ revision: 3, parts: {
+        welcome: { package_id: 'pkg.theme', value: {
+          default: { zh: '今天也要高效协作！', en: 'Make today count!' },
+          highlight: ['#5b4fc4', '#17b893'], highlightScope: 'line',
+        } },
+      } }));
+      assert.equal(suffix().dataset.variant, 'custom');
+      assert.equal(suffix().style.backgroundImage, brand().style.backgroundImage);
+      assert.equal(suffix().style.color, 'transparent');
+      await act(async () => transport.appearance({ revision: 4, parts: {
+        welcome: { package_id: 'pkg.theme', value: { highlight: ['#5b4fc4'], highlightScope: 'brand' } },
+      } }));
+      // React clears the properties and leaves an empty style attribute behind.
+      assert.equal(suffix().style.cssText, '');
+      assert.equal(suffix().dataset.variant, 'default');
+      assert.equal(brand().style.color, 'rgb(91, 79, 196)');
+      await act(async () => transport.appearance({ revision: 5, parts: {} }));
+      assert.equal(brand().dataset.variant, 'default');
+      assert.equal(suffix().dataset.variant, 'default');
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+test('host panel signal normalization and open_when token matching cover wildcards and qualified names', () => {
+  assert.deepEqual(normalizeSignalCandidates('mcp__filesystem__Write-File'), [
+    'mcp__filesystem__Write-File',
+    'mcp__filesystem__write_file',
+    'Write-File',
+    'write_file',
+  ]);
+  const mcpWrite = { kind: 'tool.done', candidates: normalizeSignalCandidates('mcp__fs__write_file') };
+  assert.equal(matchesOpenWhenToken('tool.done:write_file', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.done:mcp__fs__*', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.done:*', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.call:write_file', mcpWrite), false);
+
+  const browserCall = { kind: 'tool.call', candidates: normalizeSignalCandidates('browser_navigate') };
+  assert.equal(matchesOpenWhenToken('tool.call:browser_*', browserCall), true);
+  assert.equal(matchesOpenWhenToken('tool.call:search_*', browserCall), false);
+
+  assert.equal(matchesOpenWhenToken('file', { kind: 'file' }), true);
+  assert.equal(matchesOpenWhenToken('mode:team', { kind: 'mode', mode: 'team' }), true);
+  assert.equal(matchesOpenWhenToken('mode:agent', { kind: 'mode', mode: 'team' }), false);
+});
+
+test('host mode signals require a known previous mode and a real transition', () => {
+  const sessionId = 'mode-signal-session';
+  try {
+    emitModeSignal(sessionId, undefined, 'agent');
+    emitModeSignal(sessionId, 'agent', 'agent');
+    assert.deepEqual(getSessionHostPanelSignals(sessionId), []);
+
+    emitModeSignal(sessionId, 'agent', 'team');
+    const events = getSessionHostPanelSignals(sessionId);
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0].signal, { kind: 'mode', mode: 'team' });
+  } finally {
+    resetHostPanelSignals(sessionId);
+  }
+});
+
+test('a fresh right panel restores its own plugin and keeps the saved choice after a timeout', async (t) => {
+  const sessionId = 'saved-right-panel';
+  const otherSessionId = 'other-right-panel';
+  const lateSessionId = 'late-right-panel';
+  const slotId = 'conversation.panel.right';
+  const panelId = 'pkg.preview|web';
+  const otherPanelId = 'pkg.preview|tree';
+  const previousStore = createWebUIPluginPanelTabsStore(sessionId);
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', otherPanelId));
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', panelId));
+  previousStore.setExpanded(true);
+  window.sessionStorage.setItem(`jiuwenswarm:conversation-panel:expanded:${lateSessionId}`, 'true');
+  window.sessionStorage.setItem(`jiuwenswarm:conversation-panel:plugin:${lateSessionId}`, panelId);
+  const setTimeout = window.setTimeout.bind(window);
+  let expireRestore;
+  t.mock.method(window, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 5000) expireRestore = callback;
+    return setTimeout(callback, delay, ...args);
+  });
+
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  let panel;
+  function Panel({ currentSessionId }) {
+    const store = getWebUIPluginPanelTabsStore(slotId, currentSessionId);
+    const expanded = useSyncExternalStore(store.subscribe, store.getPreference).expanded ?? false;
+    const discovery = useWebUIPanels({ slotId, sessionId: currentSessionId });
+    const tabs = useWebUIPluginPanelTabs({ slotId, sessionId: currentSessionId, expanded, ...discovery });
+    panel = { expanded, ...tabs };
+    return expanded ? tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null : null;
+  }
+  const render = (currentSessionId) => act(async () => {
+    root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(Panel, { currentSessionId })));
+  });
+  const discover = (id = sessionId, instanceKey = 'web') => act(async () => {
+    transport.injectRenderFrame({
+      target: { session_id: id, slot_id: slotId, package_id: 'pkg.preview', instance_key: instanceKey },
+      revision: 1,
+      mode: 'replace',
+      schema_version: 1,
+      root: {
+        component: 'Panel',
+        props: { title: 'Remembered preview' },
+        children: [{ component: 'Text', props: { value: 'Restored plugin body' } }],
+      },
+    });
+  });
+
+  try {
+    await render(sessionId);
+    assert.equal(panel.expanded, true);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'));
+    await discover();
+    assert.deepEqual(panel.tabs.map((tab) => tab.key), [`webui:plugin:${panelId}`]);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.match(container.textContent, /Restored plugin body/);
+    assert.equal(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), null);
+    await discover(sessionId, 'tree');
+    assert.deepEqual(panel.tabs.map((tab) => tab.key), [`webui:plugin:${otherPanelId}`, `webui:plugin:${panelId}`]);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+
+    await act(async () => setConversationPanelExpanded(sessionId, false));
+    assert.equal(panel.expanded, false);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: false, panelId, panelIds: [otherPanelId, panelId],
+    });
+    await render(otherSessionId);
+    assert.equal(panel.expanded, false);
+    assert.deepEqual(panel.tabs, []);
+    await act(async () => setConversationPanelExpanded(otherSessionId, true));
+    await render(sessionId);
+    await discover();
+    await discover(sessionId, 'tree');
+    assert.equal(panel.expanded, false);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    await act(async () => panel.selectNativeTab());
+    const restoredNative = createWebUIPluginPanelTabsStore(sessionId);
+    assert.equal(restoredNative.getState().activeId, null);
+    assert.deepEqual(restoredNative.getPreference().panelIds, [otherPanelId, panelId]);
+    await act(async () => panel.closeTab(`webui:plugin:${otherPanelId}`));
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference().panelIds, [panelId]);
+    await render(lateSessionId);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), 'the previous storage format still restores');
+    await act(async () => expireRestore());
+    assert.equal(panel.activeTabKey, null);
+    await discover(lateSessionId);
+    assert.equal(panel.activeTabKey, null, 'a late frame does not select the plugin after fallback');
+    assert.deepEqual(createWebUIPluginPanelTabsStore(lateSessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    });
+    await act(async () => panel.selectNativeTab());
+    assert.equal(createWebUIPluginPanelTabsStore(lateSessionId).getPreference().panelId, null);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    for (const id of [sessionId, otherSessionId, lateSessionId]) {
+      clearConversationPluginPanelTabs(id);
+    }
+  }
+});
+
+test('host panel auto-open, FIFO multi-plugin queue, dedup after manual close, refresh, and preference suppression', async () => {
+  resetHostPanelSignals();
+  getWebUIPluginPanelTabsStore('conversation.panel.right', 's1').reset();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  const rightTarget = (sessionId, packageId, instanceKey) => ({
+    session_id: sessionId,
+    slot_id: 'conversation.panel.right',
+    package_id: packageId,
+    instance_key: instanceKey,
+  });
+  const panelFrame = (sessionId, packageId, instanceKey, title, revision, extra = {}) => ({
+    target: rightTarget(sessionId, packageId, instanceKey),
+    revision,
+    mode: 'replace',
+    schema_version: 1,
+    root: {
+      component: 'Panel',
+      props: { title },
+      children: [{ component: 'Text', props: { value: `${title}@r${revision}` } }],
+    },
+    ...extra,
+  });
+
+  let hostApi = null;
+  let tabsApi = null;
+  const expandEvents = [];
+
+  function WorkspaceHarness({ sessionId, autoOpenEnabled = true }) {
+    const webUIPanels = useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      autoOpenEnabled,
+    });
+    const pluginTabs = useWebUIPluginPanelTabs({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      panels: webUIPanels.panels,
+      hiddenPanels: webUIPanels.hiddenPanels,
+      renderPanel: webUIPanels.renderPanel,
+      openRequest: webUIPanels.openRequest,
+      consumeOpenRequest: webUIPanels.consumeOpenRequest,
+      enabled: autoOpenEnabled,
+    });
+    hostApi = webUIPanels;
+    tabsApi = pluginTabs;
+    useEffect(() => {
+      if (webUIPanels.openRequest && webUIPanels.openRequest.sessionId === sessionId && autoOpenEnabled) {
+        expandEvents.push(webUIPanels.openRequest.key);
+      }
+    }, [webUIPanels.openRequest, sessionId, autoOpenEnabled]);
+    const activeTab = pluginTabs.tabs.find((tab) => tab.key === pluginTabs.activeTabKey);
+    return createElement(
+      'div',
+      {
+        'data-testid': 'host-auto-open-harness',
+        'data-active-tab': pluginTabs.activeTabKey ?? 'native',
+        'data-tab-keys': pluginTabs.tabs.map((tab) => tab.key).join(','),
+      },
+      activeTab ? activeTab.content : createElement('span', null, 'Native view'),
+    );
+  }
+
+  const renderSession = async (sessionId, autoOpenEnabled = true) =>
+    act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WorkspaceHarness, { sessionId, autoOpenEnabled }),
+        ),
+      ),
+    );
+
+  try {
+    await renderSession('s1');
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.files', 'tree', 'File Tree', 1, {
+          open_when: ['tool.done:write_file', 'file'],
+        }),
+      );
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.preview', 'web', 'Web Preview', 1, {
+          open_when: ['tool.call:browser_*', 'subagent:browser_agent'],
+        }),
+      );
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.hidden', 'sec', 'Hidden Panel', 1, {
+          open_when: ['file'],
+          visible_when: { key: 'showHidden', default: false },
+        }),
+      );
+    });
+
+    // 1. Initial discovery does not auto-open any plugin tab.
+    assert.equal(tabsApi.tabs.length, 0);
+    assert.equal(tabsApi.activeTabKey, null);
+
+    // 2. Host programmatic open works across packages and queues multiple requests without loss.
+    await act(async () => {
+      assert.equal(hostApi.openPanel('pkg.files|tree'), true);
+      assert.equal(requestHostPanelOpen(runtime, { sessionId: 's1', packageId: 'pkg.preview', instanceKey: 'web' }), true);
+    });
+    assert.deepEqual(
+      tabsApi.tabs.map((tab) => tab.key),
+      ['webui:plugin:pkg.files|tree', 'webui:plugin:pkg.preview|web'],
+    );
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+    assert.equal(expandEvents.length >= 1, true);
+
+    // Close both manually opened tabs before testing stage-driven auto-open.
+    await act(async () => {
+      tabsApi.closeTab('webui:plugin:pkg.preview|web');
+      tabsApi.closeTab('webui:plugin:pkg.files|tree');
+    });
+    assert.equal(tabsApi.tabs.length, 0);
+
+    // 3. Live tool.done signal auto-opens pkg.files AND triggers targeted refreshPackage(ui.ready).
+    const dispatchesBeforeDone = transport.dispatches.length;
+    await act(async () => {
+      emitToolDoneSignal('s1', 'mcp__fs__write_file');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.files|tree');
+    const doneRefreshes = transport.dispatches.slice(dispatchesBeforeDone);
+    assert.equal(doneRefreshes.length, 1);
+    assert.equal(doneRefreshes[0].event, 'ui.ready');
+    assert.equal(doneRefreshes[0].target.packageId, 'pkg.files');
+
+    // 4. Subsequent file signal while tab stays open refreshes pkg.files without duplicating tabs;
+    //    preference-hidden pkg.hidden stays closed and does not open when preference is later enabled.
+    const dispatchesBeforeFile = transport.dispatches.length;
+    await act(async () => {
+      emitFileSignal('s1');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(transport.dispatches.slice(dispatchesBeforeFile).length, 1);
+    assert.equal(transport.dispatches.at(-1).target.packageId, 'pkg.files');
+
+    // 5. After the user manually closes pkg.files, another write_file in s1 does NOT force-reopen it.
+    await act(async () => {
+      tabsApi.closeTab('webui:plugin:pkg.files|tree');
+    });
+    assert.equal(tabsApi.tabs.length, 0);
+    const dispatchesAfterClose = transport.dispatches.length;
+    await act(async () => {
+      emitToolDoneSignal('s1', 'write_file');
+    });
+    assert.equal(tabsApi.tabs.length, 0, 'manual close in the same session is respected');
+    assert.equal(transport.dispatches.length, dispatchesAfterClose, 'closed tab does not trigger refreshPackage');
+
+    // 6. New-session promotion race: signal emitted for s2 BEFORE s2 mounts/discovers still auto-opens on arrival.
+    emitSubagentSignal('s2', 'browser_agent');
+    await renderSession('s2');
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s2', 'pkg.preview', 'web', 'Web Preview', 1, {
+          open_when: ['subagent:browser_agent'],
+        }),
+      );
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.preview|web']);
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+    for (const id of ['s1', 's2']) clearConversationPluginPanelTabs(id);
+    resetHostPanelSignals();
+  }
+});
+
+test('switching sessions before tab mount or mounting a disabled secondary host never drops or suppresses auto-open, and session state is LRU-bounded', async () => {
+  resetHostPanelSignals();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const nav = panelNavigation(runtime);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  const panelFrame = (sessionId, packageId, instanceKey, title, revision, openWhen) => ({
+    target: {
+      session_id: sessionId,
+      slot_id: 'conversation.panel.right',
+      package_id: packageId,
+      instance_key: instanceKey,
+    },
+    revision,
+    mode: 'replace',
+    schema_version: 1,
+      ...(openWhen ? { open_when: openWhen } : {}),
+    root: {
+      component: 'Panel',
+      props: { title },
+      children: [{ component: 'Text', props: { value: title } }],
+    },
+  });
+
+  let tabsApi = null;
+  let mainPanelsApi = null;
+
+  function DualHostShell({ sessionId, groupId, expanded, mode = 'agent' }) {
+    const mainPanels = useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      autoOpenEnabled: mode !== 'auto_harness',
+    });
+    // Mirrors GroupChatWorkspace: mounted concurrently with autoOpenEnabled: false and no tab consumer.
+    useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId: groupId,
+      autoOpenEnabled: false,
+    });
+    mainPanelsApi = mainPanels;
+
+    useEffect(() => {
+      const request = mainPanels.openRequest;
+      if (!request || request.sessionId !== sessionId) return;
+      if (mode === 'auto_harness') {
+        mainPanels.consumeOpenRequest(request.id, false);
+      }
+    }, [mainPanels, sessionId, mode]);
+
+    if (!expanded) {
+      tabsApi = null;
+      return createElement('div', { 'data-testid': 'collapsed-shell' });
+    }
+    return createElement(ExpandedTabConsumer, { sessionId, mainPanels });
+  }
+
+  function ExpandedTabConsumer({ sessionId, mainPanels }) {
+    const pluginTabs = useWebUIPluginPanelTabs({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      panels: mainPanels.panels,
+      hiddenPanels: mainPanels.hiddenPanels,
+      renderPanel: mainPanels.renderPanel,
+      openRequest: mainPanels.openRequest,
+      consumeOpenRequest: mainPanels.consumeOpenRequest,
+      enabled: true,
+    });
+    tabsApi = pluginTabs;
+    return createElement('div', { 'data-testid': 'expanded-shell' });
+  }
+
+  const renderShell = async (props) =>
+    act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(DualHostShell, props),
+        ),
+      ),
+    );
+
+  try {
+    // 1. Mount s1 collapsed alongside group-1 secondary host.
+    await renderShell({ sessionId: 's1', groupId: 'group-1', expanded: false });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s1', 'pkg.files', 'tree', 'Files S1', 1, ['tool.done:write_file']));
+      transport.injectRenderFrame(panelFrame('group-1', 'pkg.files', 'tree', 'Files Group', 1, ['tool.done:write_file']));
+    });
+
+    // Signal on group-1 must not enqueue or mark autoOpened because autoOpenEnabled is false.
+    await act(async () => {
+      emitToolDoneSignal('group-1', 'write_file');
+    });
+    assert.equal(nav.getSnapshot('group-1'), null);
+    assert.equal(nav.hasAutoOpened('group-1', 'pkg.files|tree'), false);
+
+    // 2. Signal on s1 while collapsed enqueues s1's request WITHOUT prematurely marking autoOpened.
+    await act(async () => {
+      emitToolDoneSignal('s1', 'write_file');
+    });
+    assert.notEqual(nav.getSnapshot('s1'), null);
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), false, 'must wait for tab attachment before marking');
+
+    // 3. Immediately switch to s2 BEFORE s1's ToolPanel mounts; s2 must neither drop s1's request nor be blocked by it.
+    await renderShell({ sessionId: 's2', groupId: 'group-1', expanded: true });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s2', 'pkg.preview', 'web', 'Preview S2', 1, ['file']));
+    });
+    assert.notEqual(nav.getSnapshot('s1'), null, 'switching to s2 preserves s1 pending request');
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), false);
+
+    await act(async () => {
+      emitFileSignal('s2');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.preview|web']);
+    assert.equal(nav.hasAutoOpened('s2', 'pkg.preview|web'), true);
+
+    // 4. Switch back to s1 and expand ToolPanel: s1 re-discovers its contribution, attaches the tab, and NOW marks autoOpened.
+    await renderShell({ sessionId: 's1', groupId: 'group-1', expanded: true });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s1', 'pkg.files', 'tree', 'Files S1', 1, ['tool.done:write_file']));
+    });
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.files|tree');
+    assert.equal(nav.getSnapshot('s1'), null);
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), true);
+
+    // 5. Explicit cancellation (`consume(id, false)`) does not set autoOpened.
+    await renderShell({ sessionId: 's3', groupId: 'group-1', expanded: false });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s3', 'pkg.files', 'tree', 'Files S3', 1, ['file']));
+      emitFileSignal('s3');
+    });
+    const pendingS3 = nav.getSnapshot('s3');
+    assert.ok(pendingS3);
+    await act(async () => {
+      mainPanelsApi.consumeOpenRequest(pendingS3.id, false);
+    });
+    assert.equal(nav.hasAutoOpened('s3', 'pkg.files|tree'), false);
+
+    // 6. Signals emitted while `auto_harness` (`autoOpenEnabled: false`) are consumed into the
+    //    disabled cutoff so switching back to `agent` does NOT retroactively pop open old backlog,
+    //    while a fresh signal after switching to `agent` still auto-opens.
+    await renderShell({ sessionId: 's4', groupId: 'group-1', expanded: false, mode: 'auto_harness' });
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s4', 'pkg.files', 'tree', 'Files S4', 1, ['tool.done:write_file', 'file']),
+      );
+      emitToolDoneSignal('s4', 'write_file');
+      emitFileSignal('s4');
+    });
+    assert.equal(nav.getSnapshot('s4'), null);
+    const dispatchesBeforeResume = transport.dispatches.length;
+    await renderShell({ sessionId: 's4', groupId: 'group-1', expanded: true, mode: 'agent' });
+    assert.equal(nav.getSnapshot('s4'), null, 'disabled-mode backlog must not enqueue after re-enabling');
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), []);
+    assert.equal(
+      transport.dispatches.filter((d) => d.target.sessionId === 's4' && d.target.packageId === 'pkg.files').length,
+      0,
+      'disabled-mode backlog must not trigger refreshPackage after re-enabling',
+    );
+    assert.ok(transport.dispatches.length >= dispatchesBeforeResume);
+
+    await act(async () => {
+      emitFileSignal('s4');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(nav.hasAutoOpened('s4', 'pkg.files|tree'), true);
+
+    // A queued panel can disappear while the tab consumer is still unmounted.
+    await renderShell({ sessionId: 's5', groupId: 'group-1', expanded: false });
+    const cleared = panelFrame('s5', 'pkg.files', 'tree', 'Files S5', 1, ['file']);
+    const remaining = panelFrame('s5', 'pkg.preview', 'web', 'Preview S5', 1);
+    await act(async () => {
+      transport.injectRenderFrame(cleared);
+      transport.injectRenderFrame(remaining);
+      emitFileSignal('s5');
+    });
+    const staleHead = nav.getSnapshot('s5');
+    assert.equal(staleHead?.panelId, 'pkg.files|tree');
+    await act(async () => {
+      transport.injectClearFrame({ target: cleared.target, revision: 2 });
+    });
+    assert.equal(mainPanelsApi.openRequest, null);
+    await act(async () => {
+      assert.equal(requestHostPanelOpen(runtime, {
+        sessionId: 's5',
+        packageId: 'pkg.preview',
+        instanceKey: 'web',
+      }), true);
+    });
+    assert.equal(mainPanelsApi.openRequest?.panelId, 'pkg.preview|web');
+    await renderShell({ sessionId: 's5', groupId: 'group-1', expanded: true });
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+    assert.equal(nav.getSnapshot('s5'), null);
+    assert.equal(nav.hasAutoOpened('s5', 'pkg.files|tree'), false);
+
+    // Per-session navigation bookkeeping is bounded to 64 sessions via LRU and cleared on session.deleted.
+    for (let i = 0; i < 70; i += 1) {
+      nav.markAutoOpened(`lru-${i}`, 'pkg.files|tree');
+    }
+    assert.equal(nav.trackedSessionCount(), 64);
+    assert.equal(nav.hasAutoOpened('lru-0', 'pkg.files|tree'), false);
+    assert.equal(nav.hasAutoOpened('lru-69', 'pkg.files|tree'), true);
+    clearPanelNavigationSession('lru-69');
+    assert.equal(nav.hasAutoOpened('lru-69', 'pkg.files|tree'), false);
+    assert.equal(nav.trackedSessionCount(), 63);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+    for (const id of ['s1', 's2', 's3', 's4', 's5']) clearConversationPluginPanelTabs(id);
+    resetHostPanelSignals();
   }
 });

@@ -106,6 +106,8 @@ AgentServer 将 Gateway 注入的顶层 `traceparent` 映射到请求 metadata�
 
 AgentServer 的 Gateway WebSocket 入口将显式传入的方法名转换为本服务的 `ReqMethod`；未知或非字符串方法返回终态错误响应，`payload.code` 为 `METHOD_NOT_FOUND`。未传方法的内部请求保持原有处理路径。
 
+`ReqMethod` 由 `jiuwenswarm.common.schema.message` 本地定义，`common.schema.agent` 复用该枚举，不再重导出或运行时扩展 `e2a` 的请求枚举。现有方法名及字符串值保持不变；新增 AgentServer 方法在本仓维护，无需仅为枚举成员更新协议依赖。`Message` 和 `AgentRequest` 保留共享模型字段，使用本地请求方法类型。出站请求通过 `jiuwenswarm.common.e2a.request_wire` 将枚举转为字符串，入站 E2A 与 Worker IPC 再解析为本地枚举；跨仓通信不依赖 Python 枚举对象身份。
+
 **`params` 常用键约定**（可按业务扩展，以下为与 ACP 桥接协作的推荐名）：
 
 | 键 | 用途 |
@@ -146,6 +148,9 @@ AgentServer 的 Gateway WebSocket 入口将显式传入的方法名转换为本�
 - **`E2A_RESPONSE_KINDS`**、**`E2A_RESPONSE_STATUS_*`**、**`E2A_A2A_STREAM_BRANCHES`**：响应 `response_kind` / `status` / `a2a.stream_event.branch`（见 **§12**）
 
 **网关 RPC**（`chat.send` 等）由项目自行约定，**不**放在上述元组中。
+
+- 普通对话派发时若会话输出已被其他请求占用，AgentServer 返回 `SESSION_BUSY`。流式请求通过 `chat.error` 返回该错误。
+- `tts.synthesize` 由网关语音处理器提供。请求落到 AgentServer 时返回 `METHOD_NOT_FOUND`。
 
 ---
 

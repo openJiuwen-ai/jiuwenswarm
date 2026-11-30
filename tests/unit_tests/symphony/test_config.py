@@ -12,6 +12,9 @@ from jiuwenswarm.common import symphony_config
 
 def test_product_defaults_are_explicit_and_preserve_core_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(symphony_config, "get_agent_workspace_dir", lambda: tmp_path)
+    # 默认 artifact_root 经 paths.get_symphony_dir() 派生（= agent workspace
+    # 下 symphony/），函数内局部 import，patch 需覆盖 paths 层
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_agent_workspace_dir", lambda: tmp_path)
     cfg = symphony_config.symphony_config_from_dict({})
     assert isinstance(cfg, SymphonyConfig)
     assert [source.model_dump() for source in cfg.capability.sources] == [
@@ -106,6 +109,14 @@ def test_switches_resolve_null_in_host(group, value):
 def test_experience_switch_inherits_core_default_or_uses_explicit_value(value):
     cfg = symphony_config.symphony_config_from_dict({"orchestration": {"experience": {"enabled": value}}})
     assert cfg.orchestration.experience.enabled is (False if value is None else value)
+
+
+def test_legacy_empty_root_categories_migrates_to_unset():
+    cfg = symphony_config.symphony_config_from_dict({
+        "skill_retrieval": {"build": {"root_categories": ""}},
+    })
+
+    assert cfg.retrieval.index_build.structure.root_categories is None
 
 
 def test_legacy_symphony_values_migrate_without_mutating_input():
@@ -278,7 +289,7 @@ def test_explicit_values_override_product_and_context_defaults(monkeypatch, tmp_
     assert symphony_config.symphony_config_from_dict({}, context_window_tokens=4000).retrieval.prompt.context_window_tokens == 4000
 
 
-@pytest.mark.parametrize("path", ["jiuwenswarm/resources/config.yaml", "deploy/yuanrong/conf/gateway-config-yuanrong.template.yaml"])
+@pytest.mark.parametrize("path", ["jiuwenswarm/resources/config.yaml", "deploy/adx/conf/gateway-config.template.yaml"])
 def test_real_templates_validate_and_keep_explicit_build_limits(path):
     data = yaml.safe_load(Path(path).read_text())
     cfg = symphony_config.load_symphony_config(data)
@@ -309,7 +320,7 @@ def test_documented_symphony_yaml_examples_use_current_contract(path):
         assert config.storage.artifact_root.endswith("symphony/runtime")
 
 
-def test_dependency_and_container_defaults_pin_the_same_core_commit():
+def test_dependency_defaults_pin_the_same_core_commit():
     import tomllib
     root = Path(__file__).resolve().parents[3]
     project = tomllib.loads((root / "pyproject.toml").read_text())
@@ -324,7 +335,3 @@ def test_dependency_and_container_defaults_pin_the_same_core_commit():
     assert all(f'{pin["git"]}@{pin["rev"]}' in item for item in direct_core)
     package = next(package for package in lock["package"] if package["name"] == "openjiuwen")
     assert package["source"]["git"] == f'{pin["git"]}?rev={pin["rev"]}#{pin["rev"]}'
-    for dockerfile in ("docker/Dockerfile.claw", "docker/openshift/Dockerfile.claw"):
-        source = (root / dockerfile).read_text()
-        assert f'ARG AGENT_CORE_REPOS={pin["git"]}' in source
-        assert f'ARG AGENT_CORE_COMMIT={pin["rev"]}' in source

@@ -19,6 +19,7 @@ import ssl
 import stat
 import tarfile
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from functools import wraps
@@ -40,6 +41,7 @@ from openjiuwen.agent_evolving.checkpointing.evolution_store import (
     EvolutionLog as EvolutionFile,
     EvolutionRecord as EvolutionEntry,
 )
+from jiuwenswarm.common.builtin_skills import builtin_catalog_name_conflict
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
     get_agent_skills_dir,
@@ -167,6 +169,11 @@ _SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 _SKILL_ZIP_MAX_FILE_COUNT = 5000
 _SKILL_ZIP_MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024
 _SKILL_ZIP_MAX_PATH_DEPTH = 20
+
+
+def format_size_mb(num_bytes: int) -> str:
+    """Format byte counts for i18n detail_params (one decimal MB)."""
+    return f"{max(0, int(num_bytes)) / (1024 * 1024):.1f}"
 
 
 def _discard_uploaded_skill_zip(src: Path) -> None:
@@ -312,10 +319,22 @@ class SkillRpcError(Exception):
 
     code: str
     message: str
+    detail_key: str
+    detail_params: dict[str, Any]
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        detail_key: str = "",
+        detail_params: dict[str, Any] | None = None,
+    ) -> None:
         self.code = code
         self.message = message
+        # 前端按 detail_key 走 i18n 渲染；message 保留完整文案做兜底。
+        self.detail_key = detail_key
+        self.detail_params = detail_params or {}
         super().__init__(message)
 
 
@@ -330,6 +349,8 @@ def _inventory_busy_result() -> dict[str, Any]:
 # skills.toggle 在工作线程里等待这把锁。连续拨开关或与安装/卸载重叠时
 # 排队完成，而不是 timeout=0 立刻失败。事件循环上的其他调用仍用 timeout=0。
 _SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS = 5.0
+# skills.import_* / create_from_knowledge 在工作线程里等待这把锁，避免并发导入立刻撞锁失败。
+_SKILL_IMPORT_LOCK_TIMEOUT_SECONDS = 5.0
 
 # skills.rebuild 的静默改写可能超过 Gateway 的 600 秒非流式上限。任务状态写在
 # 技能目录里。进程内集合只说明本进程还有任务；多 pod 共享 workspace 时，
@@ -343,6 +364,20 @@ _LIVE_REBUILD_IDS: set[str] = set()
 _REBUILD_JOBS_BY_ID: dict[str, dict[str, Any]] = {}
 _REBUILD_TASKS: dict[str, asyncio.Task[None]] = {}
 _REBUILD_FILE_LOCK = threading.Lock()
+_AGENT_DATA_WRITE_LOCK = threading.Lock()
+_LOCAL_STATE_LOCKS_GUARD = threading.Lock()
+_LOCAL_STATE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _get_local_state_lock(state_file: Path) -> threading.RLock:
+    """Return a per-state-file reentrant lock for in-process SkillManager state mutations."""
+    key = str(state_file.resolve())
+    with _LOCAL_STATE_LOCKS_GUARD:
+        lock = _LOCAL_STATE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCAL_STATE_LOCKS[key] = lock
+        return lock
 
 
 def note_rebuild_live(rebuild_id: str, live: bool) -> None:
@@ -630,6 +665,24 @@ _IMPORT_LOCAL_DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = ("*.obs.*.myhuaw
 _IMPORT_LOCAL_FORBIDDEN_DIRS_ENV = "IMPORT_LOCAL_FORBIDDEN_DIRS"
 # 本地导入结构校验：SKILL.md 开头（仅允许前置空行）必须是 --- frontmatter。
 _SKILL_FRONTMATTER_RE = re.compile(r"^(?:\s*\n)*---\s*\n(.*?)\n---\s*\n?(.*)", re.DOTALL)
+
+
+def parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """SKILL.md frontmatter 的解析实现与公开入口（跨模块复用）。
+
+    开头必须是 ``---`` frontmatter（仅允许前置空行），YAML 解析为 dict；
+    SkillManager 内的同名静态方法委托本函数，语义一致。
+    """
+    match = _SKILL_FRONTMATTER_RE.match(text)
+    if not match:
+        raise ValueError("SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）")
+    try:
+        metadata = yaml.safe_load(match.group(1))
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise ValueError("SKILL.md frontmatter YAML 无效") from exc
+    if not isinstance(metadata, dict):
+        raise ValueError("SKILL.md frontmatter 必须是 YAML 对象")
+    return metadata, match.group(2).strip()
 _ONLINE_SEARCH_RRF_K = 60
 _ONLINE_SEARCH_SOURCE_ORDER = {"skillnet": 0, "teamskillshub": 1, "clawhub": 2}
 _ONLINE_SEARCH_SOURCE_TIMEOUT = 30.0
@@ -799,17 +852,16 @@ def _get_state_file() -> "Path":
 def _knowledge_skill_language() -> str:
     """Return ``"en"`` or ``"zh"`` for Skill display, Knowledge-to-Skill prompts and errors.
 
-    Follows the top-level ``preferred_language`` in config.yaml; anything that
-    is not English (or an unreadable config) keeps the historical Chinese text.
+    Uses the same preferred_language resolution as chat tools; failures → ``en``.
     """
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
 
-        config = get_config() or {}
+        return resolve_preferred_language()
     except Exception:  # noqa: BLE001 - language lookup must never break the flow
-        return "zh"
-    raw = config.get("preferred_language") if isinstance(config, dict) else None
-    return "en" if str(raw or "").strip().lower().startswith("en") else "zh"
+        return "en"
 
 
 _KNOWLEDGE_SKILL_MISSING_SKILL_MD = {
@@ -1329,8 +1381,6 @@ def _safe_rmtree(path: Path) -> bool:
         except OSError:
             return True
 
-    import time
-
     max_retries = 3
     retry_delay = 0.2
 
@@ -1498,6 +1548,10 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
+        began = time.monotonic()
+        from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
+
+        self._team_storage_preparation = TeamStoragePreparation()
         # 若传入 workspace_dir（harness adapter 使用），优先通过 Workspace/WorkspaceNode
         # 解析 skills 路径；否则使用全局默认路径（react adapter 或无参数时）。
         if workspace_dir is not None:
@@ -1542,6 +1596,8 @@ class SkillManager:
             self._register_unmanaged_local_skills()
         # SkillNet 异步安装：install 立即返回 install_id，后台下载；完成后调用 hook 重载 Agent
         self._skillnet_install_complete_hook: Callable[[], Awaitable[None]] | None = None
+        logger.info("[Worker] preparation stage=skill_discovery duration_ms=%.3f",
+                    (time.monotonic() - began) * 1000)
 
     @property
     def _skillnet_install_jobs(self) -> dict[str, dict[str, Any]]:
@@ -1586,11 +1642,8 @@ class SkillManager:
                 self.reload_state()
         # 每次列举前，把手动拷入 skills 目录、尚未登记的本地技能补登记为 local，
         # 使其无需重启 server、刷新"我的技能"即可显示（与导入本地技能一致）。
-        # 企业路径把登记放到线程里，workspace 文件锁不会占住事件循环。
-        if is_enterprise():
-            await asyncio.to_thread(self._register_unmanaged_local_skills)
-        else:
-            self._register_unmanaged_local_skills()
+        # 始终放到后台线程，避免文件锁或索引扫描阻塞事件循环。
+        await asyncio.to_thread(self._register_unmanaged_local_skills)
         language = _knowledge_skill_language()
         local = self._scan_local_skills(language=language)
         # 企业版：白名单内置已在启动时装进租户工作区，由 local 扫描带出；
@@ -1843,8 +1896,6 @@ class SkillManager:
             raise ValueError(str(exc)) from exc
 
         skill_dir = self._resolve_local_skill_dir(name)
-        if skill_dir is None and not is_enterprise():
-            skill_dir = self._resolve_builtin_catalog_capability_dir(name)
         if skill_dir is None:
             raise SkillRpcError(ERROR_SKILL_NOT_FOUND, f"未找到 skill: {name}")
 
@@ -1868,8 +1919,6 @@ class SkillManager:
             raise ValueError(str(exc)) from exc
 
         skill_dir = self._resolve_local_skill_dir(name)
-        if skill_dir is None and not is_enterprise():
-            skill_dir = self._resolve_builtin_catalog_capability_dir(name)
         if skill_dir is None:
             raise SkillRpcError(ERROR_SKILL_NOT_FOUND, f"未找到 skill: {name}")
         try:
@@ -1896,8 +1945,6 @@ class SkillManager:
             raise ValueError(str(exc)) from exc
 
         skill_dir = self._resolve_local_skill_dir(name)
-        if skill_dir is None and not is_enterprise():
-            skill_dir = self._resolve_builtin_catalog_capability_dir(name)
         if skill_dir is None:
             raise SkillRpcError(ERROR_SKILL_NOT_FOUND, f"未找到 skill: {name}")
 
@@ -2199,8 +2246,7 @@ class SkillManager:
             return f"技能包包含已禁用的技能{suffix}，请先在「包含技能」中启用后再启用技能包"
         return f"技能包包含未安装的技能{suffix}，请先在「包含技能」中安装，或重新下载完整技能包后再启用"
 
-    @staticmethod
-    def _resolve_skill_visibility_target(params: dict) -> tuple[str, str, Path] | dict:
+    def _resolve_skill_visibility_target(self, params: dict) -> tuple[str, str, Path] | dict:
         """Resolve the visibility document addressed by an RPC request.
 
         Args:
@@ -2227,17 +2273,24 @@ class SkillManager:
             return {"success": False, "detail": str(exc)}
 
         if scope == SCOPE_TEAM:
-            return SCOPE_TEAM, team_name, team_skill_visibility_path(team_name)
+            with self._team_storage_preparation.activate():
+                return SCOPE_TEAM, team_name, team_skill_visibility_path(team_name)
 
         try:
             member_name = _safe_path_name(params.get("member_name"), "member")
         except ValueError as exc:
             _log_rejected_name("skills.visibility", "member", params.get("member_name"), exc)
             return {"success": False, "detail": str(exc)}
-        return SCOPE_MEMBER, member_name, member_skill_visibility_path(team_name, member_name)
+        with self._team_storage_preparation.activate():
+            return SCOPE_MEMBER, member_name, member_skill_visibility_path(team_name, member_name)
+
+    def _compose_skill_visibility_for_params(self, params: dict, scope: str) -> tuple[set[str], set[str]]:
+        """Compose against this request's prepared SDK directory bindings."""
+        with self._team_storage_preparation.activate():
+            return self._compose_prepared_skill_visibility(params, scope)
 
     @staticmethod
-    def _compose_skill_visibility_for_params(params: dict, scope: str) -> tuple[set[str], set[str]]:
+    def _compose_prepared_skill_visibility(params: dict, scope: str) -> tuple[set[str], set[str]]:
         """Compose the effective allow / deny sets addressed by an RPC request.
 
         Args:
@@ -3160,9 +3213,7 @@ class SkillManager:
             except ValueError as exc:
                 _log_rejected_name("skills.install", "skill", spec, exc)
                 return {"success": False, "detail": str(exc)}
-            builtin_dir = get_builtin_skills_dir()
-            builtin_path = _safe_child_path(builtin_dir, safe_name, "skill")
-            if _exists_long(builtin_path) and _is_dir_long(builtin_path):
+            if self._resolve_builtin_skill_source_dir(safe_name) is not None:
                 return await self.handle_skills_install_builtin({"name": safe_name})
             return {"success": False, "detail": "spec 格式应为 skill@marketplace，内置技能可直接使用名称安装"}
 
@@ -3178,6 +3229,10 @@ class SkillManager:
 
         if marketplace_name == "builtin":
             return await self.handle_skills_install_builtin({"name": plugin_name})
+
+        conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
+        if conflict:
+            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
 
         # 查找 marketplace 配置
         marketplace = None
@@ -3214,6 +3269,10 @@ class SkillManager:
         if md is None:
             return {"success": False, "detail": f"plugin {plugin_name} 缺少 SKILL.md"}
 
+        conflict = builtin_catalog_name_conflict(self._skills_dir, plugin_name)
+        if conflict:
+            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+
         # 复制到本地 skills 目录
         dest = _safe_child_path(self._skills_dir, plugin_name, "skill")
         if _exists_long(dest):
@@ -3235,7 +3294,7 @@ class SkillManager:
                 "installed_at": datetime.now(timezone.utc).isoformat(),
             }
         )
-        self._refresh_agent_data_indexes()
+        await self._refresh_agent_data_indexes_async()
 
         return {"success": True}
 
@@ -3974,6 +4033,10 @@ class SkillManager:
             _log_rejected_name("skills.clawhub.download", "skill", slug, exc)
             return {"success": False, "detail": str(exc)}
 
+        conflict = builtin_catalog_name_conflict(self._skills_dir, slug)
+        if conflict:
+            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
+
         token = self._get_clawhub_token()
         if not token:
             return {
@@ -4021,94 +4084,102 @@ class SkillManager:
                 )
                 response.raise_for_status()
 
-                # 解压下载的内容
-                with tempfile.TemporaryDirectory(prefix="jiuwenclari_clawhub_") as tmpdir:
-                    tmp_path = Path(tmpdir)
+                # 解压并安装下载的内容（后台线程执行，避免阻塞事件循环）
+                def _extract_and_install_clawhub() -> dict[str, Any]:
+                    with tempfile.TemporaryDirectory(prefix="jiuwenclari_clawhub_") as tmpdir:
+                        tmp_path = Path(tmpdir)
 
-                    self._safe_extract_zip_bytes_to_dir(response.content, tmp_path)
+                        self._safe_extract_zip_bytes_to_dir(response.content, tmp_path)
 
-                    # 查找 skill 目录
-                    skill_dir = self._locate_skill_dir(tmp_path)
-                    if skill_dir is None:
-                        return {
-                            "success": False,
-                            "detail": "下载内容不完整，未找到 SKILL.md",
-                            "detail_key": "skills.clawhub.errors.skillMdNotFound",
-                        }
-
-                    # 安装前校验原始元数据，不使用展示兜底。
-                    md = self._try_find_skill_file(skill_dir)
-                    meta = self._assert_skill_package_safe(skill_dir)
-
-                    # 删除已存在的
-                    if _exists_long(dest):
-                        if not force:
+                        # 查找 skill 目录
+                        skill_dir = self._locate_skill_dir(tmp_path)
+                        if skill_dir is None:
                             return {
                                 "success": False,
-                                "detail": f"技能 {slug} 已安装",
-                                "detail_key": "skills.clawhub.errors.skillAlreadyInstalled",
+                                "detail": "下载内容不完整，未找到 SKILL.md",
+                                "detail_key": "skills.clawhub.errors.skillMdNotFound",
                             }
-                        _safe_rmtree(dest)
 
-                    # 复制到 skills 目录
-                    _copytree_long(skill_dir, dest)
-                    for mirror_root in self._get_mirror_skills_dirs():
-                        mirror_dest = _safe_child_path(mirror_root, slug, "skill")
-                        if _exists_long(mirror_dest):
+                        # 安装前校验原始元数据，不使用展示兜底。
+                        md = self._try_find_skill_file(skill_dir)
+                        meta = self._assert_skill_package_safe(skill_dir)
+
+                        conflict = builtin_catalog_name_conflict(self._skills_dir, slug)
+                        if conflict:
+                            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+
+                        # 删除已存在的
+                        if _exists_long(dest):
                             if not force:
-                                continue
-                            _safe_rmtree(mirror_dest)
-                        _mkdir_long(mirror_root)
-                        _copytree_long(skill_dir, mirror_dest)
+                                return {
+                                    "success": False,
+                                    "detail": f"技能 {slug} 已安装",
+                                    "detail_key": "skills.clawhub.errors.skillAlreadyInstalled",
+                                }
+                            _safe_rmtree(dest)
 
-                    # ClawHub 登记名必须与磁盘目录名（slug）一致：多个包常共用 SKILL.md
-                    # frontmatter name（如都叫 weather），若按 parsed name 登记会互相覆盖
-                    # local_skills / installed_plugins，导致广场 origin 错绑。
-                    # 展示名仍用市场 display_name（或 SKILL.md name）承载。
-                    parsed_name = str(meta.get("name") or "").strip()
-                    stem = md.stem if md else ""
-                    skill_name = slug
-                    if display_name:
-                        resolved_display_name = display_name
-                    elif parsed_name and parsed_name != stem:
-                        resolved_display_name = parsed_name
-                    else:
-                        resolved_display_name = slug
+                        # 复制到 skills 目录
+                        _copytree_long(skill_dir, dest)
+                        for mirror_root in self._get_mirror_skills_dirs():
+                            mirror_dest = _safe_child_path(mirror_root, slug, "skill")
+                            if _exists_long(mirror_dest):
+                                if not force:
+                                    continue
+                                _safe_rmtree(mirror_dest)
+                            _mkdir_long(mirror_root)
+                            _copytree_long(skill_dir, mirror_dest)
 
-                    self._add_local_skill(
-                        {
-                            "name": skill_name,
-                            "display_name": resolved_display_name,
-                            "origin": (
-                                f"clawhub:{owner_handle}/{slug}"
-                                if owner_handle
-                                else f"clawhub:{slug}"
-                            ),
-                            "source": "clawhub",
-                            "installed_at": datetime.now(timezone.utc).isoformat(),
+                        # ClawHub 登记名必须与磁盘目录名（slug）一致：多个包常共用 SKILL.md
+                        # frontmatter name（如都叫 weather），若按 parsed name 登记会互相覆盖
+                        # local_skills / installed_plugins，导致广场 origin 错绑。
+                        # 展示名仍用市场 display_name（或 SKILL.md name）承载。
+                        parsed_name = str(meta.get("name") or "").strip()
+                        stem = md.stem if md else ""
+                        skill_name = slug
+                        if display_name:
+                            resolved_display_name = display_name
+                        elif parsed_name and parsed_name != stem:
+                            resolved_display_name = parsed_name
+                        else:
+                            resolved_display_name = slug
+
+                        with self.state_transaction():
+                            self._add_local_skill(
+                                {
+                                    "name": skill_name,
+                                    "display_name": resolved_display_name,
+                                    "origin": (
+                                        f"clawhub:{owner_handle}/{slug}"
+                                        if owner_handle
+                                        else f"clawhub:{slug}"
+                                    ),
+                                    "source": "clawhub",
+                                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                                }
+                            )
+                            self._add_installed_plugin(
+                                {
+                                    "name": skill_name,
+                                    "display_name": resolved_display_name,
+                                    "marketplace": "clawhub",
+                                    "version": meta.get("version", ""),
+                                    "commit": "",
+                                    "source": "clawhub",
+                                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                                }
+                            )
+                        self._refresh_agent_data_indexes()
+                        _safe_rmtree(skill_dir)
+                        return {
+                            "success": True,
+                            "skill": {
+                                "name": skill_name,
+                                "display_name": resolved_display_name,
+                                "source": "clawhub",
+                            },
                         }
-                    )
-                    self._add_installed_plugin(
-                        {
-                            "name": skill_name,
-                            "display_name": resolved_display_name,
-                            "marketplace": "clawhub",
-                            "version": meta.get("version", ""),
-                            "commit": "",
-                            "source": "clawhub",
-                            "installed_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                    )
-                    self._refresh_agent_data_indexes()
-                    _safe_rmtree(skill_dir)
-                    return {
-                        "success": True,
-                        "skill": {
-                            "name": skill_name,
-                            "display_name": resolved_display_name,
-                            "source": "clawhub",
-                        },
-                    }
+
+                return await asyncio.to_thread(_extract_and_install_clawhub)
 
         except SkillRpcError as exc:
             return {"success": False, "detail": str(exc), "code": exc.code}
@@ -4222,7 +4293,7 @@ class SkillManager:
                 )
 
             _write_text_long(skill_file, content)
-            self._refresh_agent_data_indexes()
+            await self._refresh_agent_data_indexes_async()
             return {"success": True, "path": str(target_dir)}
         except Exception as exc:
             logger.error("Team Skills Hub init 失败: %s", exc)
@@ -4775,23 +4846,26 @@ class SkillManager:
 
             with tempfile.TemporaryDirectory(prefix="jiuwenswarm_team_skills_hub_") as tmpdir:
                 tmp_path = Path(tmpdir)
-                self._safe_extract_zip_bytes_to_dir(artifact_bytes, tmp_path)
 
-                skill_dir = self._locate_skill_dir(tmp_path)
-                if skill_dir is None:
-                    raise SkillRpcError(
-                        ERROR_SKILL_INVALID_PACKAGE,
-                        "下载内容不完整，未找到 SKILL.md",
-                    )
+                def _extract_and_detect_pack() -> tuple[Path, bool]:
+                    self._safe_extract_zip_bytes_to_dir(artifact_bytes, tmp_path)
+                    located = self._locate_skill_dir(tmp_path)
+                    if located is None:
+                        raise SkillRpcError(
+                            ERROR_SKILL_INVALID_PACKAGE,
+                            "下载内容不完整，未找到 SKILL.md",
+                        )
+                    from jiuwenswarm.server.runtime.skill.skillpack_lock import has_skillpack_wrapper_tag
 
-                from jiuwenswarm.server.runtime.skill.skillpack_lock import has_skillpack_wrapper_tag
+                    detected = is_skillpack(located) or _exists_long(located / "skillpack.lock.json")
+                    if not detected:
+                        detected = (
+                            has_skillpack_wrapper_tag(tmp_path)
+                            or artifact_data.get("plugin_type") == "skillpack"
+                        )
+                    return located, detected
 
-                pack_detected = is_skillpack(skill_dir) or _exists_long(skill_dir / "skillpack.lock.json")
-                if not pack_detected:
-                    pack_detected = (
-                        has_skillpack_wrapper_tag(tmp_path)
-                        or artifact_data.get("plugin_type") == "skillpack"
-                    )
+                skill_dir, pack_detected = await asyncio.to_thread(_extract_and_detect_pack)
                 if pack_detected:
                     if not skillpack_productization_enabled():
                         raise SkillRpcError(ERROR_SKILL_OPERATION_UNSUPPORTED, "SkillPack 安装尚未启用")
@@ -4828,67 +4902,116 @@ class SkillManager:
                     if use_custom_output
                     else self._skills_dir
                 )
-                with inventory_mutex(install_root):
-                    self.reload_state()
-                    _mkdir_long(install_root)
-                    dest = install_root / skill_name
 
-                    if _exists_long(dest):
-                        # 即使 force=true 也不得覆盖同名本地 Skill
-                        installed_same = get_installed_asset_id(dest) == asset_id
-                        if installed_same:
-                            try:
-                                installed_version = get_current_version(dest) or ""
-                            except SkillArchiveError:
-                                installed_version = ""
-                            if installed_version == product_version:
-                                return {
-                                    "success": True,
-                                    "skill": {
-                                        "name": skill_name,
-                                        "source": "teamskillshub",
-                                        "asset_id": asset_id,
-                                        "path": str(dest),
-                                    },
-                                }
-                            # 同一资产的新版本：不覆盖落盘，明确告知版本差
-                            # 并引导先卸载，替代原先"下载完也不装还报成功"。
-                            version_note = (
-                                f"本地版本 v{installed_version}"
-                                if installed_version
-                                else "本地版本未知"
-                            )
+                def _commit_install() -> dict[str, Any]:
+                    with inventory_mutex(install_root):
+                        self.reload_state()
+                        conflict = builtin_catalog_name_conflict(install_root, skill_name)
+                        if conflict:
+                            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
+                        _mkdir_long(install_root)
+                        dest = install_root / skill_name
+
+                        if _exists_long(dest):
+                            # 即使 force=true 也不得覆盖同名本地 Skill
+                            installed_same = get_installed_asset_id(dest) == asset_id
+                            if installed_same:
+                                try:
+                                    installed_version = get_current_version(dest) or ""
+                                except SkillArchiveError:
+                                    installed_version = ""
+                                if installed_version == product_version:
+                                    return {
+                                        "success": True,
+                                        "skill": {
+                                            "name": skill_name,
+                                            "source": "teamskillshub",
+                                            "asset_id": asset_id,
+                                            "path": str(dest),
+                                        },
+                                    }
+                                # 同一资产的新版本：不覆盖落盘，明确告知版本差
+                                # 并引导先卸载，替代原先"下载完也不装还报成功"。
+                                version_note = (
+                                    f"本地版本 v{installed_version}"
+                                    if installed_version
+                                    else "本地版本未知"
+                                )
+                                raise SkillRpcError(
+                                    ERROR_SKILL_NAME_CONFLICT,
+                                    f"本地已安装同名 Skill: {skill_name}（{version_note}，"
+                                    f"市场版本 v{product_version}），请先卸载后重新安装以升级",
+                                )
                             raise SkillRpcError(
                                 ERROR_SKILL_NAME_CONFLICT,
-                                f"本地已安装同名 Skill: {skill_name}（{version_note}，"
-                                f"市场版本 v{product_version}），请先卸载后重新安装以升级",
+                                f"本地已存在同名 Skill: {skill_name}",
                             )
-                        raise SkillRpcError(
-                            ERROR_SKILL_NAME_CONFLICT,
-                            f"本地已存在同名 Skill: {skill_name}",
+                        # force 仅保留兼容字段，本期禁止用于删除覆盖
+                        _ = force
+
+                        self._install_teamskills_hub_first_copy(
+                            skill_dir=skill_dir,
+                            dest=dest,
+                            asset_id=asset_id,
+                            product_version=product_version,
                         )
-                    # force 仅保留兼容字段，本期禁止用于删除覆盖
-                    _ = force
 
-                    self._install_teamskills_hub_first_copy(
-                        skill_dir=skill_dir,
-                        dest=dest,
-                        asset_id=asset_id,
-                        product_version=product_version,
-                    )
+                        from jiuwenswarm.server.runtime.skill.archive_store import atomic_write_json
+                        from jiuwenswarm.server.runtime.skill.skillpack_install import PROVENANCE_PATH
 
-                    from jiuwenswarm.server.runtime.skill.archive_store import atomic_write_json
-                    from jiuwenswarm.server.runtime.skill.skillpack_install import PROVENANCE_PATH
+                        atomic_write_json(dest / PROVENANCE_PATH, {
+                            "hub_url": base_url.rstrip("/"), "asset_id": asset_id,
+                            "version": product_version, "artifact_sha256": checksum_sha256,
+                            "content_sha256": compute_content_checksum(dest), "kind": "skill",
+                        })
 
-                    atomic_write_json(dest / PROVENANCE_PATH, {
-                        "hub_url": base_url.rstrip("/"), "asset_id": asset_id,
-                        "version": product_version, "artifact_sha256": checksum_sha256,
-                        "content_sha256": compute_content_checksum(dest), "kind": "skill",
-                    })
+                        resolved_display_name = requested_display_name or skill_name
 
-                    resolved_display_name = requested_display_name or skill_name
+                        if use_custom_output:
+                            return {
+                                "success": True,
+                                "skill": {
+                                    "name": skill_name,
+                                    "display_name": resolved_display_name,
+                                    "source": "teamskillshub",
+                                    "asset_id": asset_id,
+                                    "path": str(dest),
+                                },
+                            }
 
-                    if use_custom_output:
+                        for mirror_root in self._get_mirror_skills_dirs():
+                            mirror_dest = mirror_root / skill_name
+                            if _exists_long(mirror_dest):
+                                continue
+                            _mkdir_long(mirror_root)
+                            _copytree_long(
+                                skill_dir,
+                                mirror_dest,
+                                ignore=shutil.ignore_patterns(ARCHIVE_DIRNAME),
+                            )
+
+                        installed_at = datetime.now(timezone.utc).isoformat()
+                        with self.state_transaction():
+                            self._add_local_skill(
+                                {
+                                    "name": skill_name,
+                                    "display_name": resolved_display_name,
+                                    "origin": f"teamskillshub:{asset_id}",
+                                    "source": "teamskillshub",
+                                    "installed_at": installed_at,
+                                }
+                            )
+                            self._add_installed_plugin(
+                                {
+                                    "name": skill_name,
+                                    "display_name": resolved_display_name,
+                                    "marketplace": "teamskillshub",
+                                    "commit": "",
+                                    "source": "teamskillshub",
+                                    "installed_at": installed_at,
+                                }
+                            )
+                        self._refresh_agent_data_indexes()
                         return {
                             "success": True,
                             "skill": {
@@ -4900,48 +5023,7 @@ class SkillManager:
                             },
                         }
 
-                    for mirror_root in self._get_mirror_skills_dirs():
-                        mirror_dest = mirror_root / skill_name
-                        if _exists_long(mirror_dest):
-                            continue
-                        _mkdir_long(mirror_root)
-                        _copytree_long(
-                            skill_dir,
-                            mirror_dest,
-                            ignore=shutil.ignore_patterns(ARCHIVE_DIRNAME),
-                        )
-
-                    installed_at = datetime.now(timezone.utc).isoformat()
-                    self._add_local_skill(
-                        {
-                            "name": skill_name,
-                            "display_name": resolved_display_name,
-                            "origin": f"teamskillshub:{asset_id}",
-                            "source": "teamskillshub",
-                            "installed_at": installed_at,
-                        }
-                    )
-                    self._add_installed_plugin(
-                        {
-                            "name": skill_name,
-                            "display_name": resolved_display_name,
-                            "marketplace": "teamskillshub",
-                            "commit": "",
-                            "source": "teamskillshub",
-                            "installed_at": installed_at,
-                        }
-                    )
-                    self._refresh_agent_data_indexes()
-                    return {
-                        "success": True,
-                        "skill": {
-                            "name": skill_name,
-                            "display_name": resolved_display_name,
-                            "source": "teamskillshub",
-                            "asset_id": asset_id,
-                            "path": str(dest),
-                        },
-                    }
+                return await asyncio.to_thread(_commit_install)
         except SkillPackValidationError as exc:
             return _skillpack_validation_result(exc)
         except InventoryLockTimeout:
@@ -4982,25 +5064,26 @@ class SkillManager:
         """Register a transaction without hiding index generation failures."""
         from jiuwenswarm.server.runtime.skill.archive_store import atomic_write_json
 
-        self.reload_state()
-        new_names = {record["name"] for record in records if record["action"] == "download"}
-        local = [item for item in self._state.get("local_skills", []) if item.get("name") not in new_names]
-        plugins = [item for item in self._state.get("installed_plugins", []) if item.get("name") not in new_names]
-        for record in records:
-            if record["action"] != "download":
-                continue
-            local.append({
-                "name": record["name"], "source": "teamskillshub",
-                "origin": f"teamskillshub:{record['asset_id']}",
-                "installed_at": datetime.now(timezone.utc).isoformat(),
-            })
-            plugins.append({
-                "name": record["name"], "source": "teamskillshub",
-                "marketplace": "teamskillshub", "commit": "", "enabled": True,
-            })
-        self._state["local_skills"] = local
-        self._state["installed_plugins"] = plugins
-        atomic_write_json(self._state_file, self._state)
+        with _get_local_state_lock(self._state_file):
+            self.reload_state()
+            new_names = {record["name"] for record in records if record["action"] == "download"}
+            local = [item for item in self._state.get("local_skills", []) if item.get("name") not in new_names]
+            plugins = [item for item in self._state.get("installed_plugins", []) if item.get("name") not in new_names]
+            for record in records:
+                if record["action"] != "download":
+                    continue
+                local.append({
+                    "name": record["name"], "source": "teamskillshub",
+                    "origin": f"teamskillshub:{record['asset_id']}",
+                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                })
+                plugins.append({
+                    "name": record["name"], "source": "teamskillshub",
+                    "marketplace": "teamskillshub", "commit": "", "enabled": True,
+                })
+            self._state["local_skills"] = local
+            self._state["installed_plugins"] = plugins
+            atomic_write_json(self._state_file, self._state)
         self._generate_agent_data_for_workspace(self._agent_root)
 
     async def handle_skills_team_skills_hub_publish(self, params: dict) -> dict:
@@ -5448,6 +5531,9 @@ class SkillManager:
         """Serialize the worker's inventory write with Pack install/recovery."""
         with inventory_mutex(self._skills_dir):
             self.reload_state()
+            conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
+            if conflict:
+                return {"ok": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
             if _exists_long(dest):
                 if not force:
@@ -5510,8 +5596,27 @@ class SkillManager:
     @inventory_mutation
     @_state_transactional
     def _handle_enterprise_skills_uninstall(self, params: dict) -> dict:
-        raw_name = str(params.get("name") or "")
-        raw_origin = str(params.get("origin") or "").strip() or None
+        name_raw = params.get("name")
+        # name=[] / 非字符串曾被 str(...) 或 Gateway 编成 "%5B%5D"，校验失败应在门口拒绝（#169）。
+        if name_raw is not None and not isinstance(name_raw, str):
+            return {
+                "success": False,
+                "error_code": "invalid_params",
+                "error_message": "name must be a string",
+                "detail": "name must be a string",
+            }
+        # origin={} 等假值非字符串曾被 `or ""` 当成缺省，退化成按 name 误删；
+        # 与 handle_skills_web_uninstall 对齐，类型非法直接拒绝。
+        origin_raw = params.get("origin")
+        if origin_raw is not None and not isinstance(origin_raw, str):
+            return {
+                "success": False,
+                "error_code": "invalid_params",
+                "error_message": "origin must be a string",
+                "detail": "origin must be a string",
+            }
+        raw_name = str(name_raw or "").strip()
+        raw_origin = str(origin_raw or "").strip() or None
         installation = (
             self._find_skill_installation(name=raw_name, origin=raw_origin)
             if raw_name
@@ -5581,8 +5686,24 @@ class SkillManager:
 
     def _uninstall_skill_body(self, params: dict) -> dict:
         raw_name = params.get("name", "")
-        if not raw_name:
+        # 先类型后判空：name=[] 等假值非字符串不得落成「缺少参数」。
+        if raw_name is not None and raw_name != "" and not isinstance(raw_name, str):
+            return {
+                "success": False,
+                "error_code": "invalid_params",
+                "error_message": "name must be a string",
+                "detail": "name must be a string",
+            }
+        if not isinstance(raw_name, str) or not raw_name.strip():
             return {"success": False, "detail": "缺少参数: name"}
+        origin_raw = params.get("origin")
+        if origin_raw is not None and not isinstance(origin_raw, str):
+            return {
+                "success": False,
+                "error_code": "invalid_params",
+                "error_message": "origin must be a string",
+                "detail": "origin must be a string",
+            }
         try:
             name = _safe_path_name(raw_name, "skill")
         except ValueError as exc:
@@ -5649,7 +5770,7 @@ class SkillManager:
             if _is_dir_long(mirror_dest):
                 _safe_rmtree(mirror_dest)
 
-        origin = str(params.get("origin") or "").strip() or None
+        origin = str(origin_raw or "").strip() or None
         self._remove_installed_plugin(str(name or raw_name), origin=origin)
         self._remove_local_skill(str(name or raw_name), origin=origin)
         # 卸载时一并清掉该 skill 的 enabled 配置，避免重装同名 skill 时沿用旧的禁用状态。
@@ -5744,22 +5865,29 @@ class SkillManager:
             return {"success": False, "detail": f"未找到技能 {member_name} 的本地备份"}
 
         dest = pack_dir / member_name if is_skillpack(pack_dir) else container_members_root(pack_dir) / member_name
-        try:
-            if _exists_long(dest):
-                _safe_rmtree(dest)
-            _copytree_long(backup_src, dest)
-        except OSError as exc:
-            logger.warning(
-                "[SkillPack] member restore failed: member=%s pack=%s error=%s",
-                member_name,
-                pack_name,
-                exc,
-            )
-            return {"success": False, "detail": f"恢复失败: {exc}"}
 
-        # 恢复后自动登记（若未登记），使「我的技能」立即可见。
-        self._register_unmanaged_local_skills()
-        self._refresh_agent_data_indexes()
+        def _restore_member_and_refresh() -> dict[str, Any] | None:
+            try:
+                if _exists_long(dest):
+                    _safe_rmtree(dest)
+                _copytree_long(backup_src, dest)
+            except OSError as exc:
+                logger.warning(
+                    "[SkillPack] member restore failed: member=%s pack=%s error=%s",
+                    member_name,
+                    pack_name,
+                    exc,
+                )
+                return {"success": False, "detail": f"恢复失败: {exc}"}
+
+            # 恢复后自动登记（若未登记），使「我的技能」立即可见。
+            self._register_unmanaged_local_skills()
+            self._refresh_agent_data_indexes()
+            return None
+
+        failure = await asyncio.to_thread(_restore_member_and_refresh)
+        if failure is not None:
+            return failure
         logger.info(
             "[SkillPack] member restored: member=%s pack=%s",
             member_name,
@@ -5818,9 +5946,15 @@ class SkillManager:
                 logger.error("remote archive import failed: %s", exc)
                 return {"success": False, "detail": str(exc)[:500]}
 
-        return self._import_local_from_path(
-            Path(path_str).expanduser(), force=force, origin=path_str
-        )
+        try:
+            return await asyncio.to_thread(
+                self._import_local_from_path,
+                Path(path_str).expanduser(),
+                force=force,
+                origin=path_str,
+            )
+        except InventoryLockTimeout:
+            return _inventory_busy_result()
 
     async def _import_local_from_download_token(
         self,
@@ -5883,21 +6017,28 @@ class SkillManager:
                     ) from exc
             if not self._is_skill_package_file(src):
                 raise SkillRpcError(ERROR_SKILL_DOWNLOAD_TOKEN_INVALID, "令牌文件不是可识别的 .skill 或 Skill zip 包")
+
+            def _extract_and_install_token() -> dict[str, Any]:
+                try:
+                    skill_dir = self._extract_skill_package_file(src, tmp_path)
+                except SkillRpcError:
+                    raise
+                except Exception as exc:
+                    logger.warning("[SkillManager] token package extract failed: %s", exc)
+                    raise SkillRpcError(
+                        ERROR_SKILL_INVALID_PACKAGE,
+                        f"无法解包 Skill 文件: {exc}",
+                    ) from exc
+                return self._install_imported_skill_dir(
+                    skill_dir,
+                    force=force,
+                    origin=f"download_token:{src.name}",
+                )
+
             try:
-                skill_dir = self._extract_skill_package_file(src, tmp_path)
-            except SkillRpcError:
-                raise
-            except Exception as exc:
-                logger.warning("[SkillManager] token package extract failed: %s", exc)
-                raise SkillRpcError(
-                    ERROR_SKILL_INVALID_PACKAGE,
-                    f"无法解包 Skill 文件: {exc}",
-                ) from exc
-            return self._install_imported_skill_dir(
-                skill_dir,
-                force=force,
-                origin=f"download_token:{src.name}",
-            )
+                return await asyncio.to_thread(_extract_and_install_token)
+            except InventoryLockTimeout:
+                return _inventory_busy_result()
 
     @staticmethod
     def _is_skill_package_file(path: Path) -> bool:
@@ -5919,6 +6060,8 @@ class SkillManager:
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_PACKAGE,
                 "不是有效的 Skill zip/.skill 包",
+                detail_key="skills.errors.uploadUnpackFailed",
+                detail_params={"error": str(exc)},
             ) from exc
         except SkillRpcError:
             raise
@@ -5928,7 +6071,11 @@ class SkillManager:
             path_related = "路径" in msg or "path" in lower
             zip_or_link = "zip" in lower or "symlink" in lower
             if path_related or zip_or_link:
-                raise SkillRpcError(ERROR_SKILL_UNSAFE_PATH, msg) from exc
+                raise SkillRpcError(
+                    ERROR_SKILL_UNSAFE_PATH,
+                    msg,
+                    detail_key="skills.errors.uploadUnsafePath",
+                ) from exc
             raise
 
         skill_dir = self._locate_skill_dir(dest_dir)
@@ -5936,6 +6083,7 @@ class SkillManager:
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_PACKAGE,
                 "包内未找到 SKILL.md，不是有效 Skill 包",
+                detail_key="skills.errors.uploadMissingSkillMd",
             )
         self._assert_skill_package_safe(skill_dir)
         return skill_dir
@@ -5949,7 +6097,11 @@ class SkillManager:
         path_str = str(params.get("path") or "").strip()
         overwrite = self._parse_overwrite(params.get("overwrite", False))
         if not path_str:
-            raise SkillRpcError(ERROR_SKILL_INVALID_PACKAGE, "缺少上传文件 path")
+            raise SkillRpcError(
+                ERROR_SKILL_INVALID_PACKAGE,
+                "缺少上传文件路径",
+                detail_key="skills.errors.uploadMissingPath",
+            )
 
         src = Path(path_str)
         try:
@@ -5958,21 +6110,29 @@ class SkillManager:
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_PACKAGE,
                 f"上传文件不存在: {path_str}",
+                detail_key="skills.errors.uploadFileMissing",
+                detail_params={"path": path_str},
             ) from exc
 
         try:
             if not src.is_file():
-                raise SkillRpcError(ERROR_SKILL_INVALID_PACKAGE, "上传内容不是文件")
+                raise SkillRpcError(
+                    ERROR_SKILL_INVALID_PACKAGE,
+                    "上传内容不是文件",
+                    detail_key="skills.errors.uploadMustBeFile",
+                )
             name_lower = src.name.lower()
             if name_lower.endswith(".skill") or name_lower.endswith(".skill.zip"):
                 raise SkillRpcError(
                     ERROR_SKILL_INVALID_PACKAGE,
                     "仅接受 .zip 文件",
+                    detail_key="skills.errors.uploadSkillZipRejected",
                 )
             if not name_lower.endswith(".zip"):
                 raise SkillRpcError(
                     ERROR_SKILL_INVALID_PACKAGE,
                     "仅接受 .zip 文件",
+                    detail_key="skills.errors.uploadZipOnly",
                 )
 
             size = src.stat().st_size
@@ -5980,16 +6140,27 @@ class SkillManager:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"上传包超过限制（{SKILL_ZIP_MAX_UPLOAD_BYTES} 字节）",
+                    detail_key="skills.errors.skillPackageTooLarge",
+                    detail_params={
+                        "sizeMB": format_size_mb(size),
+                        "limitMB": format_size_mb(SKILL_ZIP_MAX_UPLOAD_BYTES),
+                    },
                 )
 
-            with tempfile.TemporaryDirectory(prefix="jiuwenswarm_import_upload_") as tmpdir:
-                skill_dir = self._extract_skill_package_file(src, Path(tmpdir))
-                result = self._install_imported_skill_dir(
-                    skill_dir,
-                    force=overwrite,
-                    origin="file-api:upload",
-                    conflict_code=ERROR_SKILL_ALREADY_EXISTS,
-                )
+            def _extract_and_install() -> dict[str, Any]:
+                with tempfile.TemporaryDirectory(prefix="jiuwenswarm_import_upload_") as tmpdir:
+                    skill_dir = self._extract_skill_package_file(src, Path(tmpdir))
+                    return self._install_imported_skill_dir(
+                        skill_dir,
+                        force=overwrite,
+                        origin="file-api:upload",
+                        conflict_code=ERROR_SKILL_ALREADY_EXISTS,
+                    )
+
+            result = await asyncio.to_thread(_extract_and_install)
+        except InventoryLockTimeout:
+            # 技能目录锁超时：保留上传文件并返回结构化忙碌错误，允许用户重试。
+            return _inventory_busy_result()
         except SkillRpcError as exc:
             # 同名冲突时保留上传文件，等待前端覆盖确认后的二次导入。
             if exc.code not in (
@@ -6330,12 +6501,15 @@ class SkillManager:
                 origin="file-api:create-from-knowledge",
             )
         else:
-            installed = self._install_imported_skill_dir(
-                skill_dir,
-                force=False,
-                origin="file-api:create-from-knowledge",
-                conflict_code=ERROR_SKILL_ALREADY_EXISTS,
-            )
+            try:
+                installed = self._install_imported_skill_dir(
+                    skill_dir,
+                    force=False,
+                    origin="file-api:create-from-knowledge",
+                    conflict_code=ERROR_SKILL_ALREADY_EXISTS,
+                )
+            except InventoryLockTimeout:
+                return _inventory_busy_result()
         if not installed.get("success"):
             return installed
         skill = dict(installed.get("skill") or {})
@@ -6412,17 +6586,8 @@ class SkillManager:
 
     @staticmethod
     def _parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-        """解析原始 frontmatter，不填充展示默认值。"""
-        match = _SKILL_FRONTMATTER_RE.match(text)
-        if not match:
-            raise ValueError("SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）")
-        try:
-            metadata = yaml.safe_load(match.group(1))
-        except (yaml.YAMLError, RecursionError) as exc:
-            raise ValueError("SKILL.md frontmatter YAML 无效") from exc
-        if not isinstance(metadata, dict):
-            raise ValueError("SKILL.md frontmatter 必须是 YAML 对象")
-        return metadata, match.group(2).strip()
+        """解析原始 frontmatter，不填充展示默认值（委托公开模块函数）。"""
+        return parse_skill_frontmatter(text)
 
     @staticmethod
     def _validate_skill_metadata(path: Path) -> dict[str, Any]:
@@ -6430,23 +6595,35 @@ class SkillManager:
         try:
             metadata, _ = SkillManager._parse_skill_frontmatter(_read_text_long(path))
         except (OSError, ValueError) as exc:
-            raise SkillRpcError(ERROR_SKILL_INVALID_METADATA, str(exc)) from exc
+            raise SkillRpcError(
+                ERROR_SKILL_INVALID_METADATA,
+                str(exc),
+                detail_key="skills.errors.invalidMetadata",
+                detail_params={"error": str(exc)},
+            ) from exc
         name = metadata.get("name")
         if not isinstance(name, str) or not name.strip():
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_METADATA,
                 "SKILL.md YAML 须明确包含非空字符串 name",
+                detail_key="skills.errors.invalidMetadataName",
             )
         description = metadata.get("description")
         if not isinstance(description, str) or not description.strip():
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_METADATA,
                 "SKILL.md YAML 须明确包含非空字符串 description",
+                detail_key="skills.errors.invalidMetadataDescription",
             )
         try:
             metadata["name"] = _validate_skill_name(name.strip())
         except ValueError as exc:
-            raise SkillRpcError(ERROR_SKILL_INVALID_METADATA, str(exc)) from exc
+            raise SkillRpcError(
+                ERROR_SKILL_INVALID_METADATA,
+                str(exc),
+                detail_key="skills.errors.invalidMetadata",
+                detail_params={"error": str(exc)},
+            ) from exc
         metadata["description"] = description.strip()
         return metadata
 
@@ -6461,18 +6638,27 @@ class SkillManager:
             raise SkillRpcError(
                 ERROR_SKILL_RESERVED_PATH,
                 "Skill 包不得包含根级 .archive/",
+                detail_key="skills.errors.reservedArchivePath",
             )
         md = skill_dir / "SKILL.md"
         if not _is_file_long(md):
             # locate 可能找到子目录
             found = self._try_find_skill_file(skill_dir)
             if found is None:
-                raise SkillRpcError(ERROR_SKILL_INVALID_PACKAGE, "缺少 SKILL.md")
+                raise SkillRpcError(
+                    ERROR_SKILL_INVALID_PACKAGE,
+                    "缺少 SKILL.md",
+                    detail_key="skills.errors.uploadMissingSkillMd",
+                )
             md = found
         declared = self._validate_skill_metadata(md)
         meta = self._parse_skill_md(md)
         if meta is None:
-            raise SkillRpcError(ERROR_SKILL_INVALID_METADATA, "无法解析 SKILL.md")
+            raise SkillRpcError(
+                ERROR_SKILL_INVALID_METADATA,
+                "无法解析 SKILL.md",
+                detail_key="skills.errors.invalidMetadataUnparsable",
+            )
         if str(meta.get("kind") or "").strip().casefold() == "skillpack":
             if not allow_skillpack:
                 raise SkillRpcError(
@@ -6482,7 +6668,12 @@ class SkillManager:
             try:
                 load_skillpack(skill_dir)
             except SkillPackValidationError as exc:
-                raise SkillRpcError(ERROR_SKILL_INVALID_METADATA, str(exc)) from exc
+                raise SkillRpcError(
+                    ERROR_SKILL_INVALID_METADATA,
+                    str(exc),
+                    detail_key="skills.errors.invalidMetadata",
+                    detail_params={"error": str(exc)},
+                ) from exc
         meta["name"] = declared["name"]
         meta["description"] = declared["description"]
         return meta
@@ -6497,7 +6688,9 @@ class SkillManager:
         allow_skillpack: bool = False,
     ) -> dict[str, Any]:
         """把已校验的 Skill 目录安装到 workspace，并返回约定的 skill 字段."""
-        with inventory_mutex(self._skills_dir):
+        with inventory_mutex(self._skills_dir).acquire(
+            timeout=_SKILL_IMPORT_LOCK_TIMEOUT_SECONDS,
+        ):
             self.reload_state()
             return self._install_imported_skill_dir_locked(
                 src, force=force, origin=origin,
@@ -6519,6 +6712,9 @@ class SkillManager:
         )
         skill_name = meta["name"]
 
+        conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
+        if conflict:
+            raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
         dest = _safe_child_path(self._skills_dir, skill_name, "skill")
         existing = _exists_long(dest)
         preserved_source = "local"
@@ -6534,11 +6730,15 @@ class SkillManager:
                     raise SkillRpcError(
                         ERROR_SKILL_NAME_CONFLICT,
                         f"skill `{skill_name}` is prebuilt and cannot be overwritten",
+                        detail_key="skills.errors.prebuiltReadOnly",
+                        detail_params={"name": skill_name},
                     )
                 if existing_type == "builtin":
                     raise SkillRpcError(
                         ERROR_SKILL_BUILTIN_READ_ONLY,
                         f"内置 Skill 不可覆盖: {skill_name}",
+                        detail_key="skills.errors.builtinReadOnly",
+                        detail_params={"name": skill_name},
                     )
 
         if existing:
@@ -6546,11 +6746,15 @@ class SkillManager:
                 raise SkillRpcError(
                     ERROR_SKILL_BUILTIN_READ_ONLY,
                     f"内置 Skill 不可覆盖: {skill_name}",
+                    detail_key="skills.errors.builtinReadOnly",
+                    detail_params={"name": skill_name},
                 )
             if not force:
                 raise SkillRpcError(
                     conflict_code or ERROR_SKILL_IMPORT_OVERWRITE_REQUIRED,
                     f"skill {skill_name} 已存在，需确认覆盖",
+                    detail_key="skills.errors.importOverwriteRequired",
+                    detail_params={"name": skill_name},
                 )
             preserved_source = self._resolve_display_source_for_import(skill_name)
             try:
@@ -6625,18 +6829,27 @@ class SkillManager:
             # 清掉同名 local_skills，避免与安装账本双口径残留。
             self._remove_local_skill(skill_name)
         else:
-            record = {
-                "name": skill_name,
-                "origin": origin,
-                "source": (
-                    existing_record.get("source")
-                    if isinstance(existing_record, dict) and existing_record.get("source")
-                    else preserved_source
-                ),
-            }
-            if isinstance(existing_record, dict) and existing_record.get("display_name"):
-                record["display_name"] = existing_record.get("display_name")
-            self._add_local_skill(record)
+            with self.state_transaction():
+                existing_record = next(
+                    (
+                        s
+                        for s in self._state.get("local_skills", [])
+                        if isinstance(s, dict) and s.get("name") == skill_name
+                    ),
+                    None,
+                )
+                record = {
+                    "name": skill_name,
+                    "origin": origin,
+                    "source": (
+                        existing_record.get("source")
+                        if isinstance(existing_record, dict) and existing_record.get("source")
+                        else preserved_source
+                    ),
+                }
+                if isinstance(existing_record, dict) and existing_record.get("display_name"):
+                    record["display_name"] = existing_record.get("display_name")
+                self._add_local_skill(record)
         self._refresh_agent_data_indexes()
 
         skill_type = detect_skill_type(dest)
@@ -6908,6 +7121,9 @@ class SkillManager:
                     "暂不支持导入 SkillPack",
                 )
             description = meta["description"].strip()
+            conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
+            if conflict:
+                raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
             if _exists_long(dest):
                 if self._is_builtin_skill(skill_name, self._get_installed_plugins(), dest):
@@ -7057,22 +7273,28 @@ class SkillManager:
                     raise RuntimeError("下载文件校验失败（SHA256 不匹配）")
             return body
 
-        artifact_bytes = _download_with_requests()
+        def _run_remote_import() -> dict[str, Any]:
+            artifact_bytes = _download_with_requests()
 
-        with tempfile.TemporaryDirectory(prefix="jiuwenswarm_import_local_") as tmpdir:
-            tmp_path = Path(tmpdir)
-            logger.info("[SkillManager] remote import extracting: url=%s tmpdir=%s", download_url, tmp_path)
-            self._extract_archive_bytes_to_dir(artifact_bytes, tmp_path)
-            skill_dir = self._locate_skill_dir(tmp_path)
-            if skill_dir is None:
-                return {"success": False, "detail": "下载内容不完整，未找到 SKILL.md"}
-            logger.info("[SkillManager] remote import extracted: url=%s skill_dir=%s", download_url, skill_dir)
-            return self._import_local_from_path(
-                skill_dir,
-                force=force,
-                origin=download_url,
-                source_trusted=True,
-            )
+            with tempfile.TemporaryDirectory(prefix="jiuwenswarm_import_local_") as tmpdir:
+                tmp_path = Path(tmpdir)
+                logger.info("[SkillManager] remote import extracting: url=%s tmpdir=%s", download_url, tmp_path)
+                self._extract_archive_bytes_to_dir(artifact_bytes, tmp_path)
+                skill_dir = self._locate_skill_dir(tmp_path)
+                if skill_dir is None:
+                    return {"success": False, "detail": "下载内容不完整，未找到 SKILL.md"}
+                logger.info("[SkillManager] remote import extracted: url=%s skill_dir=%s", download_url, skill_dir)
+                return self._import_local_from_path(
+                    skill_dir,
+                    force=force,
+                    origin=download_url,
+                    source_trusted=True,
+                )
+
+        try:
+            return await asyncio.to_thread(_run_remote_import)
+        except InventoryLockTimeout:
+            return _inventory_busy_result()
 
 
     async def handle_skills_marketplace_add(self, params: dict) -> dict:
@@ -7233,6 +7455,12 @@ class SkillManager:
         if isinstance(obj, date) and not isinstance(obj, datetime):
             return obj.isoformat()
         return obj
+
+    @staticmethod
+    def _read_skill_metadata(path: Path) -> dict | None:
+        from jiuwenswarm.server.runtime.skill.metadata_index import read_metadata
+
+        return read_metadata(path, SkillManager._parse_skill_md_uncached)
 
     @staticmethod
     def _parse_skill_md(path: Path) -> dict | None:
@@ -7487,15 +7715,6 @@ class SkillManager:
                 if meta is not None:
                     results.append(meta)
 
-        # workswarm-builtin 在执行面仍是一个按需读取的目录型 Skill；这里只把
-        # capabilities 下的成员投影到“我的技能”，便于逐项查看和启停，不把它们
-        # 搬回顶层目录，也不改变 Harness 的单入口发现边界。
-        if not is_enterprise():
-            existing_names = {str(item.get("name") or "") for item in results}
-            for meta in self._scan_builtin_catalog_capabilities(language=language):
-                if str(meta.get("name") or "") not in existing_names:
-                    results.append(meta)
-
         # 2) connected MCP skill dirs (only connected MCPs). skill_installer
         # normalizes all MCP skills to the nested shape mcp/skills/<name>/<skill>/,
         # so each child dir here is one skill (no flat-layout special case).
@@ -7512,63 +7731,6 @@ class SkillManager:
 
         return results
 
-    def _builtin_catalog_capabilities_dir(self) -> Path | None:
-        """返回工作区内置目录 Skill 的 capabilities 根目录。"""
-        catalog = self._skills_dir / _BUILTIN_CATALOG_NAME
-        root = catalog.joinpath(*_BUILTIN_CATALOG_CAPABILITIES)
-        try:
-            if catalog.is_symlink() or root.is_symlink() or not _is_dir_long(root):
-                return None
-            if not root.resolve().is_relative_to(catalog.resolve()):
-                return None
-        except (OSError, RuntimeError):
-            return None
-        return root
-
-    def _resolve_builtin_catalog_capability_dir(self, skill_name: str) -> Path | None:
-        """按目录名定位目录 Skill 内的一个内置能力，不回退 frontmatter 别名。"""
-        root = self._builtin_catalog_capabilities_dir()
-        if root is None:
-            return None
-        try:
-            child = _safe_child_path(root, skill_name, "skill")
-            if child.is_symlink() or not _is_dir_long(child):
-                return None
-            if not child.resolve().is_relative_to(root.resolve()):
-                return None
-        except (OSError, RuntimeError, ValueError):
-            return None
-        return child if self._try_find_skill_file(child) is not None else None
-
-    def _scan_builtin_catalog_capabilities(self, *, language: str) -> list[dict[str, Any]]:
-        """把目录 Skill 的成员投影为已安装内置技能卡片。"""
-        root = self._builtin_catalog_capabilities_dir()
-        if root is None:
-            return []
-        results: list[dict[str, Any]] = []
-        for child in sorted(root.iterdir(), key=lambda path: path.name):
-            if child.name.startswith((".", "_")) or child.is_symlink() or not _is_dir_long(child):
-                continue
-            meta = self._scan_one_skill_dir(child, source_default="builtin", language=language)
-            if meta is None:
-                continue
-            meta.update(
-                {
-                    "name": child.name,
-                    "source": "builtin",
-                    "source_type": "builtin",
-                    "is_builtin": True,
-                    "is_builtin_source": True,
-                    "installed": True,
-                    "enabled": self.get_skill_enabled(child.name),
-                    "proprietary": child.name in _load_proprietary_builtin_names(),
-                    "has_evolutions": False,
-                    "catalog_parent": _BUILTIN_CATALOG_NAME,
-                }
-            )
-            results.append(meta)
-        return results
-
     def _scan_one_skill_dir(
         self, child: Path, *, source_default: str = "project", language: str | None = None,
     ) -> dict[str, Any] | None:
@@ -7579,7 +7741,7 @@ class SkillManager:
             if is_container_skillpack(child):
                 return self._build_container_pack_meta(child, source_default)
             return None
-        meta = self._parse_skill_md(md)
+        meta = self._read_skill_metadata(md)
         if meta is None:
             return None
 
@@ -7628,11 +7790,17 @@ class SkillManager:
                 origin = matched_local.get("origin")
                 if isinstance(origin, str) and origin.strip():
                     meta["origin"] = origin.strip()
+            # Hub / ClawHub / 本地导入写入的 display_name 优先于企业源 market 名。
             display_name = matched_local.get("display_name")
             if isinstance(display_name, str) and display_name.strip():
                 meta["display_name"] = display_name.strip()
 
         meta["source"] = source
+        # Display-name priority (standalone-safe):
+        # local_skills/Hub display_name → ledger display_name / market_display_name
+        # → registered slug. Promote before slug fallback so enterprise plaza
+        # titles never briefly collapse to the English package id.
+        self._promote_market_display_name(meta)
         if not str(meta.get("display_name") or "").strip():
             meta["display_name"] = registered_name
         meta["installed"] = True
@@ -7682,6 +7850,8 @@ class SkillManager:
                 return None
             meta["has_evolutions"] = False
         self._apply_skill_display(meta, child, language=language)
+        # skill_display 只在有语言字段时覆盖；若结果仍是 slug，再回填广场名。
+        self._promote_market_display_name(meta)
         # 不在列表中返回 body
         meta.pop("body", None)
         return meta
@@ -7764,7 +7934,7 @@ class SkillManager:
             md = self._try_find_skill_file(child)
             if md is None:
                 continue
-            meta = self._parse_skill_md(md)
+            meta = self._read_skill_metadata(md)
             if meta is None:
                 continue
 
@@ -7827,6 +7997,10 @@ class SkillManager:
                 display_name = str(plugin.get("display_name") or "").strip()
                 if display_name:
                     return display_name
+                # 企业技能源安装把广场中文名落在 market_display_name。
+                market_name = str(plugin.get("market_display_name") or "").strip()
+                if market_name:
+                    return market_name
                 break
         return skill_name
 
@@ -8297,20 +8471,6 @@ class SkillManager:
                 if matched is not None:
                     return matched
 
-        if not is_enterprise():
-            catalog_capability = self._resolve_builtin_catalog_capability_dir(name)
-            if catalog_capability is not None:
-                return catalog_capability, {
-                    "name": name,
-                    "source": "builtin",
-                    "source_type": "builtin",
-                    "display_name": name,
-                    "is_builtin": True,
-                    "is_builtin_source": True,
-                    "proprietary": name in _load_proprietary_builtin_names(),
-                    "installed": True,
-                }
-
         # marketplace 未安装副本（只支持读 workspace 语义，无本地产品版本）
         if _exists_long(self._marketplace_dir):
             for repo_dir in self._marketplace_dir.iterdir():
@@ -8490,44 +8650,73 @@ class SkillManager:
 
         folder_data: dict[str, list[dict[str, str | bool]]] = {}
         seen_paths: dict[str, set[str]] = {}
-        for entry in sorted(agent_root.rglob("*")):
-            if not _is_file_long(entry) or entry.name.startswith("."):
+        walk_root = _long_path(agent_root)
+        for dirpath, dirnames, filenames in os.walk(
+            walk_root,
+            topdown=True,
+            followlinks=False,
+        ):
+            # Prune hidden directories (e.g., .archive, .agent_history, .git)
+            # in place so os.walk never descends into them.
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            if not filenames:
                 continue
-            # Skip files in hidden directories (e.g., .agent_history)
-            if any(part.startswith(".") for part in entry.relative_to(agent_root).parts):
-                continue
-            relative_folder_path = entry.parent.relative_to(agent_root.parent).as_posix()
+            rel_dir = Path(dirpath).relative_to(walk_root)
+            current_dir = agent_root if rel_dir == Path(".") else agent_root / rel_dir
+            relative_folder_path = current_dir.relative_to(agent_root.parent).as_posix()
             folder_key = root_folder_key if relative_folder_path == "." else relative_folder_path
-
-            display_name = SkillManager._normalize_lang_suffix(entry.name)
-            display_path = (
-                f"agent/{relative_folder_path}/{display_name}".replace("/.", "/").replace("//", "/")
-                if relative_folder_path != "."
-                else f"agent/{display_name}"
-            )
-
             seen = seen_paths.setdefault(folder_key, set())
-            if display_path in seen:
-                continue
-            seen.add(display_path)
 
-            folder_data.setdefault(folder_key, []).append(
-                {
-                    "name": display_name,
-                    "path": display_path,
-                    "isMarkdown": entry.suffix.lower() in {".md", ".mdx"},
-                }
-            )
+            for filename in sorted(filenames):
+                if filename.startswith("."):
+                    continue
+                entry = current_dir / filename
+                if not _is_file_long(entry):
+                    continue
+                display_name = SkillManager._normalize_lang_suffix(filename)
+                display_path = (
+                    f"agent/{relative_folder_path}/{display_name}".replace("/.", "/").replace("//", "/")
+                    if relative_folder_path != "."
+                    else f"agent/{display_name}"
+                )
+                if display_path in seen:
+                    continue
+                seen.add(display_path)
+
+                folder_data.setdefault(folder_key, []).append(
+                    {
+                        "name": display_name,
+                        "path": display_path,
+                        "isMarkdown": entry.suffix.lower() in {".md", ".mdx"},
+                    }
+                )
 
         sorted_folder_data = {
             folder_key: sorted(files, key=lambda item: item["path"])
             for folder_key, files in sorted(folder_data.items(), key=lambda item: item[0])
         }
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(sorted_folder_data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        payload = json.dumps(sorted_folder_data, ensure_ascii=False, indent=2)
+        _mkdir_long(output_path.parent)
+        # Write to a hidden unique temp file so concurrent scans ignore it,
+        # then serialize atomic replace for cross-platform (Windows) safety.
+        tmp_path = (
+            output_path.parent
+            / f".agent-data.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
         )
+        try:
+            _long_path(tmp_path).write_text(payload, encoding="utf-8")
+            with _AGENT_DATA_WRITE_LOCK:
+                os.replace(_long_path(tmp_path), _long_path(output_path))
+        except Exception:
+            try:
+                _long_path(tmp_path).unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                logger.debug(
+                    "清理临时 agent-data 文件失败: path=%s error=%s",
+                    tmp_path,
+                    cleanup_exc,
+                )
+            raise
 
     def _refresh_agent_data_indexes(self) -> None:
         """Refresh agent-data.json for runtime and mirror workspaces."""
@@ -8543,6 +8732,10 @@ class SkillManager:
                 self._generate_agent_data_for_workspace(workspace_root)
             except Exception as exc:
                 logger.warning("重建 agent-data.json 失败: agent_root=%s error=%s", workspace_root, exc)
+
+    async def _refresh_agent_data_indexes_async(self) -> None:
+        """Offload workspace agent-data.json index refresh off the asyncio event loop."""
+        await asyncio.to_thread(self._refresh_agent_data_indexes)
 
     @staticmethod
     def _locate_skill_dir(path: Path) -> Path | None:
@@ -9421,7 +9614,11 @@ class SkillManager:
         # zipfile 会在 NUL 处截断文件名，须在写入任何成员前检查原始名称和路径。
         for info in zf.infolist():
             if "\0" in info.orig_filename:
-                raise SkillRpcError(ERROR_SKILL_UNSAFE_PATH, "ZIP 包含非法文件名")
+                raise SkillRpcError(
+                    ERROR_SKILL_UNSAFE_PATH,
+                    "ZIP 包含非法文件名",
+                    detail_key="skills.errors.uploadUnsafePath",
+                )
             raw = info.orig_filename.replace("\\", "/")
             if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw) or ".." in PurePosixPath(raw).parts:
                 raise RuntimeError("ZIP 包含非法路径")
@@ -9442,6 +9639,8 @@ class SkillManager:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"ZIP 目录深度超过限制（{_SKILL_ZIP_MAX_PATH_DEPTH}）",
+                    detail_key="skills.errors.uploadZipDepthExceeded",
+                    detail_params={"limit": _SKILL_ZIP_MAX_PATH_DEPTH},
                 )
             dest_path = dest_root.joinpath(*rel.parts)
             try:
@@ -9457,17 +9656,29 @@ class SkillManager:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"ZIP 文件数量超过限制（{_SKILL_ZIP_MAX_FILE_COUNT}）",
+                    detail_key="skills.errors.uploadZipFileCountExceeded",
+                    detail_params={"limit": _SKILL_ZIP_MAX_FILE_COUNT},
                 )
             declared = int(getattr(info, "file_size", 0) or 0)
             if declared > _SKILL_ZIP_MAX_SINGLE_FILE_BYTES:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"ZIP 单文件超过限制（{_SKILL_ZIP_MAX_SINGLE_FILE_BYTES} 字节）",
+                    detail_key="skills.errors.skillPackageSingleFileTooLarge",
+                    detail_params={
+                        "fileName": rel_str,
+                        "sizeMB": format_size_mb(declared),
+                        "limitMB": format_size_mb(_SKILL_ZIP_MAX_SINGLE_FILE_BYTES),
+                    },
                 )
             if total_uncompressed + max(declared, 0) > _SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"ZIP 解包总大小超过限制（{_SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES} 字节）",
+                    detail_key="skills.errors.skillPackageUncompressedTooLarge",
+                    detail_params={
+                        "limitMB": format_size_mb(_SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES),
+                    },
                 )
             # 越界校验已在上方完成，此处仅处理超长路径的落盘兜底
             _mkdir_long(dest_path.parent)
@@ -9477,12 +9688,21 @@ class SkillManager:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"ZIP 单文件超过限制（{_SKILL_ZIP_MAX_SINGLE_FILE_BYTES} 字节）",
+                    detail_key="skills.errors.skillPackageSingleFileTooLargeStreaming",
+                    detail_params={
+                        "fileName": rel_str,
+                        "limitMB": format_size_mb(_SKILL_ZIP_MAX_SINGLE_FILE_BYTES),
+                    },
                 )
             total_uncompressed += len(data)
             if total_uncompressed > _SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES:
                 raise SkillRpcError(
                     ERROR_SKILL_FILE_TOO_LARGE,
                     f"ZIP 解包总大小超过限制（{_SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES} 字节）",
+                    detail_key="skills.errors.skillPackageUncompressedTooLarge",
+                    detail_params={
+                        "limitMB": format_size_mb(_SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES),
+                    },
                 )
             _write_bytes_long(dest_path, data)
 
@@ -10009,14 +10229,15 @@ class SkillManager:
 
     async def handle_plugins_reload(self, params: dict) -> dict:
         """重载插件：根据 enabled 状态物理移动技能目录，然后统计摘要."""
-        # 规范化所有插件记录
-        for p in self._get_installed_plugins():
-            self._normalize_plugin(p)
-        self._save_state()
+        # 规范化所有插件记录并在锁内快照，避免与工作线程状态写竞争
+        with _get_local_state_lock(self._state_file):
+            for p in self._get_installed_plugins():
+                self._normalize_plugin(p)
+            self._save_state()
+            all_plugins = [dict(p) for p in self._get_installed_plugins()]
 
         # 根据 enabled 状态物理移动技能目录
         disabled_cache = self._skills_dir / "_disabled_plugins"
-        all_plugins = self._get_installed_plugins()
 
         for p in all_plugins:
             name = p.get("name", "")
@@ -10104,16 +10325,17 @@ class SkillManager:
             return
         tmp: Path | None = None
         try:
-            self._state_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._state_file.with_name(
-                f".{self._state_file.name}.{uuid.uuid4().hex[:8]}.tmp"
-            )
-            tmp.write_text(
-                json.dumps(self._state, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            os.replace(tmp, self._state_file)
-            tmp = None
+            with _get_local_state_lock(self._state_file):
+                self._state_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._state_file.with_name(
+                    f".{self._state_file.name}.{uuid.uuid4().hex[:8]}.tmp"
+                )
+                tmp.write_text(
+                    json.dumps(self._state, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                os.replace(tmp, self._state_file)
+                tmp = None
         except Exception:
             logger.error("保存 skills_state.json 失败")
         finally:
@@ -10124,53 +10346,58 @@ class SkillManager:
                     pass
 
     def _get_marketplaces(self) -> list[dict]:
-        marketplaces = self._state.get("marketplaces", [])
-        normalized = self.normalize_marketplaces(marketplaces)
-        # 仅当结构发生变化时写回，避免每次读取都触盘。
-        if normalized != marketplaces:
-            self._state["marketplaces"] = normalized
-            self._save_state()
-        return normalized
+        with _get_local_state_lock(self._state_file):
+            marketplaces = self._state.get("marketplaces", [])
+            normalized = self.normalize_marketplaces(marketplaces)
+            # 仅当结构发生变化时写回，避免每次读取都触盘。
+            if normalized != marketplaces:
+                self._state["marketplaces"] = normalized
+                self._save_state()
+            return normalized
 
     def _add_marketplace(self, marketplace: dict) -> None:
-        self._state.setdefault("marketplaces", []).append(marketplace)
-        self._state["marketplaces"] = self.normalize_marketplaces(self._state.get("marketplaces", []))
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            self._state.setdefault("marketplaces", []).append(marketplace)
+            self._state["marketplaces"] = self.normalize_marketplaces(self._state.get("marketplaces", []))
+            self._save_state()
 
     def _remove_marketplace(self, name: str) -> bool:
-        marketplaces = self._state.get("marketplaces", [])
-        kept = [m for m in marketplaces if m.get("name") != name]
-        if len(kept) == len(marketplaces):
-            return False
-        self._state["marketplaces"] = self.normalize_marketplaces(kept)
-        self._save_state()
-        return True
+        with _get_local_state_lock(self._state_file):
+            marketplaces = self._state.get("marketplaces", [])
+            kept = [m for m in marketplaces if m.get("name") != name]
+            if len(kept) == len(marketplaces):
+                return False
+            self._state["marketplaces"] = self.normalize_marketplaces(kept)
+            self._save_state()
+            return True
 
     def _set_marketplace_enabled(self, name: str, enabled: bool) -> bool:
-        marketplaces = self.normalize_marketplaces(self._state.get("marketplaces", []))
-        updated = False
-        for marketplace in marketplaces:
-            if marketplace.get("name") == name:
-                marketplace["enabled"] = bool(enabled)
-                updated = True
-                break
-        if updated:
-            self._state["marketplaces"] = marketplaces
-            self._save_state()
-        return updated
+        with _get_local_state_lock(self._state_file):
+            marketplaces = self.normalize_marketplaces(self._state.get("marketplaces", []))
+            updated = False
+            for marketplace in marketplaces:
+                if marketplace.get("name") == name:
+                    marketplace["enabled"] = bool(enabled)
+                    updated = True
+                    break
+            if updated:
+                self._state["marketplaces"] = marketplaces
+                self._save_state()
+            return updated
 
     def _set_marketplace_last_updated(self, name: str) -> bool:
-        marketplaces = self.normalize_marketplaces(self._state.get("marketplaces", []))
-        updated = False
-        for marketplace in marketplaces:
-            if marketplace.get("name") == name:
-                marketplace["last_updated"] = datetime.now(timezone.utc).isoformat()
-                updated = True
-                break
-        if updated:
-            self._state["marketplaces"] = marketplaces
-            self._save_state()
-        return updated
+        with _get_local_state_lock(self._state_file):
+            marketplaces = self.normalize_marketplaces(self._state.get("marketplaces", []))
+            updated = False
+            for marketplace in marketplaces:
+                if marketplace.get("name") == name:
+                    marketplace["last_updated"] = datetime.now(timezone.utc).isoformat()
+                    updated = True
+                    break
+            if updated:
+                self._state["marketplaces"] = marketplaces
+                self._save_state()
+            return updated
 
     @staticmethod
     def normalize_marketplaces(raw_marketplaces: Any) -> list[dict]:
@@ -10285,7 +10512,7 @@ class SkillManager:
                 if is_container_skillpack(child):
                     names.add(child.name)
                 continue
-            meta = self._parse_skill_md(md)
+            meta = self._read_skill_metadata(md)
             if not isinstance(meta, dict):
                 continue
             names.add(child.name)
@@ -10324,7 +10551,7 @@ class SkillManager:
             md = self._try_find_skill_file(child)
             if md is None:
                 continue
-            meta = self._parse_skill_md(md)
+            meta = self._read_skill_metadata(md)
             if not isinstance(meta, dict):
                 continue
             name = child.name
@@ -10435,12 +10662,14 @@ class SkillManager:
         return get_skill_enabled(self._state, skill_name)
 
     def set_skill_enabled(self, skill_name: str, enabled: bool) -> None:
-        set_skill_enabled(self._state, skill_name, enabled)
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            set_skill_enabled(self._state, skill_name, enabled)
+            self._save_state()
 
     def remove_skill_config(self, skill_name: str) -> None:
-        if remove_skill_config(self._state, skill_name):
-            self._save_state()
+        with _get_local_state_lock(self._state_file):
+            if remove_skill_config(self._state, skill_name):
+                self._save_state()
 
     def reload_state(self) -> None:
         """重新从 skills_state.json 加载状态。
@@ -10451,7 +10680,8 @@ class SkillManager:
         refresh_skill_rails 调用本方法先重载再算 disabled_skills，确保磁盘最新值
         生效。
         """
-        self._state = self._load_state()
+        with _get_local_state_lock(self._state_file):
+            self._state = self._load_state()
 
     def skillpack_inventory_snapshot(self, *, lock_timeout: float = 0) -> dict[str, Any]:
         """Return current typed inventory for confirmed SkillPack routing."""
@@ -10515,47 +10745,50 @@ class SkillManager:
         return _is_dir_long(dest) and dest.resolve() == builtin_skill_path.resolve()
 
     def _add_installed_plugin(self, plugin: dict) -> None:
-        plugins = self._state.setdefault("installed_plugins", [])
-        plugin = self._normalize_plugin(plugin)
-        key = self._record_identity_key(plugin)
-        for i, p in enumerate(plugins):
-            if self._record_identity_key(p) == key:
-                plugins[i] = plugin
-                self._save_state()
-                return
-        plugins.append(plugin)
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            plugins = self._state.setdefault("installed_plugins", [])
+            plugin = self._normalize_plugin(plugin)
+            key = self._record_identity_key(plugin)
+            for i, p in enumerate(plugins):
+                if self._record_identity_key(p) == key:
+                    plugins[i] = plugin
+                    self._save_state()
+                    return
+            plugins.append(plugin)
+            self._save_state()
 
     def _remove_installed_plugin(self, name: str, origin: str | None = None) -> None:
-        plugins = self._state.get("installed_plugins", [])
-        if origin is not None:
-            self._state["installed_plugins"] = [
-                p for p in plugins
-                if not self._record_matches(p, name=name, origin=origin)
-            ]
-        else:
-            self._state["installed_plugins"] = [p for p in plugins if p.get("name") != name]
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            plugins = self._state.get("installed_plugins", [])
+            if origin is not None:
+                self._state["installed_plugins"] = [
+                    p for p in plugins
+                    if not self._record_matches(p, name=name, origin=origin)
+                ]
+            else:
+                self._state["installed_plugins"] = [p for p in plugins if p.get("name") != name]
+            self._save_state()
 
     def _set_plugin_enabled(self, name: str, enabled: bool, origin: str | None = None) -> bool:
         """设置插件的启用/禁用状态。传入 origin 时按来源精确匹配。"""
-        plugins = self._state.get("installed_plugins", [])
-        updated = False
-        for p in plugins:
-            if origin is not None:
-                rec_origin = str(p.get("origin") or "").strip()
-                if rec_origin and rec_origin == origin and p.get("name") == name:
+        with _get_local_state_lock(self._state_file):
+            plugins = self._state.get("installed_plugins", [])
+            updated = False
+            for p in plugins:
+                if origin is not None:
+                    rec_origin = str(p.get("origin") or "").strip()
+                    if rec_origin and rec_origin == origin and p.get("name") == name:
+                        p["enabled"] = bool(enabled)
+                        updated = True
+                        break
+                elif p.get("name") == name:
                     p["enabled"] = bool(enabled)
                     updated = True
                     break
-            elif p.get("name") == name:
-                p["enabled"] = bool(enabled)
-                updated = True
-                break
-        if not updated:
-            return False
-        self._save_state()
-        return True
+            if not updated:
+                return False
+            self._save_state()
+            return True
 
     @staticmethod
     def _normalize_plugin(p: dict) -> dict:
@@ -10566,26 +10799,28 @@ class SkillManager:
         return p
 
     def _add_local_skill(self, skill: dict) -> None:
-        local = self._state.setdefault("local_skills", [])
-        key = self._record_identity_key(skill)
-        for i, s in enumerate(local):
-            if self._record_identity_key(s) == key:
-                local[i] = skill
-                self._save_state()
-                return
-        local.append(skill)
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            local = self._state.setdefault("local_skills", [])
+            key = self._record_identity_key(skill)
+            for i, s in enumerate(local):
+                if self._record_identity_key(s) == key:
+                    local[i] = skill
+                    self._save_state()
+                    return
+            local.append(skill)
+            self._save_state()
 
     def _remove_local_skill(self, name: str, origin: str | None = None) -> None:
-        local = self._state.get("local_skills", [])
-        if origin is not None:
-            self._state["local_skills"] = [
-                s for s in local
-                if not self._record_matches(s, name=name, origin=origin)
-            ]
-        else:
-            self._state["local_skills"] = [s for s in local if s.get("name") != name]
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            local = self._state.get("local_skills", [])
+            if origin is not None:
+                self._state["local_skills"] = [
+                    s for s in local
+                    if not self._record_matches(s, name=name, origin=origin)
+                ]
+            else:
+                self._state["local_skills"] = [s for s in local if s.get("name") != name]
+            self._save_state()
 
     # -----------------------------------------------------------------------
     # ClawHub 相关方法
@@ -10597,8 +10832,9 @@ class SkillManager:
 
     def _set_clawhub_token(self, token: str) -> None:
         """设置 ClawHub CLI token（掩码处理）。"""
-        self._state.setdefault("clawhub", {})["token"] = token.strip() if token.strip() else ""
-        self._save_state()
+        with _get_local_state_lock(self._state_file):
+            self._state.setdefault("clawhub", {})["token"] = token.strip() if token.strip() else ""
+            self._save_state()
 
     @staticmethod
     def _mask_clawhub_token(token: str) -> str:
@@ -10806,6 +11042,9 @@ class SkillManager:
                     f"包内重复技能: {safe_name}",
                 )
             seen_names.add(safe_name)
+            conflict = builtin_catalog_name_conflict(self._skills_dir, safe_name)
+            if conflict:
+                raise SkillRpcError(ERROR_SKILL_NAME_CONFLICT, conflict)
             dest = _safe_child_path(self._skills_dir, safe_name, "skill")
             # builtin 判定用 is_builtin_source（builtin 目录存在同名技能），
             # 不用 _is_builtin_skill：自动登记会把用户目录副本补进
@@ -10847,6 +11086,8 @@ class SkillManager:
         frontmatter_name = str(meta.get("name") or "").strip()
         if frontmatter_name != item["name"]:
             return ERROR_SKILL_SYNC_INVALID_PAYLOAD
+        if builtin_catalog_name_conflict(self._skills_dir, frontmatter_name):
+            return ERROR_SKILL_NAME_CONFLICT
         if item["builtin"]:
             return ERROR_SKILL_BUILTIN_READ_ONLY
         if item["existing"] and not overwrite:
@@ -11260,6 +11501,7 @@ class SkillManager:
                     detail = {
                         ERROR_SKILL_ALREADY_EXISTS: "同名技能已存在且 overwrite=false",
                         ERROR_SKILL_BUILTIN_READ_ONLY: "内置 Skill 不可覆盖",
+                        ERROR_SKILL_NAME_CONFLICT: "与内置技能重名",
                         ERROR_SKILL_OPERATION_UNSUPPORTED: "暂不支持导入 SkillPack",
                     }.get(skip_reason, "包校验未通过")
                     skipped.append(
@@ -11862,6 +12104,11 @@ class SkillManager:
                 "skill_name_conflict", f"skill name already installed: {skill_name}"
             )
         entity_dir = str((existing_ref or {}).get("entity_dir") or existing_name or skill_name).strip()
+        conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
+        if not conflict and entity_dir != skill_name:
+            conflict = builtin_catalog_name_conflict(self._skills_dir, entity_dir)
+        if conflict:
+            raise SourceRegistryError("skill_name_conflict", conflict)
         dest = _safe_child_path(self._skills_dir, entity_dir, "skill")
         if _exists_long(dest) and existing_ref is None:
             raise SourceRegistryError(
@@ -12144,10 +12391,12 @@ class SkillManager:
                 "installation_id", "name", "declared_name", "source_type",
                 "source_id", "skill_id", "version_id", "version", "enabled",
                 "installed", "removable", "consistency", "author",
+                "market_display_name", "display_name",
             ):
                 value = record.get(key)
                 if value is not None:
                     skill_payload[key] = value
+            self._promote_market_display_name(skill_payload)
             return {"success": True, "skill": skill_payload}
         except SourceRegistryError as exc:
             return self._source_error(exc.code, str(exc))
@@ -12385,6 +12634,9 @@ class SkillManager:
             meta = meta or {}
             raw_name = meta.get("name") or skill_dir.name
             skill_name = _safe_path_name(str(raw_name), "skill")
+            conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
+            if conflict:
+                return {"ok": False, "error_code": "skill_name_conflict", "detail": conflict, "skill_name": skill_name}
             existing = self._find_skill_installation(name=skill_name)
             existing_type = str((existing or {}).get("source_type") or "").strip()
             if existing is not None and existing_type in protected_source_types:
@@ -12478,6 +12730,14 @@ class SkillManager:
         source_url: str,
     ) -> dict[str, Any]:
         """Commit the user Skill entity and ledger record in one transaction."""
+        conflict = builtin_catalog_name_conflict(self._skills_dir, skill_name)
+        if conflict:
+            return {
+                "success": False,
+                "installed": False,
+                "error_code": "skill_name_conflict",
+                "error_message": conflict,
+            }
         existing = self._find_skill_installation(name=skill_name)
         if existing is not None:
             existing_type = str(existing.get("source_type") or "").strip()
@@ -12801,28 +13061,40 @@ class SkillManager:
         ``skills_state.json``. Holds a cross-pod file lock (portalocker) on the
         workspace ledger so concurrent AgentServer pods sharing one workspace
         never lose each other's writes. Non-enterprise or non-persistent
-        instances yield immediately (no lock, no reload).
+        instances acquire the per-state-file RLock without reloading from disk;
+        enterprise transactions also acquire that RLock inside ``skill_state_lock``
+        so every in-process state writer serializes on one lock hierarchy.
         """
         if not is_enterprise() or not self._persist_skills_state:
-            yield
+            with _get_local_state_lock(self._state_file):
+                yield
             return
         with skill_state_lock(self._state_file) as outermost:
-            if outermost:
-                self._state = self._load_state()
-            yield
+            with _get_local_state_lock(self._state_file):
+                if outermost:
+                    self._state = self._load_state()
+                yield
 
     def _download_http_archive_bytes_sync(self, download_url: str) -> bytes:
         """同步下载 HTTPS 直链 zip/tar 归档（预置 URL 路径）。"""
         timeout = max(30.0, _IMPORT_LOCAL_REMOTE_TIMEOUT)
-        logger.info("[SkillManager] skill archive download start: url=%s", download_url)
+        ssl_verify = _get_ssl_verify()
+        _maybe_disable_insecure_warning()
+        logger.info(
+            "[SkillManager] skill archive download start: url=%s ssl_verify=%s",
+            download_url,
+            ssl_verify,
+        )
         with requests.Session() as session:
-            session.mount("https://", _ImportLocalTLSAdapter())
+            # 仅在关闭证书校验时挂载跳过校验的 Adapter；开启时走 requests 默认校验。
+            if not ssl_verify:
+                session.mount("https://", _ImportLocalTLSAdapter())
             with session.get(
                 download_url.strip(),
                 timeout=timeout,
                 stream=True,
                 allow_redirects=True,
-                verify=False,
+                verify=ssl_verify,
             ) as response:
                 response.raise_for_status()
                 chunks: list[bytes] = []
@@ -12914,6 +13186,23 @@ class SkillManager:
         return None
 
     @staticmethod
+    def _promote_market_display_name(payload: dict[str, Any]) -> None:
+        """Fill display_name from market_display_name when the former is empty.
+
+        Enterprise skill-source install persists the plaza Chinese title as
+        ``market_display_name`` only. List/detail UIs read ``display_name``, so
+        promote here so「我的技能」matches the plaza card without reinstall.
+        Also replace when display_name is only the package slug (``name``).
+        """
+        market_name = str(payload.get("market_display_name") or "").strip()
+        if not market_name:
+            return
+        current = str(payload.get("display_name") or "").strip()
+        slug = str(payload.get("name") or "").strip()
+        if not current or (slug and current == slug):
+            payload["display_name"] = market_name
+
+    @staticmethod
     def _copy_skill_installation_identity(
         payload: dict[str, Any],
         source_meta: dict[str, Any],
@@ -12932,10 +13221,12 @@ class SkillManager:
             "sync_status",
             "consistency",
             "market_display_name",
+            "display_name",
             "author",
         ):
             if key in source_meta and source_meta[key] is not None:
                 payload[key] = source_meta[key]
+        SkillManager._promote_market_display_name(payload)
 
     def _apply_skill_installation_meta(
         self,
@@ -12959,10 +13250,12 @@ class SkillManager:
             "sync_status",
             "consistency",
             "market_display_name",
+            "display_name",
             "author",
         ):
             if key in dto:
                 payload[key] = dto[key]
+        self._promote_market_display_name(payload)
         source = str(dto.get("source") or "").strip()
         if source:
             payload["source"] = source
@@ -13131,6 +13424,10 @@ class SkillManager:
                 "enabled": bool(record.get("enabled", True)),
             }
         )
+        # Capture previous plaza title before overwriting market_display_name so
+        # force reinstall / upgrade can refresh display_name when it still mirrors
+        # the last market title (not a Hub / ClawHub custom name).
+        previous_market = str(record.get("market_display_name") or "").strip()
         for key, value in (
             ("source_id", source_id),
             ("skill_id", skill_id),
@@ -13142,6 +13439,16 @@ class SkillManager:
             normalized = str(value or "").strip()
             if normalized:
                 record[key] = normalized
+        # Enterprise source installs: also persist display_name so list/detail
+        # match the plaza title without relying only on read-time promote.
+        # Refresh when empty, slug-only, or still equal to the previous plaza title.
+        # Keep Hub / ClawHub custom display_name that differs from that title.
+        market_title = str(record.get("market_display_name") or "").strip()
+        current_display = str(record.get("display_name") or "").strip()
+        is_empty_or_slug = not current_display or current_display == safe_name
+        still_previous_title = bool(previous_market) and current_display == previous_market
+        if market_title and (is_empty_or_slug or still_previous_title):
+            record["display_name"] = market_title
         if isinstance(verification, dict):
             record["verification"] = dict(verification)
 
@@ -13344,6 +13651,32 @@ class SkillManager:
             for name in removed_names - remaining_names:
                 configs.pop(name, None)
 
+    def _resolve_builtin_skill_source_dir(self, name: str) -> Path | None:
+        """定位包内置技能源目录：顶层扁平布局，或 workswarm-builtin/capabilities。
+
+        仓库资源已收敛为单一目录 Skill（``workswarm-builtin/references/capabilities/<name>``），
+        企业版自动安装仍按扁平名复制进租户工作区；二者都要能解析到源。
+        """
+        builtin_dir = get_builtin_skills_dir()
+        if not _exists_long(builtin_dir):
+            return None
+        try:
+            flat = _safe_child_path(builtin_dir, name, "skill")
+            if _is_dir_long(flat) and self._try_find_skill_file(flat) is not None:
+                return flat
+            catalog_cap = builtin_dir.joinpath(
+                _BUILTIN_CATALOG_NAME, *_BUILTIN_CATALOG_CAPABILITIES, name,
+            )
+            # 与 _safe_child_path 同等约束：必须落在 builtin_dir 下且含 SKILL.md。
+            resolved = catalog_cap.resolve()
+            if not resolved.is_relative_to(builtin_dir.resolve()) or resolved.is_symlink():
+                return None
+            if not _is_dir_long(resolved) or self._try_find_skill_file(resolved) is None:
+                return None
+            return resolved
+        except (OSError, RuntimeError, ValueError):
+            return None
+
     @_state_transactional
     def _install_builtin_skill_sync(self, name: str) -> dict[str, Any]:
         """将包内置技能复制到当前 workspace，并写入 builtin 安装账本。"""
@@ -13351,8 +13684,8 @@ class SkillManager:
         if not _exists_long(builtin_dir):
             return {"success": False, "detail": "内置技能目录不存在"}
 
-        src = _safe_child_path(builtin_dir, name, "skill")
-        if not _is_dir_long(src):
+        src = self._resolve_builtin_skill_source_dir(name)
+        if src is None:
             return {"success": False, "detail": f"未找到内置技能: {name}"}
 
         dest = _safe_child_path(self._skills_dir, name, "skill")
@@ -13422,8 +13755,8 @@ class SkillManager:
         for name in sorted(_ENTERPRISE_BUILTIN_AUTO_INSTALL):
             if name in claimed_names:
                 continue
-            src = _safe_child_path(builtin_dir, name, "skill")
-            if not _is_dir_long(src):
+            # 源可能在扁平目录，也可能在 workswarm-builtin/capabilities。
+            if self._resolve_builtin_skill_source_dir(name) is None:
                 continue
             dest = _safe_child_path(self._skills_dir, name, "skill")
             if _is_dir_long(dest):

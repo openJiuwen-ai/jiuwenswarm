@@ -38,6 +38,7 @@ import { isConversationModelGroupBlocked } from '../../multi-session/state/conve
 import { useMultiModelCollaborationEnabled } from '../../features/multiModelCollaboration/featureConfig';
 import { seedAgentCatalog, useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import { getSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
+import { ExpertTeamBatchPicker } from './ExpertTeamBatchPicker';
 import { supportsPlanMode } from '../../features/planMode/wireMode';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
 import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/planModeGate';
@@ -89,6 +90,7 @@ import {
 } from './slashCommands/registry';
 import {
   createComposerSkillRange,
+  materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
   splitComposerSlashChip,
@@ -381,6 +383,7 @@ interface InputAreaProps {
   /** Resolves true only when the current Session itself switched to `mode`. */
   onSwitchMode: (mode: AgentMode) => Promise<boolean>;
   isProcessing: boolean;
+  startingFirstConversation?: boolean;
   autoFocusKey?: string | null;
   /** 跳转到技能管理页 */
   onNavigateToSkills?: () => void;
@@ -826,6 +829,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onCancel,
     onSwitchMode,
     isProcessing,
+    startingFirstConversation = false,
     autoFocusKey = null,
     onNavigateToSkills,
     onNavigateToAgents,
@@ -996,21 +1000,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // Design mode reuses this composer for the old DesignerLanding page. The first
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
   const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
-  const designLandingSubmitting = isDesignLanding && isProcessing;
+  const landingSubmitting = (isDesignLanding && isProcessing) || startingFirstConversation;
   const composerDisabled =
     agentGroupUnavailable ||
     organizationTeamUnavailable ||
     isCompactRunning ||
     (hasPendingQuestion && !hasRunningAgent) ||
-    designLandingSubmitting;
+    landingSubmitting;
 
   useEffect(() => {
-    if (!designLandingSubmitting) return;
+    if (!landingSubmitting) return;
     setAttachMenuOpen(false);
     setAgentPickerOpen(false);
     setExtensionPanelOpen(false);
     setSkillPanelOpen(false);
-  }, [designLandingSubmitting]);
+  }, [landingSubmitting]);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const collaborationEnabled = useMultiModelCollaborationEnabled();
   const selectedModelSelection = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection);
@@ -1291,7 +1295,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const teamGroupSelectionActive = isTeamMode && Boolean(selectedGroupId);
   const teamSkillSelectionActive = isTeamMode && selectedSkills.length > 0;
   const agentSelectionDisabled = isTeamMode;
-  const agentGroupSelectionDisabled = isAgentMode || agentGroupPickerLocked || teamSkillSelectionActive;
+  const agentGroupSelectionDisabled = isAgentMode || (!organizationUiEnabled && agentGroupPickerLocked) || teamSkillSelectionActive;
 
   useEffect(() => {
     if (!isTeamMode && !isAgentMode) return;
@@ -1337,21 +1341,29 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // when swarmflow is toggled off.
   const swarmflowActive = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enableSwarmflow ?? false);
   const swarmflowBudget = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudget ?? null);
+  const swarmflowBudgetCap = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudgetCap ?? null);
+  // 企业门禁：企业禁止时禁用启用入口（后端也会强制关闭，这里只是把入口置灰）。
+  const swarmflowAllowed = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowAllowed ?? true);
   // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
   const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
-  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen;
+  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen || !swarmflowAllowed;
   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
-  const teamDispatchToggleDisabled = swarmflowToggleDisabled;
+  // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
+  // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁（!swarmflowAllowed）
+  // 不外溢到这两个开关，否则禁止 swarmflow 的企业连调度模式也拨不了。
+  const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen;
   // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
   // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
   // 与调度模式的 readonlyHint 同一做法，也与计划开关取 planModeGate 的 reason 对齐。
-  const swarmflowDisabledHint = swarmflowSessionFrozen
-    ? 'swarmflow.readonlyHint'
-    : 'swarmflow.closeTagDisabled';
+  const swarmflowDisabledHint = !swarmflowAllowed
+    ? 'swarmflow.forbiddenHint'
+    : swarmflowSessionFrozen
+      ? 'swarmflow.readonlyHint'
+      : 'swarmflow.closeTagDisabled';
   // 调度模式的子开关「启动即建队」（F_122）：只在调度模式打开时展示，同一把锁。
   const sessionTeamBootstrapMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamBootstrapMode);
   const teamBootstrapFramework = resolveTeamBootstrapMode(sessionTeamBootstrapMode) === 'framework';
@@ -1366,7 +1378,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (!activeSessionId || teamDispatchToggleDisabled) return;
     useSessionStore.getState().setTeamBootstrapMode(activeSessionId, next ? 'framework' : 'leader');
   };
-  const canUsePlanMenu = supportsPlanMode(mode);
+  const canUsePlanMenu = !enterprise && supportsPlanMode(mode);
   const planTagVisible = canUsePlanMenu && planActive;
   // 永续会话标记：只对真实会话展示（/persist 创建或后端会话列表带 persist_session 的会话），
   // 欢迎页在 session.create 之前没有可展示的持久化状态。
@@ -1777,7 +1789,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const taskAsrEnabled = useTaskAsrEnabled();
 
   const imageInputDisabled =
-    designLandingSubmitting ||
+    landingSubmitting ||
     isImageInputDisabled({
       isListening: isListening || isTranscribing,
       isCompactRunning,
@@ -2991,10 +3003,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // composition). Without this, a skill-only send produces an empty
     // `trimmed`, which the team onSubmit / plain-text onInterrupt channels
     // silently drop, and the post-send clear below swallows the selection.
-    const submitContent = selectedSkills.reduce(
-      (content, skill) => (content.includes(`{{skill:${skill}}}`) ? content : `${content}{{skill:${skill}}}`),
-      trimmed,
-    );
+    const submitContent = materializeComposerSkills(trimmed, selectedSkills);
     const hasReadyMedia = readyMediaItems.length > 0;
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
@@ -3145,7 +3154,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hasDraft = hasTextDraft || attachments.length > 0 || isListening || isTranscribing;
   const isImageInterruptBlocked = isInterruptible && !isTeamMode && !isAgentMode && readyMediaItems.length > 0;
   const hasRunningWork = (isProcessing && !isPaused) || ownerOrganizationIsProcessing;
-  const showStop = !designLandingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
+  const showStop = !landingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
   const hasReadyMedia = readyMediaItems.length > 0;
   const canSubmit =
     showStop ||
@@ -3162,14 +3171,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       !isPreparingFiles);
 
   const handleSendButtonClick = useCallback(() => {
-    if (designLandingSubmitting) return;
+    if (landingSubmitting) return;
     if (showStop) {
       onCancel();
       return;
     }
 
     handleSubmit();
-  }, [designLandingSubmitting, handleSubmit, showStop, onCancel]);
+  }, [landingSubmitting, handleSubmit, showStop, onCancel]);
 
   const fullDuplexActionEligible =
     !showStop &&
@@ -4589,7 +4598,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ? t('chat.placeholderAwaitingApproval')
                     : isListening
                       ? t('chat.placeholderVoice')
-                      : designLandingSubmitting
+                      : landingSubmitting
                         ? t('chat.placeholder')
                         : suggestionPlaceholder
                           ? suggestionPlaceholder
@@ -4760,7 +4769,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                           <button type="button" role="tab" aria-selected={pickerTab === 'agent'} aria-disabled={agentSelectionDisabled} className={pickerTab === 'agent' ? 'is-active' : ''} disabled={agentSelectionDisabled} data-testid="chat-panel-agent-picker-agent-tab" title={agentSelectionDisabled ? t('chat.agentOnlyInSingleAgentMode') : undefined} onClick={() => { setPickerTab('agent'); setAgentPickerQuery(''); }}>{t('chat.agent')}</button>
                                         ) : null}
                                         {!isAgentMode ? (
-                                          <button type="button" role="tab" aria-selected={pickerTab === 'group'} aria-disabled={agentGroupSelectionDisabled} className={pickerTab === 'group' ? 'is-active' : ''} disabled={agentGroupSelectionDisabled} data-testid="chat-panel-agent-picker-agent-group-tab" title={isAgentMode ? t('chat.agentGroupOnlyInTeamMode') : teamSkillSelectionActive ? t('chat.teamSkillsGroupLocked') : existingTeamGroupSelectionDisabled ? t('chat.agentGroupFirstBuildOnly') : agentGroupLocked ? t('chat.agentGroupBinding') : undefined} onClick={() => { setPickerTab('group'); setAgentPickerQuery(''); }}>{t('chat.agentGroup')}</button>
+                                          <button type="button" role="tab" aria-selected={pickerTab === 'group'} aria-disabled={agentGroupSelectionDisabled} className={pickerTab === 'group' ? 'is-active' : ''} disabled={agentGroupSelectionDisabled} data-testid="chat-panel-agent-picker-agent-group-tab" title={organizationUiEnabled && isTeamMode ? undefined : isAgentMode ? t('chat.agentGroupOnlyInTeamMode') : teamSkillSelectionActive ? t('chat.teamSkillsGroupLocked') : existingTeamGroupSelectionDisabled ? t('chat.agentGroupFirstBuildOnly') : agentGroupLocked ? t('chat.agentGroupBinding') : undefined} onClick={() => { setPickerTab('group'); setAgentPickerQuery(''); }}>{t('chat.agentGroup')}</button>
                                         ) : null}
                                       </div>
                                     ) : null
@@ -4873,6 +4882,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                     </button>
                                   );
                                 })
+                              ) : organizationUiEnabled && isTeamMode && activeSessionId ? (
+                                <ExpertTeamBatchPicker
+                                  sessionId={activeSessionId}
+                                  groups={filteredGroupOptions}
+                                  loading={groupOptionsStatus === 'loading'}
+                                  loadError={groupOptionsStatus === 'error'}
+                                  ensureSession={() => onEnsureSession(t('chat.expertBatchTitle'))}
+                                  onCancel={() => setAttachMenuOpen(false)}
+                                />
                               ) : groupOptionsStatus === 'loading' ? (
                                 <div
                                   className="chat-agent-picker__state"
@@ -5046,7 +5064,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           )}
                         </div>
-                        {!isTeamMode && (
+                        {(!isTeamMode || (workMode !== 'design' && !enterprise)) && (
                           <div className="chat-attach-menu-item-anchor">
                             <button
                               type="button"
@@ -5077,6 +5095,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             </button>
                             {extensionPanelOpen && (
                               <ExtensionPickerPanel
+                                teamMemoryOnly={isTeamMode}
                                 panelRef={extensionPanelRef}
                                 direction={attachMenuDirection}
                                 onClose={() => setExtensionPanelOpen(false)}
@@ -5196,8 +5215,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           </div>
                         )}
-                        {!enterprise &&
-                          isTeamMode &&
+                        {isTeamMode &&
                           (() => {
                             const toggleSwarmflow = (next: boolean) => {
                               if (!activeSessionId || swarmflowToggleDisabled) return;
@@ -5739,6 +5757,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </div>
 
               <div className="chat-input-actions" data-testid="chat-panel-input-actions">
+                {startingFirstConversation && (
+                  <span className="text-xs text-text-muted" role="status" data-testid="chat-panel-first-message-status">
+                    {t('chatUi.turnStarting')}
+                  </span>
+                )}
                 {/* {speechSupported && (
             <button
               type="button"
@@ -5833,12 +5856,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           showStop && 'chat-input-btn--stop',
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
-                        data-tooltip={designLandingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
-                        data-variant={designLandingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
+                        data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
                       >
-                        {designLandingSubmitting ? (
+                        {landingSubmitting ? (
                           <Loader2
                             className="chat-input-btn-icon chat-input-btn-icon--spin"
                             strokeWidth={1.8}
@@ -6237,6 +6260,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               }}
                             />
                           </div>
+                          {swarmflowBudgetCap != null && (
+                            <div className="chat-swarmflow-config-panel__actual-hint">
+                              {t('swarmflow.budgetCapHint', { cap: swarmflowBudgetCap.toLocaleString() })}
+                            </div>
+                          )}
                           <label className="chat-swarmflow-config-panel__unlimited-row">
                             <input
                               type="checkbox"

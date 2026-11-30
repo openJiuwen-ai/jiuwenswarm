@@ -11,6 +11,7 @@ shape checks, local registration through the existing ``publish_app`` path,
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import html.parser
 import io
@@ -19,13 +20,15 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
+import time
 import uuid
 import zipfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.server.runtime.marketplace.hub_asset_installer import (
@@ -47,7 +50,10 @@ from jiuwenswarm.server.runtime.marketplace.hub_package_downloader import (
     HubPackageDownloader,
 )
 
+from .app_icon import read_local_app_icon
 from .app_market.models import AppManifest
+from .app_market.storage import MarketStorage
+from .editor_sessions import CoreRequest
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +61,7 @@ MAX_APP_ZIP_BYTES = 600 * 1024 * 1024
 MAX_APP_SOURCE_BYTES = 512 * 1024 * 1024
 MAX_APP_SINGLE_FILE_BYTES = 64 * 1024 * 1024
 MAX_APP_PACKAGE_NAME = 64
+_ENTRY_VERSION_SCAN_BYTES = 64 * 1024
 _PACKAGE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 _WINDOWS_DEVICE_NAME = re.compile(r"^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$")
 _RESERVED_PACKAGE_PATHS = (
@@ -149,21 +156,21 @@ def app_package_validator(package_root: Path, package_name: str) -> None:
                     )
 
 
-def _read_attached_icon(icon_uri: str) -> str:
-    """Keep an embedded data-URL icon; leave remote URLs for the UI to fetch."""
-    return str(icon_uri or "").strip()
-
-
 class _HtmlMeta(html.parser.HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.values: dict[str, str] = {}
+        self.icon_href = ""
         self.in_head = False
         self.head_complete = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "head":
-            self.in_head = True
+            # Only the first head section is metadata scope. A <head> token
+            # inside the body (a template or a code sample) must not reopen it,
+            # otherwise its content could be mistaken for the entry declaration.
+            if not self.head_complete:
+                self.in_head = True
         elif tag == "body":
             self.in_head = False
             self.head_complete = True
@@ -171,6 +178,10 @@ class _HtmlMeta(html.parser.HTMLParser):
             values = {key: value or "" for key, value in attrs}
             name = values.get("name", "").strip().lower()
             self.values[name] = values.get("content", "").strip()
+        elif tag == "link" and self.in_head:
+            values = {key: value or "" for key, value in attrs}
+            if "icon" in values.get("rel", "").lower().split():
+                self.icon_href = values.get("href", "").strip()
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "head":
@@ -180,7 +191,7 @@ class _HtmlMeta(html.parser.HTMLParser):
 
 def read_entry_metadata(package_root: Path, version: str) -> dict[str, str]:
     entry = package_root / "index.html"
-    limit = 64 * 1024
+    limit = _ENTRY_VERSION_SCAN_BYTES
     with entry.open("rb") as source:
         raw = source.read(limit + 1)
     parser = _HtmlMeta()
@@ -193,7 +204,112 @@ def read_entry_metadata(package_root: Path, version: str) -> dict[str, str]:
     declared = parser.values.get("application-version", "")
     if declared and declared != version:
         raise AppInstallError("app_artifact_changed", "HTML entry version differs from Hub version")
-    return parser.values
+    return {**parser.values, "icon_href": parser.icon_href}
+
+
+_META_ATTRIBUTE_PATTERN = re.compile(
+    r"""([^\s=/>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?"""
+)
+
+
+class _EntryVersionParser(_HtmlMeta):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._line_starts = [0, *(match.end() for match in re.finditer("\n", text))]
+        self._in_body = False
+        self.install_declaration: tuple[int, str, str] | None = None
+        self.hub_declaration: tuple[int, str, str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_starttag(tag, attrs)
+        if tag == "body":
+            self._in_body = True
+        if tag != "meta" or self._in_body:
+            return
+        values = dict(attrs)
+        if (values.get("name") or "").strip().lower() != "application-version":
+            return
+
+        line, column = self.getpos()
+        declaration = (
+            self._line_starts[line - 1] + column,
+            self.get_starttag_text() or "",
+            (values.get("content") or "").strip(),
+        )
+        # Both validators use the last declaration in their respective scopes.
+        # Hub also reads metadata outside an explicit head, up to the body.
+        self.hub_declaration = declaration
+        if self.in_head:
+            self.install_declaration = declaration
+
+
+def _parse_entry_versions(text: str) -> _EntryVersionParser:
+    parser = _EntryVersionParser(text)
+    try:
+        parser.feed(text)
+    except (ValueError, AssertionError) as exc:
+        raise AppInstallError("invalid_plugin_structure", "Invalid HTML application entry") from exc
+    return parser
+
+
+def _version_content_span(raw_tag: str) -> tuple[int, int]:
+    # HTMLParser decodes attribute values. Find the actual value in the raw tag
+    # to preserve the rest of the HTML, including the original quote style.
+    content = None
+    for match in _META_ATTRIBUTE_PATTERN.finditer(raw_tag, len("<meta")):
+        if match.group(1).lower() == "content":
+            content = match
+    if content is None or content.group(2) is None:
+        raise AppInstallError("invalid_plugin_structure", "Invalid HTML application-version attribute")
+    start, end = content.span(2)
+    if content.group(2).startswith(('"', "'")):
+        return start + 1, end - 1
+    return start, end
+
+
+def rewrite_entry_version(package_root: Path, version: str) -> str | None:
+    """Align the effective HTML declarations in a private publishing snapshot.
+
+    Returns the last previous declaration that was replaced, or None.
+    """
+    entry = Path(package_root) / "index.html"
+    if entry.is_symlink() or not entry.is_file():
+        return None
+    limit = _ENTRY_VERSION_SCAN_BYTES
+    with entry.open("rb") as source:
+        text = source.read(limit).decode("utf-8", errors="surrogateescape")
+        parser = _parse_entry_versions(text)
+        # The install declaration precedes the Hub declaration when they differ.
+        declarations = dict.fromkeys((parser.install_declaration, parser.hub_declaration))
+        parts = []
+        cursor = 0
+        previous_version = None
+        for declaration in declarations:
+            if declaration is None:
+                continue
+            offset, raw_tag, previous = declaration
+            if not previous or previous == version:
+                continue
+            start, end = _version_content_span(raw_tag)
+            parts.extend((text[cursor:offset + start], version))
+            cursor = offset + end
+            previous_version = previous
+        if previous_version is None:
+            return None
+        parts.append(text[cursor:])
+        rewritten = "".join(parts).encode("utf-8", errors="surrogateescape") + source.read()
+
+    # A longer version can move the head/body delimiter, or the Hub's last
+    # declaration, past the byte window. Check the bytes Hub will receive.
+    verified = _parse_entry_versions(rewritten[:limit].decode("utf-8", errors="replace"))
+    if len(rewritten) > limit and not verified.head_complete:
+        raise AppInstallError("app_entry_head_too_large", "Application HTML head exceeds 64 KiB")
+    for declaration in (verified.install_declaration, verified.hub_declaration):
+        if declaration and declaration[2] and declaration[2] != version:
+            raise AppInstallError("app_artifact_changed", "HTML entry version differs from Hub version")
+
+    entry.write_bytes(rewritten)
+    return previous_version.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
 
 
 def _require_app_detail(detail: HubAssetDetail) -> None:
@@ -310,6 +426,38 @@ class _CancellableDownloader:
             max_single_file_bytes=MAX_APP_SINGLE_FILE_BYTES,
             verify_crc=False,
         )
+
+
+async def _stage_hub_app_package(
+    *,
+    asset_id: str,
+    version: str,
+    stage: Path,
+    hub_port: HubAssetPort,
+    downloader: _CancellableDownloader,
+    expected_sha256: str,
+) -> tuple[HubPackageInstallResult, str]:
+    package_icon = ""
+
+    def locate_package(extracted: Path, package_name: str) -> Path:
+        nonlocal package_icon
+        root = app_package_root(extracted, package_name)
+        package_icon = read_local_app_icon(root.parent, "icon.png")
+        return root
+
+    result = await install_hub_asset_package(
+        kind="app",
+        asset_id=asset_id,
+        version=version,
+        destination_root=stage,
+        package_name_validator=validate_package_name,
+        package_validator=app_package_validator,
+        package_root_locator=locate_package,
+        hub_port=hub_port,
+        downloader=downloader,
+        expected_sha256=expected_sha256,
+    )
+    return result, package_icon
 
 
 def operation_path(operation_dir: Path, job_id: str) -> Path:
@@ -521,11 +669,41 @@ def hub_app_downloader() -> HubPackageDownloader:
 def default_install_root(configured_root: str = "", user_workspace: Path | None = None) -> Path:
     if configured_root.strip():
         return Path(configured_root).expanduser().resolve()
-    if user_workspace is None:
-        from jiuwenswarm.common.utils import get_user_workspace_dir
+    if user_workspace is not None:
+        return (Path(user_workspace) / "apps").resolve()
+    from jiuwenswarm.common.paths import get_market_apps_dir
 
-        user_workspace = get_user_workspace_dir()
-    return (Path(user_workspace) / "apps").resolve()
+    return get_market_apps_dir()
+
+
+def app_install_id_for_destination(app_id: str, destination: Path) -> str:
+    """Give a second copy of one asset its own deterministic id.
+
+    The base id stays reserved by a converted local app, so a fresh copy needs
+    an id derived from the directory the user picked. The same directory always
+    maps to the same id, which keeps retries and recovery stable.
+    """
+    try:
+        key = os.path.normcase(str(destination.expanduser().resolve()))
+    except (OSError, RuntimeError):
+        key = os.path.normcase(str(destination))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    return f"{app_id}-{digest}"
+
+
+def _ensure_install_destination_available(storage: MarketStorage, destination: Path) -> None:
+    if destination.exists() or destination.is_symlink():
+        raise AppInstallError(
+            "install_path_conflict",
+            f"Install destination already exists: {destination}. "
+            "Choose another install directory or remove the existing folder first.",
+        )
+    if storage.has_overlapping_work_dir(destination):
+        raise AppInstallError(
+            "install_path_conflict",
+            f"Install destination overlaps a registered application directory: {destination}. "
+            "Choose another install directory.",
+        )
 
 
 async def install_hub_app(
@@ -542,8 +720,11 @@ async def install_hub_app(
     cancelled: Callable[[], bool] | None = None,
     operation_dir: Path | None = None,
     job_id: str = "",
+    project_request: CoreRequest | None = None,
+    on_committed: Callable[[dict[str, Any]], None] | None = None,
+    on_app_id_resolved: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
-    """Install one Hub app and register it with the local app market."""
+    """Register a Hub app and report its committed result before project binding."""
     asset = str(asset_id or "").strip()
     if not asset:
         raise AppInstallError("invalid_plugin_structure", "asset_id is required")
@@ -572,7 +753,6 @@ async def install_hub_app(
     _check_detail(detail)
 
     root = Path(install_root).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
     package_name = validate_package_name(detail.package_name)
     destination = root / package_name
     if os.name == "nt" and len(str(destination)) > 240:
@@ -580,24 +760,26 @@ async def install_hub_app(
             "invalid_plugin_structure",
             f"Install path is too long for Windows: {destination}",
         )
-    if destination.exists() or destination.is_symlink():
-        raise AppInstallError(
-            "install_path_conflict",
-            f"Install destination already exists: {destination}. "
-            "Choose another install directory or remove the existing folder first.",
-        )
+    _ensure_install_destination_available(manager.storage, destination)
+    if manager.service.get_app(app_id) is not None:
+        # A converted local app keeps the deterministic id. Only the registration
+        # collides, so a fresh copy in another directory gets a derived id.
+        app_id = app_install_id_for_destination(app_id, destination)
+        if manager.service.get_app(app_id) is not None:
+            raise AppInstallError(
+                "app_operation_conflict", "Application id is already in use"
+            )
+    if on_app_id_resolved is not None:
+        await on_app_id_resolved(app_id)
+    root.mkdir(parents=True, exist_ok=True)
     _ensure_disk_space(root, detail.source_size or detail.file_size or 0)
     operation = _prepare_operation(operation_dir, job_id, app_id, root, destination, "install")
     try:
         progress("downloading")
-        result: HubPackageInstallResult = await install_hub_asset_package(
-            kind="app",
+        result, package_icon = await _stage_hub_app_package(
             asset_id=asset,
             version=detail.version,
-            destination_root=Path(operation["stage"]),
-            package_name_validator=validate_package_name,
-            package_validator=app_package_validator,
-            package_root_locator=app_package_root,
+            stage=Path(operation["stage"]),
             hub_port=port,
             downloader=_CancellableDownloader(downloader or hub_app_downloader(), cancel, progress),
             expected_sha256=expected_sha256 or detail.checksum_sha256,
@@ -627,8 +809,7 @@ async def install_hub_app(
         operation["record"] = record
         _write_operation(operation_dir, operation)
         progress("committing")
-        if destination.exists() or destination.is_symlink():
-            raise AppInstallError("install_path_conflict", f"Install destination already exists: {destination}")
+        _ensure_install_destination_available(manager.storage, destination)
         result.destination.rename(destination)
         progress("registering")
         manifest = await _register_installed_app(
@@ -636,6 +817,7 @@ async def install_hub_app(
             app_id=app_id,
             destination=destination,
             detail=detail,
+            package_icon=package_icon,
             hub_url=hub_url,
             artifact_sha256=result.record.checksum_sha256,
             owner_id=owner_id,
@@ -654,18 +836,34 @@ async def install_hub_app(
 
     _cleanup_stage(operation)
     _remove_operation(operation_dir, operation["job_id"])
-    progress("done")
-    return {
+    installed = {
         "app_id": app_id,
         "name": manifest.name,
         "version": manifest.version,
         "work_dir": str(destination),
         "install_root": str(root),
         "package_name": package_name,
+        "project_id": manifest.project_id,
         "requires_project": bool(detail.requires_project),
         "permissions": list(detail.permissions),
         "has_server_script": bool(detail.has_server_script),
     }
+    if on_committed is not None:
+        on_committed(installed)
+    if project_request is not None:
+        # Binding is a start precondition, not part of the install transaction.
+        # The package is already downloaded, verified and registered here, so a
+        # failed resolve/create RPC must not discard it: the app stays installed
+        # and unbound, and start_app binds it again before launch.
+        try:
+            await manager.bind_app_project(manifest, project_request)
+            manager.storage.save_manifest(app_id, manifest)
+        except Exception as exc:
+            logger.warning("Project binding failed after installing %s: %s", app_id, exc)
+        else:
+            installed["project_id"] = manifest.project_id
+    progress("done")
+    return installed
 
 
 async def _register_installed_app(
@@ -674,6 +872,7 @@ async def _register_installed_app(
     app_id: str,
     destination: Path,
     detail: HubAssetDetail,
+    package_icon: str,
     hub_url: str,
     artifact_sha256: str,
     owner_id: str,
@@ -687,7 +886,7 @@ async def _register_installed_app(
         "page_entry_path": "index.html",
         "work_dir": str(destination),
         "description": detail.short_description or meta.get("description", ""),
-        "icon_url": _read_attached_icon(detail.icon_uri),
+        "icon_url": package_icon or read_local_app_icon(destination, meta["icon_href"] or "icon.png"),
         "owner_id": owner_id,
         "permissions": list(detail.permissions),
         "source_session": "",
@@ -722,6 +921,15 @@ def _ensure_disk_space(root: Path, source_size: int) -> None:
 def load_install_record(manager: Any, app_id: str) -> dict[str, Any] | None:
     record = manager.storage.load_install_record(app_id)
     return record if isinstance(record, dict) else None
+
+
+def _reject_busy_editor(
+    manifest: AppManifest, editor_is_busy: Callable[[str], bool] | None,
+) -> None:
+    if editor_is_busy is not None and any(
+        editor_is_busy(session_id) for session_id in manifest.iter_editor_session_ids()
+    ):
+        raise AppInstallError("app_operation_conflict", "Stop the active editor session before updating")
 
 
 async def update_hub_app(
@@ -798,41 +1006,35 @@ async def update_hub_app(
     cancel = cancelled or (lambda: False)
     try:
         progress("downloading")
-        staged = await install_hub_asset_package(
-            kind="app",
+        staged, package_icon = await _stage_hub_app_package(
             asset_id=asset_id,
             version=detail.version,
-            destination_root=Path(operation["stage"]),
-            package_name_validator=validate_package_name,
-            package_validator=app_package_validator,
-            package_root_locator=app_package_root,
+            stage=Path(operation["stage"]),
             hub_port=port,
             downloader=_CancellableDownloader(downloader or hub_app_downloader(), cancel, progress),
             expected_sha256=expected,
         )
         if cancel():
             raise AppInstallCancelled()
-        read_entry_metadata(staged.destination, detail.version)
+        meta = read_entry_metadata(staged.destination, detail.version)
+        icon_url = package_icon or read_local_app_icon(staged.destination, meta["icon_href"] or "icon.png")
         current = manager.service.get_app(app_id)
         if current is None or current.artifact_sha256 != manifest.artifact_sha256:
             raise AppInstallError("app_operation_conflict", "Application changed during update")
         if _directory_identity(destination) != old_identity:
             raise AppInstallError("app_operation_conflict", "Application directory changed during update")
-        if current.editor_session_id and editor_is_busy and editor_is_busy(current.editor_session_id):
-            raise AppInstallError("app_operation_conflict", "Stop the active editor session before updating")
+        _reject_busy_editor(current, editor_is_busy)
 
         progress("committing")
         for instance in manager.service.list_instances(app_id):
             if instance.state in ("starting", "running", "stopping"):
                 if not await manager.service.stop_app(instance.instance_id):
                     raise AppInstallError("app_operation_conflict", "Failed to stop application instances")
-        if current.editor_session_id and editor_is_busy and editor_is_busy(current.editor_session_id):
-            raise AppInstallError("app_operation_conflict", "Stop the active editor session before updating")
+        _reject_busy_editor(current, editor_is_busy)
 
         # Keep the old working tree intact in the backup, including any user edits.
         await asyncio.to_thread(_copy_preserved_paths, destination, staged.destination)
-        if current.editor_session_id and editor_is_busy and editor_is_busy(current.editor_session_id):
-            raise AppInstallError("app_operation_conflict", "Stop the active editor session before updating")
+        _reject_busy_editor(current, editor_is_busy)
         if _directory_identity(destination) != old_identity:
             raise AppInstallError("app_operation_conflict", "Application directory changed during update")
         archive_root = _archive_root(install_root)
@@ -859,7 +1061,7 @@ async def update_hub_app(
             "name": detail.display_name or current.name,
             "version": detail.version,
             "description": detail.short_description or current.description,
-            "icon_url": detail.icon_uri or current.icon_url,
+            "icon_url": icon_url,
             "artifact_sha256": staged.record.checksum_sha256,
             "requires_project": bool(detail.requires_project),
             "permissions": list(detail.permissions),
@@ -877,6 +1079,15 @@ async def update_hub_app(
         })
         if new_manifest is None:
             raise AppInstallError("app_register_failed", "Application adaptation or validation failed")
+        # Updating replaces the package, not the market registration: keep the
+        # pinned flag, creation time and editor bindings owned by this copy.
+        new_manifest.pinned = current.pinned
+        new_manifest.created_at = current.created_at
+        new_manifest.editor_session_id = current.editor_session_id
+        new_manifest.editor_create_token = current.editor_create_token
+        new_manifest.editor_create_pending = current.editor_create_pending
+        new_manifest.editor_session_ids = list(current.editor_session_ids)
+        manager.storage.save_manifest(app_id, new_manifest)
         manager.storage.save_install_record(app_id, new_record)
     except (Exception, asyncio.CancelledError) as exc:
         _recover_after_failure(operation, manager.storage, operation_dir)
@@ -933,10 +1144,130 @@ def _copy_preserved_paths(source: Path, target: Path) -> None:
             shutil.copytree(entry, target / name, symlinks=True)
 
 
+def _remove_tree(path: Path) -> None:
+    """Delete a tree without following links and tolerating read-only entries.
+
+    ``shutil.rmtree`` follows directory junctions and Windows rejects read-only
+    files/directories with ``WinError 5``. Remove entry-by-entry instead:
+    reparse points are unlinked rather than entered, write permission is
+    restored on read-only entries before retrying, and a final failure is
+    reported to the caller. Links are never chmod'ed, so their targets keep
+    their own permissions.
+    """
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    def clear_readonly(target: Path) -> None:
+        try:
+            mode = os.lstat(target).st_mode
+        except OSError:
+            return
+        if stat.S_ISLNK(mode):
+            return
+        try:
+            if os.name == "nt":
+                os.chmod(target, stat.S_IWRITE)
+            elif not mode & stat.S_IWUSR:
+                # POSIX needs write permission on a directory to remove its entries.
+                os.chmod(target, stat.S_IMODE(mode) | stat.S_IWUSR)
+        except OSError:
+            pass
+
+    def attempt(action: Callable[[], None], target: Path) -> None:
+        for remaining in range(3, 0, -1):
+            try:
+                action()
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                if remaining == 1:
+                    raise
+                clear_readonly(target)
+                time.sleep(0.1)
+
+    def remove(target: Path) -> None:
+        try:
+            info = os.lstat(target)
+        except FileNotFoundError:
+            return
+        is_reparse = bool(getattr(info, "st_file_attributes", 0) & reparse_flag)
+        if stat.S_ISDIR(info.st_mode) and not is_reparse:
+            try:
+                with os.scandir(target) as entries:
+                    children = [Path(entry.path) for entry in entries]
+            except FileNotFoundError:
+                return
+            for child in children:
+                remove(child)
+            clear_readonly(target)
+            attempt(lambda: os.rmdir(target), target)
+            return
+        if is_reparse and stat.S_ISDIR(info.st_mode):
+            # A junction or directory symlink: remove the link, never its target.
+            clear_readonly(target)
+            try:
+                os.rmdir(target)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                pass
+        clear_readonly(target)
+        attempt(lambda: os.unlink(target), target)
+
+    remove(path)
+
+
+def _canonical_text(path: Path) -> str:
+    try:
+        return os.path.normcase(str(Path(path).expanduser().resolve()))
+    except (OSError, RuntimeError, ValueError):
+        return ""
+
+
+def _path_contains(parent: str, child: str) -> bool:
+    """Return whether ``child`` is ``parent`` itself or lies inside it."""
+    if not parent or not child:
+        return False
+    if parent == child:
+        return True
+    return child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def _protected_directory_reason(path: Path) -> str:
+    """Refuse to delete a root, home or JiuwenSwarm data directory."""
+    target = _canonical_text(path)
+    if not target:
+        return "The application directory could not be verified and was kept"
+    if os.path.dirname(target) == target:
+        return "A filesystem root cannot be removed"
+    from jiuwenswarm.common.utils import get_user_workspace_dir
+
+    protected = [Path.home(), get_user_workspace_dir()]
+    try:
+        protected.append(Path.cwd())
+    except OSError:
+        pass
+    for root in protected:
+        if _path_contains(target, _canonical_text(root)):
+            return f"The application directory holds protected data and was kept: {path}"
+    return ""
+
+
+def _cleanup_error_code(error: Exception) -> str:
+    if isinstance(error, AppInstallError):
+        return "unverified_directory"
+    if isinstance(error, OSError) and (
+        error.errno in (errno.EBUSY, errno.ETXTBSY) or getattr(error, "winerror", None) in (32, 33)
+    ):
+        return "filesystem_busy"
+    return "filesystem_error"
+
+
 def _cleanup_uninstalled_files(
     manifest: AppManifest,
     record: dict[str, Any] | None,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     preserved_dir = ""
     try:
         if not record:
@@ -952,6 +1283,9 @@ def _cleanup_uninstalled_files(
             or record.get("work_dir") != str(work_dir)
         ):
             raise AppInstallError("install_path_conflict", "Cannot verify ownership of installation directory")
+        reason = _protected_directory_reason(work_dir)
+        if reason:
+            return "", "", reason, "protected_directory"
         if not _owns_release(work_dir, release_id):
             raise AppInstallError("install_path_conflict", "Cannot verify ownership of installation directory")
         if any((work_dir / name).exists() or (work_dir / name).is_symlink() for name in ("data", ".git")):
@@ -961,11 +1295,74 @@ def _cleanup_uninstalled_files(
             preserved_dir = str(archive)
         if not _owns_release(work_dir, release_id):
             raise AppInstallError("install_path_conflict", "Application directory changed during uninstall")
-        shutil.rmtree(work_dir)
+        _remove_tree(work_dir)
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Local cleanup failed after uninstalling %s: %s", manifest.app_id, exc)
-        return "", preserved_dir, str(exc) or "Local application files could not be removed"
-    return str(work_dir), preserved_dir, ""
+        code = _cleanup_error_code(exc)
+        return "", preserved_dir, str(exc) or "Local application files could not be removed", code
+    return str(work_dir), preserved_dir, "", ""
+
+
+def cleanup_local_app_files(manifest: AppManifest, storage: MarketStorage) -> tuple[str, str, str, str]:
+    """Remove a local app program directory after explicit user confirmation.
+
+    Returns ``(removed_dir, preserved_dir, cleanup_warning, cleanup_code)``.
+    Local apps may point at a user source directory, so the caller must have
+    confirmed the deletion; ``data`` and ``.git`` are archived first. The
+    install root, archive directories, protected directories and directories
+    still used by another registration are always kept.
+    """
+    if not manifest.work_dir:
+        return "", "", "", ""
+    work_dir = Path(manifest.work_dir).expanduser()
+    preserved_dir = ""
+    try:
+        if not work_dir.exists() and not work_dir.is_symlink():
+            return "", "", "", ""
+        install_root = default_install_root(os.environ.get("APP_MARKET_INSTALL_ROOT", ""))
+        identity = _directory_identity(work_dir)
+        under_install_root = work_dir.is_relative_to(install_root)
+        archived = any(part.casefold() == ".app-archive" for part in work_dir.parts)
+        if not identity:
+            return (
+                "",
+                "",
+                f"The application directory could not be verified and was kept: {work_dir}",
+                "unverified_directory",
+            )
+        if install_root.is_relative_to(work_dir) or archived:
+            return "", "", "The application install root or archive directory cannot be removed", "protected_directory"
+        reason = _protected_directory_reason(work_dir)
+        if reason:
+            return "", "", reason, "protected_directory"
+        if storage.has_overlapping_work_dir(work_dir):
+            return (
+                "",
+                "",
+                "The application directory is still used by another application",
+                "directory_in_use",
+            )
+        if any((work_dir / name).exists() or (work_dir / name).is_symlink() for name in ("data", ".git")):
+            archive_root = _archive_root(install_root if under_install_root else work_dir.parent)
+            archive = archive_root / f"{work_dir.name}-{uuid.uuid4().hex}"
+            archive.mkdir()
+            _copy_preserved_paths(work_dir, archive)
+            preserved_dir = str(archive)
+        if _directory_identity(work_dir) != identity:
+            raise AppInstallError("install_path_conflict", "Application directory changed during cleanup")
+        if storage.has_overlapping_work_dir(work_dir):
+            return (
+                "",
+                preserved_dir,
+                "The application directory is still used by another application",
+                "directory_in_use",
+            )
+        _remove_tree(work_dir)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Local app cleanup failed for %s: %s", manifest.app_id, exc)
+        code = _cleanup_error_code(exc)
+        return "", preserved_dir, str(exc) or "Local application files could not be removed", code
+    return str(work_dir), preserved_dir, "", ""
 
 
 async def uninstall_hub_app(
@@ -988,11 +1385,12 @@ async def uninstall_hub_app(
     if not await manager.service.delete_app(app_id) or manager.service.get_app(app_id) is not None:
         raise AppInstallError("app_operation_conflict", "Failed to remove application from App Market")
 
-    removed_dir = preserved_dir = cleanup_warning = ""
+    removed_dir = preserved_dir = cleanup_warning = cleanup_code = ""
     if remove_files and manifest.work_dir and manager.storage.contains_local_app(Path(manifest.work_dir)):
         cleanup_warning = "The installation directory is still used by a local application"
+        cleanup_code = "directory_in_use"
     elif remove_files:
-        removed_dir, preserved_dir, cleanup_warning = await asyncio.to_thread(
+        removed_dir, preserved_dir, cleanup_warning, cleanup_code = await asyncio.to_thread(
             _cleanup_uninstalled_files, manifest, record,
         )
     return {
@@ -1003,6 +1401,7 @@ async def uninstall_hub_app(
         "project_retained": True,
         "work_dir": manifest.work_dir,
         "cleanup_warning": cleanup_warning,
+        "cleanup_code": cleanup_code,
     }
 
 
@@ -1011,10 +1410,12 @@ __all__ = [
     "AppInstallError",
     "app_install_id",
     "app_package_root",
+    "cleanup_local_app_files",
     "default_install_root",
     "hub_app_downloader",
     "install_hub_app",
     "load_install_record",
+    "rewrite_entry_version",
     "uninstall_hub_app",
     "update_hub_app",
     "validate_app_archive_paths",

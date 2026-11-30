@@ -12,7 +12,7 @@ files: [jiuwenswarm/common/builtin_skills.py, jiuwenswarm/common/utils.py, jiuwe
 
 ## 入口与资源
 
-包内默认内置技能统一注册为 `workswarm-builtin`，36 个能力位于其 `references/capabilities/<name>/`，由 `references/catalog.md` 导航。模型以文件读取方式按需加载，子技能的脚本和相对资源按子目录解析。用户、项目、在线市场与 MCP 技能保持各自发现语义。
+包内默认内置技能统一注册为 `workswarm-builtin`，37 个能力位于其 `references/capabilities/<name>/`，由 `references/catalog.md` 导航。总入口 `description` 按目录顺序列出全部能力的名称与一句话简介（简介取 `references/catalog.md` 的适用任务短句，不超过 24 字），使模型在只看到总入口时也能按名称与用途判断相关性；具体读取方式仍由 `SKILL.md` 正文与 `references/catalog.md` 承担，不额外为点名写专用说明。发布测试校验能力集合、简介长度与描述上限（1800 字符），保持单条注入。模型以文件读取方式按需加载，子技能的脚本和相对资源按子目录解析。用户、项目、在线市场与 MCP 技能保持各自发现语义。
 
 Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫描和 core SkillUseRail 的首个 SKILL.md 边界保证子技能不成为初始独立候选。读取总入口不会读取子技能正文。
 
@@ -22,7 +22,7 @@ Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫�
 
 `_install_default_builtin_skills()` 同时承接初始化和启动补齐。首次复制先写临时目录再重命名，完整安装后才迁移旧副本；补齐不覆盖现有总目录。显式覆盖安装更新种子资源，保留 `.legacy/` 归档和迁移偏好。安装与迁移使用同一工作区的锁串行处理。
 
-已安装且来源确认为 builtin 的总目录，在同一安装锁内补齐包内新增但本地尚不存在的能力叶子。每个叶子先复制到同文件系统的临时目录，再整体重命名发布；复制失败不留下可发现的半份能力，也不提前更新导航。已存在的能力目录与其用户修改均不覆盖，不重新创建顶层独立技能。`jiuwen-system-plugin-dev` 按此规则位于总目录 `references/capabilities/`，用于系统插件开发、修改、测试、打包及明确授权后的安装。
+已安装且来源确认为 builtin 的总目录，在同一安装锁内补齐包内新增但本地尚不存在的能力叶子。每个叶子先复制到同文件系统的临时目录，再整体重命名发布；复制失败不留下可发现的半份能力，也不提前更新导航。已有能力叶子的整目录内容匹配可信发行指纹时，可整体更新并归档旧目录。按文件维护可信指纹的入口可按下述规则更新。保留用户修改。不重新创建顶层独立技能。`jiuwen-system-plugin-dev` 按此规则位于总目录 `references/capabilities/`，用于系统插件开发、修改、测试、打包及明确授权后的安装。
 
 `legacy_hashes.json` 记录收拢前资源指纹，`legacy_versions.json` 补充可追溯 Git 修订的历史发行内容指纹。迁移只归档 state 中来源明确为 builtin、没有同名本地注册、内容和可信指纹一致的副本；文本换行差异与 Python 缓存不算用户修改。无法确认原版的修改副本保留原目录和启用配置，安装来源改为 local，记录 `legacy_builtin: true` 和 `builtin_catalog_customized`，不再占内置分组。符号链接不迁移；未登记或来源不明的资产不按 builtin 处理。
 
@@ -32,7 +32,11 @@ Swarm UI 与默认安装只发布总目录；现有 Symphony 直接子目录扫�
 
 总目录的 `SKILL.md` / `skill_display.md` / `references/catalog.md` 仅在内容精确匹配可信旧发行指纹时更新导航，旧文件保存在 `.legacy/catalog-files/`；用户修改的导航不覆盖。总目录在内容和中英文展示描述中明确提供 App Market / app-market 的应用开发入口，子技能保持按需加载。
 
+`workswarm-app-builder/SKILL.md` 沿用可信旧发行指纹更新。先放入缺失的单角色 AI 接入示例与角色清单规范，再替换旧入口并保留归档。用户修改的入口或与新指南同名的自定义内容保持原样。
+
 禁用选择来自旧 `skill_configs` 或插件 enabled 标志，保留原记录并写入 `builtin_catalog_disabled` 和 `references/migration.md`，由总目录提示词要求模型遵循。子技能禁用在收拢后属于提示词偏好；总目录的整体开关仍用现有机制。
+
+外部 Skill 导入或安装到技能库时，禁止替换已安装的内置总目录，也禁止使用总目录已收录的子 Skill 名称。请求确认覆盖时仍会拒绝，子 Skill 在技能库顶层没有同名目录时也会拒绝。名称使用各入口已有的安装身份，例如 ClawHub 的 slug。总目录冲突根据解析后的安装目标判定。该规则同样适用于技能同步和 SkillPack 需要独立安装的成员。
 
 ## 历史引用与限制
 

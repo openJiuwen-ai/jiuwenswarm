@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 
 from openjiuwen.core.events import Event, EventHandler, EventHandlerOps, EventNext
@@ -20,6 +20,7 @@ from jiuwenswarm.extensions_v2.webui.models import (
     RenderTarget,
     UiRenderInput,
     UiRenderOutput,
+    normalized_open_when,
 )
 from jiuwenswarm.extensions_v2.webui.registry import ActiveRenderRegistry, RenderInstance, log_eviction
 from jiuwenswarm.extensions_v2.webui.schema import apply_slot_scope, frame_payload_bytes, validate_request
@@ -31,6 +32,10 @@ logger = logging.getLogger(__name__)
 def build_render_core_handler(
     transport: RenderTransport,
     registry: ActiveRenderRegistry,
+    *,
+    on_delivered: Callable[[UiRenderInput, EventHandlerOps | None], Awaitable[None]] | None = None,
+    on_dropped: Callable[[RenderTarget], None] | None = None,
+    reuse_frame: Callable[[RenderFrame, RenderInstance, EventHandlerOps | None], Awaitable[bool]] | None = None,
 ) -> EventHandler:
     """Build the single CORE handler for ui.render."""
 
@@ -65,7 +70,22 @@ def build_render_core_handler(
             await transport.send_error(request.target, report.code or CODE_SCHEMA_ERROR, report.message)
             return UiRenderOutput(status=RenderStatus.REJECTED)
 
-        async with registry.claim(request.target) as claim:
+        max_instances = spec.max_instances if spec is not None else None
+        claim_context = (
+            registry.claim(request.target)
+            if max_instances is None
+            else registry.claim(
+                request.target,
+                max_instances=max_instances,
+                create=request.mode is RenderMode.REPLACE,
+            )
+        )
+        async with claim_context as claim:
+            if claim.rejected:
+                # Do not send an error frame: a rejected new instance has no
+                # browser-side slot yet, and the plugin already sees REJECTED.
+                logger.warning("[WebUI] slot instance limit reached: %s", request.target.key)
+                return UiRenderOutput(status=RenderStatus.REJECTED)
             if application and connection is not None and connection.closed:
                 if claim.created:
                     registry.drop_instance(request.target)
@@ -77,6 +97,7 @@ def build_render_core_handler(
                 mode=request.mode,
                 root=request.root,
                 visible_when=request.visible_when,
+                open_when=normalized_open_when(request),
             )
             report = frame_payload_bytes(preview)
             if not report.ok:
@@ -90,19 +111,28 @@ def build_render_core_handler(
                 )
                 return UiRenderOutput(status=RenderStatus.REJECTED)
 
+            if reuse_frame is not None and previous.root is not None and request.mode is RenderMode.REPLACE:
+                if await reuse_frame(preview, claim.instance, ops):
+                    return UiRenderOutput(status=RenderStatus.DELIVERED, revision=previous.revision)
+
+            registered = registry.get(request.target) is claim.instance
             frame = registry.commit(claim.instance, request)
-            if request.mode is RenderMode.CLEAR:
-                delivered = await transport.send_clear(
-                    ClearFrame(target=request.target, revision=frame.revision, reason="requested")
-                )
-            else:
-                delivered = await transport.send_frame(frame)
+            delivered = False
+            try:
+                if request.mode is RenderMode.CLEAR:
+                    delivered = await transport.send_clear(
+                        ClearFrame(target=request.target, revision=frame.revision, reason="requested")
+                    )
+                else:
+                    delivered = await transport.send_frame(frame)
+            finally:
+                if not delivered and (not registered or registry.get(request.target) is claim.instance):
+                    registry.restore(claim.instance, previous)
+                    if claim.created:
+                        registry.drop_instance(request.target)
 
             if not delivered:
                 logger.warning("[WebUI] frame delivery failed: %s", request.target.key)
-                registry.restore(claim.instance, previous)
-                if claim.created:
-                    registry.drop_instance(request.target)
                 return UiRenderOutput(
                     status=RenderStatus.DELIVERY_FAILED,
                     revision=previous.revision,
@@ -110,17 +140,33 @@ def build_render_core_handler(
 
             if request.mode is RenderMode.CLEAR:
                 registry.drop_instance(request.target)
+                _notify_dropped(on_dropped, request.target)
+            elif on_delivered is not None:
+                try:
+                    await on_delivered(request, ops)
+                except Exception:  # noqa: BLE001 - bookkeeping must not turn a delivered frame into failure
+                    logger.exception("[WebUI] could not commit state dependencies: %s", request.target.key)
 
             for evicted in claim.evicted:
                 async with registry.evict(evicted) as current:
                     evicted_frame = clear_frame(evicted, reason="evicted")
                     if current and await transport.send_clear(evicted_frame):
                         registry.drop_instance(evicted.target, retired_revision=evicted_frame.revision)
+                        _notify_dropped(on_dropped, evicted.target)
                         log_eviction(evicted)
 
         return UiRenderOutput(status=RenderStatus.DELIVERED, revision=frame.revision)
 
     return ui_render_core
+
+
+def _notify_dropped(callback: Callable[[RenderTarget], None] | None, target: RenderTarget) -> None:
+    if callback is None:
+        return
+    try:
+        callback(target)
+    except Exception:  # noqa: BLE001 - cleanup bookkeeping must not fail a delivered clear
+        logger.exception("[WebUI] could not drop state dependencies: %s", target.key)
 
 
 def _error_target(target: RenderTarget, trusted_connection_id: str) -> RenderTarget:

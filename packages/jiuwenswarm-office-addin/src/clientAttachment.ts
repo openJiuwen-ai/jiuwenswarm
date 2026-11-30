@@ -16,6 +16,10 @@
  * ``chat.send`` while that conversation's turn is not running, as the backend
  * takes answers only for calls it is paused on. The answers of a conversation
  * the pane left wait until it attaches that conversation again.
+ *
+ * An attach that took the document from another window (``took_over``) runs
+ * none of what that window's turn waits on: the pane stops that turn
+ * (``TookOver``), so only the window that runs a turn answers its calls.
  */
 import {
   acceptsSessionEvent, GatewayRequestError, isRecord,
@@ -73,10 +77,18 @@ export interface ClientToolExecutor {
   cancelAll(): void;
 }
 
+/**
+ * The attach took the document from another window: a second window of it, or a page that went away without
+ * stopping its turn. That window's turn is not this one's to go on with, so nothing its pause waited on was run here;
+ * ``paused`` says whether it waited on anything.
+ */
+export interface TookOver { paused: boolean }
+
 export type AttachmentState =
   | { kind: 'detached' }
   | {
     kind: 'attached'; sessionId: SessionId; attachmentId: string; displayName: string; renewEverySeconds: number;
+    tookOver?: TookOver;
   }
   /**
    * Another window attached the same document; this one stopped renewing and leaves it there until ``attach``.
@@ -113,6 +125,8 @@ export class ClientAttachment {
   private runningTurn: SessionId | undefined;
   private readonly eventListeners = new Set<(event: GatewayEvent) => void>();
   private readonly stateListeners = new Set<(state: AttachmentState) => void>();
+  /** The conversations this page has held the document for; attaching to any other takes it from another page. */
+  private readonly held = new Set<SessionId>();
 
   constructor(private readonly options: {
     gateway: Pick<GatewayClient, 'request' | 'onEvent' | 'onReconnect'>;
@@ -224,6 +238,8 @@ export class ClientAttachment {
 
   /** ``stillCurrent`` false when the answer arrives: the pane moved on meanwhile, and the answer is dropped. */
   private async attachTo(sessionId: SessionId, stillCurrent: () => boolean = () => true): Promise<void> {
+    // A page just opened, or one another window displaced; the backend cannot tell this pane's reconnect from those.
+    const taking = !this.held.has(sessionId) || this.state.kind === 'displaced';
     const declaration = await this.options.declaration();
     const response = await this.options.gateway.request('client.attach', { session_id: sessionId, ...declaration });
     const attachmentId = response.attachment_id;
@@ -232,11 +248,15 @@ export class ClientAttachment {
     }
     if (!stillCurrent()) return;
     const renewEverySeconds = renewInterval(response);
+    const pending = Array.isArray(response.pending) ? response.pending.filter(isRecord) : [];
+    const tookOver = taking && response.took_over === true ? { paused: pending.length > 0 } : undefined;
+    this.held.add(sessionId);
     this.setState({
       kind: 'attached', sessionId, attachmentId, displayName: declaration.resource.display_name, renewEverySeconds,
+      ...(tookOver ? { tookOver } : {}),
     });
     this.scheduleRenew(renewEverySeconds);
-    const pending = Array.isArray(response.pending) ? response.pending.filter(isRecord) : [];
+    if (tookOver) return;
     // The pause hands out its client tool calls only while it waits on them.
     if (pending.some(item => item.event_type === 'chat.client_tool_request') && this.runningTurn === sessionId) {
       this.runningTurn = undefined;
@@ -294,10 +314,14 @@ export class ClientAttachment {
 
   private deliver(event: GatewayEvent, sessionId: SessionId): void {
     if (event.event === 'chat.client_tool_request') {
-      // A displaced window still gets the calls of a turn it started, which the window holding the document
-      // is never handed: it answers them so the turn goes on. A failed attach's calls wait for the attach.
+      // A displaced window still gets the calls of a turn it started, which the window that took the document
+      // does not run, as it stops that turn: those that come before the stop are answered here so the turn does not
+      // wait on them. A failed attach's calls wait for the attach.
       if (this.state.kind === 'attached') this.run(event.payload, sessionId);
       else if (this.state.kind === 'displaced') this.decline(event.payload, sessionId);
+    } else if (event.event === 'chat.error' && event.payload.code === 'CLIENT_TOOL_ANSWER_MISMATCH') {
+      // The refusal of answers to calls no turn waits on any more, as after another window stopped the turn.
+      return;
     } else if (event.event === 'chat.processing_status') {
       if (event.payload.is_processing === true) this.runningTurn = sessionId;
       else if (this.runningTurn === sessionId) this.runningTurn = undefined;

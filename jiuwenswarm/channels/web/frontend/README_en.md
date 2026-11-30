@@ -110,9 +110,11 @@ Open http://localhost:5173
 
 ### Start Backend
 
+The backend is orchestrated by `jiuwenswarm-app` (AgentServer + Gateway). The Gateway serves `/api` and `/ws` on `WEB_PORT` (default `19000`), which is the backend target used by the vite proxy above.
+
 ```bash
-cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+# Run from the repository root (do not cd into the jiuwenswarm subdirectory)
+uv run jiuwenswarm-app
 ```
 
 ## Backend API Requirements
@@ -204,7 +206,7 @@ Common events:
 
 When running `npm run dev`, the frontend writes `/ws` requests and responses to a local log file for debugging:
 
-- Log file: `jiuwenswarm/channels/web/frontend/logs/ws-dev.log`
+- Log file: `~/.jiuwenswarm/profile/agent/.logs/ws-dev.log`
 - One JSON object per line (JSONL)
 - Directions:
   - `payload.direction = "outgoing"`: Frontend `req` messages

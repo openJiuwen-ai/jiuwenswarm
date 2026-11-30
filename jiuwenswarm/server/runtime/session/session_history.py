@@ -480,6 +480,8 @@ def _has_persistable_assistant_payload(
     payload = extra if isinstance(extra, dict) else {}
     if et == "chat.tool_result":
         return _is_structurally_valid_tool_result(payload)
+    if et == "chat.client_tool_request":
+        return bool(payload.get("tool_call_id") and payload.get("interrupt_id") and payload.get("tool_name"))
     if content:
         return True
     if str(payload.get("reasoning_content") or "").strip():
@@ -1413,6 +1415,7 @@ def _write_item(
     item: dict[str, Any],
     *,
     subagent_id: str | None = None,
+    require_write: bool = False,
 ) -> None:
     with FILE_LOCK:
         if subagent_id:
@@ -1422,6 +1425,8 @@ def _write_item(
                 create=True,
             )
             if error is not None or target_path is None:
+                if require_write:
+                    raise ValueError(error or "invalid subagent history target")
                 logger.warning(
                     "skip subagent history write: session_id=%s subagent_id=%s error=%s",
                     session_id,
@@ -1520,7 +1525,7 @@ def _ensure_worker_started() -> None:
                         from jiuwenswarm.server.runtime.session import lifecycle as lc
                         with lc.resource_lock("session", sid):
                             lc.write_guard(sid, generation)
-                            _write_item(sid, item, subagent_id=subagent_id)
+                            _write_item(sid, item, subagent_id=subagent_id, require_write=receipt is not None)
                     context.run(write)
                 except Exception as exc:  # noqa: BLE001
                     _settle_history_receipt(receipt, error=exc)
@@ -1664,7 +1669,7 @@ def prepare_history_record(
         return None
     rid = str(request_id or "").strip()
     cid = str(channel_id or "").strip()
-    role_norm = "assistant" if role == "assistant" else "user"
+    role_norm = role if role in {"assistant", "tool"} else "user"
     content_text = content if isinstance(content, str) else str(content)
     if role_norm == "assistant" and not _has_persistable_assistant_payload(
         content_text=content_text,
@@ -1797,6 +1802,32 @@ def enqueue_ask_user_stop(
     return receipt
 
 
+def _precheck_workspace_quota_for_history_append(item: dict[str, Any]) -> None:
+    """会话历史追加前的配额门禁（设计 §2.3）。
+
+    满额抛 ``WorkspaceQuotaExceeded``；特性关闭或门禁依赖不可用时不阻断。
+    """
+    try:
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            WorkspaceQuotaExceeded,
+            check_workspace_write,
+            is_workspace_quota_enabled,
+        )
+    except Exception:  # noqa: BLE001
+        return
+    if not is_workspace_quota_enabled():
+        return
+    try:
+        approx = len(
+            json.dumps(item, ensure_ascii=False, default=str).encode("utf-8")
+        ) + 1  # jsonl 换行
+        check_workspace_write(additional_bytes=max(64, approx))
+    except WorkspaceQuotaExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[workspace.quota] history precheck skipped: %s", exc)
+
+
 def append_history_record(
     *,
     session_id: str,
@@ -1810,6 +1841,7 @@ def append_history_record(
     channel_metadata: dict[str, Any] | None = None,
     mode: str | None = None,
     subagent_id: str | None = None,
+    wait_for_write: bool = False,
 ) -> None:
     """Queue a canonical record using the existing asynchronous writer."""
     prepared = prepare_history_record(
@@ -1819,7 +1851,14 @@ def append_history_record(
     )
     if prepared is None:
         return
-    _enqueue_history_item(prepared.session_id, prepared.record, subagent_id=subagent_id)
+    # §2.3：会话历史落盘前查配额；满额拒绝本条追加（与 origin/dev-stable 对齐）。
+    _precheck_workspace_quota_for_history_append(prepared.record)
+    if wait_for_write:
+        receipt: Future[None] = Future()
+        _enqueue_history_item(prepared.session_id, prepared.record, subagent_id=subagent_id, receipt=receipt)
+        receipt.result()
+    else:
+        _enqueue_history_item(prepared.session_id, prepared.record, subagent_id=subagent_id)
     _update_history_record_metadata(prepared)
 
 
