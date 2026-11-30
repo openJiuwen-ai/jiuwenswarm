@@ -49,9 +49,11 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
     signals = RuntimeSignalSink(holder, on_ready=dispatcher.mark_ready)
-    resident_server = IpcServer(socket_path) if session_source is None else None
-    server = resident_server if resident_server is not None else session_source
-    assert server is not None
+    server = session_source
+    resident_server = None
+    if server is None:
+        resident_server = IpcServer(socket_path)
+        server = resident_server
     await server.start()
     beat.enable_tracking()
     signals.ipc_ready()
