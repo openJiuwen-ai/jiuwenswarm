@@ -5674,7 +5674,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         onWorkspace={preparePresentationConversation} />
       {/* Navigation Sidebar */}
       <SessionSidebar
-        webUIReady={initialDataLoaded && isConnected}
+        webUIReady={(initialDataLoaded || configError !== null) && isConnected}
         activeNav={activeNav}
         onNavigate={handleNavItemClick}
         onNewSession={handleNewSession}

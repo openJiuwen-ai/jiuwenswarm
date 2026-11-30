@@ -95,14 +95,14 @@ flowchart LR
 | 槽位 | 模式 | 页面位置 |
 | --- | --- | --- |
 | `conversation.input.above` | `list` | `ChatPanel` 消息列表下方、输入区上方 |
-| `conversation.input.below` | `single` | 输入区下方 |
+| `conversation.input.below` | `list` | 输入区下方，最多显示 2 个实例 |
 | `conversation.panel.right` | `list` | `App` 主区域右侧工作区，插件经加号空白页签选择后成为页签 |
 | `conversation.header.title.after` | `list` | 会话标题之后，最多显示 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，最多显示 3 个实例 |
 | `message.assistant.meta` | `list` | `MessageItem` 的助手消息 meta 行，消息级宿主按实例键过滤 |
 
 - `list` 槽位展示范围内全部实例，每个实例对应一个独立的 `WebUIInstanceView`；声明 `maxVisible` 时只保留先挂载的 N 个。
-- `single` 槽位按 `localFrameId` 选择最新实例，不跨实例比较 `revision`；`maxVisible` 与后端 `SlotSpec.max_instances` 同源维护。
+- `single` 槽位按 `localFrameId` 选择最新实例，不跨实例比较 `revision`；受后端容量限制的槽位，其 `maxVisible` 与 `SlotSpec.max_instances` 保持一致。`conversation.input.above` 的 3 个和 `conversation.input.below` 的 2 个上限只约束前端展示。
 - 不传 `instanceKey` 的消费者覆盖整个槽位，传入时只覆盖该实例；可用 `packageId` 进一步限定所属包。
 - 头部两个槽位由宿主限制最大宽度，超出区域的内容可横向滚动。键盘焦点进入溢出的控件时，槽位随焦点滚动，原生操作按钮保留各自的宽度。
 
@@ -334,6 +334,12 @@ Chrome 本地运行实际组件，同一地址的三个 iframe 分别省略权�
 2026-11-23 验证 Electron 主窗口的跨源 iframe 设备授权。桌面定向测试 22 项通过。macOS Electron 43.7.6 加载实际 V2 Iframe，使用模拟摄像头和麦克风验证用户允许后取得媒体流，拒绝或关闭原生对话框后没有媒体流，网页导航会取消待确认请求。Chromium 在桌面批准后仍检查 iframe 权限策略。
 
 2026-11-23 验证弹框前的设备声明检查。桌面定向测试 26 项、WebUI 组件测试 384 项通过。macOS Electron 43.7.6 加载实际 V2 Iframe，使用模拟设备验证省略设备声明、只声明麦克风却同时申请摄像头、同域页面尝试使用另一实例的声明，以及地址相同且候选权限冲突时直接拒绝。已声明设备的页面仍能通过桌面确认批准或拒绝本次请求。
+
+2026-11-30 输入区下方槽位对齐。`conversation.input.below` 的后端容量改为 `list`，与前端已有的 `list`、`maxVisible: 2` 一致；空包 `ui.ready` 因此按贡献包定向派发，带 `target.package_id` 过滤的 Handler 可以恢复实例。前端 `npm run test:webui-contracts` 179 项通过；真实浏览器与跨进程页面恢复未验证。
+
+2026-11-30 `application.menu` 刷新恢复修复。`WebUIAppRoot` 在 `useLayoutEffect` 中启动运行时，避免子槽位在 transport 订阅前上报 ready；`WebUINavigationHost` 透传 `mountOptions`，菜单与 footer 共用 `webUIReady` 门控。`npm run test:webui-components` 474 项通过，覆盖菜单 ready 门控和启动顺序约束；真实浏览器刷新/重连未验证。
+
+2026-11-30 复查补充：菜单及 footer 只在首次就绪前等待，断线保留快照并在重连后重新 ready；运行时订阅完成后才挂载 Splash Gate，以覆盖其 layout effect 中的外观 ready。此前候选的输入区下方后端上限已在检视后取消，以保留既有插件兼容性；配置加载明确失败时也允许已连接的菜单初始化。真实浏览器与跨进程刷新仍待验证。
 
 ## 9. 风险与遗留
 

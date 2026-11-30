@@ -24,6 +24,7 @@ import type {
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
 import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import { useInitialWebUIReady } from '../../features/webui/react/useInitialWebUIReady';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 const pluginNavigationStyles: WebUIStyleOverrides = {
@@ -176,7 +177,9 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
-  const footerMountOptions = useMemo(() => ({ notifyReady: webUIReady }), [webUIReady]);
+  // Wait for initial readiness once; keep the mounted snapshot through later disconnects.
+  const applicationReady = useInitialWebUIReady(webUIReady);
+  const applicationMountOptions = useMemo(() => ({ notifyReady: applicationReady }), [applicationReady]);
 
   const handleNewSession = useCallback(() => {
     onNavigate('chat');
@@ -251,6 +254,7 @@ export function SessionSidebar({
           style={{ gap: 0 }}
           instanceClassName="flex min-w-0 w-full flex-col items-center"
           styles={pluginNavigationStyles}
+          mountOptions={applicationMountOptions}
         />
         <div className="icon-rail-spacer" />
 
@@ -283,7 +287,7 @@ export function SessionSidebar({
       ) : null}
       <EnterpriseContextSwitcher />
       <WebUIHost slotId="application.sidebar.footer" sessionId=""
-        mountOptions={footerMountOptions}
+        mountOptions={applicationMountOptions}
         className="icon-rail-user-slot" instanceClassName="flex justify-center"
       />
     </aside>
