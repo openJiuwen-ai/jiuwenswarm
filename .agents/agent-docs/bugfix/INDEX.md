@@ -273,6 +273,8 @@ generated: true
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
 | [B_20261130_1225_team-worker-interruption](jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261130_1129_plugin-uninstall-confirm-busy](jiuwenswarm/channels/web/frontend/B_20261130_1129_plugin-uninstall-confirm-busy.md) | B | 插件卸载确认弹窗飞行中可重复提交 | gunner_beat | 无独立 D：对既有确认弹窗契约的局部补齐（busy 透传对齐 MCP 详情页同款），无跨模块契约变化，无独立设计。 |
+| [B_20261130_1129_plugin-uninstall-confirm-busy](jiuwenswarm/channels/web/frontend/B_20261130_1129_plugin-uninstall-confirm-busy.md) | B | 插件卸载确认弹窗飞行中可重复提交 | gunner_beat | 无独立 D：对既有确认弹窗契约的局部补齐（busy 透传对齐 MCP 详情页同款），无跨模块契约变化，无独立设计。 |
+| [B_20261130_1450_design-paused-follow-up](jiuwenswarm/channels/web/frontend/B_20261130_1450_design-paused-follow-up.md) | B | Design 暂停后追加消息，完成后画布仍只读 | Huang, Zeyu | 无独立 D：修复已有 Design 回合与画布编辑锁的状态衔接。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 
