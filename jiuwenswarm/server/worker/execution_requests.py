@@ -281,6 +281,7 @@ class ExecutionRequests:
             resolve_gateway_run_ack(
                 str(params.get("ack_request_id") or ""),
                 str(params.get("run_id") or ""),
+                str(params.get("job_id") or ""),
             )
 
         response = AgentResponse(

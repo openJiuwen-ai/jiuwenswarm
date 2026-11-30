@@ -36,7 +36,7 @@ design_note: 仅修正 cron run_now 的 request_id ack 注册/清理并发语义
 
 ## 关联设计与当前契约
 
-- `run_now` 经 Gateway 异步执行，Gateway 通过 E2A `cron.run_now.ack` 按 `request_id` 回传 `run_id`；同一 chat turn 的所有工具调用共享该 `request_id`。
+- `run_now` 经 Gateway 异步执行，Gateway 通过 E2A `cron.run_now.ack` 回传 `ack_request_id`、`job_id`、`run_id`；同一 chat turn 的所有工具调用共享 `request_id`。
 - 一次 `run_now` 的生命周期是“注册 Future → 发送 run_now → 等待 ack（10s 超时）→ 清理”。
 - cron 工具的 `ToolCard` 未设置 `parallel_safe`，默认 `True`，同一轮多个工具调用会被 `_execute_parallel_tool_tasks` 并发执行。
 
@@ -44,21 +44,24 @@ design_note: 仅修正 cron run_now 的 request_id ack 注册/清理并发语义
 
 根因有三处：
 
-1. `register_gateway_run_ack` 直接 `_gateway_run_acks[request_id] = fut`，第二次注册无条件覆盖第一次；
-2. `run_now` 超时/取消清理使用 `_gateway_run_acks.pop(request_id, None)`，按 key 删除，可能删掉更新调用注册的 Future；
-3. ack 只按 `request_id` 关联，Gateway 侧无法区分同一轮的两个 run。
+1. `register_gateway_run_ack` 原先只按 `request_id` 登记一个 Future，第二次注册无条件覆盖第一次；
+2. `run_now` 超时/取消清理按 `request_id` 直接 `pop`，可能删掉更新调用注册的 Future；
+3. ack 等待侧丢掉了 Gateway 已经回传的 `job_id`，只按 `request_id` 唤醒；即使串行化，前一调用超时后的**迟到 ack**仍可能被下一调用认领（AI 检视 P2 指出的残留路径）。
 
 修复决策：
 
-- 按 `request_id` 维护一把 `asyncio.Lock`，把“注册 → 发送 → 等待 ack → 清理”串行化；第二个调用等第一个完成后才注册自己的 Future，ack 不会再串线。锁按 request 计数，最后一个使用者释放后从字典移除，避免长期累积；
-- `register_gateway_run_ack` 遇到同 key 未完成 Future 时返回 `None`，不再覆盖（串行化下的兜底保护）；
-- 清理改为身份校验 `_clear_gateway_run_ack`：仅当字典里仍是本次 Future 时才删除；
+- `_gateway_run_acks` 改为 `request_id -> {job_id -> Future}` 两级结构，等待方按 `(request_id, job_id)` 唯一关联；
+- `register_gateway_run_ack(request_id, job_id)`：同一 job 已有未完成 Future 时返回 `None`，既不覆盖也不重复启动；
+- `resolve_gateway_run_ack(request_id, run_id, job_id="")`：优先使用 ack 里的 `job_id`；旧版 ack 没有该字段时从 `run_id` 的 `<job_id>:<timestamp>` 前缀反推；匹配不到仍在等待的同一 job 的迟到 ack 直接丢弃；
+- 清理改为按 `(request_id, job_id)` 身份校验的 `_clear_gateway_run_ack`，只删除本次注册的 Future；
+- HTTP 与 Worker 两处 ack 入口把 `params["job_id"]` 透传给 resolve；
 - 无 `request_id` 的 legacy 路径行为不变。
 
 ## 拒绝的方案
 
-- 全局单锁：会让不同会话/请求的 run_now 互相阻塞，ack 缺失时最坏阻塞 10 秒。
-- 仅按 `job_id` 做 key：Gateway 的 ack 只带 `run_id`，不带 job_id，前端无法可靠匹配。
+- **仅按 `request_id` 串行化**：只能保证同一时刻一个 pending Future，无法阻止超时后的迟到 ack 被下一次调用认领（AI 检视 P2）；同时会把第二个 `run_now` 的发送推迟到第一个的“命令 ack（最长 15s）+ run ack（最长 10s）”之后。
+- 全局单锁：会让不同会话/请求的 run_now 互相阻塞。
+- 只按 `request_id` 做 key：同一轮并行调用会互相覆盖，即本 issue 的原始缺陷。
 - 依赖模型串行调用或自行重试：已实测自然话术 2/2 会并行调用，且模型重试会造成重复执行。
 
 ## 回归证据与适用范围
@@ -67,12 +70,20 @@ design_note: 仅修正 cron run_now 的 request_id ack 注册/清理并发语义
 
 ```text
 pytest tests/unit_tests/agents/harness/common/tools/test_cron_run_now_ack.py -q --no-cov
-2 passed
+3 passed
 ```
 
 覆盖：
 
 - 同一 `request_id` 并发两个 `run_now`，各自拿到自己的 `run_id`（修复前：一个为空、一个拿到对方的 run_id）；
-- 同 key 已有未完成 Future 时，新注册返回 `None`，不覆盖等待方。
+- 超时后的迟到 ack 不会被同一 `request_id` 的下一次调用认领；
+- 同一 `(request_id, job_id)` 已有未完成 Future 时，新注册返回 `None`，不覆盖、不重复启动。
 
-真实会话在修复前已复现（会话 `web_1a22a596d35_b9700ab80242`、`web_1a22a58cb13_cea6e5c3f7a5`、`web_1a22a555627_0b687686ce83`）。修复后的真实会话验证需要重启 AgentServer 进程加载新代码；为避免打断当前运行实例，本次未执行，改由上述确定性单测覆盖同一代码路径。改动仅限 AgentServer 侧的 cron 工具，不涉及前端、Gateway ack 协议或企业版/个人版的差异路径。
+同时回归 `tests/unit_tests/agentserver/test_cron_runtime.py`：
+
+```text
+pytest tests/unit_tests/agentserver/test_cron_runtime.py tests/unit_tests/agents/harness/common/tools/test_cron_run_now_ack.py -q --no-cov
+89 passed
+```
+
+真实会话在修复前已复现（会话 `web_1a22a596d35_b9700ab80242`、`web_1a22a58cb13_cea6e5c3f7a5`、`web_1a22a555627_0b687686ce83`）。修复后的真实会话验证需要重启 AgentServer 进程加载新代码；为避免打断当前运行实例，本次未执行，改由上述确定性单测覆盖同一代码路径。改动仅限 AgentServer 侧的 cron 工具和两处 ack 入口，不涉及前端、Gateway ack 协议或企业版/个人版的差异路径。
