@@ -5457,7 +5457,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const chatStore = useChatStore.getState();
           chatStore.setAgentGroupUnavailable(sessionId, true);
           chatStore.setProcessing(sessionId, false);
+          chatStore.stopStreaming(sessionId);
+          // The failure happened before a Team round existed. A runtime
+          // snapshot issued right after the error can still count the not-yet
+          // retired dispatch as busy; settle the turn so that stale
+          // processing=true cannot relight the spinner.
+          chatStore.markInterruptSettled(sessionId);
           localSendPendingRef.current.delete(sessionId);
+          updateSession(sessionId, { is_processing: false });
+          useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
         }
         // 忽略 "invalid page_idx or session history not found" 错误，因为这是新会话的正常情况
         if (rawErrorMsg.includes('invalid page_idx or session history not found')) {

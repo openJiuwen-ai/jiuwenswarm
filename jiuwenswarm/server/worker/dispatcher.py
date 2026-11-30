@@ -747,7 +747,11 @@ class WorkerDispatcher:
         # Activity crosses channels for the same Session owner; replay and
         # dispatch details remain caller-scoped. Navigation/history handlers
         # do not represent conversation execution.
-        snapshot["is_processing"] = any(record.active or record.is_processing for record in work_records)
+        snapshot["is_processing"] = any(
+            record.is_processing
+            or (record.active and not record.terminal_settles_turn)
+            for record in work_records
+        )
         if message.get("worker_instance") not in {None, "", self._bridge.events.instance}:
             snapshot["history_required"] = True
             snapshot["interrupted"] = True
@@ -770,7 +774,11 @@ class WorkerDispatcher:
             # so warming/queued work still appears busy.
             snapshot["is_processing"] = any(
                 record.is_processing
-                or (record.active and not self._record_executions(record, state.executions))
+                or (
+                    record.active
+                    and not record.terminal_settles_turn
+                    and not self._record_executions(record, state.executions)
+                )
                 for record in work_records
             )
             # The only remaining response owner may be a passive observer
