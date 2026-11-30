@@ -4,6 +4,7 @@
  * 管理 WebSocket 连接和消息处理
  */
 
+import { freezeTeamExecutionPresentation, settleUnavailableTeamRuntime } from '../features/teamRuntimeInterruption';
 import { isConversationModelGroupBlocked } from '../multi-session/state/conversationModelSelection';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
@@ -1406,10 +1407,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string) => {
     if (webClient.getState() !== 'ready') return;
     if (teamMemberSnapshotRequestRef.current.has(sessionId)) return;
-    const requestState = { revision: 0, changedMemberIds: new Set<string>() };
+    const requestState = {
+      revision: 0,
+      changedMemberIds: new Set<string>(),
+      turnRevision: useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
+    };
     teamMemberSnapshotRequestRef.current.set(sessionId, requestState);
     try {
-      const response = await request<{ members?: unknown; departed_members?: unknown; members_source?: string }>(
+      const response = await request<{
+        members?: unknown;
+        departed_members?: unknown;
+        members_source?: string;
+        runtime_available?: boolean | null;
+      }>(
         'team.snapshot',
         { session_id: sessionId },
         { timeoutMs: 5000 },
@@ -1490,6 +1500,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       useSessionStore.getState().setTeamMembers(sessionId, members);
       for (const member of departedMembers) {
         useSessionStore.getState().rememberDepartedTeamMember(sessionId, member);
+      }
+      if (response.runtime_available === false) {
+        settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
+        return;
       }
       if (changedMemberIds.size === 0) {
         useSessionStore.getState().clearTeamConnectionPresentation(sessionId);
@@ -5398,6 +5412,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         )) {
           return;
         }
+        const workerUnavailable = payload.code === 'WORKER_CLOSED' || payload.code === 'WORKER_UNSTABLE';
+        const currentRequestId = processingRequestIdsRef.current.get(sessionId);
+        const errorRequestId = getPayloadRequestId(payload);
+        if (
+          workerUnavailable &&
+          (!currentRequestId || !errorRequestId || currentRequestId === errorRequestId) &&
+          settleUnavailableTeamRuntime(sessionId)
+        ) {
+          localSendPendingRef.current.delete(sessionId);
+          updateSession(sessionId, { is_processing: false });
+          useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
+        }
+
         // 选了免费模型但没登录 / 登录已过期（后端预检 interface_deep._model_config_error，
         // 或推理时被 APIG 认证器拒绝）：直接把登录框顶到用户面前，错误文案照常进对话。
         if (payload.code === 'login_required') {
@@ -5630,6 +5657,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             );
           }
           if (pauseWorkStopped) {
+            if (!pauseResumable) useChatStore.getState().setPaused(sessionId, false);
             useChatStore.getState().setProcessing(sessionId, false);
             useChatStore.getState().setThinking(sessionId, false);
             // 暂停时生成已被掐断，思考段收不到后续 delta/final 兜底：这里显式收尾，
@@ -5637,7 +5665,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             useChatStore.getState().closeReasoning(sessionId);
             // pause 不改任务 status（便于续跑），但立刻冻结进度条/停转圈，
             // 否则右侧 in_progress 会一直转，看起来像中断失败（issue #90 / #70）。
-            useSessionStore.getState().freezeRunningTeamTasks(sessionId);
+            freezeTeamExecutionPresentation(sessionId);
             const sessionPatch: Partial<Session> = {
               is_processing: false,
               updated_at: new Date().toISOString(),
@@ -5653,6 +5681,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             setOrganizationOwnerStopped(sessionId, false);
             // 直接设置所有状态值
             if (hasActiveTask) {
+              useSessionStore.getState().clearTeamConnectionPresentation(sessionId);
               useChatStore.getState().setPaused(sessionId, false);
               useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
               useChatStore.getState().setThinking(sessionId, true);
@@ -5661,7 +5690,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               useChatStore.getState().setPaused(sessionId, false);
               useChatStore.getState().setProcessing(sessionId, false);
               useChatStore.getState().setThinking(sessionId, false);
-              useSessionStore.getState().thawRunningTeamTasks(sessionId);
+              if (!settleUnavailableTeamRuntime(sessionId)) {
+                useSessionStore.getState().thawRunningTeamTasks(sessionId);
+              }
               // 任务已完成时，检查并触发队列中的下一个任务
               const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
               const runtime = useChatStore.getState().getRuntime(sessionId);
@@ -5696,7 +5727,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().stopStreaming(sessionId);
           // cancel 路径原先只清 processing，未冻任务板；终态 team.task 丢帧时
           // 右侧 in_progress 会继续转（#70）。与 pause 对齐立刻 freeze。
-          useSessionStore.getState().freezeRunningTeamTasks(sessionId);
+          freezeTeamExecutionPresentation(sessionId);
           // 集群模式下 team-leader 消息的 isStreaming 不经过 currentStreamId 收尾，
           // stopStreaming 对它无效；取消后本该到来的 chat.final 也不会再来兜底，
           // 这里显式收尾，避免 team-leader 气泡的光标永久闪烁（bug001）。

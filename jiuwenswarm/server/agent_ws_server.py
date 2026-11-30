@@ -8206,6 +8206,14 @@ class AgentWebSocketServer:
                     session_id=session_id,
                 )
                 runtime_available = scoped_monitor is not None
+                pending = team_manager.get_runtime_team_snapshot().get(session_id, {})
+                if (
+                    scoped_monitor is None
+                    and pending.get("team_name") == snapshot_team_name
+                    and pending.get("state") == "pending"
+                ):
+                    # No monitor is installed while an admitted Team is preparing.
+                    runtime_available = None
                 if scoped_monitor is not None:
                     scoped_snapshot = await TeamMonitorHandler(
                         scoped_monitor, session_id
