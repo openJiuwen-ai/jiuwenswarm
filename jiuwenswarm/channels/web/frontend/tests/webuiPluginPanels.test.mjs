@@ -30,8 +30,10 @@ import {
   webUIPluginPanelTabKey,
 } from '../node_modules/.cache/webui-plugin-panels/pluginPanelTabs.js';
 import {
+  adoptConversationPanelState,
   createWebUIPluginPanelTabsStore,
   getWebUIPluginPanelTabsStore,
+  resetDraftConversationPanelState,
 } from '../node_modules/.cache/webui-plugin-panels/pluginPanelTabsStore.js';
 import {
   openSingleAgentPanel,
@@ -285,6 +287,28 @@ function activatePluginPanel() {
   return store;
 }
 
+test('promoting a draft transfers tabs and preferences and clears the next draft', () => {
+  const restoreDom = installPanelDom();
+  const draft = activatePluginPanel();
+  const before = draft.getState();
+  draft.setExpanded(true);
+  try {
+    adoptConversationPanelState('promoted-session');
+    const promoted = getWebUIPluginPanelTabsStore('conversation.panel.right', 'promoted-session');
+    assert.deepEqual(promoted.getState(), before);
+    assert.equal(promoted.getPreference().expanded, true);
+    assert.equal(createWebUIPluginPanelTabsStore('promoted-session').getPreference().panelId, 'pkg.a|files');
+    assert.deepEqual(draft.getState(), EMPTY_WEBUI_PLUGIN_PANEL_TABS);
+    assert.equal(draft.getPreference().expanded, undefined);
+    resetDraftConversationPanelState();
+    assert.deepEqual(draft.getState(), EMPTY_WEBUI_PLUGIN_PANEL_TABS);
+    promoted.reset();
+  } finally {
+    draft.reset();
+    restoreDom();
+  }
+});
+
 for (const mode of [
   {
     name: 'single agent',
@@ -293,6 +317,7 @@ for (const mode of [
     activeTab: 'singleAgentPanelActiveTab',
     setExpanded: 'setSingleAgentPanelExpanded',
     storageKey: 'jiuwenclaw_single_agent_panel_state',
+    openNative: () => openSingleAgentPanel('browser'),
   },
   {
     name: 'team',
@@ -301,6 +326,7 @@ for (const mode of [
     activeTab: 'teamAreaActiveTab',
     setExpanded: 'setTeamAreaExpanded',
     storageKey: 'jiuwenclaw_team_panel_state',
+    openNative: () => openTeamPanel('browser'),
   },
 ]) {
   for (const initialTab of ['planning', 'review']) {
@@ -350,6 +376,41 @@ for (const mode of [
       restoreDom();
     }
   });
+
+  test(`${mode.name}: opening a native page updates only the active conversation`, async () => {
+    const restoreDom = installPanelDom();
+    const root = createRoot(document.getElementById('root'));
+    const slotId = 'conversation.panel.right';
+    const sessionId = `${mode.name}-native-open`;
+    const activeStore = getWebUIPluginPanelTabsStore(slotId, sessionId);
+    const otherStore = getWebUIPluginPanelTabsStore(slotId, `${sessionId}-other`);
+    function Probe() {
+      mode.usePanelState(sessionId);
+      return null;
+    }
+    try {
+      for (const store of [activeStore, otherStore]) {
+        store.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+      }
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => mode.openNative());
+      assert.equal(activeStore.getState().activeId, null);
+      assert.equal(otherStore.getState().activeId, PLUGIN_A);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: ['pkg.a|files'],
+      });
+      await act(async () => activeStore.collapseTemporarily());
+      assert.equal(activeStore.isTemporarilyCollapsed(), true);
+      assert.equal(createWebUIPluginPanelTabsStore(sessionId).getPreference().expanded, true);
+      await act(async () => mode.openNative());
+      assert.equal(activeStore.isTemporarilyCollapsed(), false);
+    } finally {
+      await act(async () => root.unmount());
+      activeStore.reset();
+      otherStore.reset();
+      restoreDom();
+    }
+  });
 }
 
 for (const request of [
@@ -357,13 +418,13 @@ for (const request of [
   { name: 'team browser', open: () => openTeamPanel('browser') },
   { name: 'artifact', open: () => openArtifactPanel('artifact-1') },
 ]) {
-  test(`opening ${request.name} without a mounted host clears plugin selection`, () => {
+  test(`opening ${request.name} without a mounted host preserves the draft selection`, () => {
     const restoreDom = installPanelDom();
     const store = activatePluginPanel();
     const before = store.getState();
     try {
       request.open();
-      assert.equal(store.getState().activeId, null);
+      assert.equal(store.getState().activeId, PLUGIN_A);
       assert.deepEqual(store.getState().tabs, before.tabs);
     } finally {
       store.reset();

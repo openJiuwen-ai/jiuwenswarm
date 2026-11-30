@@ -81,7 +81,11 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   const removeAttempt = useRef<{ memberName: string; token: string } | null>(null);
   const [panel, setPanel] = useState<GroupPanel | null>('members');
   // The group id is the session id, so plugins contribute through the regular right-panel slot.
-  const pluginPanels = useWebUIPanels({ slotId: 'conversation.panel.right', sessionId: group ? groupId : null });
+  const pluginPanels = useWebUIPanels({
+    slotId: 'conversation.panel.right',
+    sessionId: group ? groupId : null,
+    autoOpenEnabled: false,
+  });
   const pluginPanel = panel?.startsWith('plugin:')
     ? pluginPanels.panels.find((item) => `plugin:${item.panelId}` === panel) ?? null : null;
   const sidePanel = panel?.startsWith('plugin:') && !pluginPanel ? null : panel;
