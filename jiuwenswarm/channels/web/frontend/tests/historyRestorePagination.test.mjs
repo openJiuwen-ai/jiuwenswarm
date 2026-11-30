@@ -160,6 +160,40 @@ test('a restored model output-limit error drives the sidebar until a newer turn 
   assert.equal(getIndicator({ messages: restoredRetry.messages }), 'time');
 });
 
+test('an unopened session restores the Worker failure marker from session metadata', () => {
+  const session = {
+    last_user_message_at: 1792979998,
+    last_turn_error: { request_id: 'turn', error: 'runtime worker closed', code: 'WORKER_CLOSED', timestamp: 1792980000 },
+  };
+  const error = getSessionErrorMessage(undefined, false, session);
+  assert.equal(error, 'runtime worker closed');
+  assert.equal(getSessionIndicator(undefined, false, false, Boolean(error)), 'error');
+  assert.equal(getSessionErrorMessage({ messages: [] }, false, session), error);
+  assert.equal(getSessionErrorMessage(undefined, false, { ...session, last_user_message_at: 1792980001 }), null);
+  const optimisticInput = { role: 'user', content: 'Try again', timestamp: new Date(1792980001000).toISOString() };
+  assert.equal(getSessionErrorMessage({ messages: [optimisticInput] }, false, session), null);
+  assert.equal(getSessionErrorMessage({ isProcessing: true }, false, session), null);
+});
+
+test('Worker failure text and identity survive switching sessions and a fresh history restore', async () => {
+  const failure = {
+    id: 'turn:worker-error', role: 'assistant', request_id: 'turn', event_type: 'chat.error',
+    content: 'runtime worker closed', error: 'runtime worker closed', code: 'WORKER_CLOSED',
+    supervisor_failure_record: true, is_complete: true, timestamp: 1792980000,
+  };
+  for (let index = 0; index < 2; index += 1) {
+    const state = restore();
+    batch(state, null, [failure, ...visibleRecords.toReversed()], null);
+    await flush();
+    const { messages } = state.calls.ready[0];
+    const restoredFailure = messages.find((message) => message.id === failure.id);
+    assert.equal(restoredFailure.content, failure.content);
+    assert.equal(restoredFailure.turnError, failure.content);
+    assert.equal(getSessionErrorMessage({ messages }), failure.content);
+    state.handle.dispose();
+  }
+});
+
 test('discarding a superseded history recovery releases buffered live output', async () => {
   const live = [];
   const unsubscribe = webClient.on('chat.final', ({ payload }) => live.push(payload.content));

@@ -1849,11 +1849,37 @@ class RuntimeSupervisor:
         *,
         code: str = "WORKER_CLOSED",
     ) -> None:
+        failure = None
+        from jiuwenswarm.common.schema.message import ReqMethod
+
+        intentional_stop = (self._closing or self._stopping or self._terminating
+                            or (self._loop_task is not None and self._loop_task.cancelling()))
+        if (not intentional_stop and code in {"WORKER_CLOSED", "WORKER_UNSTABLE"}
+                and request.req_method == ReqMethod.CHAT_SEND
+                and request.session_id and request.request_id
+                and not (request.params or {}).get("attach_only")):
+            def persist_failure():
+                from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+                from jiuwenswarm.server.runtime.session.session_history import persist_worker_failure
+
+                with bind_control_tenant(request):
+                    return persist_worker_failure(
+                        session_id=request.session_id, request_id=request.request_id,
+                        channel_id=request.channel_id, error=error, code=code, timestamp=time.time(),
+                    )
+
+            try:
+                async with asyncio.timeout(5.0):
+                    failure = await asyncio.to_thread(persist_failure)
+            except Exception:  # noqa: BLE001 - live failure delivery must survive storage errors
+                logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s",
+                               request.request_id, exc_info=True)
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload={"error": error, "code": code, "session_id": request.session_id},
+            payload={"error": error, "code": code, "session_id": request.session_id,
+                     **({"message_id": failure["id"], "timestamp": failure["timestamp"]} if failure else {})},
             metadata=request.metadata,
             agent_ref=request.agent_ref,
         )
