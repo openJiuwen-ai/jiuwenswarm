@@ -527,12 +527,16 @@ def test_unknown_swarm_rail_type_raises() -> None:
                 registry.STRUCTURED_ASK_USER,
                 registry.TEAM_SKILL_EVOLUTION,
                 registry.TEAM_SKILL_CREATE,
+                # F_03：开关不门控装配——权限 rails 恒挂载（disabled 时仅底线判定）。
+                registry.TEAM_PERMISSION_POLICY,
+                registry.PERMISSION_INTERRUPT,
             },
         ),
         (
             "teammate",
             {
                 registry.MEMBER_SKILL_EVOLUTION,
+                registry.TEAM_PERMISSION,
             },
         ),
     ],

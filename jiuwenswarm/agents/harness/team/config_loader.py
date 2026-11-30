@@ -922,11 +922,13 @@ def _build_predefined_members(
 
 
 def _resolve_enable_permissions(config_base: dict[str, Any], team_raw: dict[str, Any]) -> bool:
-    """Resolve the effective team-permission toggle.
+    """Resolve the effective team approval-flow toggle.
 
     The effective value is ``permissions.enabled`` (global) AND
-    ``enable_permissions`` (team-level). Both must be true for
-    TeamPermissionRail to mount on teammates.
+    ``enable_permissions`` (team-level). F_03：该值只决定**审批流**是否生效
+    （折算进 team 权限配置的 ``enabled``），不再门控 rail 装配——权限 rail 恒
+    挂载，disabled 时引擎仅按 always_on_components（host_guard 底线）判定，
+    总开关裁决在 agent_shield 引擎内完成。
     """
     global_enabled = bool((config_base.get("permissions") or {}).get("enabled", False))
     team_enabled = bool(team_raw.get("enable_permissions", False))

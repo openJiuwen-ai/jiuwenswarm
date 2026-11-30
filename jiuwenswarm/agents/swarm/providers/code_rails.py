@@ -275,6 +275,12 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             options=PermissionRailBuildOptions(
                 llm=None,
                 model_name=inp.model_name,
+                # 【勿删】配置二分只消费 options.permission_config（S_17 N1）：
+                # 不传会回落 get_effective_permissions_config() 的全局配置，spec 期
+                # 折算的 team 级开关（team OFF → enabled=False，floor 模式）就失效
+                # ——"全局 ON + team OFF"下 leader 会重新弹完整审批卡，与 teammate
+                # 的 floor 行为分叉。对齐主链 interface_deep 的传法（检视意见 1/2）。
+                permission_config=inp.permissions_config,
                 group_id=identity.get("group_id"),
                 bot_id=identity.get("bot_id"),
                 user_id=identity.get("user_id"),

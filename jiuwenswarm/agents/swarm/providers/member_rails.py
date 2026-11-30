@@ -862,7 +862,7 @@ class TeamPermissionInput(ConstructionInput):
     input_model=TeamPermissionInput,
 )
 def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | None:
-    """Build the team permission rail (gated on backend + messager + permissions enabled).
+    """Build the team permission rail (gated on backend + messager availability).
 
     Thin swarm provider: reads ``permissions_config`` from ``RailSpec.params``
     (baked by config_specs) and runtime handles from ``BuildContext.extras``
@@ -871,6 +871,11 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
     openjiuwen.agent_teams.rails.team_permission_rail.TeamPermissionRail,
     openjiuwen.agent_teams.rails.team_permission_rail.TeamApprovalOrchestrator —
     lives in openjiuwen.
+
+    F_03：不再按 ``permissions_config.enabled`` 门控装配——开关不门控装配，
+    enabled 已在 spec 期折算（team 级开关 AND 全局开关），disabled 是底线模式
+    （引擎仅 always_on_components 白名单判定，host_guard 兜底总开关关闭），
+    不是"不装配"。
     """
     backend = get_team_backend(context)
     messager = get_messager(context)
@@ -878,8 +883,8 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
         return None
 
     inp = TeamPermissionInput.resolve(params, context)
-    if not inp.permissions_config.get("enabled"):
-        return None
+    # F_03：旧运行时门（enabled=false 直接 return None）移除——disabled 是底线
+    # 模式而非"不装配"，host_guard 兜底依赖 rail 存在。
 
     from openjiuwen.agent_teams.rails.team_permission_rail import (
         TeamApprovalOrchestrator,
@@ -894,7 +899,24 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
     )
 
     override = get_permissions_override(context)
-    narrowed_config = narrow_permissions(inp.permissions_config, override) if override else inp.permissions_config
+    # else 分支取浅拷贝：底线归一要就地写 always_on_components，不得改 params
+    # 共享引用（deepcopy 语义由 narrow_permissions 保证）。
+    narrowed_config = (
+        narrow_permissions(inp.permissions_config, override)
+        if override
+        else dict(inp.permissions_config)
+    )
+    # F_03：底线统一归一（与主链 _get_permissions_snapshot 同源）——配置源缺键 /
+    # 误配标量时补播种 ["host_guard"]，team 成员的兜底与配置源解耦；enabled=true
+    # 或显式 [] 时为 no-op。误配告警与主链 build_permission_rail 内联逻辑同源
+    # （检视意见 F-4）：引擎对未知名/非 list 静默降级，宿主侧必须出日志。
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        _normalize_disabled_always_on_floor,
+        _warn_always_on_floor_misconfig,
+    )
+
+    _warn_always_on_floor_misconfig(narrowed_config)
+    _normalize_disabled_always_on_floor(narrowed_config)
 
     message_manager = TeamMessageManager(
         backend.team_name,
