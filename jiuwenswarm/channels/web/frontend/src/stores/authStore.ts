@@ -26,7 +26,11 @@ import {
   openExternal,
   status as fetchStatus,
 } from '../services/authClient';
-import { classifyCampaignError, type CampaignError } from '../features/free-models/campaignError';
+import {
+  classifyCampaignError,
+  classifyTransportError,
+  type CampaignError,
+} from '../features/free-models/campaignError';
 
 /** 查询登录状态的退避重试间隔，累计约 60 秒，覆盖 gateway 慢启动。 */
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
@@ -193,13 +197,7 @@ function classifyRefreshError(error: unknown): CampaignError {
   if (error instanceof AuthApiError) {
     return classifyCampaignError({ status: error.status, code: error.code, message: error.message });
   }
-  if (error instanceof TypeError || error instanceof DOMException) {
-    return classifyCampaignError({
-      network: true,
-      message: error instanceof Error ? error.message : undefined,
-    });
-  }
-  return classifyCampaignError({ message: error instanceof Error ? error.message : undefined });
+  return classifyTransportError(error);
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({

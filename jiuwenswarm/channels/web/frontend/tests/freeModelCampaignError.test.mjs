@@ -5,6 +5,7 @@ import {
   campaignBannerVariant,
   campaignErrorMessageKey,
   classifyCampaignError,
+  classifyTransportError,
 } from '../node_modules/.cache/free-model-campaign-error/campaignError.mjs';
 
 test('only the real campaign-end marker renders the ended banner', () => {
@@ -48,4 +49,23 @@ test('an unavailable state without transport details falls back to config', () =
   const error = classifyCampaignError({});
   assert.equal(error.kind, 'config');
   assert.equal(campaignErrorMessageKey(error), 'settingsPanel.freeModels.unavailableDescription');
+});
+
+test('an aborted request is not reported as a network failure', () => {
+  // gatewayFetch aborts in-flight requests when the client context switches.
+  const error = classifyTransportError(new DOMException('Request context changed', 'AbortError'));
+  assert.equal(error.kind, 'config');
+  assert.equal(campaignErrorMessageKey(error), 'settingsPanel.freeModels.unavailableDescription');
+});
+
+test('fetch network failures still map to a network message', () => {
+  const error = classifyTransportError(new TypeError('Failed to fetch'));
+  assert.equal(error.kind, 'network');
+  assert.equal(campaignErrorMessageKey(error), 'settingsPanel.freeModels.networkError');
+});
+
+test('non-abort DOMException failures still map to a network message', () => {
+  const error = classifyTransportError(new DOMException('request timed out', 'TimeoutError'));
+  assert.equal(error.kind, 'network');
+  assert.equal(campaignErrorMessageKey(error), 'settingsPanel.freeModels.networkError');
 });

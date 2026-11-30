@@ -2,7 +2,6 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
-import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { requestLogin } from '../../stores/authStore';
 import { useFreeModelsCampaign } from '../../features/free-models/campaign';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -313,8 +312,7 @@ export default function ModelPicker({
                 data-testid={`${testIdPrefix}-free-cta`}
                 onClick={() => {
                   setOpen(false);
-                  if (campaign.state === 'active') requestLogin();
-                  else requestSettingsModule('models');
+                  requestLogin();
                 }}
               >
                 <span className="model-select__free-cta-main">
