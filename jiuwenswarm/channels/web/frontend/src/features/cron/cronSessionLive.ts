@@ -17,6 +17,10 @@
  * 终态帧（processing=false / error）不受 live_seq 拦截：漏掉一次就再也停不下
  * 「任务执行 Xs」。但已见过的终态帧只用于收尾，不再重复注入——chat.error
  * 重复上屏会多出一条错误气泡。
+ *
+ * 前台停订只能认「第一次见到的终态」：回放旧终态若也 abort，同一会话紧接着的
+ * 新 run 会彻底收不到帧。后台仍可用回放终态确认收尾。停订后若会话再次进入
+ * processing，由 App 重建订阅。
  */
 import { isEnterprise } from '../../edition';
 import { consumeSseBuffer, sseFrameToWsEvent } from '../../services/webHttpClient';
@@ -203,6 +207,11 @@ export type WatchCronExecutionOptions = {
    * 任务还在跑、连接中途断了，循环仍会重连。
    */
   stopOnSettled?: boolean;
+  /**
+   * 已见过的终态回放是否也触发停订。
+   * 后台默认 true（确认收尾即可关）；前台必须 false，否则旧终态回放会误杀新 run。
+   */
+  stopOnReplaySettle?: boolean;
   /** develop：统一会话未必是 cron_ 前缀，靠 cron_id 元数据放行。 */
   hasCronMetadata?: boolean;
 };
@@ -225,6 +234,8 @@ export function watchCronExecutionSession(
     return () => undefined;
   }
   const stopOnSettled = Boolean(opts.stopOnSettled);
+  // 未显式传入时保持旧行为（后台/单测：回放终态也可收尾停订）。
+  const stopOnReplaySettle = opts.stopOnReplaySettle !== false;
   const controller = new AbortController();
   let stopped = false;
   const seenSequences = new Set<number>();
@@ -279,8 +290,8 @@ export function watchCronExecutionSession(
               if (sequence > lastLiveSequence) lastLiveSequence = sequence;
               seenSequences.add(sequence);
               if (!fresh) {
-                // 只用于收尾：后台 watcher 仍要停订，前台不再重复注入。
-                if (stopOnSettled) settled = true;
+                // 已见终态：后台可借回放确认收尾；前台只跳过上屏，不停订。
+                if (stopOnSettled && stopOnReplaySettle && settleEvent) settled = true;
                 continue;
               }
             }
@@ -351,7 +362,8 @@ export function watchCronExecutionSession(
 
 /**
  * 同时盯多个 cron 执行会话：当前打开的 + 立即执行记下的后台会话。
- * 整趟结束后都停订，包括人正在看的那个。任务进行中断线仍会重连。
+ * 整趟结束后都停订，包括人正在看的那个；前台不认旧终态回放为停订条件。
+ * 任务进行中断线仍会重连。
  */
 export function watchCronExecutionSessions(
   sessionIds: string[],
@@ -362,6 +374,8 @@ export function watchCronExecutionSessions(
   const stoppers = unique.map((id) =>
     watchCronExecutionSession(id, {
       stopOnSettled: true,
+      // 前台：仅新鲜终态停订；后台：回放终态也可停。
+      stopOnReplaySettle: id !== foregroundSessionId,
       // 后台会话来自 lastRun / active_session_id，已是 cron 执行会话（未必 cron_ 前缀）
       hasCronMetadata:
         id === foregroundSessionId ? foregroundHasCronMetadata : true,
