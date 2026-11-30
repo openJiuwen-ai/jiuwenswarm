@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import hashlib
 import io
 import os
 import shutil
+import stat
+import subprocess
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
@@ -372,12 +375,164 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path, monkeypa
     assert republished["app_id"] == app_id
     assert len(manager.storage.list_apps()) == 1
     assert (source_dir / "data" / "save.json").is_file()
-    removed = asyncio.run(manager.delete_app(app_id, OWNER, remove_files=True))
+    removed = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source_dir))
+    )
     assert removed["removed_files"] is True
     assert not source_dir.exists()
     archive = Path(removed["preserved_dir"])
     assert (archive / "data" / "save.json").is_file()
     assert (archive / ".git").is_dir()
+
+
+def test_download_again_after_conversion_uses_a_new_id(tmp_path, monkeypatch):
+    payload = _app_zip()
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    root_a = tmp_path / "apps-a"
+    root_b = tmp_path / "apps-b"
+    root_c = tmp_path / "apps-c"
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=root_a,
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    first_id = installed["app_id"]
+    first_dir = Path(installed["work_dir"])
+    converted = asyncio.run(manager.convert_to_local(first_id, OWNER))
+    assert converted["app_id"] == first_id
+
+    async def start(install_dir):
+        response = await manager.start_install(
+            asset_id=ASSET, install_dir=str(install_dir), owner_id=OWNER,
+        )
+        if not response["job_id"]:
+            return response
+        await manager._get_job(response["job_id"], OWNER).task
+        return manager.install_status(response["job_id"], OWNER)
+
+    # The converted app still owns the original directory.
+    occupied = asyncio.run(start(root_a))
+    assert occupied["state"] == "failed"
+    assert occupied["error"]["code"] == "install_path_conflict"
+
+    # Moving the files does not release the directory while it is still registered.
+    moved_dir = first_dir.rename(tmp_path / "moved-gomoku")
+    reserved = asyncio.run(start(root_a))
+    assert reserved["state"] == "failed"
+    assert reserved["error"]["code"] == "install_path_conflict"
+    assert not first_dir.exists()
+    assert manager.service.get_app(first_id).work_dir == str(first_dir)
+    moved_dir.rename(first_dir)
+
+    # An empty directory receives an independent copy under a derived id.
+    second = asyncio.run(start(root_b))
+    assert second["state"] == "done", second
+    second_result = second["result"]
+    second_id = second_result["app_id"]
+    second_dir = (root_b / "gomoku").resolve()
+    assert Path(second_result["work_dir"]) == second_dir
+    assert second_id == hub_install.app_install_id_for_destination(first_id, second_dir)
+    assert second_id != first_id
+    local = manager.service.get_app(first_id)
+    assert local.source == "local" and local.work_dir == str(first_dir)
+    hub_copy = manager.service.get_app(second_id)
+    assert hub_copy.source == "hub" and hub_copy.hub_asset_id == ASSET
+
+    listing = asyncio.run(manager.market_list(owner_id=OWNER))
+    assert listing["items"][0]["installed"] is True
+    assert listing["items"][0]["installed_app_id"] == second_id
+    detail = asyncio.run(manager.market_detail(asset_id=ASSET, owner_id=OWNER))
+    assert detail["installed_app_id"] == second_id
+
+    # One Hub copy per asset: another directory is refused as already installed.
+    already = asyncio.run(start(root_c))
+    assert already["state"] == "done" and already["already_installed"] is True
+    assert already["app_id"] == second_id
+
+    # Converting the second copy frees the asset for the next download cycle.
+    assert asyncio.run(manager.convert_to_local(second_id, OWNER))["app_id"] == second_id
+    third = asyncio.run(start(root_c))
+    assert third["state"] == "done", third
+    third_id = third["result"]["app_id"]
+    assert third_id not in {first_id, second_id}
+    assert len([app for app in manager.storage.list_apps() if app.source == "local"]) == 2
+
+
+def test_reinstall_protects_derived_app_during_project_binding(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    open_editor = AsyncMock(return_value={"session_id": "local-editor"})
+    monkeypatch.setattr(manager.editors, "open", open_editor)
+    reinstall_params = {"asset_id": ASSET, "owner_id": OWNER, "install_dir": str(tmp_path / "second")}
+
+    async def run():
+        first = await hub_install.install_hub_app(
+            manager=manager, asset_id=ASSET, install_root=tmp_path / "first",
+            owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+        )
+        await manager.convert_to_local(first["app_id"], OWNER)
+
+        async def request(method, params):
+            if method == ReqMethod.PROJECT_LIST:
+                market = await manager.market_detail(asset_id=ASSET, owner_id=OWNER)
+                app_id = market["installed_app_id"]
+                assert app_id and app_id != first["app_id"]
+                retry = await manager.start_install(**reinstall_params)
+                assert retry["job_id"] == started["job_id"]
+                with pytest.raises(AppMarketError) as conflict:
+                    await manager.convert_to_local(app_id, OWNER)
+                assert conflict.value.code == "app_operation_conflict"
+                with pytest.raises(AppMarketError) as conflict:
+                    await asyncio.wait_for(manager.delete_app(app_id, OWNER), timeout=1)
+                assert conflict.value.code == "app_operation_conflict"
+                editor = await asyncio.wait_for(
+                    manager.edit_session(first["app_id"], OWNER, None, {}), timeout=1,
+                )
+                assert editor["session_id"] == "local-editor"
+                snapshot = manager.install_status(started["job_id"], OWNER)
+                assert snapshot["app_id"] == first["app_id"]
+                assert snapshot["resolved_app_id"] == app_id
+                rows = {item["app_id"]: item for item in manager.list_apps(OWNER)["apps"]}
+                assert rows[app_id]["installing"] is True
+                assert rows[first["app_id"]]["installing"] is False
+                return True, {"projects": []}
+            assert method == ReqMethod.PROJECT_CREATE
+            return True, {
+                "project": {
+                    "project_id": "proj_reinstalled",
+                    "project_dir": params["project_dir"],
+                    "work_mode": params["work_mode"],
+                }
+            }
+
+        started = await manager.start_install(**reinstall_params, project_request=request)
+        await manager._get_job(started["job_id"], OWNER).task
+        status = manager.install_status(started["job_id"], OWNER)
+        assert status["state"] == "done", status
+        app_id = status["result"]["app_id"]
+        assert status["resolved_app_id"] == app_id
+        assert all(not row["installing"] for row in manager.list_apps(OWNER)["apps"])
+        assert manager.service.get_app(app_id).project_id == "proj_reinstalled"
+        assert manager.storage.load_install_record(app_id) is not None
+        updating = await manager.start_update(app_id=app_id, owner_id=OWNER)
+        retry = await manager.start_install(**reinstall_params, version="2.0.0")
+        assert retry["job_id"] == updating["job_id"]
+        assert retry["app_id"] == app_id
+        await manager._get_job(updating["job_id"], OWNER).task
+        await manager.convert_to_local(app_id, OWNER)
+        assert manager.service.get_app(app_id).source == "local"
+        assert manager.storage.load_install_record(app_id) is None
+
+    asyncio.run(run())
 
 
 def test_hub_registration_does_not_inherit_project_or_editor(tmp_path):
@@ -1100,14 +1255,14 @@ def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monk
     (destination / "data").mkdir()
     (destination / "data" / "save.json").write_text("{}", encoding="utf-8")
     if cleanup_fails:
-        remove_tree = hub_install.shutil.rmtree
+        def remove_locked_app(path):
+            assert path == destination
+            assert manager.service.get_app(app_id) is None
+            error = PermissionError("Application files are locked")
+            error.winerror = 32
+            raise error
 
-        def remove_except_locked_app(path, *args, **kwargs):
-            if Path(path) == destination:
-                raise PermissionError("Application files are locked")
-            return remove_tree(path, *args, **kwargs)
-
-        monkeypatch.setattr(hub_install.shutil, "rmtree", remove_except_locked_app)
+        monkeypatch.setattr(hub_install, "_remove_tree", remove_locked_app)
 
     removed = asyncio.run(
         manager.uninstall_app(app_id, OWNER, remove_files=True)
@@ -1116,6 +1271,7 @@ def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monk
     assert destination.exists() is cleanup_fails
     assert removed["work_dir"] == str(destination)
     assert removed["cleanup_warning"] == ("Application files are locked" if cleanup_fails else "")
+    assert removed["cleanup_code"] == ("filesystem_busy" if cleanup_fails else "")
     archived = Path(removed["preserved_dir"])
     assert (archived / "data" / "save.json").is_file()
     assert manager.service.get_app(app_id) is None
@@ -1282,7 +1438,9 @@ def test_local_delete_clean_removes_app_owned_dir_and_archives_data(tmp_path, mo
     manifest.project_work_mode = "code"
     manager.storage.save_manifest(app_id, manifest)
 
-    result = asyncio.run(manager.delete_app(app_id, OWNER, remove_files=True))
+    result = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
     assert result["deleted"] is True
     assert result["removed_files"] is True
     assert result["project_retained"] is True
@@ -1292,7 +1450,7 @@ def test_local_delete_clean_removes_app_owned_dir_and_archives_data(tmp_path, mo
     assert manager.service.get_app(app_id) is None
 
 
-def test_local_delete_clean_keeps_user_source_directory(tmp_path):
+def test_local_delete_clean_removes_user_source_directory(tmp_path):
     manager = _manager(tmp_path)
     source = tmp_path / "workspace" / "demo"
     source.mkdir(parents=True)
@@ -1301,19 +1459,78 @@ def test_local_delete_clean_keeps_user_source_directory(tmp_path):
     published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
     app_id = published["app_id"]
 
-    result = asyncio.run(manager.delete_app(app_id, OWNER, remove_files=True))
+    result = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
     assert result["deleted"] is True
-    assert result["removed_files"] is False
-    assert result["cleanup_warning"]
-    assert source.is_dir()
+    assert result["removed_files"] is True
+    assert result["cleanup_warning"] == ""
+    assert not source.exists()
     assert manager.service.get_app(app_id) is None
 
 
+def test_local_delete_clean_removes_read_only_files(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    (source / "data").mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    locked = source / "data" / "save.json"
+    locked.write_text("{}", encoding="utf-8")
+    os.chmod(locked, stat.S_IREAD)
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+
+    result = asyncio.run(
+        manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+
+    assert result["removed_files"] is True
+    assert result["cleanup_warning"] == ""
+    assert not source.exists()
+    assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+
+
+def test_local_delete_clean_does_not_follow_directory_links(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    if os.name == "nt":
+        linked = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(source / "linked"), str(outside)],
+            capture_output=True,
+        )
+        if linked.returncode != 0:
+            pytest.skip("directory junctions are unavailable")
+    else:
+        try:
+            os.symlink(outside, source / "linked", target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory links are unavailable: {exc}")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+
+    result = asyncio.run(
+        manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+
+    assert result["removed_files"] is True
+    assert not source.exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
 @pytest.mark.parametrize(
-    "app_path,other_entry,registered",
-    [(".", "other/index.html", False), ("demo", "demo/nested/index.html", True), ("demo", "demo/other.html", True)],
+    "app_path,other_entry,registered,cleanup_code",
+    [
+        (".", "other/index.html", False, "protected_directory"),
+        ("demo", "demo/nested/index.html", True, "directory_in_use"),
+        ("demo", "demo/other.html", True, "directory_in_use"),
+    ],
 )
-def test_local_delete_clean_protects_other_files(tmp_path, monkeypatch, app_path, other_entry, registered):
+def test_local_delete_clean_protects_other_files(
+    tmp_path, monkeypatch, app_path, other_entry, registered, cleanup_code
+):
     install_root = tmp_path / "apps"
     monkeypatch.setenv("APP_MARKET_INSTALL_ROOT", str(install_root))
     manager = _manager(tmp_path)
@@ -1325,9 +1542,12 @@ def test_local_delete_clean_protects_other_files(tmp_path, monkeypatch, app_path
     app = asyncio.run(manager.publish_app(str(entry), "", OWNER))
     other_app = asyncio.run(manager.publish_app(str(other), "", "bob")) if registered else None
 
-    result = asyncio.run(manager.delete_app(app["app_id"], OWNER, remove_files=True))
+    result = asyncio.run(
+        manager.delete_app(app["app_id"], OWNER, remove_files=True, confirm_work_dir=str(entry.parent))
+    )
     assert result["deleted"] is True
     assert result["removed_files"] is False
+    assert result["cleanup_code"] == cleanup_code
     assert result["cleanup_warning"]
     assert entry.is_file() and other.is_file()
     assert manager.service.get_app(app["app_id"]) is None
@@ -1375,7 +1595,81 @@ def test_local_delete_clean_keeps_files_when_deregistration_fails(tmp_path, monk
         return rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", fail_registry_removal)
-    result = asyncio.run(manager.delete_app(app["app_id"], OWNER, remove_files=True))
+    result = asyncio.run(
+        manager.delete_app(app["app_id"], OWNER, remove_files=True, confirm_work_dir=str(entry.parent))
+    )
     assert result == {"deleted": False}
     assert entry.is_file()
     assert manager.service.get_app(app["app_id"]) is not None
+
+
+def test_local_delete_clean_requires_directory_confirmation(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+
+    for confirmation in ("", str(tmp_path / "workspace"), str(source / "index.html")):
+        with pytest.raises(AppMarketError) as error:
+            asyncio.run(
+                manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=confirmation)
+            )
+        assert error.value.code == "app_delete_confirm_required"
+
+    assert source.is_dir() and (source / "index.html").is_file()
+    assert manager.service.get_app(published["app_id"]) is not None
+
+
+def test_local_delete_clean_keeps_the_current_working_directory(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    monkeypatch.chdir(source)
+
+    result = asyncio.run(
+        manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+
+    assert result["deleted"] is True
+    assert result["removed_files"] is False
+    assert result["cleanup_code"] == "protected_directory"
+    assert (source / "index.html").is_file()
+
+
+@pytest.mark.parametrize("path", [Path.home(), Path(Path.cwd().anchor)])
+def test_protected_directory_guard_rejects_roots_and_home(path):
+    assert hub_install._protected_directory_reason(path)
+    assert hub_install._protected_directory_reason(Path.home() / "wrong") == ""
+
+
+@pytest.mark.parametrize(
+    "error_number,cleanup_code",
+    [(errno.EBUSY, "filesystem_busy"), (errno.EACCES, "filesystem_error")],
+)
+def test_local_delete_deregisters_even_if_cleanup_fails(tmp_path, monkeypatch, error_number, cleanup_code):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    (source / "data").mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    (source / "data" / "save.json").write_text("{}", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    app_id = published["app_id"]
+
+    def remove_failed(path):
+        assert path == source
+        assert manager.service.get_app(app_id) is None
+        raise OSError(error_number, "Could not remove application directory")
+
+    monkeypatch.setattr(hub_install, "_remove_tree", remove_failed)
+    result = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+    assert result["deleted"] is True
+    assert result["removed_files"] is False
+    assert result["cleanup_code"] == cleanup_code
+    assert result["work_dir"] == str(source)
+    assert (source / "index.html").is_file()
+    assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()

@@ -12,8 +12,10 @@ import time
 import uuid
 from copy import deepcopy
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
+from urllib.parse import urlsplit
 
 from ruamel.yaml import YAML
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, PlainScalarString
@@ -149,6 +151,7 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
 
         return re.sub(pattern, replace_env, value)
     elif isinstance(value, dict):
+        path = tuple(field_path.split(".")) if isinstance(field_path, str) and field_path else tuple(field_path)
         # mcp.servers entries hold ${VAR} placeholders in headers/env that
         # are meant for the CredentialStore (resolved at McpServerConfig build
         # time), NOT for the process env. If resolve_env_vars touches them
@@ -166,16 +169,28 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         ) or "server_id_scope" in value
         if is_mcp_server_entry:
             return {
-                k: (v if k in mcp_credential_keys else resolve_env_vars(v))
+                k: (v if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
                 for k, v in value.items()
             }
+        if path in (("sandbox",), ("gateway", "adx", "builtin_launch")) and "image_env" in value:
+            image_env = value["image_env"]
+            if not isinstance(image_env, dict) or any(
+                not isinstance(key, str) or not isinstance(item, str) for key, item in image_env.items()
+            ):
+                raise ValueError("image_env must contain literal string environment values")
+            resolved = {
+                key: resolve_env_vars(item, field_path=(*path, str(key)))
+                for key, item in value.items() if key != "image_env"
+            }
+            resolved["env"] = {**image_env, **(resolved.get("env") or {})}
+            return resolved
         # dict keys extend the field path; list indices are not tracked
         # (the walk keeps its original list comprehension — a glob `*`
         # segment matches both bare and indexed forms). The path is carried
         # as a tuple and joined only at the exec: leaf (see str branch), so
         # non-credential walks pay no per-key string concatenation.
         return {
-            k: resolve_env_vars(v, field_path=(*field_path, str(k)) if field_path else (str(k),))
+            k: resolve_env_vars(v, field_path=(*path, str(k)))
             for k, v in value.items()
         }
     elif isinstance(value, list):
@@ -236,14 +251,94 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
 
 
 # Parsed YAML per file path, keyed on the file's identity so an edit — by this
-# process or any other — invalidates it. Only the parse is cached: reading and
-# parsing config.yaml costs ~11 ms while everything downstream of it (env
-# resolution, normalization) costs ~0.3 ms, and ``get_config`` sits on every
-# request path. Deliberately not caching past the parse keeps env var changes
-# (``load_dotenv_runtime`` runs with override=True before some reads) taking
-# effect immediately, so this needs no explicit invalidation hook.
+# process or any other — invalidates it. Resolved snapshots additionally carry
+# the values of referenced environment variables and crypto-provider identity.
+# Runtime model overrides and AgentOS deployment defaults are applied afresh
+# after that cache, and callers always receive independent mutable snapshots.
 _YAML_PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 _YAML_PARSE_CACHE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class _ResolvedConfig:
+    stamp: tuple[int, int]
+    names: tuple[str, ...]
+    values: tuple[str | None, ...]
+    crypto_provider: Any
+    reader: Any
+    config: dict[str, Any]
+
+
+_RESOLVED_CONFIG_CACHE: dict[str, _ResolvedConfig] = {}
+
+
+def _config_env_names(value: Any) -> set[str]:
+    if isinstance(value, str):
+        return {match.group(1) for match in re.finditer(r'\$\{([^:}]+)(?::-([^}]*))?\}', value)}
+    values: Iterable[Any]
+    if isinstance(value, dict):
+        values = value.values()
+    elif isinstance(value, list):
+        values = value
+    else:
+        return set()
+    names: set[str] = set()
+    for item in values:
+        names.update(_config_env_names(item))
+    return names
+
+
+def _contains_exec_reference(value: Any) -> bool:
+    """Keep asynchronously resolved credentials out of normalized snapshots."""
+    if isinstance(value, str):
+        return value.startswith(EXEC_PREFIX)
+    if isinstance(value, dict):
+        return any(_contains_exec_reference(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_exec_reference(item) for item in value)
+    return False
+
+
+def _has_credential_env_refs(names: Iterable[str]) -> bool:
+    """Keep decryption live when a crypto extension changes behind its bridge."""
+    return any("api_key" in name.lower() or "token" in name.lower() for name in names)
+
+
+def _resolved_config() -> dict[str, Any]:
+    """Cache normalization, while every caller retains its own mutable snapshot."""
+    path = Path(get_config_file())
+    key, stamp = str(path), _yaml_file_stamp(path)
+    provider = get_crypto_provider()
+    reader = _read_with_retry
+    with _YAML_PARSE_CACHE_LOCK:
+        cached = _RESOLVED_CONFIG_CACHE.get(key)
+        parsed = _YAML_PARSE_CACHE.get(key)
+    if cached is not None and parsed is not None and stamp is not None:
+        current_file = cached.stamp == stamp == parsed[0]
+        current_readers = cached.crypto_provider is provider and cached.reader is reader
+        reusable_snapshot = (
+            current_file and current_readers and not _has_credential_env_refs(cached.names)
+        )
+        if reusable_snapshot and cached.values == tuple(os.getenv(name) for name in cached.names):
+            return deepcopy(cached.config)
+    base = reader(path)
+    names = tuple(sorted(_config_env_names(base)))
+    values = tuple(os.getenv(name) for name in names)
+    resolved = resolve_env_vars(base)
+    _normalize_config(resolved)
+    # Credential resolvers and crypto extensions can recover without any YAML,
+    # environment or bridge identity change. Reuse only their parsed YAML.
+    live_credentials = _contains_exec_reference(base) or _has_credential_env_refs(names)
+    if stamp is not None and not live_credentials and _yaml_file_stamp(path) == stamp:
+        if (values == tuple(os.getenv(name) for name in names)
+                and get_crypto_provider() is provider and _read_with_retry is reader):
+            with _YAML_PARSE_CACHE_LOCK:
+                # Bound snapshots when one process serves changing workspaces.
+                if key not in _RESOLVED_CONFIG_CACHE and len(_RESOLVED_CONFIG_CACHE) >= 16:
+                    _RESOLVED_CONFIG_CACHE.pop(next(iter(_RESOLVED_CONFIG_CACHE)))
+                _RESOLVED_CONFIG_CACHE[key] = _ResolvedConfig(
+                    stamp, names, values, provider, reader, deepcopy(resolved))
+    return resolved
 
 
 def _yaml_file_stamp(filepath: Path) -> tuple[int, int] | None:
@@ -288,7 +383,9 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
     for attempt in range(max_attempts):
         try:
             with open(filepath, "r", encoding="utf-8") as f:
-                parsed = yaml.safe_load(f) or {}
+                from jiuwenswarm.common.yaml_utils import safe_yaml_load
+
+                parsed = safe_yaml_load(f) or {}
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
                     _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
@@ -331,14 +428,63 @@ def start_config_warm_up() -> None:
     threading.Thread(target=warm_up_config, name="config-warmup", daemon=True).start()
 
 
+def _bind_runtime_sandbox(sandbox: dict | None, deployment: dict) -> dict:
+    """Retain static user settings while applying managed node connectivity."""
+    managed = deployment.get("managed_connection")
+    if not isinstance(managed, dict):
+        if "managed_connection" in deployment:
+            raise ValueError("managed_connection must be a mapping")
+        return {**deployment, **sandbox} if isinstance(sandbox, dict) else deployment
+    if not isinstance(sandbox, dict) or str(sandbox.get("type", "")).strip().lower() != deployment.get("type"):
+        raise ValueError("AgentOS workspace sandbox requires deployment migration before startup")
+    context_file = os.getenv(managed["context_file_env"], "").strip()
+    if context_file:
+        with open(context_file, encoding="utf-8") as stream:
+            node = json.load(stream)
+        ingress = node.get("ingress_url")
+    else:
+        ingress = os.getenv(managed["url_env"], "").strip()
+    if not isinstance(ingress, str) or not ingress:
+        raise ValueError("Managed sandbox requires a launcher-injected node endpoint")
+    return _bind_sandbox_connection(sandbox, ingress, context_file, managed,
+                                   deployment.get("launcher_config"))
+
+
+def _bind_sandbox_connection(sandbox: dict, ingress: str, context_file: str, managed: dict,
+                            launcher_config: dict | None = None) -> dict:
+    parsed = urlsplit(ingress)
+    has_http_endpoint = parsed.scheme in ("http", "https") and bool(parsed.hostname)
+    has_credentials = bool(parsed.username or parsed.password)
+    has_resource = parsed.path not in ("", "/") or bool(parsed.query or parsed.fragment)
+    if not has_http_endpoint or has_credentials or has_resource:
+        raise ValueError("Managed sandbox ingress must be an HTTP(S) origin")
+    result = deepcopy(sandbox)
+    connection = result.get("connection") or {}
+    if not isinstance(connection, dict):
+        raise ValueError("sandbox.connection must be a mapping")
+    connection = {key: value for key, value in connection.items()
+                  if key not in managed.get("replace_connection_fields", [])}
+    use_tls = parsed.scheme == "https"
+    connection.update(use_tls=use_tls, verify_tls=use_tls)
+    result.update(url=ingress, connection=connection)
+    result.pop("endpoint_file", None)
+    if context_file:
+        result["endpoint_file"] = context_file
+    if isinstance(result.get("env"), dict):
+        credential_fields = managed.get("credential_fields") or []
+        result["env"] = {key: value for key, value in result["env"].items()
+                         if key not in credential_fields}
+    if launcher_config is not None:
+        result["launcher_config"] = deepcopy(launcher_config)
+    return result
+
+
 def get_config():
     """读取并解析 config.yaml（锁保护 + 跨进程降级重试）。"""
-    config_base = _read_with_retry(get_config_file())
-    # resolve_env_vars 和 _normalize_config 只操作内存数据，在锁外执行以缩短锁持有时间
-    config_base = resolve_env_vars(config_base)
-    _normalize_config(config_base)
-
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+    config_base = _resolved_config()
+
     if is_agentos_runtime():
         for section, env_key in (
             ("code_graph", "JIUWENSWARM_AGENTOS_CODE_GRAPH_CONFIG"),
@@ -346,11 +492,17 @@ def get_config():
         ):
             try:
                 defaults = json.loads(os.getenv(env_key, "{}"))
-                if isinstance(defaults, dict) and defaults:
-                    local = config_base.get(section)
-                    config_base[section] = {**defaults, **local} if isinstance(local, dict) else defaults
             except (ValueError, TypeError):
                 logger.warning("Ignoring malformed AgentOS %s deployment config", section)
+                continue
+            if isinstance(defaults, dict) and defaults:
+                local = config_base.get(section)
+                if section == "sandbox":
+                    if defaults.get("type") == "adx-environment" and "managed_connection" not in defaults:
+                        raise ValueError("AgentOS ADX deployment requires managed_connection")
+                    config_base[section] = _bind_runtime_sandbox(local, defaults)
+                else:
+                    config_base[section] = {**defaults, **local} if isinstance(local, dict) else defaults
 
     if "symphony" in config_base:
         from jiuwenswarm.common.symphony_config import load_symphony_config, migrate_legacy_symphony_config
@@ -637,8 +789,10 @@ def load_yaml_round_trip(config_path: Path):
     """ruamel 加载 config，保留注释与格式。"""
     rt = YAML()
     rt.preserve_quotes = True
-    with open(config_path, "r", encoding="utf-8") as f:
-        return rt.load(f)
+    # Windows readers deny replacement while their file handle is open. Parsing
+    # ruamel's full document can outlive the writer's retry window, so release
+    # the handle after taking a complete snapshot, before constructing YAML nodes.
+    return rt.load(config_path.read_text(encoding="utf-8"))
 
 
 def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
@@ -649,8 +803,13 @@ def dump_yaml_round_trip(config_path: Path, data: Any) -> None:
     rt.indent(mapping=2, sequence=4, offset=2)
     rt.width = 4096
     tmp = config_path.with_name(f"{config_path.stem}.{uuid.uuid4().hex}.yaml.tmp")
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+    mode = config_path.stat().st_mode & 0o777 if is_agentos_runtime() and config_path.exists() else None
     try:
         with open(tmp, "w", encoding="utf-8") as f:
+            if mode is not None:
+                # Prepared AgentOS configuration can contain private business credentials.
+                os.fchmod(f.fileno(), mode)
             rt.dump(data, f)
         _atomic_replace(tmp, config_path)
     except BaseException:
@@ -1033,6 +1192,8 @@ def set_preferred_language_in_config_file(config_path: Path, lang: str) -> None:
     if not config_path.exists():
         return
     data = load_yaml_round_trip(config_path)
+    if data.get("preferred_language") == normalized:
+        return
     data["preferred_language"] = normalized
     dump_yaml_round_trip(config_path, data)
 
@@ -4228,6 +4389,7 @@ def _get_agentos_model(models: dict[str, Any], name: str) -> dict[str, Any] | No
     return None
 
 
+
 def get_model_config(name: str, index: int | None = None) -> dict[str, Any] | None:
     """获取指定模型的原始配置（不解析环境变量）。
 
@@ -4500,38 +4662,13 @@ _VALID_SANDBOX_STARTUP_MODES = ("internal", "external")
 _DEFAULT_SANDBOX_STARTUP_MODE = "internal"
 _DEFAULT_SANDBOX_POLICY_FILE = "code-agent-policy.yaml"
 
-# YuanRong sandbox knobs under flat ``sandbox:`` (see get_sandbox_endpoint).
-_VALID_YUANRONG_EXECUTORS = ("default", "docker", "conch")
-_DEFAULT_YUANRONG_EXECUTOR = "docker"
-_DEFAULT_YUANRONG_URL = "http://127.0.0.1:18093"
-_YUANRONG_ENDPOINT_OPTIONAL_KEYS: tuple[str, ...] = (
-    "image",
-    "workdir",
-    "mounts",
-    "cpu",
-    "cpu_limit",
-    "memory",
-    "mem_limit",
-    "rootfs",
-    "user",
-    "group",
-)
-
 # Public re-exports for callers that need to fall back to / advertise defaults
 # (e.g. agent_ws_server 把缺省值持久化到 config.yaml, 让重启后 get_sandbox_endpoint
 # 能直接读到, 而不必每次再走一遍 fallback 逻辑)。
 DEFAULT_SANDBOX_STARTUP_MODE = _DEFAULT_SANDBOX_STARTUP_MODE
 DEFAULT_SANDBOX_POLICY_FILE = _DEFAULT_SANDBOX_POLICY_FILE
-DEFAULT_YUANRONG_SANDBOX_URL = _DEFAULT_YUANRONG_URL
-DEFAULT_YUANRONG_EXECUTOR = _DEFAULT_YUANRONG_EXECUTOR
 
 
-def _normalize_yuanrong_executor(value: Any) -> str:
-    """归一化 ``sandbox.executor``; 非法或空值回落到默认 ``docker``."""
-    text = str(value or "").strip().lower()
-    if text not in _VALID_YUANRONG_EXECUTORS:
-        return _DEFAULT_YUANRONG_EXECUTOR
-    return text
 
 
 def _normalize_sandbox_startup_mode(value: Any) -> str:
@@ -4767,18 +4904,11 @@ def update_sandbox_policy_file(value: str) -> str:
 
 def get_sandbox_endpoint() -> dict[str, Any]:
     """返回 ``sandbox.url`` / ``sandbox.type`` / ``sandbox.preserve_file_sharing_mode``
-    / ``sandbox.startup_mode`` / ``sandbox.policy_file``, 以及 yuanrong 可选 knobs。
+    / ``sandbox.startup_mode`` / ``sandbox.policy_file``。
 
     ``preserve_file_sharing_mode`` 缺省或为空时返回空串, 由调用方决定默认值
     (当前只有 ``"mount"``)。 ``startup_mode`` 未配置时回落到 ``internal``;
     ``policy_file`` 未配置时返回空串 (由调用方决定默认 policy)。
-
-    当 ``type=yuanrong`` 时额外返回:
-    - ``executor`` (缺省 ``docker``)
-    - 若 yaml 中存在: ``image`` / ``workdir`` / ``mounts`` / ``cpu`` /
-      ``cpu_limit`` / ``memory`` / ``mem_limit`` / ``rootfs`` /
-      ``user`` / ``group``
-    - ``url`` 为空时回落 ``http://127.0.0.1:18093``
 
     Raises:
         ValueError: yaml 里 ``preserve_file_sharing_mode`` 写了非法值时, 直接
@@ -4788,7 +4918,9 @@ def get_sandbox_endpoint() -> dict[str, Any]:
     cfg = get_config() or {}
     sandbox = cfg.get("sandbox") or {}
     mode = _normalize_preserve_file_sharing_mode(sandbox.get("preserve_file_sharing_mode"))
-    sandbox_type = str(sandbox.get("type") or "").strip()
+    sandbox_type = str(sandbox.get("type") or "").strip().lower()
+    if sandbox_type == "yuanrong":
+        raise ValueError("sandbox.type=yuanrong requires deployment migration to adx-environment")
     url = str(sandbox.get("url") or "").strip()
     result: dict[str, Any] = {
         "url": url,
@@ -4797,16 +4929,10 @@ def get_sandbox_endpoint() -> dict[str, Any]:
         "startup_mode": _normalize_sandbox_startup_mode(sandbox.get("startup_mode")),
         "policy_file": str(sandbox.get("policy_file") or "").strip(),
     }
-    if sandbox_type == "yuanrong":
-        result["url"] = url or _DEFAULT_YUANRONG_URL
-        result["executor"] = _normalize_yuanrong_executor(sandbox.get("executor"))
-        for key in _YUANRONG_ENDPOINT_OPTIONAL_KEYS:
-            if key in sandbox:
-                result[key] = sandbox[key]
     if sandbox_type == "adx-environment":
-        for key in ("image", "runtime", "workdir", "mounts", "cpu", "cpu_limit", "memory", "mem_limit",
-                    "idle_timeout", "user", "group", "network", "connection", "env", "create_timeout",
-                    "schedule_timeout"):
+        for key in ("image", "rootfs", "runtime", "workdir", "mounts", "cpu", "cpu_limit",
+                    "memory", "mem_limit", "idle_timeout", "user", "group", "network", "connection",
+                    "env", "create_timeout", "schedule_timeout", "endpoint_file", "restart_policy"):
             if key in sandbox:
                 result[key] = sandbox[key]
     if sandbox_type == "jiuwenbox-conch":
@@ -4835,7 +4961,7 @@ def update_sandbox_endpoint(
 ) -> dict[str, Any]:
     """写入 ``sandbox.url`` / ``sandbox.type`` 以及可选的
     ``preserve_file_sharing_mode`` / ``startup_mode`` / ``policy_file``
-    / yuanrong knobs 到 config.yaml; 返回实际写入的字段集合
+    及工具资源参数到 config.yaml; 返回实际写入的字段集合
     (没有改动的字段不在返回里)。
 
     所有 ``None`` 入参表示"本次不修改该字段, 保留 config.yaml 中既有值",
@@ -4866,7 +4992,7 @@ def update_sandbox_endpoint(
 
     executor_value: str | None = None
     if executor is not None:
-        executor_value = _normalize_yuanrong_executor(executor)
+        executor_value = str(executor).strip()
 
     data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
     if "sandbox" not in data or not isinstance(data.get("sandbox"), dict):

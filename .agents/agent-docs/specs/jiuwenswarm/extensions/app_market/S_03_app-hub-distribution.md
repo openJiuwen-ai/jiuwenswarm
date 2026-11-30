@@ -37,7 +37,7 @@ files:
 
 # Hub 应用分发与本地安装契约
 
-最近修订日期为 2026-11-26。
+最近修订日期为 2026-11-30。
 
 本契约以本地单用户部署为验收范围：安装、启动、编辑、更新、卸载均在同一台机器、同一所有者下完成。个人版未登录连接采用空所有者标识，企业版安装需要已认证身份；共享部署的权限配额与远程页面访问不在本期范围。
 
@@ -75,7 +75,9 @@ files:
 ## 安装与本地注册
 
 - 安装根解析顺序：RPC `install_dir`（必须是服务端绝对路径）→ 环境变量 `APP_MARKET_INSTALL_ROOT` → `get_user_workspace_dir()/apps`。最终目录为 `<install_root>/<package_name>`；Windows 下安装路径长度超过 240 字符时预检失败。
-- `app_id = hub-<asset_id 安全化>-<sha256(hub_url, asset_id, owner)[:24]>`；同一 Hub 资产与所有者只允许一份安装。同版本摘要发生变化时可更新。更新前校验当前 Hub 与安装凭据的来源一致。
+- 同一 Hub、资产和所有者最多有一份 Hub 安装。基础 ID 为 `hub-<asset_id 安全化>-<sha256(hub_url, asset_id, owner)[:24]>`。转为本地后可重新下载，基础 ID 已被占用时，新副本在基础 ID 后追加由目标目录派生的后缀。安装任务按基础 ID 合并重复请求。从确定新副本 ID 起，安装任务只阻止该副本的并发转换、删除、启动和编辑，原本地应用仍可操作。安装任务快照的 `app_id` 是基础 ID，实际副本 ID 见 `resolved_app_id`。安装完成后的实际副本 ID 以 `result.app_id` 为准。同版本摘要发生变化时可更新。更新前校验当前 Hub 与安装凭据的来源一致。
+- 安装预检和提交目录前均检查目标冲突。目标必须不存在，且不得与任何已登记的应用工作目录相同或互为祖先，即使已登记目录在磁盘上缺失。冲突返回 `install_path_conflict`。
+- 新副本在项目绑定完成前已登记。`app_market.list` 对该登记返回 `installing: true`。前端隐藏这些卡片并重新查询列表，直到任务结束后该字段恢复为 `false`，届时显示卡片。
 - 安装先下载并解压到暂存目录，再提交目标目录、注册清单并写入安装凭据，提交前的失败回滚本次目录和登记。注册清单不继承旧副本的 `project_id`、项目目录、来源会话和编辑会话绑定；随后市场尽力通过 Core 按当前应用目录创建或复用项目并把归属写回清单；项目解析失败不丢弃已完成的安装，应用保持已安装未绑定，由启动前补齐绑定。暂存目录和新发布目录使用同一随机发布标记。包不得携带这个标记。
 - 市场应用通过 `app_market.convert_to_local` 原地转为本地应用。转换按所有者校验，与安装、更新、删除、启动和打开编辑会话按应用互斥。转换保留原目录、`app_id` 和应用权限，清除 Hub 安装关联。项目目录与当前应用目录一致时，保留项目、来源会话及编辑会话绑定。跨目录绑定一并解除，尝试为应用目录创建或复用独立项目。项目上下文变化时，先停止旧实例，再保存转换后的登记。编辑及再发布使用同一登记，Swarm 停止对该登记提供 Hub 更新和卸载；此时 `app_market.update` 与 `app_market.uninstall` 返回 `app_not_hub_installed`，本地维护走编辑和 `app_market.delete`。对于历史本地登记与安装目录重叠的情况，市场更新和卸载清理仍会保护该目录。
 - 安装和更新在数据根的 `app_market/install_ops/<job_id>.json` 记录事务。只有目录归属、清单和凭据的版本及摘要相符时才确认完成。部分写入回滚，更新回滚同时恢复原目录、原清单和原凭据。恢复失败保留事务记录。无发布归属的旧记录、用户目录和备份保留。
@@ -98,11 +100,13 @@ files:
 ## 生命周期 RPC
 
 - 新增 `app_market.market_list/market_detail/install_dir_default/install/install_status/install_cancel/update/uninstall`；安装与更新共用 `job_id`、`state`（`queued/running/done/failed/cancelled`）与 `phase`（`resolving/downloading/verifying/extracting/committing/registering/done`）。`app_market.pin` 按所有者切换应用的 `pinned` 状态并持久化到清单。
-- 同一应用存在进行中的安装/更新任务时，重复 `install/update` 返回现有 `job_id`；启动返回 `app_operation_conflict`。
+- 同一 Hub 副本存在进行中的安装或更新任务时，重复 `install/update` 返回现有 `job_id`。`install` 按基础 ID 查找安装任务，并按已安装副本的实际 ID 查找更新任务。启动安装或更新中的副本返回 `app_operation_conflict`。
 - 所有写操作按连接所有者校验；任务查询、取消、更新、卸载均拒绝跨所有者访问。提交点之后不再接受安装取消请求。安装任务在后续项目绑定期间被取消时，状态仍为 `done`，结果保留已提交的安装信息。
 - `app_market.list` 为每个应用返回 `work_dir_missing` 和 `pinned`；列表先展示置顶应用，再按 `created_at` 从新到旧排列。目录缺失时前端禁用启动/编辑，并为 Hub 来源提供“重新安装”（删除失效登记后回到市场）。本地应用保留登记，恢复原目录后可继续使用。
 - 更新与启动、编辑入口和卸载按应用互斥。更新只替换程序文件和版本、名称、简介、图标等描述字段，保留 `app_id`、市场登记、`pinned`、创建时间、项目绑定和编辑会话绑定。更新检查应用绑定的全部编辑会话，任一会话忙碌时拒绝替换目录。更新会停止实例并复制 `data/` 和 `.git` 到新目录。原工作树（含未提交编辑）完整保存在安装根的 `.app-archive/`，成功响应返回 `backup_dir`。
-- 移除分为两种显式操作，二者都不修改应用项目或编辑会话记录。**下架并保留文件**停止实例并移除市场登记，保留程序目录、数据与 Git 历史。**删除并清理文件**确认登记移除成功后，验证目录归属，归档 `data/` 和 `.git`，再删除程序目录。Hub 应用通过 `app_market.uninstall` 的 `remove_files` 选择模式，本地应用通过 `app_market.delete` 的 `remove_files` 选择。本地清理只处理市场安装根的子目录，或能用转换时保存的原安装发布 ID 核验发布标记的目录。市场安装根及其上级、归档目录、与其他应用登记重叠的目录均保留。归属核验、归档或清理失败时，登记移除仍成功，并通过 `cleanup_warning` 和 `work_dir` 提示检查文件。旧 Hub 安装可在首次成功更新后获得发布标记。已经转为本地的历史登记如果缺少可核验凭据且位于安装根外，自动清理会保留其目录。
+- 移除分为两种显式操作。**下架并保留文件**停止实例并移除市场登记，保留程序目录和数据。**删除并清理文件**先停止实例并移除市场登记，再归档 `data/` 和 `.git`，随后尝试删除应用目录。两种操作均保留 Project 和编辑会话记录。本地应用的目录可能就是项目目录，此时项目文件会随目录一并删除。删除结果中的 `project_files_removed` 表示这一情况。
+- Hub 应用通过 `app_market.uninstall` 的 `remove_files` 选择模式，并以安装记录和发布标记核验清理目标。本地应用通过 `app_market.delete` 的 `remove_files` 选择模式，并在 `confirm_work_dir` 中回显应用目录（按规范路径比较，Windows 不区分大小写）。未回显或不匹配时返回 `app_delete_confirm_required`，并保留登记。本地应用可清理安装根外的目录。文件系统根、用户主目录、JiuwenSwarm 数据目录、当前工作目录以及包含这些受保护位置的目录保留。市场安装根及其上级、归档目录、其他登记仍使用的目录、无法核验身份的目录也保留。清理不跟随目录联接或符号链接。
+- 删除和卸载直接按清理结果反馈，编辑会话忙碌不影响下架。归属核验、归档或文件清理失败时，登记移除仍成功，响应通过 `cleanup_warning`、`cleanup_code` 和 `work_dir` 返回原因。`cleanup_code` 可取 `unverified_directory`、`protected_directory`、`directory_in_use`、`filesystem_busy` 或 `filesystem_error`。文件系统明确报告占用时，前端提示应用已下架、目标目录被占用且未能完全清理；其他文件系统错误展示原始原因。已有归档时，成功和失败提示均展示 `preserved_dir`。
 
 ## 兼容性
 

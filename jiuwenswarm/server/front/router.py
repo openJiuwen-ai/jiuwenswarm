@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
@@ -30,6 +31,10 @@ from jiuwenswarm.server.ws_send import send_wire_payload
 logger = logging.getLogger(__name__)
 
 CONTROL_METHODS = ALL_CONTROL_METHODS
+# The TUI has its own config contract (schema plus TUI-only switches) that only
+# the execution plane can build; the control plane answers with the Web panel.
+_TUI_CHANNEL_ID = "tui"
+_TUI_EXECUTION_PLANE_METHODS = frozenset({ReqMethod.CONFIG_GET.value})
 
 
 _HANDLE_SESSION = None
@@ -72,6 +77,14 @@ def _load_config_service() -> None:
     _HANDLE_CONFIG = handle_config_request
 
 
+def _prepare_config_service() -> None:
+    """Prepare the existing config read path without retaining a stale snapshot."""
+    _load_config_service()
+    from jiuwenswarm.server.control.config_service import _get_panel_shared
+
+    _get_panel_shared()
+
+
 def _load_history_service() -> None:
     global _HANDLE_HISTORY, _LOAD_HISTORY_QUERY, _LOAD_HISTORY_TODO_SNAPSHOT
     global _LOAD_HISTORY_SESSION_USAGE
@@ -90,7 +103,6 @@ def _load_history_service() -> None:
         stream_history_records,
     )
 
-    _HANDLE_HISTORY = handle_history_request
     _LOAD_HISTORY_QUERY = load_history_query
     _LOAD_HISTORY_TODO_SNAPSHOT = load_history_todo_snapshot
     _LOAD_HISTORY_SESSION_USAGE = load_history_session_usage
@@ -98,18 +110,21 @@ def _load_history_service() -> None:
     _INVALID_HISTORY_CURSOR = InvalidHistoryCursor
     _HISTORY_SNAPSHOT_CHANGED = HistorySnapshotChanged
     _HISTORY_REPLAY_ERROR = HistoryReplayError
+    _HANDLE_HISTORY = handle_history_request
 
 
 def _load_control_services() -> None:
     """Load all Control Service handlers. Prefer per-type loaders at dispatch."""
+    _load_config_service()
     _load_session_service()
     _load_project_service()
-    _load_config_service()
     _load_history_service()
 
 
 def is_control_method(request: AgentRequest) -> bool:
     method = request.req_method.value if request.req_method is not None else ""
+    if request.channel_id == _TUI_CHANNEL_ID and method in _TUI_EXECUTION_PLANE_METHODS:
+        return False
     return method in ALL_CONTROL_METHODS
 
 
@@ -124,6 +139,39 @@ class MethodRouter:
         self._readiness = readiness
         self._admission = admission
         self._forwarder = forwarder
+        self._active_controls = 0
+        self._control_warmup: asyncio.Task | None = None
+
+    def start_control_warmup(self) -> None:
+        if self._control_warmup is None:
+            self._control_warmup = asyncio.create_task(
+                self._warm_control_services(), name="front-control-preparation")
+
+    async def _warm_control_services(self) -> None:
+        # Give an already queued connection/request priority over background imports.
+        await asyncio.sleep(0)
+        for loader in (_prepare_config_service, _load_session_service,
+                       _load_project_service, _load_history_service):
+            while self._active_controls:
+                await asyncio.sleep(0.01)
+            began = time.monotonic()
+            task = asyncio.create_task(asyncio.to_thread(loader))
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.shield(task)
+                raise
+            except Exception:  # noqa: BLE001 - first use retains its normal error path
+                logger.warning("[Front] optional control preparation failed", exc_info=True)
+            logger.info("[Front] preparation stage=%s duration_ms=%.3f",
+                        loader.__name__, (time.monotonic() - began) * 1000)
+            await asyncio.sleep(0)
+
+    async def close_control_warmup(self) -> None:
+        task, self._control_warmup = self._control_warmup, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def dispatch(
         self,
@@ -132,17 +180,19 @@ class MethodRouter:
         send_lock: Any,
     ) -> None:
         if is_control_method(request):
-            if request.req_method.value in CONTROL_HUB_METHODS:
-                await self._dispatch_hub_catalog(ws, request, send_lock)
-                return
-            if request.req_method == ReqMethod.HEALTH_CHECK_GET_CONF:
-                await self._dispatch_health(ws, request, send_lock)
-                return
-            if (request.req_method == ReqMethod.HISTORY_GET and request.is_stream
-                    and "artifact_sha256" not in (request.params or {})):
-                await self._dispatch_history_stream(ws, request, send_lock)
-                return
-            await self._dispatch_control(ws, request, send_lock)
+            self._active_controls += 1
+            try:
+                if request.req_method.value in CONTROL_HUB_METHODS:
+                    await self._dispatch_hub_catalog(ws, request, send_lock)
+                elif request.req_method == ReqMethod.HEALTH_CHECK_GET_CONF:
+                    await self._dispatch_health(ws, request, send_lock)
+                elif (request.req_method == ReqMethod.HISTORY_GET and request.is_stream
+                      and "artifact_sha256" not in (request.params or {})):
+                    await self._dispatch_history_stream(ws, request, send_lock)
+                else:
+                    await self._dispatch_control(ws, request, send_lock)
+            finally:
+                self._active_controls -= 1
             return
         await self._admission.dispatch(ws, request, send_lock)
 
@@ -186,7 +236,8 @@ class MethodRouter:
         try:
             with bind_control_tenant(request):
                 if method in CONTROL_SESSION_METHODS:
-                    _load_session_service()
+                    if _HANDLE_SESSION is None:
+                        await asyncio.to_thread(_load_session_service)
                     response = await _HANDLE_SESSION(request)
                     if request.req_method == ReqMethod.SESSION_GET_METADATA and response.ok:
                         backend = self._admission.backend
@@ -206,13 +257,16 @@ class MethodRouter:
                             response.payload["is_processing"] = False
                             response.payload["status"] = "idle"
                 elif method in CONTROL_PROJECT_METHODS:
-                    _load_project_service()
+                    if _HANDLE_PROJECT is None:
+                        await asyncio.to_thread(_load_project_service)
                     response = await _HANDLE_PROJECT(request)
                 elif method in CONTROL_CONFIG_METHODS:
-                    _load_config_service()
+                    if _HANDLE_CONFIG is None:
+                        await asyncio.to_thread(_load_config_service)
                     response = await _HANDLE_CONFIG(request)
                 elif method in CONTROL_HISTORY_METHODS:
-                    _load_history_service()
+                    if _HANDLE_HISTORY is None:
+                        await asyncio.to_thread(_load_history_service)
                     response = await _HANDLE_HISTORY(request)
                 elif method in CONTROL_HEALTH_METHODS:
                     response = handle_readiness(request, self._readiness)
@@ -238,7 +292,8 @@ class MethodRouter:
             extract_triple,
         )
 
-        _load_history_service()
+        if _HANDLE_HISTORY is None:
+            await asyncio.to_thread(_load_history_service)
         params = request.params if isinstance(request.params, dict) else {}
         session_id = params.get("session_id")
         page_idx = params.get("page_idx")

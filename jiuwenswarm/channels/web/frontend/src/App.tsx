@@ -2,6 +2,7 @@ import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
+import { SETTINGS_CONFIG_CHANGED_EVENT } from './features/settings/services/settingsContract';
 import { isConversationModelGroupBlocked } from './multi-session/state/conversationModelSelection';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
 import { HistoryRefreshQueue } from './features/historyRefreshQueue';
@@ -15,6 +16,22 @@ import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
 import { isEnterprise, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
 import { isTeamSessionLive, retainBubblesArrivedDuringHistory } from './services/sessionLive';
+
+function isAuthRequiredError(error: unknown): boolean {
+  const value = error as { code?: unknown; status?: unknown; payload?: unknown } | undefined;
+  if (!value) return false;
+  if (value.code === 'AUTH_REQUIRED' || value.code === 'UNAUTHORIZED' || value.status === 401) {
+    return true;
+  }
+  const payload = value.payload as { code?: unknown; status?: unknown } | undefined;
+  return payload?.code === 'AUTH_REQUIRED' || payload?.status === 401;
+}
+function isRetryableHistoryFailure(code: string): boolean {
+  return code === 'HISTORY_RESTORE_TIMEOUT'
+    || code === 'INVALID_HISTORY_RESPONSE'
+    || code === 'HISTORY_RESTORE_FAILED'
+    || code === 'HISTORY_SNAPSHOT_CHANGED';
+}
 // Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
 /**
@@ -72,7 +89,7 @@ import { getMaxTeamChatWidthPct } from './components/teamArea/teamPanelLayout';
 import { UpdatePanel } from './components/UpdatePanel';
 import type { ExternalCliInstallStatuses } from './components/ExternalCliInstallDialog';
 import { PersonalContextPanel } from './components/PersonalContext';
-import { LoadingSpinner, ToastStack, toast } from './components/ui';
+import { Button, LoadingSpinner, ToastStack, toast } from './components/ui';
 import { SettingsPage } from './features/settings/SettingsPage';
 import type { SettingsPageDefinition } from './features/settings/registry/types';
 import type { SettingsRequest } from './features/settings/services/settingsContract';
@@ -177,6 +194,7 @@ import {
   usePersonalContextStore,
   useTeamSelectorStore,
 } from './stores';
+import { useAuthStore } from './stores/authStore';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
   alignDesignModelGate,
@@ -324,7 +342,6 @@ function normalizeConfigBoolean(value: unknown): boolean {
 
 const rightPanelWebUIStyles: WebUIStyleOverrides = {
   Panel: { className: 'flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-auto p-3' },
-  Box: { style: { minWidth: 0, minHeight: 0 } },
 };
 
 type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPluginNavKey;
@@ -571,7 +588,10 @@ async function waitForShareImageJob(
 }
 
 function getClientRequestContextSnapshot(): string {
-  return `${browserClientCapabilities.getEpoch()}:${browserClientCapabilities.isChanging()}:${browserClientCapabilities.isUnavailable()}`;
+  // 首份声明到达时 epoch 不变（configure 初始分支不换代），若不把 hasDeclarations
+  // 计入快照，依赖它的恢复 effect 不会重跑：登录回跳后首屏请求被拒一次就停在空白，
+  // 只能等用户手动刷新。把声明状态纳入快照，声明落地即自动重试。
+  return `${browserClientCapabilities.getEpoch()}:${browserClientCapabilities.isChanging()}:${browserClientCapabilities.isUnavailable()}:${browserClientCapabilities.hasDeclarations()}`;
 }
 
 /** 首屏首个客户端能力快照的等待上限，仅用于请求已失败后的补偿重试。 */
@@ -604,6 +624,53 @@ function waitForFirstDeclarations(timeoutMs = FIRST_DECLARATION_WAIT_MS): Promis
     if (host.hasDeclarations()) finish(true);
     else timerId = window.setTimeout(() => finish(host.hasDeclarations()), timeoutMs);
   });
+}
+
+/** 声明快照可能因登录回跳、插件重载等原因晚到（实测可接近 8s），恢复请求最多等这么久。 */
+const CLIENT_CONTEXT_DECLARATION_WAIT_MS = 9000;
+/** 声明已到达但首包仍被拒时，给绑定落地留一次重试机会。 */
+const CLIENT_CONTEXT_AUTH_RETRY_MS = 300;
+
+/**
+ * 历史恢复结果仍是“空/超时”时的自动重试间隔与次数。
+ * 登录回跳、断线重连期间网关会丢弃没有连上 ws 的回复（日志可见
+ * “has no connected ws, dropping msg”），前端表现为首批 history 永远等不到数据，
+ * 只能靠手动刷新重新建连；这里做有限次自动重拉，把人工刷新变成自动恢复。
+ */
+const HISTORY_AUTO_RETRY_DELAY_MS = 800;
+const HISTORY_AUTO_RETRY_LIMIT = 2;
+
+/**
+ * 首屏或刚重连时插件会拒绝还没有注入请求凭证的请求（AUTH_REQUIRED），
+ * 这属于客户端能力快照尚未落地的初始化竞态：
+ *   - 没收到声明：等它到达（最多 9s）后重发，期间保持“恢复中”而不是报失败；
+ *   - 声明刚到仍被拒：给绑定落地留一次短暂重试。
+ * 等完仍失败才把真实错误上抛，避免把一次性的时序问题渲染成“恢复会话失败”。
+ */
+async function requestWithClientContextRetry<T = unknown>(
+  request: <R = unknown>(method: string, params?: Record<string, unknown>) => Promise<R>,
+  method: string,
+  params?: Record<string, unknown>,
+  shouldAbort?: () => boolean,
+): Promise<T> {
+  let authRetried = false;
+  for (;;) {
+    try {
+      return await request<T>(method, params);
+    } catch (error) {
+      if (shouldAbort?.()) throw error;
+      if (!isAuthRequiredError(error) && browserClientCapabilities.hasDeclarations()) throw error;
+      if (!browserClientCapabilities.hasDeclarations()) {
+        const ready = await waitForFirstDeclarations(CLIENT_CONTEXT_DECLARATION_WAIT_MS);
+        if (shouldAbort?.()) throw error;
+        if (!ready && !browserClientCapabilities.hasDeclarations()) throw error;
+        continue;
+      }
+      if (authRetried) throw error;
+      authRetried = true;
+      await new Promise((resolve) => window.setTimeout(resolve, CLIENT_CONTEXT_AUTH_RETRY_MS));
+    }
+  }
 }
 
 /** 后端重启/断连窗口内不要把配置拉取失败渲染成配置错误。 */
@@ -662,6 +729,9 @@ function AppContent({
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
+  const [configReady, setConfigReady] = useState(false);
+  const configRequestRevisionRef = useRef(0);
+  const modelsRequestRevisionRef = useRef(0);
   const [initialDataLoaded, setInitialDataLoaded] = useState(false);
   const clientRequestContext = useSyncExternalStore(
     browserClientCapabilities.subscribe,
@@ -730,6 +800,7 @@ function AppContent({
   const [modelSetupGuideStep, setModelSetupGuideStep] = useState<ModelSetupGuideStep | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
   const [rsiOpenCreateNonce, setRsiOpenCreateNonce] = useState(0);
+  const [modelSetupGuideAvailable, setModelSetupGuideAvailable] = useState(false);
   const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const [missingSessionId, setMissingSessionId] = useState<string | null>(null);
   const startupUpdateCheckRef = useRef(false);
@@ -821,6 +892,8 @@ function AppContent({
   const historyRefreshQueueRef = useRef(new HistoryRefreshQueue());
   const forcedHistoryRefreshRef = useRef(new Set<string>());
   const recoveryHistoryRefreshRef = useRef(new Set<string>());
+  /** 每个会话的空/超时自动重拉次数，成功落地后清零。 */
+  const historyAutoRetryRef = useRef(new Map<string, number>());
   const [historyRecoveryRevision, setHistoryRecoveryRevision] = useState(0);
   const sessionIdRef = useRef(sessionId);
   useEffect(() => webClient.on('runtime.history_required', (event) => {
@@ -1310,7 +1383,13 @@ function AppContent({
   const isLoadingHistory = useChatStore((s) => s.runtimes[sessionId]?.isLoadingHistory ?? false);
   const replaceHistoryMessages = useChatStore((s) => s.replaceHistoryMessages);
   const restoreReasoningSegments = useChatStore((s) => s.restoreReasoningSegments);
-  const isRestoringHistorySession = isLoadingHistory && !historyPagerMeta && messages.length === 0;
+  // 登录回跳/断线重连后，首份 client.declarations 到达前不会发起恢复请求
+  // （clientRequestContextReady=false）。这段时间 meta 与 messages 都为空，
+  // 若不显示加载态，会话详情就是纯空白，用户会误判失败而手动刷新。
+  const isRestoringHistorySession = !historyPagerMeta && messages.length === 0
+    && (isLoadingHistory
+      || (!clientRequestContextReady && Boolean(sessionId) && sessionId !== NEW_CONVERSATION_ID
+        && !sessionIdsCreatedInThisPageRef.current.has(sessionId as string)));
   const isRestoringTeamHistory = mode === 'team' && isRestoringHistorySession;
 
   const frontendPlatform = resolveFrontendPlatform(
@@ -1610,7 +1689,7 @@ function AppContent({
     });
   }, [isConnected, mode, sessionId]);
 
-  const applicationPluginState = useApplicationPlugins(isConnected);
+  const applicationPluginState = useApplicationPlugins(isConnected, clientRequestContextReady);
   useEffect(() => {
     if (!isConnected) return;
     return watchCronRunUpdates(() => useCronStore.getState().clearUnconfirmedRuns());
@@ -2086,7 +2165,7 @@ function AppContent({
       });
       historyBatchHandlesRef.current.set(batchKey, batchHandle);
 
-      void request(HISTORY_GET_METHOD, {
+      void requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
         session_id: sid,
         cursor,
         limit: 50,
@@ -2211,18 +2290,53 @@ function AppContent({
     }
   }, []);
 
+  // A failed metadata read is not the same as a missing session. Authentication
+  // rejections are tracked so the restore path can ask the user to sign in
+  // instead of reporting that the conversation no longer exists.
+  const sessionAuthRequiredRef = useRef<Set<string>>(new Set());
+
   const fetchSessionMetadata = useCallback(async (targetSessionId: string): Promise<Session | null> => {
     const ownerStateRevision = organizationOwnerStateRevision(targetSessionId);
-    const snapshotTurnRevision = useChatStore.getState().getRuntime(targetSessionId)?.turnRevision ?? 0;
-    const contextEpoch = browserClientCapabilities.getEpoch();
+    const initialRuntime = useChatStore.getState().getRuntime(targetSessionId);
+    const snapshotTurnRevision = initialRuntime?.turnRevision ?? 0;
+    const snapshotEndRevision = initialRuntime?.processingEndRevision ?? 0;
     const queueSnapshot = useChatStore.getState().beginQueuedSessionMessageSnapshot(targetSessionId);
+    let requestEpoch = browserClientCapabilities.getEpoch();
     try {
-      const response = await request<Session & { runtime?: { recovery_pending?: boolean } }>(
-        'session.get_metadata',
-        { session_id: targetSessionId },
-      );
-      if (contextEpoch !== browserClientCapabilities.getEpoch()) return null;
+      // 登录回跳/重连会换代：请求已等到声明就绪，这里再容忍一次上下文换代，
+      // 避免把“重连中”误报成“会话不存在”。
+      let response: (Session & { runtime?: { recovery_pending?: boolean } }) | null = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const contextEpoch = requestEpoch = browserClientCapabilities.getEpoch();
+        const current = await requestWithClientContextRetry<Session & { runtime?: { recovery_pending?: boolean } }>(
+          request,
+          'session.get_metadata',
+          { session_id: targetSessionId },
+        );
+        if (contextEpoch === browserClientCapabilities.getEpoch()) {
+          response = current;
+          break;
+        }
+      }
+      if (!response) return null;
       const { queued_session_messages: queuedMessages, can_continue_queued_session_messages: canContinueQueuedMessages, ...session } = response;
+      const currentRuntime = useChatStore.getState().getRuntime(targetSessionId);
+      const snapshotMatchesCurrentTurn = (currentRuntime?.turnRevision ?? 0) === snapshotTurnRevision;
+      const recoveryPending = response.runtime?.recovery_pending === true;
+      // Recovery can return a pending snapshot after the client has cleared its local recovery flag.
+      const recoveringExecution = recoveryPending || (
+        typeof session.is_processing === 'boolean' &&
+        'isRecoveringExecution' in webClient && webClient.isRecoveringExecution(targetSessionId)
+      );
+      // Only a same-turn idle event outside recovery can supersede this busy snapshot.
+      if (
+        session.is_processing === true && currentRuntime && !currentRuntime.isProcessing &&
+        !recoveringExecution && snapshotMatchesCurrentTurn &&
+        currentRuntime.processingEndRevision !== snapshotEndRevision
+      ) {
+        session.is_processing = false;
+        if (session.status === 'processing') session.status = 'idle';
+      }
       if ((session as unknown as Record<string, unknown>).archived === true) {
         if (sessionIdRef.current === targetSessionId) {
           navigate({ kind: 'chat-new' }, { replace: true });
@@ -2277,7 +2391,7 @@ function AppContent({
       //
       // 企业版 cron 执行态走 /sessions/{id}/live，不写进 web channel 的 busy 表，
       // metadata 常误报 false。乐观宽限期内挡住误报；权威 idle / 宽限过期必须放行。
-      if (typeof session.is_processing === 'boolean' && response.runtime?.recovery_pending !== true) {
+      if (typeof session.is_processing === 'boolean' && !recoveryPending) {
         const runtime = useChatStore.getState().getRuntime(targetSessionId);
         const localProcessing = runtime?.isProcessing ?? false;
         const locallyBusy = runtime?.foregroundIsProcessing === true;
@@ -2287,10 +2401,7 @@ function AppContent({
         );
         const allowDowngrade = metadataDowngradeAllowedRef.current.delete(targetSessionId);
         // The cursor recovery owns settlement while it can still replay the terminal output.
-        const recoveringExecution =
-          'isRecoveringExecution' in webClient && webClient.isRecoveringExecution(targetSessionId);
-        const mayDowngrade = allowDowngrade && !recoveringExecution &&
-          (runtime?.turnRevision ?? 0) === snapshotTurnRevision;
+        const mayDowngrade = allowDowngrade && !recoveringExecution && snapshotMatchesCurrentTurn;
         if (
           (session.is_processing || mayDowngrade || !locallyBusy)
           && maySnapshotRelightProcessing(session.is_processing, interruptSettled, allowDowngrade)
@@ -2307,6 +2418,42 @@ function AppContent({
           if (!session.is_processing) {
             setThinking(targetSessionId, false);
           }
+        }
+        // Team 模式：服务端权威 idle，本地前台仍 busy 时强制灭灯。
+        // 终态 chat.processing_status 丢帧或被历史加载吞掉时，侧栏会一直转圈、
+        // 输入框停在「集群模式处理中」；team 又不用 chat.final 兜底灭灯。
+        // 回放中的 execution recovery 仍交给 cursor 回放，避免抢跑。
+        //
+        // 故意不要求 allowDowngrade：主修复是「终态已丢、本地仍 busy」，往往不是
+        // 断线重连后的首个快照；套上 mayDowngrade 会把旁路废掉。
+        // 但仍复用 turnRevision 匹配与 cron 乐观宽限，避免滞后快照压掉新轮次 /
+        // 误灭 cron「任务执行」提示。
+        const sessionMode = useSessionStore.getState().getRuntime(targetSessionId)?.mode;
+        const keepCronOptimistic = shouldKeepLocalCronProcessing(
+          targetSessionId,
+          session.is_processing,
+          localProcessing,
+          {
+            hasCronMetadata: Boolean(session.cron_id) || trackedLastRun,
+            authoritativeIdle:
+              session.organization_owner_stopped === true
+              || isOrganizationOwnerStopped(targetSessionId),
+          },
+        );
+        if (
+          isTeamAgentMode(sessionMode)
+          && session.is_processing === false
+          && locallyBusy
+          && !recoveringExecution
+          && snapshotMatchesCurrentTurn
+          && !keepCronOptimistic
+        ) {
+          setProcessing(targetSessionId, false);
+          setThinking(targetSessionId, false);
+          useWorkspaceStore.getState().patchSession(targetSessionId, {
+            is_processing: false,
+            updated_at: new Date().toISOString(),
+          });
         }
       }
       if (session.session_equipment && typeof session.session_equipment === 'object') {
@@ -2361,8 +2508,21 @@ function AppContent({
           const cfg = sfConfig as {
             enable_swarmflow?: boolean;
             swarmflow_budget?: number | null;
+            swarmflow_budget_cap?: number | null;
+            swarmflow_allowed?: boolean;
           };
-          if (cfg.enable_swarmflow) {
+          // 企业门禁快照：禁止时禁用入口；即使历史启用了也不恢复启用态。
+          useSessionStore.getState().setSwarmflowAllowed(
+            targetSessionId,
+            cfg.swarmflow_allowed !== false,
+          );
+          useSessionStore.getState().setSwarmflowBudgetCap(
+            targetSessionId,
+            typeof cfg.swarmflow_budget_cap === 'number' && cfg.swarmflow_budget_cap > 0
+              ? cfg.swarmflow_budget_cap
+              : null,
+          );
+          if (cfg.enable_swarmflow && cfg.swarmflow_allowed !== false) {
             useSessionStore.getState().setSwarmflowActive(
               targetSessionId,
               true,
@@ -2395,9 +2555,16 @@ function AppContent({
           useSessionStore.getState().setIndependentGitIdentity(targetSessionId, restoredIdentity);
         }
       }
+      sessionAuthRequiredRef.current.delete(targetSessionId);
       return session;
     } catch (error) {
-      if (contextEpoch !== browserClientCapabilities.getEpoch()) return null;
+      if (requestEpoch !== browserClientCapabilities.getEpoch()) return null;
+      if (isAuthRequiredError(error)) {
+        sessionAuthRequiredRef.current.add(targetSessionId);
+        console.warn('Session metadata requires authentication:', targetSessionId);
+        return null;
+      }
+      sessionAuthRequiredRef.current.delete(targetSessionId);
       console.warn('Failed to fetch session metadata:', error);
       if (sessionIdRef.current === targetSessionId && (error as WebError | undefined)?.code === 'NOT_FOUND') {
         setMissingSessionId(targetSessionId);
@@ -2464,14 +2631,33 @@ function AppContent({
     };
   }, [designModelGate, isConnected, loadSessionMetadata, route]);
 
-  // 获取服务端配置（通过 WS 方法）
-  const fetchConfig = useCallback(async (attempt = 0): Promise<void> => {
+  const handleModelsRefresh = useCallback(async () => {
+    const revision = ++modelsRequestRevisionRef.current;
     const contextEpoch = browserClientCapabilities.getEpoch();
+    try {
+      const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
+      if (revision !== modelsRequestRevisionRef.current || contextEpoch !== browserClientCapabilities.getEpoch()) return;
+      if (resp?.models) {
+        setAvailableModels(resp.models, resp.active_model);
+      }
+      setAvailableModelGroups(parseModelGroups(resp?.model_groups));
+    } catch (error) {
+      if (revision === modelsRequestRevisionRef.current && contextEpoch === browserClientCapabilities.getEpoch()) {
+        console.warn('Failed to refresh models list:', error);
+      }
+    }
+  }, [request, setAvailableModelGroups, setAvailableModels]);
+
+  // Configuration completion is independent of model and execution preparation.
+  const fetchConfig = useCallback(async (attempt = 0): Promise<boolean> => {
+    const revision = ++configRequestRevisionRef.current;
+    const contextEpoch = browserClientCapabilities.getEpoch();
+    setConfigError(null);
     try {
       const collaborationRevision = getMultiModelCollaborationRevision();
       const memoryRevision = getMemoryRevision();
       const config = await request<Record<string, unknown>>('config.get');
-      if (contextEpoch !== browserClientCapabilities.getEpoch()) return;
+      if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
       applyMemorySnapshot(config.memory_portal_enabled, memoryRevision);
       setA2UIFeatureEnabled(normalizeA2UIEnabled(config.a2ui_enabled));
       setRSIFeatureEnabled(normalizeRSIEnabled(config.rsi_enabled));
@@ -2491,15 +2677,18 @@ function AppContent({
         multi_model_collaboration_enabled: isMultiModelCollaborationEnabled(),
       });
       setConfigError(null);
+      setConfigReady(true);
+      setModelSetupGuideAvailable(!isEnterprise() && isSetupGuideEnabled(config.setup_guide_enabled));
       if (!modelSetupGuideEvaluatedRef.current) {
         modelSetupGuideEvaluatedRef.current = true;
-        if (!isEnterprise() && (shouldPreviewModelSetupGuide() || isSetupGuideEnabled(config.setup_guide_enabled))) {
+        if (!isEnterprise() && shouldPreviewModelSetupGuide()) {
           setActiveNav('chat');
           setModelSetupGuideStep(1);
         }
       }
+      return true;
     } catch (error) {
-      if (contextEpoch !== browserClientCapabilities.getEpoch()) return;
+      if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
       // 冷启动/重启窗口内，首个客户端能力快照到达前的请求没有插件凭证，
       // 可能被插件策略拒绝；按退避重试，不要立刻渲染成配置错误。
       if (!browserClientCapabilities.hasUsableDeclarations()
@@ -2509,26 +2698,22 @@ function AppContent({
         } else {
           await new Promise((resolve) => window.setTimeout(resolve, CONFIG_RETRY_DELAYS_MS[attempt]));
         }
-        if (contextEpoch !== browserClientCapabilities.getEpoch()) return;
+        if (contextEpoch !== browserClientCapabilities.getEpoch() || revision !== configRequestRevisionRef.current) return false;
         return fetchConfig(attempt + 1);
       }
       console.error('Failed to fetch config:', error);
-      setServerConfig(null);
+      setConfigReady(false);
       setConfigError(t('app.configError'));
+      return false;
     }
-    // 同步获取多模型列表与模型组目录
-    try {
-      const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
-      if (contextEpoch !== browserClientCapabilities.getEpoch()) return;
-      if (resp?.models) {
-        setAvailableModels(resp.models, resp.active_model);
-      }
-      setAvailableModelGroups(parseModelGroups(resp?.model_groups));
-    } catch (error) {
-      if (contextEpoch !== browserClientCapabilities.getEpoch()) return;
-      console.warn('Failed to fetch models list:', error);
+  }, [request, t]);
+
+  const refreshConfiguration = useCallback(async () => {
+    if (await fetchConfig()) {
+      setInitialDataLoaded(true);
+      void handleModelsRefresh();
     }
-  }, [request, t, setAvailableModelGroups, setAvailableModels]);
+  }, [fetchConfig, handleModelsRefresh]);
 
   useEffect(() => {
     if (isEnterprise() || !FEATURE_APP_UPDATER_UI || !isConnected || startupUpdateCheckRef.current) {
@@ -2602,28 +2787,55 @@ function AppContent({
   }, []);
 
   const handleConfigChanged = useCallback(() => {
-    void fetchConfig();
-  }, [fetchConfig]);
+    window.dispatchEvent(new Event(SETTINGS_CONFIG_CHANGED_EVENT));
+    void refreshConfiguration();
+  }, [refreshConfiguration]);
 
   const handleSettingsHasChangesChange = useCallback((hasChanges: boolean) => {
     settingsHasChangesRef.current = hasChanges;
   }, []);
 
-  const handleModelsRefresh = useCallback(async () => {
-    try {
-      const resp = await request<{ models: ModelEntry[]; active_model: string; model_groups?: unknown }>('models.list');
-      if (resp?.models) {
-        setAvailableModels(resp.models, resp.active_model);
-      }
-      setAvailableModelGroups(parseModelGroups(resp?.model_groups));
-    } catch (error) {
-      console.warn('Failed to refresh models list:', error);
-    }
-  }, [request, setAvailableModelGroups, setAvailableModels]);
-
+  // 登录态或账号变化时要丢掉上一个账号留在内存里的会话数据：运行时不清，历史回填会把
+  // 同一份消息再灌一遍（界面上显示两份），也会把 A 账号的会话内容暴露给切过来的 B 账号。
+  const authIdentityRef = useRef<{ islogin: boolean; userId: string | null } | null>(null);
   useEffect(() => {
     const onAuthChanged = (event: Event) => {
       void handleModelsRefresh();
+      const { islogin, userId } = useAuthStore.getState();
+      const previous = authIdentityRef.current;
+      authIdentityRef.current = { islogin, userId };
+      if (previous && (previous.islogin !== islogin || previous.userId !== userId)) {
+        useChatStore.setState({ runtimes: {} });
+        useSessionStore.getState().setSessions([]);
+        sessionAuthRequiredRef.current.clear();
+        // 正在恢复历史的会话已把实时事件闸门交给 beginHistoryRestore，不再挂在
+        // pendingSessionEventReleasesRef 上；只清后者会让恢复结束时把上个账号缓冲的
+        // 事件 flush 回已经清空的运行时。这里按“挂起中 / 恢复中 / 当前会话 / 子智能体”
+        // 合并去重后一起丢弃。
+        const heldSessionIds = new Set<string>(pendingSessionEventReleasesRef.current.keys());
+        for (const restoringSessionId of historyRestoreHandlesRef.current.keys()) {
+          heldSessionIds.add(restoringSessionId);
+        }
+        for (const key of subagentHistoryRestoreHandlesRef.current.keys()) {
+          heldSessionIds.add(key.split(':', 1)[0]);
+        }
+        if (sessionIdRef.current) heldSessionIds.add(sessionIdRef.current);
+        for (const heldSessionId of heldSessionIds) {
+          webClient.discardSessionEvents(heldSessionId);
+        }
+        pendingSessionEventReleasesRef.current.clear();
+        disposeInFlightHistoryHandles();
+        historyAutoRetryRef.current.clear();
+        historyRestoreFromPanelHintRef.current = false;
+        const currentSessionId = sessionIdRef.current;
+        if (currentSessionId && currentSessionId !== NEW_CONVERSATION_ID) {
+          // 运行时已被清空，但当前会话的历史恢复 effect 不会因账号变化重跑，
+          // 这里显式强制重拉一次，避免账号切换后当前会话一直空白。
+          forcedHistoryRefreshRef.current.add(currentSessionId);
+          setHistoryBootstrapKey((key) => key + 1);
+        }
+        window.dispatchEvent(new CustomEvent('jiuwen:sessions-refresh'));
+      }
       if (!(event as CustomEvent<{ islogin?: boolean }>).detail?.islogin) return;
       setAuthToastVisible(true);
       if (authToastTimerRef.current != null) window.clearTimeout(authToastTimerRef.current);
@@ -2637,7 +2849,7 @@ function AppContent({
       window.removeEventListener('jiuwen:auth-changed', onAuthChanged);
       if (authToastTimerRef.current != null) window.clearTimeout(authToastTimerRef.current);
     };
-  }, [handleModelsRefresh]);
+  }, [disposeInFlightHistoryHandles, handleModelsRefresh]);
 
   const detectExternalCli = useCallback(async (
     cliAgent: ExternalCliAgentKind,
@@ -2820,12 +3032,12 @@ function AppContent({
     restartSuccess,
   ]);
 
-  // 连接状态提示：断连期间在右上角挂一条常驻 toast（不自动消失），重连后收起；
-  // 携带业务 id，配置加载/语言切换导致文案变化时原地更新，始终只有一条。
+  // Close startup feedback after the current connection's real config is applied.
   const connectionToastKeyRef = useRef<number | null>(null);
-  const connectionStatusText = serverConfig ? t('connection.connecting') : t('connection.loadingConfig');
+  const showConnecting = !isConnected && serverConfig !== null;
+  const connectionStatusText = showConnecting ? t('connection.connecting') : t('connection.loadingConfig');
   useEffect(() => {
-    if (isConnected) {
+    if (isConnected && (configReady || configError !== null)) {
       if (connectionToastKeyRef.current !== null) {
         toast.close(connectionToastKeyRef.current);
         connectionToastKeyRef.current = null;
@@ -2837,7 +3049,7 @@ function AppContent({
       // data-variant="connecting|loadingConfig"；id 仅作业务去重键，不进 DOM
       id: 'app-connection-toast-message',
       content: (
-        <span data-testid="app-connection-toast-message" data-variant={serverConfig ? 'connecting' : 'loadingConfig'}>
+        <span data-testid="app-connection-toast-message" data-variant={showConnecting ? 'connecting' : 'loadingConfig'}>
           {connectionStatusText}
         </span>
       ),
@@ -2848,7 +3060,7 @@ function AppContent({
       closable: false,
       testId: 'app-connection-toast',
     });
-  }, [isConnected, connectionStatusText]);
+  }, [isConnected, configReady, configError, connectionStatusText, showConnecting]);
 
   useEffect(() => {
     return () => {
@@ -2857,29 +3069,38 @@ function AppContent({
     };
   }, [clearRestartAutoCloseTimer, clearSaveToastTimer]);
 
-  const fetchConfigRef = useRef(fetchConfig);
-  fetchConfigRef.current = fetchConfig;
+  const refreshConfigurationRef = useRef(refreshConfiguration);
+  useEffect(() => {
+    refreshConfigurationRef.current = refreshConfiguration;
+  }, [refreshConfiguration]);
 
-  const configInitializationRef = useRef<{ context: string; pending: Promise<void> } | null>(null);
+  const configInitializationRef = useRef<{ context: string; pending: Promise<boolean> } | null>(null);
   useEffect(() => {
     if (!isConnected) {
       configInitializationRef.current = null;
+      configRequestRevisionRef.current += 1;
+      modelsRequestRevisionRef.current += 1;
+      setConfigReady(false);
+      setConfigError(null);
       return;
     }
     if (!clientRequestContextReady) return;
     const contextEpoch = browserClientCapabilities.getEpoch();
     const initialization = configInitializationRef.current;
-    const pending = initialization?.context === clientRequestContext ? initialization.pending : fetchConfigRef.current();
+    const pending = initialization?.context === clientRequestContext ? initialization.pending : fetchConfig();
     configInitializationRef.current = { context: clientRequestContext, pending };
     let cancelled = false;
     void (async () => {
-      await pending;
-      if (!cancelled && contextEpoch === browserClientCapabilities.getEpoch()) setInitialDataLoaded(true);
+      const ready = await pending;
+      if (!cancelled && ready && contextEpoch === browserClientCapabilities.getEpoch()) {
+        setInitialDataLoaded(true);
+        void handleModelsRefresh();
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [clientRequestContext, clientRequestContextReady, isConnected]);
+  }, [clientRequestContext, clientRequestContextReady, fetchConfig, handleModelsRefresh, isConnected]);
 
   const initialProjectsLoadedRef = useRef(false);
 
@@ -2928,10 +3149,8 @@ function AppContent({
   useEffect(() => {
     const reconnected = isConnected && prevConnectedRef.current === false;
     prevConnectedRef.current = isConnected;
-    if (!isConnected || !routeSessionId) {
-      setMissingSessionId(null);
-      return;
-    }
+    setMissingSessionId(null);
+    if (!isConnected || !routeSessionId) return;
     if (reconnected) {
       metadataDowngradeAllowedRef.current.add(routeSessionId);
     }
@@ -3057,7 +3276,13 @@ function AppContent({
     const existingRuntime = useChatStore.getState().getRuntime(sessionId);
     const subagentRuntime = useSubagentStore.getState().getRuntime(sessionId);
     const hasStorageOnlySubagentCache = Object.keys(subagentRuntime?.cacheOnlySubagentIds ?? {}).length > 0;
-    if (!forceRefresh && existingRuntime && existingRuntime.historyPagerMeta) {
+    // 只有“真的显示了内容”才能复用已恢复状态。登录回跳/断线重连时网关会丢弃没有
+    // 连上 ws 的回复（logs 里的 “has no connected ws, dropping msg”），前端会收到
+    // 空批次：meta 非空但页面空白。此时若直接复用，声明到达或重连引起的重跑都会被
+    // 挡住，用户只能手动刷新才能恢复。
+    const hasRestoredContent = (existingRuntime?.messages?.length ?? 0) > 0;
+    if (!forceRefresh && existingRuntime && existingRuntime.historyPagerMeta
+      && (hasRestoredContent || hasStorageOnlySubagentCache)) {
       if (hasStorageOnlySubagentCache) {
         useSubagentStore.getState().removeRuntime(sessionId);
       } else {
@@ -3141,6 +3366,18 @@ function AppContent({
       : null;
 
     let cancelled = false;
+    const scheduleHistoryAutoRetry = (): boolean => {
+      const attempts = historyAutoRetryRef.current.get(sessionId) ?? 0;
+      if (attempts >= HISTORY_AUTO_RETRY_LIMIT) return false;
+      historyAutoRetryRef.current.set(sessionId, attempts + 1);
+      setLoadingHistory(sessionId, true);
+      window.setTimeout(() => {
+        if (sessionIdRef.current !== sessionId) return;
+        forcedHistoryRefreshRef.current.add(sessionId);
+        setHistoryBootstrapKey((key) => key + 1);
+      }, HISTORY_AUTO_RETRY_DELAY_MS);
+      return true;
+    };
     const restoreHandle = beginHistoryRestore({
       sessionId: sessionId,
       shouldApply: recoveryRefresh ? () => {
@@ -3148,13 +3385,14 @@ function AppContent({
         return runtime?.turnRevision === recoveryTurnRevision && !runtime?.isProcessing;
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
-      requestNextBatch: (cursor) => request(HISTORY_GET_METHOD, {
+      requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
         session_id: sessionId,
         cursor,
         limit: 50,
-      }),
+      }, () => cancelled),
       onReady: (messages, cursorMeta) => {
         if (cancelled || contextEpoch !== browserClientCapabilities.getEpoch()) return;
+        historyAutoRetryRef.current.delete(sessionId);
         const seed = pendingCronUserSeedsRef.current.get(sessionId);
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyRestoreFromPanelHintRef.current = false;
@@ -3206,18 +3444,35 @@ function AppContent({
       onEmpty: (cursorMeta) => {
         if (cancelled || contextEpoch !== browserClientCapabilities.getEpoch()) return;
         const seed = pendingCronUserSeedsRef.current.get(sessionId);
+        // 已经恢复出内容的会话，如果又收到一次空历史（重连/换号后的重复请求、
+        // 同一会话的并发 history.get），不要用空列表覆盖，只更新分页状态，
+        // 否则用户会看到“内容闪了一下就没了”。
+        const alreadyRestored = (useChatStore.getState().getRuntime(sessionId)?.messages?.length ?? 0) > 0;
+        // 空批次不一定代表会话真的没有历史：登录回跳/重连窗口内网关可能丢弃回复后
+        // 补一个空结果。先有限次自动重拉，避免 settle 成“有分页栏但正文空白”的状态。
+        if (!alreadyRestored && !recoveryRefresh && !historyRestoreFromPanelHintRef.current
+          && scheduleHistoryAutoRetry()) {
+          if (historyRestoreHandlesRef.current.get(sessionId) === restoreHandle) {
+            historyRestoreHandlesRef.current.delete(sessionId);
+          }
+          releasePendingSessionEvents(sessionId);
+          return;
+        }
         pendingCronUserSeedsRef.current.delete(sessionId);
-        replaceHistoryMessages(
-          sessionId,
-          retainBubblesArrivedDuringHistory(
-            mergePersistedGoalCompletionMessages(
-              sessionId, mergeCronRunUserSeed([], sessionId, seed),
+        historyAutoRetryRef.current.delete(sessionId);
+        if (!alreadyRestored) {
+          replaceHistoryMessages(
+            sessionId,
+            retainBubblesArrivedDuringHistory(
+              mergePersistedGoalCompletionMessages(
+                sessionId, mergeCronRunUserSeed([], sessionId, seed),
+              ),
+              idsAtHistoryStart,
+              useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
+              isTeamSessionLive(sessionId),
             ),
-            idsAtHistoryStart,
-            useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
-            isTeamSessionLive(sessionId),
-          ),
-        );
+          );
+        }
         setHistoryPagerMeta(sessionId, {
           nextCursor: cursorMeta.nextCursor,
           hasMore: cursorMeta.hasMore,
@@ -3380,9 +3635,19 @@ function AppContent({
         if (historyRestoreHandlesRef.current.get(sessionId) === restoreHandle) {
           historyRestoreHandlesRef.current.delete(sessionId);
         }
-        setHistoryPagerMeta(sessionId, null);
+        // 同一会话可能同时存在并发/重连前后的两个 history.get，其中一个被拒时
+        // 不应把另一个已经成功恢复的消息整体清空。
+        const alreadyRestored = (useChatStore.getState().runtimes[sessionId]?.messages?.length ?? 0) > 0;
+        // 断线/登录回跳导致的超时、空回复、快照换代可自动重拉，不必让用户手动刷新。
+        if (!alreadyRestored && !recoveryRefresh && isRetryableHistoryFailure(failure.code)
+          && scheduleHistoryAutoRetry()) {
+          console.warn('[history.restore] retry after', failure.code);
+          return;
+        }
+        historyAutoRetryRef.current.delete(sessionId);
+        if (!alreadyRestored) setHistoryPagerMeta(sessionId, null);
         setLoadingHistory(sessionId, false);
-        if (!recoveryRefresh && sessionIdRef.current === sessionId) {
+        if (!recoveryRefresh && sessionIdRef.current === sessionId && !alreadyRestored) {
           clearMessages(sessionId);
           addMessage(sessionId, {
             id: `history-load-failed-${Date.now()}`,
@@ -3401,24 +3666,37 @@ function AppContent({
     // 调用历史会话接口
     void (async () => {
       try {
-        await request(HISTORY_GET_METHOD, {
+        await requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
           session_id: sessionId,
           cursor: null,
           limit: 50,
-        });
+        }, () => cancelled);
       } catch (error) {
+        if (cancelled) return;
         if (recoveryRefresh && historyRestoreHandlesRef.current.get(sessionId) !== restoreHandle) return;
         historyRestoreFromPanelHintRef.current = false;
         restoreHandle.dispose();
         if (historyRestoreHandlesRef.current.get(sessionId) === restoreHandle) {
           historyRestoreHandlesRef.current.delete(sessionId);
         }
-        // 发生错误时，设置 historyPagerMeta 为 null，显示欢迎信息
+        // 发生错误时，设置 historyPagerMeta 为 null，显示欢迎信息；
+        // 但已经恢复出内容时要保留分页状态，避免内容闪一下后被欢迎页顶掉。
         if (cancelled || contextEpoch !== browserClientCapabilities.getEpoch()) return;
-        setHistoryPagerMeta(sessionId, null);
         console.error('Failed to load history:', error);
+        // 同一会话可能同时存在并发/重连前后的两个 history.get，其中一个被拒时
+        // 不应把另一个已经成功恢复的消息整体清空。
+        const alreadyRestored = (useChatStore.getState().runtimes[sessionId]?.messages?.length ?? 0) > 0;
+        // 非鉴权类失败（网关丢回复、超时、断线）先自动重拉，避免停在空白页；
+        // 401 交给「请先登录」提示与声明到达后的重试。
+        if (!alreadyRestored && !recoveryRefresh && !isAuthRequiredError(error)
+          && scheduleHistoryAutoRetry()) {
+          console.warn('[history.restore] retry after request error');
+          return;
+        }
+        historyAutoRetryRef.current.delete(sessionId);
         setLoadingHistory(sessionId, false);
-        if (!recoveryRefresh && sessionIdRef.current === sessionId) {
+        if (!alreadyRestored) setHistoryPagerMeta(sessionId, null);
+        if (!recoveryRefresh && sessionIdRef.current === sessionId && !alreadyRestored) {
           clearMessages(sessionId);
           addMessage(sessionId, {
             id: `history-load-failed-${Date.now()}`,
@@ -3621,7 +3899,17 @@ function AppContent({
       useSessionStore.getState().setAgentGroupSelectionIntent(NEW_CONVERSATION_ID, pendingAgentGroupSelection);
     }
     if (options.initialInputValue) {
-      useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, options.initialInputValue);
+      // 预填文案与预选技能同时出现时（如"通过聊天创建专家/专家团"），chip 应排在文案之前，
+      // 与 SkillPanel 的"技能 chip + 提示文字"顺序一致；这里按 offset=0 补记位置，让 InputArea
+      // 依 selectedSkills 重建 chip 时插到开头，而不是追加到末尾（#7158）。
+      // 无预选技能时必须传 undefined，让 store 在文本未变时沿用既有 inputSkillPositions
+      // （如 preparePresentationConversation 带同一份草稿进入新会话，不能清掉原 chip 位置）。
+      // 目前所有入口每次只传一个预选技能，统一 offset=0 即可排在文案前；若将来传多个，
+      // 需注意 InputArea 依 offset 逐个插入，同点插入会反转其相对顺序。
+      const initialSkillPositions = options.initialSelectedSkills?.length
+        ? options.initialSelectedSkills.map((name) => ({ name, offset: 0 }))
+        : undefined;
+      useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, options.initialInputValue, initialSkillPositions);
     }
     options.initialSelectedSkills?.forEach((skill) => useSessionStore.getState().addSelectedSkill(NEW_CONVERSATION_ID, skill));
     // 扩展详情页"使用"按钮跳转——除了带上 demo 示例文案，还要顺带把这个扩展的会话内启用
@@ -4386,7 +4674,11 @@ function AppContent({
         }
         if (!targetSession) {
           releasePendingSessionEvents(targetSessionId);
-          throw new Error(t('sessions.errors.restoreFailed', { sessionId: targetSessionId }));
+          const needsSignIn = sessionAuthRequiredRef.current.delete(targetSessionId);
+          throw new Error(t(
+            needsSignIn ? 'sessions.errors.authRequired' : 'sessions.errors.restoreFailed',
+            { sessionId: targetSessionId },
+          ));
         }
         targetMode = targetSession.mode;
       }
@@ -4401,7 +4693,7 @@ function AppContent({
       }
       if (previousSessionId && previousSessionId !== targetSessionId) {
         try {
-          await request('session.switch', {
+          await requestWithClientContextRetry(request, 'session.switch', {
             session_id: targetSessionId,
             previous_session_id: previousSessionId,
             previous_mode: previousMode,
@@ -4545,10 +4837,14 @@ function AppContent({
   const preparePresentationConversation = useCallback(async (conversation: PresentationConversation | null) => {
     if (!conversation) return;
     if (conversation.sessionId === NEW_CONVERSATION_ID) {
+      const targetMode = conversation.mode === 'team' ? 'team' : 'agent';
+      if (targetMode === 'team' && useWorkspaceStore.getState().workMode === 'design') {
+        await useWorkspaceStore.getState().setWorkMode('work');
+      }
       await handleNewSession({
         initialInputValue: useChatStore.getState().getRuntime(NEW_CONVERSATION_ID)?.inputValue ?? '',
         preserveProject: true,
-        forceMode: 'agent',
+        forceMode: targetMode,
       });
       return;
     }
@@ -4896,6 +5192,7 @@ function AppContent({
 
   const skipModelSetupGuide = useCallback(() => {
     setModelSetupGuideStep(null);
+    setModelSetupGuideAvailable(false);
 
     void request('config.set', { setup_guide_enabled: 'false' })
       .then(() => {
@@ -4911,6 +5208,7 @@ function AppContent({
 
   const acknowledgeModelSetupGuide = useCallback(() => {
     setModelSetupGuideStep(null);
+    setModelSetupGuideAvailable(false);
 
     void request('config.set', { setup_guide_enabled: 'false' })
       .then(() => {
@@ -5361,6 +5659,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       className={`shell shell--icon-rail ${activeNav === 'agents' ? 'shell--agent-management' : ''}`}
       data-testid="app-shell"
       data-session-id={sessionId}
+      data-config-status={!isConnected ? 'connecting' : configReady ? 'ready' : configError ? 'error' : 'loading'}
     >
       <ApplicationConversationRuntimes sessionId={sessionId} />
       <ApplicationPresentationHost sessionId={sessionId} connected={isConnected}
@@ -5427,8 +5726,30 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 {t('app.configErrorEnv')} <span className="mono">VITE_API_BASE</span> {t('common.and')}{' '}
                 <span className="mono">VITE_WS_BASE</span>.
               </div>
+              <Button
+                type="button"
+                variant="quiet"
+                size="sm"
+                data-testid="app-config-retry"
+                onClick={() => { void refreshConfiguration(); }}
+              >
+                {t('common.retry')}
+              </Button>
             </div>
           )
+        )}
+
+        {activeNav === 'chat' && modelSetupGuideAvailable && modelSetupGuideStep === null && (
+          <Button
+            type="button"
+            variant="quiet"
+            size="sm"
+            className="mb-2 self-end mr-4"
+            data-testid="app-model-setup-entry"
+            onClick={() => { setModelSetupGuideStep(1); }}
+          >
+            {t('modelSetupGuide.open')}
+          </Button>
         )}
 
         {sidebarPeek && sidebarPeek !== 'settings' && !hasFixedSecondarySidebar && (sidebarPeek !== 'experiments' || !rsiListKnownEmpty) && (
