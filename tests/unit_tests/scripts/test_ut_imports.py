@@ -66,6 +66,14 @@ def test_import_selection_follows_at_most_two_edges(tmp_path, monkeypatch):
         (('jiuwenswarm/common/config.py',), 'full'),
         (('tests/unit_tests/conftest.py',), 'full'),
         (('.gitcode/ISSUE_TEMPLATE.zh/001-bug-report.yml',), 'baseline'),
+        (('.gitcode/PULL_REQUEST_TEMPLATE.en.md',), 'baseline'),
+        (('tests/README.md',), 'baseline'),
+        (('docs/assets/screenshot.png',), 'baseline'),
+        (('jiuwenswarm/extensions_v2/docs/specs/feature.md',), 'baseline'),
+        (('jiuwenswarm/extensions_v2/docs/specs/config.json',), 'full'),
+        (('jiuwenswarm/resources/agent/workspace/skills/example/README.md',), 'full'),
+        (('docs/assets/screenshot.png', 'jiuwenswarm/leaf.py'), 'impacted'),
+        (('docs/assets/screenshot.png', 'jiuwenswarm/common/config.py'), 'full'),
         (('jiuwenswarm/leaf.py',), 'diverged'),
     ],
 )
@@ -95,11 +103,13 @@ def test_selector_requires_evidence_for_each_unmapped_source(tmp_path, changes, 
     scripts.mkdir()
     for name in ('select_ut.py', 'ut_imports.py'):
         copyfile(repo_root / 'scripts' / name, scripts / name)
+    selection_rules = json.loads((repo_root / 'scripts' / 'ut_selection.json').read_text(encoding='utf-8'))
     (scripts / 'ut_selection.json').write_text(
         json.dumps({
             'baseline': [baseline],
             'features': {},
             'full_run': ['jiuwenswarm/common/config.py'],
+            'metadata': selection_rules['metadata'],
             'worker_groups': {'leaf': [peer, impacted]} if expected == 'ordered' else {},
         }),
         encoding='utf-8',
