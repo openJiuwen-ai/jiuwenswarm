@@ -12953,15 +12953,23 @@ class SkillManager:
     def _download_http_archive_bytes_sync(self, download_url: str) -> bytes:
         """同步下载 HTTPS 直链 zip/tar 归档（预置 URL 路径）。"""
         timeout = max(30.0, _IMPORT_LOCAL_REMOTE_TIMEOUT)
-        logger.info("[SkillManager] skill archive download start: url=%s", download_url)
+        ssl_verify = _get_ssl_verify()
+        _maybe_disable_insecure_warning()
+        logger.info(
+            "[SkillManager] skill archive download start: url=%s ssl_verify=%s",
+            download_url,
+            ssl_verify,
+        )
         with requests.Session() as session:
-            session.mount("https://", _ImportLocalTLSAdapter())
+            # 仅在关闭证书校验时挂载跳过校验的 Adapter；开启时走 requests 默认校验。
+            if not ssl_verify:
+                session.mount("https://", _ImportLocalTLSAdapter())
             with session.get(
                 download_url.strip(),
                 timeout=timeout,
                 stream=True,
                 allow_redirects=True,
-                verify=False,
+                verify=ssl_verify,
             ) as response:
                 response.raise_for_status()
                 chunks: list[bytes] = []
