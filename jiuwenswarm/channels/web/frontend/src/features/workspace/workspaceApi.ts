@@ -301,6 +301,10 @@ export async function downloadWorkspaceEntry(
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
+  // `Number(null)` is `0`, so an unknown size (e.g. an enterprise workspace
+  // directory that does not report `size_bytes`) would otherwise render as a
+  // real `0 B`. Treat null/undefined as unknown before coercing.
+  if (bytes === null || bytes === undefined) return '—';
   const n = Number(bytes);
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return `${Math.round(n)} B`;
