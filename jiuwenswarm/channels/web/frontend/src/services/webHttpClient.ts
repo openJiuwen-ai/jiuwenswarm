@@ -740,6 +740,11 @@ export class WebHttpClient {
     return this.sessionEventGate.suspend(sessionId);
   }
 
+  /** 丢弃已缓冲的会话事件，不再回放（用于账号切换后清理上一个账号的数据）。 */
+  discardSessionEvents(sessionId: string): void {
+    this.sessionEventGate.discard(sessionId);
+  }
+
   disconnect(_reason = 'User disconnect'): Promise<void> {
     this.manualClose = true;
     this.clearReconnectTimer();
