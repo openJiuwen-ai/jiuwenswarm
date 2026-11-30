@@ -90,18 +90,19 @@ class FlashSkillProtocolRail(DeepAgentRail):
         content = getattr(section, "content", None)
         if not isinstance(content, dict) or not content:
             return
-        # 按目标语言取值（builder.language 归一化），取不到再回退任意非空语言键，
-        # 不依赖 dict 插入顺序（评审意见：单语言键不应靠 next(iter(...)) 猜测）。
+        # 取 builder.language 归一化后的正文；回退时记录命中的原始语言键，写回用该键
+        # 保证 builder 实际取到的键是改写后的正文（zh 等别名键不残留旧文）。
         lang = getattr(builder, "language", None) or "cn"
         lang = "cn" if lang in ("cn", "zh") else "en"
         text = content.get(lang)
+        lang_key = lang
         if not text:
-            text = next((v for v in content.values() if v), "")
+            lang_key = next((k for k, v in content.items() if v), lang)
+            text = content.get(lang_key, "")
         if not isinstance(text, str):
             return
-        norm_lang = lang
         ctx = PromptRenderContext(
-            lang=norm_lang,
+            lang=lang,
             todo_disabled=self._todo_disabled(),
             source_texts={"skill_protocol": text},
         )
@@ -115,10 +116,9 @@ class FlashSkillProtocolRail(DeepAgentRail):
                 "保留原段不盲改"
             )
         for rendered in rendered_sections:
-            # 保留源段其余语言键（F3 检视意见）：common rail 注入的可能是多语言段，
-            # 只改写目标语言、其余语言原样保留，避免静默丢弃另一语言内容。
+            # 写回命中的原始语言键（lang_key），其余语言键原样保留。
             new_content = dict(content)
-            new_content.update(rendered.content)
+            new_content[lang_key] = next(iter(rendered.content.values()))
             builder.add_section(PromptSection(
                 name=rendered.name,
                 content=new_content,

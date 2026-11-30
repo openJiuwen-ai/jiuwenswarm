@@ -13,11 +13,13 @@ def _rewrite_todo_names(text: str) -> str | None:
         return None
 
     rewritten = text
-    rewritten = rewritten.replace(
-        'todo_modify(action="update"',
-        'todo(action="modify", modify_action="update"',
+    # 任意子动作映射为 modify_action（update/cancel/delete/append 等），避免重复 action 键。
+    rewritten = re.sub(
+        r'todo_modify\(action="([^"]+)"',
+        r'todo(action="modify", modify_action="\1"',
+        rewritten,
     )
-    # 带括号形态：补 action、不造双括号（todo_modify(x) → todo(action="modify", x)）。
+    # 带括号的其它形态：补 action、不造双括号（todo_modify(x) → todo(action="modify", x)）。
     rewritten = rewritten.replace("todo_modify(", 'todo(action="modify", ')
     rewritten = rewritten.replace("todo_create(", 'todo(action="create", ')
     # 裸名：此时带括号形态已收敛，补 action + 括号不会双括号。
