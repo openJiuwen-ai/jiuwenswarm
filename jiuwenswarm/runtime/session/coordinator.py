@@ -244,7 +244,9 @@ class RuntimeSessionCoordinator:
                         error="Team control delivery was rejected",
                     )
                     return value
-                if interaction_ids is not None:
+                if interaction_ids is not None and not (
+                    handle.team is not None and handle.team.observation_only
+                ):
                     self._registry.mark_awaiting_control(handle, interaction_ids(value))
                 if handle.waiting_control_ids:
                     self._registry.mark_waiting(handle)
@@ -800,7 +802,10 @@ class RuntimeSessionCoordinator:
                     control_ids = (
                         interaction_ids(item) if interaction_ids is not None else frozenset()
                     )
-                    if control_ids:
+                    # Observing a broadcast does not transfer its control ownership.
+                    if control_ids and not (
+                        handle.team is not None and handle.team.observation_only
+                    ):
                         self._registry.mark_awaiting_control(handle, control_ids)
                         self._refresh_control_gate(record)
                     await queue.put(_StreamItem(value=item))
@@ -1206,6 +1211,8 @@ class RuntimeSessionCoordinator:
             active_only=True,
         ):
             if handle.cancellation_requested or request_id not in handle.waiting_control_ids:
+                continue
+            if handle.team is not None and handle.team.observation_only:
                 continue
             # Team idle parks the response owner before its question is answered.
             # The matching control must still retire that owner's pending ID.
