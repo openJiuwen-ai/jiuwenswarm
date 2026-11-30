@@ -1039,6 +1039,14 @@ def _validate_call_goal_rail_contract(rails: list) -> None:
     _ensure_tool_call_goal_prompt 才能依据过滤后可见集门控团队条款。
     错序或 priority 改动会让门控读到过滤前全量集——团队场景重新注入
     幽灵工具引导且静默失败；本函数把该隐式契约固化为装配期报错。
+
+    只约束 deep/flash 装配链路（_build_agent_rails 末尾调用）：code 适配器
+    重写 _build_agent_rails 自建 rail_infos（_stream_event_rail 固定前段
+    注册、_progressive_tool_rail 仅 normal/plan 末尾追加），注册序与本
+    契约相反，但 code 模式工具面无团队工具（spawn_teammate / build_team
+    仅团队装配注册），门控 team_tools_present 恒 False、不受 progressive
+    执行序影响——code 链路不经本校验，否则 normal/plan 装配被误伤
+    （挂在共用的 _instantiate_rails 会让 code 实例化直接 RuntimeError）。
     """
     positions: dict = {}
     priorities: dict = {}
@@ -8741,11 +8749,6 @@ class JiuWenSwarmDeepAdapter:
             else:
                 logger.warning("%s Rail %s build returned None", log_prefix, info.attr_name)
 
-        # 隐式契约显式校验（见 _validate_call_goal_rail_contract）：progressive /
-        # stream 同 priority=80 保序，注册序或 priority 被改动会让 call_goal
-        # 门控读到过滤前工具集（团队幽灵引导）——装配期 fail fast，不静默。
-        _validate_call_goal_rail_contract(rails_list)
-
         # 从环境变量加载额外 Rails（非侵入式扩展；仅企业版）
         extra_rails = _load_extra_rails_from_env()
         if extra_rails:
@@ -9060,7 +9063,17 @@ class JiuWenSwarmDeepAdapter:
                 _RailBuildInfo("_work_plan_approval_rail", _build_work_plan_approval_rail)
             )
 
-        return self._instantiate_rails(rail_infos, config_base)
+        rails = self._instantiate_rails(rail_infos, config_base)
+        # 隐式契约显式校验（见 _validate_call_goal_rail_contract）：progressive /
+        # stream 同 priority=80 保序，注册序或 priority 被改动会让 call_goal
+        # 门控读到过滤前工具集（团队幽灵引导）——装配期 fail fast，不静默。
+        # 校验挂本方法而非共用的 _instantiate_rails：code 适配器重写
+        # _build_agent_rails 自建 rail_infos（_stream_event_rail 固定前段、
+        # _progressive_tool_rail 仅 normal/plan 末尾追加），注册序与本契约相反，
+        # 但 code 工具面无团队工具、门控不受该序影响，不得被误伤；flash 经
+        # _instantiate_rails 覆写装配后仍回到本方法，契约保护不丢。
+        _validate_call_goal_rail_contract(rails)
+        return rails
 
 
     def _make_deep_agent_config(

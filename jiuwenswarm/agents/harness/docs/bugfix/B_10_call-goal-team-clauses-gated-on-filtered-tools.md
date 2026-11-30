@@ -64,10 +64,21 @@ definitions 里，轻则调用失败浪费轮次，重则模型以错误格式�
   的通用要求）不受团队门控影响，按原逻辑注入。
 - **注册序契约显式校验**（审查收口）：调注册序的依赖原本只写在注释里，
   priority 或注册序被改动会让门控静默读到过滤前全量集。新增模块级
-  `_validate_call_goal_rail_contract`（`interface_deep.py`），在
-  `_instantiate_rails` 装配期显式校验 progressive 先于 stream（priority
-  降序 + 同值保序），错序即 RuntimeError fail fast；单侧缺席（如
-  progressive 构建失败被跳过）无从谈错序，放行。
+  `_validate_call_goal_rail_contract`（`interface_deep.py`），在装配期
+  显式校验 progressive 先于 stream（priority 降序 + 同值保序），错序即
+  RuntimeError fail fast；单侧缺席（如 progressive 构建失败被跳过）无从
+  谈错序，放行。
+  - 校验调用归属（评审 2026-11-30 Must Fix 收口）：校验挂在
+    `_build_agent_rails` 末尾而非共用的 `_instantiate_rails`——code 适配器
+    重写 `_build_agent_rails` 自建 rail_infos（`_stream_event_rail` 固定
+    前段注册、`_progressive_tool_rail` 仅 normal/plan 末尾追加），注册序
+    与本契约相反，但 code 模式工具面无团队工具（spawn_teammate /
+    build_team 仅团队装配注册），门控 team_tools_present 恒 False、不受
+    progressive 执行序影响；校验挂共用层会让 code normal/plan 装配直接
+    RuntimeError。flash 经 `_instantiate_rails` 覆写装配后仍回到
+    `_build_agent_rails`，契约保护不丢。同文件追加 3 用例锁调用点归属
+    （code 装配不触发校验 / deep 装配必触发一次 / 校验调用不得回到
+    共用 `_instantiate_rails`，防 CI 桩测漏拦）。
 
 ## 验证
 
