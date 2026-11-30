@@ -201,6 +201,49 @@ async def test_cancel_handler_requests_cooperative_cancellation() -> None:
     rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)
 
 
+async def test_open_component_handler_requires_id_and_forwards(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    opened = []
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "open_rea_component",
+        lambda component_id: opened.append(component_id) or {
+            "opened": True,
+            "component_id": component_id,
+            "path": "/Applications/Hopper Disassembler.app",
+        },
+    )
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+
+    await channel.methods["rea.component.open"](object(), "req-bad", {}, "sess")
+    assert channel.response == {
+        "ok": False,
+        "error": "id is required",
+        "code": "BAD_REQUEST",
+    }
+
+    await channel.methods["rea.component.open"](
+        object(),
+        "req-open",
+        {"id": "hopper"},
+        "sess",
+    )
+    assert opened == ["hopper"]
+    assert channel.response["ok"] is True
+    assert channel.response["payload"]["opened"] is True
+
+
 async def test_base_status_scope_skips_enhanced_inventory(monkeypatch) -> None:
     class FakeChannel:
         def __init__(self) -> None:
@@ -248,6 +291,70 @@ async def test_base_status_scope_skips_enhanced_inventory(monkeypatch) -> None:
     assert channel.response["payload"]["capability_cards"] == []
 
 
+async def test_status_handler_forwards_explicit_hopper_probe(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    probed = []
+
+    async def fake_verify(*_args, **kwargs):
+        probed.append(kwargs.get("probe_hopper"))
+        return {"ok": True, "tool_count": 229, "error": None}
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "persist_detected_component_env",
+        lambda component_id: probed.append(component_id) or {},
+    )
+    monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", lambda **_kwargs: {
+        "ready": True,
+        "base": [],
+        "enhanced": [],
+        "enhanced_plan": [],
+    })
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fake_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-probe",
+        {"scope": "base", "probe_hopper": True},
+        "sess",
+    )
+
+    assert probed == ["hopper", True]
+    assert channel.response["ok"] is True
+
+
+async def test_attach_capability_cards_keeps_hopper_readiness(monkeypatch) -> None:
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "build_capability_cards",
+        lambda *_args, **_kwargs: ([], {"inventory_contract_ok": True}),
+    )
+
+    scan = await rea_setup_handlers._attach_capability_cards(
+        {},
+        {
+            "inventory": {"binary_session": {}, "tools": []},
+            "hopper_ready": True,
+            "hopper_probe_error": None,
+        },
+    )
+
+    assert scan["rea_inventory_diagnostics"]["hopper_ready"] is True
+    assert scan["rea_inventory_diagnostics"]["hopper_probe_error"] is None
+
+
 async def test_verify_rea_mcp_downgrades_state_when_probe_returns_no_tools(
     monkeypatch,
 ) -> None:
@@ -286,7 +393,7 @@ async def test_verify_rea_mcp_downgrades_state_when_probe_fails(monkeypatch) -> 
         lambda _workspace: record,
     )
 
-    def fail_probe(_record):
+    def fail_probe(_record, **_kwargs):
         raise RuntimeError("probe failed")
 
     monkeypatch.setattr(

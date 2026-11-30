@@ -120,11 +120,15 @@
       "id": "hopper",
       "label": "Hopper",
       "description": "macOS / Linux 原生反汇编",
+      "open_component_id": "hopper",
       "members": [
         {"id": "hopper", "label": "Hopper", "kind": "component", "component_id": "hopper"}
       ],
       "tool_names": ["list_documents", "procedure_assembly", "procedure_pseudo_code"],
-      "manual_actions": ["首次使用时在 Hopper 中选择 Demo 或商业许可证"]
+      "manual_actions": [
+        "打开 Hopper，选择 Demo 或完成商业许可证激活",
+        "完成后返回此页，点击“检测”"
+      ]
     },
     {
       "id": "android",
