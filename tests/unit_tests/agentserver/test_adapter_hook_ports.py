@@ -324,6 +324,9 @@ async def test_interrupt_cancels_round_before_port_closes_output_and_keeps_cutov
         return True
 
     owner = SimpleNamespace(
+        # !10326 stop-cascade: driver interrupt/interrupt_interaction 现调用
+        # owner.stop_session_subagents（真实实现位于 adapter），fixture 补齐。
+        stop_session_subagents=AsyncMock(return_value=[]),
         _resolve_interrupt_session_id=lambda value: value,
         _get_goal_manager=lambda: None,
         _permission_dispatch=SimpleNamespace(start_cutover=AsyncMock(return_value=object()), complete_cutover=complete),

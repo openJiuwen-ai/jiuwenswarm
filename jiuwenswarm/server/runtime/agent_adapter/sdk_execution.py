@@ -347,6 +347,7 @@ class SDKExecutionDriver:
         success = True
         updated_todos = None
         cancelled_tool_results = []
+        stopped_subagents: list[str] = []
         cutover_handoff: RootPermissionDispatchHandoff | None = None
         continuation_discarded = True
 
@@ -403,6 +404,9 @@ class SDKExecutionDriver:
                 "[JiuWenSwarmDeepAdapter] interrupt(supplement): 已停止执行 request_id=%s",
                 request.request_id,
             )
+            # SF-1（检视意见，issue #6685 P-2 同型）：supplement 同样停止了当前
+            # 执行，级联强停本会话全部子代理，与 cancel 分支覆盖对齐。
+            stopped_subagents = await owner.stop_session_subagents(request.session_id)
             message = "任务已切换"
 
         else:
@@ -470,6 +474,9 @@ class SDKExecutionDriver:
                 "[JiuWenSwarmDeepAdapter] interrupt(cancel): 已停止执行 request_id=%s",
                 request.request_id,
             )
+            # F-4 (issue #6685 P-2): 级联强停本会话全部子代理。
+            stopped_subagents = await owner.stop_session_subagents(request.session_id)
+
             if new_input:
                 message = "已切换到新任务"
             else:
@@ -491,6 +498,9 @@ class SDKExecutionDriver:
             and updated_todos is not None
         ):
             payload["todos"] = updated_todos
+
+        if stopped_subagents:
+            payload["stopped_subagents"] = stopped_subagents
 
         # cancel 后附带被中断的工具执行结果，通知前端更新状态
         if cancelled_tool_results:
@@ -678,6 +688,11 @@ class SDKExecutionDriver:
                 )
             except RootPermissionQueueError:
                 continuation_discarded = False
+        # F-4 (issue #6685 P-2): 停止必须级联到本会话的全部子代理，
+        # 否则后台子代理在用户停止后继续隐形消耗 token。
+        # P3（atomgit 2026-11-18）：级联置于 complete_cutover 收敛之后——
+        # best-effort 停止即便异常也绝不卡权限 cutover 的收敛。
+        stopped_subagents = await owner.stop_session_subagents(root_session_id)
         if intent == "supplement" and isinstance(new_input, str) and new_input.strip():
             await owner._clear_pending_ask_user_interrupt_for_supplement(
                 request.session_id
@@ -692,6 +707,8 @@ class SDKExecutionDriver:
         }
         if cua_cancel_requested:
             payload["cua_cancel_requested"] = True
+        if stopped_subagents:
+            payload["stopped_subagents"] = stopped_subagents
         if not continuation_discarded:
             payload["error"] = "permission_continuation_discard_failed"
         if new_input:
