@@ -75,6 +75,8 @@ const DEFAULT_RSI_PACKAGE_ID = '';
 const DEFAULT_MAX_RUNTIME_HOURS = 12;
 const MIN_MAX_RUNTIME_HOURS = 0.1;
 const MAX_MAX_RUNTIME_HOURS = 72;
+const DEFAULT_MAX_ITERATIONS = 3;
+const MIN_MAX_ITERATIONS = 1;
 
 interface FormState {
   name: string;
@@ -103,7 +105,7 @@ function defaultForm(): FormState {
     tester: '',
     datasetFile: '',
     evaluationMethod: 'agent',
-    maxIterations: 2,
+    maxIterations: DEFAULT_MAX_ITERATIONS,
     maxRuntimeHours: DEFAULT_MAX_RUNTIME_HOURS,
     optimizationInstruction: '',
     artifactPath: '',
@@ -139,6 +141,16 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     }
     if (branch === 'PROGRAM' && !form.artifactPath) {
       e.program = t('rsi.createDialog.validation.programRequired');
+    }
+    if (branch !== 'PROGRAM') {
+      const iterations = form.maxIterations;
+      if (
+        !Number.isFinite(iterations) ||
+        !Number.isInteger(iterations) ||
+        iterations < MIN_MAX_ITERATIONS
+      ) {
+        e.maxIterations = t('rsi.createDialog.validation.maxIterationsInvalid');
+      }
     }
     if (branch === 'PRESENTATION') {
       const hours = form.maxRuntimeHours;
@@ -240,7 +252,10 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           templatePath: f.templatePath,
           materialsPath: f.materialsPath,
           webProxy: '',
-          maxIterations: Math.min(Math.max(f.maxIterations, 1), 5),
+          maxIterations: Math.max(
+            Number.isFinite(f.maxIterations) ? Math.trunc(f.maxIterations) : DEFAULT_MAX_ITERATIONS,
+            MIN_MAX_ITERATIONS,
+          ),
         };
       }
       return {
@@ -251,7 +266,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         materialsPath: '',
         optimizationInstruction: '',
         webProxy: '',
-        maxIterations: 3,
+        maxIterations: DEFAULT_MAX_ITERATIONS,
       };
     });
   }, []);
@@ -623,7 +638,25 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
 
         {showMaxIterations && (
           <Field label={t('rsi.createDialog.maxIterationsLabel')}>
-            <SegmentedSlider value={form.maxIterations} min={1} max={5} onChange={(v) => update('maxIterations', v)} />
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={MIN_MAX_ITERATIONS}
+              step={1}
+              value={Number.isFinite(form.maxIterations) ? String(form.maxIterations) : ''}
+              onChange={(value) => {
+                const trimmed = value.trim();
+                if (!trimmed) {
+                  update('maxIterations', Number.NaN);
+                  return;
+                }
+                const next = Number(trimmed);
+                update('maxIterations', Number.isFinite(next) ? next : Number.NaN);
+              }}
+              invalid={showErrors && Boolean(validationErrors.maxIterations)}
+              aria-label={t('rsi.createDialog.maxIterationsLabel')}
+            />
+            {showErrors && validationErrors.maxIterations && <Err text={validationErrors.maxIterations} />}
           </Field>
         )}
 
@@ -937,44 +970,3 @@ function ModelSelect({ value, onChange }: { value: string; onChange: (v: string)
   );
 }
 
-function SegmentedSlider({
-  value,
-  min,
-  max,
-  onChange,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  onChange: (v: number) => void;
-}) {
-  const segments: number[] = [];
-  for (let i = min; i <= max; i++) segments.push(i);
-  const pct = ((value - min) / (max - min)) * 100;
-
-  return (
-    <div className="rsi-segmented-slider">
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={1}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="rsi-segmented-slider__input"
-        style={{ '--rsi-slider-pct': pct + '%' } as React.CSSProperties}
-        aria-label="slider"
-      />
-      <div className="rsi-segmented-slider__labels">
-        {segments.map((seg) => (
-          <span
-            key={seg}
-            className={'rsi-segmented-slider__label' + (seg <= value ? ' rsi-segmented-slider__label--active' : '')}
-          >
-            {seg}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}

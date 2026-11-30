@@ -3868,7 +3868,8 @@
         "paperOrInstruction": "Upload at least one of instruction or paper",
         "programRequired": "Please select program file",
         "presentationOrInstruction": "Provide at least one of instruction or baseline PPTX",
-        "maxRuntimeInvalid": "Max time limit must be a number between 0.1 and 72 hours (decimals allowed)"
+        "maxRuntimeInvalid": "Max time limit must be a number between 0.1 and 72 hours (decimals allowed)",
+        "maxIterationsInvalid": "Max iterations must be an integer of at least 1"
       },
       "subtypePresentation": "Presentation",
       "presentationInstructionLabel": "Optimization instruction (optional; one of instruction/baseline PPTX required)",

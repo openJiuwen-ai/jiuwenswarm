@@ -3868,7 +3868,8 @@
         "paperOrInstruction": "优化指令和论文至少上传一个",
         "programRequired": "请选择程序文件",
         "presentationOrInstruction": "优化指令和基线 PPTX 至少上传一个",
-        "maxRuntimeInvalid": "最大时间限制须为 0.1–72 小时的正数（支持小数）"
+        "maxRuntimeInvalid": "最大时间限制须为 0.1–72 小时的正数（支持小数）",
+        "maxIterationsInvalid": "最大迭代轮次须为不小于 1 的整数"
       },
       "subtypePresentation": "演示文稿",
       "presentationInstructionLabel": "优化指令（可选，优化指令和基线 PPTX 必须上传一个）",
