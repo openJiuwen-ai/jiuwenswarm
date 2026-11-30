@@ -71,6 +71,65 @@ QWEN_OMNI_VOICE=Cherry
 
 浏览器连接 Jiuwen Gateway 的 `/ws/video/qwen-omni`，上游地址和密钥只留在服务端。
 
+### 豆包 Seed-Realtime 与共享协议层
+
+在同一设置页选择 `doubao`，填写 API key。URL、模型、音色可留空，分别使用
+`wss://openspeech.bytedance.com/api/v3/realtime`、`1.3.0.0` 和
+`zh_female_vv_jupiter_bigtts`；`1.3.0.0` 是模型版本标识，不是 IP 地址。
+后端配置键为 `DOUBAO_REALTIME_URL`、`DOUBAO_REALTIME_API_KEY`、
+`DOUBAO_REALTIME_MODEL`、`DOUBAO_REALTIME_VOICE`。浏览器仅连接 `/ws/video/doubao`，
+后端通过 `X-Api-Key` 认证；Qwen 保留 Bearer 认证。
+
+```mermaid
+classDiagram
+    RealtimeDuplexSession --> RealtimeProtocol : 共享业务状态与统一入口
+    RealtimeProtocol --> OmniModelProtocol : 委托协议操作
+    OmniModelProtocol <|-- QwenOmniProtocol
+    OmniModelProtocol <|-- DoubaoOmniProtocol
+    class OmniModelProtocol {
+        <<abstract>>
+        session()
+        normalizeEvents()
+        audio()
+        toolOutput()
+        response()
+        cancel()
+        close()
+    }
+```
+
+`RealtimeDuplexSession` 统一维护上下文、卡片、工具回执、播放与打断状态；协议子类只转换
+报文并声明媒体能力，不另建任务或卡片生命周期。Qwen 使用 `response.create`；豆包的
+`directSpeech` 通知使用 `speech_text_buffer.commit` 播报指定文本，实时语音回复仍由模型产生。
+两者共用本地人声与服务商语音事件触发的打断路径，取消旧回复并清空播放缓冲。
+
+| 协议入口 | 转换契约 |
+|---|---|
+| 豆包回复标识 | 优先 `question_id`，其次当前回复标识、`response_id`；无标识的工具回复使用本地 `doubao-call:<call_id>`，不向上游发送该合成标识 |
+| 豆包事件 | 将 `response.output_text.*` 映射为共享文本事件，`response.canceled` 映射为取消事件；必要时合成回复创建和消息输出事件 |
+| 工具回执 | 豆包保留原生 `call_id`，通过 `items` 中的 tool 消息提交；不发送 Qwen 的 function_call_output 报文 |
+| 卡片答案 | 统一入口仅将合法的 `answers` JSON 数组字符串解码，再执行原有参数校验；不修补无效 JSON 或猜测缺失答案 |
+
+信息卡片与执行确认提供 `answers` 数组；共享会话仅在当前卡片唯一时绑定其身份，再调用
+原卡片提交接口，由原功能校验状态与权限。多张卡片存在时要求界面处理；权限卡片始终手动授权。
+卡片出现前的输入和旧轮次不得自动回答新卡片。答案缓存以输入标识、工具名及参数为键，
+同一输入的重复提交复用回执；新输入清理答案缓存，卡片关闭清理其输入时序记录，连接停止清理会话状态。
+
+转写保存 RPC `video.conversation.append` 必须同时注册在 `VoiceTaskServerAdapter` 和
+Worker 的延迟加载 voice 方法表中，直接调用 `append_video_conversation`，不进入 Agent
+工作轮次。保存继续使用原函数的归属校验、去重、锁及历史写入规则。
+
+仅支持语音的模型若明确拒绝图像输入，界面提示并停止共享画面，保留语音连接；
+静默忽略图像不视为能力拒绝。豆包暂不提供文字输入入口。
+
+验证入口：前端 `npm run test:qwen-barge-in`、`npm run test:video-duplex`；后端定向执行
+`test_connection_check.py`、`test_qwen_omni_gateway.py`、`test_qwen_omni_tools.py`、
+`test_task_bridge.py`、`test_video_live.py`，另执行
+`tests/unit_tests/agentserver/test_worker_execution_host.py` 的延迟注册表用例。
+关键回归包括：无回复标识的工具调用、晚到 ASR、卡片主动询问、明确答案提交、通知清理、
+用户打断和两种注册表下转写保存不启动 Agent。模拟测试验证协议与状态转换；真实麦克风、
+卡片及同会话重连仍需连接服务商进行联调。
+
 ## 运行流程
 
 ```mermaid

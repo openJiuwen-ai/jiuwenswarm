@@ -4,7 +4,7 @@ import os
 
 DOUBAO_PROXY_PATH = "/ws/video/doubao"
 DOUBAO_UPSTREAM_URL = "wss://openspeech.bytedance.com/api/v3/realtime"
-DOUBAO_MODEL = "1.3.0.0"
+DOUBAO_MODEL = "1.3.0.0"  # NOSONAR: Seed model version identifier, not a network address.
 DOUBAO_VOICE = "zh_female_vv_jupiter_bigtts"
 
 

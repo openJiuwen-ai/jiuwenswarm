@@ -693,16 +693,28 @@ async def test_starting_task_cancel_revokes_admission_without_scheduler_cancel(r
             pytest.fail("A cancelled admission must never start Core")
 
 
-async def test_transcript_append_routes_to_history_without_starting_agent(monkeypatch):
+@pytest.mark.parametrize("lazy", [False, True])
+async def test_transcript_append_routes_to_history_without_starting_agent(monkeypatch, lazy):
+    # Exercise the internal dispatch boundary; production exposes it through WebSocket messages.
+    # pylint: disable=protected-access
     from e2a.wire_codec import parse_agent_server_wire_unary
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.handlers import video_conversation
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry
     from jiuwenswarm.server.runtime.session import lifecycle
+    from jiuwenswarm.server.worker.management_adapters import LazyAdapterRegistry
 
     server = object.__new__(AgentWebSocketServer)
-    server._adapter_registry = AdapterRegistry()
-    server._adapter_registry.register(VoiceTaskServerAdapter())
+    if lazy:
+        server._adapter_registry = LazyAdapterRegistry(
+            SimpleNamespace(
+                _agent_manager=SimpleNamespace(session_has_pending_interrupt=Mock(return_value=False)),
+                _execution_runtime=None,
+            )
+        )
+    else:
+        server._adapter_registry = AdapterRegistry()
+        server._adapter_registry.register(VoiceTaskServerAdapter())
     server._handle_gateway_cron_callback = AsyncMock(return_value=False)
     server._handle_lifecycle_request = AsyncMock(return_value=False)
     server._trigger_before_chat_request_hook = AsyncMock(side_effect=AssertionError("History must not start chat"))

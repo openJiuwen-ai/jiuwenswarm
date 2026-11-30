@@ -34,7 +34,10 @@ class QwenOmniRealtimeConfig:
     @classmethod
     def from_environment(cls) -> QwenOmniRealtimeConfig:
         return cls(
-            upstream_url=os.environ.get("QWEN_OMNI_REALTIME_URL", "").strip() or FIELD_DEFAULTS["qwen_omni_realtime_url"],
+            upstream_url=(
+                os.environ.get("QWEN_OMNI_REALTIME_URL", "").strip()
+                or FIELD_DEFAULTS["qwen_omni_realtime_url"]
+            ),
             api_key=os.environ.get("QWEN_OMNI_API_KEY", "").strip(),
             model=os.environ.get("QWEN_OMNI_MODEL_NAME", "").strip() or FIELD_DEFAULTS["qwen_omni_model"],
             voice=os.environ.get("QWEN_OMNI_VOICE", "").strip() or FIELD_DEFAULTS["qwen_omni_voice"],

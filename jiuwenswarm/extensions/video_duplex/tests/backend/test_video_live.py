@@ -741,6 +741,8 @@ async def test_video_config_selects_qwen_gateway_without_reference_audio(
 
 @pytest.mark.asyncio
 async def test_video_config_selects_doubao_without_exposing_credentials(monkeypatch):
+    from jiuwenswarm.extensions.video_duplex.backend.doubao_realtime import DOUBAO_MODEL
+
     monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "doubao")
     monkeypatch.setenv("DOUBAO_REALTIME_API_KEY", "test-seed-secret")
     channel = _video_channel()
@@ -748,7 +750,7 @@ async def test_video_config_selects_doubao_without_exposing_credentials(monkeypa
     payload = channel.responses[-1][1]["payload"]
     assert payload["provider"] == "doubao"
     assert payload["url"] == "/ws/video/doubao"
-    assert payload["model"] == "1.3.0.0"
+    assert payload["model"] == DOUBAO_MODEL
     assert payload["tools"] == video_live.qwen_omni_tools(queue_manager=True)
     assert "test-seed-secret" not in json.dumps(payload)
     settings_data = settings.settings_payload(enabled=True)
