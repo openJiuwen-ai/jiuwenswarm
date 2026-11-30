@@ -32,7 +32,7 @@
 `_todo_close_nudge_used` 挂接成功即置 True；`before_invoke` 重置为 False（跨请求预算刷新）。第二次纯文本收尾直接放行——避免"收口-重写-又被拦"死循环。
 
 **N2 真假 todo_modify 的唯一区分是 tool_call_id 前缀**
-nudge 假调用 `name="todo_modify"`（`TODO_CLOSE_NUDGE_TOOL_NAME`，与真工具**同名**），id 形如 `todo-close-nudge-{uuid12}`（`TODO_CLOSE_NUDGE_ID_PREFIX`）。`is_todo_close_nudge` 只认 id 前缀。nudge 的 `before_tool_call` 走 `_reject_todo_close_nudge`：`mark_skipped(ctx)` 拦截执行（否决标记 per-call：新 core 落 `AgentCallbackContext` 的 marker，旧 core 回落 `extra["_skip_tool"]`，见 [[B_10]]），tool_result/tool_msg = 中文收口指令（含"上一轮正文视为作废、必须完整重写"）；**不改 todo.json、不触发 auto_advance、`after_tool_call` 直接 return**。流式侧 `JiuSwarmStreamEventRail` 对 nudge 同样不发 tool_call/tool_update/tool_result 帧（用户全程不可见）。
+nudge 假调用 `name="todo_modify"`（`TODO_CLOSE_NUDGE_TOOL_NAME`，与真工具**同名**），id 形如 `todo-close-nudge-{uuid12}`（`TODO_CLOSE_NUDGE_ID_PREFIX`）。`is_todo_close_nudge` 只认 id 前缀。nudge 的 `before_tool_call` 走 `_reject_todo_close_nudge`：`mark_skipped(ctx)` 拦截执行（否决标记 per-call：新 core 落 `AgentCallbackContext` 的 marker，旧 core 回落 `extra["_skip_tool"]`，见 [B_14](../bugfix/B_14_skip-tool-per-call-marker.md)），tool_result/tool_msg = 中文收口指令（含"上一轮正文视为作废、必须完整重写"）；**不改 todo.json、不触发 auto_advance、`after_tool_call` 直接 return**。流式侧 `JiuSwarmStreamEventRail` 对 nudge 同样不发 tool_call/tool_update/tool_result 帧（用户全程不可见）。
 
 **N3 挂接前置条件（全过才挂）**
 `_attach_todo_close_nudge` 七条闸门，任一不过即返回 False：① `_todo_close_nudge_used` 已用；② `ctx.session is None`；③ response 已有 tool_calls（真工具调用照常走）；④ `finish_reason == "length"`（截断重试会持久化无配对 tool_result 的 assistant 消息，不能拦）；⑤ `_is_last_react_iteration`（最后一轮没有空间补一轮回复）；⑥ content 为空；⑦ `_started_in_progress_tasks()` 为空。

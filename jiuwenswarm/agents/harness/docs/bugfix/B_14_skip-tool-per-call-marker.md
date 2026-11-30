@@ -1,11 +1,11 @@
-# B_10 — 工具否决标记 per-call 迁移：宿主 legacy 写/读在并发轮次仍竞争
+# B_14 — 工具否决标记 per-call 迁移：宿主 legacy 写/读在并发轮次仍竞争
 
 ## 元信息
 
 | 项 | 值 |
 |---|---|
 | 类型 | bugfix |
-| 编号 / slug | B_10 / skip-tool-per-call-marker |
+| 编号 / slug | B_14 / skip-tool-per-call-marker |
 | 关联模块 | `jiuwenswarm/agents/harness/common/skip_tool_compat.py`（新增）；`.../common/rails/task_execution_rail.py`、`.../common/rails/workspace_quota_rail.py`、`.../common/rails/read_file_validation.py`、`.../common/rails/avatar_rail.py`、`.../common/rails/progressive_tool_rail.py`、`.../common/rails/skill_credential_injection_rail.py`、`.../common/rails/stream_event_rail.py`、`.../common/auto_memory/tool_restriction_rail.py`、`.../code/rails/code_agent_mode_rail.py`、`.../code/rails/code_plan_approval_rail.py`、`.../flash/rails/flash_todo_rail.py`、`.../flash/skill_selection/rail.py`（复审补齐：单引号写法漏搜）；`jiuwenswarm/server/hooks/user_hook_rail.py`、`jiuwenswarm/server/runtime/skill_turbo/executor.py`、`jiuwenswarm/openjiuwen_skip_tool_patch.py` |
 | 修复日期 | 2026-11-28 |
 | 关联 spec | [[S_10]]（N6 / N10 的拒绝写点与 skip 协作语义）、[[S_15]]（N4 RejectResult 落地）；S_03 / S_04 的措辞同轮修订至 2026-11-28 |
