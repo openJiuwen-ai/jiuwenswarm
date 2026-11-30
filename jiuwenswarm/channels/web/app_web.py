@@ -51,7 +51,11 @@ from jiuwenswarm.common.client.agent_http_bridge import (
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
-from jiuwenswarm.common.paths import LEGACY_PATH_REWRITES, is_compat_link
+from jiuwenswarm.common.paths import (
+    LEGACY_PATH_REWRITES,
+    _legacy_data_layout_enabled,
+    is_compat_link,
+)
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -2012,6 +2016,16 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
+        # JIUWENSWARM_DATA_LAYOUT=legacy：数据保持数据根平铺布局，不存在
+        # profile 迁移，老路径就是最终路径。若继续走改写表，在 <root>/agent
+        # 尚未创建的启动窗口内，agent/... 会被映射到 <root>/profile/agent/...
+        # 而 legacy 模式的 workspace_root 是 <root>/agent，改写落点跳出白名单，
+        # 文件 API 从 develop 原行为的 404 变成 403。
+        if _legacy_data_layout_enabled():
+            try:
+                return (self.project_root / rel_path).resolve()
+            except (OSError, ValueError) as exc:
+                raise _BadRequestError("invalid_path") from exc
         # 老布局路径 → 新布局：不依赖兼容链是否建成功。老布局根仍是真实
         # 目录/文件时（迁移未完成或新旧版本并存）保持原路径，避免读错树。
         # agent/.logs 的改写落点用启动期固化的 logs_root（与白名单根同源，

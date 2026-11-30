@@ -396,3 +396,33 @@ def test_log_bucket_direct_read_allowed_and_core_logs_stay_forbidden(
         f"/file-api/file-content?path={quote('logs/core/jiuwen.log')}&tail_bytes=65536",
     )
     assert status == 403
+
+
+def test_legacy_data_layout_skips_profile_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JIUWENSWARM_DATA_LAYOUT=legacy：老路径就是最终路径，不做 profile 改写。
+
+    合并 develop 的 legacy 布局开关后，web 可能先于 agent 创建 ``<root>/agent``。
+    此时若仍走改写表，``agent/...`` 会被映射到 ``<root>/profile/agent/...``，
+    跳出 legacy 模式的 workspace_root（``<root>/agent``），文件 API 从 develop
+    原行为的 404 变成 403。legacy 模式没有 profile 迁移，老路径必须原样解析。
+    """
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("JIUWENSWARM_DATA_LAYOUT", "legacy")
+
+    class LegacyHandler(_SpaStaticHandler):
+        project_root = tmp_path
+        workspace_root = (tmp_path / "agent").resolve()
+        agent_teams_root = (tmp_path / ".agent_teams").resolve()
+        logs_root = (tmp_path / "agent" / ".logs").resolve()
+        auto_harness_root = tmp_path / "auto-harness"
+        organizations_root = tmp_path / ".organizations"
+        projectless_tasks_root = tmp_path / "tasks"
+        api_target = ""
+        ws_target = ""
+
+    handler = object.__new__(LegacyHandler)
+    resolved = handler._resolve_project_path("agent/workspace/agent-data.json")
+    assert resolved == (tmp_path / "agent" / "workspace" / "agent-data.json").resolve()
+    assert LegacyHandler._is_path_under_allowed_root(resolved)
