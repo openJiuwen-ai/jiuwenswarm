@@ -107,6 +107,13 @@ async def run_adapter_slash_command(
     # The original product only treats /goal text as a command on TUI.
     if command == "goal" and str(channel_id or "").lower() != "tui":
         return await native(query, session_id, mode, channel_id=channel_id)
+    # Web's local composer actions accept no arguments; a body is ordinary chat.
+    if (
+        str(channel_id or "").strip().lower() == "web"
+        and command in {"plan", "fork"}
+        and args.strip()
+    ):
+        return await native(query, session_id, mode, channel_id=channel_id)
     context = _command_session_context(adapter, session_id)
     session_id = context.session_id
 
