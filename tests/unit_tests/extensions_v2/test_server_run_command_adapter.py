@@ -2,6 +2,8 @@
 
 """Verify command ingress and actual Core model-context messages, without LLM."""
 
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -19,6 +21,27 @@ from jiuwenswarm.server.runtime.commands.adapter_commands import (
     append_command_context, command_origin, run_adapter_slash_command,
 )
 from .test_server_run_command import _policy, host
+
+
+SESSION_PROBE = '''import json
+return ServerRunCommandResult(text=json.dumps({
+    "cwd": await ops.session.cwd(),
+    "root": await ops.session.root(),
+    "model": await ops.session.model(),
+    "session_id": ops.session_context.session_id,
+}))'''
+
+
+def _bound_command_adapter(session_id, workspace, model_name):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._is_session_scoped_adapter = True
+    adapter._parent_session_id = session_id
+    adapter._workspace_dir = str(workspace)
+    model = SimpleNamespace(model_config=SimpleNamespace(model_name=model_name))
+    adapter._instance = SimpleNamespace(deep_config=SimpleNamespace(cwd=None, model=model))
+    return adapter
 
 
 async def _adapter():
@@ -48,6 +71,101 @@ return ServerRunCommandResult(text="project ready", context=("hidden rules",))''
     assert context.get_messages()[-1].role == "user"
     assert session.get_state("context")
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_command_preserves_request_bound_facts_and_releases_them_with_scope(host):
+    from jiuwenswarm.server.runtime.session.history_context import (
+        capture_history_model, capture_history_workspace, history_context_scope,
+    )
+
+    await _policy(host, SESSION_PROBE)
+    root = host.tmp / "project"
+    cwd = root / "src"
+    model = SimpleNamespace(model_config=SimpleNamespace(model_name="request-model"))
+    native = AsyncMock()
+    adapter = SimpleNamespace(_project_dir=str(host.tmp / "unrelated-project"))
+    with history_context_scope("session-a", request_id="command-request"):
+        capture_history_workspace("session-a", cwd=str(cwd), project_root=str(root))
+        capture_history_model("session-a", model)
+        result = await run_adapter_slash_command(adapter, "/status", "session-a", "agent", "web", native)
+    assert json.loads(result["output"]) == {
+        "cwd": str(cwd), "root": str(root), "model": "request-model", "session_id": "session-a",
+    }
+    result = await run_adapter_slash_command(SimpleNamespace(), "/status", "session-a", "agent", "web", native)
+    assert json.loads(result["output"])["model"] is None
+    assert json.loads(result["output"])["cwd"] is None
+    native.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projectless", [False, True])
+async def test_command_reads_session_workspace_and_applied_model_without_resolution(host, monkeypatch, projectless):
+    from openjiuwen.core.sys_operation.cwd import init_cwd
+    from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
+
+    await _policy(host, SESSION_PROBE)
+    root = host.tmp / "selected-root"
+    cwd = root / "src"
+    adapter = _bound_command_adapter("session-a", host.tmp / "internal", "applied-model")
+    adapter._project_dir = str(host.tmp / "stale-project")
+    adapter._instance.deep_config.cwd = str(host.tmp / "stale-cwd")
+    adapter._session_workspace_snapshot = RuntimeWorkspacePaths(
+        internal_workspace_dir=host.tmp / "internal", runtime_workspace_root=root,
+        cwd=cwd, project_root=root, is_projectless=projectless,
+    )
+    init_cwd(str(host.tmp / "another-session"))
+    resolver = AsyncMock(side_effect=AssertionError("Command must not resolve a model"))
+    monkeypatch.setattr(adapter, "_resolve_model_for_request", resolver)
+    result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
+    assert json.loads(result["output"]) == {
+        "cwd": str(cwd), "root": None if projectless else str(root),
+        "model": "applied-model", "session_id": "session-a",
+    }
+    resolver.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_first_command_reads_session_build_facts_without_starting_a_turn(host):
+    await _policy(host, SESSION_PROBE)
+    workspace = host.tmp / "initial-workspace"
+    adapter = _bound_command_adapter("session-a", workspace, "initial-model")
+    result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
+    assert json.loads(result["output"]) == {
+        "cwd": str(workspace), "root": None, "model": "initial-model", "session_id": "session-a",
+    }
+    assert adapter._session_workspace_snapshot is None
+    assert adapter._instance.deep_config.cwd is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", ["different-session", "external-harness"])
+async def test_command_never_borrows_another_or_external_sessions_facts(host, unavailable):
+    await _policy(host, SESSION_PROBE)
+    adapter = _bound_command_adapter("other-session", host.tmp / "private", "private-model")
+    adapter._project_dir = str(host.tmp / "private-project")
+    if unavailable == "external-harness":
+        adapter._parent_session_id = "session-a"
+        adapter._external_harness_binding = object()
+    result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
+    assert json.loads(result["output"]) == {
+        "cwd": None, "root": None, "model": None, "session_id": "session-a",
+    }
+
+
+@pytest.mark.asyncio
+async def test_concurrent_commands_keep_session_directories_and_models_separate(host):
+    await _policy(host, SESSION_PROBE)
+    adapters = [_bound_command_adapter(sid, host.tmp / sid, sid + "-model")
+                for sid in ("session-a", "session-b")]
+    outputs = await asyncio.gather(*(
+        adapter._handle_slash_command("/status", sid, "agent", "web")
+        for sid, adapter in zip(("session-a", "session-b"), adapters)
+    ))
+    for sid, output in zip(("session-a", "session-b"), outputs):
+        assert json.loads(output["output"]) == {
+            "cwd": str(host.tmp / sid), "root": None, "model": sid + "-model", "session_id": sid,
+        }
 
 
 @pytest.mark.asyncio

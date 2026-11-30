@@ -39,6 +39,8 @@
 
 当前真实调用点是 `JiuWenSwarmDeepAdapter._handle_slash_command()`。它由原来的 unary/stream 请求处理调用；每次进入该位置的一条 `/name args` 触发一次。原先的命令代码保存在 `_handle_native_slash_command()`，只有事件链继续到 CORE 时才执行。
 
+2026-11-30 修订：命令入口优先保留本次请求的可信 `SessionContext` 资料；未采集的目录与模型字段从匹配会话的已准备工作区、权限工作区绑定和 Agent 配置补齐。执行目录和项目根分别传递，projectless 会话不把内部工作目录伪装成用户项目根；模型快照来自当前 Agent 已配置的模型，不额外选择模型或创建客户端。没有事实时仍允许 `cwd()` / `model()` 返回 `None`；`model()` 的公开结果是模型名字符串，`messages()` 是已提交消息数组。故障、原包对照与验证范围见 [Issue #7360 修复记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1035_command-session-context.md)。
+
 **query 如何进入事件链：**请求先通过原有的实例、会话和来源检查，再由 [run_adapter_slash_command](../../../server/runtime/commands/adapter_commands.py) 统一识别。query 必须是字符串；忽略开头空白后，整条输入须符合 `/([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?`。命令名只接受 ASCII 字母、数字、下划线和短横线，至少一个字符；后面可以没有参数，或用空白分隔参数。解析后去掉 `/`，命令名转为小写，余下内容作为一个 args 字符串，不按 shell 规则拆词。例如 `/PROJECT_status demo` 得到 command="project_status"、args="demo"；`请执行 /project_status`、`/` 和 `/项目检查` 不符合该格式，继续原处理，不触发本事件。
 
 **自定义命令如何生效：**新增的是统一解析和进入扩展事件链的适配；开头空白处理延续原有入口习惯。命令不要求已被原生平台实现。`/project_status demo` 可由匹配的 USER Handler 直接返回合法结果，完成用户自己的命令；如果它继续调用 next，最终原生平台仍不认识，则返回 COMMAND_UNKNOWN。触发资格仍受下表中的原有路由限制，不能用自定义命令绕过来源检查。
