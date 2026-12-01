@@ -73,8 +73,8 @@ export interface ClientToolExecutor {
   execute(request: ClientToolRequest): Promise<ClientToolResult>;
   /** The answer to a call while another window holds the resource; nothing runs. */
   declineHeldElsewhere(request: ClientToolRequest): ClientToolResult;
-  /** Stop what has not started yet, as when the user cancels the turn. */
-  cancelAll(): void;
+  /** Stop what of the conversation has not started yet, as when the user cancels its turn. */
+  cancel(sessionId: SessionId): void;
 }
 
 /**
@@ -196,10 +196,12 @@ export class ClientAttachment {
     }
   }
 
-  /** Forget the calls of a turn the user cancelled: unstarted ones do not run, and none is answered. */
-  cancelToolCalls(): void {
-    this.options.executor.cancelAll();
-    const sessionId = this.sessionId();
+  /**
+   * Forget the calls of a turn the user cancelled: unstarted ones do not run, and none is answered. Only that
+   * conversation's: the pane may have moved on to another before the cancel was answered.
+   */
+  cancelToolCalls(sessionId: SessionId): void {
+    this.options.executor.cancel(sessionId);
     for (const [requestId, call] of this.calls) {
       if (call.sessionId === sessionId) this.calls.delete(requestId);
     }
