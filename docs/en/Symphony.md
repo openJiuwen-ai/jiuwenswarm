@@ -207,6 +207,8 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 | **Canvas** | Shows the relationship graph. Drag to pan, scroll to zoom, or use the top-right zoom-out, zoom percentage, and zoom-in controls; click a node to inspect it |
 | **Right details** | Shows the selected skill's ID, in-degree, out-degree, description, tasks, and linked skills. On narrower pages, it opens as a right-side overlay drawer without shrinking the canvas |
 
+The canvas and skill list show skills with at least one link that meets the active filters. If no links remain, the canvas shows an empty state.
+
 In **Linked skills**:
 
 - `->` means the selected skill can provide output to the target skill.
