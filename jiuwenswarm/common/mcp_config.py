@@ -457,6 +457,71 @@ async def preflight_mcp_server_reachable(
     return True, f"ok (http {resp.status_code})"
 
 
+# Probe/preflight failure codes surfaced to the frontend. The raw reason stays
+# in the logs: it may carry tokens or server bodies.
+PROBE_AUTH_REJECTED = "MCP_AUTH_REJECTED"
+PROBE_HTTP_ERROR = "MCP_HTTP_ERROR"
+PROBE_TIMEOUT = "MCP_CONNECT_TIMEOUT"
+PROBE_UNREACHABLE = "MCP_UNREACHABLE"
+PROBE_COMMAND_NOT_FOUND = "MCP_COMMAND_NOT_FOUND"
+PROBE_HANDSHAKE_FAILED = "MCP_HANDSHAKE_FAILED"
+PROBE_INVALID_CONFIG = "MCP_INVALID_CONFIG"
+PROBE_CONNECT_FAILED = "MCP_CONNECT_FAILED"
+
+_HTTP_ERROR_RE = re.compile(r"^http (\d{3}) from server")
+_MISSING_COMMAND_RE = re.compile(r"^command '([^']+)' not found on PATH")
+
+
+def classify_probe_failure(reason: str) -> dict[str, str]:
+    """Map a raw probe reason to a user-facing code/message plus safe params.
+
+    Only fixed text and ``command``/``status`` leave here; the raw reason
+    (tokens, server bodies) stays in the logs.
+    """
+    raw = str(reason or "")
+    low = raw.lower()
+    if raw.startswith("auth rejected"):
+        return {
+            "code": PROBE_AUTH_REJECTED,
+            "error": "Authentication rejected by the server; check the token",
+        }
+    http_match = _HTTP_ERROR_RE.match(raw)
+    if http_match:
+        return {
+            "code": PROBE_HTTP_ERROR,
+            "status": http_match.group(1),
+            "error": f"Server returned HTTP {http_match.group(1)}",
+        }
+    if "timeout" in low or "timed out" in low or "stalled >" in low:
+        return {"code": PROBE_TIMEOUT, "error": "Connect timed out; check the server"}
+    if raw.startswith("unreachable"):
+        return {
+            "code": PROBE_UNREACHABLE,
+            "error": "Cannot reach the server; check the address and network",
+        }
+    command_match = _MISSING_COMMAND_RE.match(raw)
+    if command_match:
+        return {
+            "code": PROBE_COMMAND_NOT_FOUND,
+            "command": command_match.group(1),
+            "error": f"Command '{command_match.group(1)}' not found on PATH",
+        }
+    if raw.startswith("invalid url") or raw.startswith("invalid MCP server entry"):
+        return {
+            "code": PROBE_INVALID_CONFIG,
+            "error": "Invalid connector configuration; check the address",
+        }
+    if "connect rejected" in raw or "handshake did not complete" in raw:
+        return {
+            "code": PROBE_HANDSHAKE_FAILED,
+            "error": "MCP handshake failed; check the connector configuration",
+        }
+    return {
+        "code": PROBE_CONNECT_FAILED,
+        "error": "Connector connect failed; check the configuration and retry",
+    }
+
+
 async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """Create a temporary MCP connection from a config entry and list its tools.
 
@@ -835,6 +900,7 @@ __all__ = [
     "build_enabled_mcp_server_configs",
     "build_mcp_credential_resolver",
     "build_mcp_server_config",
+    "classify_probe_failure",
     "extract_enabled_mcp_server_entries",
     "preflight_mcp_server_reachable",
     "prewarm_connected_mcps",
