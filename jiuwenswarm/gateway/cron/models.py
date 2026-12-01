@@ -587,3 +587,5 @@ class CronRunState:
     manual_trigger: bool = False
     # run_now 提前创建了真实执行会话（非 team 模式），_on_wake 复用而不再重复创建。
     session_preallocated: bool = False
+    # 本趟运行中 chat.file 帧携带的产物文件项，终态时固化进运行历史表。
+    file_items: list = field(default_factory=list)

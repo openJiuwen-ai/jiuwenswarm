@@ -95,6 +95,13 @@ def _now_utc_ts() -> float:
     return time.time()
 
 
+def _file_item_needs_materialize(item: dict[str, Any]) -> bool:
+    """产物项是否为待转换的 OBS 形态：含 http(s) url 且未带下载 token。"""
+    raw = str(item.get("url") or item.get("uri") or "").strip()
+    token = str(item.get("download_token") or "").strip()
+    return bool(raw.startswith(("http://", "https://")) and not token)
+
+
 def _resolve_cron_execution_context(
     job: CronJob,
     *,
@@ -434,6 +441,9 @@ class CronSchedulerService:
         self._permission_hold: dict[str, tuple[float, str]] = {}
         # 任务被取消时 finally 不能再 await 释放，改后台任务，避免拖垮收尾。
         self._runtime_release_tasks: set[asyncio.Task] = set()
+        # 审批续跑终态回写为 fire-and-forget：asyncio 仅弱引用任务，
+        # 不持强引用可能被 GC 提前回收，导致该行永久停在待审批态。
+        self._notify_resumed_tasks: set[asyncio.Task] = set()
 
     @staticmethod
     def _redis_hold_required() -> bool:
@@ -764,7 +774,34 @@ class CronSchedulerService:
             if state.status == "awaiting_approval":
                 state.status = "succeeded"
                 state.finished_at = self._now_fn()
+                # 审批续跑完成：运行历史该行仍是暂停时刻的 awaiting_approval，
+                # 这里补一次终态回写（best-effort，fire-and-forget，不阻塞释放）。
+                # 任务持强引用防 GC（asyncio 仅弱引用裸任务）。
+                resumed = state
+                try:
+                    task = asyncio.create_task(self._record_resumed_run_finished(resumed))
+                    self._notify_resumed_tasks.add(task)
+                    task.add_done_callback(self._notify_resumed_tasks.discard)
+                except RuntimeError:  # noqa: BLE001
+                    pass
         self.release_permission_hold_for_session(sid)
+
+    async def _record_resumed_run_finished(self, state: CronRunState) -> None:
+        """审批续跑后的终态回写：用续跑结果覆盖 awaiting_approval 行。"""
+        if not self._use_db_schedule():
+            return
+        try:
+            job = await self._store.get_job(state.job_id)
+            if job is None:
+                return
+            await self._record_run_finished(job, state)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[CronRun] record resumed finish failed job=%s run_id=%s",
+                state.job_id,
+                state.run_id,
+                exc_info=True,
+            )
 
     def _cancel_run_task(self, run_id: str, task: asyncio.Task, *, reason: str) -> None:
         """取消 in-flight run 并记录来源，便于关联 session.create 后未 chat.send。"""
@@ -2002,6 +2039,7 @@ class CronSchedulerService:
         async def _run_agent() -> None:
             state.status = "running"
             state.started_at = self._now_fn()
+            await self._record_run_started(job, state)
             ok = False
             awaiting_permission = False
             mode = CRON_JOB_DEFAULT_MODE
@@ -2071,6 +2109,12 @@ class CronSchedulerService:
                         exec_session_id,
                         now_ts=self._now_fn(),
                     )
+                # 开跑落行时会话可能尚未建立；此处会话已定，回填执行会话
+                # ID，让进行中的运行行也能从历史页跳转（best-effort）。
+                if self._use_db_schedule() and (state.exec_session_id or "").strip():
+                    from jiuwenswarm.gateway.cron import run_store as _rs
+
+                    await _rs.update_run_session(state.run_id, state.exec_session_id or "")
                 cron_meta = {
                     "job_id": job.id,
                     "job_name": job.name,
@@ -2228,6 +2272,9 @@ class CronSchedulerService:
                         await self._release_finished_exec_session(
                             release_sid, cleanup_agent=not is_team_cron_mode(mode)
                         )
+                # 运行历史：终态回写（状态/耗时/摘要/产物快照/工作空间目录），
+                # best-effort，放在释放执行槽位之后——写库不阻塞续聊路由窗口。
+                await self._record_run_finished(job, state)
                 is_cancelled_ghost = state.error == "cancelled"
                 if not is_cancelled_ghost:
                     await asyncio.to_thread(
@@ -2383,6 +2430,78 @@ class CronSchedulerService:
         task = asyncio.create_task(_run(), name=f"cron-release-{sid}")
         self._runtime_release_tasks.add(task)
         task.add_done_callback(self._runtime_release_tasks.discard)
+
+    async def _record_run_started(self, job: CronJob, state: CronRunState) -> None:
+        """运行开始：运行历史表落一行 running 记录（仅企业库调度形态，best-effort）。"""
+        if not self._use_db_schedule():
+            return
+        try:
+            from jiuwenswarm.gateway.cron import run_store
+
+            await run_store.upsert_running_run(
+                run_id=state.run_id,
+                job_id=job.id,
+                job_name=job.name,
+                service_id=self._service_id,
+                agent_id=self._agent_id,
+                group_id=str(getattr(job, "group_id", None) or "").strip() or None,
+                bot_id=str(getattr(job, "bot_id", None) or "").strip() or None,
+                user_id=str(getattr(job, "user_id", None) or "").strip() or None,
+                project_id=str(job.project_id or "").strip() or None,
+                mode=str(job.mode or CRON_JOB_DEFAULT_MODE).strip() or None,
+                fire_at=run_store.iso_to_db(state.push_at_iso),
+                started_at=state.started_at,
+                exec_session_id=state.exec_session_id or "",
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[CronRun] record start failed job=%s run_id=%s",
+                job.id,
+                state.run_id,
+                exc_info=True,
+            )
+
+    async def _record_run_finished(self, job: CronJob, state: CronRunState) -> None:
+        """运行终态：回写状态/耗时/摘要/产物快照/工作空间目录（best-effort）。"""
+        if not self._use_db_schedule():
+            return
+        try:
+            from jiuwenswarm.gateway.cron import run_store
+
+            status = run_store.resolve_status(state.status, state.error)
+            # 任务已被删除时的取消（幽灵）：开跑落下的 running 行无归属
+            # 也无消费者，删除该行与「cancelled 跳过远程历史落盘/推送」
+            # 的既有口径一致——否则会留下永不结束的 running 孤儿行。
+            if status == "aborted" and await self._store.get_job(job.id) is None:
+                await run_store.delete_run(state.run_id)
+                return
+            await run_store.finish_run(
+                run_id=state.run_id,
+                job_id=job.id,
+                job_name=job.name,
+                service_id=self._service_id,
+                agent_id=self._agent_id,
+                group_id=str(getattr(job, "group_id", None) or "").strip() or None,
+                bot_id=str(getattr(job, "bot_id", None) or "").strip() or None,
+                user_id=str(getattr(job, "user_id", None) or "").strip() or None,
+                project_id=str(job.project_id or "").strip() or None,
+                mode=str(job.mode or CRON_JOB_DEFAULT_MODE).strip() or None,
+                fire_at=run_store.iso_to_db(state.push_at_iso),
+                started_at=state.started_at,
+                finished_at=state.finished_at,
+                exec_session_id=state.exec_session_id or "",
+                status=status,
+                result_summary=state.result_text,
+                file_items=state.file_items,
+                error_text=state.error,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[CronRun] record finish failed job=%s run_id=%s",
+                job.id,
+                state.run_id,
+                exc_info=True,
+            )
 
     async def _mark_last_session_ready(self, job: CronJob, exec_session_id: str) -> None:
         """Record the execution session after the agent request has accepted it."""
@@ -2551,6 +2670,38 @@ class CronSchedulerService:
                             piece = _extract_text_from_agent_payload(payload)
                             if piece:
                                 deltas.append(piece)
+                    elif event_type == "chat.file" and isinstance(payload, dict):
+                        # 产物快照采集：终态时固化进运行历史表（normalize 去重在 store 侧）。
+                        # OBS 形态的文件项带原始内网 url，须先转成网关同源代理下载链接，
+                        # 否则浏览器端无法访问；转换失败时保留原始项兜底。
+                        files = payload.get("files")
+                        if isinstance(files, list) and files:
+                            collected = [f for f in files if isinstance(f, dict)]
+                            # OBS url 形态须转成网关同源代理下载链接（原始内网
+                            # url 浏览器不可达）；materialize 会丢弃非 http(s) 项，
+                            # 因此按项分流——仅 OBS 项进转换，纯 path / 已带
+                            # token 的原样保留，避免同帧混合时本地产物被丢弃。
+                            obs_items = [f for f in collected if _file_item_needs_materialize(f)]
+                            keep_items = [f for f in collected if not _file_item_needs_materialize(f)]
+                            if obs_items:
+                                try:
+                                    from jiuwenswarm.gateway.message_handler.outbound_file_materialize import (
+                                        materialize_outbound_files,
+                                    )
+
+                                    converted = materialize_outbound_files(obs_items)
+                                    # 白名单拒绝的项不保留原始外链（与出站路径
+                                    # 一致：不可信 host 的文件不下发）；
+                                    # 转换异常时才保留原始项兜底。
+                                    obs_items = converted
+                                except Exception:  # noqa: BLE001
+                                    pass
+                            # 运行内累积设上限：防异常趟（海量 chat.file 帧）
+                            # 内存膨胀；快照落库时另截 50 条。
+                            from jiuwenswarm.gateway.cron import run_store as _run_store_mod
+
+                            if len(state.file_items) < _run_store_mod.MAX_ACCUMULATED_FILE_ITEMS:
+                                state.file_items.extend(keep_items + obs_items)
                     elif event_type == "chat.invocation_paused" or (
                         isinstance(payload, dict) and payload.get("awaiting_user_input")
                     ):
@@ -2595,6 +2746,8 @@ class CronSchedulerService:
                 await stream_gen.aclose()
             except Exception:
                 pass
+            # 运行历史按"超时"单列一态（区别于执行失败/中止）。
+            state.error = "timeout"
             await self._cancel_agent_session(state, reason="timeout")
             try:
                 await _forward_live(
