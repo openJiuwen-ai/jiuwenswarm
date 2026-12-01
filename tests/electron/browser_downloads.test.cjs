@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const { EventEmitter } = require('node:events');
 const { createBrowserDownloadService, MAX_DOWNLOAD_RECORDS } = require('../../jiuwenswarm/channels/desktop/electron/browser_downloads.cjs');
@@ -9,7 +10,7 @@ function createDownloadItem(overrides = {}) {
   let cancelled = false;
   item.filename = overrides.filename || 'setup.exe';
   item.url = overrides.url || 'https://example.com/setup.exe';
-  item.savePath = overrides.savePath || 'C:\\Downloads\\setup.exe';
+  item.savePath = overrides.savePath || join('Downloads', 'setup.exe');
   item.receivedBytes = overrides.receivedBytes || 0;
   item.totalBytes = overrides.totalBytes ?? 383 * 1024 * 1024;
   item.state = overrides.state || 'progressing';
@@ -148,7 +149,7 @@ test('download history restores from storage, marks unfinished interrupted and s
         id: 'download-7',
         filename: 'old.exe',
         url: 'https://example.com/old.exe',
-        path: 'C:\\Downloads\\old.exe',
+        path: join('Downloads', 'old (1).exe'),
         receivedBytes: 10,
         totalBytes: 10,
         state: 'completed',
@@ -184,7 +185,9 @@ test('download history restores from storage, marks unfinished interrupted and s
   const restored = service.list();
   assert.equal(restored.length, 2);
   assert.equal(restored[0].state, 'completed');
+  assert.equal(restored[0].filename, 'old (1).exe');
   assert.equal(restored[1].state, 'interrupted');
+  assert.equal(restored[1].filename, 'mid.zip');
 
   // New records continue the restored id sequence.
   const item = createDownloadItem({ filename: 'new.exe', savePath: 'C:\\Downloads\\new.exe' });
@@ -250,7 +253,9 @@ test('completed downloads whose file vanished are flagged and refuse open/reveal
 });
 
 test('a download onto an existing file renames like Chrome instead of overwriting', () => {
-  const taken = new Set(['C:\\Downloads\\setup.exe']);
+  const original = join('Downloads', 'setup.exe');
+  const renamed = join('Downloads', 'setup (1).exe');
+  const taken = new Set([original]);
   const session = new EventEmitter();
   const service = createBrowserDownloadService({
     openPath: async () => '',
@@ -260,11 +265,16 @@ test('a download onto an existing file renames like Chrome instead of overwritin
   });
   service.attach(session, () => {});
 
-  const item = createDownloadItem({ savePath: 'C:\\Downloads\\setup.exe' });
+  const item = createDownloadItem({ savePath: original });
   session.emit('will-download', {}, item);
   // The requested path exists on disk; the item is redirected to a free name.
-  assert.equal(item.savePath, 'C:\\Downloads\\setup (1).exe');
-  assert.equal(service.list()[0].path, 'C:\\Downloads\\setup (1).exe');
+  assert.equal(item.savePath, renamed);
+  assert.equal(service.list()[0].path, renamed);
+  assert.equal(service.list()[0].filename, 'setup.exe');
+
+  item.state = 'completed';
+  item.emit('done', {}, 'completed');
+  assert.equal(service.list()[0].filename, 'setup (1).exe');
 
   // A fresh path is left untouched.
   const other = createDownloadItem({ filename: 'new.zip', savePath: 'C:\\Downloads\\new.zip' });
@@ -448,7 +458,7 @@ test('list caches presence across notify ticks; fresh listings re-check', () => 
   });
   service.attach(session, () => {});
   for (const name of ['kept.exe', 'moved.exe']) {
-    const item = createDownloadItem({ filename: name, savePath: `C:\\Downloads\\${name}` });
+    const item = createDownloadItem({ filename: name, savePath: join('Downloads', name) });
     session.emit('will-download', {}, item);
     item.state = 'completed';
     item.emit('done', {}, 'completed');
@@ -465,7 +475,7 @@ test('list caches presence across notify ticks; fresh listings re-check', () => 
 
   // Deleting the file externally does not re-stat on cached ticks: the cached
   // listing keeps its last-known state (and costs zero stats).
-  disk.delete('C:\\Downloads\\kept.exe');
+  disk.delete(join('Downloads', 'kept.exe'));
   const cached = service.list();
   assert.equal(cached.find(record => record.filename === 'kept.exe').fileMissing, false);
   assert.equal(statCalls, 2);
