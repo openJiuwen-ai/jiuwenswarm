@@ -231,8 +231,6 @@ class HeartbeatSchedulerService:
             try:
                 try:
                     await self._tick_once()
-                except asyncio.CancelledError:
-                    raise
                 except Exception:
                     self._record_tick(tick_start_ns, failed=True)
                     raise

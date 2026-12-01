@@ -181,11 +181,17 @@ async def test_run_graceful_shutdown_records_steps(
         async def stop(self) -> None:
             return None
 
-    async def _fake_start_supervisor(front, host, port, recorder=None):
+    def _fake_attach_supervisor(front, host, port, recorder=None):
         return _Supervisor()
 
+    async def _fake_await_supervisor_ready(supervisor, host, port):
+        return supervisor
+
     monkeypatch.setattr(
-        app_agentserver, "_start_supervisor", _fake_start_supervisor
+        app_agentserver, "_attach_supervisor", _fake_attach_supervisor
+    )
+    monkeypatch.setattr(
+        app_agentserver, "_await_supervisor_ready", _fake_await_supervisor_ready
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.front.server.AgentServerFront", _Front
@@ -269,11 +275,17 @@ async def test_run_cancelled_after_startup_still_drains_shutdown(
         async def stop(self) -> None:
             return None
 
-    async def _fake_start_supervisor(front, host, port, recorder=None):
+    def _fake_attach_supervisor(front, host, port, recorder=None):
         return _Supervisor()
 
+    async def _fake_await_supervisor_ready(supervisor, host, port):
+        return supervisor
+
     monkeypatch.setattr(
-        app_agentserver, "_start_supervisor", _fake_start_supervisor
+        app_agentserver, "_attach_supervisor", _fake_attach_supervisor
+    )
+    monkeypatch.setattr(
+        app_agentserver, "_await_supervisor_ready", _fake_await_supervisor_ready
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.front.server.AgentServerFront", _Front

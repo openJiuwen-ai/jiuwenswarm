@@ -355,15 +355,14 @@ class WorkerProcess:
         if code is None:
             logger.warning("[Supervisor] worker did not exit after SIGTERM; killing")
             proc.kill()
-            code = await self.wait(
-                timeout=min(
-                    _KILL_WAIT_SECONDS,
-                    max(0.1, deadline - time.monotonic()),
-                )
-            )
+            # The kill wait shares the caller's single budget; never open a new
+            # one when SIGTERM already consumed it.
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                code = await self.wait(timeout=min(_KILL_WAIT_SECONDS, remaining))
             if code is None:
                 logger.error(
-                    "[Supervisor] worker pid=%s did not exit after kill; "
-                    "abandoning wait",
-                    proc.pid,
+                    "[Supervisor] worker pid=%s exit could not be observed "
+                    "within the shutdown deadline",
+                    getattr(proc, "pid", None),
                 )

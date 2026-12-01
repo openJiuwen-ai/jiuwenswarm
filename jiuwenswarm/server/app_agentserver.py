@@ -54,13 +54,14 @@ _mark_startup_import_phase("runtime_workspace_deferred")
 _mark_startup_import_phase("entry_module_ready")
 
 
-async def _start_supervisor(
+def _attach_supervisor(
     front: object, host: str, port: int, recorder: object = None
 ) -> object:
-    """Attach the supervisor and wait until Worker IPC is up.
+    """Construct the supervisor and attach it to Front before WS listens.
 
-    ``AGENT_READY`` arrives later on the IPC readiness stream. Control-plane
-    requests are already served by Front.
+    Front serves control-plane requests as soon as ``start()`` returns, so the
+    runtime backend must already be attached when the first request arrives.
+    Worker IPC readiness is awaited separately by ``_await_supervisor_ready``.
     """
     from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
 
@@ -74,6 +75,17 @@ async def _start_supervisor(
     attach = getattr(front, "attach_runtime_backend", None)
     if callable(attach):
         attach(supervisor)
+    return supervisor
+
+
+async def _await_supervisor_ready(
+    supervisor: object, host: str, port: int
+) -> object:
+    """Wait until Worker IPC is up.
+
+    ``AGENT_READY`` arrives later on the IPC readiness stream; this only covers
+    the transport handshake.
+    """
     await supervisor.run_until_ipc_ready()
     logger.info(
         "[AgentServer] runtime worker ipc ready: ws://%s:%s pid=%s",
@@ -82,6 +94,14 @@ async def _start_supervisor(
         getattr(supervisor, "worker_pid", None),
     )
     return supervisor
+
+
+async def _start_supervisor(
+    front: object, host: str, port: int, recorder: object = None
+) -> object:
+    """Attach the supervisor and wait until Worker IPC is up."""
+    supervisor = _attach_supervisor(front, host, port, recorder)
+    return await _await_supervisor_ready(supervisor, host, port)
 
 
 def _install_common_providers() -> None:
@@ -390,43 +410,59 @@ async def _run(host: str, port: int) -> None:
 
         websocket_enabled = resolve_websocket_enabled(config_section=ws_server_config())
         front = AgentServerFront(host=host, port=port)
-        if websocket_enabled:
-            ws_start_ns = time.monotonic_ns()
-            try:
-                await front.start()
-            except Exception:
-                startup_outcome, startup_reason = "error", "ws_bind_failed"
-                _end_startup_phase(
-                    trace_recorder,
-                    "startup.phase.ws_listen",
-                    ws_start_ns,
-                    "error",
-                    "ws_bind_failed",
-                )
-                raise
-            else:
-                _end_startup_phase(
-                    trace_recorder, "startup.phase.ws_listen", ws_start_ns
-                )
-            logger.info(
-                "[AgentServer] port listening: ws://%s:%s (elapsed %.2fs)",
-                host,
-                port,
-                time.monotonic() - startup_t0,
-            )
-            logger.info(
-                "[AgentServer] startup stage=%s process_elapsed=%.2fs run_elapsed=%.2fs control_ready=%s",
-                "agent_ws_listening",
-                time.monotonic() - _PROCESS_START_T0,
-                time.monotonic() - startup_t0,
-                front.readiness.snapshot().get("control_ready"),
-            )
-        else:
-            logger.info("[AgentServer] WebSocket disabled; transport will not listen")
-
+        # Attach before Front accepts traffic: control-plane requests must reach
+        # a ready runtime backend from the first connection.
         supervisor_start_ns = time.monotonic_ns()
+        supervisor = _attach_supervisor(front, host, port, trace_recorder)
+        try:
+            if websocket_enabled:
+                ws_start_ns = time.monotonic_ns()
+                try:
+                    await front.start()
+                except Exception:
+                    startup_outcome, startup_reason = "error", "ws_bind_failed"
+                    _end_startup_phase(
+                        trace_recorder,
+                        "startup.phase.ws_listen",
+                        ws_start_ns,
+                        "error",
+                        "ws_bind_failed",
+                    )
+                    raise
+                else:
+                    _end_startup_phase(
+                        trace_recorder, "startup.phase.ws_listen", ws_start_ns
+                    )
+                logger.info(
+                    "[AgentServer] port listening: ws://%s:%s (elapsed %.2fs)",
+                    host,
+                    port,
+                    time.monotonic() - startup_t0,
+                )
+                logger.info(
+                    "[AgentServer] startup stage=%s process_elapsed=%.2fs run_elapsed=%.2fs control_ready=%s",
+                    "agent_ws_listening",
+                    time.monotonic() - _PROCESS_START_T0,
+                    time.monotonic() - startup_t0,
+                    front.readiness.snapshot().get("control_ready"),
+                )
+            else:
+                logger.info("[AgentServer] WebSocket disabled; transport will not listen")
+        except BaseException:
+            # Front never served traffic; abandon the attached backend so the
+            # process exits without an orphaned Worker. Cleanup failure must not
+            # mask the original startup error.
+            try:
+                await supervisor.abort_startup()
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[AgentServer] supervisor abort after failed startup failed",
+                    exc_info=True,
+                )
+            raise
+
         backend_task = asyncio.create_task(
-            _start_supervisor(front, host, port, recorder=trace_recorder),
+            _await_supervisor_ready(supervisor, host, port),
             name="runtime-supervisor",
         )
 
@@ -531,22 +567,20 @@ async def _run(host: str, port: int) -> None:
                     raise
                 _end_shutdown_step("shutdown.step.drain", drain_start_ns)
 
-                if (
-                    (stop_signal or startup_outcome == "cancelled")
-                    and trace_recorder is not None
-                    and trace_recorder.shutdown_handle is not None
-                    and not trace_recorder.shutdown_handle.ended
-                ):
-                    # Operator stop: end the shutdown root together with the
-                    # drain step. The launcher may kill Front while the slow
-                    # supervisor/front stop awaits run, and an open root is
-                    # never exported. Later steps then become their own roots
-                    # in the same run trace; the stop itself stays visible.
-                    trace_recorder.end(
-                        trace_recorder.shutdown_handle,
-                        "cancelled",
-                        attributes={"runtime.reason_code": "cancel_requested"},
-                    )
+                operator_stop = bool(stop_signal or startup_outcome == "cancelled")
+                if operator_stop and trace_recorder is not None:
+                    shutdown_handle = trace_recorder.shutdown_handle
+                    if shutdown_handle is not None and not shutdown_handle.ended:
+                        # Operator stop: end the shutdown root together with the
+                        # drain step. The launcher may kill Front while the slow
+                        # supervisor/front stop awaits run, and an open root is
+                        # never exported. Later steps then become their own roots
+                        # in the same run trace; the stop itself stays visible.
+                        trace_recorder.end(
+                            shutdown_handle,
+                            "cancelled",
+                            attributes={"runtime.reason_code": "cancel_requested"},
+                        )
 
                 supervisor_stop_start_ns = time.monotonic_ns()
                 try:

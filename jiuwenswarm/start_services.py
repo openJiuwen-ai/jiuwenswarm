@@ -803,6 +803,7 @@ def _terminate_processes(processes: dict[str, subprocess.Popen[bytes]]) -> None:
     if errors:
         raise RuntimeError("Service tree cleanup incomplete") from errors[0]
 
+
 def _shutdown_services(processes: dict[str, subprocess.Popen[bytes]],
                        commands: list[tuple[str, list[str], Path]], workspace: Path) -> bool:
     from jiuwenswarm.server.supervisor.shutdown import shutdown_application_worker

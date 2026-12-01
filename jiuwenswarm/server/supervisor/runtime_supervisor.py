@@ -2323,7 +2323,7 @@ class RuntimeSupervisor:
                 process.stderr_path,
             )
             self._trace_worker_exit(
-                process.pid,
+                getattr(process, "pid", None),
                 getattr(process, "launch", None),
                 code,
                 instance=self._worker_instance,

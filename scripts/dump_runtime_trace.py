@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sqlite3
 import sys
 import tempfile
@@ -26,7 +27,10 @@ import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from shutil import copy2
+from shutil import copy2, rmtree
+
+_LOGGER = logging.getLogger("jiuwenswarm.runtime_trace.dump")
+_ERROR_LOGGER = logging.getLogger("jiuwenswarm.runtime_trace.dump.error")
 
 _BASE_ATTRIBUTES = {
     "runtime.scope",
@@ -42,6 +46,18 @@ _TERMINAL_SPANS = {
     "worker.unresponsive",
     "worker.failed",
 }
+
+
+def _configure_output() -> None:
+    """Route dump text to stdout and warnings to stderr, keeping the plain format."""
+    formatter = logging.Formatter("%(message)s")
+    for out_logger, stream in ((_LOGGER, sys.stdout), (_ERROR_LOGGER, sys.stderr)):
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(formatter)
+        out_logger.handlers.clear()
+        out_logger.addHandler(handler)
+        out_logger.setLevel(logging.INFO)
+        out_logger.propagate = False
 
 
 @dataclass
@@ -67,19 +83,24 @@ class _Database:
     spans: list[_Span] = field(default_factory=list)
 
 
-def _open_readonly(path: Path, *, copy: bool) -> sqlite3.Connection:
+def _open_readonly(path: Path, *, copy: bool) -> tuple[sqlite3.Connection, Path | None]:
+    """Open a database read-only; the caller removes the returned temporary dir."""
     sidecars = [Path(str(path) + suffix) for suffix in ("-wal", "-shm")]
     needs_copy = copy or any(sidecar.exists() for sidecar in sidecars)
     if not needs_copy:
-        return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        return sqlite3.connect(f"file:{path}?mode=ro", uri=True), None
 
-    temp_dir = tempfile.mkdtemp(prefix="runtime-trace-dump-")
-    target = Path(temp_dir) / path.name
-    copy2(path, target)
-    for sidecar in sidecars:
-        if sidecar.exists():
-            copy2(sidecar, Path(str(target) + sidecar.name[len(path.name):]))
-    return sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="runtime-trace-dump-"))
+    try:
+        target = temp_dir / path.name
+        copy2(path, target)
+        for sidecar in sidecars:
+            if sidecar.exists():
+                copy2(sidecar, Path(str(target) + sidecar.name[len(path.name):]))
+        return sqlite3.connect(f"file:{target}?mode=ro", uri=True), temp_dir
+    except OSError:
+        rmtree(temp_dir, ignore_errors=True)
+        raise
 
 
 def _decode_span(raw: bytes) -> dict | None:
@@ -116,13 +137,13 @@ def _otel_attributes(span: dict | None) -> dict[str, object]:
 
 
 def _load_database(path: Path, *, copy: bool) -> _Database | None:
-    conn = _open_readonly(path, copy=copy)
+    conn, temp_dir = _open_readonly(path, copy=copy)
     try:
         meta = conn.execute(
             "SELECT run_id, role, pid, started_at, closed_at FROM meta"
         ).fetchone()
         if meta is None:
-            print(f"warning: {path} has no meta row; skipped", file=sys.stderr)
+            _ERROR_LOGGER.warning(f"warning: {path} has no meta row; skipped")
             return None
         database = _Database(
             path=path,
@@ -156,6 +177,8 @@ def _load_database(path: Path, *, copy: bool) -> _Database | None:
         return database
     finally:
         conn.close()
+        if temp_dir is not None:
+            rmtree(temp_dir, ignore_errors=True)
 
 
 def _collect_paths(inputs: list[str]) -> list[Path]:
@@ -168,7 +191,7 @@ def _collect_paths(inputs: list[str]) -> list[Path]:
         elif candidate.is_file():
             found = [candidate]
         else:
-            print(f"not found: {candidate}", file=sys.stderr)
+            _ERROR_LOGGER.warning(f"not found: {candidate}")
             continue
         for path in found:
             resolved = path.resolve()
@@ -296,7 +319,7 @@ def _subtree_rows(
 
 def _print_database(database: _Database) -> None:
     state = "yes" if database.closed else "no"
-    print(
+    _LOGGER.info(
         f"  db  {database.path}  role={database.role} pid={database.pid} "
         f"run={database.run_id} started={_fmt_date(database.started_at)} "
         f"closed={state} spans={len(database.spans)}"
@@ -323,14 +346,14 @@ def _print_root_block(
     rows = _subtree_rows(root, by_parent)
     start_ns = root.start_ns
     end_ns = max(span.end_ns for span, _ in rows)
-    print(
+    _LOGGER.info(
         f"[{index}/{total}] {root.name}  {_root_label(root)}  "
         f"range {_fmt_time(start_ns)} -> {_fmt_time(end_ns)}  "
         f"subtree={_fmt_duration(end_ns - start_ns)}"
     )
 
     name_width = min(64, max(len(name) for _, name in rows) + 1)
-    print(
+    _LOGGER.info(
         f"  {'time':<12}  {'offset':<10}  {'duration':<10}  "
         f"{'level':<8}  {'name':<{name_width}}  {'outcome':<8}  attributes"
     )
@@ -345,13 +368,13 @@ def _print_root_block(
         if show_ids:
             ids_text = f"span={span.span_id} parent={span.parent_span_id or '-'}"
             attributes = f"{attributes} {ids_text}".strip()
-        print(
+        _LOGGER.info(
             f"  {_fmt_time(span.start_ns):<12}  "
             f"{_fmt_offset(span.start_ns - start_ns):<10}  "
             f"{duration:<10}  {_level_of(span.name):<8}  "
             f"{name:<{name_width}}  {outcome:<8}  {attributes}"
         )
-    print()
+    _LOGGER.info("")
 
 
 def _print_trace(
@@ -365,16 +388,16 @@ def _print_trace(
         if upstream
         else ""
     )
-    print(
+    _LOGGER.info(
         f"trace {trace_id}  spans={len(spans)} roots={len(roots)}"
         f"{upstream_text}"
     )
-    print(
+    _LOGGER.info(
         "  each [n/N] is one independent root tree; offsets are relative to "
         "that root. external_parent is an upstream span or this run's "
         "generated virtual parent; neither is stored in the database."
     )
-    print()
+    _LOGGER.info("")
     for index, root in enumerate(roots, start=1):
         _print_root_block(
             root,
@@ -387,6 +410,7 @@ def _print_trace(
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_output()
     parser = argparse.ArgumentParser(
         description="Human-readable runtime trace dump (read-only)."
     )
@@ -411,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
 
     paths = _collect_paths(args.targets)
     if not paths:
-        print("no runtime trace database found", file=sys.stderr)
+        _ERROR_LOGGER.warning("no runtime trace database found")
         return 2
 
     databases: list[_Database] = []
@@ -423,19 +447,19 @@ def main(argv: list[str] | None = None) -> int:
             continue
         databases.append(loaded)
     if not databases:
-        print("no matching runtime trace database", file=sys.stderr)
+        _ERROR_LOGGER.warning("no matching runtime trace database")
         return 1
 
-    print("runtime trace")
+    _LOGGER.info("runtime trace")
     for database in databases:
         _print_database(database)
-    print()
-    print(
+    _LOGGER.info("")
+    _LOGGER.info(
         'note: "instant" is a point event (start == end). '
         "startup.phase.config is cumulative from process entry, so it "
         "overlaps the adjacent import phases by design."
     )
-    print()
+    _LOGGER.info("")
 
     merged: dict[str, list[_Span]] = {}
     for database in databases:
