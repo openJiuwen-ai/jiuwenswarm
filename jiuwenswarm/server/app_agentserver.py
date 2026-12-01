@@ -188,9 +188,15 @@ async def _run(host: str, port: int) -> None:
     )
 
     await asyncio.to_thread(_start_team_store_before_traffic)
-    from jiuwenswarm.server.startup_switches import resolve_websocket_enabled, ws_server_config
+    from jiuwenswarm.server.startup_switches import (
+        http_mtls_required,
+        resolve_websocket_enabled,
+        ws_server_config,
+    )
 
-    websocket_enabled = resolve_websocket_enabled(config_section=ws_server_config())
+    websocket_enabled = not http_mtls_required() and resolve_websocket_enabled(
+        config_section=ws_server_config(),
+    )
     readiness = Readiness()
     forwarder = EventForwarder()
     supervisor = RuntimeSupervisor(readiness, forwarder=forwarder, host=host, port=port)

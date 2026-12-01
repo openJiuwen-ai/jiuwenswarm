@@ -164,7 +164,8 @@ async def _start_worker_runtime(
     await capabilities.start_optional_preparation(runtime, signals, measurements)
     _start_profile_prewarm(runtime)
     measurements.stage("runtime_host_installed")
-    from jiuwenswarm.server.agent_http_server import http_mtls_required, start_http_if_enabled
+    from jiuwenswarm.server.agent_http_server import start_http_if_enabled
+    from jiuwenswarm.server.startup_switches import http_mtls_required
 
     try:
         app_services = getattr(server, "app_services", None)

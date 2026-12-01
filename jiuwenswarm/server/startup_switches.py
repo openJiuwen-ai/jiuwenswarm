@@ -10,6 +10,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from jiuwenswarm.enterprise.edition import is_enterprise
+
+
+def http_mtls_required() -> bool:
+    return is_enterprise() and os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() == "enforce"
+
 
 def _as_bool(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
