@@ -32,6 +32,8 @@ import {
 } from './TrajectoryPanel';
 import { trajectoryComposerPolicy, type TrajectoryComposerPolicy } from './trajectoryLayout';
 import css from './TrajectoryAnalysisPage.module.css';
+import { TRAJECTORY_SWARMSKILL_PACKAGE_ID } from '../webui/iframeMessageBridge';
+import type { PluginTrajectorySelection, PluginTrajectorySelectionResult } from './usePluginTrajectorySelection';
 
 export type TrajectoryAnalysisSubpage = 'trajectory' | 'diagnosis';
 
@@ -49,12 +51,8 @@ export interface TrajectoryAnalysisPageProps {
   onComposerPolicyChange?: (policy: TrajectoryComposerPolicy) => void;
   /** Return to the conversation after a suggestion is written into the composer. */
   onComposerFilled?: () => void;
-  pluginGenerationSelection?: { requestId: string; packageId: string; sessionId: string } | null;
-  onPluginGenerationSelectionComplete?: (result: {
-    requestId: string;
-    ranges?: Array<{ subject_id: string; start_unix_nano: string; end_unix_nano: string }>;
-    cancelled?: boolean;
-  }) => void;
+  pluginGenerationSelection?: PluginTrajectorySelection | null;
+  onPluginGenerationSelectionComplete?: (result: PluginTrajectorySelectionResult) => void;
 }
 
 interface FocusedCause {
@@ -98,6 +96,8 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
     setSubpage('trajectory');
     setFocused(null);
     setSelecting(false);
+    setSelectionPurpose('diagnosis');
+    setSelectionState(EMPTY_DIAGNOSIS_SELECTION);
     setScale('time');
     setSearchQuery('');
     setSummary(null);
@@ -150,7 +150,9 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
     }
   }, [active, cancelPluginSelection, exitSelection, selectionPurpose]);
   useEffect(() => {
-    if (!active || pluginGenerationSelection === null) return;
+    if (!active || pluginGenerationSelection === null
+      || pluginGenerationSelection.sessionId !== sessionId
+      || pluginGenerationSelection.packageId !== TRAJECTORY_SWARMSKILL_PACKAGE_ID) return;
     dismissNotice();
     setFocused(null);
     setSelectionState(EMPTY_DIAGNOSIS_SELECTION);
@@ -160,7 +162,8 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
     setSubpage('trajectory');
     setSelecting(true);
     setSelectionPurpose('plugin-generation');
-  }, [active, dismissNotice, pluginGenerationSelection?.requestId]);
+  }, [active, dismissNotice, pluginGenerationSelection?.requestId, pluginGenerationSelection?.sessionId,
+    pluginGenerationSelection?.packageId, sessionId]);
   // Imported archives are read-only replays; leave selection mode as soon as one opens.
   useEffect(() => {
     if (!replayActive) return;
@@ -262,12 +265,14 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
     });
   }, [exitSelection, fullScope, nodeLimitExceeded, note, selectedNodes, selectionState, start, subjectChoices]);
   const finishPluginSelection = useCallback(() => {
-    if (nodeLimitExceeded || selectedNodes === 0 || pluginGenerationSelection === null) return;
+    if (nodeLimitExceeded || selectedNodes === 0 || pluginGenerationSelection === null
+      || pluginGenerationSelection.sessionId !== sessionId
+      || pluginGenerationSelection.packageId !== TRAJECTORY_SWARMSKILL_PACKAGE_ID) return;
     const scope = buildDiagnosisScope(selectionState, subjectChoices, false);
     if (scope === null || scope.kind !== 'selection') return;
     onPluginGenerationSelectionComplete?.({ requestId: pluginGenerationSelection.requestId, ranges: scope.ranges });
     exitSelection();
-  }, [exitSelection, nodeLimitExceeded, onPluginGenerationSelectionComplete, pluginGenerationSelection, selectedNodes, selectionState, subjectChoices]);
+  }, [exitSelection, nodeLimitExceeded, onPluginGenerationSelectionComplete, pluginGenerationSelection, selectedNodes, selectionState, subjectChoices, sessionId]);
 
   const focusCause = useCallback((findingId: string | null) => {
     if (findingId === null) {
