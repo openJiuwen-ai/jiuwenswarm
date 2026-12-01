@@ -140,6 +140,7 @@ from jiuwenswarm.common.config import (
     get_mcp_server_config,
     get_mcp_servers,
     get_sandbox_endpoint,
+    get_sandbox_launcher_type,
     get_sandbox_runtime,
     get_sandbox_startup_mode,
     get_sandbox_startup_mode_explicit,
@@ -937,6 +938,16 @@ class AgentWebSocketServer:
           产品起不来, 也无从修复)。
         """
         try:
+            # 插件载体路径: 沙箱由插件 launch() 创建, 本进程不得再拉本地
+            # jiuwenbox, 也不回写 sandbox.url（否则会覆盖插件的地址来源）。
+            launcher_type = get_sandbox_launcher_type()
+            if launcher_type and launcher_type != "pre_deploy":
+                logger.info(
+                    "[sandbox_lifecycle] sandbox.launcher_type=%r，跳过本地 "
+                    "jiuwenbox 自动拉起（载体由插件提供，不回写 sandbox.url）",
+                    launcher_type,
+                )
+                return
             # 企业级:沙箱由 agentserver Pod 内的 jiuwenbox 容器提供
             # (K8s 启动,external),不走 internal 子进程拉起;config.yaml 为
             # 部署工具下发的只读挂载,也不做回写
@@ -1243,6 +1254,20 @@ class AgentWebSocketServer:
             runner = self._jiuwenbox_runner
             owns = bool(getattr(runner, "owns_process", False))
             if not enabled:
+                from jiuwenswarm.server.sandbox_lifecycle import (
+                    is_plugin_launcher,
+                    shutdown_plugin_sandboxes,
+                )
+
+                if is_plugin_launcher():
+                    # 插件载体：远端沙箱一律经 launcher 释放，不依赖本地 runner。
+                    released = await shutdown_plugin_sandboxes()
+                    logger.info(
+                        "[sandbox_lifecycle] sandbox.enabled=false, "
+                        "已释放 %d 个插件载体沙箱",
+                        released,
+                    )
+                    return
                 if not owns:
                     return
                 await runner.stop()

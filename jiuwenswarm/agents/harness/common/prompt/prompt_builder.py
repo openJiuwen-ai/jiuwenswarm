@@ -244,9 +244,12 @@ After completing a system task, notify the user via a reply.
 
 def _identity_prompt(
     language: str,
+    os_type: str | None = None,
 ) -> PromptSection:
     config_dir = _get_config_dir()
-    os_type = sys.platform
+    # 远端沙箱工作区时由调用方传入 "linux"，避免把宿主机平台（如 Windows）写进
+    # 静态身份段而误导模型选用 PowerShell 语法。
+    os_type = os_type or sys.platform
     shell_env_prompt = build_shell_environment_prompt(language, os_type)
 
     # 沙箱权限提示词仅在 sandbox.enabled=True 时注入; 关闭沙箱时命令可自由访问全盘.
@@ -587,16 +590,19 @@ to specify delivery targets by channel id (e.g. `["feishu", "xiaoyi", "web"]`).
 
 def build_agent_identity_prompt(
     language: str,
+    os_type: str | None = None,
 ) -> str:
     """Build the system prompt for the general (non-code) agent.
 
     Contains only the identity section. Code mode uses its own
     build_code_system_prompt() from code_prompt_builder.py.
+
+    ``os_type`` 非空时覆盖宿主平台判定（远端沙箱工作区传 ``"linux"``）。
     """
     resolved_language = resolve_language(language)
     builder = SystemPromptBuilder(language=resolved_language)
 
-    builder.add_section(_identity_prompt(resolved_language))
+    builder.add_section(_identity_prompt(resolved_language, os_type))
 
     return builder.build()
 
