@@ -804,6 +804,29 @@ test('system plugin bundle uninstall hands over to another installed version', a
   ]);
 });
 
+test('system plugin detail shows not effective instead of the installed version once disabled', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  globalThis.systemPluginActionState.detailCache['target-asset'] = {
+    ...activeHandoverDetail(),
+    installedVersion: '0.0.2', active: false, enabled: false,
+    versionStates: [
+      { version: '0.0.1', status: 'disabled', error: '' },
+      { version: '0.0.2', status: 'disabled', error: '' },
+    ],
+  };
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    assert.equal(
+      host.querySelector('[data-testid="connector-market-system-plugin-detail-not-effective"]')?.textContent,
+      '未生效',
+    );
+    assert.equal(
+      host.querySelector('[data-testid="connector-market-system-plugin-detail-installed"]'),
+      null,
+    );
+  });
+});
+
 for (const language of ['zh', 'en']) {
   test(`system plugin card shows the installing state while install runs (${language})`, async () => {
     await i18next.changeLanguage(language);
