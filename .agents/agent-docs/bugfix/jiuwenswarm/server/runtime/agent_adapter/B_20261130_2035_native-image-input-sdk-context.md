@@ -7,6 +7,7 @@ author_email: liuyu524@huawei.com
 modules:
   - jiuwenswarm/agents/harness/common/prompt
   - jiuwenswarm/agents/harness/common/rails
+  - jiuwenswarm/server/runtime/agent_adapter
 files:
   - jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py
   - jiuwenswarm/agents/harness/common/rails/multimodal_image_rail.py
@@ -91,3 +92,26 @@ Windows、Python 3.12，分别固定候选基线及依赖：
 本次主回归 develop **405 passed**、release **375 passed**。新基线相关的中断输出交接、历史读取、记忆装配和结构化问题测试分别 **449 passed / 7 skipped**、**448 passed / 7 skipped**，合计 **854 / 823 项通过**。跳过项为 Windows 符号链接权限限制一项及已有 init.prompts.ts 路径缺失六项，没有把跳过项计为通过。
 
 测试使用分支锁定 SDK 和可记录最终消息的脚本模型，没有重跑真实 Qwen、原始 Linux 安装包或远端全量 UT。本地证据目录为 `artifacts/issue7295-resume-fix-20261201/`，包含 `real-resume-before`、`final`、`target-integration` 的日志/XML、对照源码指纹及候选提交证明；验证前已合入各自目标分支的最新可见基线。
+
+## 2026-12-01 最新评审建议与复验
+
+最新 !11352 / !11353 评审均为 PASS，没有 Must Fix 或 Should Fix。本轮处理其维护建议：
+
+- NTH-11353-01：在 `user_prompt_builder.py` 模块 docstring 集中定义非空列表、空列表和 `None` 的三态含义，以及两处 RunContext 的读取优先级、缺键时才使用旧 ContextVar 的规则。
+- NTH-11353-02：保持先取 `inputs.run_context`、再取内层桥接值的既有行为；新增三态优先级矩阵和外层仅有其他 metadata 时的桥接回归，没有为风格一致改动当前行为。
+- NTH-11353-03：明确窗口适配器属于进程内资源；仅恢复 interruption checkpoint 不会重建它。受控回归对恢复后的 RunContext 进行 JSON 往返，在全新空模型上下文中断言不读取旧上下文或其他请求的 ContextVar 图片。该用例是缺资源保护，不冒充真实 Worker 重启后的图片恢复验收。中英文用户说明明确图片上下文丢失后需要重新上传；本轮不新增 SDK 图片持久化能力。
+- develop 前次文档索引建议：在本记录 modules 增加实际输入交接所在的 `jiuwenswarm/server/runtime/agent_adapter`，通过文档工具把本记录登记到相应模块章节。
+
+本轮没有改变快照写入、读取或清理的运行逻辑，没有修改接口、依赖、权限或默认配置。新增五个边界项，在同步最新目标 develop `46a48660f7bcc629153db5ae2b5042af7476204d`、release `00df7d4d0556d84b38ae02cb71d4119ab58e7210` 后，主回归分别 **410 / 380 passed**；相关回归含本次上游浏览器分派变更，分别 **464 / 471 passed、各 7 skipped**，合计 **874 / 851 passed、0 failed、各 7 skipped**。源码、依赖声明和测试指纹在每组检查前后核对一致。
+
+远端 develop 上一候选 `f3c04243f99536d4005045859ae3db90591c2754` 的 UT 报告已独立下载核对：报告内 GIT_COMMIT 一致，**31373 passed / 282 skipped / 0 failed / 0 errors**。这属于该提交的全量结果，本轮后续提交的 CI 仍需单独确认。报告摘要、评审原文、本地命令/XML 与实际服务验收保存在 `artifacts/issue7295-final-review-20261201/`。
+
+### 最新源码的真实服务验收
+
+使用新生成的 PNG（独有校验码 `DEC01-R3-08D37149`）与等价 PDF，文件分目录存放。验收客户端先创建隔离 Work 项目并按当前 Web 流程切换至新会话，再执行 `chat.send`：`media_items` 同时包含 image/document，正文仅以 `@路径` 引用 PDF，等待 `chat.processing_status.is_processing=false`。辅助项目与视图绑定仅用于客户端准备，不改变图片载荷或模型路由。模型使用现有 Qwen3.8-Flash 配置，启用原生图片输入，沿真实 Gateway、Front、常驻 Worker 调用模型。
+
+未修复 release 基线 `00df7d4d0` 的首次 provider 请求图片数仍为 0。一个基线运行在后续文件工具中找到了 PNG 并最终给出正确文本，说明只看最终答复会把工具补救误判为原生投递；此处使用首次 provider 请求作为核心负向证据。另一次未绑定会话视图的初步采集仅获得后台最终回复、客户端收流不完整，未计为完整接口验收。
+
+两个 PR 的首次 provider 请求均携带原 PNG，SHA256 为 `9ce4eeccfd6945e3d27ca2b17a69f6354f06e96b9fa9e2609ba27613c1c866f1`；三次主模型请求的图片数均为 `[1, 1, 1]`，最终答复同时包含图片独有校验码和 `上传文档测试专用pdf文档`。实际工具仅搜索并读取 PDF，没有列目录寻找 PNG 或再次读取 PNG。两个会话都收到 `is_processing=false / is_complete=true`，验收时三处图片相关运行源码指纹已记录，并与最终候选核对。
+
+停止 CLI 在基线与两个 PR 的这组 Windows 服务运行中均曾返回 1；未将其返回码记为成功，也未修改生产关闭逻辑。服务退出后独立等待并核对本次拥有的 PID/创建时间、监听端口与 Worker IPC，最终全部释放。验证平台仍为 Windows Python 3.12；原 Linux 日安装包和原始附件没有取得，跨 Worker 重启后的图片自动保留仍属于上述已说明的支持边界。

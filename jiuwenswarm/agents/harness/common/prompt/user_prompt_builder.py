@@ -1,6 +1,22 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 
-"""User prompt helpers for multimodal image attachments."""
+"""User prompt helpers for multimodal image attachments.
+
+The internal RunContext.extra image snapshot has three states: a nonempty
+list supplies the current images; [] explicitly clears images for a new task
+or a non-native route; None lets an interrupt answer inherit the pending
+task's images once Core has restored its interruption context.
+
+Readers inspect inputs.run_context before ctx.extra["run_context"]. The first
+carrier containing the snapshot key wins, including [] and None. Only a key
+absent from both carriers permits the legacy in-process ContextVar fallback.
+
+Inheritance uses an adapter on the same live ModelContext. Window adapters
+are process-local and are not restored by an interruption checkpoint alone.
+If that adapter is missing, inheritance resolves to no images rather than
+using another request's ContextVar; reading the image again requires it to
+be attached again.
+"""
 
 from __future__ import annotations
 
@@ -362,7 +378,7 @@ def _with_multimodal_image_run_context(
 
 
 def multimodal_image_files_for_context(ctx: Any) -> list[dict[str, Any]]:
-    """Read invocation resources on both the outer Agent and inner ReAct call."""
+    """Resolve the first explicit snapshot using the module's image contract."""
     inputs = getattr(ctx, "inputs", None)
     run_context = inputs.get("run_context") if isinstance(inputs, Mapping) else getattr(inputs, "run_context", None)
     callback_extra = getattr(ctx, "extra", None)
