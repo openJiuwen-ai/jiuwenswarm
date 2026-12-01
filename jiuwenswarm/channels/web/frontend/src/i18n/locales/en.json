@@ -6220,7 +6220,17 @@
       "installNetwork": "Failed to download a dependency. Please check your network connection and retry.",
       "installScriptDep": "The CLI install script requires PowerShell. Please enable or restore PowerShell and retry.",
       "cliIncomplete": "The CLI is incomplete or outdated. Please reconnect to retry.",
-      "cliIncompleteNamed": "The CLI is incomplete or outdated. Please run the following command to install or upgrade it, then retry: {{command}}"
+      "cliIncompleteNamed": "The CLI is incomplete or outdated. Please run the following command to install or upgrade it, then retry: {{command}}",
+      "authRejected": "Authentication was rejected. Check that the token is correct and not expired",
+      "credentialsInvalid": "The token was rejected. Re-enter it and retry",
+      "authTimeout": "Authorization failed or did not complete. Reconnect to retry",
+      "httpError": "The server returned HTTP {{status}}. Check the service and retry",
+      "connectTimeout": "Connection timed out. Check that the service is available",
+      "unreachable": "Cannot reach the server. Check the address and network",
+      "commandNotFound": "Startup command \"{{command}}\" was not found. Check the command or PATH",
+      "handshakeFailed": "MCP handshake failed. Check the connector configuration",
+      "invalidConfig": "Invalid connector configuration. Check the address and required fields",
+      "connectFailed": "Connection failed. Check the configuration and retry"
     },
     "card": {
       "connect": "Connect",

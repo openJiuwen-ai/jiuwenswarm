@@ -806,12 +806,48 @@ class TestHandleMcpConnect:
             await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connect_failed"
-        assert payload["code"] == "MCP_UNREACHABLE"
-        assert payload["error"] == "MCP live-connect probe failed"
+        assert payload["code"] == "MCP_CONNECT_TIMEOUT"
+        assert payload["error"] == "Connect timed out; check the server"
         assert "AK-SENTINEL" not in json.dumps(payload)
         assert "SK-SENTINEL" not in json.dumps(payload)
         assert removed == ["github"]   # entry rolled back
         assert len(applied) == 0     # unreachable → no reload
+
+    @pytest.mark.anyio
+    async def test_connect_auth_rejected_wipes_stored_token(self) -> None:
+        """A 401 from the probe surfaces MCP_AUTH_REJECTED and wipes the token."""
+        server = SimpleNamespace()
+
+        class _AM:
+            async def probe_mcp_live_connection(self_inner, name):
+                return False, "auth rejected (HTTP 401)"
+
+        server._agent_manager = _AM()
+        server._mask_sensitive_fields = lambda item: item
+        ws = _FakeWS()
+        request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={"name": "qcc"})
+        fake_entry = {
+            "name": "qcc",
+            "transport": "streamable-http",
+            "url": "https://agent.qcc.com/mcp/company/stream",
+            "headers": {"Authorization": "${QICHACHA_API_KEY}"},
+            "enabled": True,
+            "server_id_scope": "mcp:qcc",
+        }
+        rolled_back = []
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            return_value=fake_entry,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
+            side_effect=lambda n, **kwargs: rolled_back.append((n, kwargs)),
+        ):
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["type"] == "connect_failed"
+        assert payload["code"] == "MCP_AUTH_REJECTED"
+        assert payload["error"] == "Authentication rejected by the server; check the token"
+        assert rolled_back == [("qcc", {"wipe_credentials": True})]
 
     @pytest.mark.anyio
     async def test_connect_remote_reachable_proceeds_to_connected(self) -> None:
@@ -881,15 +917,17 @@ class TestHandleMcpConnect:
             return_value=fake_entry,
         ), patch(
             "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
-            side_effect=lambda n: rolled_back.append(n),
+            side_effect=lambda n, **kwargs: rolled_back.append((n, kwargs)),
         ):
             await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connect_failed"
-        assert payload["code"] == "MCP_UNREACHABLE"
-        assert payload["error"] == "MCP live-connect probe failed"
+        assert payload["code"] == "MCP_COMMAND_NOT_FOUND"
+        assert payload["error"] == "Command 'npx' not found on PATH"
+        assert payload["command"] == "npx"
         assert probed == ["context7"]  # stdio was probed at connect time
-        assert rolled_back == ["context7"]  # entry rolled back
+        # Not an auth rejection → the stored token (if any) is kept.
+        assert rolled_back == [("context7", {"wipe_credentials": False})]
         assert len(applied) == 0
 
     @pytest.mark.anyio
