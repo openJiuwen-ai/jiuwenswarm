@@ -2669,7 +2669,7 @@
       "configured": "Configured Models",
       "free": "Limited-time Free Models",
       "getFreeModels": "Get limited-time free models",
-      "addModel": "Add Custom Model/Model Group",
+      "addModel": "Add Custom Model",
       "errors": {
         "CONVERSATION_BUSY": "Wait for this conversation to finish before changing models.",
         "MODEL_UNAVAILABLE": "This model is unavailable. Choose another model.",
