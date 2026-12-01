@@ -161,6 +161,8 @@ type NormalizedGraph = {
   edges: GraphEdge[];
 };
 
+type VisibleGraph = NormalizedGraph & { byId: Map<string, GraphNode> };
+
 type Transform = {
   x: number;
   y: number;
@@ -760,7 +762,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   const { ref: panelRef, isFullscreen: isGraphFullscreen, toggle: toggleGraphFullscreen } = useFullscreenPanel<HTMLDivElement>();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const graphRef = useRef<NormalizedGraph>({ nodes: [], edges: [] });
-  const visibleRef = useRef<NormalizedGraph>({ nodes: [], edges: [] });
+  const visibleRef = useRef<VisibleGraph>({ nodes: [], edges: [], byId: new Map() });
   const layoutComponentsRef = useRef<ReturnType<typeof computeConnectedComponents>>([]);
   const transformRef = useRef<Transform>({ x: 0, y: 0, scale: 1 });
   const selectedRef = useRef<GraphNode | null>(null);
@@ -900,14 +902,23 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     return () => window.clearInterval(timer);
   }, [buildProgress?.status]);
 
-  const visible = useMemo(() => {
+  const matchedSkillIds = useMemo(() => {
     const text = query.trim().toLowerCase();
-    const previousById = new Map(visibleRef.current.nodes.map((node) => [node.id, node]));
-    const matchedSkillIds = text
-      ? new Set(graph.nodes
-        .filter((node) => isSkillNode(node) && nodeSearchText(node).toLowerCase().includes(text))
-        .map((node) => node.id))
-      : null;
+    if (!text) return null;
+    return new Set(graph.nodes
+      .filter((node) => isSkillNode(node) && nodeSearchText(node).toLowerCase().includes(text))
+      .map((node) => node.id));
+  }, [graph.nodes, query]);
+
+  const listedSkillNodes = useMemo(
+    () => graph.nodes
+      .filter((node) => isSkillNode(node) && (!matchedSkillIds || matchedSkillIds.has(node.id)))
+      .sort((a, b) => b.degree - a.degree),
+    [graph.nodes, matchedSkillIds],
+  );
+
+  const visible = useMemo(() => {
+    const previousById = visibleRef.current.byId;
     const edges = graph.edges.filter((edge) => {
       if (edge.confidence < minConfidence) return false;
       if (!matchedSkillIds) return true;
@@ -947,25 +958,20 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
         target.inDegree += 1;
       }
     });
-    return { nodes, edges };
-  }, [graph, minConfidence, query]);
+    return { nodes, edges, byId: visibleById };
+  }, [graph, minConfidence, matchedSkillIds]);
 
   useEffect(() => {
     visibleRef.current = visible;
     layoutComponentsRef.current = computeConnectedComponents(visible.nodes, visible.edges);
     layoutTicksRemainingRef.current = visible.nodes.length > 0 ? LAYOUT_SETTLE_TICKS : 0;
-    if (selectedRef.current) {
-      const visibleSelected = visible.nodes.find((node) => node.id === selectedRef.current?.id);
-      if (visibleSelected) {
-        selectedRef.current = visibleSelected;
-        setSelectedNode(visibleSelected);
-      } else {
-        selectedRef.current = null;
-        setSelectedNode(null);
-        setDetailDrawerOpen(false);
-      }
+    const selectedId = selectedRef.current?.id;
+    if (selectedId && !visible.byId.has(selectedId) && !listedSkillNodes.some((node) => node.id === selectedId)) {
+      selectedRef.current = null;
+      setSelectedNode(null);
+      setDetailDrawerOpen(false);
     }
-  }, [visible]);
+  }, [listedSkillNodes, visible]);
 
   const fitView = useCallback(() => {
     const canvas = canvasRef.current;
@@ -999,7 +1005,8 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   }, []);
 
   const requestAutoFit = useCallback(() => {
-    if (selectedRef.current) return;
+    const selectedId = selectedRef.current?.id;
+    if (selectedId && visibleRef.current.byId.has(selectedId)) return;
     autoFitCancelledRef.current = false;
     autoFitRequestRef.current += 1;
     setAutoFitRequest(autoFitRequestRef.current);
@@ -1375,7 +1382,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       ctx.translate(transform.x, transform.y);
       ctx.scale(transform.scale, transform.scale);
 
-      const nodeById = new Map(visibleRef.current.nodes.map((node) => [node.id, node]));
+      const nodeById = visibleRef.current.byId;
       const drawableNodeIds = new Set(
         visibleRef.current.nodes
           .filter((node) => {
@@ -1390,7 +1397,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
           .map((node) => node.id),
       );
       const selectedId = selectedRef.current?.id;
-      const focusId = selectedId || hoveredRef.current?.id;
+      const focusId = [selectedId, hoveredRef.current?.id].find((id) => id && nodeById.has(id));
       const relatedNodeIds = new Set<string>();
       if (focusId) {
         visibleRef.current.edges.forEach((edge) => {
@@ -1567,7 +1574,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     if (node && trigger) {
       detailTriggerRef.current = trigger;
     }
-    if (node) {
+    if (node && visibleRef.current.byId.has(node.id)) {
       layoutTicksRemainingRef.current = 0;
       autoFitCancelledRef.current = true;
     }
@@ -1645,6 +1652,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   const buildMetricsText = [tokenUsageText, elapsedText].filter(Boolean).join(' · ');
 
   const detailTasks = selectedNode ? asDetailItems(selectedNode.properties.tasks, t('skills.graph.required')) : [];
+  const visibleSelectedNode = selectedNode ? visible.byId.get(selectedNode.id) : undefined;
   const visibleError = orchestrationEnabled ? error : null;
   const graphIsEmpty = graph.nodes.length === 0;
   const filteredGraphIsEmpty = graph.nodes.length > 0 && visible.nodes.length === 0;
@@ -1804,23 +1812,20 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
             />
           </label>
           <div data-testid="skill-graph-panel-node-list-items" className="skill-graph-panel__node-list-items">
-            {visibleSkillNodes.length === 0 ? (
+            {listedSkillNodes.length === 0 ? (
               <div data-testid="skill-graph-panel-node-list-empty" className="skill-graph-panel__empty">{t('skills.graph.noVisibleSkills')}</div>
             ) : (
-              [...visibleSkillNodes]
-                .sort((a, b) => b.degree - a.degree)
-                .slice(0, 80)
-                .map((node) => (
-                  <button
-                    type="button"
-                    key={node.id}
-                    data-testid="skill-graph-panel-node" data-variant={node.id}
-                    className={selectedNode?.id === node.id ? 'is-active' : ''}
-                    onClick={(event) => selectNode(node, event.currentTarget)}
-                  >
-                    <span>{node.label}</span>
-                  </button>
-                ))
+              listedSkillNodes.map((node) => (
+                <button
+                  type="button"
+                  key={node.id}
+                  data-testid="skill-graph-panel-node" data-variant={node.id}
+                  className={selectedNode?.id === node.id ? 'is-active' : ''}
+                  onClick={(event) => selectNode(node, event.currentTarget)}
+                >
+                  <span>{node.label}</span>
+                </button>
+              ))
             )}
           </div>
         </section>
@@ -1951,8 +1956,8 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
               </button>
             </div>
             <div data-testid="skill-graph-panel-detail-grid" className="skill-graph-panel__detail-grid">
-              <span data-testid="skill-graph-panel-detail-in-degree">{t('skills.graph.inDegree')}<strong>{selectedNode.inDegree}</strong></span>
-              <span data-testid="skill-graph-panel-detail-out-degree">{t('skills.graph.outDegree')}<strong>{selectedNode.outDegree}</strong></span>
+              <span data-testid="skill-graph-panel-detail-in-degree">{t('skills.graph.inDegree')}<strong>{visibleSelectedNode?.inDegree ?? 0}</strong></span>
+              <span data-testid="skill-graph-panel-detail-out-degree">{t('skills.graph.outDegree')}<strong>{visibleSelectedNode?.outDegree ?? 0}</strong></span>
             </div>
             {selectedNode.type === 'skill_pack' && Array.isArray(selectedNode.properties.member_ids) && selectedNode.properties.member_ids.length > 0 && (
               <section data-testid="skill-graph-panel-pack-members" className="skill-graph-panel__pack-members">

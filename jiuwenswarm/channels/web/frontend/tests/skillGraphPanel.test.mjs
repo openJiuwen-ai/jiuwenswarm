@@ -157,7 +157,7 @@ test('a real graph read failure remains visible when orchestration is enabled', 
   }
 });
 
-test('the graph only shows skills with a relationship that matches the current filters', async (t) => {
+test('the skill list includes isolated skills while the canvas shows filtered relationships', async (t) => {
   const app = await setup(t, async () => ({
     success: true,
     orchestration_min_edge_confidence: 0.5,
@@ -179,39 +179,45 @@ test('the graph only shows skills with a relationship that matches the current f
   }
   try {
     await app.render(true);
-    assert.deepEqual(nodeIds(container), ['skill:downstream', 'skill:upstream']);
+    assert.deepEqual(nodeIds(container), ['skill:downstream', 'skill:isolated', 'skill:upstream']);
     assert.equal(select(container, 'skill-graph-panel-stats-skill-count').querySelector('strong').textContent, '2');
     assert.equal(select(container, 'skill-graph-panel-stats-edge-count').querySelector('strong').textContent, '1');
+    await act(async () => container.querySelector('[data-variant="skill:isolated"]').click());
+    assert.equal(select(container, 'skill-graph-panel-detail-title').textContent, 'isolated');
+    assert.ok(select(container, 'skill-graph-panel-related-empty'));
 
     await changeInput(search, 'upstream');
-    assert.deepEqual(nodeIds(container), ['skill:downstream', 'skill:upstream']);
+    assert.deepEqual(nodeIds(container), ['skill:upstream']);
+    assert.equal(select(container, 'skill-graph-panel-stats-skill-count').querySelector('strong').textContent, '2');
+    assert.equal(select(container, 'skill-graph-panel-detail-title'), null);
     await act(async () => container.querySelector('[data-variant="skill:upstream"]').click());
     assert.equal(select(container, 'skill-graph-panel-detail-out-degree').querySelector('strong').textContent, '1');
 
     await changeInput(slider, '0.9');
-    assert.deepEqual(nodeIds(container), []);
+    assert.deepEqual(nodeIds(container), ['skill:upstream']);
     assert.ok(select(container, 'skill-graph-panel-empty-filtered'));
-    assert.equal(select(container, 'skill-graph-panel-detail-title'), null);
+    assert.equal(select(container, 'skill-graph-panel-detail-title').textContent, 'upstream');
+    assert.equal(select(container, 'skill-graph-panel-detail-out-degree').querySelector('strong').textContent, '0');
 
     await changeInput(slider, '0.8');
-    assert.deepEqual(nodeIds(container), ['skill:downstream', 'skill:upstream']);
+    assert.equal(select(container, 'skill-graph-panel-detail-out-degree').querySelector('strong').textContent, '1');
     await changeInput(search, 'isolated');
-    assert.deepEqual(nodeIds(container), []);
+    assert.deepEqual(nodeIds(container), ['skill:isolated']);
     assert.ok(select(container, 'skill-graph-panel-empty-filtered'));
   } finally {
     await app.dispose();
   }
 });
 
-test('a built graph with no relationships shows the filtered empty state', async (t) => {
+test('a graph with no relationships lists every skill and shows an empty canvas', async (t) => {
+  const nodes = Array.from({ length: 81 }, (_, index) => ({ id: `skill:isolated-${index}` }));
   const app = await setup(t, async () => ({
     success: true,
-    graph: { nodes: [{ id: 'skill:isolated' }], edges: [] },
+    graph: { nodes, edges: [] },
   }));
   try {
     await app.render(true);
-    assert.deepEqual(nodeIds(app.container), []);
-    assert.ok(select(app.container, 'skill-graph-panel-node-list-empty'));
+    assert.deepEqual(nodeIds(app.container), nodes.map((node) => node.id).sort());
     assert.ok(select(app.container, 'skill-graph-panel-empty-filtered'));
     assert.equal(select(app.container, 'skill-graph-panel-empty-graph'), null);
   } finally {
