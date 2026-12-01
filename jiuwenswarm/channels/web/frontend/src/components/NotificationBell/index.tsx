@@ -127,7 +127,7 @@ export function NotificationBell() {
 
   const renderItem = (item: NotificationItem) => {
     const SourceIcon = SOURCE_ICONS[item.source] ?? Bell;
-    const artifactCount = Array.isArray(item.artifacts) ? item.artifacts.length : 0;
+    const artifactCount = item.artifact_count ?? 0;
     return (
       <div key={item.nid} className="group/item relative">
         <button

@@ -3,7 +3,7 @@
 """用户通知存储（``user_notification`` 表，完成通知铃铛）。
 
 写入一律 best-effort：失败只记日志，不影响调用方主链路。
-按 (source, session_id, request_id) 幂等——同一趟运行/同一轮会话只发一条。
+按 (source, session_id) 覆盖——同一来源同一会话只保留最新一条。
 保留策略：``NOTIFICATION_RETENTION_DAYS``（默认 7 天），写入时节流触发清理。
 """
 
@@ -26,8 +26,8 @@ _TABLE = "user_notification"
 _DEFAULT_RETENTION_DAYS = 7
 _DEFAULT_LIST_LIMIT = 20
 _MAX_LIST_LIMIT = 50
-# 计数/补账读取窗口：未读数与 since 过滤在此范围内统计（协议无 count，
-# 保留期约束总量，1000 足够覆盖）。
+# 未读计数读取窗口：未读行在此范围内统计（协议无 count，保留期约束
+# 总量，1000 足够覆盖）。
 _COUNT_SCAN_LIMIT = 1000
 # 清理节流：每小时最多扫一次。
 _CLEANUP_THROTTLE_SECONDS = 3600
@@ -68,23 +68,27 @@ def _normalize_utc_iso(value: Any) -> Any:
 
 
 def _row_to_notification(row: dict[str, Any]) -> dict[str, Any]:
-    artifacts = row.get("artifacts")
-    if isinstance(artifacts, str):
-        try:
-            import json
-
-            artifacts = json.loads(artifacts)
-        except Exception:  # noqa: BLE001
-            artifacts = []
-    if not isinstance(artifacts, list):
-        artifacts = []
     out = dict(row)
-    out["artifacts"] = artifacts
     for key in _DT_FIELDS:
         if key in out:
             out[key] = _normalize_utc_iso(out[key])
     out.pop("id", None)
     return out
+
+
+def _row_created_at(row: dict[str, Any]) -> datetime | None:
+    """行 ``created_at`` 解析为 UTC datetime；空值/无法解析返回 None。"""
+    raw = row.get("created_at")
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=dt_timezone.utc)
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except Exception:  # noqa: BLE001
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=dt_timezone.utc)
 
 
 def _cleanup_due(now_ts: float) -> bool:
@@ -108,7 +112,12 @@ async def record_notification(
     job_name: str | None = None,
     artifacts: list[dict[str, Any]] | None = None,
 ) -> None:
-    """落一条通知（幂等：同 (source, session_id, request_id) 已存在则跳过）。"""
+    """落一条通知（幂等）。
+
+    同一来源同一会话只保留最新一条（后覆盖前，旧的删掉、新的顶上）——
+    会话每轮都产生通知时铃铛里只看到最新状态，不堆积历史轮次。
+    cron_run 来源的会话即该趟 cron_*，一 job 多趟＝多会话，天然不叠。
+    """
     uid = str(user_id or "").strip()
     sid = str(session_id or "").strip()
     if not uid or not sid or not str(title or "").strip():
@@ -128,25 +137,24 @@ async def record_notification(
         "run_id": str(run_id or "").strip() or None,
         "job_id": str(job_id or "").strip() or None,
         "job_name": str(job_name or "").strip()[:256] or None,
-        "artifacts": artifacts or [],
+        # 产物只落条数：列表仅展示数量，明细走运行历史接口
+        "artifact_count": len(artifacts or []),
         "read_at": None,
         "created_at": now,
         "updated_at": now,
     }
     try:
         store = await _get_store()
-        if request_id:
-            existing = await store.list(
-                _TABLE,
-                filters={
-                    "source": source,
-                    "session_id": sid,
-                    "request_id": request_id,
-                },
-                limit=1,
-            )
-            if existing:
-                return
+        # 同 (source, session_id) 的旧通知覆盖（删旧→建新，nid 变更前端
+        # 无残留引用，未读态回到"新通知"）。
+        existing = await store.list(
+            _TABLE,
+            filters={"source": source, "session_id": sid},
+            order_by="id DESC",
+            limit=1,
+        )
+        for old in existing:
+            await store.delete(_TABLE, {"nid": old.get("nid")})
         await store.create(_TABLE, record)
     except Exception:  # noqa: BLE001
         logger.warning(
@@ -190,12 +198,12 @@ async def list_notifications(
     """读当前用户的通知（新→旧）。返回 ``{items, unread_count}``。
 
     ``since``（ISO 时间）用于打开页面时补齐关页期间错过的事件：只返回
-    ``created_at > since`` 的条目。``unread_count`` 按读取窗口内的未读计。
+    ``created_at > since`` 的条目（条目按新→旧有序，命中集是其前缀）。
 
-    持久化协议无 count 接口，未读计数与 since 补账只能读行统计：读取
-    窗口取 ``_COUNT_SCAN_LIMIT``（受保留期约束的量级），展示条目再按
-    调用方 ``limit`` 截断——比展示窗口更宽，避免只看最新 50 条导致
-    未读数与补账双双失真。
+    未读数与展示条目分开取：未读数单独按未读行统计（窗口
+    ``_COUNT_SCAN_LIMIT``，受保留期约束的量级），不随展示条目截断——
+    列表外的未读也计入角标；展示条目按调用方 ``limit`` 下沉到存储层
+    读取，不再整读计数窗口。
     """
     uid = str(user_id or "").strip()
     if not uid:
@@ -203,15 +211,26 @@ async def list_notifications(
     limit = min(_MAX_LIST_LIMIT, max(1, int(limit or _DEFAULT_LIST_LIMIT)))
     try:
         store = await _get_store()
-        rows = await store.list(
+        # read_at 为空的等值过滤即"未读行"（DB 侧 IS NULL / 内存侧 == None）
+        unread_rows = await store.list(
             _TABLE,
-            filters={"user_id": uid},
+            filters={"user_id": uid, "read_at": None},
             order_by="id DESC",
             limit=_COUNT_SCAN_LIMIT,
         )
+        unread_count = len(unread_rows)
+        if unread_only:
+            rows = unread_rows[:limit]
+        else:
+            rows = await store.list(
+                _TABLE,
+                filters={"user_id": uid},
+                order_by="id DESC",
+                limit=limit,
+            )
     except Exception:  # noqa: BLE001
         logger.warning("[Notify] list failed user=%s", uid, exc_info=True)
-        rows = []
+        return {"items": [], "unread_count": 0}
     since_iso = str(since or "").strip()
     since_dt: datetime | None = None
     if since_iso:
@@ -221,27 +240,13 @@ async def list_notifications(
                 since_dt = since_dt.replace(tzinfo=dt_timezone.utc)
         except Exception:  # noqa: BLE001
             since_dt = None
-    unread_count = 0
     items: list[dict[str, Any]] = []
     for row in rows:
-        item = _row_to_notification(row)
-        if item.get("read_at") is None:
-            unread_count += 1
-        if unread_only and item.get("read_at") is not None:
-            continue
         if since_dt is not None:
-            created = str(item.get("created_at") or "").strip()
-            try:
-                created_dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
-                if created_dt.tzinfo is None:
-                    created_dt = created_dt.replace(tzinfo=dt_timezone.utc)
-                if created_dt <= since_dt:
-                    continue
-            except Exception:  # noqa: BLE001
-                pass
-        items.append(item)
-        if len(items) >= limit:
-            break
+            created_dt = _row_created_at(row)
+            if created_dt is not None and created_dt <= since_dt:
+                continue
+        items.append(_row_to_notification(row))
     return {"items": items, "unread_count": unread_count}
 
 
@@ -260,17 +265,16 @@ async def mark_read(
     try:
         store = await _get_store()
         if mark_all:
+            # 只取未读行（等值空过滤 = read_at IS NULL），不再整读全量行
             rows = await store.list(
                 _TABLE,
-                filters={"user_id": uid},
+                filters={"user_id": uid, "read_at": None},
                 order_by="id DESC",
                 limit=_CLEANUP_SCAN_LIMIT,
             )
             for row in rows:
-                if row.get("read_at") is not None:
-                    continue
                 await store.update(
-                    _TABLE, {"nid": row.get("nid")}, {"read_at": now, "updated_at": now}
+                    _TABLE, {"nid": row.get("nid"), "user_id": uid}, {"read_at": now, "updated_at": now}
                 )
                 marked += 1
             return marked

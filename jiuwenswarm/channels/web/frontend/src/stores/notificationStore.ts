@@ -4,16 +4,6 @@ import { useChatStore } from './chatStore';
 import { useCronStore } from './cronStore';
 import { clearSessionUnreadDots } from '../features/notifications/unreadDots';
 
-export interface NotificationArtifact {
-  name: string;
-  path?: string | null;
-  download_token?: string | null;
-  download_url?: string | null;
-  size?: number | null;
-  mime_type?: string | null;
-  timestamp?: string | null;
-}
-
 export interface NotificationItem {
   nid: string;
   user_id: string;
@@ -25,7 +15,8 @@ export interface NotificationItem {
   run_id?: string | null;
   job_id?: string | null;
   job_name?: string | null;
-  artifacts?: NotificationArtifact[];
+  /** 产物条数：明细在运行历史（cron_run）侧查询。 */
+  artifact_count?: number | null;
   read_at?: string | null;
   created_at: string;
 }

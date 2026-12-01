@@ -31,13 +31,13 @@ USER_NOTIFICATION_TABLE_DEF = TableDefinition(
         ColumnDefinition("title", "string", length=512, nullable=False),
         # 跳转目标会话（cron 为本趟 cron_* 会话）
         ColumnDefinition("session_id", "string", length=512, nullable=False),
-        # 幂等键：cron 存 run_id；普通会话轮存 request_id
+        # 关联键：cron 存 run_id；普通会话轮存 request_id（排障与跳转定位用）
         ColumnDefinition("request_id", "string", length=128, nullable=True),
         ColumnDefinition("run_id", "string", length=128, nullable=True),
         ColumnDefinition("job_id", "string", length=64, nullable=True),
         ColumnDefinition("job_name", "string", length=256, nullable=True),
-        # 引用运行历史的产物快照（会话轮为空数组）
-        ColumnDefinition("artifacts", "json", nullable=True),
+        # 产物条数：列表只展示数量，明细在运行历史（cron_run）侧查询
+        ColumnDefinition("artifact_count", "integer", nullable=False, default=0),
         ColumnDefinition("read_at", "datetime", nullable=True),
         ColumnDefinition("created_at", "datetime", nullable=False),
         ColumnDefinition("updated_at", "datetime", nullable=False),
@@ -45,8 +45,8 @@ USER_NOTIFICATION_TABLE_DEF = TableDefinition(
     indexes=[
         IndexDefinition(["nid"], unique=True),
         IndexDefinition(["user_id", "id"]),
-        # 同一来源同一轮次只发一条
-        IndexDefinition(["source", "session_id", "request_id"], unique=True),
+        # 同一来源同一会话只保留一条：覆盖式写入（删旧建新）由唯一约束兜底
+        IndexDefinition(["source", "session_id"], unique=True),
     ],
 )
 
