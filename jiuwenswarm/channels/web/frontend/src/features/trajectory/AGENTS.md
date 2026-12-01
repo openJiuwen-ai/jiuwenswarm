@@ -21,6 +21,7 @@ npm run test:trajectory-compaction
 npm run test:trajectory-preview
 npm run test:trajectory-lanes
 npm run test:trajectory-layout
+npm run test:trajectory-replay       # 回放舞台纯函数（时间线/帧投影/播放时钟/详情截取）
 
 npm run lint          # eslint --max-warnings 0
 npm run build         # tsc && vite build
@@ -72,6 +73,7 @@ make check-genai-semconv
 - **`SingleAgentSurface.tsx`** — chat / trajectory 的 tab 边界。chat 子树常驻挂载，trajectory 子树在首次显式请求前不挂载；只有 `agent` 和 `team` 模式暴露它。
 - **`TrajectoryPanel.tsx`** — session 级 transport 宿主，唯一有副作用的大文件。它持有 window state、sequence cache、v2 reducer、subject view cache，订阅 `webClient` 的 `trace.updated` 提示与终态事件（`chat.final` / `chat.error` / `harness.session_finished` 等）触发补拉，管理归档回放模式与 raw OTel inspector。
 - **`TeamTrajectoryWorkspace.tsx`** — team 模式下的成员泳道，复用同一套原生 overview/ledger，`teamTrajectoryLanes.ts` 提供泳道读模型。
+- **`ReplayStage.tsx`** — 只读现代编辑风「协作播放」舞台（Portal 至 `document.body`，100% 复用宿主 `var(--color-*)` / `var(--effect-*)` 语义 token，0 硬编码色值、Chrome 107 兼容，`data-testid="trajectory-replay-*"`），由 `TeamTrajectoryWorkspace` 挂载并只读消费 `TrajectoryPanel` 传入的 `groups`、`subjectSnapshots` 与 `eventRecords`（覆盖实时会话与离线归档，不改变传输逻辑与归档 v3 格式）。顶栏内置「协作图谱 | 时间泳道」分段切换，双视图分别由 `ReplayGraphTheater.tsx`（浅灰微点阵画布、Leader→Specialist 贝塞尔流光拓扑、Bento 卡片与同步底轴）与 `ReplaySwimlaneTheater.tsx`（聚焦泳道、「聚焦协作期」缩放与待编排柔化轨）实现同一 `ReplayStageRendererProps` 契约，配合 `replayIcons.tsx` 极简细线语义图标与右侧成员洞察遥测卡。纯函数边界：`replayTimeline.ts`（构建每成员活动区间、Team 生命周期与任务看板 span）、`replayFrame.ts`（播放头 as-of 纯函数投影，含终态 `error` 吸收与任务流转时刻）、`replayClock.ts`（倍速/拖动/跳过空闲）、`replayInsights.ts`（关键事件书签、单步步进、并发度曲线、步骤进度、实时态势旁白、每成员遥测聚合与协作期窗口检测）、`replayDetail.ts`（按需截取，默认关闭以隐藏提示词与推理正文）。
 
 挂载点在 `src/App.tsx`（`lazy(() => import('./features/trajectory/TrajectoryPanel'))`）；`featureConfig.ts` 是通过 `useSyncExternalStore` 暴露的开关，由实验设置写入。
 
@@ -87,7 +89,7 @@ make check-genai-semconv
 
 ## 本目录的硬约束
 
-**纯函数模块与 React 隔离。** 每个 `test:trajectory-*` 脚本都用 esbuild 把单个模块打成独立 `.mjs` 再跑 `node --test`。给 `trajectoryWindow.ts`、`trajectorySubjects.ts`、`teamTrajectoryLanes.ts`、`trajectory/*.ts` 这类模块引入 React、CSS module 或浏览器 API，会直接打断对应测试脚本。新增可测纯模块时，要在 `package.json` 里补一条同形状的 `test:trajectory-*`。
+**纯函数模块与 React 隔离。** 每个 `test:trajectory-*` 脚本都用 esbuild 把单个模块打成独立 `.mjs` 再跑 `node --test`。给 `trajectoryWindow.ts`、`trajectorySubjects.ts`、`teamTrajectoryLanes.ts`、`replay*.ts`、`trajectory/*.ts` 这类模块引入 React、CSS module 或浏览器 API，会直接打断对应测试脚本。新增可测纯模块时，要在 `package.json` 里补一条同形状的 `test:trajectory-*`。
 
 **DSH 上游拷贝。** `client/`、`primitives/`、`theme/`、`trajectory/` 下多数文件是 DeepSeek Harness commit `99f6f02` 的 MIT 拷贝，映射记录在 `NOTICE.md` 与各目录的 `PROVENANCE.md`。改这些文件时同步更新对应 PROVENANCE 的适配说明；不要新增对上游 workspace 包的构建期或运行期依赖。
 

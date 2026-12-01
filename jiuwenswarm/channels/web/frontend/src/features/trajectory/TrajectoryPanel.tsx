@@ -1941,6 +1941,17 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     projectedCount: laneLayout ? allDisplayedRecords.length : displayedRecords.length,
     rawCount: laneLayout ? allDisplayedRawRecords.length : displayedRawRecords.length,
   });
+  const replayStageSessionKey = replayArchive === null
+    ? `live:${sessionId}`
+    : `archive:${replayArchive.header.session_id}:${replayArchive.header.exported_at}`;
+  const replayStageProps = useMemo(
+    () => ({
+      sessionKey: replayStageSessionKey,
+      snapshots: subjectSnapshots,
+      eventRecords: allDisplayedRecords,
+    }),
+    [allDisplayedRecords, replayStageSessionKey, subjectSnapshots],
+  );
   const teamContent = laneLayout && contentMode !== 'new'
     && contentMode !== 'loading' && contentMode !== 'blocking-error'
     && contentMode !== 'empty'
@@ -1954,6 +1965,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
         selectedSubjectId={laneSelectedId}
         onSelectSubject={selectLane}
         hideToolbar={sharedTimeAxis}
+        replayStage={replayStageProps}
         {...(sharedTimeAxis && scheduledTeamMode && scheduledTeamControlModel !== null
           ? {
             controlTimeline: {

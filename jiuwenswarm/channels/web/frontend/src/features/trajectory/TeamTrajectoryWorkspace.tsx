@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import type { TrajectoryViewState } from './client/TrajectoryExplorer';
 import { trajectoryTranslator, type TrajectoryKey } from './client/i18n';
 import { TrajectoryToolbar } from './client/TrajectoryToolbar';
+import { ReplayStage, type ReplayStageProps } from './ReplayStage';
 import {
   buildTeamMemberLanes,
   type TeamMemberLaneModel,
@@ -97,6 +98,8 @@ export interface TeamTrajectoryWorkspaceProps {
    * trajectory pick and when nothing is selected, so it is not mistaken for
    * "select all". Whole-lane selection is the separate select-all control.
    */
+  /** Read-only playback entry. Absent hides it; the stage reads only these projections. */
+  replayStage?: Pick<ReplayStageProps, 'sessionKey' | 'snapshots' | 'eventRecords'>;
   agentSelection?: {
     isIncluded: (subjectId: string) => boolean;
     onToggle: (subjectId: string) => void;
@@ -273,6 +276,7 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
   toolbarTrailing,
   controlTimeline,
   agentSelection,
+  replayStage,
 }: TeamTrajectoryWorkspaceProps) {
   const { t } = useTranslation();
   const flatLanes = useMemo(() => buildTeamMemberLanes(groups.groups), [groups.groups]);
@@ -815,6 +819,7 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
           />
         </div>
       )}
+      {replayStage === undefined ? null : <ReplayStage active={active} groups={groups.groups} {...replayStage} />}
       <div
         ref={lanesRef}
         className={css.lanes}

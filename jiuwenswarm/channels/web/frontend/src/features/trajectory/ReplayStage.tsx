@@ -1,0 +1,1017 @@
+/**
+ * Read-only Swarm Replay Stage shell (Claude / Apple editorial aesthetic).
+ *
+ * Mounts into `document.body` via portal using strictly JiuwenSwarm host `--color-*` semantic
+ * tokens. Hosts a macOS-style segmented view switcher (`Graph` | `Timeline`), an Apple-style
+ * agent telemetry inspector, live task board with jump-to-transition, and minimalist transport.
+ */
+
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  GitFork,
+  LayoutList,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import {
+  advancePlayhead,
+  INITIAL_REPLAY_CLOCK,
+  pauseReplay,
+  playReplay,
+  REPLAY_SPEEDS,
+  seekPlayhead,
+  setReplaySkipIdle,
+  setReplaySpeed,
+  type ReplayClockState,
+} from './replayClock';
+import { replayMemberIO } from './replayDetail';
+import {
+  clampPlayhead,
+  deriveReplayFrame,
+  REPLAY_FEED_LIMIT,
+  type ReplayFeedItem,
+  type ReplayLaneFrame,
+} from './replayFrame';
+import {
+  deriveReplayMilestones,
+  stepMilestone,
+  summarizeLaneTelemetry,
+  summarizeReplayFrame,
+  type ReplayNarrativeSummary,
+} from './replayInsights';
+import { ActivityGlyph, LaneRoleGlyph, ToolGlyph } from './replayIcons';
+import { ReplayGraphTheater } from './ReplayGraphTheater';
+import { ReplaySwimlaneTheater, type ReplayTranslate } from './ReplaySwimlaneTheater';
+import {
+  buildReplayTimeline,
+  hasReplayTiming,
+  type ReplayActivityKind,
+  type ReplayTimeline,
+} from './replayTimeline';
+import type { OtlpExportTraceServiceRequest } from './shared/otlp';
+import type { TrajectorySubjectGroup } from './trajectorySubjects';
+import type { TrajectorySnapshot } from './trajectory/model';
+import { formatTokenCount } from './trajectory/record';
+import css from './ReplayStage.module.css';
+
+export type ReplayViewMode = 'graph' | 'swimlanes';
+
+export interface ReplayStageProps {
+  sessionKey: string;
+  active?: boolean;
+  groups: readonly TrajectorySubjectGroup[];
+  snapshots: ReadonlyMap<string, TrajectorySnapshot>;
+  eventRecords?: readonly OtlpExportTraceServiceRequest[];
+}
+
+const MAX_FRAME_DELTA_MS = 100;
+const STEP_MS = 5000;
+
+function formatClock(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatDurationCompact(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
+  const totalSec = Math.round(sec);
+  return `${Math.floor(totalSec / 60)}m${totalSec % 60}s`;
+}
+
+function isTextEntryElement(target: HTMLElement | null): boolean {
+  if (target === null) return false;
+  if (target.isContentEditable) return true;
+  if (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return true;
+  if (target.tagName === 'INPUT') {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    return type !== 'checkbox' && type !== 'radio' && type !== 'button' && type !== 'submit' && type !== 'range';
+  }
+  return false;
+}
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+function trapDialogTab(dialog: HTMLElement | null, event: KeyboardEvent): void {
+  if (dialog === null) return;
+  const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    el => el.offsetParent !== null || el.getClientRects().length > 0,
+  );
+  if (focusables.length === 0) {
+    event.preventDefault();
+    dialog.focus({ preventScroll: true });
+    return;
+  }
+  const first = focusables[0] as HTMLElement;
+  const last = focusables[focusables.length - 1] as HTMLElement;
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (event.shiftKey) {
+    if (active === null || active === first || !dialog.contains(active)) {
+      event.preventDefault();
+      last.focus({ preventScroll: true });
+    }
+  } else if (active === null || active === last || !dialog.contains(active)) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  }
+}
+
+function isSpaceInteractiveElement(target: HTMLElement | null): boolean {
+  if (target === null) return false;
+  if (
+    target.tagName === 'BUTTON' ||
+    target.tagName === 'A' ||
+    target.tagName === 'SUMMARY' ||
+    target.tagName === 'INPUT'
+  ) {
+    return true;
+  }
+  const role = target.getAttribute('role');
+  return role === 'button' || role === 'tab' || role === 'checkbox' || role === 'switch';
+}
+
+function activityLabel(t: ReplayTranslate, kind: ReplayActivityKind, toolName: string | undefined): string {
+  if (kind === 'tool') {
+    return toolName === undefined
+      ? t('trajectory.replay.activity.toolUnnamed')
+      : t('trajectory.replay.activity.tool', { tool: toolName });
+  }
+  return t(`trajectory.replay.activity.${kind}`);
+}
+
+function narrativeText(t: ReplayTranslate, summary: ReplayNarrativeSummary): string {
+  if (summary.kind === 'parallel') {
+    return t('trajectory.replay.narrative.parallel', { count: summary.activeCount });
+  }
+  if (summary.kind === 'tool') {
+    return summary.toolName === undefined
+      ? t('trajectory.replay.narrative.toolUnnamed', { agent: summary.primaryLabel ?? '' })
+      : t('trajectory.replay.narrative.tool', { agent: summary.primaryLabel ?? '', tool: summary.toolName });
+  }
+  if (summary.kind === 'thinking') {
+    return t('trajectory.replay.narrative.thinking', { agent: summary.primaryLabel ?? '' });
+  }
+  if (summary.kind === 'error') {
+    return t('trajectory.replay.narrative.error', { agent: summary.primaryLabel ?? '' });
+  }
+  if (summary.kind === 'completed') {
+    return t('trajectory.replay.narrative.completed');
+  }
+  return t('trajectory.replay.narrative.idle');
+}
+
+function laneToneOf(lane: ReplayLaneFrame): 'error' | 'tool' | 'thinking' | 'completed' | 'idle' {
+  if (lane.state === 'error') return 'error';
+  if (lane.current?.kind === 'tool') return 'tool';
+  if (lane.state === 'running') return 'thinking';
+  if (lane.state === 'completed') return 'completed';
+  return 'idle';
+}
+
+interface ReplayTheaterDialogProps {
+  timeline: ReplayTimeline;
+  snapshots: ReadonlyMap<string, TrajectorySnapshot>;
+  onClose: () => void;
+}
+
+function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDialogProps) {
+  const { t } = useTranslation();
+  const translate: ReplayTranslate = useCallback((key, options) => t(key, options), [t]);
+  const [clock, setClock] = useState<ReplayClockState>(INITIAL_REPLAY_CLOCK);
+  const [viewMode, setViewMode] = useState<ReplayViewMode>('graph');
+  const [showDetails, setShowDetails] = useState(false);
+  const [ioOpen, setIoOpen] = useState(false);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
+  const [feedOnlySelected, setFeedOnlySelected] = useState(false);
+
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+
+  // Move focus into the modal dialog on open and restore prior focus on close.
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      previous?.focus({ preventScroll: true });
+    };
+  }, []);
+
+  const milestones = useMemo(() => deriveReplayMilestones(timeline), [timeline]);
+  const frame = useMemo(() => deriveReplayFrame(timeline, clock.playheadMs), [clock.playheadMs, timeline]);
+  const narrative = useMemo(() => narrativeText(translate, summarizeReplayFrame(frame)), [frame, translate]);
+
+  const memberLabelByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const lane of timeline.lanes) map.set(lane.memberKey, lane.label);
+    return map;
+  }, [timeline.lanes]);
+
+  const subjectIdByMemberKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const lane of timeline.lanes) map.set(lane.memberKey, lane.subjectId);
+    return map;
+  }, [timeline.lanes]);
+
+  // Resolve inspected agent: pinned selection, or automatically follow the primary running/leader agent.
+  const inspectedLane = useMemo(() => {
+    if (selectedSubjectId !== null) {
+      const pinned = frame.lanes.find(lane => lane.subjectId === selectedSubjectId);
+      if (pinned !== undefined) return pinned;
+    }
+    return (
+      frame.lanes.find(lane => lane.state === 'running' && lane.kind !== 'team_leader') ??
+      frame.lanes.find(lane => lane.state === 'running') ??
+      frame.lanes[0] ??
+      null
+    );
+  }, [frame.lanes, selectedSubjectId]);
+
+  const inspectedTelemetry = useMemo(
+    () => (inspectedLane === null ? null : summarizeLaneTelemetry(timeline, frame, inspectedLane.subjectId)),
+    [frame, inspectedLane, timeline],
+  );
+
+  const inspectedTimelineLane = useMemo(
+    () => (inspectedLane === null ? undefined : timeline.lanes.find(lane => lane.subjectId === inspectedLane.subjectId)),
+    [inspectedLane, timeline.lanes],
+  );
+
+  // Privacy-by-default (D-05): only read snapshot I/O text when the user explicitly opens the drawer.
+  const inspectedIO = useMemo(() => {
+    if (!ioOpen || inspectedLane === null) return null;
+    return replayMemberIO(
+      snapshots.get(inspectedLane.subjectId),
+      inspectedTimelineLane,
+      frame.playheadMs,
+      focusedRecordId,
+    );
+  }, [focusedRecordId, frame.playheadMs, inspectedLane, inspectedTimelineLane, ioOpen, snapshots]);
+
+  const visibleFeed = useMemo<ReplayFeedItem[]>(() => {
+    if (!feedOnlySelected || selectedSubjectId === null) return frame.feed;
+    const lane = timeline.lanes.find(item => item.subjectId === selectedSubjectId);
+    if (lane === undefined) return [];
+    const items: ReplayFeedItem[] = [];
+    for (let index = lane.activities.length - 1; index >= 0 && items.length < REPLAY_FEED_LIMIT; index -= 1) {
+      const activity = lane.activities[index];
+      if (activity === undefined || activity.startMs > frame.playheadMs) continue;
+      items.push({
+        subjectId: lane.subjectId,
+        label: lane.label,
+        recordId: activity.recordId,
+        kind: activity.kind,
+        status: activity.status,
+        startMs: activity.startMs,
+        endMs: activity.endMs,
+        ...(activity.toolName === undefined ? {} : { toolName: activity.toolName }),
+      });
+    }
+    return items;
+  }, [feedOnlySelected, frame.feed, frame.playheadMs, selectedSubjectId, timeline.lanes]);
+
+  useEffect(() => {
+    if (selectedSubjectId === null) setFeedOnlySelected(false);
+  }, [selectedSubjectId]);
+
+  // Clear stale selection if live retention removes the pinned lane.
+  useEffect(() => {
+    if (selectedSubjectId !== null && !timeline.lanes.some(lane => lane.subjectId === selectedSubjectId)) {
+      setSelectedSubjectId(null);
+      setFocusedRecordId(null);
+    }
+  }, [selectedSubjectId, timeline.lanes]);
+
+  // Keep clock.playheadMs clamped if live window shrinks totalMs.
+  useEffect(() => {
+    setClock(current => (
+      current.playheadMs > timeline.totalMs
+        ? seekPlayhead(current, timeline.totalMs, timeline.totalMs)
+        : current
+    ));
+  }, [timeline.totalMs]);
+
+  const selectSubject = useCallback((subjectId: string | null) => {
+    setSelectedSubjectId(subjectId);
+    setFocusedRecordId(null);
+  }, []);
+
+  useEffect(() => {
+    if (!clock.playing) return undefined;
+    let rafId = 0;
+    let lastWall = performance.now();
+    const tick = (now: number) => {
+      const delta = Math.min(MAX_FRAME_DELTA_MS, Math.max(0, now - lastWall));
+      lastWall = now;
+      setClock(current => advancePlayhead(current, delta, timelineRef.current));
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [clock.playing]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) setClock(current => pauseReplay(current));
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const seekTo = useCallback((targetMs: number) => {
+    setFocusedRecordId(null);
+    setClock(current => seekPlayhead(current, targetMs, timelineRef.current.totalMs));
+  }, []);
+
+  const jumpMilestone = useCallback((direction: 'prev' | 'next') => {
+    setFocusedRecordId(null);
+    setClock(current => {
+      const clamped = clampPlayhead(current.playheadMs, timelineRef.current.totalMs);
+      const target = stepMilestone(milestones, clamped, direction);
+      return target === null ? current : seekPlayhead(current, target, timelineRef.current.totalMs);
+    });
+  }, [milestones]);
+
+  const togglePlay = useCallback(() => {
+    setFocusedRecordId(null);
+    setClock(current => (current.playing ? pauseReplay(current) : playReplay(current, timelineRef.current.totalMs)));
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+      if (event.key === 'Tab') {
+        trapDialogTab(dialogRef.current, event);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isTextEntryElement(target)) return;
+      if (event.code === 'Space') {
+        if (isSpaceInteractiveElement(target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        togglePlay();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        event.stopPropagation();
+        setFocusedRecordId(null);
+        setClock(current => {
+          const clamped = clampPlayhead(current.playheadMs, timelineRef.current.totalMs);
+          return seekPlayhead(current, clamped - STEP_MS, timelineRef.current.totalMs);
+        });
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        event.stopPropagation();
+        setFocusedRecordId(null);
+        setClock(current => {
+          const clamped = clampPlayhead(current.playheadMs, timelineRef.current.totalMs);
+          return seekPlayhead(current, clamped + STEP_MS, timelineRef.current.totalMs);
+        });
+      } else if (event.key === '[') {
+        event.preventDefault();
+        event.stopPropagation();
+        jumpMilestone('prev');
+      } else if (event.key === ']') {
+        event.preventDefault();
+        event.stopPropagation();
+        jumpMilestone('next');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [jumpMilestone, onClose, togglePlay]);
+
+  const atEnd = timeline.totalMs > 0 && frame.playheadMs >= timeline.totalMs;
+  const hasPrevMilestone = stepMilestone(milestones, frame.playheadMs, 'prev') !== null;
+  const hasNextMilestone = stepMilestone(milestones, frame.playheadMs, 'next') !== null;
+
+  const activityText = useCallback(
+    (kind: ReplayActivityKind, toolName: string | undefined) => activityLabel(translate, kind, toolName),
+    [translate],
+  );
+
+  const rendererProps = {
+    timeline,
+    frame,
+    milestones,
+    snapshots,
+    skipIdle: clock.skipIdle,
+    showDetails,
+    selectedSubjectId,
+    onSelectSubject: selectSubject,
+    onSeek: seekTo,
+    formatClock,
+    activityText,
+    t: translate,
+  };
+
+  return createPortal(
+    <div
+      className={css.backdrop}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('trajectory.replay.title')}
+      onMouseDown={event => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section ref={dialogRef} tabIndex={-1} className={css.window} data-testid="trajectory-replay-stage">
+        {/* Apple / Claude 3-zone editorial top bar */}
+        <header className={css.header}>
+          <div className={css.headerLeft}>
+            <div className={css.titleCluster}>
+              <span className={css.statusPulse} data-playing={clock.playing ? 'true' : 'false'} aria-hidden="true" />
+              <h2 className={css.title}>{t('trajectory.replay.title')}</h2>
+              <span className={css.readOnlyTag}>{t('trajectory.replay.readOnly')}</span>
+            </div>
+            <div className={css.narrativeLine} data-testid="trajectory-replay-narrative">
+              <span className={css.narrativeClock}>{formatClock(frame.playheadMs)}</span>
+              <span className={css.narrativeText}>{narrative}</span>
+            </div>
+          </div>
+
+          {/* Center macOS-style segmented view switcher */}
+          <div className={css.viewSegment} role="tablist" aria-label={t('trajectory.replay.viewSwitch')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'graph'}
+              className={css.viewSegmentBtn}
+              data-active={viewMode === 'graph' ? 'true' : 'false'}
+              onClick={() => setViewMode('graph')}
+              data-testid="trajectory-replay-view-graph"
+            >
+              <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t('trajectory.replay.viewGraph')}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'swimlanes'}
+              className={css.viewSegmentBtn}
+              data-active={viewMode === 'swimlanes' ? 'true' : 'false'}
+              onClick={() => setViewMode('swimlanes')}
+              data-testid="trajectory-replay-view-swimlanes"
+            >
+              <LayoutList size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{t('trajectory.replay.viewSwimlanes')}</span>
+            </button>
+          </div>
+
+          <div className={css.headerRight}>
+            <dl className={css.kpiRow}>
+              <div className={css.kpiItem}>
+                <dt>
+                  <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t('trajectory.replay.elapsed')}</span>
+                </dt>
+                <dd data-testid="trajectory-replay-clock">
+                  {formatClock(frame.playheadMs)}
+                  <span className={css.kpiMuted}> / {formatClock(timeline.totalMs)}</span>
+                </dd>
+              </div>
+              <span className={css.kpiDivider} aria-hidden="true" />
+              <div className={css.kpiItem} data-active={frame.activeLaneCount > 0 ? 'true' : 'false'}>
+                <dt>
+                  <Users size={11} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t('trajectory.replay.activeLanes')}</span>
+                </dt>
+                <dd>
+                  {frame.activeLaneCount}
+                  <span className={css.kpiMuted}> / {frame.lanes.length}</span>
+                </dd>
+              </div>
+              <span className={css.kpiDivider} aria-hidden="true" />
+              <div className={css.kpiItem}>
+                <dt>
+                  <Zap size={11} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t('trajectory.replay.tokens')}</span>
+                </dt>
+                <dd data-testid="trajectory-replay-tokens">
+                  {frame.tokensKnown ? formatTokenCount(frame.totalTokens) : t('trajectory.replay.tokensUnknown')}
+                </dd>
+              </div>
+              <span className={css.kpiDivider} aria-hidden="true" />
+              <div className={css.kpiItem}>
+                <dt>
+                  <CheckCircle2 size={11} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t('trajectory.replay.completedActions')}</span>
+                </dt>
+                <dd>{frame.completedActionCount}</dd>
+              </div>
+            </dl>
+
+            <button
+              type="button"
+              className={css.closeButton}
+              onClick={onClose}
+              aria-label={t('trajectory.replay.close')}
+              title={t('trajectory.replay.close')}
+              data-testid="trajectory-replay-close"
+            >
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Main workspace: Graph or Swimlane stage + rich editorial right inspector */}
+        <div className={css.workspace}>
+          {viewMode === 'graph' ? (
+            <ReplayGraphTheater {...rendererProps} />
+          ) : (
+            <ReplaySwimlaneTheater {...rendererProps} />
+          )}
+
+          <aside className={css.inspector}>
+            {/* Section 1: Agent Telemetry Insight Card */}
+            {inspectedLane !== null && inspectedTelemetry !== null ? (
+              <div className={css.inspectorSection} data-testid="trajectory-replay-insight">
+                <div className={css.sectionHeader}>
+                  <h3 className={css.sectionTitle}>
+                    {selectedSubjectId === null
+                      ? t('trajectory.replay.insightAutoFocus')
+                      : t('trajectory.replay.insightTitle')}
+                  </h3>
+                  {selectedSubjectId !== null ? (
+                    <button
+                      type="button"
+                      className={css.sectionActionBtn}
+                      onClick={() => selectSubject(null)}
+                    >
+                      {t('trajectory.replay.insightUnpin')}
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className={css.insightCard} data-tone={laneToneOf(inspectedLane)}>
+                  <div className={css.insightHead}>
+                    <span
+                      className={css.insightAvatar}
+                      data-role={inspectedLane.kind === 'team_leader' ? 'leader' : 'member'}
+                      data-tone={laneToneOf(inspectedLane)}
+                    >
+                      <LaneRoleGlyph kind={inspectedLane.kind} state={inspectedLane.state} size={14} />
+                    </span>
+                    <span className={css.insightName} title={inspectedLane.label}>{inspectedLane.label}</span>
+                    <span className={css.laneStatusPill} data-tone={laneToneOf(inspectedLane)}>
+                      {t(`trajectory.replay.state.${inspectedLane.state}`)}
+                    </span>
+                  </div>
+
+                  <div className={css.insightGrid}>
+                    <div className={css.insightStat}>
+                      <span className={css.insightStatLabel}>{t('trajectory.replay.insightActiveTime')}</span>
+                      <strong className={css.insightStatVal}>
+                        {formatDurationCompact(inspectedTelemetry.activeDurationMs)}
+                      </strong>
+                    </div>
+                    <div className={css.insightStat}>
+                      <span className={css.insightStatLabel}>{t('trajectory.replay.insightTokenShare')}</span>
+                      <strong className={css.insightStatVal}>
+                        {inspectedLane.tokens > 0
+                          ? `${Math.round(inspectedTelemetry.tokenShare * 100)}%`
+                          : '—'}
+                      </strong>
+                    </div>
+                    <div className={css.insightStat}>
+                      <span className={css.insightStatLabel}>{t('trajectory.replay.insightSteps')}</span>
+                      <strong className={css.insightStatVal}>
+                        {inspectedTelemetry.thinkingCount} / {inspectedTelemetry.toolCount}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {inspectedTelemetry.recentTools.length > 0 ? (
+                    <div className={css.insightTools}>
+                      <span className={css.insightToolsLabel}>{t('trajectory.replay.insightRecentTools')}</span>
+                      <div className={css.insightToolPills}>
+                        {inspectedTelemetry.recentTools.map(tool => (
+                          <span key={tool} className={css.insightToolChip}>
+                            <ToolGlyph toolName={tool} size={11} />
+                            <span>{tool}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Collapsible opt-in Member Input / Output drawer (default collapsed per D-05) */}
+                  <div className={css.ioDrawerWrap}>
+                    <button
+                      type="button"
+                      className={css.ioToggleBar}
+                      aria-expanded={ioOpen}
+                      onClick={() => setIoOpen(current => !current)}
+                      data-testid="trajectory-replay-io-toggle"
+                    >
+                      <span className={css.ioToggleLead}>
+                        {ioOpen
+                          ? <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
+                          : <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />}
+                        <span>{t('trajectory.replay.ioToggle')}</span>
+                      </span>
+                      <span className={css.ioToggleHint}>
+                        {ioOpen ? t('trajectory.replay.ioCollapse') : t('trajectory.replay.ioExpand')}
+                      </span>
+                    </button>
+
+                    {ioOpen && inspectedIO !== null ? (() => {
+                      const stepInput = inspectedIO.latestStep?.kind === 'tool' && inspectedIO.latestStep.input !== undefined
+                        ? inspectedIO.latestStep
+                        : null;
+                      const primaryInput = stepInput ?? inspectedIO.latestInput;
+                      const primaryOutput = inspectedIO.latestOutput;
+                      const thinkingText = inspectedIO.latestStep?.thinking;
+                      const isPending = inspectedIO.latestStep?.pending === true && primaryOutput === null;
+                      const hasAnything = primaryInput !== null || primaryOutput !== null || thinkingText !== undefined || isPending;
+
+                      return (
+                        <div className={css.ioPanel} data-testid="trajectory-replay-io-panel">
+                          {!hasAnything ? (
+                            <p className={css.ioEmpty}>{t('trajectory.replay.ioEmpty')}</p>
+                          ) : (
+                            <>
+                              {primaryInput !== null && primaryInput.input !== undefined ? (
+                                <div className={css.ioBlock} data-kind="input">
+                                  <div className={css.ioBlockHead}>
+                                    <span className={css.ioBlockTag}>
+                                      <ArrowDownLeft size={11} strokeWidth={1.9} aria-hidden="true" />
+                                      <span>
+                                        {primaryInput.kind === 'tool' && primaryInput.toolName !== undefined
+                                          ? t('trajectory.replay.ioToolInput', { tool: primaryInput.toolName })
+                                          : t('trajectory.replay.ioInput')}
+                                      </span>
+                                    </span>
+                                    <span className={css.ioBlockTime}>{formatClock(primaryInput.timeMs)}</span>
+                                  </div>
+                                  <pre className={css.ioPre}>{primaryInput.input}</pre>
+                                </div>
+                              ) : null}
+
+                              {primaryOutput !== null && primaryOutput.output !== undefined ? (
+                                <div className={css.ioBlock} data-kind="output">
+                                  <div className={css.ioBlockHead}>
+                                    <span className={css.ioBlockTag}>
+                                      <ArrowUpRight size={11} strokeWidth={1.9} aria-hidden="true" />
+                                      <span>
+                                        {primaryOutput.kind === 'tool' && primaryOutput.toolName !== undefined
+                                          ? t('trajectory.replay.ioToolOutput', { tool: primaryOutput.toolName })
+                                          : t('trajectory.replay.ioOutput')}
+                                      </span>
+                                    </span>
+                                    <span className={css.ioBlockTime}>{formatClock(primaryOutput.timeMs)}</span>
+                                  </div>
+                                  <pre className={css.ioPre}>{primaryOutput.output}</pre>
+                                </div>
+                              ) : isPending ? (
+                                <div className={css.ioBlock} data-kind="pending">
+                                  <span className={css.ioPendingText}>{t('trajectory.replay.ioPending')}</span>
+                                </div>
+                              ) : null}
+
+                              {thinkingText !== undefined ? (
+                                <details className={css.ioThinkingDetails}>
+                                  <summary className={css.ioThinkingSummary}>
+                                    <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
+                                    <span>{t('trajectory.replay.ioThinking')}</span>
+                                  </summary>
+                                  <pre className={css.ioPre}>{thinkingText}</pre>
+                                </details>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })() : null}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Section 2: Task Board with click-to-jump */}
+            {timeline.tasks.length > 0 ? (
+              <div className={css.inspectorSection} data-testid="trajectory-replay-tasks">
+                <div className={css.sectionHeader}>
+                  <h3 className={css.sectionTitle}>{t('trajectory.replay.tasks')}</h3>
+                  <span className={css.sectionMeta}>
+                    {frame.tasks.filter(task => task.status === 'completed').length} / {timeline.tasks.length}
+                  </span>
+                </div>
+                {frame.tasks.length === 0 ? (
+                  <p className={css.emptyHint}>{t('trajectory.replay.tasksEmpty')}</p>
+                ) : (
+                  <ul className={css.taskList}>
+                    {frame.tasks.map(task => {
+                      const assigneeName = task.assignee === undefined
+                        ? undefined
+                        : (memberLabelByKey.get(task.assignee) ?? task.assignee);
+                      const assigneeSubjectId = task.assignee === undefined
+                        ? undefined
+                        : subjectIdByMemberKey.get(task.assignee);
+                      return (
+                        <li key={task.taskId}>
+                          <button
+                            type="button"
+                            className={css.taskRow}
+                            data-status={task.status}
+                            data-changed={task.justChanged ? 'true' : 'false'}
+                            onClick={() => {
+                              if (assigneeSubjectId !== undefined) selectSubject(assigneeSubjectId);
+                              seekTo(task.lastChangeMs);
+                            }}
+                          >
+                            <span className={css.taskStatusDot} aria-hidden="true" />
+                            <div className={css.taskBody}>
+                              <span className={css.taskId} title={task.taskId}>{task.taskId}</span>
+                              {assigneeName === undefined ? null : (
+                                <span className={css.taskAssignee} title={assigneeName}>{assigneeName}</span>
+                              )}
+                            </div>
+                            <span className={css.taskPill}>
+                              {t(`trajectory.replay.taskStatus.${task.status}`)}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            ) : null}
+
+            {/* Section 3: Recent Event Feed with semantic icons & optional agent filter */}
+            <div className={`${css.inspectorSection} ${css.feedSection}`}>
+              <div className={css.sectionHeader}>
+                <h3 className={css.sectionTitle}>{t('trajectory.replay.feed')}</h3>
+                {selectedSubjectId !== null ? (
+                  <button
+                    type="button"
+                    className={css.sectionActionBtn}
+                    onClick={() => setFeedOnlySelected(current => !current)}
+                  >
+                    {feedOnlySelected
+                      ? t('trajectory.replay.feedFilterAll')
+                      : t('trajectory.replay.feedFilterSelected')}
+                  </button>
+                ) : (
+                  <span className={css.sectionMeta}>{t('trajectory.replay.feedJumpHint')}</span>
+                )}
+              </div>
+              {visibleFeed.length === 0 ? (
+                <p className={css.emptyHint}>{t('trajectory.replay.feedEmpty')}</p>
+              ) : (
+                <ol className={css.feedList}>
+                  {visibleFeed.map((item, idx) => (
+                    <li key={`${item.subjectId}\u0000${item.recordId}`}>
+                      <button
+                        type="button"
+                        className={css.feedRow}
+                        data-status={item.status}
+                        data-kind={item.kind}
+                        data-latest={idx === 0 ? 'true' : 'false'}
+                        data-selected={selectedSubjectId === item.subjectId ? 'true' : 'false'}
+                        onClick={() => {
+                          setSelectedSubjectId(item.subjectId);
+                          setClock(current => pauseReplay(seekPlayhead(current, item.startMs, timelineRef.current.totalMs)));
+                          setFocusedRecordId(item.recordId);
+                        }}
+                      >
+                        <span className={css.feedBadge} aria-hidden="true">
+                          <ActivityGlyph kind={item.kind} toolName={item.toolName} status={item.status} size={12} />
+                        </span>
+                        <div className={css.feedContent}>
+                          <div className={css.feedTopLine}>
+                            <span className={css.feedAgent} title={item.label}>{item.label}</span>
+                            <span className={css.feedTime}>{formatClock(item.startMs)}</span>
+                          </div>
+                          <div className={css.feedAction}>
+                            {item.kind === 'tool' && item.toolName !== undefined ? (
+                              <code className={css.toolCode}>{item.toolName}</code>
+                            ) : (
+                              activityText(item.kind, item.toolName)
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </aside>
+        </div>
+
+        {/* Clean editorial transport footer */}
+        <footer className={css.transportBar}>
+          <div className={css.transportGroup}>
+            <button
+              type="button"
+              className={css.iconBtn}
+              onClick={() => jumpMilestone('prev')}
+              disabled={!hasPrevMilestone}
+              title={t('trajectory.replay.prevMilestone')}
+              aria-label={t('trajectory.replay.prevMilestone')}
+              data-testid="trajectory-replay-prev-milestone"
+            >
+              <SkipBack size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={css.iconBtn}
+              onClick={() => seekTo(frame.playheadMs - STEP_MS)}
+              title={t('trajectory.replay.stepBack')}
+              aria-label={t('trajectory.replay.stepBack')}
+            >
+              <ChevronLeft size={15} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={css.playBtn}
+              onClick={togglePlay}
+              data-testid="trajectory-replay-play"
+            >
+              {clock.playing
+                ? <Pause size={14} strokeWidth={2} aria-hidden="true" />
+                : atEnd
+                  ? <RotateCcw size={14} strokeWidth={2} aria-hidden="true" />
+                  : <Play size={14} strokeWidth={2} aria-hidden="true" />}
+              <span>
+                {clock.playing
+                  ? t('trajectory.replay.pause')
+                  : atEnd
+                    ? t('trajectory.replay.restart')
+                    : t('trajectory.replay.play')}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={css.iconBtn}
+              onClick={() => seekTo(frame.playheadMs + STEP_MS)}
+              title={t('trajectory.replay.stepForward')}
+              aria-label={t('trajectory.replay.stepForward')}
+            >
+              <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={css.iconBtn}
+              onClick={() => jumpMilestone('next')}
+              disabled={!hasNextMilestone}
+              title={t('trajectory.replay.nextMilestone')}
+              aria-label={t('trajectory.replay.nextMilestone')}
+              data-testid="trajectory-replay-next-milestone"
+            >
+              <SkipForward size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className={css.segmentedSpeeds} role="group" aria-label={t('trajectory.replay.speed')}>
+            {REPLAY_SPEEDS.map(speed => (
+              <button
+                key={speed}
+                type="button"
+                className={css.speedOption}
+                aria-pressed={clock.speed === speed}
+                data-selected={clock.speed === speed ? 'true' : 'false'}
+                onClick={() => setClock(current => setReplaySpeed(current, speed))}
+                data-testid={`trajectory-replay-speed-${speed}`}
+              >
+                {speed}×
+              </button>
+            ))}
+          </div>
+
+          <div className={css.togglesGroup}>
+            <label className={css.toggleItem}>
+              <input
+                type="checkbox"
+                checked={clock.skipIdle}
+                onChange={event => setClock(current => setReplaySkipIdle(current, event.target.checked))}
+                data-testid="trajectory-replay-skip-idle"
+              />
+              <span>{t('trajectory.replay.skipIdle')}</span>
+            </label>
+            <label className={css.toggleItem}>
+              <input
+                type="checkbox"
+                checked={showDetails}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setShowDetails(checked);
+                  setIoOpen(checked);
+                }}
+                data-testid="trajectory-replay-details"
+              />
+              <span>{t('trajectory.replay.showDetails')}</span>
+            </label>
+          </div>
+
+          <div className={css.legendRow} aria-hidden="true">
+            <span className={css.legendChip} data-tone="thinking"><i />{t('trajectory.replay.legend.thinking')}</span>
+            <span className={css.legendChip} data-tone="tool"><i />{t('trajectory.replay.legend.tool')}</span>
+            <span className={css.legendChip} data-tone="error"><i />{t('trajectory.replay.legend.error')}</span>
+            <span className={css.legendChip} data-tone="idle"><i />{t('trajectory.replay.legend.idleGap')}</span>
+          </div>
+          <span className={css.shortcutHint}>{t('trajectory.replay.shortcuts')}</span>
+        </footer>
+      </section>
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * Entry trigger mounted in `TeamTrajectoryWorkspace`. Renders a compact button in the host bar
+ * and opens the full-viewport editorial replay dialog on click.
+ */
+export const ReplayStage = memo(function ReplayStage({
+  sessionKey,
+  active = true,
+  groups,
+  snapshots,
+  eventRecords,
+}: ReplayStageProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+
+  const canPlay = useMemo(
+    () => groups.length > 0 && hasReplayTiming(groups, snapshots),
+    [groups, snapshots],
+  );
+
+  // Only build the full sorted timeline when the modal dialog is actually open.
+  const timeline = useMemo(
+    () => (open && active && canPlay ? buildReplayTimeline(groups, snapshots, { eventRecords }) : null),
+    [active, canPlay, eventRecords, groups, open, snapshots],
+  );
+
+  // Close and drop dialog state whenever the host switches session/archive, deactivates, or loses timing.
+  useEffect(() => {
+    setOpen(false);
+  }, [sessionKey]);
+
+  useEffect(() => {
+    if (!canPlay || !active) setOpen(false);
+  }, [active, canPlay]);
+
+  const handleClose = useCallback(() => setOpen(false), []);
+
+  return (
+    <div className={css.entryBar} data-testid="trajectory-replay-entry">
+      <button
+        type="button"
+        className={css.openButton}
+        disabled={!canPlay}
+        title={canPlay ? t('trajectory.replay.openTitle') : t('trajectory.replay.unavailable')}
+        onClick={() => setOpen(true)}
+        data-testid="trajectory-replay-open"
+      >
+        <Play size={13} strokeWidth={2} aria-hidden="true" />
+        <span>{t('trajectory.replay.open')}</span>
+      </button>
+
+      {open && timeline !== null && timeline.hasTiming && timeline.lanes.length > 0 ? (
+        <ReplayTheaterDialog
+          key={sessionKey}
+          timeline={timeline}
+          snapshots={snapshots}
+          onClose={handleClose}
+        />
+      ) : null}
+    </div>
+  );
+});

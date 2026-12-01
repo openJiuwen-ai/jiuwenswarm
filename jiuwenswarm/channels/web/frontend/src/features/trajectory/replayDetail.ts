@@ -1,0 +1,249 @@
+/**
+ * Pure opt-in lookup of text behind replay activities (inline excerpt + member I/O inspector).
+ *
+ * The replay timeline/frame read models never carry content. Only the stage, and only after
+ * the viewer explicitly enables details or expands the member I/O drawer, queries this module.
+ * All lookups are strictly as-of `playheadMs` so future inputs/outputs are never leaked.
+ */
+
+import type { ReplayActivity, ReplayActivityKind, ReplayLane } from './replayTimeline';
+import type { TrajectorySnapshot } from './trajectory/model';
+import type { TrajectoryCell } from './trajectory/record';
+
+export const REPLAY_DETAIL_LIMIT = 240;
+export const REPLAY_IO_LIMIT = 1200;
+
+export interface ReplayIOEntry {
+  recordId: string;
+  timeMs: number;
+  kind: ReplayActivityKind;
+  toolName?: string;
+  /** True when the activity is still running at `playheadMs` and its output is not settled yet. */
+  pending: boolean;
+  input?: string;
+  thinking?: string;
+  output?: string;
+}
+
+export interface ReplayMemberIO {
+  /** Most recent incoming message/prompt received by this member at or before `playheadMs`. */
+  latestInput: ReplayIOEntry | null;
+  /** Active or focused (or latest) thinking/tool step at or before `playheadMs`. */
+  latestStep: ReplayIOEntry | null;
+  /** Most recent settled output (assistant reply or tool result) at or before `playheadMs`. */
+  latestOutput: ReplayIOEntry | null;
+}
+
+const cellIndexCache = new WeakMap<TrajectorySnapshot, Map<string, TrajectoryCell>>();
+
+function cellIndexOf(snapshot: TrajectorySnapshot): Map<string, TrajectoryCell> {
+  const cached = cellIndexCache.get(snapshot);
+  if (cached !== undefined) return cached;
+  const index = new Map<string, TrajectoryCell>();
+  for (const turn of snapshot.turns) {
+    for (const group of turn.groups) {
+      for (const cell of group.cells) {
+        if (cell.kind === 'message' && cell.requestRecordId !== undefined && !index.has(cell.requestRecordId)) {
+          index.set(cell.requestRecordId, cell);
+        }
+        if (cell.recordId !== undefined && !index.has(cell.recordId)) {
+          index.set(cell.recordId, cell);
+        }
+        const fallbackKey = `${cell.kind}\u0000index\u0000${cell.index}`;
+        if (!index.has(fallbackKey)) index.set(fallbackKey, cell);
+      }
+    }
+  }
+  cellIndexCache.set(snapshot, index);
+  return index;
+}
+
+function clipSingleLine(text: string): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  return collapsed.length <= REPLAY_DETAIL_LIMIT ? collapsed : `${collapsed.slice(0, REPLAY_DETAIL_LIMIT)}\u2026`;
+}
+
+function clipBlock(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return undefined;
+  return trimmed.length <= REPLAY_IO_LIMIT ? trimmed : `${trimmed.slice(0, REPLAY_IO_LIMIT)}\u2026`;
+}
+
+function toolArgumentsText(cell: TrajectoryCell): string | undefined {
+  if (cell.inputDetail !== undefined && cell.inputDetail.trim().length > 0) {
+    return clipBlock(cell.inputDetail);
+  }
+  const sep = ' \u00b7 ';
+  const idx = cell.text.indexOf(sep);
+  if (idx >= 0) return clipBlock(cell.text.slice(idx + sep.length));
+  return clipBlock(cell.text);
+}
+
+function isSettledAt(activity: ReplayActivity, playheadMs: number): boolean {
+  if (activity.instant) return activity.startMs <= playheadMs;
+  return activity.endMs !== null && activity.endMs <= playheadMs;
+}
+
+const PROJECTOR_OUTPUT_SENTINELS = new Set([
+  'Tool call only',
+  'No output content',
+  'Waiting for model response\u2026',
+  'Waiting for model response...',
+  'Output content is no longer stored',
+  'Output not observed (request logs did not arrive)',
+]);
+
+function firstNonEmpty(...values: Array<string | undefined>): string | undefined {
+  for (const value of values) {
+    if (value !== undefined && value.trim().length > 0) return value;
+  }
+  return undefined;
+}
+
+function settledModelOutputOf(cell: TrajectoryCell): string | undefined {
+  if (cell.outputDetail !== undefined && cell.outputDetail.trim().length > 0) {
+    return clipBlock(cell.outputDetail);
+  }
+  if (cell.isError === true && cell.result !== undefined && cell.result.trim().length > 0) {
+    return clipBlock(cell.result);
+  }
+  const rawText = cell.text.trim();
+  if (rawText.length === 0 || PROJECTOR_OUTPUT_SENTINELS.has(rawText)) return undefined;
+  if (cell.thinkingDetail !== undefined && rawText === cell.thinkingDetail.trim()) return undefined;
+  return clipBlock(rawText);
+}
+
+function entryForActivity(
+  index: Map<string, TrajectoryCell>,
+  activity: ReplayActivity,
+  playheadMs: number,
+): ReplayIOEntry | null {
+  const cell = index.get(activity.recordId);
+  if (cell === undefined) return null;
+
+  const settled = isSettledAt(activity, playheadMs);
+  const pending = !settled;
+
+  if (activity.kind === 'message') {
+    const input = clipBlock(firstNonEmpty(cell.inputDetail, cell.text));
+    if (input === undefined) return null;
+    return {
+      recordId: activity.recordId,
+      timeMs: activity.startMs,
+      kind: 'message',
+      pending: false,
+      input,
+    };
+  }
+
+  if (activity.kind === 'tool') {
+    const input = toolArgumentsText(cell);
+    const output = settled
+      ? (clipBlock(cell.outputDetail) ?? clipBlock(cell.rawOutputDetail) ?? clipBlock(cell.result))
+      : undefined;
+    if (input === undefined && output === undefined && !pending) return null;
+    return {
+      recordId: activity.recordId,
+      timeMs: activity.startMs,
+      kind: 'tool',
+      ...(activity.toolName === undefined ? {} : { toolName: activity.toolName }),
+      pending,
+      ...(input === undefined ? {} : { input }),
+      ...(output === undefined ? {} : { output }),
+    };
+  }
+
+  // Model thinking / assistant reply step.
+  const thinking = clipBlock(cell.thinkingDetail);
+  const output = settled ? settledModelOutputOf(cell) : undefined;
+  if (thinking === undefined && output === undefined && !pending) return null;
+  return {
+    recordId: activity.recordId,
+    timeMs: activity.startMs,
+    kind: activity.kind,
+    pending,
+    ...(thinking === undefined ? {} : { thinking }),
+    ...(output === undefined ? {} : { output }),
+  };
+}
+
+/**
+ * A short single-line excerpt of the model reasoning, reply or tool call behind `recordId`, or `null`.
+ * When `settled` is `false`, an unfinished model message exposes only `thinkingDetail` so its final
+ * reply is not leaked ahead of the playhead.
+ */
+export function replayDetailText(
+  snapshot: TrajectorySnapshot | undefined,
+  recordId: string,
+  settled = true,
+): string | null {
+  if (snapshot === undefined) return null;
+  const cell = cellIndexOf(snapshot).get(recordId);
+  if (cell === undefined) return null;
+  const text = cell.kind === 'message'
+    ? (settled ? firstNonEmpty(cell.thinkingDetail, cell.outputDetail, cell.text, cell.result) : firstNonEmpty(cell.thinkingDetail))
+    : firstNonEmpty(cell.text, cell.result);
+  const excerpt = clipSingleLine(text ?? '');
+  return excerpt.length === 0 ? null : excerpt;
+}
+
+/**
+ * Look up a member's read-only input, thinking, and output as of `playheadMs`.
+ *
+ * Only inspects activities started at or before `playheadMs`, and withholds outputs of
+ * still-running steps until `playheadMs` reaches their end time. When a step is focused
+ * explicitly or currently pending, unrelated historical outputs are never paired onto it.
+ */
+export function replayMemberIO(
+  snapshot: TrajectorySnapshot | undefined,
+  lane: ReplayLane | undefined,
+  playheadMs: number,
+  focusedRecordId?: string | null,
+): ReplayMemberIO {
+  if (snapshot === undefined || lane === undefined || lane.activities.length === 0) {
+    return { latestInput: null, latestStep: null, latestOutput: null };
+  }
+
+  const index = cellIndexOf(snapshot);
+  let latestInput: ReplayIOEntry | null = null;
+  let latestStep: ReplayIOEntry | null = null;
+  let latestOutput: ReplayIOEntry | null = null;
+  let focusedStep: ReplayIOEntry | null = null;
+
+  for (const activity of lane.activities) {
+    if (activity.startMs > playheadMs) break;
+    const entry = entryForActivity(index, activity, playheadMs);
+    if (entry === null) continue;
+
+    if (focusedRecordId !== undefined && focusedRecordId !== null && activity.recordId === focusedRecordId) {
+      focusedStep = entry;
+    }
+
+    if (activity.kind === 'message' && entry.input !== undefined) {
+      latestInput = entry;
+    } else {
+      latestStep = entry;
+      if (entry.output !== undefined) {
+        latestOutput = entry;
+      }
+    }
+  }
+
+  const chosenStep = focusedStep ?? latestStep;
+  // Never pair a prior step's historical output onto a currently-running step or an explicitly focused step.
+  let chosenOutput: ReplayIOEntry | null;
+  if (focusedStep !== null) {
+    chosenOutput = focusedStep.output !== undefined ? focusedStep : null;
+  } else if (chosenStep?.pending === true) {
+    chosenOutput = null;
+  } else {
+    chosenOutput = latestOutput;
+  }
+
+  return {
+    latestInput,
+    latestStep: chosenStep,
+    latestOutput: chosenOutput,
+  };
+}
