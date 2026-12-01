@@ -125,13 +125,13 @@ class PackageManagementAdapter(GatewayAdapter):
             payload = await _dispatch(manager, method, parsed, require_all_members=require_all_members)
         except PackageNotFound as exc:
             return _error_response(request, f"package {exc} not found", code=_PACKAGE_NOT_FOUND)
+        except HubNotFoundError as exc:
+            return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
         except ValueError as exc:
             return _error_response(request, str(exc), code="INVALID_PARAMS")
         except ExtensionFailure as exc:
             return await _failed_request(request, manager, parsed.package_id, exc.message, code=exc.status.name)
-        except Exception as exc:  # noqa: BLE001 - keep management failures at the request boundary
-            if method == ReqMethod.EXTENSIONS_V2_SHOW.value and isinstance(exc, HubNotFoundError):
-                return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
+        except Exception:  # noqa: BLE001 - keep management failures at the request boundary
             logger.exception("[ExtensionsV2] management request failed: %s", method)
             return await _failed_request(request, manager, parsed.package_id, "V2 package management failed")
         should_notify = method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value) or (

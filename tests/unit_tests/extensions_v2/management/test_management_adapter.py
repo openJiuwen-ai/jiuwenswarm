@@ -1281,11 +1281,10 @@ async def test_install_forwards_requested_version_to_hub(
     assert (manager.install_dir / "webui.demo" / "0.9.0").is_dir()
 
 
-@pytest.mark.parametrize("query_fails", [False, True])
-async def test_install_missing_hub_package_preserves_recovery_payload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query_fails: bool,
+async def test_install_missing_hub_package_reports_package_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    query = AsyncMock(return_value=QueryResult(), side_effect=RuntimeError("query failed") if query_fails else None)
+    query = AsyncMock(return_value=QueryResult())
     manager = SimpleNamespace(initialized=True, query=query)
     lookup = AsyncMock(side_effect=HubNotFoundError("asset not found"))
     monkeypatch.setattr(adapter_module, "get_extension_manager", lambda: manager)
@@ -1298,17 +1297,11 @@ async def test_install_missing_hub_package_preserves_recovery_payload(
     )
 
     assert not response.ok
-    assert response.payload["code"] == "INTERNAL_ERROR"
-    assert response.payload["error"] == "V2 package management failed"
-    assert response.payload["outcome"] == "unknown"
-    if query_fails:
-        assert response.payload["query_error"] == "Current package state could not be confirmed"
-        assert "state" not in response.payload
-    else:
-        assert response.payload["state"]["package_ids"] == []
-        assert "query_error" not in response.payload
+    assert response.payload["code"] == "PACKAGE_NOT_FOUND"
+    assert response.payload["error"] == "asset not found"
+    assert "outcome" not in response.payload
     lookup.assert_awaited_once_with("asset-1", "0.9.0")
-    query.assert_awaited_once_with(None)
+    query.assert_not_awaited()
 
 
 async def test_switch_version_of_an_installed_hub_package_uses_its_asset_id(

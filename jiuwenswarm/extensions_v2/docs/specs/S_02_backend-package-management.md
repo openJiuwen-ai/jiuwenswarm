@@ -103,7 +103,7 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 | 文件内容 | true | `{path, content, download_url?}` |
 | 取得写操作结果 | true | `reports`：Core ActivationReport 数组 |
 | 方法或参数错误 | false | `code=INVALID_PARAMS`、`error` |
-| 详情查询在本地及 SkillHub 查无该包或版本 | false | `code=PACKAGE_NOT_FOUND`、`error` |
+| 本地及 SkillHub 查无该包 | false | `code=PACKAGE_NOT_FOUND`、`error` |
 | 门面尚不可用 | false | `code=EXTENSION_MANAGER_NOT_INITIALIZED`、`error` |
 | 调用抛错 | false | `code`、`error`，不得伪造成功 Report |
 
