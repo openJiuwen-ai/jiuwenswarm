@@ -877,6 +877,42 @@ async def _persist_ask_user_answer_history(
     )
 
 
+async def _persist_swarmflow_answer_history(
+    request: AgentRequest,
+    session_id: str,
+    response: AgentResponse,
+) -> None:
+    """Persist a workflow human turn's answer under its question's request ID.
+
+    Regular clarifications record ``chat.ask_user_answer`` on their answer path;
+    ``chat.swarmflow_reply`` hands the reply straight to the Team, so without this
+    the question keeps a history entry with no answer beside it.
+    """
+    payload = response.payload if isinstance(response.payload, dict) else {}
+    request_id = str(payload.get("interaction_id") or "").strip()
+    params = request.params if isinstance(request.params, dict) else {}
+    answer = str(params.get("answer") or "")
+    if not request_id or not (answer or params.get("skip")):
+        return
+    await _run_history_io(
+        append_history_record,
+        session_id=session_id,
+        request_id=request_id,
+        channel_id=request.channel_id,
+        role="assistant",
+        event_type="chat.ask_user_answer",
+        content="",
+        timestamp=time.time(),
+        extra={
+            "request_id": request_id,
+            "source": "swarmflow_human",
+            "answers": [{"selected_options": [], "custom_input": answer}],
+            **({"skipped": True} if params.get("skip") else {}),
+        },
+        mode=params.get("mode", "unknown"),
+    )
+
+
 def _resolve_final_record_timestamp(
     *,
     event_type: str,
@@ -3048,7 +3084,14 @@ class JiuWenSwarm:
 
         if request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
             adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
-            return await adapter.handle_swarmflow_reply(request)
+            response = await adapter.handle_swarmflow_reply(request)
+            if response.ok:
+                await _persist_swarmflow_answer_history(
+                    request,
+                    self._session_manager.get_session_id(request.session_id),
+                    response,
+                )
+            return response
 
         # Non-stream goal command (GET, PAUSE, CLEAR)
         if request.req_method == ReqMethod.COMMAND_GOAL:
