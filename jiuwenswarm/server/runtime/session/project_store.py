@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import threading
@@ -336,11 +337,32 @@ def get_project_by_dir(
 
 
 def _normalize_path_for_match(path: str) -> str:
-    """规范化路径用于跨平台匹配(容忍尾部分隔符/大小写差异)。
+    """规范化路径用于 legacy 匹配(容忍尾部分隔符/大小写差异)。
 
-    与 :func:`resolve_session_project_binding` 的路径比较保持一致。
+    创建、TUI 目录复用与显式会话绑定使用别名比较键；Cron、会话迁移和
+    生命周期保留本函数的基线语义。
     """
     return os.path.normcase(os.path.normpath(str(path or "")))
+
+
+def _normalize_path_alias_for_match(path: str) -> str:
+    """Return the Windows alias-aware key without changing legacy callers."""
+    raw_path = str(path or "")
+    normalized = os.path.normpath(raw_path)
+    if (
+        os.name != "nt"
+        or not os.path.isabs(normalized)
+        or normalized.startswith("\\\\?\\")
+    ):
+        return os.path.normcase(normalized)
+
+    # Spaces before optional dots and a separator select real trailing spaces.
+    # Unlike NUL, this illegal-path marker preserves GetFullPathName semantics.
+    protected = re.sub(
+        r" +(?=\.*[\\/])", lambda match: "\x01" * len(match.group()), raw_path
+    )
+    normalized = os.path.abspath(protected)
+    return os.path.normcase(normalized).replace("\x01", " ")
 
 
 def _normalize_work_mode_value(work_mode: str) -> str:
@@ -383,17 +405,26 @@ def get_project_by_dir_and_mode(
     mode = _normalize_work_mode_value(work_mode)
     if not project_dir:
         return None
-    norm = _normalize_path_for_match(project_dir)
+    legacy_norm = _normalize_path_for_match(project_dir)
+    alias_norm = _normalize_path_alias_for_match(project_dir)
+    alias_match = None
+    alias_ambiguous = False
     for p in _load_cache(cache_bust):
         pdir = p.get("project_dir") or ""
-        if not pdir:
+        if not pdir or _wm(p) != mode:
             continue
-        if (
-            _wm(p) == mode
-            and _normalize_path_for_match(pdir) == norm
-        ):
+        if _normalize_path_for_match(pdir) == legacy_norm:
             return Project.from_dict(p)
-    return None
+        if p.get("hidden"):
+            continue
+        if _normalize_path_alias_for_match(pdir) == alias_norm:
+            if alias_match is not None:
+                alias_ambiguous = True
+            else:
+                alias_match = p
+    if alias_match is None or alias_ambiguous:
+        return None
+    return Project.from_dict(alias_match)
 
 
 def get_project_by_name_and_mode(
@@ -472,10 +503,9 @@ def resolve_session_project_binding(
 
     # 规则2: 同时传 → 校验一致性(规范化后比较,容忍尾部分隔符/大小写差异)
     if expected_dir:
-        same = (
-            os.path.normcase(os.path.normpath(project_dir))
-            == os.path.normcase(os.path.normpath(expected_dir))
-        )
+        same = _normalize_path_alias_for_match(
+            project_dir
+        ) == _normalize_path_alias_for_match(expected_dir)
     else:
         same = False
     if not same:
@@ -500,9 +530,9 @@ def resolve_cron_project_id(
 ) -> str:
     """cron 侧独立实现的 ``(work_mode, project_dir) → project_id`` 解析。
 
-    与 :func:`resolve_session_project_binding` 的路径规范化一致(容忍尾部分隔符 /
-    大小写差异),但仅按 ``(work_mode, project_dir)`` 匹配可见项目,不接收
-    ``project_id`` 入参。
+    使用 :func:`_normalize_path_for_match` 的 legacy 路径规范化(容忍尾部分隔符 /
+    大小写差异),不采用显式会话绑定的 Windows 别名键；仅按
+    ``(work_mode, project_dir)`` 匹配可见项目,不接收 ``project_id`` 入参。
 
     规则(设计文档 §6.1 + work_mode 隔离):
       1. ``project_dir`` 为空 → 返回 ``""``(默认项目,由调用方按 work_mode 映射)。
@@ -785,8 +815,6 @@ def sanitize_project_dir_name(name: str, *, max_len: int = 80) -> str:
     Collapses newlines/control chars, strips Windows-illegal path characters,
     and truncates. Never raises — returns ``\"project\"`` if nothing usable remains.
     """
-    import re
-
     s = str(name or "")
     # Prefer the first non-empty line (paste often includes a label + body).
     for line in s.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -917,8 +945,10 @@ def create_project_checked(
 
     - ``project_dir`` 为空时:跳过路径匹配/恢复/冲突,直接新建(允许多个空路径
       项目,靠 ``project_id`` + ``name`` + ``work_mode`` 区分,会话按 ``project_id`` 归属);
-    - ``project_dir`` 非空且命中同 work_mode 的隐藏项目 → 恢复原项目;
-    - ``project_dir`` 非空且命中**同 work_mode 的可见项目** → 抛 :class:`ProjectDirConflict`;
+    - ``project_dir`` 非空且未命中可见项目时,恢复旧式路径匹配或唯一别名匹配到的
+      隐藏项目;多个隐藏候选无法消歧时抛 :class:`ProjectDirConflict`;
+    - ``project_dir`` 非空且命中任一同 work_mode 的可见别名项目 →
+      抛 :class:`ProjectDirConflict`,可见候选优先于隐藏项目恢复;
     - ``name`` 与**同 work_mode 的其他项目**重复 →
       抛 :class:`ProjectNameConflict`;
     - ``name`` 含文件系统非法字符 / 为保留设备名 → 抛 ``ValueError``;
@@ -939,19 +969,30 @@ def create_project_checked(
     def _do(projects: list[dict[str, Any]]) -> tuple[Project, bool]:
         # 空 project_dir: 不做路径匹配/恢复/冲突,直接走新建分支(允许多个空路径项目)
         path_match = None
+        path_conflict = False
         if project_dir:
-            norm_pd = _normalize_path_for_match(project_dir)
+            norm_pd = _normalize_path_alias_for_match(project_dir)
+            legacy_pd = _normalize_path_for_match(project_dir)
+            matches = []
+            legacy_matches = []
             for p in projects:
                 pdir = p.get("project_dir") or ""
-                if not pdir:
+                if not pdir or _wm(p) != mode:
                     continue
-                # 同 work_mode + 规范化路径匹配
-                if (
-                    _wm(p) == mode
-                    and _normalize_path_for_match(pdir) == norm_pd
-                ):
-                    path_match = p
-                    break
+                if _normalize_path_alias_for_match(pdir) == norm_pd:
+                    matches.append(p)
+                if _normalize_path_for_match(pdir) == legacy_pd:
+                    legacy_matches.append(p)
+
+            # A visible alias always blocks creation before any hidden restore.
+            path_match = next((p for p in matches if not p.get("hidden")), None)
+            if path_match is None:
+                if legacy_matches:
+                    path_match = legacy_matches[0]
+                elif len(matches) == 1:
+                    path_match = matches[0]
+                elif matches:
+                    path_conflict = True
 
         # 名称唯一性: 与同 work_mode 的其他项目(含隐藏项目、非命中的待恢复项)的
         # name 重复时冲突。不同 work_mode 的同名项目视为独立。
@@ -971,6 +1012,8 @@ def create_project_checked(
                 path_match["updated_at"] = _now()
                 return Project.from_dict(path_match), True
             # 命中同 work_mode 的可见项目 → 冲突
+            raise ProjectDirConflict(project_dir)
+        if path_conflict:
             raise ProjectDirConflict(project_dir)
         # 无匹配 → 新建
         now = _now()
