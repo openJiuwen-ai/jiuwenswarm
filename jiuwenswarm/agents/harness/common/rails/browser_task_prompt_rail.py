@@ -105,14 +105,14 @@ class BrowserTaskPromptRail(SubagentRail):
         await super().before_invoke(ctx)
         if self._deep_agent is not None and self._deep_agent is ctx.agent:
             if self._sync_symphony_task_tool(self._deep_agent):
-                self._refresh_dispatch_descriptions(self._deep_agent)
+                self._refresh_dispatch_membership(self._deep_agent)
 
     def refresh_available_agents(self, agent: DeepAgent) -> None:
         # The SDK event binder calls refresh (not init) after the first child binds.
         # Add only the missing family; reinitializing the rail would replace live tools.
         self._ensure_runtime_tools(agent)
         self._sync_symphony_task_tool(agent)
-        self._refresh_dispatch_descriptions(agent)
+        self._refresh_dispatch_membership(agent)
 
     def _ensure_runtime_tools(self, agent: DeepAgent) -> None:
         if not self.enable_subagent_runtime or agent.ability_manager.get("subagent_spawn") is not None:
@@ -132,7 +132,9 @@ class BrowserTaskPromptRail(SubagentRail):
                 agent.ability_manager.add_ability(tool.card, tool)
                 self.tools.append(tool)
 
-    def _refresh_dispatch_descriptions(self, agent: DeepAgent) -> None:
+    def _refresh_dispatch_membership(self, agent: DeepAgent) -> None:
+        # The SDK updates descriptions and allowlists in place. An empty spawn
+        # allowlist bars new children without removing wait/close for live ones.
         super().refresh_available_agents(agent)
         graph_tool = self._symphony_task_tool
         if graph_tool is not None and not graph_tool.plan_only:

@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from uuid import uuid4
 import pytest
 from PIL import Image
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.llm import (
     AssistantMessage,
     AssistantMessageChunk,
@@ -26,6 +28,7 @@ from openjiuwen.core.foundation.llm import (
     UserMessage,
 )
 from openjiuwen.core.runner import Runner
+from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness import create_deep_agent
@@ -822,3 +825,104 @@ async def test_late_runtime_agent_keeps_browser_and_adds_spawn_tools(tmp_path, m
     ))
     await agent.unload_extension(other)
     assert manager.get("subagent_spawn") is spawn and manager.get("task_tool") is mixed
+
+
+def _member(name):
+    return SubAgentConfig(agent_card=AgentCard(name=name), system_prompt=f"Fixture identity: {name}.")
+
+
+@asynccontextmanager
+async def _dispatch_session(agent):
+    await agent.ensure_initialized()
+    session = create_agent_session(session_id=f"dispatch-{uuid4().hex[:12]}", card=agent.card)
+    try:
+        yield await session.pre_run(inputs={})
+    finally:
+        await session.post_run()
+        await agent.aclose()
+
+
+def _published_tool(agent, name):
+    return Runner.resource_mgr.get_tool(agent.ability_manager.get(name).id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plans_enabled", [False, True])
+@pytest.mark.parametrize("first,second", [("browser_agent", "cua_agent"), ("cua_agent", "browser_agent")])
+async def test_sync_membership_changes_update_live_dispatch(tmp_path, monkeypatch, first, second, plans_enabled):
+    monkeypatch.setattr(SymphonyToolkit, "is_enabled", staticmethod(lambda config=None: plans_enabled))
+    reached = []
+
+    async def reply(messages, _tools):
+        name = next(name for name in (first, second) if f"Fixture identity: {name}." in str(messages[0].content))
+        reached.append(name)
+        key = "browser_result" if name == "browser_agent" else "cua_result"
+        return _reply(json.dumps({"output": "fixture read", key: {"status": "completed"}}))
+
+    agent = _chat_agent(tmp_path, monkeypatch, None, reply)
+    async with _dispatch_session(agent) as session:
+        await agent.load_subagent_config(_member(first))
+        tool = _published_tool(agent, "task_tool")
+        assert ("plan_id" in tool.card.input_params["properties"]) == plans_enabled
+        assert f"- {second}:" not in tool.card.description
+        record = await agent.load_subagent_config(_member(second))
+        assert _published_tool(agent, "task_tool") is tool
+        assert all(f"- {name}:" in tool.card.description for name in (first, second))
+        args = {"subagent_type": second, "task_description": "Read the fixture"}
+        assert (await tool.invoke(args, session=session)).success
+
+        await agent.unload_extension(record)
+        assert _published_tool(agent, "task_tool") is tool
+        assert f"- {second}:" not in tool.card.description
+        assert f"- {first}:" in tool.card.description
+        with pytest.raises(BaseError, match=f"{second}.*not available through task_tool"):
+            await tool.invoke(args, session=session)
+        assert (await tool.invoke({**args, "subagent_type": first}, session=session)).success
+        assert reached == [second, first]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_browser", [False, True])
+async def test_runtime_unbind_revokes_spawn_but_keeps_live_child_manageable(tmp_path, monkeypatch, keep_browser):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def reply(messages, _tools):
+        assert "Fixture identity: reader_two." in str(messages[0].content)
+        started.set()
+        await finish.wait()
+        return _reply("reader finished")
+
+    initial_members = [_member("browser_agent")] if keep_browser else []
+    agent = _chat_agent(tmp_path, monkeypatch, None, reply, subagents=initial_members)
+    async with _dispatch_session(agent) as session:
+        first = await agent.load_subagent_config(_member("reader_one"))
+        spawn = _published_tool(agent, "subagent_spawn")
+        second = await agent.load_subagent_config(_member("reader_two"))
+        assert _published_tool(agent, "subagent_spawn") is spawn
+        assert all(f"- {name}:" in spawn.card.description for name in ("reader_one", "reader_two"))
+
+        args = {"task_description": "Read the fixture", "display_name": "Reader", "role": "reader"}
+        await agent.unload_extension(first)
+        assert "- reader_one:" not in spawn.card.description and "- reader_two:" in spawn.card.description
+        with pytest.raises(BaseError, match="reader_one.*not available through subagent_spawn"):
+            await spawn.invoke({**args, "subagent_type": "reader_one"}, session=session)
+        args["subagent_type"] = "reader_two"
+        child = await spawn.invoke(args, session=session)
+        assert child.success
+        child_id = child.data["subagent_id"]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            await agent.unload_extension(second)
+            assert bool(agent.deep_config.subagents) == keep_browser
+            assert _published_tool(agent, "subagent_spawn") is spawn
+            assert "- reader_two:" not in spawn.card.description
+            with pytest.raises(BaseError, match="reader_two.*not available through subagent_spawn"):
+                await spawn.invoke(args, session=session)
+        finally:
+            finish.set()
+        wait = _published_tool(agent, "subagent_wait")
+        done = await wait.invoke({"subagent_ids": [child_id], "timeout_ms": 10000}, session=session)
+        assert done.success and not done.data["timed_out"]
+        assert done.data["results"][child_id] == "reader finished"
+        close = _published_tool(agent, "subagent_close")
+        assert (await close.invoke({"subagent_id": child_id}, session=session)).success
