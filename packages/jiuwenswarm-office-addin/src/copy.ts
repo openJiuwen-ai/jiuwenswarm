@@ -110,6 +110,7 @@ export const copy = {
   stopAndCreate: '停止并新建',
   turnError: (reason: string) => `出错了：${reason}`,
   turnErrorFallback: '执行失败',
+  commandUnsupported: '侧边栏不支持这个命令，直接用文字说明你想做什么就行。',
   failureBusy: '模型服务繁忙或暂时连不上，请稍后重试。',
   failureLogin: '免费模型的登录已失效，请在 WorkSwarm 里重新登录后重试。',
   failureQuota: '免费模型的额度已用完，请换用已配置的模型。',
