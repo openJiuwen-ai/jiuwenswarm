@@ -141,7 +141,15 @@ def default_memory_plugins(
         return mounted
     saved = get_session_equipment(session_id)
     if "plugin_names" in saved:
-        return saved["plugin_names"]
+        names = saved["plugin_names"]
+        if isinstance(names, list) and MEMORY_PLUGIN_ID in names:
+            from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
+
+            # A saved selection can outlive an explicit uninstall. Do not hand
+            # an unavailable package to the equipment mount path.
+            if not is_plugin_allowed(MEMORY_PLUGIN_ID):
+                return [name for name in names if name != MEMORY_PLUGIN_ID]
+        return names
     if memory_plugin_selected_by_default(params):
         return [*mounted, MEMORY_PLUGIN_ID] if MEMORY_PLUGIN_ID not in mounted else mounted
     return [name for name in mounted if name != MEMORY_PLUGIN_ID]
