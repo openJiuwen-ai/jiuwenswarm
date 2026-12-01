@@ -52,6 +52,8 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    bundle_copy_exists,
+    record_copy_exists,
 )
 
 logger = logging.getLogger(__name__)
@@ -1038,14 +1040,48 @@ async def recover_containers(manager: Any) -> None:
             )
 
 
+def _prune_missing_records(
+    store: ExtensionInstallState, install_dir: Path,
+) -> None:
+    """Drop ledger rows whose copies were removed outside the manager.
+
+    A manual delete leaves the record and its active claim behind; pruning at
+    startup keeps the market, the detail page and "My Extensions" on the same
+    disk facts. In-flight work keeps its row: pending and uninstalling are
+    written before or across the copy.
+    """
+
+    for record in store.packages():
+        if record.status in {"pending", "uninstalling"}:
+            continue
+        if not record_copy_exists(record, install_dir):
+            store.remove(record.package_id, record.version)
+            logger.info(
+                "[ExtensionsV2] dropped stale package record %s@%s",
+                record.package_id,
+                record.version,
+            )
+    for container in store.bundles():
+        if container.status in {"pending", "uninstalling"}:
+            continue
+        if not bundle_copy_exists(container, install_dir):
+            store.remove_bundle(container.bundle_id, container.version)
+            logger.info(
+                "[ExtensionsV2] dropped stale bundle record %s@%s",
+                container.bundle_id,
+                container.version,
+            )
+
+
 def register_active_managed_roots(manager: Any) -> None:
     """Register the bundle member roots that are allowed to load at startup."""
 
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    _prune_missing_records(store, Path(manager.install_dir))
+    store.reconcile_claims()
     register = getattr(manager, "register_managed_root", None)
     if register is None:
         return
-    store.reconcile_claims()
     for record in store.bundles():
         if not record.active:
             continue

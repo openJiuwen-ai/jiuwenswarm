@@ -412,6 +412,27 @@ def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     return {"normalizations": changes, "dependencies": dependencies, "wrapper": None}
 
 
+def _check_bundle_members(root: Path) -> None:
+    """Validate members with the Core bundle contract the loader installs by."""
+
+    from openjiuwen.core.extension import ExtensionFailure
+    from openjiuwen.core.extension.bundle import dependency_levels, read_bundle_spec
+
+    try:
+        spec = read_bundle_spec(root)
+        dependency_levels(spec)
+    except ExtensionFailure as exc:
+        raise PublishValidationError(
+            "INVALID_PACKAGE", "members", f"bundle members are invalid: {exc.message}"
+        ) from exc
+    for member in spec.members:
+        if member.domain not in ("agentserver", "gateway"):
+            _fail(
+                field="members",
+                message=f"Bundle member {member.package_id} must target the agentserver or gateway domain",
+            )
+
+
 def _system_plugin(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     """Validate a system plugin and normalize its nested package identity."""
 
@@ -421,7 +442,13 @@ def _system_plugin(root: Path, identity: PublishIdentity, metadata: dict) -> dic
     package = manifest.get("package")
     if not isinstance(package, dict):
         _fail(field="package", message="System plugins require a package object")
-    if package.get("domain") not in ("agentserver", "gateway"):
+    domain = package.get("domain")
+    if manifest.get("is_bundle") is True:
+        # Bundle containers carry no host domain; their members declare one.
+        if domain is not None:
+            _fail(field="package.domain", message="Bundle roots must not declare package.domain")
+        _check_bundle_members(root)
+    elif domain not in ("agentserver", "gateway"):
         _fail(field="package.domain", message="System plugins must target the agentserver or gateway domain")
     _text(package.get("id"), "package.id")
     _text(package.get("version"), "package.version")
