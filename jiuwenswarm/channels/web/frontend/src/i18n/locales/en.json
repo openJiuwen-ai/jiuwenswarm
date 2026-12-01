@@ -6309,7 +6309,13 @@
       "uninstallConfirm": "Choose how to uninstall: \"Uninstall v{{version}}\" removes only the active version and keeps other installed versions (inactive); \"Uninstall all\" deletes every version of \"{{name}}\" from the workspace and cannot be undone.",
       "uninstallSingleConfirm": "Uninstall \"{{name}}\"? v{{version}} is the only version in the workspace, so uninstalling deletes all of its files and cannot be undone.",
       "uninstallVersion": "Uninstall v{{version}}",
-      "uninstallAll": "Uninstall all"
+      "uninstallAll": "Uninstall all",
+      "uninstallFallbackTitle": "Version to keep active",
+      "uninstallFallbackMessage": "v{{version}} is the active version. Enable another installed version after uninstalling, or uninstall without enabling one.",
+      "uninstallFallbackSelect": "Version to enable",
+      "uninstallFallbackEnable": "Uninstall and enable v{{version}}",
+      "uninstallFallbackNone": "Uninstall only",
+      "statusNotEffective": "Not active"
     },
     "common": {
       "back": "Back",
