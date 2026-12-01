@@ -882,7 +882,7 @@ def _swarmflow_question_text(session_id: str, interaction_id: str) -> str:
 
     The reply request carries only correlation ids, so the question a person
     answered is recovered from its own ``chat.ask_user_question`` record; an
-    empty string means the question is unknown and the answer is kept verbatim.
+    empty string means the question could not be recovered.
     """
     from jiuwenswarm.server.runtime.session.session_history import (
         flush_history_writes,
@@ -912,7 +912,8 @@ async def _persist_swarmflow_answer_history(
     ``chat.swarmflow_reply`` hands the reply straight to the Team, so without this
     the question keeps a history entry with no answer beside it. The answer is
     redacted with the question's own text so credential inputs mask the same way
-    regular clarifications do.
+    regular clarifications do; a question that cannot be recovered masks the
+    typed answer as a precaution.
     """
     payload = response.payload if isinstance(response.payload, dict) else {}
     request_id = str(payload.get("interaction_id") or "").strip()
@@ -920,11 +921,14 @@ async def _persist_swarmflow_answer_history(
     answer = str(params.get("answer") or "")
     if not request_id or not (answer or params.get("skip")):
         return
-    from .sensitive_answers import redact_sensitive_answers
+    from .sensitive_answers import redact_sensitive_answers, redact_unverified_answers
 
     question = await _run_history_io(_swarmflow_question_text, session_id, request_id)
-    answers = redact_sensitive_answers(
-        [{"question": question, "selected_options": [], "custom_input": answer}]
+    answers = [{"question": question, "selected_options": [], "custom_input": answer}]
+    answers = (
+        redact_sensitive_answers(answers)
+        if question
+        else redact_unverified_answers(answers)
     )
     await _run_history_io(
         append_history_record,
@@ -3118,11 +3122,23 @@ class JiuWenSwarm:
             adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
             response = await adapter.handle_swarmflow_reply(request)
             if response.ok:
-                await _persist_swarmflow_answer_history(
-                    request,
-                    self._session_manager.get_session_id(request.session_id),
-                    response,
-                )
+                try:
+                    await _persist_swarmflow_answer_history(
+                        request,
+                        self._session_manager.get_session_id(request.session_id),
+                        response,
+                    )
+                except Exception:
+                    # The receipt owns the reply outcome: a failed history write
+                    # must not surface as the turn's error, which would also skip
+                    # the runtime's settle of the answered interaction.
+                    logger.warning(
+                        "[JiuWenSwarm] swarmflow answer history write failed; "
+                        "keeping the reply receipt: session_id=%s request_id=%s",
+                        request.session_id,
+                        request.request_id,
+                        exc_info=True,
+                    )
             return response
 
         # Non-stream goal command (GET, PAUSE, CLEAR)
