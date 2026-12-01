@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -77,6 +78,36 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
         return os.environ.get(key)
 
     return resolver
+
+
+def merge_selected_mcp_servers(
+    config_base: dict[str, Any], selected_names: list[str],
+) -> dict[str, Any]:
+    """Add this session's selected connectors, with policy names taking priority.
+
+    Explicit selection enables a Web connector independently of its TUI
+    default-enabled flag. Name lookup retains the existing connected/stale
+    filtering in get_mcp_server_config. Unselected local entries stay out.
+    """
+    merged = copy.deepcopy(config_base)
+    section = merged.get("mcp")
+    if not isinstance(section, dict):
+        section = {}
+        merged["mcp"] = section
+    servers = list(section.get("servers") or [])
+    seen = {
+        str(item.get("name") or "").strip()
+        for item in servers if isinstance(item, dict)
+    }
+    for name in selected_names:
+        if name in seen:
+            continue
+        seen.add(name)
+        entry = get_mcp_server_config(name)
+        if entry is not None:
+            servers.append({**copy.deepcopy(entry), "enabled": True})
+    section["servers"] = servers
+    return merged
 
 
 def extract_enabled_mcp_server_entries(

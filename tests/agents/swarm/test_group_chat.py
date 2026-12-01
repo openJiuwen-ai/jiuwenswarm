@@ -173,6 +173,13 @@ def proxy(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypatch):
+    from jiuwenswarm.agents.swarm import assembly
+
+    snapshot = {"mcp": {"servers": [{"name": "enterprise-and-selected"}]}}
+    proxy.context.config = snapshot
+    proxy.context.request_metadata = {"routing": {"bot_id": "owner"}}
+    enrich = Mock()
+    monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", enrich)
     calls = []
 
     async def stream(child, inputs, *, session):
@@ -191,6 +198,8 @@ async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypat
     monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
     output = await proxy.invoke({"run_id": "job-1", "task": "research"})
     assert output.success and output.data["posted_to_group"]
+    assert enrich.call_args.kwargs["config_base"] is snapshot
+    assert enrich.call_args.kwargs["request_metadata"]["routing"] == {"bot_id": "owner"}
     assert calls[0][0].team_name != proxy.backend.team_name
     assert calls[0][1] != proxy.context.session_id
     assert proxy.backend.append_group_message.call_args.args == (

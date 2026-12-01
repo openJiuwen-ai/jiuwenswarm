@@ -340,10 +340,9 @@ class DesignTeamBridge:
 
             coordinator.media_root = canvas_output_dir(store.get_graph(graph_id))
         # Worker base for the TeamWorkerBackend: derive from the design team's
-        # teammate spec (same enriched-spec source the team chain uses;
-        # idempotent — same session/mode/agent_group inputs), cached on the
-        # design context for every later trigger.
-        await ensure_worker_base_spec(context, session_id)
+        # teammate spec. Refresh on a live round so removed equipment does
+        # not survive in the context used by later canvas triggers.
+        await ensure_worker_base_spec(context, session_id, request=request)
         # Channel binding for tool-emitted canvas events: the authoring tool
         # (designer_graph_autorun) pushes its stage/graph frames on this
         # channel so they ride the same websocket as the chat stream.
@@ -358,15 +357,18 @@ class DesignTeamBridge:
         return _DesignRoundBindings(context, channel_id, session_id)
 
 
-async def ensure_worker_base_spec(context: Any, session_id: str) -> None:
+async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any = None) -> None:
     """Derive the TeamWorkerBackend base spec onto a bound design context.
 
-    Idempotent — contexts that already carry a spec are left alone. Unit/ST
-    environments without a team manager simply keep the spec unset (the
-    worker path stays unavailable for that round).
+    Background warm-up is idempotent. Live rounds refresh policy/equipment;
+    a failed refresh must not keep the previous round's capabilities.
     """
-    if context.worker_base_spec is not None:
+    if context.worker_base_spec is not None and request is None:
         return
+    if request is not None:
+        context.worker_base_spec = None
+        context.worker_build_context = None
+        context.expert_specs = {}
     try:
         from jiuwenswarm.agents.harness.team import get_team_manager
 
@@ -375,6 +377,7 @@ async def ensure_worker_base_spec(context: Any, session_id: str) -> None:
             session_id=session_id,
             mode=NEW_TEAM_DESIGN,
             agent_group_name=DESIGNER_AGENT_GROUP,
+            request=request,
         )
         context.worker_base_spec = (
             worker_spec.agents.get("teammate") or worker_spec.agents.get("leader")

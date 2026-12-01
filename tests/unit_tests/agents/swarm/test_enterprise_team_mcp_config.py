@@ -104,6 +104,9 @@ def test_team_members_receive_the_resolved_mcp_source(monkeypatch, tmp_path, ent
 def test_team_manager_passes_request_snapshot_to_enrichment(monkeypatch, has_snapshot):
     from jiuwenswarm.agents.harness.team import team_manager
     from jiuwenswarm.agents import swarm
+    from jiuwenswarm.enterprise.config import config_provider
+
+    monkeypatch.setattr(config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.YAML)
 
     manager = team_manager.TeamManager()
     snapshot = {"mcp": {"servers": [entry("policy")]}}
@@ -121,3 +124,192 @@ def test_team_manager_passes_request_snapshot_to_enrichment(monkeypatch, has_sna
     monkeypatch.setattr(swarm, "enrich_team_spec_for_swarm", lambda spec, **kwargs: captured.update(kwargs))
     asyncio.run(manager.get_swarm_enriched_team_spec("test", mode="team", config_base=snapshot if has_snapshot else None))
     assert captured["config_base"] is (snapshot if has_snapshot else None)
+
+
+def test_selected_connectors_merge_without_overriding_policy_or_mutating_inputs(monkeypatch):
+    local = {"selected": entry("selected", enabled=False), "policy": entry("policy", url="http://local.invalid")}
+    lookup = Mock(side_effect=local.get)
+    monkeypatch.setattr(mcp_config, "get_mcp_server_config", lookup)
+    policy = {"mcp": {"servers": [entry("policy"), entry("off", enabled=False)]}}
+    before = copy.deepcopy((policy, local))
+    merged = mcp_config.merge_selected_mcp_servers(policy, ["selected", "selected", "policy", "off", "missing"])
+    configs = mcp_config.build_enabled_mcp_server_configs(merged, use_config_snapshot=True)
+    assert [c.server_name for c in configs] == ["policy", "selected"]
+    assert merged["mcp"]["servers"][0]["url"] == "http://example.invalid/mcp"
+    assert (policy, local) == before
+    assert [call.args[0] for call in lookup.call_args_list] == ["selected", "missing"]
+
+
+@pytest.fixture
+def team_config_env(monkeypatch):
+    from jiuwenswarm.enterprise.config import config_provider
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE)
+    monkeypatch.setattr(common_config, "get_config", lambda: {"mcp": {"servers": [entry("local-only")]}})
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda sid: {})
+    monkeypatch.setattr(session_metadata, "get_session_equipment", lambda sid: {})
+    monkeypatch.setattr(TenantContext, "current_triple", lambda: ("group", "bound-bot", "user"))
+    monkeypatch.setattr(mcp_config, "get_mcp_server_config", lambda name: entry(name))
+    load = AsyncMock(return_value=SimpleNamespace(config={"mcp": {"servers": [entry("policy")]}}))
+    monkeypatch.setattr(config_provider, "resolve_agent_config", load)
+    return load
+
+
+@pytest.mark.asyncio
+async def test_live_team_request_combines_policy_with_only_selected_connectors(team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+    request = SimpleNamespace(metadata={"routing": {"bot_id": "live"}}, params={"mcp": ["picked"]})
+    result = await resolve_team_config("session", request=request)
+    assert [s["name"] for s in result["mcp"]["servers"]] == ["policy", "picked"]
+    assert team_config_env.call_args.kwargs["request"] is request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [{}, {"mcp": []}])
+async def test_live_empty_selection_does_not_restore_saved_connectors(monkeypatch, team_config_env, params):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(session_metadata, "get_session_equipment", lambda sid: {"mcp": ["previous"]})
+    request = SimpleNamespace(metadata={}, params=params)
+    result = await resolve_team_config("session", request=request)
+    assert [s["name"] for s in result["mcp"]["servers"]] == ["policy"]
+
+
+@pytest.mark.asyncio
+async def test_background_team_uses_session_owner_and_equipment(monkeypatch, team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    owner = {"routing": {"group_id": "g", "bot_id": "owner-bot", "user_id": "u"}}
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda sid: {"channel_metadata": owner})
+    monkeypatch.setattr(session_metadata, "get_session_equipment", lambda sid: {"mcp": ["saved-picked"]})
+    result = await resolve_team_config("session", request_metadata={"mode": "team"})
+    assert team_config_env.call_args.kwargs["request"].metadata["routing"] == owner["routing"]
+    assert [s["name"] for s in result["mcp"]["servers"]] == ["policy", "saved-picked"]
+
+
+@pytest.mark.asyncio
+async def test_group_creation_uses_bound_tenant_before_session_exists(team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+    await resolve_team_config("new-group")
+    assert team_config_env.call_args.kwargs["request"].metadata["routing"] == {
+        "group_id": "group", "bot_id": "bound-bot", "user_id": "user",
+    }
+
+
+@pytest.mark.asyncio
+async def test_existing_request_snapshot_is_not_reloaded(team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+    snapshot = {"mcp": {"servers": []}}
+    result = await resolve_team_config("s", config_base=snapshot, request=SimpleNamespace(params={"mcp": ["picked"]}))
+    assert [s["name"] for s in result["mcp"]["servers"]] == ["picked"]
+    assert snapshot == {"mcp": {"servers": []}}
+    team_config_env.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_team_policies_and_selections_are_isolated(monkeypatch, team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+    async def load(base, *, request):
+        await asyncio.sleep(0)
+        return SimpleNamespace(config={"mcp": {"servers": [entry(request.metadata["routing"]["bot_id"])]}})
+    team_config_env.side_effect = load
+    requests = [SimpleNamespace(metadata={"routing": {"bot_id": name}}, params={"mcp": [name + "-selected"]}) for name in ["a", "b"]]
+    results = await asyncio.gather(*(resolve_team_config(name, request=req) for name, req in zip(["a", "b"], requests)))
+    assert [[s["name"] for s in result["mcp"]["servers"]] for result in results] == [["a", "a-selected"], ["b", "b-selected"]]
+
+
+@pytest.mark.asyncio
+async def test_manager_resolves_missing_enterprise_snapshot_for_group_and_design(monkeypatch, team_config_env):
+    from jiuwenswarm.agents.harness.team import team_manager
+    from jiuwenswarm.agents import swarm
+
+    manager = team_manager.TeamManager()
+    spec = SimpleNamespace(team_name="test", dispatch_mode="autonomous", leader=SimpleNamespace(goal=None), bootstrap_mode="leader")
+    monkeypatch.setattr(team_manager, "get_session_metadata", lambda *a, **kw: {})
+    monkeypatch.setattr(manager, "_ensure_postgresql_for_leader", AsyncMock())
+    loaded = []
+    def load(session_id, **kwargs):
+        loaded.append(kwargs["config_base"])
+        return spec, True
+    monkeypatch.setattr(manager, "_load_session_team_spec", load)
+    monkeypatch.setattr(manager, "apply_team_plan_mode", lambda *a, **kw: None)
+    enrich = Mock()
+    monkeypatch.setattr(swarm, "enrich_team_spec_for_swarm", enrich)
+    request = SimpleNamespace(metadata={"routing": {"bot_id": "design-owner"}}, params={"mcp": ["picked"]})
+    await manager.get_swarm_enriched_team_spec("group", mode="team")
+    await manager.get_swarm_enriched_team_spec("design", mode="team.design", request=request)
+    assert [[s["name"] for s in config["mcp"]["servers"]] for config in loaded] == [["policy"], ["policy", "picked"]]
+    assert [c.kwargs["config_base"] for c in enrich.call_args_list] == loaded
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_team_resolves_config_before_spec_build(monkeypatch, team_config_env):
+    from jiuwenswarm.agents.harness.team import team_manager
+    from jiuwenswarm.agents import swarm
+
+    manager = team_manager.TeamManager()
+    monkeypatch.setattr(manager, "_ensure_postgresql_for_leader", AsyncMock())
+    monkeypatch.setattr(manager, "apply_team_plan_mode", lambda *a, **kw: None)
+    spec = SimpleNamespace(team_name="aux")
+    loaded = []
+    def load(session_id, **kwargs):
+        loaded.append(kwargs["config_base"])
+        return spec, True
+    monkeypatch.setattr(manager, "_load_session_team_spec", load)
+    class ReachedAssembly(Exception):
+        pass
+    def enrich(spec, **kwargs):
+        assert kwargs["config_base"] is loaded[0]
+        assert [s["name"] for s in kwargs["config_base"]["mcp"]["servers"]] == ["policy"]
+        raise ReachedAssembly
+    monkeypatch.setattr(swarm, "enrich_team_spec_for_swarm", enrich)
+    with pytest.raises(ReachedAssembly):
+        await manager.create_team("aux", object())
+
+
+@pytest.mark.asyncio
+async def test_design_worker_refreshes_equipment_on_live_round(monkeypatch):
+    from jiuwenswarm.server.runtime.design import team_bridge, team_worker
+    from jiuwenswarm.agents.harness import team
+
+    context = SimpleNamespace(worker_base_spec="old", worker_build_context=None)
+    spec = SimpleNamespace(agents={"teammate": "new"}, build_context="resolved", team_name="design")
+    manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec))
+    monkeypatch.setattr(team, "get_team_manager", lambda: manager)
+    monkeypatch.setattr(team_worker, "derive_design_expert_specs", lambda spec: {})
+    request = SimpleNamespace(params={"mcp": []})
+    await team_bridge.ensure_worker_base_spec(context, "s", request=request)
+    assert context.worker_base_spec == "new"
+    assert manager.get_swarm_enriched_team_spec.call_args.kwargs["request"] is request
+
+
+@pytest.mark.asyncio
+async def test_failed_design_refresh_cannot_retain_previous_capabilities(monkeypatch):
+    from jiuwenswarm.server.runtime.design import team_bridge
+    from jiuwenswarm.agents.harness import team
+
+    context = SimpleNamespace(worker_base_spec="old", worker_build_context="old", expert_specs={"old": "capabilities"})
+    manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(side_effect=RuntimeError("policy unavailable")))
+    monkeypatch.setattr(team, "get_team_manager", lambda: manager)
+    await team_bridge.ensure_worker_base_spec(context, "s", request=SimpleNamespace(params={"mcp": []}))
+    assert context.worker_base_spec is None
+    assert context.worker_build_context is None
+    assert context.expert_specs == {}
+
+
+@pytest.mark.asyncio
+async def test_partial_explicit_identity_is_not_completed_from_another_owner(monkeypatch, team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda sid: {"channel_metadata": {"routing": {"bot_id": "other", "user_id": "other"}}})
+    await resolve_team_config("s", request_metadata={"routing": {"bot_id": "explicit"}})
+    assert team_config_env.call_args.kwargs["request"].metadata["routing"] == {"bot_id": "explicit"}

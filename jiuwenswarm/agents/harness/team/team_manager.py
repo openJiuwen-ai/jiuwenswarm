@@ -2009,7 +2009,9 @@ class TeamManager:
             leader["model_name"] = name
 
     @staticmethod
-    def load_default_team_spec(session_id: str) -> TeamAgentSpec:
+    def load_default_team_spec(
+        session_id: str, *, config_base: dict[str, Any] | None = None,
+    ) -> TeamAgentSpec:
         """Load the default Team specification for host organization adapters.
 
         Group member instances are built from this spec, so it follows the
@@ -2023,11 +2025,12 @@ class TeamManager:
         team_name = str(metadata.get("team_name") or "").strip()
         selection = TeamManager._stored_model_selection(session_id, team_name)
         if selection is None:
-            return TeamManager._load_team_spec(session_id)
+            return TeamManager._load_team_spec(session_id, config_base=config_base)
         try:
             return TeamManager._load_team_spec(
                 session_id,
                 model_selection=TeamManager._default_if_deleted(selection),
+                config_base=config_base,
             )
         except ModelSelectionError as exc:
             logger.warning(
@@ -2035,7 +2038,7 @@ class TeamManager:
                 session_id,
                 getattr(exc, "code", exc),
             )
-            return TeamManager._load_team_spec(session_id)
+            return TeamManager._load_team_spec(session_id, config_base=config_base)
 
     @staticmethod
     def _stored_model_selection(session_id: str, team_name: str) -> dict[str, Any] | None:
@@ -2312,6 +2315,7 @@ class TeamManager:
         bootstrap_mode: str | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
         config_base: dict[str, Any] | None = None,
+        request: Any = None,
     ) -> TeamAgentSpec:
         """Build a team spec via provider-based assembly (no parent DeepAgent).
 
@@ -2327,6 +2331,8 @@ class TeamManager:
             request_id: Originating request id, if any.
             channel_id: Raw channel id from the request, if any.
             request_metadata: Request metadata mapping.
+            request: Live request supplying routing and per-turn MCP selection.
+                Background callers resolve policy from the session/tenant scope.
             agent_group_name: Optional AgentGroup package bound to the session.
             login_model_entry: Model entry for a page-selected login model,
                 built from the request's forwarded credentials (placeholder
@@ -2353,7 +2359,13 @@ class TeamManager:
         # (enterprise model templates included). Falling back to raw
         # config.yaml leaves ${MODEL_PROVIDER} empty on AgentServer, and
         # Team model validation then rejects the blank provider.
-        request_config = config_base
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+        request_config = await resolve_team_config(
+            session_id, config_base=config_base, request=request,
+            request_metadata=request_metadata,
+        )
+        config_base = request_config
         if config_base is None:
             config_base = get_config()
         # Plain positional form: same contract as the other readers in this
@@ -2824,10 +2836,15 @@ class TeamManager:
         Local leader requests are built and owned by Runner's TeamRuntimePool;
         they must not use this cache.
         """
-        config_base = get_config()
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+        request_config = await resolve_team_config(
+            session_id, request_metadata=request_metadata,
+        )
+        config_base = request_config if request_config is not None else get_config()
         await self._ensure_postgresql_for_leader(config_base)
         logger.info("[TeamManager] building TeamAgentSpec: session_id=%s", session_id)
-        spec, has_binding = self._load_session_team_spec(session_id)
+        spec, has_binding = self._load_session_team_spec(session_id, config_base=config_base)
         if not has_binding:
             self._apply_session_scoped_team_name(
                 spec,
@@ -2855,6 +2872,7 @@ class TeamManager:
                 (request_metadata or {}).get("agent_group_name") or ""
             ).strip()
             or None,
+            config_base=request_config,
         )
 
         logger.info("[TeamManager] TeamAgentSpec ready: team_name=%s", spec.team_name)
