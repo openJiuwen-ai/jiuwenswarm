@@ -41,12 +41,16 @@ Totals use model-reported usage and persist across refreshes, rewinds, and traje
 
 **Basic Workflow**
 
-1. **Describe your request**: Enter your requirement or task in the input box
-2. **Send the message**: Click send or press Enter
+1. **Describe your request** in the input box. For example, “Summarize the December invoices in a report. Start with a task list.”
+
+   ![The December invoice request in the input box before sending](../assets/images/conversation/chat-operation-flow-en.png)
+
+2. **Send the message** by clicking Send or pressing Enter. When you send the first message in the enterprise web app, the composer shows “Starting…” while it creates the conversation. Your message is sent automatically once the conversation is ready.
+
+   ![The composer shows “Starting…” after sending the first message](../assets/images/conversation/enterprise-first-message-starting-en.png)
+
 3. **Review the response**: The agent interprets your request and starts execution
 4. **Continue refining**: Add follow-up requirements or adjust direction based on progress
-
-![Conversation operation flow](../assets/images/conversation/chat_operation_flow.png)
 
 Choosing **Try it** in My Skills keeps the text and skills in your unsent new-conversation draft and appends the chosen skill. Choosing the same skill again does not add a duplicate tag.
 

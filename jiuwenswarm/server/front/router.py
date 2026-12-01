@@ -235,6 +235,7 @@ class MethodRouter:
 
         try:
             with bind_control_tenant(request):
+                await self._wait_for_failure_history(request)
                 if method in CONTROL_SESSION_METHODS:
                     if _HANDLE_SESSION is None:
                         await asyncio.to_thread(_load_session_service)
@@ -280,6 +281,12 @@ class MethodRouter:
         wire = encode_response(response, response_id=request.request_id)
         await self._send(ws, send_lock, wire)
 
+    async def _wait_for_failure_history(self, request: AgentRequest) -> None:
+        backend = getattr(self._admission, "backend", None)
+        waiter = getattr(backend, "wait_for_failure_history", None)
+        if callable(waiter):
+            await waiter(request)
+
     async def _dispatch_history_stream(
         self,
         ws: Any,
@@ -311,6 +318,7 @@ class MethodRouter:
                 return _LOAD_HISTORY_QUERY(params)
 
         try:
+            await self._wait_for_failure_history(request)
             data = await asyncio.to_thread(_load_history_page)
         except (_INVALID_HISTORY_CURSOR, _HISTORY_SNAPSHOT_CHANGED, _HISTORY_REPLAY_ERROR) as exc:
             error_code = (

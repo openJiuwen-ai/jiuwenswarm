@@ -376,6 +376,28 @@ describe('chatting', () => {
     expect(controller.state().connection).toEqual({ kind: 'open' });
   });
 
+  it('stops its running turn when the page goes away, as when the document closes', async () => {
+    const controller = pane();
+    await controller.open();
+    await settle();
+    controller.leave();
+    expect(gateway.sent('chat.interrupt')).toEqual([]);
+
+    await controller.send('检查标题');
+    controller.leave();
+    expect(gateway.sent('chat.interrupt')).toEqual([{ session_id: 's1', intent: 'cancel' }]);
+  });
+
+  it('shows nothing when its answers find no turn waiting on them any more', async () => {
+    const controller = pane();
+    await controller.open();
+    await settle();
+    emit('chat.error', {
+      code: 'CLIENT_TOOL_ANSWER_MISMATCH', error: 'no paused execution waits on these client tool results' });
+
+    expect(transcript(controller)).toEqual([{ kind: 'user', text: '改标题' }, { kind: 'assistant', text: '好了。' }]);
+  });
+
   it('stops the turn', async () => {
     const controller = pane();
     await controller.open();
@@ -608,5 +630,42 @@ describe('another window', () => {
     expect(controller.state().attachment.kind).toBe('attached');
     expect(gateway.sent('client.attach').map(params => params.session_id)).toEqual(['s1', 's1']);
     expect(gateway.sent('client.conversation.messages')).toHaveLength(2);
+  });
+
+  it.each([
+    ['paused on its calls', { pending: [{ event_type: 'chat.client_tool_request', request_id: 'c1', interrupt_id: 'i1',
+      source: 'client_tool_interrupt', tool_name: 'read_presentation_context', arguments: {} }] }, false],
+    ['running', { pending: [] }, true],
+  ])('stops the turn %s in the window it took the document from, and runs none of its calls', async (
+    _turn, attached, processing,
+  ) => {
+    gateway.answer('client.attach', { attachment_id: 'a1', renew_every_seconds: 30, took_over: true, ...attached });
+    gateway.answer('session.get_metadata', { session_id: 's1', is_processing: processing, runtime: {} });
+    const controller = pane();
+    await controller.open();
+    await settle();
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(gateway.sent('chat.send')).toEqual([]);
+    expect(gateway.sent('chat.interrupt')).toEqual([{ session_id: 's1', intent: 'cancel' }]);
+    expect(controller.state().conversation.turn).toBe('idle');
+    expect(transcript(controller).at(-1)).toEqual({ kind: 'notice', tone: 'info', text: '已停止任务。' });
+  });
+
+  it('takes the document over on a first attach that only succeeds when tried again', async () => {
+    gateway.answer('client.attach', new GatewayRequestError('busy', 'UNAVAILABLE'), { attachment_id: 'a1',
+      renew_every_seconds: 30, took_over: true, pending: [{ event_type: 'chat.client_tool_request', request_id: 'c1',
+        interrupt_id: 'i1', source: 'client_tool_interrupt', tool_name: 'read_presentation_context', arguments: {} }] });
+    gateway.answer('session.get_metadata', { session_id: 's1', is_processing: false, runtime: {} });
+    const controller = pane();
+    await controller.open();
+    await settle();
+    expect(controller.state().attachment.kind).toBe('failed');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+
+    expect(controller.state().attachment.kind).toBe('attached');
+    expect(execute).not.toHaveBeenCalled();
+    expect(gateway.sent('chat.interrupt')).toEqual([{ session_id: 's1', intent: 'cancel' }]);
   });
 });

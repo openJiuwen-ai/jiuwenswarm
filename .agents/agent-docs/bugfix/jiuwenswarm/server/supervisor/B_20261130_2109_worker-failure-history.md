@@ -6,10 +6,12 @@ author: 刘瑜
 author_email: liuyu524@huawei.com
 modules:
   - jiuwenswarm/server/supervisor
+  - jiuwenswarm/server/front
   - jiuwenswarm/server/runtime/session
   - jiuwenswarm/channels/web/frontend
 files:
   - jiuwenswarm/server/supervisor/runtime_supervisor.py
+  - jiuwenswarm/server/front/router.py
   - jiuwenswarm/server/runtime/session/session_history.py
   - jiuwenswarm/server/runtime/session/session_metadata.py
   - jiuwenswarm/server/runtime/session/session_info.py
@@ -35,11 +37,13 @@ design_note: 按 Issue 6794 修复已有失败提示的持久化缺口，沿用�
 
 Supervisor 将未完成请求结算为 `WORKER_CLOSED` 或 `WORKER_UNSTABLE` 后，原先只发送实时失败响应。Worker 已退出，无法替 Front 保存这条错误。切换会话重新加载历史时没有对应消息，刷新后新的内存运行态也没有错误。
 
-Front 在请求所属租户中异步执行磁盘工作，以既有 history 写入锁和跨进程 session 生命周期锁提交 `chat.error`。按 request ID 去重，已保存完成边界或主错误时不追加；中间 `chat.final` 不等于整轮完成。缺失、删除或隔离的会话不被迟到错误重建。主动关闭 Front、只订阅输出及非 chat.send 请求不保存为 Worker 崩溃。
+Front 在请求所属租户中异步执行磁盘工作，以跨进程 session 生命周期锁提交 `chat.error`。不在 Front 等待 Runtime 的历史队列，也不在扫描或追加时持有跨会话的全局文件锁。JSONL 扫描限制单条记录大小，追加中途失败时回滚到原文件长度。按 request ID 去重，已保存完成边界或主错误时不追加；中间 `chat.final` 不等于整轮完成。缺失、删除或隔离的会话不被迟到错误重建。主动关闭 Front、只订阅输出及非 chat.send 请求不保存为 Worker 崩溃。
+
+故障来源以 IPC 终态区分：Worker 返回的 `request_done` 拒绝或业务错误沿用实时响应，不合成为 Worker 崩溃记录；只有 Front 观察到的 Worker 关闭、不稳定或在途恢复失败才进入故障持久化。不能依赖兜底的 `WORKER_CLOSED` 响应码或匹配错误文本来判断 Worker 是否退出。
 
 会话 metadata 的可选 `last_turn_error` 包含 `request_id`、`error`、`code`、Unix 秒 `timestamp`。更新只合并该字段，并保留时间更新的故障摘要。`to_session_info` 将其投影到列表；侧栏在没有实时错误及较新轮次时使用该摘要，因此无需先打开会话。Web 使用持久记录的稳定消息 ID，历史仍复用现有还原器。新用户消息或已有较新回复清除当前标记，旧故障文本保留。未选择仅保存 localStorage，因为它不能成为会话历史或其他客户端的事实来源。
 
-磁盘保存最多等待 5 秒，保存异常或超时不会吞掉实时失败响应；超时后的磁盘线程可能继续完成写入。持久化不可用时无法承诺刷新恢复。替代 Worker 就绪与原请求成功是独立事实，原请求不自动重放。
+实时错误通知与磁盘保存并行，慢磁盘不会延迟页面收到错误。Front 在通知前登记所属租户、session 的待提交任务；紧接着的历史或会话列表读取等待相关提交，取消读取不取消写入，其他 session 的历史和其他租户的列表不等待它。保存最多等待 5 秒；保存异常或超时不影响实时失败响应，超时后的磁盘线程可能继续完成写入。持久化不可用时无法承诺刷新恢复。替代 Worker 就绪与原请求成功是独立事实，原请求不自动重放。
 
 ## 回归证据与适用范围
 
@@ -54,6 +58,14 @@ Windows、CPython 3.11.15；两个候选各自使用 `uv sync --frozen --group t
 复现命令：`python -m pytest tests/unit_tests/agentserver/test_worker_failure_history.py --no-cov`；前端执行 `npm run test:sidebar-model` 和 `node --test tests/historyRestorePagination.test.mjs tests/chatError.test.mjs`。本次完整日志、JUnit、进程结果及浏览器截图位于本地 `D:\work_space\issue6794-fix-20261130\evidence\`，不作为产品运行日志提交。
 
 ## 资料同步与遗留
+
+### 2026-12-01 冲突、UT 与 CodeCheck 修订
+
+用户提供的 CI 日志对应 develop PR !11358 的 `a8f9f3e6b`：14208 passed、49 skipped，唯一失败为 `test_replacement_worker_reclaims_and_executes_persisted_session[live-owner]`。旧实现把活着的 Worker 返回的会话所有权拒绝误认为 Worker 退出，向仍在使用的会话追加错误，污染原所有者后续请求读到的历史。旧提交在 Windows 隔离 worktree 原样复现同一失败；修订保留原用例断言，通过 IPC 终态来源排除这类拒绝。
+
+develop 合并目标分支时保留 `record_session_turn_error` 与新增会话模式切换实现。两个 PR 同步修复截图中的类间空行、120 字符行宽和过多布尔条件，并修复检视中确认的实时通知等待磁盘、跨会话全局锁及半写错误回滚问题。新增行为回归使故障持久化用例达到每分支 30 项，均通过；其中覆盖真实 dispatch 入口的 Worker 拒绝/Front 故障对照、慢写期间即时通知与普通/流式刷新、租户及 session 隔离、查询取消、并行写入和部分写入失败后的历史完整性。
+
+本轮证据保存在 `D:\work_space\issue6794-revision-20261201\evidence`。Windows develop 新基线在导入时要求符号链接权限，本轮仅在独立测试环境中跳过与本修复无关的目录迁移；不改变系统权限，不将该方式视为目录迁移验收。Linux 完整 UT 和远端 CodeCheck 以新提交的 CI 结果为准。
 
 中英文 `docs/*/runtime-worker-lifecycle.md` 同步错误保留、清除、去重与存储失败边界。未增加独立 spec 或全仓规则；继续使用既有历史和生命周期事实源。相关源码、依赖或前端恢复契约变化时重验受影响路径。
 
