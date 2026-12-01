@@ -521,6 +521,12 @@ Large tool results retain a short preview and may include `payload_refs`. Each r
 
 When `tool_call` dispatches a target that reports an explicit failure in its result object, the tool result event carries `success: false`, `status: "error"`, and `is_error: true`. Clients display the call as failed even if dispatch succeeded.
 
+Calls rejected by the progressive tool rail are failures, not completed executions. For compatibility with
+older core versions and memory adapters, a result object containing only a nonempty string `error` also
+indicates failure. Explicit outcomes take precedence; an ordinary `error` field beside business data does
+not determine the outcome. Web applies the same fallback to old structured results without an outcome,
+both during live updates and history replay.
+
 `text/plain` identifies an original string; `application/json` identifies the complete structured value. `raw_output_truncated=true` means the inline preview was reduced; a corresponding `payload_refs` entry provides the complete artifact. If artifact storage fails, tool events still carry bounded previews without unavailable references, and the failure is logged. Existing small results and inline history keep their semantics.
 
 Use a unary `history.get` request with these `params`:
