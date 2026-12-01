@@ -14,7 +14,16 @@ from jiuwenswarm.enterprise.edition import is_enterprise
 
 
 def http_mtls_required() -> bool:
-    return is_enterprise() and os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() == "enforce"
+    if os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() != "enforce":
+        return False
+    if is_enterprise():
+        return True
+    if os.getenv("JIUWENSWARM_EDITION", "").strip().lower() == "personal":
+        return False
+    raise RuntimeError(
+        "JIUWENSWARM_LINK_MTLS_MODE=enforce requires an explicit "
+        "JIUWENSWARM_EDITION of enterprise or personal"
+    )
 
 
 def _as_bool(value: Any, default: bool) -> bool:
