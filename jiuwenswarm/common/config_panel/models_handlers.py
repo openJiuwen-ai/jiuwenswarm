@@ -1163,6 +1163,7 @@ def register_models_handlers(
     on_config_saved: Any = None,
     agent_client: Any = None,
     user_id: str = "",
+    agent_request: Any = None,
 ) -> None:
     """在 channel 上注册 Web 侧 models/config 域本地 handler。
 
@@ -1174,7 +1175,11 @@ def register_models_handlers(
     from jiuwenswarm.common.config_panel.model_resource_handlers import register_model_resource_handlers
 
     register_model_resource_handlers(
-        channel, on_config_saved=on_config_saved, agent_client=agent_client, user_id=user_id,
+        channel,
+        on_config_saved=on_config_saved,
+        agent_client=agent_client,
+        user_id=user_id,
+        agent_request=agent_request,
     )
 
     async def _config_validate_model(ws, req_id, params, session_id):
