@@ -128,3 +128,9 @@ develop 最后一次真实验收主模型入图数为 `[1, 1, 1, 1]`，release �
 附件 `99fd8057-2e6e-49a2-b3ab-ed378b0272f6.zip` 对应 develop PR !11352 source `de6382f4cd22b169362853b82d3af28dc16355fa`，流水线结果 **1 failed / 31428 passed / 282 skipped**，唯一失败是分层依赖 UT。已在 develop 复现并将上游企业模型选择校验从 common 移回 AgentServer ConfigAdapter，由宿主按请求注入；企业有效 catalog、未知模型/配置缺失拒绝落盘的行为保留。develop 主回归 **222 passed**、消费方回归 **443 passed**，两组含重叠项。
 
 0.2.10 未集成造成该反向依赖的企业模型选择逻辑，修复前相同分层 UT 已通过。本分支仅清理 `common.schema.message -> enterprise.edition` 已消除依赖的白名单，并同步本记录；该白名单在失败日志中属于清理提示，不是新增违规。清理后分层 UT、模型资源、RunContext 和真实 SDK 图片交接定向回归 **110 passed / 0 failed**。图片运行代码和分支依赖未修改，本轮没有重新调用外部模型；新 HEAD 全量 CI 独立确认。
+
+### 当前目标整合复验
+
+白名单清理提交 `aee2f287f7bfffaf5ba03709bb13a7312b791b9d` 后整合 release 目标 `7ee09bdefbd8697d8f262454bc9db1affa5469ef`，无冲突，Core/Gateway/E2A 依赖保持本分支锁定版本。整合后目标 UT、原生图片 SDK 与本次上游配置装配相关检查 **199 passed / 2 skipped**，跳过为 Windows 平台条件。
+
+额外运行 `tests/agents/swarm/test_swarm_assembly.py` 有 **210 passed / 16 failed**；使用未修改的目标 `7ee09bdef`、相同 SDK 独立对照，210/16 和逐项失败集合完全一致，相关源码及测试与目标相同。该额外基线问题独立记录，不计为本次引入，也不把全部检查宣称为通过。配对 develop PR 已整合目标 `7b849744c` 及其新 Core/E2A，结果 1054 passed、一项 Windows 路径断言在原目标同样复现；原始分层 UT 与图片 SDK 均通过。
