@@ -87,7 +87,8 @@ def _task_execution_prompt(language: str, *, localize_progress: bool = False) ->
             "- 用中文编写执行进度和待办标题。call_goal 按工具说明使用当前界面语言。"
             "最终回复遵循用户的回复语言要求。\n"
             if language == "cn"
-            else "- Write progress updates and todo titles in English. For call_goal, follow the tool description and current UI language. "
+            else "- Write progress updates and todo titles in English. For call_goal, "
+            "follow the tool description and current UI language. "
             "Follow the user's reply language preference for the final answer.\n"
         )
     return PromptSection(
@@ -247,7 +248,9 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final tool-free reply, not a '
                 'completion notice or reference to earlier messages. Notify the user after system '
-                'tasks. Use the requested language, otherwise `preferred_response_language`: `en` for English, `zh` for Simplified Chinese, `match` or a missing field for the same language as this turn\'s `content`; preserve technical '
+                'tasks. Use the requested language, otherwise `preferred_response_language`: '
+                '`en` for English, `zh` for Simplified Chinese, `match` or a missing field for '
+                'the same language as this turn\'s `content`; preserve technical '
                 'terms, tool names, identifiers and paths in their original language.\n- This channel '
                 'cannot deliver files: never promise downloads, exports or attachments; explain the '
                 'limit and provide the complete content inline, including raster results when '
@@ -262,7 +265,10 @@ def _output_prompt(
             )
         )
     if language != "cn":
-        content += "- Visible thinking and reasoning narration follow this section and match the final reply language; do not switch language out of model habit.\n"
+        content += (
+            "- Visible thinking and reasoning narration follow this section and match the final reply language; "
+            "do not switch language out of model habit.\n"
+        )
     return PromptSection(
         name="output",
         content={language: content},

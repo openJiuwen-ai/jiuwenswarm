@@ -830,15 +830,18 @@ class RuntimePromptRail(DeepAgentRail):
                 directory_content = (
                     "# Directory and File-Operation Boundaries\n"
                     f"{active_directory}"
-                    "Use explicit user paths without asking again; ask only when a necessary project location is unknown.\n"
+                    "Use explicit user paths without asking again; "
+                    "ask only when a necessary project location is unknown.\n"
                     f"Internal data: `{agent_workspace_dir}`; startup config: `{config_dir}`. "
                     "IDENTITY.md, memory/, todo/ and runtime state are internal.\n"
                     f"Installed absolute roots: skills=`{installed_skills_dir}`; "
                     f"agent templates=`{installed_agent_templates_dir}`; groups=`{installed_agent_groups_dir}`; "
                     f"packages=`{installed_plugin_packages_dir}`; MCP=`{installed_mcp_hub_dir}`.\n"
-                    "Do not put ordinary task artifacts in internal/config roots. Write there only for explicitly requested "
+                    "Do not put ordinary task artifacts in internal/config roots. "
+                    "Write there only for explicitly requested "
                     "internal asset management; confirm target/scope before changing or deleting existing assets. "
-                    "Generic config/memory/skills/todo/plugins/mcp/workspace names in tasks do not imply these internal roots. "
+                    "Generic config/memory/skills/todo/plugins/mcp/workspace names in tasks "
+                    "do not imply these internal roots. "
                     "Installed assets are callable only if currently registered as Skills/tools/MCPs.\n"
                 )
             self.system_prompt_builder.add_section(PromptSection(
@@ -999,7 +1002,8 @@ class RuntimePromptRail(DeepAgentRail):
         else:
             if self._force_english or self._language != "cn":
                 media_content = (
-                    "No current screen/camera image attached; say you cannot see it. Do not infer the current view from old images, "
+                    "No current screen/camera image attached; say you cannot see it. "
+                    "Do not infer the current view from old images, "
                     "chat or user text; request sharing/a screenshot or obtain a fresh tool screenshot."
                 )
             else:

@@ -73,11 +73,6 @@ def _code_system_prompt() -> PromptSection:
     )
 
 
-# ─── Session Guidance ────────────────────────────
-
-
-
-
 # ─── Doing Tasks ────────────────────────────────────
 
 
@@ -131,11 +126,6 @@ Confirm hard-to-reverse or outward-facing actions unless durably authorized or e
         content={"en": content},
         priority=CodePromptPriority.ACTIONS_WITH_CARE,
     )
-
-
-# ─── Tone and Style ────────────────────────────────
-
-
 
 
 # ─── Output Efficiency ─────────────────────────────

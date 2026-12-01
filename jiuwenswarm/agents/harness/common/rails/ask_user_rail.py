@@ -74,6 +74,7 @@ def _is_saved_pending_tool_call(
 # Extended input schema
 # ---------------------------------------------------------------------------
 
+
 def _build_questions_item_schema(language: str) -> dict[str, Any]:
     english = language == "en"
     option_item = {
