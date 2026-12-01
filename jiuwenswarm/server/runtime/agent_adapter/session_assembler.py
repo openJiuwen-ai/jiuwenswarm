@@ -254,13 +254,11 @@ class SessionAssembler:
                     and not is_team_mode(mode)
                     and not owner._is_cron_execution_session(sid)
                 )
-                # Gateway credentials distinguish a login model from an ordinary legacy name.
                 switches_to_login_model = (
                     legacy_switch
                     and previous_type == "model"
-                    and execution_request is not None
                     and not retain_moa_snapshot
-                    and owner._scoped_login_auth(execution_request) is not None
+                    and owner._switches_to_login_model(execution_request, model_name, previous_selection)
                 )
                 moa_snapshot = None
                 moa_fingerprint = None
@@ -370,13 +368,11 @@ class SessionAssembler:
                     elif legacy_switch and selection is None and (
                         previous_type == "model_group" or switches_to_login_model
                     ):
-                        # Login models use a name instead of a stable resource ID.
-                        # Persist both together so a later turn or reload sees the new choice.
-                        from jiuwenswarm.server.runtime.session.session_metadata import patch_session_metadata
+                        from jiuwenswarm.server.runtime.session.session_metadata import (
+                            switch_session_to_legacy_model,
+                        )
 
-                        changes = {"model_selection": None, "model": model_name, "moa_enabled": False}
-                        patch_session_metadata(sid, changes)
-                        metadata.update(changes)
+                        metadata = switch_session_to_legacy_model(sid, model_name)
                 if existing is not None and not busy:
                     if (
                         effective_moa != getattr(existing, "_moa_enabled", False)
