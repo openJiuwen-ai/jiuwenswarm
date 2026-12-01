@@ -1,0 +1,87 @@
+---
+id: F_20261124_1130_prompt-source-consolidation
+title: 普通 Code 与共享英文提示词原地精简
+type: F
+author: MengHan18
+author_email: hanmeng22@huawei.com
+modules:
+- jiuwenswarm/agents/harness
+- jiuwenswarm/common
+files:
+- jiuwenswarm/agents/harness/code/prompt
+- jiuwenswarm/agents/harness/common
+- jiuwenswarm/common/tool_display.py
+designs: []
+design_note: 依据用户明确授权的提交版整理任务及已确认的共享英文原地精简范围，无独立仓内设计编号。
+---
+
+# 普通 Code 与共享英文提示词原地精简
+
+日期：2026-11-24。范围为已有英文提示词的维护方式收敛，保留工具集合、参数结构、Skills、权限及按需派生能力。
+
+## 实施与取舍
+
+直接在原 section、metadata provider 和宿主生成入口维护简明英文，不再复制完整英文再做条件替换。Code 专有任务规则保留在 Code builder；共享规则会同步影响 Work 等消费者的英文提示词。中文说明保留既有语言路径。
+
+动态目录从实际配置构造，保留类型、用途、自定义说明与浏览器能力限制，不解析先前生成的长文本。UI 参数仅在既有模型视图注入点生成，不回写执行 schema。
+
+拒绝继续维护原文指纹和第二套 brief 文案：这种方案会增加维护成本，并在原文更新后静默回退。也不全局按工具名改写第三方说明，不把冻结抓包名单当作当前注册表。
+
+## 验证与交接
+
+使用 Python 3.11 定向验证元数据、动态目录、恢复、授权、Code 装配及共享宿主消费路径；最终请求和候选差异另行记录。已完成最终候选的完整 AgentServer Code/TUI 真实云端请求：HTTP 200 / PONG，Skills 开启，22 个工具声明与已审视样本一致，17 个系统块保留。Code 探索建议迁移到 Code 自身工具规则；隔离路径变化单列，不修改其他规则来追求 token 数。
+
+本地定向测试不替代 SWE-bench、Linux 平台或模型质量验证。正式集成应先合入 core，再更新宿主的官方依赖；不提交个人私仓依赖和测试构建版本。
+
+本轮相关回归 219 项通过；一项文件投递重定向测试在 Windows 创建目录符号链接时因 WinError 1314 失败，明确排除后未计入通过数。该测试未作为产品失败修复，也未削弱其断言。
+
+## 2026-11-30 上游同步
+
+在最新 upstream/develop 上重放 submit 的三项功能提交。冲突按“保留上游新增能力，同时优先保留 submit 的精简结果”处理：保留 Kernel、general-purpose 公共构建入口、runtime_prewarm、回复语言归一化及可见推理语言规则；继续使用 todo_write，个人 Work 默认英文且不改变企业版语言策略。审批卡仍独立使用界面语言。
+
+call_goal 仍只向 bash、task_tool、subagent_spawn、subagent_send_input 的模型视图注入，其他工具不恢复该参数。注释保持单句短文案，显示值上限仍为60字符；保留上游新增的按界面语言刷新机制，不覆盖工具自带定义，不污染执行 schema。系统说明同步限定为“有该参数的工具”，避免要求所有工具填写。
+
+清理自动合并留下的已删除 Todo 兼容模块导入；测试按上游新的路径接口、文件投递参数位置及界面语言规则更新，仍验证目录边界、四工具白名单、schema 隔离和语言切换。验证结果以下述最终候选记录为准，历史抓包不作为本轮新代码的云端验证。
+
+本轮使用 Python 3.11、配套 agent-core 源码与最新上游声明的 Gateway，11个文件共168项定向测试通过；进一步恢复单句 call_goal 短说明后，涉及注释、四工具白名单、运行语言及目录边界的53项再次通过。前端子 Agent 活动与状态两组共51项通过。本轮未重新抓取云端请求、构建 wheel 或运行 SWE-bench；正式依赖仍需等待配套 agent-core 的 todo_write 改动合入，不改写为个人仓库依赖。
+
+
+## 2026-11-30 对齐已合入的 agent-core
+
+在 upstream/develop 的 5f10394ad 基线上重新 rebase submit 的三项功能提交，无冲突；保留上游新增的企业级 swarmflow 策略来源以及 submit 原地精简、todo_write、四工具 call_goal 白名单与 Work 默认英文规则。原分支已推送备份 backup-swarm-submit-before-core-merged-20261130。
+
+正式依赖改为官方 agent-core 已合入的 bd670c47a83bb464632dcd55e70d8c4c790b2574：同时更新项目依赖、uv override 中普通及各 extras 声明、uv.sources 的版本，使用 uv 重新生成 uv.lock。共339个包，只有 openjiuwen 的 Git 来源发生变化，其它包的版本和来源保持不变；离线 lock --check 已通过。没有写入个人私仓地址或通过手工修改锁文件伪造解析结果。
+
+对照 core 的 SysOperation Todo 存储契约复查发现，StreamEventRail 的待办展示与 DeepAdapter 的中断取消仍自行构造默认本地 TodoWriteTool，沙箱模式下会读取宿主机路径。两处现显式传递 deep_config.sys_operation，与主 Agent 的 TaskPlanningRail 使用同一文件系统后端。已有本地取消测试显式绑定原工具的 operation，避免 MagicMock 自动生成假后端掩盖配置事实。
+
+在现有 test_deep_adapter_interrupt.py 中补充 stream / interrupt 两个回归参数，用提供方文件系统替身保存数据、验证实际读写路径、条件写版本及宿主路径始终不存在。修复前两项均失败，日志显示误用了 local fs；修复后验证展示读取提供方待办，取消通过相同后端提交状态更新。该用例覆盖宿主传递与消费，不等于真实远端沙箱验收。
+
+
+验证环境为现有 .venv 的 Python 3.13.5，PYTHONPATH 明确指向本次 Swarm worktree 与官方已合入 core 的干净源码；路径和 SHA 已记录到仓库外 verification JSON。第一组6个文件共223项通过：中断及取消、StreamEventRail、CodeTaskPlanningRail、共享 Todo 元数据、工具发现语言和 AgentServer 模式装配。未把源码组合验证冒充为已安装 wheel 或远端容器验收。未重跑云端抓包、构建 wheel、SWE-bench 或远端 CI。
+
+
+补充执行 call_goal 展示、Code 提示词契约及收敛三组回归，29项通过；两组共252项通过。文档同步工具已执行，剔除了其对未涉及历史条目的索引清理与排序变化，本次不扩大归档范围。
+
+
+## 2026-12-01 静态检查排版修复
+
+本轮按用户提供的11条静态意见处理，仅修改4个生产 Python 文件的源码排版：清理 Code builder 已移走模块留下的分隔注释及多余空行，补足 AskUser 顶层函数前的空行，将共享和运行时英文提示词拆为相邻字符串字面量。修改前后 AST 完全一致，提示词字符串内容、空格和换行保持不变，不改变工具、权限、运行时逻辑或配置。
+
+按用户最新指示，UT修复暂停。此前尝试的测试、源码扫描及ADX部署配置改动已从工作区撤回，未包含在本次提交中；补丁和验证日志仅保存在仓库外 prompt_capture/runtime，供后续需要时恢复。原有UT失败并未因本次静态排版修改而解决，不宣称UT或远端静态检查已通过。
+
+本次静态提交以源码语法、AST一致性及Git差异作为本地验证依据；未为静态修复安装依赖或构建环境/wheel，也未运行本地格式化/静态检查工具。常见问题的人话版笔记另放于用户指定的 docs_design/2流水线检查。修复作为99573eb16之后的新提交追加，不改写同事的提交。
+
+
+## 2026-12-01 恢复并完成清单对应的 UT 迁移修复
+
+用户重新授权按失败清单继续修复后，从已保存补丁恢复测试与配置改动；静态修复提交974e236f5保持不变，本轮在它之后追加独立提交。当前恢复状态以本节为准，上一节的暂停记录保留为当时事实。
+
+- 提示词断言跟随现有短文案：环境/目录/媒体和浏览器规则改为检查现有表述，同时保留项目与cwd区分、实际路径、动态附件、内部目录边界、浏览器授权与恢复条件。生产提示词未修改。
+- Work默认英文：输入拦截、Web工具schema、CUA禁止绕过规则及会话并发拒绝使用英文预期；继续验证输入限额、未发送事实、能力门控、workspace与并发租约。部分旧用例名称及参数ID随语言和接口迁移更新，没有删除用例来规避失败。
+- Todo统一为todo_write：更新权限静态分类、终态路由与Office能力集合，ADX部署模板同步替换已移除的todo_create/todo_list许可。todo_insert/complete/remove的兼容提示仍保留；新增4个反向用例确认已移除的工具名不会获得终态自动授权。
+- 配置mock在每次请求内保持稳定，在两个请求之间切换auto/manual，去掉get_config恰好调用两次的脆弱假设。原有工具不卸载、上下文和执行授权断言保留。
+- Symphony导入守卫保留原facade白名单、私有模块禁令及唯一历史迁移例外。只跳过依赖/缓存目录；含symphony标识的生产源码仍做完整AST解析。以最多8个线程并发读取文件，解析与验证在主线程执行；新增3个嵌套/别名/私有导入回归。未延长60秒超时或跳过该测试。
+
+本轮使用现有Python 3.13.5环境，显式运行清单关联节点（接口迁移后使用新参数ID，中英文目录规则一起覆盖）及新增回归，35项通过，耗时144.29秒；源码守卫单项调用36.95秒，在 --timeout=60 下通过。日志与JUnit XML保存在prompt_capture/runtime/swarm-ut-1201-resumed-targeted.*。此结果限定为相关回归；全量UT与远端CI需独立确认。
+
+改动范围为11个测试文件、1个ADX部署模板和本记录；生产运行时/提示词源码、pyproject.toml、uv.lock均未变动。本轮未安装或升级依赖，也未构建环境或wheel。仓库未执行格式化或静态检查工具。

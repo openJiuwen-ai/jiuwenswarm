@@ -1,6 +1,10 @@
 import asyncio
 import ast
 import json
+import os
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -79,6 +83,27 @@ class _FakeGraphModel:
 
 
 
+
+
+def _iter_symphony_imports(package_root: Path) -> Iterator[tuple[Path, ast.AST]]:
+    ignored_dirs = {"node_modules", ".venv", "venv", "__pycache__", ".git"}
+    paths = []
+    for directory, dirnames, filenames in os.walk(package_root):
+        dirnames[:] = [name for name in dirnames if name not in ignored_dirs]
+        for filename in filenames:
+            if filename.endswith(".py"):
+                paths.append(Path(directory) / filename)
+    read_source = partial(Path.read_text, encoding="utf-8")
+    # Bound concurrent file reads; AST parsing and validation stay on this thread.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for path, source in zip(paths, pool.map(read_source, paths)):
+            # Every checked import contains this identifier, including root aliases.
+            if "symphony" not in source:
+                continue
+            tree = ast.parse(source, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    yield path, node
 
 
 def _forbidden_symphony_import(
@@ -963,26 +988,22 @@ def test_production_uses_only_stable_openjiuwen_symphony_imports():
         "openjiuwen.symphony.flow.narrative",
     }
     offenders = []
-    for path in package_root.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if (
-                path == package_root / "common/legacy_graph_migration.py"
-                and isinstance(node, ast.ImportFrom)
-                and node.module == "openjiuwen.symphony.inventory"
-                and {alias.name for alias in node.names} == {"RuntimeStorage"}
-            ):
-                # The one-time import uses Core's collection binding before publishing a graph.
-                continue
-            violation = _forbidden_symphony_import(
-                node,
-                allowed_symbols=allowed_symbols,
-                allowed_modules=allowed_modules,
-            )
-            if violation:
-                offenders.append(
-                    f"{path.relative_to(package_root)}:{node.lineno}:{violation}"
-                )
+    for path, node in _iter_symphony_imports(package_root):
+        if (
+            path == package_root / "common/legacy_graph_migration.py"
+            and isinstance(node, ast.ImportFrom)
+            and node.module == "openjiuwen.symphony.inventory"
+            and {alias.name for alias in node.names} == {"RuntimeStorage"}
+        ):
+            # The one-time import uses Core's collection binding before publishing a graph.
+            continue
+        violation = _forbidden_symphony_import(
+            node,
+            allowed_symbols=allowed_symbols,
+            allowed_modules=allowed_modules,
+        )
+        if violation:
+            offenders.append(f"{path.relative_to(package_root)}:{node.lineno}:{violation}")
 
     assert offenders == []
 
@@ -2016,3 +2037,26 @@ async def test_cancel_after_native_publication_preserves_success_and_stops_slow_
     assert graph_exists(tmp_path / "runtime" / "graph")
     assert not service._active_build_task
     await service.close()
+
+
+@pytest.mark.parametrize("statement", [
+    "from openjiuwen import symphony as hidden",
+    "import openjiuwen.symphony.orchestration.graph as hidden",
+    "from openjiuwen.symphony.flow.store import FlowStore",
+])
+def test_source_scan_keeps_nested_import_guards_and_skips_dependencies(tmp_path, statement):
+    source = tmp_path / "runtime" / "service.py"
+    source.parent.mkdir()
+    source.write_text(f"def build():\n    {statement}\n", encoding="utf-8")
+    (tmp_path / "unrelated.py").write_text("import json\n", encoding="utf-8")
+    for folder in ("node_modules", ".venv"):
+        dependency = tmp_path / folder / "third_party.py"
+        dependency.parent.mkdir()
+        dependency.write_text(statement, encoding="utf-8")
+
+    imports = list(_iter_symphony_imports(tmp_path))
+    assert len(imports) == 1
+    path, node = imports[0]
+    assert path == source
+    assert node.lineno == 2
+    assert _forbidden_symphony_import(node, allowed_symbols=set())

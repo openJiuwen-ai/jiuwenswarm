@@ -96,18 +96,27 @@ async def test_new_ordinary_send_tool_does_not_require_auto_authorization(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_ordinary_send_file_card_uses_runtime_language(language: str) -> None:
+    adapter = _adapter()
+    adapter._resolve_runtime_language.return_value = language
+    with patch.object(adapter_module, "get_config", return_value={}):
+        await adapter._update_session_tools("session-a", "request-a", "web")
+
+    card = next(card for card in adapter._instance.ability_manager.list() if card.name == "send_file_to_user")
+    expected = adapter._send_file_toolkit.get_tools(language=language)[0].card
+    assert card.description == expected.description
+    assert card.input_params == expected.input_params
+
+
+@pytest.mark.asyncio
 async def test_registered_send_tool_stays_without_auto_authorization() -> None:
     adapter = _adapter(registered_send_tool=True)
     adapter._send_file_toolkit = MagicMock()
-    configs = iter(
-        [
-            {"permissions": {"mode": "auto"}},
-            {"permissions": {"mode": "manual"}},
-        ]
-    )
-
-    with patch.object(adapter_module, "get_config", side_effect=configs):
+    config = {"permissions": {"mode": "auto"}}
+    with patch.object(adapter_module, "get_config", side_effect=lambda: config):
         await adapter._update_session_tools("session-a", "request-a", "web")
+        config = {"permissions": {"mode": "manual"}}
         await adapter._update_session_tools("session-b", "request-b", "web")
 
     assert adapter._send_file_toolkit.update_runtime_context.call_args_list == [
