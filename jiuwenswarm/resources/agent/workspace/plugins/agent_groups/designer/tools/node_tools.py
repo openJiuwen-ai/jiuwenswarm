@@ -205,7 +205,10 @@ async def read_node_context(shot_ticket: Any) -> dict[str, Any]:
 
 
 def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
-    from jiuwenswarm.common.schema.designer_graph import node_config, node_pipeline
+    from jiuwenswarm.common.schema.designer_graph import (
+        node_config,
+        node_pipeline,
+    )
 
     node_id = str(node.get("id") or "")
     ctx = _execution_context(env, node_id)
@@ -232,7 +235,7 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
         "approved_text": approved or None,
         "upstream_outputs": _upstream_outputs(ctx, node),
         "storyboard_row": _storyboard_row(ctx, node),
-        "locks": _locks(cfg, meta),
+        "locks": _locks(cfg, meta, clip_plates=_clip_plates(ctx, node)),
         "continuity": _continuity(cfg, meta),
         "reference_bindings": _reference_bindings(ctx, node),
         "prompt_limit": _prompt_limit(kind),
@@ -270,15 +273,70 @@ def _storyboard_row(ctx: Any, node: dict[str, Any]) -> dict[str, Any] | None:
     return {"clip_index": index, **dict(shot)}
 
 
-def _locks(cfg: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
-    """Graph-level ``*_lock`` entries overlaid by the node's own."""
+# A clip's visual authority is the attached character/scene sheets: they already
+# show face, wardrobe and the room, so a second copy in words only gives the
+# video model a weaker source to drift from. Story locks (positioning, action,
+# relationship, crowd) are never withheld — a shot still needs them.
+def _clip_plates(ctx: Any, node: dict[str, Any]) -> tuple[bool, bool]:
+    """(character sheets attached, scene sheet attached) for this clip.
+
+    Read from the slots the video call really attaches, not from the graph
+    config: a Director-built clip names its sheets through the upstream image
+    nodes, so the slots are the only place the truth lives.
+    """
+    from jiuwenswarm.common.schema.designer_graph import (
+        NODE_ROLE_CLIP,
+        node_clip_index,
+        node_pipeline,
+    )
+
+    if node_pipeline(node) != NODE_ROLE_CLIP:
+        return (False, False)
+    from jiuwenswarm.server.runtime.designer.handlers.clip import (
+        collect_clip_reference_slots,
+    )
+
+    try:
+        slots = collect_clip_reference_slots(ctx, node_clip_index(node), node=node)
+    except Exception:  # noqa: BLE001 — a clip whose sheets cannot be resolved keeps every lock
+        logger.warning("[design-tools] clip reference slots unresolved", exc_info=True)
+        return (False, False)
+    return (
+        any(slot.role == "character" for slot in slots),
+        any(slot.role == "scene" for slot in slots),
+    )
+
+
+def _locks(
+    cfg: dict[str, Any],
+    meta: dict[str, Any],
+    *,
+    clip_plates: tuple[bool, bool] = (False, False),
+) -> dict[str, Any]:
+    """Graph-level ``*_lock`` entries overlaid by the node's own.
+
+    For a clip, a drawn sheet carries the fact it would otherwise repeat: the
+    character sheet shows face and wardrobe, the scene sheet shows the room.
+    A clip with no sheet keeps every lock — words are its only authority.
+    """
+    character_plate, scene_plate = clip_plates
+    hidden: set[str] = set()
+    if character_plate:
+        hidden |= {"costume_lock", "wardrobe_lock"}
+    if scene_plate:
+        hidden.add("spatial_lock")
+    if character_plate or scene_plate:
+        hidden |= {"style_lock", "time_of_day_lock"}
     locks: dict[str, Any] = {}
     for source in (meta, cfg):
         for key, value in source.items():
-            if key.endswith("_lock") and key != "continuity_lock" and value:
-                locks[key] = value
+            if not key.endswith("_lock") or key == "continuity_lock" or not value:
+                continue
+            if key in hidden:
+                continue
+            locks[key] = value
     specs = str(meta.get("production_specs") or "").strip()
-    if specs:
+    if specs and not (character_plate or scene_plate):
         locks["production_specs"] = specs
     return locks
 
@@ -324,15 +382,8 @@ def _reference_bindings(ctx: Any, node: dict[str, Any]) -> list[dict[str, Any]]:
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
             collect_clip_reference_images,
         )
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
-            ClipReferenceError,
-        )
 
-        try:
-            paths = list(collect_clip_reference_images(ctx, node_clip_index(node), node=node))
-        except ClipReferenceError:
-            # The video call reports the missing scene; the context view lists nothing.
-            paths = []
+        paths = list(collect_clip_reference_images(ctx, node_clip_index(node), node=node))
     elif pipeline == NODE_ROLE_COMPOSE:
         from jiuwenswarm.server.runtime.designer.handlers.common import predecessor_outputs
 
