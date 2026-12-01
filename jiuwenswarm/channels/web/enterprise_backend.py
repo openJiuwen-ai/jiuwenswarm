@@ -402,6 +402,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.websocket("/ws")
     @app.websocket("/ws/{path:path}")
     async def websocket_proxy(websocket: WebSocket, path: str = ""):
+        if gateway_link is not None:
+            await websocket.close(code=1008, reason="Enterprise mTLS requires HTTP/SSE")
+            return
         try:
             user = await current_user(websocket)
             if _scope(websocket, "user_id") not in {"", user.user_id}:
