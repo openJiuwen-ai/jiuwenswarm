@@ -61,7 +61,9 @@ def private_session(run, output):
 
 async def wait_worker(run, accepted):
     worker = run.manager.get_stream_task(private_session(run, accepted))
-    await asyncio.wait_for(asyncio.shield(worker), 2)
+    # A fast failure can finish and unregister before the test observes it.
+    if worker is not None:
+        await asyncio.wait_for(asyncio.shield(worker), 2)
     return run.store.get(accepted.data["execution_id"])
 
 
