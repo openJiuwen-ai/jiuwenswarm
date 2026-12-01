@@ -60,6 +60,7 @@ async def resolve_team_config(
         get_session_metadata,
     )
 
+    restored_equipment: dict[str, Any] | None = None
     if request is None:
         from jiuwenswarm.common.request_identity import web_routing_identity
         from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
@@ -75,10 +76,11 @@ async def resolve_team_config(
                 metadata["routing"] = {
                     "group_id": group_id, "bot_id": bot_id, "user_id": user_id,
                 }
+        restored_equipment = await asyncio.to_thread(resolve_team_equipment, session_id)
         request = SimpleNamespace(
             session_id=session_id,
             metadata=metadata,
-            params=await asyncio.to_thread(resolve_team_equipment, session_id),
+            params=restored_equipment,
         )
 
     if config_base is None:
@@ -91,7 +93,10 @@ async def resolve_team_config(
     from jiuwenswarm.server.runtime.agent_adapter.interface import compute_chat_send_mcp_needed
 
     def merge_equipment():
-        equipment = resolve_team_equipment(session_id, request)
+        equipment = (
+            restored_equipment if restored_equipment is not None
+            else resolve_team_equipment(session_id, request)
+        )
         selected = compute_chat_send_mcp_needed(equipment)
         return merge_selected_mcp_servers(config_base, selected)
 
