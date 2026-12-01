@@ -177,3 +177,18 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
 });
 
 export const NOTIFICATION_SYNC_INTERVAL_MS = SYNC_INTERVAL_MS;
+
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * 会话/定时任务完成事件到达时调用：去抖合并一次轮询，让未读角标与侧栏
+ * 蓝点同步出现。常规轮询 30s 一拍，事件触发补上两拍之间的窗口期；
+ * 通知写入与事件到达同刻发生（网关在同一流上落库），800ms 去抖足够覆盖。
+ */
+export function scheduleNotificationRefresh(): void {
+  if (refreshTimer !== undefined) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    void useNotificationStore.getState().poll();
+  }, 800);
+}

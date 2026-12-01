@@ -11,6 +11,7 @@ import {
   useWorkspaceStore,
   useCronStore,
 } from '../../stores';
+import { scheduleNotificationRefresh } from '../../stores/notificationStore';
 import type { ProjectInfo, Session } from '../../types';
 import {
   getConversationMenuItems,
@@ -964,6 +965,9 @@ export function ConversationSidebar({
     previousProcessing.current = snapshot;
     if (completedInBackground.length > 0) {
       setUnreadSessions((current) => new Set([...current, ...completedInBackground]));
+      // 蓝点出现的同刻：完成通知已在服务端落库，去抖拉一次让铃铛角标
+      // 与蓝点同步，不等下一拍 30s 轮询。
+      scheduleNotificationRefresh();
     }
   }, [activeSessionId, observedSidebarSessions, runtimes]);
 
