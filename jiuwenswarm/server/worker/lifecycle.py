@@ -164,13 +164,17 @@ async def _start_worker_runtime(
     await capabilities.start_optional_preparation(runtime, signals, measurements)
     _start_profile_prewarm(runtime)
     measurements.stage("runtime_host_installed")
-    from jiuwenswarm.server.agent_http_server import start_http_if_enabled
+    from jiuwenswarm.server.agent_http_server import http_mtls_required, start_http_if_enabled
 
     try:
         app_services = getattr(server, "app_services", None)
         if app_services is not None:
             await start_http_if_enabled(app_services)
+        elif http_mtls_required():
+            raise RuntimeError("AgentServer mTLS requires HTTP application services")
     except Exception as exc:  # noqa: BLE001
+        if http_mtls_required():
+            raise
         logger.warning("[AgentHTTPServer] start failed: %s", exc)
     from jiuwenswarm.agents.swarm.group_org_recovery import recovery_loop
 

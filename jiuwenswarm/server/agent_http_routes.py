@@ -408,13 +408,16 @@ async def _event_frames(request: Request):
             waiters = [asyncio.create_task(hub_queue.get())]
             if team_queue is not None:
                 waiters.append(asyncio.create_task(team_queue.get()))
-            done, pending = await asyncio.wait(
-                waiters, timeout=15.0, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            try:
+                done, _ = await asyncio.wait(
+                    waiters, timeout=15.0, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                pending = [task for task in waiters if not task.done()]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
             if not done:
                 yield ": keepalive\n\n"
                 continue
