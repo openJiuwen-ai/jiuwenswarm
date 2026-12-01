@@ -2712,7 +2712,7 @@ function AppContent() {
     targetSessionId: string,
     title?: string,
     kickQuery?: string,
-    extra?: { taskId?: string; stageId?: string; plainTitle?: boolean },
+    extra?: { taskId?: string; stageId?: string; plainTitle?: boolean; cronJobId?: string },
   ) => {
     const existing = useChatStore.getState().getRuntime(targetSessionId);
     const hasChat = (existing?.messages ?? []).some(
@@ -2749,7 +2749,11 @@ function AppContent() {
     // Sidebar reads workspaceStore.projectSessions — upsert immediately so the
     // 长程 session appears without waiting for history / LLM / list refresh.
     upsertSessionMetadata(placeholderSession, { setCurrent: true });
-    useWorkspaceStore.getState().upsertSession(placeholderSession, { isNew: true });
+    // 定时任务会话的侧栏行在 cron 会话组（cronStore 数据），不进普通会话列表：
+    // 占位会话塞进 workspaceStore 会在会话区多出一条普通样式的行。
+    if (!extra?.cronJobId) {
+      useWorkspaceStore.getState().upsertSession(placeholderSession, { isNew: true });
+    }
 
     // 空执行会话不要走 history.restore：空结果会把「现在做」开场冲成空白页。
     if (kickQuery && !hasChat) {

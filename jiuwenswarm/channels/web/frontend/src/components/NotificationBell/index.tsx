@@ -104,8 +104,9 @@ export function NotificationBell() {
       return;
     }
     // 跳转到历史会话并让侧栏选中：走统一的 OPEN_SESSION 事件（恢复历史 +
-    // upsert 会话行 + 置当前）。定时任务来源额外展开侧栏对应任务组并
-    // 刷新该项目的 cron 会话列表，让选中态立刻可见。
+    // 置当前）。定时任务来源额外展开侧栏对应任务组并刷新该项目的 cron
+    // 会话列表，让选中态立刻可见；cron 会话的侧栏行在组里，须带
+    // cronJobId 标记让跳转方不往普通会话列表里插占位行。
     if (item.source === 'cron_run' && item.job_id) {
       const cron = useCronStore.getState();
       const groupKey = `cron-${item.job_id}`;
@@ -121,6 +122,7 @@ export function NotificationBell() {
       sessionId,
       title: String(item.job_name || '').trim() || undefined,
       plainTitle: true,
+      cronJobId: item.source === 'cron_run' ? String(item.job_id || '') || undefined : undefined,
     });
     openPanel(false);
   };
