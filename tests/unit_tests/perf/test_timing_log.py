@@ -39,6 +39,30 @@ def test_timing_logs_are_explicit_opt_in(monkeypatch):
     assert load_perf_summary_config().timing_logs_enabled
 
 
+def test_collector_fields_take_precedence_over_call_metadata(timings, monkeypatch):
+    rows, perf, _ = timings
+    monkeypatch.setattr(collector.time, "monotonic", lambda: 2.0)
+
+    perf.begin_call_timing(
+        "req-1", "agent.model.call", "llm-1", 1.75, model="test-model",
+        duration_ms=999, status="error", sid="unexpected", mode="unexpected",
+        trace_id="unexpected", ttft_ms=999, timing_end="unexpected",
+    )
+    perf.finish_call_timing("req-1", "agent.model.call", "llm-1", "ok")
+
+    row, = rows
+    assert row["event"] == "agent.model.call"
+    assert row["duration_ms"] == 250.0
+    assert row["status"] == "ok"
+    assert row["rid"] == "req-1"
+    assert row["sid"] == "officeclaw_123"
+    assert row["mode"] == "agent"
+    assert row["model"] == "test-model"
+    assert row.get("trace_id") != "unexpected"
+    assert "ttft_ms" not in row
+    assert "timing_end" not in row
+
+
 @pytest.mark.asyncio
 async def test_model_retry_logs_each_attempt_remaining_in_same_iteration(timings, monkeypatch):
     rows, perf, rail = timings

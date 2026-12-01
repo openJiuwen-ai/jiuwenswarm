@@ -51,6 +51,7 @@ from jiuwenswarm.perf.timing_log import CallTimingKey
 logger = logging.getLogger(__name__)
 _MODEL_TIMING = "agent.model.call"
 _TOOL_TIMING = "agent.tool.call"
+_TOOL_TIMING_SEQ_ATTR = "_perf_tool_timing_sequence"
 _MEMORY_SEARCH_TOOLS = frozenset({"memory_search", "external_memory_search"})
 _timing_call_sequence = itertools.count()
 
@@ -351,7 +352,7 @@ class RequestSummaryRail(DeepAgentRail):
                 if not tool_call_id:
                     # AbilityManager shares ctx.extra across parallel tools. The
                     # fallback token belongs on the individual callback context.
-                    ctx._perf_tool_timing_sequence = next(_timing_call_sequence)
+                    setattr(ctx, _TOOL_TIMING_SEQ_ATTR, next(_timing_call_sequence))
                 key = self._tool_timing_key(ctx, tool_call_id)
                 if key is None:
                     return
@@ -375,7 +376,7 @@ class RequestSummaryRail(DeepAgentRail):
     def _tool_timing_key(self, ctx: Any, tool_call_id: str) -> CallTimingKey | None:
         if tool_call_id:
             return (self._fixed_agent_id, _timing_iteration(ctx), getattr(ctx, "retry_attempt", 0), tool_call_id)
-        return getattr(ctx, "_perf_tool_timing_sequence", None)
+        return getattr(ctx, _TOOL_TIMING_SEQ_ATTR, None)
 
     def _finish_tool_timing(self, ctx: Any, request_id: str, tool_call_id: str, status: str) -> None:
         key = self._tool_timing_key(ctx, tool_call_id)

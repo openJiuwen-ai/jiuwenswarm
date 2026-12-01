@@ -15,6 +15,11 @@ from jiuwenswarm.perf.guard import run_perf_safe
 from jiuwenswarm.perf.timing_log import CallTiming, CallTimingKey, emit_timing
 
 
+_CALL_TIMING_RESERVED_FIELDS = frozenset({
+    "event", "duration_ms", "status", "rid", "sid", "mode", "trace_id", "ttft_ms", "timing_end",
+})
+
+
 def _normalize_tenant_scope_id(value: str | None, *, default: str = "default") -> str:
     if value is None:
         return default
@@ -114,6 +119,8 @@ class PerfCollector:
         self, rid: str, event: str, key: CallTimingKey, started_at: float,
         **fields: str | int | float,
     ) -> None:
+        for field_name in _CALL_TIMING_RESERVED_FIELDS.intersection(fields):
+            del fields[field_name]
         with self._lock:
             acc = self._accumulators.get(rid)
             if acc is None:
