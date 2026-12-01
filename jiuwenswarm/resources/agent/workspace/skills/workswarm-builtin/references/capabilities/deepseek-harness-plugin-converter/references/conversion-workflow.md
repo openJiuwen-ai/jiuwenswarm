@@ -2,81 +2,62 @@
 
 ## 1. 确认目标源码
 
-优先使用用户指定的仓库目录，不切换分支，不覆盖用户修改。只为缺少且本次需要的仓库获取源码。
+按 [系统插件开发 skill](../../jiuwen-system-plugin-dev/SKILL.md#1-确认目标环境和目录) 的源码优先级、按域选择和现有运行环境执行。
+用户指定目录优先；缺少源码时按需复用稀疏缓存。先从 [示例索引](../../jiuwen-system-plugin-dev/references/example.md) 找相近实现，再集中查本次尚未确认的接口。
 
-| 仓库 | 固定分支 | 源码 | 主要阅读位置 |
-| --- | --- | --- | --- |
-| JiuwenSwarm | `develop` | [openJiuwen/jiuwenswarm](https://gitcode.com/openJiuwen/jiuwenswarm/tree/develop) | `<SWARM_ROOT>/jiuwenswarm/extensions_v2/` |
-| agent-core | `develop` | [openJiuwen/agent-core](https://gitcode.com/openJiuwen/agent-core/tree/develop) | `<CORE_ROOT>/openjiuwen/core/events/`、`openjiuwen/core/extension/` |
-| agent-gateway | `develop` | [openJiuwen/agent-gateway](https://gitcode.com/openJiuwen/agent-gateway/tree/develop) | `<GATEWAY_ROOT>/agent_gateway/extensions_v2/` |
-
-三个仓库都读取 `develop`。Swarm 和 Core 优先从 GitCode 获取，失败后再使用 GitHub 的 `develop`；Gateway 使用上表中的独立 GitCode 仓库。需要 clone 时按 [系统插件开发说明](system-plugin-development.md#1-读取目标平台源码) 使用浅克隆、部分克隆和 sparse-checkout，只取当前 domain 所需目录及适用规则文件。
-
-远端都无法获取时：源码或 Wheel 环境可以读取当前运行解释器中已安装的对应模块；EXE、DMG 请用户提供源码目录或可访问地址，不搜索 `_internal` 或二进制内容。
-
-先读取仓库根和目标模块的 `AGENTS.md`，再按事件名、Ops、槽位和业务关键词搜索命中片段。接口和能力以目标运行版本的实现为准。
+修改已经转换好的系统插件时，按 [已有系统插件修改流程](../../jiuwen-system-plugin-dev/SKILL.md#1-确认目标环境和目录) 使用用户指定的源码或查询返回的安装副本，不搜索历史工作区、记忆或无关源码。效果确认尚未结束时保持当前版本；需要交付新版本时，先复制到本次工作目录，再在副本中递增版本并修改。只有需要核对原插件行为或目标接口时，才补查相应 DSH 源码和平台源码。
 
 ## 2. 建立转换映射
 
-不要翻译 Cordis API 名称，要把原插件的行为映射到 JiuwenSwarm 公开扩展点：
+先读 [跨平台能力映射](deepseek-jiuwen-capability-mapping.md)，不要翻译 Cordis API 名称，要把原插件的行为映射到 JiuwenSwarm 公开扩展点：
 
 | DSH 能力 | JiuwenSwarm 中需要寻找的对应能力 |
 | --- | --- |
 | `apply(ctx)` 注册和生命周期 | `create_extension()`、`register(registrar)`、系统插件加载与卸载 |
-| Context 事件或服务 | 已登记事件、Matcher、Handler 链和 Ops |
+| Context 事件或服务 | 已登记事件、Matcher、Handler 链和 Ops；分别核对广播、顺序、短路、流水线语义 |
 | tool / command | 已有业务事件或公开 Ops；没有真实触发入口时不能伪造 |
 | profile 或 session 状态 | 系统插件实例、会话隔离状态、宿主已有持久化能力 |
 | Host RPC | 对应 domain 的事件、Ops 或 UI 上下行协议 |
-| Client 页面、slot、widget | Gateway 已支持的 UI contribution、槽位和组件 |
+| Client 页面、slot、widget | 目标宿主已支持的 UI contribution、槽位和组件；不能默认都属于 Gateway |
 | 定时任务、进程、网络 | 宿主已有调度、Shell、网络或审批能力 |
-| MCP bundle | 目标环境已有 MCP 接入与工具注册能力 |
+| MCP bundle | `mcp.json` 或运行时登记、传输、鉴权、连接、工具发布和调用；区分模型可见与插件主动调用 |
 
 映射表至少记录：
 
-| 原能力 | 目标事件或 Ops | domain | Handler 行为 | UI 槽位 | 验证入口 | 结论 |
-| --- | --- | --- | --- | --- | --- | --- |
+| 原能力与证据 | 目标事件或 Ops | domain | Handler 行为 | UI 槽位／作用域 | 运行依赖 | 验证入口与预期结果 | 结论 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
-结论只有三类：直接支持、可用现有能力等价实现、缺少必要能力。最后一类如果影响核心功能，停止开发并向用户说明；只影响非核心体验时采用最佳现有实现。
+结论只有三类：直接支持、可用现有能力等价实现、缺少必要能力。下结论前先查目标版本已有事件、Ops、MCP、组件和组合包；最后一类如果影响核心功能，停止开发并向用户说明。只影响非核心体验时采用最佳现有实现，但入口位置、操作步骤和关键反馈发生变化仍需记录。
 
-## 3. 系统插件结构
+## 3. 选择单域或组合包
 
-以目标 Core 和宿主当前解析器为准，具体开发约束和自带示例见 [系统插件开发说明](system-plugin-development.md#2-开发独立的系统插件)。常见结构如下：
+映射表只有一个 domain 时，沿用单域结构。核心行为同时需要两域时，按 [组合包开发](../../jiuwen-system-plugin-dev/references/bundle-development.md) 拆分成员，整体交付一个系统插件 ZIP。
+不要把 DSH Host/Client 与 Gateway/AgentServer 机械对应，域由真实触发点和 Ops 的归属决定；两域协作使用已有业务链路，不跨进程传递 Ops。
 
-```text
-package-root/
-├── manifest.json
-├── README.md
-└── package_module/
-    ├── __init__.py
-    └── extension.py
-```
+## 4. 开发和验证
 
-核对要求：
+实现、源码版本、测试及交付按 [共享开发流程](../../jiuwen-system-plugin-dev/SKILL.md#3-编写系统插件说明和实现) 执行，脚本也使用该 skill 的原文件。
+原插件带页面或嵌套网页时，按 [前端说明](../../jiuwen-system-plugin-dev/references/frontend-development.md) 区分组件权限、来源限制和外部网页策略，确认缺口后再停止转换。
+保留原插件来源、许可和行为映射；其余共通约束不在本文件重复维护。
 
-- ZIP 根目录直接包含唯一 `manifest.json`，`schemaVersion` 为目标版本支持的值，`package_type` 为 `extension`。
-- `package.domain` 只能使用目标宿主支持的 `agentserver` 或 `gateway`；不要因为原插件有 Web UI 就默认选错域。
-- `package.id` 稳定，版本使用三段非负整数。入口文件和 `extensions[].module` 对应真实路径。
-- 使用顶层 `display` 提供名称、说明和必要详情；依赖只声明实际需要的系统插件包。
-- Handler 使用公开 Registrar，默认 USER 层；系统插件身份由平台注入，不自行构造可信元数据。
-- 按契约决定是否调用 `next_handler(event)`，继续和短路都返回合法结果，默认业务不能被重复执行。
-- 状态按会话或业务实例隔离，不保存本次调用的 Ops 或 `next_handler` 供以后使用。
-- UI 复用已有槽位、组件和样式 token，检查窄窗口、长文案、目标会话和活跃实例。
+### 4.1 用户体验还原
 
-## 4. 测试和打包
+开发前把原体验记录为可验证基线，不凭印象“做一个类似面板”：
 
-覆盖以下范围：
+1. **位置：** 区分全局入口、侧栏、会话标题区、消息区、输入区和右侧面板；记录作用域及是否随会话切换。
+2. **流程：** 按“看到入口 → 点击／触发 → 打开容器 → 内容就绪 → 执行核心操作 → 收到反馈”列出每一步。
+3. **视觉：** 提取布局层级、间距、圆角、字体、图标和语义颜色。用户没有明确视觉要求时，以 JiuwenSwarm 当前主题和同区域原生控件为默认基线；保留来源插件的关键结构与识别元素，但不硬编码另一平台皮肤，也不自行发明高饱和配色。
+4. **状态：** 覆盖加载、空数据、长文案、错误、断连、窄窗口和重载恢复；不得用静态成功文案遮住实际服务失败。
+5. **对照：** 有截图、演示或可运行版本时，把它们作为证据；没有证据时只复刻源码能证明的结构，并标明待用户验收项。
 
-- manifest、入口、真实加载、Handler 发布和系统插件身份。
-- 匹配与未匹配、继续与短路、错误、取消、重复调用、会话隔离和资源清理。
-- UI contribution、上行操作、下行渲染、页面重挂载和 reload。
-- 外部服务或 MCP 使用可控替身，但不能绕过插件加载和 Handler 链。
+UI 验收至少覆盖入口位置、点击路径、主题适配和核心操作，不以“组件成功渲染”代替产品效果。用户未指定视觉时，同时对照亮／暗主题和同区域原生控件，检查字体、间距、圆角与颜色层级。改变明确入口位置（例如从会话内入口变成全局侧栏）属于行为差异，不是纯样式调整。
 
-实现完成后使用 [最终验证脚本](../scripts/finalize_package.py) 一次性运行本插件测试并生成 ZIP。检查压缩包根目录、manifest、版本、README、许可证声明和依赖，使用最终 ZIP 做隔离加载测试，后续安装同一份文件。只运行新系统插件自己的测试，不运行三个平台仓库的完整测试集。
+### 4.2 运行依赖与真实联调
 
-## 5. 安装和界面验收
+- 系统插件 ZIP、第三方运行时和用户凭据分开管理。ZIP 不塞入 `node_modules`、虚拟环境或密钥。
+- 用户已要求安装并生效时，智能体负责执行可自动化且已授权的依赖安装、服务启动与健康检查；只有凭据、许可证确认或外部部署权限需要用户时才停下询问。
+- MCP 同时验证传输可达、工具清单和一次无副作用工具调用；本地 HTTP 服务验证实际监听地址、健康接口和插件侧访问地址。
+- 浏览器中的 `localhost` 指浏览器所在机器／容器，后端中的 `localhost` 指后端所在环境。二者不同时，必须使用宿主可达且允许嵌入的地址，不能因后端探活成功就宣称页面可用。
+- 测试失败先按“映射错误、协议错误、依赖未就绪、环境不可达、测试假设错误”分类，再修对应层；不要连续改断言直到测试通过。
 
-通过现有 `jiuwenswarm extension` 命令安装，不扫描端口、不读取认证信息、不另写管理客户端。检查退出码、原始 Report、系统插件 ID、版本、generation 和安装目录；结果未知时只查询状态，不重复安装。
-
-首次安装后的修改同步到安装报告返回的副本，再执行 reload；当前验收循环中不 uninstall、不重新 install、不递增版本。涉及界面时，每次确认已激活后使用提问卡片让用户判断实际效果，直到用户明确确认。
-
-用户以后再次要求修改时，复制已交付源码，保持 `package.id`、domain 和展示名称，递增版本后开发新的 ZIP，让旧版本源码和产物继续保留。
+完成后同步 README、`CAPABILITY_CHOICES.md`、运行依赖说明和测试证据，保证源码、最终 ZIP 与活动安装副本描述一致。

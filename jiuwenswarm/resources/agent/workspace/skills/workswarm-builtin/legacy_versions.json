@@ -2,6 +2,10 @@
   "_catalog_files": {
     "SKILL.md": [
       {
+        "digest": "193f991cf5a9ef696d29c8c1ce0a68ec24144522e8cc9669845d809231f72ee4",
+        "revision": "06379e089c6c944a94f26c3009926adfc5df9b34"
+      },
+      {
         "digest": "ed3204dd169b9984f504b49ce50550b8e1180bd077ab53a725c00b16ccb548d8",
         "revision": "f3e7c9ea0f1e3761049f1ae4561992d13b98aa6d"
       },
@@ -29,6 +33,10 @@
       }
     ],
     "references/catalog.md": [
+      {
+        "digest": "85b488676856310618bb4491c9ab8080d45364bf538553dfd5e02ac9bc16fb95",
+        "revision": "06379e089c6c944a94f26c3009926adfc5df9b34"
+      },
       {
         "digest": "618635bbbf1b0b1c0aa60a5e545a8f954c0764d9000361f2638d48781a35d74e",
         "revision": "4ac45f2c9569bbac401e98401cba3ab286d9c0fa"
@@ -71,6 +79,10 @@
   ],
   "deepseek-harness-plugin-converter": [
     {
+      "digest": "5e785a1f588781366cb40e6d27fddce6f8fea9430636895c6a4e39e8ad6688f3",
+      "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
+    },
+    {
       "digest": "7cc4b4bf5263342a9d27095b82ad774f108d93ac256c7797d44ae093264f1e79",
       "revision": "ed48877baf8cfc988b06f8bcbcaa9e978d203ff9"
     }
@@ -82,6 +94,10 @@
     }
   ],
   "jiuwen-system-plugin-dev": [
+    {
+      "digest": "13bb81e8aaa78f4276a1701f94d29b3cb99e666548f1156da02f745040270f85",
+      "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
+    },
     {
       "digest": "bf7ff0d169bb2b137b0da0d8272e3f0bf1f60f1d75a55f15d71ecf78b8598c53",
       "revision": "119b0296a1854f6a3e9e945705b323489c134f31"

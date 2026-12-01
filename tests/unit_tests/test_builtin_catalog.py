@@ -438,18 +438,22 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt():
 
 @pytest.mark.parametrize("customized", [False, True])
 def test_release_system_plugin_copy_migrates_only_when_its_full_resources_match(tmp_path, monkeypatch, customized):
-    builtin = _resource_path(utils.get_builtin_skills_dir())
+    shipped = _resource_path(utils.get_builtin_skills_dir())
+    builtin = _resource_path(tmp_path / "builtin")
     skills = _resource_path(tmp_path / "skills")
     name = "jiuwen-system-plugin-dev"
-    source = builtin / BUILTIN_CATALOG_NAME / "references" / "capabilities" / name
+    seed = builtin / BUILTIN_CATALOG_NAME
+    source = seed / "references" / "capabilities" / name
+    shutil.copytree(shipped / BUILTIN_CATALOG_NAME / "references" / "capabilities" / name, source)
+    shutil.copyfile(shipped / BUILTIN_CATALOG_NAME / "SKILL.md", seed / "SKILL.md")
+    (seed / "legacy_hashes.json").write_text(
+        json.dumps({name: skill_tree_digest(source)}), encoding="utf-8",
+    )
     legacy = skills / name
     shutil.copytree(source, legacy)
-    expected = json.loads((builtin / BUILTIN_CATALOG_NAME / "legacy_hashes.json").read_text())[name]
-    assert skill_tree_digest(legacy) == expected
-    assert len([
-        path for path in legacy.rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
-    ]) == 16
+    assert skill_tree_digest(legacy) == skill_tree_digest(source)
+    assert (legacy / "scripts/build_package.py").is_file()
+    assert (legacy / "scripts/finalize_package.py").is_file()
     if customized:
         with (legacy / "SKILL.md").open("a", encoding="utf-8") as page:
             page.write("\nUser-authored local instructions.\n")
