@@ -1,11 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { ExternalLink, LoaderCircle, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import {
-  WEBUI_IFRAME_MESSAGE_EVENT,
-  WEBUI_IFRAME_SEND_EVENT,
-  type WebUIIframeMessageDetail,
-} from '../../../iframeMessageBridge.ts';
+import { bindIframeMessageBridge } from '../../../iframeMessageBridge.ts';
 import './Iframe.css';
 
 const PREVIEW_SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
@@ -31,13 +27,14 @@ export interface IframeProps {
   active?: boolean;
   packageId?: string;
   sessionId?: string;
+  messageBridge?: boolean;
   className?: string;
   style?: CSSProperties;
 }
 
-type FrameDocumentProps = Pick<IframeProps, 'src' | 'srcDoc' | 'title' | 'minWidth' | 'packageId' | 'sessionId'> & { allow?: string };
+type FrameDocumentProps = Pick<IframeProps, 'src' | 'srcDoc' | 'title' | 'minWidth' | 'packageId' | 'sessionId' | 'messageBridge'> & { allow?: string };
 
-function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, sessionId }: FrameDocumentProps) {
+function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, sessionId, messageBridge }: FrameDocumentProps) {
   const { t } = useTranslation();
   const frameId = useId();
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
@@ -52,25 +49,15 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, session
     allow?.split('; ').some((feature) => feature === 'camera' || feature === 'microphone');
 
   useEffect(() => {
-    if (packageId !== 'jiuwenswarm.trajectory-swarmskill' || !sessionId) return undefined;
-    const onMessage = (event: MessageEvent<unknown>) => {
-      if (event.source !== frameRef.current?.contentWindow) return;
-      window.dispatchEvent(new CustomEvent<WebUIIframeMessageDetail>(WEBUI_IFRAME_MESSAGE_EVENT, {
-        detail: { packageId, sessionId, message: event.data },
-      }));
-    };
-    const onHostMessage = (event: Event) => {
-      const detail = (event as CustomEvent<WebUIIframeMessageDetail>).detail;
-      if (detail?.packageId !== packageId || detail.sessionId !== sessionId) return;
-      frameRef.current?.contentWindow?.postMessage(detail.message, '*');
-    };
-    window.addEventListener('message', onMessage);
-    window.addEventListener(WEBUI_IFRAME_SEND_EVENT, onHostMessage);
-    return () => {
-      window.removeEventListener('message', onMessage);
-      window.removeEventListener(WEBUI_IFRAME_SEND_EVENT, onHostMessage);
-    };
-  }, [packageId, sessionId, reloadVersion]);
+    if (!messageBridge || !packageId || !sessionId || !frameRef.current) return undefined;
+    const url = src ? new URL(src, document.baseURI) : null;
+    return bindIframeMessageBridge(frameRef.current, {
+      packageId,
+      sessionId,
+      sourceOrigin: canPreserveSourceOrigin(src) ? url!.origin : null,
+      opaqueToken: url?.searchParams.get('token') ?? null,
+    });
+  }, [messageBridge, packageId, sessionId, src, reloadVersion]);
 
   useEffect(() => {
     if (status !== 'loading') return;
@@ -156,7 +143,7 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, session
 }
 
 /** Own the browsing context only while this content is active. */
-export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active = true, packageId, sessionId, className, style }: IframeProps) {
+export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active = true, packageId, sessionId, messageBridge = false, className, style }: IframeProps) {
   const { t } = useTranslation();
   const allow = src && permissions?.length ? Array.from(new Set(permissions)).join('; ') : undefined;
   const documentKey = JSON.stringify([src, srcDoc, allow]);
@@ -168,7 +155,7 @@ export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active =
       data-testid="webui-iframe"
     >
       {active ? (
-        <FrameDocument key={documentKey} src={src} srcDoc={srcDoc} title={title} minWidth={minWidth} allow={allow} packageId={packageId} sessionId={sessionId} />
+        <FrameDocument key={documentKey} src={src} srcDoc={srcDoc} title={title} minWidth={minWidth} allow={allow} packageId={packageId} sessionId={sessionId} messageBridge={messageBridge} />
       ) : (
         <div className="webui-iframe__notice" role="status" data-testid="webui-iframe-state" data-variant="inactive">
           {t('webuiIframe.inactive')}

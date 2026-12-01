@@ -3,6 +3,8 @@ import { componentCatalog as contractCatalog } from '../../src/features/webui/ca
 import { componentRendererRegistry } from '../../src/features/webui/renderer/adapters/componentRegistry.ts';
 
 export { componentRendererRegistry };
+export * from '../../src/features/webui/iframeMessageBridge.ts';
+export { usePluginTrajectorySelection } from '../../src/features/trajectory/usePluginTrajectorySelection.ts';
 export { buttonIcon } from '../../src/features/webui/renderer/adapters/webuiButton/buttonIcon.tsx';
 export { browserClientCapabilities } from '../../src/features/webui/client/browserClient.ts';
 export { GatewayImage } from '../../src/features/webui/client/GatewayResources.tsx';
