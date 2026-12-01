@@ -37,6 +37,7 @@ export interface JoyAIProviderCallbacks {
   getLatestFrameDataUrl: () => string;
   getFrameCount: () => number;
   getSearchSessionId: () => string;
+  prepareConversation?: (text: string) => Promise<void>;
   hasPendingTranscriptions: () => boolean;
   beginTranscription: () => void;
   finishTranscription: () => void;
@@ -199,7 +200,9 @@ export class JoyAIProvider {
   }
 
   async submitUserInstruction(text: string): Promise<JoyAIFrameResult | null> {
-    if (!this.active) return null;
+    const sessionId = this.sessionId;
+    await this.callbacks.prepareConversation?.(text);
+    if (!this.active || this.sessionId !== sessionId) return null;
     const replacingPendingPrompt = this.promptLifecycle.hasPending;
     const pendingResult = this.promptLifecycle.enqueue(text, text);
     this.callbacks.report('joyai_prompt_queued_for_next_frame', {
@@ -320,6 +323,8 @@ export class JoyAIProvider {
         }
         return;
       }
+      await this.callbacks.prepareConversation?.(transcript);
+      if (!this.active || this.sessionId !== sessionId) return;
       this.callbacks.appendChat('user', transcript);
       this.callbacks.setAwaitingVoiceTranscript(false);
       if (speechEpochAtTurn === this.userSpeechEpoch) {
