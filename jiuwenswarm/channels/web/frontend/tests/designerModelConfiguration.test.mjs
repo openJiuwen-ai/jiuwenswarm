@@ -97,6 +97,28 @@ test('a non-native, non-OpenRouter endpoint stays unsupported', () => {
   assert.equal(designGenerationProtocolSupported('', ''), false);
 });
 
+test('a native host is detected even when the saved protocol label is missing or wrong', () => {
+  // connection.protocol is free text (no enum constraint), so a row can be
+  // saved with a mismatched label (e.g. "openai") while api_base is a real
+  // MiniMax/ModelArk/DashScope host; the picker must match gen_toolkits.py's
+  // backend_from_protocol host fallback or it disagrees with what a call
+  // actually supports (the same class of bug as the OpenRouter case above).
+  assert.equal(designGenerationProtocolSupported('openai', 'https://api.minimax.io/v1'), true);
+  assert.equal(designGenerationProtocolSupported('', 'https://api.minimaxi.com/v1'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://ark.cn-beijing.volces.com/api/v3'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://dashscope.aliyuncs.com/api/v1'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://dashscope-intl.aliyuncs.com/api/v1'), true);
+});
+
+test('host detection tolerates a missing scheme, matching gen_toolkits.py\'s _host_of', () => {
+  assert.equal(designGenerationProtocolSupported('openai', 'api.minimax.io/v1'), true);
+  assert.equal(designGenerationProtocolSupported('google', 'openrouter.ai/api/v1'), true);
+});
+
+test('a saved "openrouter" protocol with no api_base is not a choice, matching effective_backend', () => {
+  assert.equal(designGenerationProtocolSupported('openrouter', ''), false);
+});
+
 test('a reload that started before a pick keeps that slot after the write is no longer pending', () => {
   const lastPickEpoch = new Map([['visual_gen', 2]]);
   const startedBeforePick = 1;
