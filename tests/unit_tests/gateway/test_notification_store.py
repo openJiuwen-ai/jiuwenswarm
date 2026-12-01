@@ -289,6 +289,32 @@ async def test_delete_notifications_for_job(memory_store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_delete_notifications_for_session(memory_store) -> None:
+    """会话删除联动：按 session_id 清光该会话通知，其他会话不动。"""
+    await _record(
+        user_id="u1", source="session_turn", result="completed",
+        title="会话任务已完成", session_id="s1", request_id="r1",
+    )
+    await _record(
+        user_id="u1", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-s2", request_id="r2",
+        run_id="r2", job_id="job-a", job_name="甲",
+    )
+    await _record(
+        user_id="u1", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-s3", request_id="r3",
+        run_id="r3", job_id="job-a", job_name="甲",
+    )
+    removed = await notification_store.delete_notifications_for_session(session_id="cron-s2")
+    assert removed == 1
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert {item["session_id"] for item in out["items"]} == {"s1", "cron-s3"}
+    # 幂等 + 空 session_id 直接返回。
+    assert await notification_store.delete_notifications_for_session(session_id="cron-s2") == 0
+    assert await notification_store.delete_notifications_for_session(session_id="") == 0
+
+
+@pytest.mark.asyncio
 async def test_cleanup_removes_expired_rows(memory_store) -> None:
     backend = memory_store
     old = datetime.now(dt_timezone.utc) - timedelta(days=30)

@@ -366,6 +366,32 @@ async def delete_notifications_for_job(*, job_id: str) -> int:
     return removed
 
 
+async def delete_notifications_for_session(*, session_id: str) -> int:
+    """删除某会话的全部通知（会话删除时联动清理）。返回删除条数。
+
+    同一会话按 (source, session_id) 覆盖至多各一条（session_turn 一条 /
+    cron_run 一条），单趟扫描即清完。
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return 0
+    removed = 0
+    try:
+        store = await _get_store()
+        rows = await store.list(
+            _TABLE,
+            filters={"session_id": sid},
+            order_by="id DESC",
+            limit=_CLEANUP_SCAN_LIMIT,
+        )
+        for row in rows:
+            await store.delete(_TABLE, {"nid": row.get("nid")})
+            removed += 1
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] delete for session failed session=%s", sid, exc_info=True)
+    return removed
+
+
 async def cleanup_expired() -> int:
     """删除超过保留期的通知（节流由写入方触发）。返回删除条数。"""
     cutoff = _utc_now() - timedelta(days=_retention_days())

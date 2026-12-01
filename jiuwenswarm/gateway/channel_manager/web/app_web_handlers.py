@@ -1820,6 +1820,33 @@ def _ws_identity_scope(ws: Any) -> tuple[str | None, str | None]:
     return group_id, bot_id
 
 
+# 会话删除时联动清理通知的后台任务强引用（asyncio 仅弱引用裸任务）。
+_session_delete_notify_tasks: set["asyncio.Task[None]"] = set()
+
+
+async def _safe_delete_session_notifications(session_id: str) -> None:
+    """会话删除后清理其通知（best-effort）。"""
+    try:
+        from jiuwenswarm.gateway.notifications.store import (
+            delete_notifications_for_session,
+        )
+
+        await delete_notifications_for_session(session_id=session_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[Notify] delete notifications for session failed session=%s",
+            session_id,
+            exc_info=True,
+        )
+
+
+def _fire_session_notify_cleanup(session_id: str) -> None:
+    """会话删除成功后异步清理对应通知，不阻塞删除返回。"""
+    task = asyncio.create_task(_safe_delete_session_notifications(session_id))
+    _session_delete_notify_tasks.add(task)
+    task.add_done_callback(_session_delete_notify_tasks.discard)
+
+
 def _pg_row_to_session_meta(row: dict[str, Any]) -> dict[str, Any]:
     """PG sessions 行 → 会话元数据投影（供 project.get_sessions /
     project.get_cron_sessions 复用 ``_attribute_session_project`` /
@@ -4259,6 +4286,9 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                     "history_store_deleted": bool(history_store_deleted),
                 },
             )
+            # 会话删除成功（PG 真源已删）联动清理通知：通知的跳转目标已不存在。
+            if history_store_deleted:
+                _fire_session_notify_cleanup(session_id_to_delete)
             return
 
         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
@@ -4279,6 +4309,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 resp = await ac.send_request(env)
                 if resp.ok:
                     pl = resp.payload if isinstance(resp.payload, dict) else {}
+                    # agent 侧删除成功：联动清理该会话的通知。
+                    _fire_session_notify_cleanup(session_id_to_delete)
                     await channel.send_response(ws, req_id, ok=True, payload=pl)
                     return
                 pl = resp.payload if isinstance(resp.payload, dict) else {}
@@ -4341,6 +4373,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 exc,
             )
         shutil.rmtree(session_dir)
+        # 本地目录删除成功：联动清理该会话的通知。
+        _fire_session_notify_cleanup(session_id_to_delete)
         await channel.send_response(ws, req_id, ok=True, payload={"session_id": session_id_to_delete})
 
     async def _project_list(ws, req_id, params, session_id):
