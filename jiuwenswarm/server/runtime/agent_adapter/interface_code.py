@@ -508,7 +508,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # Code 模式专属 rails — 父类不定义这些属性
         self._lsp_rail: LspRail | None = None
         self._project_memory_rail: ProjectMemoryRail | None = None
-        self._coding_memory_rail: CodingMemoryRail | None = None
         self._coding_artifact_post_process_rail: CodingArtifactPostProcessRail | None = None
         self._worktree_rail: WorktreeRail | None = None
         # 单点 source-of-truth, 让 sysop_builder 的"主写入根"分支

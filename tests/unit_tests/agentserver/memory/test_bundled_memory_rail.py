@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
 from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 
 from jiuwenswarm.agents.harness.common.memory.bundled_memory_rail import (
@@ -26,6 +27,15 @@ def _context(agent, session_id, query, output):
         agent=agent, session=None, extra={}, exception=None,
         inputs=SimpleNamespace(conversation_id=session_id, query=query, result={"output": output}),
     )
+
+
+def test_memory_callbacks_recall_once_per_invoke_across_model_iterations():
+    rail = BundledMemoryRail(Mock(), scene="agent")
+
+    callbacks = rail.get_callbacks()
+    assert callbacks[AgentCallbackEvent.BEFORE_INVOKE] == rail.before_invoke
+    assert callbacks[AgentCallbackEvent.AFTER_INVOKE] == rail.after_invoke
+    assert AgentCallbackEvent.BEFORE_MODEL_CALL not in callbacks
 
 
 @pytest.mark.asyncio

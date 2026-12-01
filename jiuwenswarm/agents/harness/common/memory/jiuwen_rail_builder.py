@@ -114,6 +114,7 @@ def _validate_sdk_extraction(config: dict[str, Any]) -> None:
             f"configure sdk.llm.{llm_name} with an OpenAI-compatible backend instead of echo."
         )
 
+
 def jiuwen_builtin_config_fingerprint(config: dict[str, Any]) -> str:
     """Changes to routing or plugin settings require a fresh provider."""
     settings = get_jiuwen_builtin_config(config)
@@ -182,7 +183,8 @@ def build_jiuwen_memory_rail(
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
             explicit = args.get("project")
             global_document = tool_name in {"agent_memory_read_md_file", "agent_memory_edit_md_file"} and explicit == ""
-            if tool_name in _PROJECT_TOOLS and (scene == "code" or (not explicit and not global_document)):
+            use_default_project = not explicit and not global_document
+            if tool_name in _PROJECT_TOOLS and (scene == "code" or use_default_project):
                 args = {**args, "project": project}
             result = await super().handle_tool_call(tool_name, args)
             try:

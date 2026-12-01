@@ -7,6 +7,7 @@ import logging
 import os
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from functools import cache
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from secrets import token_urlsafe
@@ -23,6 +24,8 @@ _HOST = "127.0.0.1"
 _MAX_CONNECTIONS = 32
 _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
+_SDK_LOG_ROOTS = {"agent_memory", "agent-memory", "jiuwen_memory", "jiuwen_memory_entry", "jiuwen_memory_adapter"}
+_SDK_PROVIDER_LOGGER = "jiuwenswarm.agents.harness.common.memory.external.agent_memory_provider"
 
 
 def _memory_root(org: str, user: str) -> Path:
@@ -194,9 +197,63 @@ def _sdk_config(host: dict[str, Any], options: dict[str, Any], root: Path) -> di
     return sdk
 
 
+@cache
+def _sdk_privacy_filter() -> logging.Filter:
+    from jiuwen_memory.common.log import install_privacy_filter
+
+    # The public SDK installer always attaches its singleton. Match that exact
+    # object; host-owned filters of the same class can have different policies.
+    probe = logging.NullHandler()
+    install_privacy_filter(probe)
+    return probe.filters[0]
+
+
+def _filter_memory_handler_record(record: logging.LogRecord) -> bool:
+    root = record.name.partition(".")[0]
+    if root not in _SDK_LOG_ROOTS and record.name != _SDK_PROVIDER_LOGGER:
+        return True
+
+    # Python logging accepts exc_info=False. SDK 0.2.1 expects a tuple or None.
+    if record.exc_info is False:
+        record.exc_info = None
+    if record.exc_info is None and record.exc_text:
+        # A host formatter/factory may already have rendered the raw traceback.
+        record.exc_text = "*"
+    return _sdk_privacy_filter().filter(record)
+
+
+def _install_memory_log_filter(target: logging.Logger | logging.Handler) -> None:
+    from jiuwen_memory.common.log import install_privacy_filter
+
+    if isinstance(target, logging.Logger):
+        install_privacy_filter(target)
+        return
+    native = _sdk_privacy_filter()
+    target.acquire()
+    try:
+        if any(item is native for item in target.filters):
+            # The SDK may already have configured this sink. Replace its filter
+            # in place, preserving the order and identity of the user's filters.
+            target.filters[:] = [
+                _filter_memory_handler_record if item is native else item
+                for item in target.filters if item is not _filter_memory_handler_record
+            ]
+        else:
+            target.addFilter(_filter_memory_handler_record)
+    finally:
+        target.release()
+
+
 def _build_server(sdk: dict[str, Any], org: str, user: str, key: str) -> Any:
+    from jiuwen_memory.common.log import base as sdk_logging
     from jiuwen_memory_entry.http_server.__main__ import HttpServer, load_config
 
+    # SDK 0.2.1 setup_logging installs its filter on every agent_memory handler,
+    # including sinks shared with the host. Replace only the SDK's local installer
+    # before assembly; concurrent builds install the same idempotent callback.
+    sdk_logging.install_privacy_filter = _install_memory_log_filter
+    for handler in logging.getLogger("agent_memory").handlers:
+        _install_memory_log_filter(handler)
     config = load_config([{"memory_api": sdk}])
     return HttpServer.build(config, security_runtime=_memory_security(key, org, user))
 
@@ -279,7 +336,8 @@ class ManagedMemoryHttp:
                 raise ValueError("Could not start the built-in memory HTTP service") from None
             return {"running": True, **self.connection_options()}
 
-    def _start_listener(self, sdk: dict[str, Any], root: Path, org: str, user: str, digest: bytes) -> _Listener:
+    @staticmethod
+    def _start_listener(sdk: dict[str, Any], root: Path, org: str, user: str, digest: bytes) -> _Listener:
         root.mkdir(parents=True, exist_ok=True)
         key = token_urlsafe(32)
         server = _build_server(sdk, org, user, key)

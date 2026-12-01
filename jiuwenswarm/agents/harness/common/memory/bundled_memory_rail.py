@@ -26,8 +26,11 @@ class _Owner:
     tools: dict[str, ToolCard] = field(default_factory=dict)
 
 
-class BundledMemoryRail(DeepAgentRail):
+class BundledMemoryRail(ExternalMemoryRail):
     """Register the host-bound provider and own its prompt attachments and writes."""
+
+    # 召回在每轮 before_invoke 完成，恢复基类空钩子，避免每次模型调用再次召回。
+    before_model_call = DeepAgentRail.before_model_call
 
     priority = 75
     PREFETCH_TIMEOUT = 6.0
@@ -38,15 +41,13 @@ class BundledMemoryRail(DeepAgentRail):
         scope_id: str = "__default__", agent_id: str = "jiuwenswarm",
         session_id: str = "", scene: str, session_end_extract: bool = False,
     ) -> None:
-        super().__init__()
-        self._provider = provider
+        super().__init__(provider, user_id=user_id, scope_id=scope_id, session_id=session_id)
         self._writes_turns = scene == "agent"
         self._session_end_extract = self._writes_turns and session_end_extract
         self._identity = {
             "user_id": user_id, "scope_id": scope_id, "agent_id": agent_id, "session_id": session_id,
         }
         self._owners: dict[int, _Owner] = {}
-        self._initialized = False
         self._closed = False
         self._source = f"jiuwenswarm.agent_memory.{id(self):x}"
         self._static_section = f"{self._source}.tools"
@@ -141,7 +142,7 @@ class BundledMemoryRail(DeepAgentRail):
             return
         state = ctx.session.get_state(INTERRUPTION_KEY) if ctx.session else None
         original = state.get("original_query") if isinstance(state, dict) else getattr(state, "original_query", "")
-        query = original or ExternalMemoryRail._resolve_user_text_for_memory(ctx)
+        query = original or self._resolve_user_text_for_memory(ctx)
         # The invoke's before/after callbacks share ctx. Other sessions can use
         # the same agent concurrently, so keep the turn off the owner object.
         ctx.extra[self._source] = query
@@ -150,14 +151,14 @@ class BundledMemoryRail(DeepAgentRail):
             if not query or not await self._initialize():
                 return
             recalled = await asyncio.wait_for(
-                self._provider.prefetch(query, top_k=5, background=ExternalMemoryRail._is_background_run(ctx),
+                self._provider.prefetch(query, top_k=5, background=self._is_background_run(ctx),
                                         **self._identity),
                 timeout=self.PREFETCH_TIMEOUT,
             )
             if recalled and id(owner.agent) in self._owners:
                 await manager.add_section(
                     session_id=session_id, section=self._context_section,
-                    content=ExternalMemoryRail._build_memory_context_block(recalled),
+                    content=self._build_memory_context_block(recalled),
                     kind=PromptAttachmentKind.MEMORY, source=self._source, priority=55,
                     content_kind="text/markdown",
                 )
@@ -168,13 +169,13 @@ class BundledMemoryRail(DeepAgentRail):
         owner = self._owner(ctx)
         if owner is None or not self._writes_turns or not self._initialized:
             return
-        if ctx.exception is not None or ExternalMemoryRail._is_background_run(ctx):
+        if ctx.exception is not None or self._is_background_run(ctx):
             return
         result = getattr(ctx.inputs, "result", None)
         if isinstance(result, dict) and result.get("result_type") in {"interrupt", "error", "cancelled", "canceled"}:
             return
         query = ctx.extra.pop(self._source, "")
-        output = ExternalMemoryRail._extract_assistant_output(ctx)
+        output = self._extract_assistant_output(ctx)
         if query and output:
             # Bound outstanding background writes to one. A later turn applies
             # backpressure without holding up unrelated model calls.

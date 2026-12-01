@@ -1,6 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Exercise the bundled SDK's loopback transport and its persistent document store."""
 
+import io
+import logging
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from sqlite3 import connect
 from threading import Event
@@ -193,3 +196,71 @@ def test_failed_sdk_close_is_sanitized_and_retried_before_restart(tmp_path, monk
     finally:
         monkeypatch.setattr(listener.server, "close", close)
         manager.shutdown()
+
+
+def test_sdk_privacy_on_shared_handlers_preserves_host_records(tmp_path, monkeypatch):
+    from jiuwen_memory.api import redact_for_log
+    from jiuwen_memory.common.log import SensitiveDataFilter, install_privacy_filter
+    from jiuwen_memory.common.log import base as sdk_logging
+
+    monkeypatch.setattr(managed, "get_agent_root_dir", lambda: tmp_path)
+    manager = managed.ManagedMemoryHttp()
+    sdk = logging.getLogger("agent_memory")
+    host = logging.getLogger("agent_memory_host.transport")
+    previous_propagation = host.propagate
+    host.propagate = False
+    shared_output, sdk_output = io.StringIO(), io.StringIO()
+    shared = logging.StreamHandler(shared_output)
+    dedicated = logging.StreamHandler(sdk_output)
+    custom_sdk_filter = SensitiveDataFilter()
+    dedicated.addFilter(custom_sdk_filter)
+    original_filter = logging.Filter()
+    shared.addFilter(original_filter)
+    sdk.addHandler(dedicated)
+    sdk.addHandler(shared)
+    try:
+        # A plugin may have assembled the SDK before the host shares its sink.
+        with monkeypatch.context() as original_sdk:
+            original_sdk.setattr(sdk_logging, "install_privacy_filter", install_privacy_filter)
+            sdk_logging.setup_logging()
+        installed = shared.filters[-1]
+        host.addHandler(shared)
+        options = _offline_options()
+        manager.start({}, options)
+        manager.stop()
+        sdk_filters = tuple(shared.filters)
+        manager.start({}, options)
+        assert tuple(shared.filters) == sdk_filters
+        assert original_filter in shared.filters
+        assert all(item is not installed for item in shared.filters)
+        assert dedicated.filters[0] is custom_sdk_filter
+        try:
+            raise ValueError("host diagnostic")
+        except ValueError:
+            # Keep the raw LogRecord to verify that a shared sink cannot rewrite
+            # its exception or the traceback observed by subsequent host sinks.
+            host_info = sys.exc_info()
+            record = logging.LogRecord(host.name, logging.ERROR, "", 0, "host failure", (), host_info)
+            host.handle(record)
+        assert record.exc_info is host_info
+        assert "ValueError: host diagnostic" in shared_output.getvalue()
+        host.error("expected worker error", exc_info=False)
+
+        try:
+            raise ValueError("private SDK exception")
+        except ValueError:
+            record = logging.LogRecord("agent_memory.kernel", logging.ERROR, "", 0, "SDK value %s",
+                                       (redact_for_log("private SDK argument"),), sys.exc_info())
+            logging.getLogger(record.name).handle(record)
+        for output in (shared_output, sdk_output):
+            rendered = output.getvalue()
+            assert "SDK value *" in rendered
+            assert "ValueError: *" in rendered
+            assert "private SDK" not in rendered
+        assert "host diagnostic" not in sdk_output.getvalue()
+    finally:
+        manager.shutdown()
+        sdk.removeHandler(shared)
+        sdk.removeHandler(dedicated)
+        host.removeHandler(shared)
+        host.propagate = previous_propagation

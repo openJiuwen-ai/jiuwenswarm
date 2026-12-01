@@ -461,6 +461,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
 )
 
 if TYPE_CHECKING:
+    from openjiuwen.harness.rails import CodingMemoryRail
     from openjiuwen.harness.schema.config import SubAgentConfig
     from jiuwenswarm.server.runtime.agent_adapter.steering import SteeringSession
     from jiuwenswarm.server.runtime.agent_config_service import AgentDefinition
@@ -1280,6 +1281,7 @@ class JiuWenSwarmDeepAdapter:
         self._im_search_tools_registered: bool = False
         self._security_rail: SecurityRail | None = None
         self._memory_rail: MemoryRail | None = None
+        self._coding_memory_rail: CodingMemoryRail | None = None
         # agent-memory 插件 rail（回合 develop !11009）：provider=jiuwen 时接管
         # Work/Code 主智能体记忆，stock MemoryRail / auto_memory / 外接 rail 让位。
         self._jiuwen_memory_rail: Any = None
