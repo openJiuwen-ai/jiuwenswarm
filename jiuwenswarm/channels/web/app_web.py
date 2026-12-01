@@ -245,7 +245,7 @@ def _canonicalize_legacy_path(
     project_root: Path | None = None,
     logs_root: Path | None = None,
 ) -> str:
-    """把 profile 迁移前的老布局路径重写到迁移后的新位置。
+    r"""把 profile 迁移前的老布局路径重写到迁移后的新位置。
 
     迁移后业务数据落在 ``<数据根>/profile/...``，老位置 ``<数据根>/agent``
     等只靠兼容链（软链/junction）指向新数据。Windows 普通用户未开开发者模式

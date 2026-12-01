@@ -215,7 +215,7 @@ def test_junction_target_rel_uses_resolved_spelling(
 def test_junction_target_rel_is_confined_under_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """相对目标不得越出 link 父目录：解析拼写混用会得到 ..\..\.. 越界值。
+    r"""相对目标不得越出 link 父目录：解析拼写混用会得到 ..\..\.. 越界值。
 
     基准用未解析拼写时（回归用例），relpath 会产出 ``..\\..`` 形态；解析后
     基准保证目标始终是 ``profile\\agent`` 这类父目录内相对路径。
