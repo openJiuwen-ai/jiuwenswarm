@@ -6,9 +6,13 @@ author: 刘瑜
 author_email: liuyu524@huawei.com
 modules:
   - jiuwenswarm/runtime/session
+  - jiuwenswarm/server/runtime/agent_adapter
   - jiuwenswarm/channels/web/frontend
 files:
   - jiuwenswarm/runtime/session/coordinator.py
+  - jiuwenswarm/server/runtime/agent_adapter/session_input.py
+  - tests/unit_tests/agentserver/test_session_input_adapter.py
+  - tests/integration/test_issue6328_merge_acceptance.py
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
@@ -55,3 +59,17 @@ releases/0.2.10 在其锁定的 Core/Gateway 源码下同样为 189 passed；完
 ## 资料同步
 
 中英文《项目与会话管理》同步了审批恢复、队列失败重试和送达未确认的用户可见行为。当前模块没有独立集中 spec；本次沿用 stream_session_input 与控制投递的现有接口，不修改协议字段。
+
+## 合入候选验证与 SDK 队列补修
+
+本轮固定目标为 develop `9730d14aadfafe24c671ca034b03498c4bad94b6` 和 releases/0.2.10 `28431685756d4617f52e2cde0fb1c54166aa63c0`，以本地合并候选验证，没有实际合入远端分支。测试使用各候选锁定的 Core/Gateway/E2A 源码；develop 的 Core 为 `5eba664c40daed81a1304c2ab6bebbb4d961b153`，release 为 `0d95413363aa9ce2c0426399d64c808daff80685`。
+
+进一步组合真实 Runtime、CUA 审批 rail、Adapter 和 SDK，发现先前准入修复后消息虽返回 accepted，模型仍未消费。InteractiveInput 恢复绕过 task-loop executor；DeepAgent 的 single-round 路径创建空队列并传给 ReAct，而 SessionInputGuard 只在内层且队列为空时绑定，已有非空引用使绑定被跳过。上文四项 ask_user SDK 失败在本轮确认为此队列断连，不能仅按 user 角色断言处理。
+
+补修在当前 owner 的外层 BEFORE_INVOKE 就绑定真实交互队列，避免 SDK 创建分离队列，保留内层回调作为兜底。不覆盖已显式绑定的队列，不自行消费或复制消息；普通输入、无关 Agent 和没有交互队列的路径保持既有行为。单元测试覆盖外层恢复、内层兜底、已绑定队列、普通输入和无关 Agent。
+
+新增 CUA 受控验收用例使用真实审批卡和回答转换、Runtime `chat.send` 与锁定 SDK；外部模型为确定性替身，桌面委派为可控阻塞工具。未修改目标上三个绑定场景均复现准入拒绝；旧 PR 候选虽接收消息，三个场景的下游工具均写出 supplement-missing。补修后未绑定、根执行绑定、恢复执行绑定三个场景均在后续模型输入中观察到补充正文，并独立读取工具输出文件确认为 supplement-consumed，原任务未被取消。
+
+最终相关 Runtime/Adapter/CUA/权限/Heartbeat 回归：develop 619 passed，release 581 passed。SDK 和 CUA 集成共 28 项：develop 25 passed / 3 failed，release 27 passed / 1 failed；原四项 ask_user 恢复全部通过。剩余 goal clear 和 develop mailbox human/idle_steer 失败与各自未修改目标一致（基线分别 18 passed / 7 failed、20 passed / 5 failed），本次覆盖范围未发现新增失败。
+
+最新目标上的完整 Web sessionInput：develop 124 passed / 5 failed，对照 120 passed / 同五项失败；release 120 passed / 5 failed，对照 116 passed / 同五项失败。双语资源测试和两分支 Vite 生产构建均通过。前端证据为实际 React/JSDOM 组件和 hook 行为测试；桌面与浏览器宿主不可用，真实模型、真实记事本及原安装包的完整桌面验收仍未覆盖。旧 PR SHA 的远端 CI 不替代补修提交的 CI，后续以实际提交 SHA 核对。
