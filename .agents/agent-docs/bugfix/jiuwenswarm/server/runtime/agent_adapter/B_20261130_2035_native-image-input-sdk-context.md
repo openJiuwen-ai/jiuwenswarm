@@ -8,6 +8,7 @@ modules:
   - jiuwenswarm/agents/harness/common/prompt
   - jiuwenswarm/agents/harness/common/rails
   - jiuwenswarm/server/runtime/agent_adapter
+  - scripts
 files:
   - jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py
   - jiuwenswarm/agents/harness/common/rails/multimodal_image_rail.py
@@ -17,6 +18,7 @@ files:
   - tests/unit_tests/agentserver/test_image_input_status.py
   - tests/unit_tests/agentserver/test_evolve_command_edges.py
   - tests/unit_tests/agentserver/test_runtime_prompt_model_identity.py
+  - scripts/check_layering.py
 designs: []
 design_note: 恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。
 ---
@@ -120,3 +122,9 @@ Windows、Python 3.12，分别固定候选基线及依赖：
 收尾整合到 develop `5dea077c97723fc39fed37dc483f2dca5e07c36c`、release `7bfe782a31daffc9f80d0d2c7bb22e38be5c059f`。Office 历史分页改动在两个分支分别加测 33 项通过。develop 后续模型选择改动涉及 ModelFactory 实际调用方，已重新运行同一 410 项主回归、追加 81 项模型选择/分派检查，并在最终调用方代码上再次运行真实 Gateway/Front/Worker/Qwen 验收；81 项中 15 项为重复复验。按用例去重后最终为 **develop 973 passed / 7 skipped、release 884 passed / 7 skipped，均 0 failed**。
 
 develop 最后一次真实验收主模型入图数为 `[1, 1, 1, 1]`，release 保持 `[1, 1, 1]`；首次请求均有同一原 PNG，最终同时识别图片独有编码和 PDF 正文，正常收流结束。首次模型请求的文本不含独有编码，也不含与图片矛盾的“本轮没有附带画面”提示；工具仍没有另行寻找或读取 PNG。记录同时包含最终 ModelFactory 源码指纹，实际验收数据与最终候选运行代码再次核对一致，服务退出后的进程、端口及 IPC 均已释放。此次之后仅同步验收记录与 PR 信息，不再改变运行逻辑；新 HEAD 的 CI 结果仍独立确认。
+
+## 2026-12-01 新 HEAD 分层 UT 修复
+
+附件 `99fd8057-2e6e-49a2-b3ab-ed378b0272f6.zip` 对应 develop PR !11352 source `de6382f4cd22b169362853b82d3af28dc16355fa`，流水线结果 **1 failed / 31428 passed / 282 skipped**，唯一失败是分层依赖 UT。已在 develop 复现并将上游企业模型选择校验从 common 移回 AgentServer ConfigAdapter，由宿主按请求注入；企业有效 catalog、未知模型/配置缺失拒绝落盘的行为保留。develop 主回归 **222 passed**、消费方回归 **443 passed**，两组含重叠项。
+
+0.2.10 未集成造成该反向依赖的企业模型选择逻辑，修复前相同分层 UT 已通过。本分支仅清理 `common.schema.message -> enterprise.edition` 已消除依赖的白名单，并同步本记录；该白名单在失败日志中属于清理提示，不是新增违规。清理后分层 UT、模型资源、RunContext 和真实 SDK 图片交接定向回归 **110 passed / 0 failed**。图片运行代码和分支依赖未修改，本轮没有重新调用外部模型；新 HEAD 全量 CI 独立确认。
