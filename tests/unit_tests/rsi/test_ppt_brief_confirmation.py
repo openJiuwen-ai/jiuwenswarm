@@ -103,6 +103,86 @@ def test_workbench_excludes_resolved_and_rejected_issues(waiting, monkeypatch, a
     result = ppt_workbench.workbench_get(None, {"task_id": "test", "artifact_id": artifact_id})
 
     assert result["open_issue_count"] == len(active_statuses)
+    assert result["evaluated_open_issue_count"] == (
+        len(active_statuses) if artifact_id == "art_v0" else None
+    )
+
+
+def test_workbench_compares_only_versions_after_baseline(waiting, monkeypatch):
+    from jiuwenswarm.server.rsi import ppt_workbench
+
+    versions = [{"version": f"V{i}", "artifact_id": f"art_v{i}"} for i in range(4)]
+    for version, changes in [(0, ["new"]), (1, ["new", "continued", "resolved"]), (3, ["reopened"])]:
+        trial = waiting / "rounds" / str(version + 1) / "trials" / f"ppt-v{version}"
+        trial.mkdir(parents=True)
+        (trial / "evaluation_report.json").write_text(json.dumps({
+            "artifact_id": f"ppt-v{version}",
+            "tracking_version": 2,
+            "coverage_complete": version != 3,
+            "issues": [{"change": change, "description": change} for change in changes],
+        }), encoding="utf-8")
+    task = SimpleNamespace(run_dir=waiting.parent, task_id="test", config={})
+    monkeypatch.setattr(ppt_workbench, "_task", lambda *args: task)
+    monkeypatch.setattr(ppt_workbench, "_assert_presentation", lambda *args: None)
+    monkeypatch.setattr(ppt_workbench, "_load_workbench", lambda *args: {"versions": versions})
+
+    params = {"task_id": "test", "artifact_id": "art_v3"}
+    assert "comparison_rounds" not in ppt_workbench.workbench_get(None, params)
+    result = ppt_workbench.workbench_get(None, {**params, "compare_from_artifact_id": "art_v0"})
+    first, missing, last = result["comparison_rounds"]
+    assert [first["version"], missing["version"], last["version"]] == ["V1", "V2", "V3"]
+    assert (first["new_count"], first["resolved_count"], first["reopened_count"]) == (1, 1, 0)
+    assert [item["change"] for item in first["highlights"]] == ["new", "resolved"]
+    assert missing["new_count"] is None and missing["resolved_count"] is None
+    assert last["reopened_count"] == 1 and last["coverage_incomplete"]
+
+
+@pytest.mark.asyncio
+async def test_comparison_summary_uses_configured_model_and_review_evidence(waiting, monkeypatch):
+    from jiuwenswarm.server.rsi import ppt_comparison_summary
+
+    rounds = waiting / "rounds" / "2" / "trials" / "ppt-v1"
+    rounds.mkdir(parents=True)
+    (rounds / "evaluation_report.json").write_text(json.dumps({
+        "artifact_id": "ppt-v1",
+        "tracking_version": 2,
+        "issues": [
+            {"change": "new", "description": "Distance label differs between slides"},
+            {"change": "resolved", "description": "Caption overlaps",
+             "verification": "PPT-V1 puts the caption below the graphic"},
+        ],
+    }), encoding="utf-8")
+    task = SimpleNamespace(run_dir=waiting.parent, model_refs={"optimizer": "ppt-model"})
+    versions = [{"artifact_id": "art_v0", "version": "V0"}, {"artifact_id": "art_v1", "version": "V1"}]
+    monkeypatch.setattr(ppt_comparison_summary, "_task", lambda *args: task)
+    monkeypatch.setattr(ppt_comparison_summary, "_assert_presentation", lambda *args: None)
+    monkeypatch.setattr(ppt_comparison_summary, "_flow_version_entries", lambda *args: versions)
+
+    class Model:
+        async def invoke(self, *, messages, max_tokens, extra_body):
+            assert extra_body == {"thinking": {"type": "disabled"}}
+            evidence = json.loads(messages[1]["content"])
+            assert evidence["new"][0]["record"] == "Distance label differs between slides"
+            assert "PPT-V1 puts the caption below the graphic" in evidence["resolved"][0]["record"]
+            summary = json.dumps({
+                "new_issues": ["不同页面的距离标签不统一。"],
+                "resolved_issues": ["图注已移到图形下方，消除了重叠。"],
+            })
+            return SimpleNamespace(content=[
+                {"text": "<think>内部推理</think>\n摘要如下\n"},
+                {"text": f"```json\n{summary}\n```"},
+            ])
+
+    def build_model(resolver, model_ref):
+        assert model_ref == "ppt-model"
+        return Model()
+
+    monkeypatch.setattr(ppt_comparison_summary.RsiModelConfigResolver, "build_model", build_model)
+    result = await ppt_comparison_summary.generate_comparison_summary(None, {
+        "task_id": "test", "compare_from_artifact_id": "art_v0", "artifact_id": "art_v1",
+    })
+    assert result["comparison_summary"]["new_issues"] == ["不同页面的距离标签不统一。"]
+    assert result["comparison_summary"]["resolved_issues"] == ["图注已移到图形下方，消除了重叠。"]
 
 
 def test_workbench_returns_thought_while_questions_are_forming(waiting, monkeypatch):
