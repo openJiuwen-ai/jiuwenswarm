@@ -59,6 +59,6 @@ pytest tests/unit_tests/agentserver/test_skill_manager_enterprise_state.py \
 130 passed, 4 skipped
 ```
 
-修复前已在本地 Web UI 复现（技能 `skill-demo`，`SKILL.md` 被 Python 进程占用）：页面提示“已卸载: skill-demo”，列表仍显示该技能，资源管理器提示文件正在使用。修复后未重启本地 AgentServer 做真实 UI 复测，改由上述确定性单测覆盖同一代码路径；另用真实文件占用直接调用卸载接口验证：返回 `success=false`、`error_code=SKILL_REMOVE_FAILED`，目录和 `SKILL.md` 保留。真实会话验证需重启服务后加载新代码。
+修复前已在本地 Web UI 复现（技能 `skill-demo`，`SKILL.md` 被 Python 进程占用）：页面提示“已卸载: skill-demo”，列表仍显示该技能，资源管理器提示文件正在使用。修复后在本地重启 AgentServer，通过 Web UI 复测：锁定 `skill-demo/SKILL.md` 时卸载返回失败提示和 `error_code=SKILL_REMOVE_FAILED`，技能、目录和账本均保留；释放文件后再次卸载成功，技能从列表消失，目录与账本均已清理。另用真实文件占用直接调用卸载接口验证，结果与 UI 一致。
 
 适用范围：普通技能、安装记录/企业路径及 Web/Agent 卸载入口；不涉及技能包成员备份、mirror 内容修复或 Windows 文件句柄管理。
