@@ -10,7 +10,7 @@ files: [jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/agents/harness/
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-11-30
+最近一次修订日期：2026-12-01
 
 ## 边界与请求
 
@@ -72,7 +72,9 @@ Portal 独立于 Settings 上下文，首次进入或重连调用 `memory.portal
 JiuwenMate 的记忆菜单复用同一 MemoryPage 和页面开关，不回退到设置页面。
 SDK 不传 `allowed_frame_origins`，HTTP 不要求 `http.portal_frame_origins`；
 嵌入不再需要来源白名单，但仍通过 Memory 签发的链接建立浏览器授权会话。
-保留 iframe sandbox 和 no-referrer。它们不等价于服务端的抗点击劫持保护，授权链接也不得复制分享。
+保留 iframe sandbox 和 no-referrer。仅为 Portal iframe 授予 `clipboard-write`，并在 sandbox 中允许 `allow-downloads`，
+支持复制内容及导出 Markdown/JSON；不授予剪贴板读取、弹窗或顶层导航权限。
+这些设置不等价于服务端的抗点击劫持保护，授权链接也不得复制分享。
 需要限制嵌入来源的 HTTP 部署，应由 Memory 服务端或反向代理配置 CSP `frame-ancestors`，仅允许可信 Swarm 来源；
 Swarm 不重新透传已取消的来源白名单参数，也不承诺替代服务端的嵌入控制。
 HTTP 部署仍由配置文件指定，Swarm 不启动远程服务。
