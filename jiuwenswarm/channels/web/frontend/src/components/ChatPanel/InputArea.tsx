@@ -1660,7 +1660,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     ])
       .then(([commandData, skillData]) => {
         const installedNames = buildInstalledSkillNames(skillData.plugins ?? []);
-        const availableSkills = filterEnabledMySkills(skillData.skills ?? [], installedNames);
+        // skills.list 的 frontmatter 标量字段可能被 YAML 写成 mapping/list（如坏数据技能），
+        // 渲染与搜索过滤双重兜底：先规整类型再过滤，避免非字符串字段触发 React #31。
+        const availableSkills = filterEnabledMySkills(
+          (skillData.skills ?? []).map((skill) => ({
+            ...skill,
+            name: typeof skill.name === 'string' ? skill.name : String(skill.name ?? ''),
+            display_name: typeof skill.display_name === 'string' ? skill.display_name : undefined,
+            description: typeof skill.description === 'string' ? skill.description : '',
+            source: typeof skill.source === 'string' ? skill.source : '',
+          })),
+          installedNames,
+        );
         setSlashCommands(commandData.commands ?? []);
         setSlashSkills(availableSkills);
         setSlashCatalogLoaded(true);
