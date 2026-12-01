@@ -14,9 +14,9 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
 
-最近一次修订日期：2026-11-26。
+最近一次修订日期：2026-12-01。
 
-## 单人 Work / Code 插件
+## 个人版单人 Work / Code 插件
 
 - `agent-memory-plugin` 是 Work/Code 主 Agent 的唯一自动长期记忆入口。运行时启动时安装发行资源；会话创建时按 `memory.plugin.default_enabled` 决定默认选择，旧会话沿用 `session_equipment.plugin_names`。显式空列表表示关闭。创建响应携带已保存的 `session_equipment`（存在时），Web 会话据此同步插件开关。创建前的 Work/Code 单 Agent 草稿读取已安装插件列表中的 `default_enabled`，手动关闭优先于默认值。
 - 插件契约声明主 Agent 的 Work/Code profile、`memory_context` 服务和 `automatic_memory` 能力。主 Agent 旧 Rail、云记忆钩子、AutoMemory 抽取和 Dreaming 启动路径不再接管，也不启用第二套回写。Team 保留原入口；会话历史、项目说明 `ProjectMemoryRail` 及用户启用的 MCP 连接器独立。
@@ -30,11 +30,17 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 `memory.builtin.jiuwen.portal.enabled` 仅控制管理页和链接签发，不决定插件是否挂载。管理页的 Provider 选择、默认 SDK 配置和连接生命周期见 [S_03_memory-portal](../S_03_memory-portal.md)。
 
+## 企业版普通 Work 的独立 HTTP 服务
+
+企业版用户显式装备记忆插件时，宿主读取部署配置 `memory.plugin.remote_url`。插件包或会话的连接覆盖不参与选址。普通 Work 的用户凭据由 AgentServer 接受专用 HTTP 请求头，在当前请求期间可用，在请求收尾时失效。每次业务请求都检查绑定的组织、机器人、用户与当前租户，并携当前用户的 Bearer 交由 Memory 对目标 Scope 验权。凭据不进入会话装备、插件配置或 Portal 注册表。支持的请求格式见[企业部署示例](../../../../../../../docs/zh/记忆.md)。
+
+企业共享服务使用数据库模式并关闭文档写入。模型仅可见搜索与结论写入工具，自动预取和回写也只访问 `/v1/search` 与 `/v1/add`。每次模型调用前重新召回，授权被拒后清除该回合的预取内容。读写工具将授权拒绝标记为失败。写入超时可能发生在服务端已提交之后，客户端保留结果未知并结束该次调用。Work 回合在请求凭据释放前等待自己的同步任务。服务可用性与个人版回环监听器独立。
+
 ## 身份和存储
 
 单人 Work/Code 以 memory.builtin.jiuwen.agent_id 绑定记忆，未配置或空值时使用 main_agent。配置身份改变会重建记忆 Rail，仅运行名称变化不会。session_id 如实传入，默认空字符串。公共 builder 的 agent_name 参数保留调用兼容。Team 按下文的稳定成员归属绑定。
 
-单人 Work/Code 共用内置 HTTP 记忆库；不同运行名称的自定义助手使用相同配置身份时共享画像。普通聊天的新建、刷新和成员替换不改变配置身份。HTTP 请求由服务端映射身份和 Scope。
+个人版单人 Work/Code 共用内置 HTTP 记忆库；不同运行名称的自定义助手使用相同配置身份时共享画像。普通聊天的新建、刷新和成员替换不改变配置身份。HTTP 请求由服务端映射身份和 Scope。
 
 旧 SDK 调用方独立使用自己的 Markdown 根，缺省由 `get_agent_workspace_dir()` 解析，显式根目录优先；内置 HTTP 插件不复用该目录。
 
@@ -79,7 +85,7 @@ Jiuwen Team 入口不挂 ProjectMemoryRail，冷启动、模式切换和重建�
 
 ## Work 回合后台回写与卸载
 
-Work 的 `SwarmJiuwenMemoryRail.after_invoke` 捕获本轮 query、output 和 project 后入队，不等待前一轮写入。每个 Rail 串行执行 `sync_turn`，最多保留 16 个待完成任务；积压已满或进入关闭阶段时拒绝新写入并记录警告。超时和熔断沿用锁定 Core 的配置。此后台化不改变 Code Rail 的回调契约。
+个人版 Work 的 `SwarmJiuwenMemoryRail.after_invoke` 捕获本轮 query、output 和 project 后入队，不等待前一轮写入。每个 Rail 串行执行 `sync_turn`，最多保留 16 个待完成任务；积压已满或进入关闭阶段时拒绝新写入并记录警告。超时和熔断沿用锁定 Core 的配置。此后台化不改变 Code Rail 的回调契约。
 
 宿主卸载和内置插件 `aclose` 都先调用 `drain_pending_syncs`，再关闭 Provider。排空前停止接收新写入，沿用宿主 10 秒等待窗口；超时后取消剩余任务，等任务退出后再关闭资源。Provider 必须遵守 asyncio 取消契约。进程退出、超时取消或积压满时不保证写入落盘，日志记录未完成数量。
 

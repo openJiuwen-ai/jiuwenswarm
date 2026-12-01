@@ -462,6 +462,7 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
         """Route turn callbacks and tool defaults using the bound project path."""
 
         MAX_PENDING_SYNCS = 16
+        defer_turn_sync = True
 
         def __init__(self, provider: Any, **kwargs: Any) -> None:
             super().__init__(provider, **kwargs)
@@ -489,6 +490,8 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
             task = asyncio.create_task(self._sync_completed_turn(query, output, project))
             self._pending_syncs.add(task)
             task.add_done_callback(self._pending_syncs.discard)
+            if not self.defer_turn_sync:
+                await task
 
         async def _sync_completed_turn(self, query: str, output: str, project: str | None) -> None:
             async with self._sync_lock:
@@ -671,6 +674,7 @@ def memory_portal_configuration(config: dict[str, Any]) -> str:
 def _instantiate_memory_provider(
     config: dict[str, Any] | None, *, options: dict[str, Any], markdown_root: str | None,
     scene: str, provider_options: dict[str, Any], agent_id: str, space: str | None = None,
+    enterprise_http: bool = False,
 ) -> Any:
     """Share the existing Swarm provider behavior between Rails and Portal."""
     from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
@@ -678,14 +682,19 @@ def _instantiate_memory_provider(
     from .portal_registry import provider_registry
 
     config = config if config is not None else _load_config()
-    portal = memory_portal_options(config)
-    configuration = memory_portal_configuration(config)
+    provider_type = AgentMemoryMemoryProvider
+    if enterprise_http:
+        from .enterprise_http import EnterpriseWorkProvider
+
+        provider_type = EnterpriseWorkProvider
+    portal = {"enabled": False} if enterprise_http else memory_portal_options(config)
+    configuration = "" if enterprise_http else memory_portal_configuration(config)
     scope = get_jiuwen_memory_scope(config)
     default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
     legacy_team_writer = hasattr(AgentMemoryMemoryProvider, "add_team_memories")
     collective_team = scene == "team" and not legacy_team_writer
 
-    class SwarmMemoryProvider(AgentMemoryMemoryProvider):
+    class SwarmMemoryProvider(provider_type):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
 
         async def initialize(self, **kwargs: Any) -> None:
@@ -758,7 +767,7 @@ def _instantiate_memory_provider(
             return await super().sync_turn(user_msg, assistant_msg, **kwargs)
 
         async def open_portal(self) -> str | None:
-            if not memory_config.is_memory_portal_enabled():
+            if enterprise_http or not memory_config.is_memory_portal_enabled():
                 return None
             return await super().open_portal()
 
@@ -831,6 +840,7 @@ def build_jiuwen_memory_rail(
     collective_agent: str = "",
     security_provider_factory: Callable[[], Any] | None = None,
     wrap_rail_class: Callable[[type], type] | None = None,
+    enterprise_http: bool = False,
 ) -> Optional[Any]:
     """Build a JiuwenMemoryRail + AgentMemoryMemoryProvider from config.
 
@@ -867,20 +877,26 @@ def build_jiuwen_memory_rail(
     try:
         if mode == "sdk" and shared_document_root:
             _validate_sdk_extraction(j)
-        options, markdown_root = memory_connection_options(
-            config, sdk_media_globals=sdk_media_globals, security_provider_factory=security_provider_factory,
-        )
+        if enterprise_http:
+            if scene != "agent" or mode != "http" or not j.get("base_url"):
+                raise ValueError("Enterprise remote memory requires an HTTP Work mount")
+            options = {"base_url": j["base_url"], "identity_org": scope_id, "identity_user": user_id}
+            markdown_root = None
+        else:
+            options, markdown_root = memory_connection_options(
+                config, sdk_media_globals=sdk_media_globals, security_provider_factory=security_provider_factory,
+            )
         config_desc = "merged-config-dict" if options.get("config_dict") else "provider-builtin-agent-default"
         base_url = options.get("base_url", "")
         space = scope["space"]
-        if mode == "http" and shared_document_root:
+        if mode == "http" and shared_document_root and not enterprise_http:
             from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
             if managed_memory_http.owns_url(base_url):
                 space = ""
         provider = _instantiate_memory_provider(
             config, options=options, markdown_root=markdown_root, scene=scene,
-            provider_options=spec.provider_options, agent_id=agent_id, space=space,
+            provider_options=spec.provider_options, agent_id=agent_id, space=space, enterprise_http=enterprise_http,
         )
         if not provider.is_available():
             logger.warning(
@@ -888,6 +904,10 @@ def build_jiuwen_memory_rail(
             )
             return None
         rail_class = wrap_rail_class(spec.rail_factory) if wrap_rail_class is not None else spec.rail_factory
+        if enterprise_http:
+            from .enterprise_http import request_authorized_rail
+
+            rail_class = request_authorized_rail(rail_class)
         rail = rail_class(
             provider,
             user_id=user_id,

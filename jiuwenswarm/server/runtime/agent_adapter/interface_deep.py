@@ -3721,12 +3721,15 @@ class JiuWenSwarmDeepAdapter:
         if isinstance(selected_plugins, list) and MEMORY_PLUGIN_ID in selected_plugins:
             from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
-            memory_running = managed_memory_http.status()["running"]
+            from jiuwenswarm.enterprise import is_enterprise
+
+            # The external service authorizes each request; its lifecycle belongs to the operator.
+            enterprise_memory = is_enterprise()
             if non_fresh_turn:
-                keep_memory_binding = MEMORY_PLUGIN_ID in mounted_plugins
-                if not keep_memory_binding:
+                keep_memory_binding = not enterprise_memory and MEMORY_PLUGIN_ID in mounted_plugins
+                if MEMORY_PLUGIN_ID not in mounted_plugins:
                     params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-            elif not memory_running:
+            elif not enterprise_memory and not managed_memory_http.status()["running"]:
                 params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
                 logger.warning("Agent Memory HTTP is unavailable; continuing the turn without memory")
 

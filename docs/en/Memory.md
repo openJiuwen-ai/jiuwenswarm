@@ -8,6 +8,49 @@ Memory gives JiuwenSwarm **persistent, cross-session recall**: important facts a
 
 ---
 
+## Enterprise Work with a shared Agent Memory HTTP service
+
+Configure the AgentServer deployment and install the bundled **Agent Memory** plugin. Each user needs a USER key issued by the shared Memory service for their own organization and user. Configure the service for authenticated access and persistent memory. The 0.2.1 example uses an in-memory key store, so that deployment must re-provision keys after a restart. [API key example](https://github.com/openJiuwen-ai/agent-memory/blob/v0.2.1/examples/security/api_key.py)
+
+```yaml
+memory:
+  plugin:
+    remote_url: https://memory.example.com
+```
+
+On the trusted enterprise ingress, authenticate the Swarm user, authorize their session, and set the tenant routing headers. On a direct AgentServer `POST /api/v1/chat/completions` request, send the user's raw USER key in `X-Memory-Token`. Supply it again on every turn or resume, including streaming requests. Keep this secret outside message bodies, query strings, generic request-extension forwarding, and access logs. A request carrying a memory key requires one explicit `X-Group-Id` and one `X-User-Id`. The legacy `/api/v1/chat` envelope must include matching values. Missing routing returns HTTP 400 and an envelope mismatch returns HTTP 403. The service address must use HTTPS outside loopback. The ingress must also protect the connection to AgentServer.
+
+```http
+POST /api/v1/chat/completions
+Content-Type: application/json
+X-Group-Id: example-org
+X-User-Id: alice
+X-Bot-Id: work-bot
+X-Session-Id: work-session-1
+X-Memory-Token: <alice-memory-user-key>
+
+{"mode":"agent","plugin_names":["agent-memory-plugin"],"query":"Remember that I prefer tea."}
+```
+
+Use the database storage profile with document writing disabled (`memory_api.globals.write_document: false`). JiuwenMemory 0.2.1 can share a Markdown root across users in document mode. Enterprise Work exposes only database-backed automatic recall, turn synchronization, search and fact storage. The only Memory verbs are `search` and `add`. Memory verifies the requested organization and user on each operation. A revoked key causes subsequent reads and writes to fail. Existing conversation history follows Swarm's session access policy. Generic Gateway extension headers do not carry the credential. Deployments using a separate reverse proxy must forward the dedicated header directly to AgentServer over a trusted connection. Code, Team, Portal and the personal edition keep their existing deployment behavior.
+
+**Restart acceptance.** On JiuwenMemory 0.2.1 the tested database deployment used SQLite KV on a persistent volume and an Elasticsearch 8.13.4 full-text index. The Memory process restarted while Elasticsearch stayed running. After issuing new USER keys, both users retrieved only their original facts. A second check restarted Elasticsearch with its data volume and reproduced the same isolation and recall. With an in-memory search index, keeping the SQLite file alone did not restore keyword search. Configure each active retrieval index and the data store for persistence. This test used the OFFLINE profile with English BM25, not a model-based quality benchmark.
+
+The following Memory service layer illustrates the tested storage settings. Set the paths, protected Elasticsearch connection, analyzer and API-key security configuration for your deployment. Key issuance runs in the service's configured key store. See the [upstream example](https://github.com/openJiuwen-ai/agent-memory/blob/v0.2.1/examples/security/api_key.py).
+
+```yaml
+memory_api:
+  globals: {write_document: false, vector_enabled: false, graph_enabled: false, rerank_enabled: false, layers_index_enabled: false}
+  kv_store:
+    default: {target: sqlite, params: {db_path: /var/lib/agent-memory/memory.sqlite3}}
+  fulltext_store:
+    default:
+      target: elasticsearch
+      params: {hosts: "http://127.0.0.1:9200", index: work-memory, text_analyzer: english, refresh: wait_for}
+```
+
+To disable the integration, deselect the plugin and clear `remote_url`. Data stays with the external service. To validate a deployment, use two USER keys, write a distinct fact as each user, open new Work sessions, check each user retrieves only their own fact, then revoke one key and repeat both reads and writes. A successful health check only verifies reachability.
+
 ## Enterprise configuration updates
 
 With the enterprise configuration source, Gateway persists Manager memory/task memory updates and uses the existing Runtime refresh notification after a successful write. AgentServer reads and applies persisted settings on its next enterprise configuration resolution or explicit reload. A new execution process does not need to share Python caches with Gateway. A successful API response means saved, not applied by every execution instance.

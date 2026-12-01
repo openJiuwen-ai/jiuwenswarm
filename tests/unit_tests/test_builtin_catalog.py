@@ -409,7 +409,7 @@ def test_shipped_catalog_has_one_discovery_entry_and_all_leaf_links_work(tmp_pat
     assert len(description) < 1800
 
 
-def test_catalog_description_carries_names_and_intros_into_the_prompt():
+def test_catalog_description_carries_names_and_intros_into_the_prompt(tmp_path, monkeypatch):
     """唯一注入的技能条目里要能直接读到内置能力名称与简介。"""
     from types import SimpleNamespace
 
@@ -423,7 +423,9 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt():
                 return SimpleNamespace(code=1, message=str(exc), data=None)
             return SimpleNamespace(code=0, message="", data=SimpleNamespace(content=content))
 
-    skills = _resource_path(utils.get_builtin_skills_dir())
+    skills = _resource_path(tmp_path / "skills")
+    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    utils.ensure_default_builtin_skills()
     rail = SkillUseRail(skills_dir=str(skills), skill_mode="all")
     rail.sys_operation = SimpleNamespace(fs=lambda: _Fs())
     rail.system_prompt_builder = SimpleNamespace(language="cn")

@@ -143,6 +143,7 @@ generated: true
 | [F-20261118-1150-team-document-memory](F_20261118_1150_team-document-memory.md) | F | Team 接入 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据 D-20261113-2017-jiuwen-memory-team-upgrade 及已确认的跨仓 Team 方案。 |
 | [F_20261123_1526_bundled-agent-memory](F_20261123_1526_bundled-agent-memory.md) | F | Work 与 Code 主 Agent 迁移到内置 Agent Memory 插件 | y00841611 | 无独立 D：本文记录插件迁移的实现与决策；运行契约见仓内 S_04。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261201_1613_enterprise-work-memory-http](F_20261201_1613_enterprise-work-memory-http.md) | F | 企业 Work 通过独立 HTTP 服务使用逐用户记忆 | LaiYongqiang | [D-20261201-1418-agent-memory-http-delivery](../designs/active/D-20261201-1418-agent-memory-http-delivery/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails"></a>
 
@@ -443,6 +444,7 @@ generated: true
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261116_1710_web-session-mode-switch](F_20261116_1710_web-session-mode-switch.md) | F | Web 会话内模式切换（mode.set / mode.get） | Yanqing-Shi | 无独立 D：无独立 D。本次在服务端新增 mode.set / mode.get，只受理 Web 通道，方案在开发会话中与用户确认，未单独立项设计。 |
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261201_1613_enterprise-work-memory-http](F_20261201_1613_enterprise-work-memory-http.md) | F | 企业 Work 通过独立 HTTP 服务使用逐用户记忆 | LaiYongqiang | [D-20261201-1418-agent-memory-http-delivery](../designs/active/D-20261201-1418-agent-memory-http-delivery/design.md) |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -494,6 +496,7 @@ generated: true
 | [F_20261123_1526_bundled-agent-memory](F_20261123_1526_bundled-agent-memory.md) | F | Work 与 Code 主 Agent 迁移到内置 Agent Memory 插件 | y00841611 | 无独立 D：本文记录插件迁移的实现与决策；运行契约见仓内 S_04。 |
 | [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
 | [F_20261201_1200_todo-write-consumer-migration](F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
+| [F_20261201_1613_enterprise-work-memory-http](F_20261201_1613_enterprise-work-memory-http.md) | F | 企业 Work 通过独立 HTTP 服务使用逐用户记忆 | LaiYongqiang | [D-20261201-1418-agent-memory-http-delivery](../designs/active/D-20261201-1418-agent-memory-http-delivery/design.md) |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

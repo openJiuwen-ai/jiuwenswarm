@@ -147,6 +147,8 @@ logging:
 memory:
   plugin:
     default_enabled: true
+    # Enterprise Work only. Select agent-memory-plugin and send a user-scoped memory credential.
+    remote_url: ""
   # ============================================================
   # 记忆系统配置
   # ============================================================

@@ -709,8 +709,39 @@ def test_enterprise_does_not_start_a_shared_personal_memory_service(monkeypatch)
     managed.start_bundled_memory_http()
 
     start.assert_not_called()
-    with pytest.raises(ValueError, match="multi-tenant"):
+    with pytest.raises(ValueError, match="remote_url"):
         plugin.resolve_memory_plugin_options({}, {}, {})
+
+
+@pytest.mark.parametrize("url", [
+    "http://memory.example", "ftp://127.0.0.1", "https://token@memory.example",
+    "https://memory.example?key=test", "https://memory.example/#fragment", "https://memory.example:bad",
+])
+def test_enterprise_memory_rejects_invalid_service_address(monkeypatch, url):
+    monkeypatch.setattr(plugin, "is_enterprise", lambda: True)
+    monkeypatch.setattr(plugin, "get_config", lambda: {"memory": {"plugin": {"remote_url": url}}})
+    with pytest.raises(ValueError, match="remote_url|HTTPS"):
+        plugin.resolve_memory_plugin_options({}, {}, {})
+
+
+def test_enterprise_memory_ignores_package_endpoints_and_static_keys(monkeypatch):
+    from jiuwenswarm.enterprise.memory_request_auth import bind_memory_key
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    monkeypatch.setattr(plugin, "is_enterprise", lambda: True)
+    monkeypatch.setattr(TenantContext, "current_triple", lambda: ("org", "bot", "user"))
+    config = {"memory": {"plugin": {"remote_url": "https://memory.example/tenant/"}}}
+    overrides = {"base_url": "https://override.example", "identity_user": "other", "api_key": "shared"}
+    monkeypatch.setattr(plugin, "get_config", lambda: config)
+    snapshot = {"memory": {"plugin": {"remote_url": "https://request.example"}}}
+    with bind_memory_key("user-key"):
+        options = plugin.resolve_memory_plugin_options(snapshot, overrides, overrides)
+    assert options == {
+        "mode": "http", "base_url": "https://memory.example/tenant", "scope_id": "org",
+        "user_id": "user", "identity_org": "org", "identity_user": "user",
+    }
+    with bind_memory_key(None), pytest.raises(ValueError, match="credential|凭证"):
+        plugin.resolve_memory_plugin_options(config, overrides, overrides)
 
 
 def test_desktop_gateway_does_not_register_memory_configuration_methods(monkeypatch):
