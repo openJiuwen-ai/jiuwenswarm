@@ -2054,7 +2054,6 @@ function AppContent({
     }
     if (result.subagentReplay.length > 0) {
       applySubagentHistoryReplay(sid, result.subagentReplay);
-      restoreSubagentHistory(sid);
     }
     if (result.toolReplay.length > 0) {
       applyRecoveredSubagentToolHistory(sid, result.toolReplay);
@@ -2118,7 +2117,7 @@ function AppContent({
         ...currentItems,
       ]);
     }
-  }, [addToolCall, addToolResult, applyRecoveredSubagentToolHistory, applySubagentHistoryReplay, prependMessages, restoreSubagentHistory, seedDiscoveredSubagents, settleHistoricalToolExecutions]);
+  }, [addToolCall, addToolResult, applyRecoveredSubagentToolHistory, applySubagentHistoryReplay, prependMessages, seedDiscoveredSubagents, settleHistoricalToolExecutions]);
 
   const fetchHistoryBatch = useCallback(async (
     sid: string,
@@ -3595,8 +3594,6 @@ function AppContent({
       },
       onSubagentReplay: (items) => {
         applySubagentHistoryReplay(sessionId, items);
-        // The parent history can still say running when the child history has settled.
-        restoreSubagentHistory(sessionId);
       },
       onDiscoveredSubagentIds: (ids) => {
         seedDiscoveredSubagents(sessionId, ids);
@@ -3731,7 +3728,6 @@ function AppContent({
     addToolResult,
     applyRecoveredSubagentToolHistory,
     applySubagentHistoryReplay,
-    restoreSubagentHistory,
     seedDiscoveredSubagents,
     settleHistoricalToolExecutions,
     clearMessages,

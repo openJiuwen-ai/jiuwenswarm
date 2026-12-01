@@ -367,7 +367,7 @@ async def _invoke_with_event_forwarding(
     except BaseException as exc:
         unregister_cua_execution(cua_execution)
         await _stop_heartbeat(heartbeat)
-        if isinstance(exc, asyncio.CancelledError):
+        if normalized_type == "cua_agent" and isinstance(exc, asyncio.CancelledError):
             notification = asyncio.create_task(
                 emit_status(SubagentStatus.interrupted(), include_avatar=True, persist_history=True),
             )

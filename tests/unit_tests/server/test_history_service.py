@@ -53,8 +53,54 @@ def test_load_history_query_blank_cursor_is_rejected(tmp_path, monkeypatch):
         load_history_query({"session_id": session_id, "cursor": "", "limit": 50})
 
 
+@pytest.mark.parametrize("paging", [{"cursor": None}, {"page_idx": 1}])
+def test_history_does_not_replay_cua_approval_as_clarification(tmp_path, monkeypatch, paging):
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    session_id = "web_scope_approval"
+    path = tmp_path / session_id / "history.jsonl"
+    question = {"role": "assistant", "event_type": "chat.ask_user_question"}
+    records = [
+        {**question, "id": record_id, "source": source, "questions": [{"header": header}]}
+        for record_id, source, header in (
+            ("cua", "confirm_interrupt", "操作确认: cua_agent"),
+            ("shell", "confirm_interrupt", "操作确认: bash"),
+            ("plan", "confirm_interrupt", "Exit Plan and Execute"),
+            ("clarification", "ask_user_interrupt", "操作确认: cua_agent"),
+        )
+    ]
+    _write_jsonl(path, records)
+
+    data = load_history_query({"session_id": session_id, **paging})
+
+    assert {item["id"] for item in data["messages"]} == {"shell", "plan", "clarification"}
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[0]) == records[0]
+
+
 def test_load_history_query_without_page_idx_or_cursor_returns_none():
     assert load_history_query({"session_id": "web_missing"}) is None
+
+
+def test_cua_cancellation_is_available_from_parent_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    session_id = "web_scope_cancelled"
+    payload = {
+        "parent_session_id": session_id,
+        "subagent_id": f"{session_id}_sub_cua_agent",
+        "subagent_type": "cua_agent",
+        "description": "cua_agent",
+        "updated_at": 1000,
+        "status": "idle",
+        "turn_outcome": "cancelled",
+        "revision": 2,
+    }
+
+    assert session_history.persist_cua_cancellation_in_parent_history(payload)
+
+    data = load_history_query({"session_id": session_id, "cursor": None})
+    assert len(data["messages"]) == 1
+    assert data["messages"][0]["event_type"] == "chat.subtask_update"
+    assert data["messages"][0]["timestamp"] == 1.0
+    assert data["messages"][0]["turn_outcome"] == "cancelled"
 
 
 def test_load_history_query_rejects_non_string_cursor():

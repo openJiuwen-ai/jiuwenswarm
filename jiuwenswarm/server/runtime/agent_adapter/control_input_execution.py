@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
@@ -110,7 +110,12 @@ class ControlInputExecutionService:
                                 content=answer.result.model_dump_json(), timestamp=time.time(),
                                 extra={"tool_call_id": answer.request_id, "interrupt_id": answer.interrupt_id},
                             )
-                    await self.history.commit_assistant_event(payload)
+                    if payload.get("event_type") == "chat.subtask_update" and payload.get("_cua_cancel_history_persisted"):
+                        payload = dict(payload)
+                        payload.pop("_cua_cancel_history_persisted")
+                        chunk = replace(chunk, payload=payload)
+                    else:
+                        await self.history.commit_assistant_event(payload)
                 # A failed final/tool/question write propagates before this
                 # boundary can be acknowledged to the caller.
                 self.completion.observe(chunk)
