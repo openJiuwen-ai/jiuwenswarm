@@ -123,6 +123,77 @@ async def test_repeated_identical_tool_failures_force_finish():
     assert "Source document identity changed" in payload["output"]
 
 
+def _failure_counts(ctx) -> list[int]:
+    store = ctx.extra.get("__progressive_tool_failure_loop__", {})
+    return [entry[0] for entry in store.values()]
+
+
+@pytest.mark.asyncio
+async def test_same_iteration_failures_count_once():
+    """Regression (OfficeAce 1.10.0 fact-check): three identical ``web_flash``
+    calls emitted in ONE model turn (one ReAct iteration) all failed with the
+    same error. Counting each result tripped the guard before the model ever saw
+    the error, so it had no chance to retry. Failures inside the same iteration
+    are one attempt from the model's point of view."""
+    rail = _rail()
+    ctx = _fake_ctx(
+        "invoke_tool",
+        _invoke_arguments("open_pptx", requestId="copy_002"),
+        {"status": "error", "success": False, "error_message": "fill exactly one web action object"},
+    )
+    ctx.extra["_react_iteration"] = 1
+
+    await rail.after_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
+    assert _failure_counts(ctx) == [1]
+
+
+@pytest.mark.asyncio
+async def test_failures_across_iterations_still_trip_at_threshold():
+    rail = _rail()
+    ctx = _fake_ctx(
+        "invoke_tool",
+        _invoke_arguments("open_pptx", requestId="copy_002"),
+        {"status": "error", "success": False, "error_message": "fill exactly one web action object"},
+    )
+
+    for iteration in (1, 2, 3):
+        ctx.extra["_react_iteration"] = iteration
+        await rail.after_tool_call(ctx)
+
+    assert len(ctx.force_finish_calls) == 1
+    assert ctx.force_finish_calls[0]["result_type"] == "answer"
+    assert _failure_counts(ctx) == [3]
+
+
+@pytest.mark.asyncio
+async def test_same_iteration_success_resets_the_streak_like_any_success():
+    rail = _rail()
+    failing = _fake_ctx(
+        "invoke_tool",
+        _invoke_arguments("open_pptx", requestId="copy_002"),
+        {"status": "error", "success": False, "error_message": "boom"},
+    )
+    failing.extra["_react_iteration"] = 1
+    recovered = _fake_ctx(
+        "invoke_tool",
+        _invoke_arguments("open_pptx", requestId="copy_002"),
+        {"status": "ok", "success": True},
+    )
+    recovered.extra.update(failing.extra)
+    recovered.extra["_react_iteration"] = 2
+
+    await rail.after_tool_call(failing)
+    await rail.after_tool_call(failing)
+    await rail.after_tool_call(recovered)
+
+    assert recovered.force_finish_calls == []
+    assert _failure_counts(recovered) == []
+
+
 @pytest.mark.asyncio
 async def test_false_success_wrapper_still_counts_as_failure():
     """Defensive: even an un-normalized success:True wrapper is unwrapped."""

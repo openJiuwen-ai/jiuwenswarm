@@ -1177,14 +1177,23 @@ class ProgressiveToolRail(DeepAgentRail):
             raw_error.encode("utf-8", "replace")
         ).hexdigest()
         display_error = raw_error[:_FAILURE_LOOP_ERROR_MAX_CHARS]
-        count, last_digest, last_error = store.get(key, (0, "", ""))
+        # Failures raised inside the same ReAct iteration were all requested in
+        # one model turn, so the model has not seen any of these errors yet.
+        # Count the whole batch as one attempt; otherwise N parallel copies of a
+        # bad call trip the guard before the model gets a chance to correct it.
+        iteration = extra.get("_react_iteration")
+        entry = store.get(key, (0, "", "", None))
+        count, last_digest, last_error = entry[0], entry[1], entry[2]
+        last_iteration = entry[3] if len(entry) > 3 else None
         if last_digest != error_digest:
             # A new error is new information, not a stuck loop.
             count = 0
             last_digest = error_digest
             last_error = display_error
-        count += 1
-        store[key] = (count, last_digest, last_error)
+            last_iteration = None
+        if iteration is None or iteration != last_iteration:
+            count += 1
+        store[key] = (count, last_digest, last_error, iteration)
         if count < threshold:
             return
         extra[_FAILURE_LOOP_TRIPPED_KEY] = True

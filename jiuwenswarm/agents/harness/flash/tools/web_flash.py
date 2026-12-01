@@ -30,7 +30,10 @@ def _description(language: str) -> str:
             "images searches the web and downloads candidate images to local paths for "
             "image/PPT tools. "
             "Usually search first, then fetch relevant result pages, and call images "
-            "when the task needs real pictures."
+            "when the task needs real pictures. "
+            'Arguments example: {"search": {"query": "...", "max_results": 8}}. '
+            "The fields of search/fetch may also be written at the top level "
+            '(e.g. {"query": "...", "max_results": 8}), but still only one action per call.'
         )
     return (
         "Flash 模式联网工具。只填一个操作对象：search 返回 URL 和摘要；"
@@ -38,6 +41,9 @@ def _description(language: str) -> str:
         "返回本地路径供图片工具与 PPT 配图使用。"
         "通常先搜索，再抓取相关结果页；需要真实图片时调用 images。"
         "用户明确指定搜索引擎时，请在 search 中填写 search_source。"
+        '参数示例：{"search": {"query": "...", "max_results": 8}}。'
+        'search/fetch 的字段也允许直接写在顶层（如 {"query": "...", "max_results": 8}），'
+        "但每次调用仍然只能是一个操作。"
     )
 
 
@@ -178,11 +184,73 @@ def _input_params(language: str) -> dict[str, Any]:
             **search["properties"],
             **fetch["properties"],
             **images["properties"],
+            # Flattened shortcuts: models frequently write the search/fetch
+            # fields at the top level instead of nesting them. Without these
+            # keys ``additionalProperties: false`` rejects the call before it
+            # reaches the tool (pydantic ``extra_forbidden``). They are
+            # normalised back into the nested action in ``_collect_actions``.
+            "query": {
+                **search["properties"]["search"]["properties"]["query"],
+                "description": f"{query_desc} (shorthand for search.query)",
+            },
+            "max_results": {
+                **search["properties"]["search"]["properties"]["max_results"],
+                "description": "Max search results (shorthand for search.max_results).",
+            },
+            "search_source": {
+                **search["properties"]["search"]["properties"]["search_source"],
+                "description": f"{search_source_desc} (shorthand for search.search_source).",
+            },
+            "url": {
+                "type": ["string", "array"],
+                "items": {"type": "string", "minLength": 1},
+                "minItems": 1,
+                "description": f"{urls_desc} (shorthand for fetch.url; one URL or a list).",
+            },
+            "max_chars": {
+                **fetch["properties"]["fetch"]["properties"]["max_chars"],
+                "description": "Max chars per page (shorthand for fetch.max_chars).",
+            },
         },
+        # "Exactly one action" is enforced at runtime by ``_collect_actions``:
+        # a top-level ``maxProperties`` would clash with the injected optional
+        # ``call_goal`` and with the flattened shortcuts above.
         "minProperties": 1,
-        "maxProperties": 1,
         "additionalProperties": False,
     }
+
+
+def _collect_actions(kwargs: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Merge nested action objects and flattened shortcuts into one map.
+
+    SchemaUtils fills a value for every top-level property before ``_invoke``
+    (``None`` for absent optionals, schema defaults otherwise), so a shortcut
+    only counts when its identifying field is present: ``query`` for search and
+    ``url`` for fetch. A nested action object always wins over shortcuts of the
+    same action; shortcuts for a *different* action still produce a second
+    entry so the caller can reject the ambiguous call.
+    """
+    actions: dict[str, dict[str, Any]] = {
+        name: kwargs[name]
+        for name in ("search", "fetch", "images")
+        if isinstance(kwargs.get(name), dict)
+    }
+    query = kwargs.get("query")
+    if "search" not in actions and isinstance(query, str) and query.strip():
+        search: dict[str, Any] = {"query": query}
+        for key in ("max_results", "search_source"):
+            if kwargs.get(key) is not None:
+                search[key] = kwargs[key]
+        actions["search"] = search
+    url = kwargs.get("url")
+    if "fetch" not in actions and (
+        (isinstance(url, str) and url.strip()) or (isinstance(url, list) and url)
+    ):
+        fetch: dict[str, Any] = {"url": [url] if isinstance(url, str) else url}
+        if kwargs.get("max_chars") is not None:
+            fetch["max_chars"] = kwargs["max_chars"]
+        actions["fetch"] = fetch
+    return actions
 
 
 def build_web_flash_tool(
@@ -204,15 +272,10 @@ def build_web_flash_tool(
     )
 
     async def _invoke(**kwargs: Any) -> Any:
-        actions = [
-            name
-            for name in ("search", "fetch", "images")
-            if isinstance(kwargs.get(name), dict)
-        ]
-        if len(actions) != 1:
+        action_map = _collect_actions(kwargs)
+        if len(action_map) != 1:
             raise ValueError("fill exactly one web action object: search, fetch or images")
-        action = actions[0]
-        inputs = kwargs.get(action)
+        action, inputs = next(iter(action_map.items()))
         if not isinstance(inputs, dict) or not inputs:
             raise ValueError(f"{action} must be a non-empty object")
         if action == "search":
