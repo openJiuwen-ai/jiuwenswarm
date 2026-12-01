@@ -63,8 +63,9 @@ async def _send(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("binding", [None, "root", "control"])
 async def test_supplement_is_admitted_while_answered_approval_resumes(
-    coordinator: RuntimeSessionCoordinator, streaming: bool,
+    coordinator: RuntimeSessionCoordinator, streaming: bool, binding: str | None,
 ) -> None:
     parent = await _park(coordinator, "approval-1")
     entered, release = asyncio.Event(), asyncio.Event()
@@ -87,9 +88,16 @@ async def test_supplement_is_admitted_while_answered_approval_resumes(
         await asyncio.wait_for(entered.wait(), 2)
         snapshot = coordinator.snapshot_session("approval-session")
         root = next(item for item in snapshot.executions if item.execution_id == parent.execution_id)
+        control = next(item for item in snapshot.executions if item.work_kind is SessionWorkKind.CONTROL_INPUT)
+        target = control.execution_id if binding == "control" else root.execution_id
         assert root.state is SessionExecutionState.RUNNING
         assert root.waiting_control_ids == {"approval-1"}
-        assert await _send(coordinator, dispatched) == ["runtime.accepted"]
+        assert await _send(coordinator, dispatched, target if binding is not None else None) == ["runtime.accepted"]
+        supplement = next(
+            item for item in coordinator.snapshot_session("approval-session").executions
+            if item.request_id == "supplement"
+        )
+        assert supplement.parent_execution_id == target
         dispatched.assert_called_once_with("web")
         assert not task.done()
         with pytest.raises(AnswerInFlightError):
@@ -100,6 +108,50 @@ async def test_supplement_is_admitted_while_answered_approval_resumes(
         release.set()
         await task
     assert not coordinator.get_execution(parent.execution_id).waiting_control_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_scope", ["unrelated-control", "replacement-root", "other-session", "other-generation"])
+async def test_bound_resume_input_does_not_borrow_an_unrelated_execution(
+    coordinator: RuntimeSessionCoordinator, target_scope: str,
+) -> None:
+    from jiuwenswarm.runtime.session.model import SessionExecutionHandle
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def original() -> AsyncIterator[str]:
+        entered.set()
+        await release.wait()
+        yield "finished"
+
+    owner = asyncio.create_task(_collect(coordinator.run_stream(
+        "approval-session", "original", SessionWorkKind.CHAT_STREAM, original,
+    )))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        snapshot = coordinator.snapshot_session("approval-session")
+        root = next(item for item in snapshot.executions if item.request_id == "original")
+        unrelated = SessionExecutionHandle(
+            execution_id="unrelated-control", session_id="approval-session", request_id="unrelated-answer",
+            generation=snapshot.generation, work_kind=SessionWorkKind.CONTROL_INPUT,
+            state=SessionExecutionState.RUNNING,
+        )
+        if target_scope == "other-session":
+            unrelated.session_id = "other-session"
+        elif target_scope == "other-generation":
+            unrelated.generation += 1
+        elif target_scope == "replacement-root":
+            unrelated.work_kind = SessionWorkKind.CHAT_STREAM
+            unrelated.created_at = root.created_at + 1
+        coordinator._registry.register(unrelated)
+        dispatched = Mock()
+        with pytest.raises(SessionInputTargetError):
+            target = root.execution_id if target_scope == "replacement-root" else unrelated.execution_id
+            await _send(coordinator, dispatched, target)
+        dispatched.assert_not_called()
+    finally:
+        release.set()
+        await owner
 
 
 @pytest.mark.asyncio

@@ -651,13 +651,23 @@ class RuntimeSessionCoordinator:
             parents.append(handle)
         if any(handle.cancellation_requested for handle in parents):
             raise SessionInputRejectedError("session execution is being cancelled")
-        parent = parents[-1] if parents else None
-        if expected_execution_id is not None and (
-            parent is None or parent.execution_id != expected_execution_id
-        ):
-            raise SessionInputTargetError(
-                "the targeted execution has ended or changed; supplemental input was not sent"
+        work_parents = [handle for handle in parents if handle.work_kind is not SessionWorkKind.CONTROL_INPUT]
+        candidates = work_parents or parents
+        parent = candidates[-1] if candidates else None
+        if expected_execution_id is not None:
+            target = next((handle for handle in parents if handle.execution_id == expected_execution_id), None)
+            # Web can still name the original task or name its resumed stream.
+            # A control target must belong to the current task, not another run.
+            resumes_parent = (
+                target is not None and parent is not None
+                and target.work_kind is SessionWorkKind.CONTROL_INPUT
+                and self._in_execution_lineage(target, parent.execution_id)
             )
+            if target is None or not (target is parent or resumes_parent):
+                raise SessionInputTargetError(
+                    "the targeted execution has ended or changed; supplemental input was not sent"
+                )
+            parent = target
         stream = self.run_stream(
             session_id, request_id,
             SessionWorkKind.SESSION_INPUT if parent else SessionWorkKind.CHAT_STREAM,
