@@ -925,6 +925,7 @@ from jiuwenswarm.gateway.cron import CronTargetChannel
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime import session_prepare_tracker
+from jiuwenswarm.perf.timing_log import emit_timing
 from jiuwenswarm.server.runtime.skill.skill_prebuilt import (
     SkillPrebuiltSynchronizer,
     is_skill_prebuilt_tenant,
@@ -1015,7 +1016,9 @@ def _is_prepare_tracked_chat(request: AgentRequest | None) -> bool:
     )
 
 
-def _log_prepared_session_result(sid: str, *, reloaded: bool, wait_ms: float) -> None:
+def _log_prepared_session_result(
+    sid: str, *, rid: str | None, reloaded: bool, wait_ms: float,
+) -> None:
     entry = session_prepare_tracker.take(sid) or {}
     join_wait_ms = entry.get("join_wait_ms")
     if reloaded:
@@ -1024,11 +1027,15 @@ def _log_prepared_session_result(sid: str, *, reloaded: bool, wait_ms: float) ->
         result = "joined"
     else:
         result = "hit"
+    total_wait_ms = wait_ms + (join_wait_ms or 0.0)
     logger.info(
         "[session.prepare] chat result=%s session_id=%s wait_ms=%.0f",
         result,
         sid,
-        wait_ms + (join_wait_ms or 0.0),
+        total_wait_ms,
+    )
+    emit_timing(
+        "agent.session.prepare_wait", total_wait_ms, status=result, sid=sid, rid=rid,
     )
 
 
@@ -2277,6 +2284,7 @@ class JiuWenSwarmDeepAdapter:
                 ):
                     _log_prepared_session_result(
                         sid,
+                        rid=getattr(request, "request_id", None),
                         reloaded=background_reloading or stale,
                         wait_ms=(time.monotonic() - lock_requested_at) * 1000,
                     )
@@ -2300,15 +2308,25 @@ class JiuWenSwarmDeepAdapter:
             if request is not None:
                 config["request"] = request
             create_started_at = time.monotonic()
-            await adapter.create_instance(
-                config if config else None,
-                mode=self._session_instance_mode,
-                sub_mode=self._session_instance_sub_mode,
-                config_base=self._config_base_cache,
-            )
-            instance_ready_at = time.monotonic()
+            rid = getattr(request, "request_id", None)
+            source = getattr(getattr(request, "req_method", None), "value", None)
+            try:
+                await adapter.create_instance(
+                    config if config else None,
+                    mode=self._session_instance_mode,
+                    sub_mode=self._session_instance_sub_mode,
+                    config_base=self._config_base_cache,
+                )
+                instance_ready_at = time.monotonic()
 
-            await adapter.start_interaction(session_id=sid)
+                await adapter.start_interaction(session_id=sid)
+            except (Exception, asyncio.CancelledError) as exc:
+                emit_timing(
+                    "agent.session.startup", (time.monotonic() - create_started_at) * 1000,
+                    status="cancelled" if isinstance(exc, asyncio.CancelledError) else "error",
+                    sid=sid, rid=rid, source=source, mode=self._session_instance_mode,
+                )
+                raise
             interaction_ready_at = time.monotonic()
 
             self._session_adapters[sid] = adapter
@@ -2326,6 +2344,7 @@ class JiuWenSwarmDeepAdapter:
             # 而 chat.send 主路径不会回灌磁盘 history.jsonl——继续历史会话时
             # 模型将拿到空上下文。这里在新建 adapter 后从磁盘恢复上下文
             # （全新会话磁盘无历史，warmup 内部会静默跳过）。
+            startup_status = "ok"
             try:
                 from jiuwenswarm.agents.harness.common.session_ops_service import (
                     warmup_session_context,
@@ -2337,6 +2356,7 @@ class JiuWenSwarmDeepAdapter:
                     history_before_request_id=history_before_request_id,
                 )
             except Exception as exc:
+                startup_status = "degraded"
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] session context warmup failed: "
                     "session_id=%s error=%s",
@@ -2344,15 +2364,24 @@ class JiuWenSwarmDeepAdapter:
                     exc,
                 )
             self._touch_session_adapter(sid)
+            create_instance_ms = (instance_ready_at - create_started_at) * 1000
+            start_interaction_ms = (interaction_ready_at - instance_ready_at) * 1000
+            total_ms = (time.monotonic() - create_started_at) * 1000
             # Cold-start cost of a session's first turn, split so a slow one can
             # be attributed to agent assembly vs. interaction startup.
             server_logger.info(
                 "[AgentServer] session adapter created: session_id=%s create_instance_ms=%.1f"
                 " start_interaction_ms=%.1f total_ms=%.1f",
                 sid,
-                (instance_ready_at - create_started_at) * 1000,
-                (interaction_ready_at - instance_ready_at) * 1000,
-                (time.monotonic() - create_started_at) * 1000,
+                create_instance_ms,
+                start_interaction_ms,
+                total_ms,
+            )
+            emit_timing(
+                "agent.session.startup", total_ms, status=startup_status,
+                sid=sid, rid=rid, source=source, mode=self._session_instance_mode,
+                create_instance_ms=round(create_instance_ms, 1),
+                start_interaction_ms=round(start_interaction_ms, 1),
             )
             if _is_prepare_tracked_chat(request):
                 logger.info(

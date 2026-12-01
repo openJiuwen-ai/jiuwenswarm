@@ -826,6 +826,8 @@ def apply_huawei_maas_span_id_patch() -> None:
                     total_ms=_total_ms,
                     chunk_count=_n_chunks,
                     status=_status,
+                    # Auxiliary calls can run inside the main model callback's context.
+                    correlate_call=(kwargs.get("request_purpose") in (None, "", "chat", "assistant")),
                 )
             except Exception as exc:
                 logger.debug("[MODEL_HTTP] llm stream timing record skipped: %s", exc)

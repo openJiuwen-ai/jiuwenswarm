@@ -12,9 +12,15 @@ Dispatches on `memory.external.provider`:
 Any failure returns None — the main flow is never blocked.
 """
 
+import asyncio
 import logging
 import os
+import time
 from typing import Any, Dict, Optional
+
+from jiuwenswarm.perf.config import get_perf_summary_config
+from jiuwenswarm.perf.context import get_request_context
+from jiuwenswarm.perf.timing_log import emit_timing
 
 from .external_memory_config import (
     is_cloud_deployment,
@@ -65,7 +71,7 @@ def build_external_memory_rail(
         elif provider_name == "lakebase":
             provider = _build_lakebase_provider(ext_cfg)
         elif provider_name == "officeace_cloud":
-            provider = _build_officeace_cloud_provider(ext_cfg)
+            provider = _build_officeace_cloud_provider(ext_cfg, session_id=session_id)
         else:
             provider = _load_plugin_provider(provider_name, ext_cfg.get("allowed_plugins") or None)
     except Exception as exc:
@@ -219,6 +225,8 @@ def _build_lakebase_provider(ext_cfg: Dict[str, Any]):
 
 def _build_officeace_cloud_provider(
     ext_cfg: Dict[str, Any],
+    *,
+    session_id: str | None = None,
 ):
     """Build OfficeAce memory provider (cloud or PC form).
 
@@ -270,7 +278,37 @@ def _build_officeace_cloud_provider(
         OfficeAceMemoryPcProvider,
     )
 
-    provider = OfficeAceMemoryPcProvider(
+    provider_class = OfficeAceMemoryPcProvider
+    if get_perf_summary_config().timing_logs_enabled:
+        class TimedPcProvider(OfficeAceMemoryPcProvider):
+            async def prefetch(self, query: str, **kwargs: Any) -> str:
+                if not query:
+                    return await super().prefetch(query, **kwargs)
+                ctx = get_request_context(session_id=session_id) or {}
+                started_at = time.monotonic()
+                status = "error"
+                try:
+                    result = await super().prefetch(query, **kwargs)
+                    status = "ok" if result else "empty_or_fallback"
+                    return result
+                except asyncio.CancelledError:
+                    # The SDK's wait_for also cancels prefetch on timeout.
+                    status = "cancelled"
+                    raise
+                except TimeoutError:
+                    status = "timeout"
+                    raise
+                finally:
+                    emit_timing(
+                        "agent.memory.recall", (time.monotonic() - started_at) * 1000,
+                        status=status, source="prefetch", provider="officeace_cloud",
+                        rid=ctx.get("request_id"), sid=ctx.get("session_id") or session_id,
+                        trace_id=ctx.get("trace_id"),
+                    )
+
+        provider_class = TimedPcProvider
+
+    provider = provider_class(
         base_url=base_url or None,
         api_key=api_key,
         actor_id=actor_id,

@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_12 / observability-and-logging |
 | 关联模块 | jiuwenswarm/common/{audit_emit, audit_gate, audit_net, log_context, log_preview, openjiuwen_logging, debug_dump, openjiuwen_rail_compat, stage_timer}.py |
-| 最近一次修订日期 | 2026-10-13 |
-| 关联 feature | 暂无 |
+| 最近一次修订日期 | 2026-11-30 |
+| 关联 feature | [F_04_agent-timing-logs](../../server/docs/features/F_04_agent-timing-logs.md) |
 
 ## 范围 / 边界
 
@@ -89,6 +89,27 @@
 - debug_dump：`app.py`、`app_gateway`、`app_agentserver`、`app_web`（各入口一次）。
 - rail_compat：`app_agentserver`、`interface_deep`。
 - stage_timer：`interface_deep`（热路径）。
+
+## Agent 耗时明细
+
+`perf.timing_logs.enabled: true` 在 AgentServer 启动时启用，默认关闭。模型和工具明细使用
+现有 `perf.summary` 采集，需保持其开启。事件走 `jiuwenswarm.server.timing` 的 INFO
+日志及既有文件级别、轮转和队列。`logging.format: json` 或 `dual` 时，`event`、
+`duration_ms`、`status` 和可用的 `rid`、`sid`、`trace_id` 位于 JSON 顶层。
+`rid` 是本次请求 ID，`sid` 是运行时会话 ID。预热请求与后续对话可共享 `sid`。
+
+| 事件 | 计时边界 |
+|---|---|
+| `agent.process.startup` | Python AgentServer 入口的单调时钟锚点到服务 ready |
+| `agent.session.startup` | 实际装配会话 adapter 到交互启动及历史恢复结束 |
+| `agent.session.prepare_wait` | 首次聊天命中或等待预热的路径，无需再次装配 |
+| `agent.memory.recall` | OfficeAce PC Provider 一次实际自动 `prefetch`。主动检索由工具事件的 `tool_category=memory_recall` 表示 |
+| `agent.model.call` / `agent.tool.call` | 复用框架模型 / 工具回调，一次有起止配对的尝试一条。`iteration` 是框架 ReAct 轮次（未知为 0），`attempt` 从 1 开始 |
+
+模型首包耗时 `ttft_ms` 仅在能关联到该次调用的一份流式样本存在时输出。取消或请求异常
+导致 SDK 未触发终结回调时，收尾事件带 `timing_end=request_end`，耗时计算至请求结束。
+OfficeAce PC 返回空上下文时用 `empty_or_fallback` 表示，SDK 超时取消 prefetch 与外部取消
+在 Provider 边界均可表现为 `cancelled`。明细字段不保存提示词、记忆正文、参数、结果或原始异常。
 
 ## 修改检查单
 

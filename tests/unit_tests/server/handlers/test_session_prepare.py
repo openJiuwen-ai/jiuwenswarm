@@ -586,6 +586,25 @@ async def test_hit_logged_once_on_first_chat(result_log):
     assert [r[:2] for r in result_log()] == [("hit", SESSION_ID)]
 
 
+async def test_cold_and_prewarmed_sessions_emit_separate_timings(monkeypatch):
+    rows = []
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.emit_timing",
+        lambda event, elapsed, **fields: rows.append((event, elapsed, fields)),
+    )
+    deep = make_chat_deep()
+    await deep._get_or_create_session_adapter(SESSION_ID, request=chat_request())
+    await deep._get_or_create_session_adapter(SESSION_ID, request=chat_request(request_id="chat-2"))
+    assert len(rows) == 1
+    event, elapsed, fields = rows.pop()
+    assert (event, fields["rid"], fields["sid"]) == ("agent.session.startup", "chat-1", SESSION_ID)
+    assert elapsed >= 0 and fields["create_instance_ms"] >= 0 and fields["start_interaction_ms"] >= 0
+
+    prepared = await prepared_chat_deep()
+    await prepared._get_or_create_session_adapter(SESSION_ID, request=chat_request())
+    assert [(event, fields["status"]) for event, _, fields in rows] == [("agent.session.prepare_wait", "hit")]
+
+
 async def test_joined_includes_join_wait(result_log):
     deep = await prepared_chat_deep()
     session_prepare_tracker.mark_joined(SESSION_ID, 250.0)
