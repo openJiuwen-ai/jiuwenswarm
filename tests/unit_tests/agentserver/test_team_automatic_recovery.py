@@ -255,6 +255,43 @@ def test_runtime_ready_does_not_clear_a_restored_permission_wait(isolated):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("stopped", "expected_state"), [(True, "cancelled"), (None, "retrying")])
+async def test_recovery_requires_team_stop_state_before_assembly(monkeypatch, isolated, stopped, expected_state):
+    from jiuwenswarm.enterprise.team import control_bridge
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers as helpers
+
+    recovery.begin("session-a", isolated)
+    orphan()
+    startup_lock = asyncio.Lock()
+    manager = SimpleNamespace(
+        get_startup_lock=lambda sid: startup_lock,
+        session_has_runtime=AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(helpers, "get_team_manager", lambda channel: manager)
+    read_metadata = Mock(return_value={"team_name": "team-a"})
+    monkeypatch.setattr(helpers, "get_session_metadata", read_metadata)
+
+    async def check_status(session_id: str) -> bool | None:
+        assert startup_lock.locked()
+        return stopped
+
+    read_status = AsyncMock(side_effect=check_status)
+    monkeypatch.setattr(control_bridge, "is_team_session_stopped", read_status)
+
+    await recovery.TeamRecoveryService(helpers.recover_interrupted_team).recover_once()
+
+    read_status.assert_awaited_once_with("session-a")
+    read_metadata.assert_not_called()
+    snapshot = recovery.snapshot("session-a")
+    assert snapshot["state"] == expected_state
+    if stopped is None:
+        assert snapshot["error"] == "Team stop status is unavailable"
+        assert recovery.candidates() == ["session-a"]
+    else:
+        assert recovery.candidates() == []
+
+
+@pytest.mark.asyncio
 async def test_sdk_cold_start_has_no_user_query_and_keeps_original_identity(monkeypatch, isolated):
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers as helpers
     from openjiuwen.agent_teams.runtime import metadata

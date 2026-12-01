@@ -6,6 +6,13 @@ import { JSDOM } from 'jsdom';
 const fixtures = new Map();
 const server = createServer((req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
+  if (req.method === 'POST' && pathname.endsWith('/chat/completions')) {
+    const chatFixture = fixtures.get(req.headers['x-session-id']);
+    if (chatFixture?.chatRequests) {
+      chatFixture.chatRequests.push(req.headers['x-request-id']);
+      req.resume();
+    }
+  }
   const match = pathname.match(/\/sessions\/([^/]+)(\/live)?$/);
   const fixture = match ? fixtures.get(decodeURIComponent(match[1])) : undefined;
   if (fixture && match[2]) {
@@ -31,7 +38,8 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: origin });
 for (const [key, value] of Object.entries({
   window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
-  CustomEvent: dom.window.CustomEvent, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element,
+  Event: dom.window.Event, CustomEvent: dom.window.CustomEvent,
+  HTMLElement: dom.window.HTMLElement, Element: dom.window.Element,
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 window.__JIUWENSWARM_EDITION__ = 'enterprise';
@@ -71,6 +79,116 @@ test('SSE lifecycle identity uses the frame header only when the body omits it',
     assert.deepEqual(sseFrameToWsEvent({ ...frame, event: 'chat.ask_user', data: JSON.stringify(body) }).payload, body);
   }
 });
+
+for (const ownerRequestId of [undefined, 'active-owner']) {
+  test(`Management Stop settles a pending Team send (${ownerRequestId ?? 'no active owner'})`, async () => {
+    const sessionId = `team-management-stop-${ownerRequestId ?? 'pending'}`;
+    const otherSessionId = `${sessionId}-other`;
+    const store = useChatStore.getState();
+    for (const id of [sessionId, otherSessionId]) {
+      store.ensureRuntime(id);
+      useSessionStore.getState().ensureRuntime(id);
+      useSessionStore.getState().setMode(id, 'team');
+    }
+    store.setActiveSessionId(sessionId);
+    store.addMessage(sessionId, { id: 'history', role: 'assistant', content: 'Saved output', timestamp: new Date().toISOString() });
+    store.setProcessing(otherSessionId, true);
+    store.addToTaskQueue(otherSessionId, 'Other queued message', []);
+    const fixture = { peers: new Set(), connections: 0, reads: 0, chatRequests: [], metadata: () => ({}) };
+    fixtures.set(sessionId, fixture);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let api;
+    function Probe() { api = useWebSocket({ activeSessionId: sessionId }); return null; }
+    const writeStatus = (body) => {
+      const payload = { session_id: sessionId, event_type: 'chat.processing_status', ...body };
+      for (const peer of fixture.peers) {
+        peer.write(`id: live-subscription\nevent: chat.processing_status\ndata: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+    const status = async (body) => {
+      let received = false;
+      const off = webClient.on('chat.processing_status', () => { received = true; });
+      try {
+        writeStatus(body);
+        await until(() => received, 'management Stop status delivery');
+      } finally {
+        off();
+      }
+    };
+    try {
+      await webClient.connect();
+      await act(async () => root.render(h(Probe)));
+      await until(() => fixture.peers.size === 1, 'management Stop live subscription');
+      if (ownerRequestId) await status({ request_id: ownerRequestId, is_processing: true });
+      await act(async () => { assert.equal(await api.sendMessage('Pending follow-up', sessionId), true); });
+      assert.equal(fixture.chatRequests.length, 1);
+      assert.notEqual(fixture.chatRequests[0], ownerRequestId);
+      store.setInputValue(sessionId, 'Unsent draft');
+      store.addToTaskQueue(sessionId, 'Queued after the pending send', []);
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+      const terminal = { is_processing: false, is_complete: true, turn_request_id: ownerRequestId };
+      const initialConnections = fixture.connections;
+      await status({ ...terminal, reason: 'team_stopped', session_id: otherSessionId });
+      for (const peer of fixture.peers) peer.end();
+      await until(() => fixture.connections > initialConnections, 'live reconnect after the rejected Stop');
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a rejected Stop cannot settle on EOF');
+      assert.equal(store.getRuntime(otherSessionId).foregroundIsProcessing, true, 'a live frame cannot stop another session');
+      assert.equal(store.getRuntime(otherSessionId).taskQueue.length, 1);
+      await status(terminal);
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'an ordinary old idle cannot end the send');
+      act(() => webClient.injectEvent({ type: 'event', event: 'chat.processing_status', payload: {
+        ...terminal, session_id: sessionId, reason: 'team_stopped', request_id: 'not-session-live',
+      } }));
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a non-live frame cannot settle management Stop');
+      await status({ ...terminal, reason: 'team_stopped', runtime_event: { replayed: true } });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a replay cannot settle management Stop');
+      store.setModeSwitchPending(sessionId, true);
+      await status({ ...terminal, reason: 'team_stopped' });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a pending mode switch keeps its state');
+      assert.equal(store.getRuntime(sessionId).queuePaused, false);
+      store.setModeSwitchPending(sessionId, false);
+      await status({ ...terminal, reason: 'team_stopped' });
+      const runtime = store.getRuntime(sessionId);
+      assert.equal(runtime.foregroundIsProcessing, false);
+      assert.equal(runtime.isThinking, false);
+      assert.ok(runtime.interruptSettledEpoch != null);
+      assert.equal(runtime.inputValue, 'Unsent draft');
+      assert.equal(runtime.queuePaused, true);
+      assert.equal(runtime.taskQueue.length, 1);
+      assert.equal(runtime.messages.find(message => message.id === 'history')?.content, 'Saved output');
+      await status({ request_id: fixture.chatRequests[0], is_processing: true });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false, 'a delayed start cannot reopen the stopped Team');
+      assert.equal(fixture.chatRequests.length, 1, 'Stop does not dispatch the queued prompt');
+
+      let bufferedStop;
+      webClient.setPauseBufferHook({ isActive: () => true, onBuffer: event => { bufferedStop = event; } });
+      writeStatus({ ...terminal, reason: 'team_stopped' });
+      await until(() => bufferedStop, 'management Stop captured from the old live subscription');
+      webClient.setPauseBufferHook(null);
+      await act(async () => {
+        useSessionStore.getState().setMode(sessionId, 'agent');
+        store.setProcessing(sessionId, true, { newTurn: true });
+        store.setQueuePaused(sessionId, false);
+      });
+      act(() => webClient.replayBufferedEvent(bufferedStop));
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'the old Team frame cannot settle Agent work');
+      assert.equal(store.getRuntime(sessionId).queuePaused, false);
+    } finally {
+      webClient.setPauseBufferHook(null);
+      await act(async () => root.unmount());
+      await webClient.disconnect();
+      for (const peer of fixture.peers) peer.end();
+      container.remove();
+      fixtures.delete(sessionId);
+      for (const id of [sessionId, otherSessionId]) {
+        store.removeRuntime(id);
+        useSessionStore.getState().removeRuntime(id);
+      }
+    }
+  });
+}
 
 for (const scenario of [
   'new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running', 'same-execution', 'old-child',

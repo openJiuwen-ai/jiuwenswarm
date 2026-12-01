@@ -7,6 +7,8 @@ from __future__ import annotations
 import logging
 import asyncio
 import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +28,41 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _recovery_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+class ExpertTeamSessionError(RuntimeError):
+    """A directed expert turn could not establish session admission."""
+
+    def __init__(self, *, stopped: bool) -> None:
+        self.stopped = stopped
+        super().__init__("TEAM_STOPPED" if stopped else "TEAM_STATUS_UNAVAILABLE")
+
+
+async def ensure_expert_session_admitted(session_id: str) -> None:
+    """Check the Enterprise Team Stop state for the owning session."""
+    from jiuwenswarm.enterprise.team.control_bridge import is_team_session_stopped
+
+    stopped = await is_team_session_stopped(session_id)
+    if stopped is not False:
+        raise ExpertTeamSessionError(stopped=stopped is True)
+
+
+@asynccontextmanager
+async def directed_expert_startup(
+    session_id: str, *, enabled: bool = True,
+) -> AsyncIterator[Callable[[], Awaitable[None]] | None]:
+    """Serialize directed expert activation with Stop, up to activation completion."""
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not enabled or not is_enterprise():
+        yield None
+        return
+    from jiuwenswarm.agents.harness.team import get_team_manager
+
+    async with AsyncExitStack() as startup:
+        await startup.enter_async_context(get_team_manager().get_startup_lock(session_id))
+        await ensure_expert_session_admitted(session_id)
+        yield startup.aclose
 
 
 @dataclass(frozen=True)
@@ -372,9 +409,11 @@ class JiuwenExpertTeamLauncher:
         request_id: str | None = None,
         origin_kind: str = HOST_USER_ORIGIN_INTERNAL,
     ) -> bool:
-        """Restore session authority before executing an organization background turn."""
+        """Check directed input admission and bind authority for background turns."""
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_background_subject
 
+        if source == "org_expert_direct":
+            await ensure_expert_session_admitted(session_id)
         async with bind_background_subject(session_id, enabled=source != "org_expert_direct"):
             return await self._run_organization_turn(
                 team_id, session_id, inputs, source=source, channel_id=channel_id,
@@ -496,11 +535,18 @@ class JiuwenExpertTeamLauncher:
                 session_id,
                 source,
             )
-            return await runtime.run_organization_turn(
-                team_name=team_id,
-                session_id=session_id,
-                inputs=turn_inputs,
-            )
+            async with directed_expert_startup(
+                session_id, enabled=source == "org_expert_direct",
+            ) as release_startup:
+                if release_startup is not None:
+                    # Core calls this between a successful activation and streaming.
+                    return await runtime.run_organization_turn(
+                        team_name=team_id, session_id=session_id, inputs=turn_inputs,
+                        on_activated=release_startup,
+                    )
+                return await runtime.run_organization_turn(
+                    team_name=team_id, session_id=session_id, inputs=turn_inputs,
+                )
 
         from openjiuwen.agent_teams.runtime.dispatch import RunActionKind
         from openjiuwen.agent_teams.runtime.pool import RuntimeState
@@ -561,7 +607,8 @@ class JiuwenExpertTeamLauncher:
         diagnostics = OrganizationTurnDiagnostics(team_id, session_id, round_id, source)
         diagnostics.mark("activate_begin")
         try:
-            activation = await runtime.activate(spec, session_id, turn_inputs)
+            async with directed_expert_startup(session_id, enabled=source == "org_expert_direct"):
+                activation = await runtime.activate(spec, session_id, turn_inputs)
             diagnostics.mark("activate_end")
             agent = getattr(activation, "agent", None)
             action_kind = getattr(getattr(activation, "action", None), "kind", None)
@@ -717,6 +764,8 @@ class JiuwenExpertTeamLauncher:
             diagnostics.mark("turn_completed_push_end")
             frame_sequence += 1
             return True
+        except ExpertTeamSessionError:
+            raise
         except Exception as exc:
             logger.warning(
                 "[ExpertTeamLauncher] organization background turn failed "

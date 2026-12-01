@@ -31,6 +31,10 @@ tools.cron.proactive_protected_reason: "由主动推荐开关自动维护，不�
 tools.cron.proactive_cannot_delete: "主动推荐定时任务由设置→主动推荐开关控制，不能删除；请到设置关闭开关。"
 tools.cron.proactive_cannot_toggle: "主动推荐定时任务由设置→主动推荐开关控制，不能手动启停；请到设置→主动推荐操作。"
 
+team.paused: "团队已暂停。"
+team.pause_idle: "当前没有可暂停的团队任务。"
+team.pause_unconfirmed: "暂时无法确认团队已暂停，请重试。"
+
 enterprise.team.create_user_full: "创建失败，一个用户最多有{limit}个团队"
 enterprise.team.create_org_full: "创建失败，一个组织最多有{limit}个团队"
 enterprise.team.teammate_full: "人数已满：该团队最多{limit}人（含 Leader），无法再添加队员"
@@ -41,3 +45,7 @@ enterprise.team.recruit_constraint: "【团队人数约束】本次含组长共 
 enterprise.team.workflow_unavailable: "工作流控制不可用，发送一条消息唤醒团队后即可使用。"
 enterprise.team.dissolved_remote_idle: "团队已清空并解散，远端成员已恢复为空闲状态。"
 enterprise.team.dissolve_cleanup_incomplete: "团队解散清理未完成，请查看后端日志确认原因。"
+enterprise.team.stopped: "该团队已停止。"
+enterprise.team.status_unavailable: "暂时无法确认团队状态，请重试。"
+enterprise.team.stop_failed: "停止团队失败，请重试。"
+enterprise.team.not_found: "未找到团队。"

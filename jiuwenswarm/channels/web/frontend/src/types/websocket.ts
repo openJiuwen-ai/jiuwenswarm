@@ -33,6 +33,8 @@ export interface WsEvent {
   stream_id?: string;
   /** Gateway request id. SSE carries it on the frame id, not only inside payload. */
   request_id?: string;
+  /** Session of the live SSE subscription, set by the browser transport. */
+  sessionLiveId?: string;
 }
 
 export type WebMessage = WsRequest | WsResponse | WsEvent;

@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from openjiuwen.agent_teams.runtime.pool import RuntimeState
+from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+from openjiuwen.agent_teams.runtime.pool import ActiveTeam, RuntimeState
 from openjiuwen.agent_teams.workflow.concurrency import ConcurrencyLimits
 from openjiuwen.harness_protocol.state import HarnessState
 from openjiuwen.harness.rails import EvolutionInterruptRail
@@ -1584,6 +1585,113 @@ async def test_stop_session_runtime_clears_stale_markers_without_live_runtime() 
 
 
 @pytest.mark.asyncio
+async def test_strict_stop_retries_runner_runtime_without_local_markers(monkeypatch):
+    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+    from openjiuwen.agent_teams.runtime.pool import ActiveTeam
+
+    manager = _TeamManagerHarness()
+    runtime = TeamRuntimeManager()
+    stop_coordination = AsyncMock(side_effect=[RuntimeError("stop failed"), None])
+    target = ActiveTeam(
+        team_name="target-team",
+        agent=SimpleNamespace(stop_coordination=stop_coordination),
+        current_session_id=" sess-1 ",
+        state=RuntimeState.PAUSED,
+    )
+    other = ActiveTeam(
+        team_name="other-team",
+        agent=SimpleNamespace(stop_coordination=AsyncMock()),
+        current_session_id="sess-2",
+    )
+    await runtime.pool.add(target)
+    await runtime.pool.add(other)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.list_active_teams", runtime.list_active_teams,
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.Runner.stop_agent_team", runtime.stop_team)
+
+    with pytest.raises(RuntimeError, match="stop failed"):
+        await manager.stop_session_runtime("sess-1", strict=True)
+    assert await runtime.pool.get("target-team") is target
+
+    assert await manager.stop_session_runtime("sess-1", strict=True)
+    assert await runtime.pool.get("target-team") is None
+    assert await runtime.pool.get("other-team") is other
+    other.agent.stop_coordination.assert_not_awaited()
+
+    assert not await manager.stop_session_runtime("sess-1", strict=True)
+    assert stop_coordination.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_strict_stop_confirms_runtime_finalized_by_cancelled_producer(monkeypatch):
+    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+    from openjiuwen.agent_teams.runtime.pool import ActiveTeam
+
+    manager = _TeamManagerHarness()
+    runtime = TeamRuntimeManager()
+    agent = SimpleNamespace(
+        lifecycle="temporary",
+        is_shutdown_requested=AsyncMock(return_value=False),
+        stop_coordination=AsyncMock(),
+    )
+    await runtime.pool.add(ActiveTeam(team_name="target-team", current_session_id="sess-1", agent=agent))
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.list_active_teams", runtime.list_active_teams,
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.Runner.stop_agent_team", runtime.stop_team)
+    started = asyncio.Event()
+
+    async def produce():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            await runtime.finalize(team_name="target-team", session_id="sess-1")
+
+    producer = asyncio.create_task(produce())
+    manager.register_stream_task("sess-1", producer)
+    try:
+        await started.wait()
+        assert await manager.stop_session_runtime("sess-1", strict=True)
+        assert producer.cancelled()
+        assert await runtime.pool.get("target-team") is None
+        agent.stop_coordination.assert_awaited_once()
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matching_session", [True, False])
+async def test_strict_stop_fallback_requires_exact_runner_session(monkeypatch, matching_session):
+    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+    from openjiuwen.agent_teams.runtime.pool import ActiveTeam
+
+    manager = _TeamManagerHarness()
+    runtime = TeamRuntimeManager()
+    target = ActiveTeam(
+        team_name="resolved-team",
+        agent=SimpleNamespace(stop_coordination=AsyncMock()),
+        current_session_id="sess-1" if matching_session else "another-session",
+    )
+    await runtime.pool.add(target)
+    manager.set_active_runtime_for_test("sess-1", "resolved-team")
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.list_active_teams", AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.team_manager.Runner.stop_agent_team", runtime.stop_team)
+
+    assert await manager.stop_session_runtime("sess-1", strict=True) is matching_session
+    if matching_session:
+        assert await runtime.pool.get(target.team_name) is None
+        target.agent.stop_coordination.assert_awaited_once()
+    else:
+        assert await runtime.pool.get(target.team_name) is target
+        target.agent.stop_coordination.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pause_session_runtime_pauses_runner_owned_team_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1620,6 +1728,203 @@ async def test_pause_session_runtime_pauses_runner_owned_team_runtime(
     assert manager.is_runtime_active("sess-1") is False
     assert manager.is_session_initialized("sess-1") is True
     assert manager.consume_team_evolution_watcher_deferred("sess-1") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known_owner", [False, True])
+async def test_pause_uses_the_exact_core_team_and_leaves_other_teams_running(monkeypatch, known_owner):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+
+    manager = TeamManager()
+    runtime = TeamRuntimeManager()
+    target = ActiveTeam("target-team", SimpleNamespace(pause_coordination=AsyncMock()), "target-session")
+    unrelated = ActiveTeam("unrelated-team", SimpleNamespace(pause_coordination=AsyncMock()), "other-session")
+    expert = ActiveTeam("org-expert-team", SimpleNamespace(pause_coordination=AsyncMock()), "target-session")
+    await runtime.pool.add(target)
+    await runtime.pool.add(unrelated)
+    if known_owner:
+        manager.commit_runtime_ready("target-session", target.team_name)
+        await runtime.pool.add(expert)
+    monkeypatch.setattr(module.Runner, "list_active_teams", runtime.list_active_teams)
+    monkeypatch.setattr(module.Runner, "pause_agent_team", runtime.pause)
+    metadata = {"team_name": target.team_name} if known_owner else {}
+    monkeypatch.setattr(module, "get_session_metadata", lambda _: metadata)
+    persist = Mock()
+    monkeypatch.setattr(module, "_persist_session_paused_flag", persist)
+
+    paused = await manager.pause_session_runtime("target-session")
+
+    assert paused.success and paused.work_stopped and paused.resumable
+    assert paused.outcome == "parked"
+    assert target.state is RuntimeState.PAUSED
+    target.agent.pause_coordination.assert_awaited_once()
+    assert unrelated.state is RuntimeState.RUNNING
+    unrelated.agent.pause_coordination.assert_not_awaited()
+    assert expert.state is RuntimeState.RUNNING
+    expert.agent.pause_coordination.assert_not_awaited()
+    persist.assert_called_once_with("target-session", is_paused=True)
+
+    repeated = await manager.pause_session_runtime("target-session")
+
+    assert repeated.success and repeated.work_stopped and repeated.resumable
+    assert repeated.outcome == "already_paused"
+    target.agent.pause_coordination.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["still_running", "exception"])
+async def test_pause_preserves_unconfirmed_work_and_can_retry(monkeypatch, failure):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+
+    manager = TeamManager()
+    runtime = TeamRuntimeManager()
+    sid = "retry-session"
+    manager.commit_runtime_ready(sid, "target-team")
+    producer = asyncio.create_task(asyncio.Event().wait())
+    manager.register_stream_task(sid, producer)
+    coordination = AsyncMock()
+    target = ActiveTeam("target-team", SimpleNamespace(pause_coordination=coordination), sid)
+    await runtime.pool.add(target)
+    pause = AsyncMock(side_effect=runtime.pause)
+    if failure == "still_running":
+        pause.side_effect = None
+        pause.return_value = False
+    else:
+        coordination.side_effect = RuntimeError("Core pause failed")
+    monkeypatch.setattr(module.Runner, "list_active_teams", runtime.list_active_teams)
+    monkeypatch.setattr(module.Runner, "pause_agent_team", pause)
+    persist = Mock()
+    freeze = AsyncMock()
+    monkeypatch.setattr(module, "_persist_session_paused_flag", persist)
+    monkeypatch.setattr(manager, "_broadcast_running_task_freeze", freeze)
+    try:
+        failed = await manager.pause_session_runtime(sid)
+
+        assert failed.outcome == "pause_unconfirmed"
+        assert not failed.success and not failed.work_stopped and not failed.resumable
+        assert target.state is RuntimeState.RUNNING
+        assert manager.is_runtime_active(sid)
+        assert manager.get_stream_task(sid) is producer
+        assert not producer.done()
+        pause.assert_awaited_once_with(team_name=target.team_name, session_id=sid)
+        freeze.assert_not_awaited()
+        persist.assert_not_called()
+
+        pause.side_effect = runtime.pause
+        coordination.side_effect = producer.cancel
+        retried = await manager.pause_session_runtime(sid)
+
+        assert retried.success and retried.work_stopped and retried.resumable
+        assert retried.outcome == "parked"
+        assert target.state is RuntimeState.PAUSED
+        assert producer.cancelled()
+        assert not manager.is_runtime_active(sid)
+        assert not manager.has_stream_task(sid)
+        freeze.assert_awaited_once()
+        persist.assert_called_once_with(sid, is_paused=True)
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [("team-one", "team-two"), ("org-expert-team",), ("org-summary-team",)])
+async def test_pause_refuses_unidentified_or_unrelated_core_targets(monkeypatch, names):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+    from jiuwenswarm.server.runtime import team_recovery
+
+    manager = TeamManager()
+    runtime = TeamRuntimeManager()
+    sid = "ambiguous-session"
+    for name in names:
+        await runtime.pool.add(ActiveTeam(name, SimpleNamespace(pause_coordination=AsyncMock()), sid))
+    pause = AsyncMock(side_effect=runtime.pause)
+    persist = Mock()
+    stop_recovery = Mock()
+    monkeypatch.setattr(module.Runner, "list_active_teams", runtime.list_active_teams)
+    monkeypatch.setattr(module.Runner, "pause_agent_team", pause)
+    monkeypatch.setattr(module, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(module, "_persist_session_paused_flag", persist)
+    monkeypatch.setattr(team_recovery, "stop", stop_recovery)
+
+    result = await manager.pause_session_runtime(sid)
+
+    assert result.outcome == "pause_unconfirmed"
+    assert not result.success and not result.work_stopped
+    pause.assert_not_awaited()
+    persist.assert_not_called()
+    stop_recovery.assert_not_called()
+    assert all(entry.state is RuntimeState.RUNNING for entry in await runtime.list_active_teams())
+
+
+@pytest.mark.asyncio
+async def test_pause_treats_a_failed_core_pool_read_as_unconfirmed(monkeypatch):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+    from jiuwenswarm.server.runtime import team_recovery
+
+    manager = TeamManager()
+    pause = AsyncMock()
+    persist = Mock()
+    stop_recovery = Mock()
+    monkeypatch.setattr(module.Runner, "list_active_teams", AsyncMock(side_effect=RuntimeError("pool unavailable")))
+    monkeypatch.setattr(module.Runner, "pause_agent_team", pause)
+    monkeypatch.setattr(module, "_persist_session_paused_flag", persist)
+    monkeypatch.setattr(team_recovery, "stop", stop_recovery)
+
+    result = await manager.pause_session_runtime("failed-pool-session")
+
+    assert result.outcome == "pause_unconfirmed"
+    assert not result.success and not result.work_stopped
+    pause.assert_not_awaited()
+    persist.assert_not_called()
+    stop_recovery.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_pause_between_core_rounds_drains_a_real_local_producer(monkeypatch):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+
+    manager = TeamManager()
+    runtime = TeamRuntimeManager()
+    sid = "local-producer-session"
+    manager.commit_runtime_ready(sid, "target-team")
+    producer = asyncio.create_task(asyncio.Event().wait())
+    manager.register_stream_task(sid, producer)
+    persist = Mock()
+    pause = AsyncMock(side_effect=runtime.pause)
+    monkeypatch.setattr(module.Runner, "list_active_teams", runtime.list_active_teams)
+    monkeypatch.setattr(module.Runner, "pause_agent_team", pause)
+    monkeypatch.setattr(module, "_persist_session_paused_flag", persist)
+
+    try:
+        paused = await manager.pause_session_runtime(sid)
+
+        assert paused.success and paused.work_stopped and paused.resumable
+        assert paused.outcome == "parked"
+        assert producer.cancelled()
+        assert not manager.has_stream_task(sid)
+        assert not manager.is_runtime_active(sid)
+        pause.assert_awaited_once_with(team_name="target-team", session_id=sid)
+        persist.assert_called_once_with(sid, is_paused=True)
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_pause_is_idempotent_when_the_session_has_no_work(monkeypatch):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+
+    manager = TeamManager()
+    monkeypatch.setattr(module.Runner, "list_active_teams", AsyncMock(return_value=[]))
+    persist = Mock()
+    monkeypatch.setattr(module, "_persist_session_paused_flag", persist)
+
+    result = await manager.pause_session_runtime("idle-session")
+
+    assert result.success and result.work_stopped and not result.resumable
+    assert result.outcome == "already_idle"
+    persist.assert_not_called()
 
 
 @pytest.mark.asyncio

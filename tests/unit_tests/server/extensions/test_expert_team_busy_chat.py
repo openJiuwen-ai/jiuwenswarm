@@ -217,6 +217,73 @@ async def test_input_rejected_during_pause_uses_existing_resume_path_once():
 
 
 @pytest.mark.asyncio
+async def test_direct_expert_rechecks_stop_after_waiting_for_activation_lock(monkeypatch):
+    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.agents.harness.team.expert_org.launcher import ExpertTeamSessionError
+    from jiuwenswarm.enterprise import edition
+    from jiuwenswarm.enterprise.team import control_bridge
+
+    launcher, runtime, entry = running_expert()
+    entry.state = RuntimeState.PAUSED
+    startup = get_team_manager().get_startup_lock("session")
+    stopped = False
+    checked = asyncio.Event()
+
+    async def read_stop(session_id):
+        assert session_id == "session"
+        checked.set()
+        return stopped
+
+    monkeypatch.setattr(edition, "is_enterprise", lambda: True)
+    monkeypatch.setattr(control_bridge, "is_team_session_stopped", read_stop)
+    async with startup:
+        task = asyncio.create_task(launcher.run_organization_turn(
+            "expert", "session", {"query": "Continue"}, source="org_expert_direct",
+        ))
+        await asyncio.wait_for(checked.wait(), timeout=2)
+        stopped = True
+    with pytest.raises(ExpertTeamSessionError, match="TEAM_STOPPED"):
+        await asyncio.wait_for(task, timeout=2)
+    runtime.activate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_channel", [True, False])
+async def test_direct_expert_holds_startup_lock_only_through_activation(monkeypatch, has_channel):
+    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.enterprise import edition
+    from jiuwenswarm.enterprise.team import control_bridge
+
+    launcher, runtime, entry = running_expert()
+    entry.state = RuntimeState.PAUSED
+    if not has_channel:
+        entry.agent.spec.metadata.pop("channel_id")
+    startup = get_team_manager().get_startup_lock("session")
+    monkeypatch.setattr(edition, "is_enterprise", lambda: True)
+    monkeypatch.setattr(control_bridge, "is_team_session_stopped", AsyncMock(return_value=False))
+
+    async def activate(*args, **kwargs):
+        assert startup.locked()
+        return SimpleNamespace(
+            agent=entry.agent,
+            action=SimpleNamespace(kind=RunActionKind.RESUME_FROM_PAUSE),
+            session=SimpleNamespace(post_run=AsyncMock()),
+        )
+
+    async def stream(inputs, session):
+        assert not startup.locked()
+        yield SimpleNamespace(payload={"event_type": "team.idle"})
+
+    runtime.activate.side_effect = activate
+    entry.agent.stream = stream
+    assert await launcher.run_organization_turn(
+        "expert", "session", {"query": "Continue"}, source="org_expert_direct",
+    )
+    runtime.activate.assert_awaited_once()
+    runtime.finalize.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_resume_that_becomes_running_delivers_input_once():
     launcher, runtime, entry = running_expert()
     entry.state = RuntimeState.PAUSED

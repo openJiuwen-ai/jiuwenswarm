@@ -3955,12 +3955,19 @@ async def recover_interrupted_team(
     """Cold-start the original checkpoint without inventing a new user turn."""
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
     from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+    from jiuwenswarm.enterprise.team.control_bridge import is_team_session_stopped
     from jiuwenswarm.server.runtime import team_recovery
 
     recipe = record["recipe"]
     channel_id = recipe["channel_id"]
     manager = get_team_manager(channel_id)
     async with manager.get_startup_lock(session_id):
+        stopped = await is_team_session_stopped(session_id)
+        if stopped is True:
+            await asyncio.to_thread(team_recovery.stop, session_id, "cancelled", token=record["token"])
+            return None
+        if stopped is None:
+            raise team_recovery.RecoveryAdmissionError("Team stop status is unavailable")
         # User submission may have acquired the runtime while assembly waited.
         if await manager.session_has_runtime(session_id):
             return None
@@ -4189,6 +4196,49 @@ def _push_design_tool_activity(request: Any, chunk: Any) -> None:
     )
 
 
+def _team_input_status_error(request: Any, *, stopped: bool) -> AgentResponseChunk:
+    from jiuwenswarm.common.i18n import t
+
+    language = _resolve_request_language(request)
+    if stopped:
+        code = "TEAM_STOPPED"
+        message = t("enterprise.team.stopped", language=language)
+    else:
+        code = "TEAM_STATUS_UNAVAILABLE"
+        message = t("enterprise.team.status_unavailable", language=language)
+    return AgentResponseChunk(
+        request_id=request.request_id,
+        channel_id=request.channel_id,
+        payload={"event_type": "chat.error", "error": message, "code": code},
+        is_complete=True,
+    )
+
+
+def _has_running_team_stream(team_manager: TeamManager, session_id: str) -> bool:
+    if _team_round_is_draining(team_manager, session_id) or not team_manager.is_runtime_active(session_id):
+        return False
+    task = team_manager.get_stream_task(session_id)
+    return task is not None and not task.done() and not task.cancelling()
+
+
+async def _check_team_input_status(
+    request: Any,
+    session_id: str,
+    *,
+    team_manager: TeamManager | None = None,
+) -> tuple[AgentResponseChunk | None, bool]:
+    """Return a rejection or allow input only into the existing live runtime."""
+    from jiuwenswarm.enterprise.team.control_bridge import is_team_session_stopped
+
+    stopped = await is_team_session_stopped(session_id)
+    if stopped is False:
+        return None, False
+    if stopped is None and team_manager is not None and request.session_id:
+        if _has_running_team_stream(team_manager, session_id):
+            return None, True
+    return _team_input_status_error(request, stopped=stopped is True), False
+
+
 async def _process_team_message_stream_locked(
     request: Any,
     inputs: dict[str, Any],
@@ -4293,7 +4343,16 @@ async def _process_team_message_stream_locked(
                         is_complete=True,
                     )
                     return
-            params = request.params if isinstance(request.params, dict) else {}
+            live_only = False
+            if not attach_only:
+                status_error, live_only = await _check_team_input_status(
+                    request, session_id, team_manager=team_manager,
+                )
+                if status_error is not None:
+                    await startup.aclose()
+                    yield status_error
+                    return
+            params = request_params
             if params.get("intent") == "task":
                 from jiuwenswarm.server.runtime.group_service import GroupService, read_group
 
@@ -4311,6 +4370,7 @@ async def _process_team_message_stream_locked(
                 team_manager=team_manager,
                 startup=startup,
                 execution_context=execution_context,
+                live_only=live_only,
             )) as stream:
                 async for chunk in stream:
                     # Early replies (validation errors, slash commands) also end
@@ -4356,6 +4416,7 @@ async def _process_team_message_stream(
     team_manager: TeamManager,
     startup: AsyncExitStack,
     execution_context: object,
+    live_only: bool,
 ) -> AsyncIterator[AgentResponseChunk]:
     """Process a team-mode streaming request."""
     heartbeat_service = _TEAM_HEARTBEAT_SERVICE.get()
@@ -4470,6 +4531,9 @@ async def _process_team_message_stream(
     # stream is alive: a waiter from them must not flip a fresh input into a
     # follow-up, which would deliver into a stopped runtime and stall on
     # ``gate_closed``.
+    if live_only and not _has_running_team_stream(team_manager, session_id):
+        yield _team_input_status_error(request, stopped=False)
+        return
     has_active_waiters = team_manager.has_input_waiters(session_id)
     is_first_request = (
         not await _team_session_has_runtime(team_manager, session_id)
@@ -5382,11 +5446,22 @@ async def _process_team_message_stream(
                 and not is_bounded_round
                 and not is_heartbeat_request
             ):
-                await ensure_team_session_live(
-                    team_manager,
-                    session_id,
-                    _resolve_channel_id(channel_id),
-                )
+                # A follow-up released startup ownership while assembling its
+                # input. Reacquire it briefly so stop can close every waiter.
+                async with team_manager.get_startup_lock(session_id):
+                    status_error, followup_live_only = await _check_team_input_status(
+                        request, session_id, team_manager=team_manager,
+                    )
+                    if status_error is None:
+                        await ensure_team_session_live(
+                            team_manager,
+                            session_id,
+                            _resolve_channel_id(channel_id),
+                        )
+                if status_error is not None:
+                    yield status_error
+                    return
+                live_only = live_only or followup_live_only
             elif is_bounded_round or needs_interactive_waiter:
                 request_queue = _new_team_event_queue()
                 _add_team_waiter(
@@ -5425,6 +5500,10 @@ async def _process_team_message_stream(
                     followup_payload = GodViewMessage(body=followup_payload)
                 with team_mcp_worker(lambda: mcp_turn):
                     await _begin_team_round()
+                if live_only and not _has_running_team_stream(team_manager, session_id):
+                    await _finish_round_submission(accepted=False)
+                    yield _team_input_status_error(request, stopped=False)
+                    return
                 success, reason = await _interact_with_team_context(
                     team_manager,
                     session_id,
@@ -5452,6 +5531,10 @@ async def _process_team_message_stream(
                     )
                     first_request_ready = False
                     if _is_followup_delivery_boundary_reason(reason):
+                        if live_only:
+                            await _finish_round_submission(accepted=False)
+                            yield _team_input_status_error(request, stopped=False)
+                            return
                         if run_context is None:
                             boundary_result = await _deliver_followup_interact_across_boundary(
                                 team_manager,
@@ -5476,6 +5559,11 @@ async def _process_team_message_stream(
                         await startup.enter_async_context(
                             team_manager.get_startup_lock(session_id)
                         )
+                        status_error, _ = await _check_team_input_status(request, session_id)
+                        if status_error is not None:
+                            await _finish_round_submission(accepted=False)
+                            yield status_error
+                            return
                         # A teardown hold may have appeared between the
                         # boundary result and this ownership handoff (a fresh
                         # pause, a completed stream draining). Wait it out

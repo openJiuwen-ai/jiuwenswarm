@@ -165,7 +165,7 @@ def _build_team_interrupt_request(
 @pytest.mark.parametrize(
     ("intent", "expected_message"),
     [
-        ("pause", "团队已暂停"),
+        ("pause", "The team has been paused."),
         ("cancel", "团队当前执行已结束"),
     ],
 )
@@ -195,7 +195,9 @@ async def test_team_interrupt_pause_like_intents_use_team_manager(
     )
     monkeypatch.setattr(claw.session_manager_for_test, "cancel_session_task", _fake_cancel_session_task)
 
-    response = await claw.process_interrupt_for_test(_build_team_interrupt_request(intent))
+    request = _build_team_interrupt_request(intent)
+    request.params["preferred_response_language"] = "en"
+    response = await claw.process_interrupt_for_test(request)
 
     if intent == "pause":
         assert response.payload == {
@@ -347,6 +349,26 @@ async def test_team_pause_fence_refusal_skips_session_task_cancel(
 
 
 @pytest.mark.asyncio
+async def test_unconfirmed_unfenced_team_pause_keeps_existing_session_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claw = _InterruptHarness()
+    manager = SimpleNamespace(
+        pause_session_runtime=AsyncMock(return_value=PauseSessionResult(False, False, "pause_unconfirmed")),
+    )
+    cancel_task = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.get_team_manager", lambda channel_id=None: manager)
+    monkeypatch.setattr(claw.session_manager_for_test, "cancel_session_task", cancel_task)
+
+    response = await claw.process_interrupt_for_test(_build_team_interrupt_request("pause"))
+
+    assert response.payload["outcome"] == "pause_unconfirmed"
+    assert response.payload["success"] is False
+    assert response.payload["work_stopped"] is False
+    cancel_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_team_pause_empty_fence_keeps_round_check_armed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -432,15 +454,15 @@ async def test_code_team_interrupt_uses_team_manager_without_team_flag(
     )
     monkeypatch.setattr(claw.session_manager_for_test, "cancel_session_task", _fake_cancel_session_task)
 
-    response = await claw.process_interrupt_for_test(
-        _build_team_interrupt_request("pause", mode="code.team", team=False)
-    )
+    request = _build_team_interrupt_request("pause", mode="code.team", team=False)
+    request.params["preferred_response_language"] = "en"
+    response = await claw.process_interrupt_for_test(request)
 
     assert response.payload == {
         "event_type": "chat.interrupt_result",
         "intent": "pause",
         "success": True,
-        "message": "团队已暂停",
+        "message": "The team has been paused.",
         "work_stopped": True,
         "resumable": True,
         "outcome": "parked",

@@ -23,6 +23,36 @@ def team_session_live_request_id(session_id: str) -> str:
     return f"team-session-live:{session_id}"
 
 
+def publish_team_session_stopped(
+    session_id: str,
+    channel_id: str | None,
+    request_id: str,
+    *,
+    turn_request_id: str | None = None,
+) -> None:
+    """Send the terminal processing state after the stopped team's live queue closes."""
+    from jiuwenswarm.enterprise.team.push_fanout import publish
+    from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+    try:
+        publish(build_server_push_wire({
+            "request_id": request_id,
+            "channel_id": channel_id or "web",
+            "session_id": session_id,
+            "payload": {
+                "event_type": "chat.processing_status",
+                "session_id": session_id,
+                "is_processing": False,
+                "is_complete": True,
+                "reason": "team_stopped",
+                **({"turn_request_id": turn_request_id} if turn_request_id else {}),
+            },
+            "metadata": {"delivery_scope": "session_live"},
+        }))
+    except Exception:
+        logger.exception("[TeamSession] failed to publish stop completion session_id=%s", session_id)
+
+
 def publish_team_session_file(message: dict[str, Any]) -> bool:
     """把 chat.file 交给已经在跑的团队直播。
 
@@ -72,6 +102,7 @@ def publish_team_session_file(message: dict[str, Any]) -> bool:
 
 @dataclass
 class _SessionLive:
+    team_manager: Any
     queue: asyncio.Queue
     task: asyncio.Task
     stopped: bool = False
@@ -87,19 +118,21 @@ async def ensure_team_session_live(
     if live is not None and not live.task.done() and not live.stopped:
         return live.queue
     if live is not None:
-        team_manager.remove_waiter(session_id, team_session_live_request_id(session_id))
+        live.team_manager.remove_waiter(session_id, team_session_live_request_id(session_id))
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _new_team_event_queue,
     )
 
     queue = _new_team_event_queue()
     request_id = team_session_live_request_id(session_id)
+    # An existing stream can exit before the forwarder gets its first turn.
+    seen_stream = team_manager.has_stream_task(session_id)
     team_manager.add_waiter(session_id, request_id, queue)
     task = asyncio.create_task(
-        _forward_session_live(team_manager, session_id, channel_id, queue, request_id),
+        _forward_session_live(team_manager, session_id, channel_id, queue, request_id, seen_stream=seen_stream),
         name=f"team-session-live-{session_id}",
     )
-    _lives[session_id] = _SessionLive(queue=queue, task=task)
+    _lives[session_id] = _SessionLive(team_manager=team_manager, queue=queue, task=task)
     return queue
 
 
@@ -133,6 +166,11 @@ async def stop_team_session_live(session_id: str, *, drop_queued: bool = False) 
         await live.task
     except asyncio.CancelledError:
         pass
+    finally:
+        # Cancelling before the forwarder starts skips its own finally block.
+        if live.task.done() and _lives.get(session_id) is live:
+            _lives.pop(session_id)
+            live.team_manager.remove_waiter(session_id, team_session_live_request_id(session_id))
 
 
 async def _forward_session_live(
@@ -141,6 +179,8 @@ async def _forward_session_live(
     channel_id: str | None,
     queue: asyncio.Queue,
     request_id: str,
+    *,
+    seen_stream: bool,
 ) -> None:
     from jiuwenswarm.enterprise.team.push_fanout import publish
     from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
@@ -148,7 +188,6 @@ async def _forward_session_live(
         _build_team_event_chunk_meta,
     )
 
-    seen_stream = False
     history = _LiveHistory(session_id=session_id, channel_id=channel_id)
     try:
         while True:

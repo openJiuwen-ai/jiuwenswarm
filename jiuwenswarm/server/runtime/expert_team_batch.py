@@ -232,6 +232,9 @@ async def add_expert_teams(request: Any) -> dict[str, Any]:
 async def _add_expert_teams_in_session(request: Any) -> dict[str, Any]:
     from jiuwenswarm.agents.harness.team import get_team_manager
     from jiuwenswarm.agents.harness.team.expert_org.wiring import register_expert_adapter_installer
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
+    from jiuwenswarm.enterprise.team.control_bridge import is_team_session_stopped
     from jiuwenswarm.server.runtime.team_organization_history import (
         load_persisted_organization, organization_enabled,
     )
@@ -249,6 +252,11 @@ async def _add_expert_teams_in_session(request: Any) -> dict[str, Any]:
         metadata = get_session_metadata(session_id, cache_bust=True) or {}
         if not is_team_mode(metadata.get("mode")):
             raise ValueError("expert teams can only be added to a Team session")
+        stopped = await is_team_session_stopped(session_id)
+        if stopped is None:
+            raise ValueError(t("enterprise.team.status_unavailable", language=resolve_preferred_language()))
+        if stopped:
+            raise ValueError(t("enterprise.team.stopped", language=resolve_preferred_language()))
         team_runtime = register_expert_adapter_installer()
         org_runtime = team_runtime.organization_runtime_manager
         new_owner = not metadata.get("team_name")

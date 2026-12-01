@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -18,6 +19,8 @@ from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.enterprise.team import handlers
 from jiuwenswarm.enterprise.team.control_store import (
     MEMBERSHIP_STATUS_ACTIVE,
+    TEAM_ACTIVE_STATUSES,
+    TEAM_STATUS_RUNNING,
     TEAM_STATUS_STOPPED,
     OwnerIdentity,
     SqliteTeamControlStore,
@@ -228,24 +231,227 @@ async def test_team_list_includes_owned_and_joined(store, entity):
 
 @pytest.mark.asyncio
 async def test_team_stop_owner_only(store, entity, monkeypatch):
-    calls = []
-
-    async def _stop(*, session_id, reason):
-        calls.append(session_id)
-        return True
-
     import jiuwenswarm.agents.harness.team as harness_team
+    from jiuwenswarm.enterprise.team import push_fanout, quota, session_live
+    from jiuwenswarm.server.runtime import team_recovery
 
-    monkeypatch.setattr(harness_team, "stop_team_session_runtime_across_managers", _stop)
+    other = store.create_entity(team_name="beta", owner=OWNER, team_session_id="sess-2",
+                                status=TEAM_STATUS_RUNNING)
+    manager = harness_team.TeamManager()
 
-    ok, payload = await _call(handlers.handle_team_stop, _request(ReqMethod.TEAM_STOP, MEMBER, {"team_id": entity.team_id}))
-    assert not ok and payload["code"] == "FORBIDDEN"
+    async def stop_runtime_round(session_id, *, reason, strict):
+        assert manager.get_startup_lock(session_id).locked()
+        return await manager.release_current_round(session_id)
 
-    ok, payload = await _call(handlers.handle_team_stop, _request(ReqMethod.TEAM_STOP, OWNER, {"team_id": entity.team_id}))
-    assert ok
-    assert payload["runtime_stopped"] is True
-    assert payload["team"]["status"] == TEAM_STATUS_STOPPED
-    assert calls == ["sess-1"]
+    stop_runtime = AsyncMock(side_effect=stop_runtime_round)
+    release_team = Mock()
+    withdraw_recovery = Mock()
+    monkeypatch.setattr(harness_team, "get_team_manager", lambda _channel: manager)
+    monkeypatch.setattr(harness_team, "stop_team_session_runtime_across_managers", stop_runtime)
+    monkeypatch.setattr(quota, "get_team_quota_service", lambda: SimpleNamespace(release_team=release_team))
+    monkeypatch.setattr(team_recovery, "stop", withdraw_recovery)
+    manager.begin_round("sess-1", "chat-1")
+    manager.begin_round("sess-2", "chat-2")
+    await session_live.ensure_team_session_live(manager, "sess-1", "web")
+    await session_live.ensure_team_session_live(manager, "sess-2", "web")
+    updates = push_fanout.attach()
+
+    try:
+        lookup = {"team_id": entity.team_id}
+        ok, payload = await _call(handlers.handle_team_stop, _request(ReqMethod.TEAM_STOP, MEMBER, lookup))
+        assert not ok and payload["code"] == "FORBIDDEN"
+        bad_lookup = _request(ReqMethod.TEAM_STOP, OWNER, {"team_id": "missing", "session_id": "sess-2"})
+        ok, payload = await _call(handlers.handle_team_stop, bad_lookup)
+        assert not ok and payload["code"] == "NOT_FOUND"
+        wrong_session = _request(ReqMethod.TEAM_STOP, OWNER, {**lookup, "session_id": "sess-2"})
+        ok, payload = await _call(handlers.handle_team_stop, wrong_session)
+        assert not ok and payload["code"] == "NOT_FOUND"
+        stop_runtime.assert_not_awaited()
+        withdraw_recovery.assert_not_called()
+        assert manager.has_waiters("sess-1")
+        assert manager.is_round_owner("sess-1", "chat-1")
+        assert updates.empty()
+
+        request = _request(ReqMethod.TEAM_STOP, OWNER, lookup)
+        ok, payload = await _call(handlers.handle_team_stop, request)
+        assert ok
+        assert payload["runtime_stopped"] is True
+        assert payload["team"]["status"] == TEAM_STATUS_STOPPED
+        stop_runtime.assert_awaited_once_with(session_id="sess-1", reason="team.stop: ", strict=True)
+        release_team.assert_called_once_with(entity.team_id)
+        withdraw_recovery.assert_called_once_with("sess-1", "cancelled")
+        assert store.get_entity(entity.team_id).status == TEAM_STATUS_STOPPED
+        assert not manager.has_waiters("sess-1")
+        assert not manager.is_round_active("sess-1")
+        assert store.get_entity(other.team_id).status == TEAM_STATUS_RUNNING
+        assert manager.has_waiters("sess-2")
+        assert manager.is_round_owner("sess-2", "chat-2")
+        notice = updates.get_nowait()
+        assert notice["session_id"] == "sess-1"
+        assert notice["request_id"] == request.request_id
+        assert notice["metadata"]["delivery_scope"] == "session_live"
+        assert notice["body"]["event_type"] == "chat.processing_status"
+        assert notice["body"]["delta"]["is_processing"] is False
+        assert notice["body"]["delta"]["is_complete"] is True
+        assert notice["body"]["delta"]["reason"] == "team_stopped"
+        assert notice["body"]["delta"]["turn_request_id"] == "chat-1"
+        assert updates.empty()
+
+        ok, payload = await _call(handlers.handle_team_stop, request)
+        assert ok
+        assert payload["runtime_stopped"] is False
+        assert payload["team"]["status"] == TEAM_STATUS_STOPPED
+        repeated_notice = updates.get_nowait()
+        assert repeated_notice["session_id"] == "sess-1"
+        assert repeated_notice["body"]["delta"]["reason"] == "team_stopped"
+        assert "turn_request_id" not in repeated_notice["body"]["delta"]
+        assert updates.empty()
+    finally:
+        push_fanout.detach(updates)
+        await session_live.stop_team_session_live("sess-1", drop_queued=True)
+        await session_live.stop_team_session_live("sess-2", drop_queued=True)
+        await manager.release_current_round("sess-2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", sorted(TEAM_ACTIVE_STATUSES))
+async def test_team_stop_requires_runtime_confirmation_for_bound_team(store, entity, monkeypatch, status):
+    from jiuwenswarm.agents.harness.team import team_manager as harness
+    from jiuwenswarm.enterprise.team import quota, session_live
+
+    store.set_status(entity.team_id, status)
+    monkeypatch.setattr(harness, "_team_manager", harness.TeamManager())
+    monkeypatch.setattr(harness.Runner, "list_active_teams", AsyncMock(return_value=[]))
+    monkeypatch.setattr(harness.Runner, "stop_agent_team", AsyncMock(return_value=False))
+    release_team = Mock()
+    stop_live = AsyncMock()
+    publish_stopped = Mock()
+    monkeypatch.setattr(quota, "get_team_quota_service", lambda: SimpleNamespace(release_team=release_team))
+    monkeypatch.setattr(session_live, "stop_team_session_live", stop_live)
+    monkeypatch.setattr(session_live, "publish_team_session_stopped", publish_stopped)
+
+    request = _request(ReqMethod.TEAM_STOP, OWNER, {"team_id": entity.team_id, "session_id": "sess-1"})
+    ok, payload = await _call(handlers.handle_team_stop, request)
+
+    assert not ok and payload["code"] == "INTERNAL_ERROR"
+    assert store.get_entity(entity.team_id).status == status
+    stop_live.assert_not_awaited()
+    publish_stopped.assert_not_called()
+    release_team.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_team_stop_allows_unbound_team_without_runtime(store, monkeypatch):
+    import jiuwenswarm.agents.harness.team as harness_team
+    from jiuwenswarm.enterprise.team import quota
+
+    entity = store.create_entity(team_name="unbound", owner=OWNER)
+    stop_runtime = AsyncMock()
+    release_team = Mock()
+    monkeypatch.setattr(harness_team, "stop_team_session_runtime_across_managers", stop_runtime)
+    monkeypatch.setattr(quota, "get_team_quota_service", lambda: SimpleNamespace(release_team=release_team))
+
+    request = _request(ReqMethod.TEAM_STOP, OWNER, {"team_id": entity.team_id})
+    ok, payload = await _call(handlers.handle_team_stop, request)
+
+    assert ok and payload["runtime_stopped"] is False
+    assert store.get_entity(entity.team_id).status == TEAM_STATUS_STOPPED
+    stop_runtime.assert_not_awaited()
+    release_team.assert_called_once_with(entity.team_id)
+
+
+@pytest.mark.asyncio
+async def test_team_stop_retries_paused_core_runtime_without_local_markers(store, entity, monkeypatch):
+    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+    from openjiuwen.agent_teams.runtime.pool import ActiveTeam, RuntimeState
+
+    from jiuwenswarm.agents.harness.team import team_manager as harness
+    from jiuwenswarm.enterprise.team import push_fanout, quota, session_live
+
+    store.set_status(entity.team_id, TEAM_STATUS_RUNNING)
+    runtime = TeamRuntimeManager()
+    manager = harness.TeamManager()
+
+    async def stop_coordination():
+        assert manager.is_request_stop_pending("sess-1")
+        if stop_coordination.await_count == 1:
+            raise RuntimeError("runtime still present")
+
+    stop_coordination = AsyncMock(side_effect=stop_coordination)
+    target = ActiveTeam(
+        team_name="runtime-name",
+        current_session_id="sess-1",
+        state=RuntimeState.PAUSED,
+        agent=SimpleNamespace(stop_coordination=stop_coordination),
+    )
+    await runtime.pool.add(target)
+    monkeypatch.setattr(harness, "_team_manager", manager)
+    monkeypatch.setattr(harness.Runner, "list_active_teams", runtime.list_active_teams)
+    monkeypatch.setattr(harness.Runner, "stop_agent_team", runtime.stop_team)
+    release_team = Mock()
+    stop_live = AsyncMock()
+    monkeypatch.setattr(quota, "get_team_quota_service", lambda: SimpleNamespace(release_team=release_team))
+    monkeypatch.setattr(session_live, "stop_team_session_live", stop_live)
+
+    request = _request(ReqMethod.TEAM_STOP, OWNER, {"team_id": entity.team_id, "session_id": "sess-1"})
+    updates = push_fanout.attach()
+    try:
+        ok, payload = await _call(handlers.handle_team_stop, request)
+
+        assert not ok and payload["code"] == "INTERNAL_ERROR"
+        assert not manager.is_request_stop_pending("sess-1")
+        assert store.get_entity(entity.team_id).status == TEAM_STATUS_RUNNING
+        assert await runtime.pool.get(target.team_name) is target
+        stop_live.assert_not_awaited()
+        assert updates.empty()
+        release_team.assert_not_called()
+
+        ok, payload = await _call(handlers.handle_team_stop, request)
+
+        assert ok and payload["runtime_stopped"] is True
+        assert not manager.is_request_stop_pending("sess-1")
+        assert await runtime.pool.get(target.team_name) is None
+        assert store.get_entity(entity.team_id).status == TEAM_STATUS_STOPPED
+        stop_live.assert_awaited_once_with("sess-1", drop_queued=True)
+        notice = updates.get_nowait()
+        assert notice["session_id"] == "sess-1"
+        assert notice["body"]["delta"]["reason"] == "team_stopped"
+        assert "turn_request_id" not in notice["body"]["delta"]
+        assert updates.empty()
+        release_team.assert_called_once_with(entity.team_id)
+    finally:
+        push_fanout.detach(updates)
+
+
+@pytest.mark.asyncio
+async def test_stopped_team_rejects_chat_input_after_manager_restart(store, entity, monkeypatch):
+    from jiuwenswarm.agents.harness.team import TeamManager
+    from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+
+    store.set_status(entity.team_id, TEAM_STATUS_STOPPED)
+    manager = TeamManager()
+    assemble = AsyncMock()
+    monkeypatch.setattr(manager, "get_swarm_enriched_team_spec", assemble)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel: manager)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+
+    async def observe(**kwargs):
+        yield SimpleNamespace(payload={"event_type": "chat.done"}, is_complete=True)
+
+    monkeypatch.setattr(team_helpers, "_consume_attach_only_stream", observe)
+    params = {"mode": "team", "query": "continue", "ui_language": "zh"}
+    request = _request(ReqMethod.CHAT_SEND, OWNER, params, session_id="sess-1")
+    chunks = [chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": params["query"]}, object())]
+    assert len(chunks) == 1 and chunks[0].is_complete
+    assert chunks[0].payload == {
+        "event_type": "chat.error", "code": "TEAM_STOPPED", "error": "This team has been stopped.",
+    }
+
+    request.params[TEAM_ATTACH_ONLY_PARAM] = True
+    chunks = [chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": ""}, object())]
+    assert chunks[0].payload == {"event_type": "chat.done"}
+    assemble.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -380,13 +380,14 @@ function newTopicStarterVisitId(): string {
 }
 
 function InterruptResultBubble() {
+  const { t } = useTranslation();
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const interruptResult = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.interruptResult ?? null);
-  const message = interruptResult?.message?.trim();
-
-  if (!message || interruptResult?.success) {
+  if (!interruptResult || interruptResult.success) {
     return null;
   }
+  const message = interruptResult.intent === 'pause' ? t('network.pauseFailed') : interruptResult.message?.trim();
+  if (!message) return null;
 
   return (
     <div

@@ -38,6 +38,7 @@ from jiuwenswarm.extensions.runtime_management_extension.session_route_client im
     RetryableRouteError,
     RuntimeSessionRouteClient,
 )
+from jiuwenswarm.server.utils.utils import is_team_params
 
 logger = logging.getLogger(__name__)
 
@@ -536,7 +537,8 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             await self._ensure_pod_push(base_url)
             result = await self._http.send_request(envelope, base_url=base_url)
         except Exception as exc:
-            if not _is_http_retryable(exc):
+            # Only the original runtime can confirm that it has stopped.
+            if envelope.method == "team.stop" or not _is_http_retryable(exc):
                 raise
             logger.warning(
                 "[RuntimeRouted] unary http failed, re-route: session=%s team_pinned=%s err=%s",
@@ -1021,7 +1023,13 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             targets,
             self._session_stream_bases.get(session_id),
         )
+        params = envelope.params if isinstance(envelope.params, dict) else {}
+        team_pause = params.get("intent") == "pause" and is_team_params(params)
         primary: AgentResponse | None = None
+        confirmed_pause: AgentResponse | None = None
+        already_paused: AgentResponse | None = None
+        pause_failure: AgentResponse | None = None
+        idle_pause: AgentResponse | None = None
         last_error: Exception | None = None
         for target in targets:
             try:
@@ -1048,6 +1056,23 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             )
             if primary is None:
                 primary = result
+            if team_pause:
+                if payload.get("event_type") != "chat.interrupt_result":
+                    continue
+                outcome = payload.get("outcome")
+                if result.ok and payload.get("work_stopped") is True:
+                    if outcome == "parked":
+                        confirmed_pause = result
+                        break
+                    if outcome == "already_paused" and already_paused is None:
+                        # A previous worker can still hold a parked copy.
+                        already_paused = result
+                    elif outcome == "already_idle" and idle_pause is None:
+                        idle_pause = result
+                refused = payload.get("work_stopped") is False or payload.get("success") is False
+                if pause_failure is None and (refused or not result.ok):
+                    pause_failure = result
+                continue
             # 已有明确杀进程计数则不必再扫（其余 Pod 无会话会 no-op，但可省 RTT）
             killed = payload.get("killed")
             if isinstance(killed, int) and killed > 0:
@@ -1056,6 +1081,29 @@ class RuntimeRoutedAgentClient(AgentServerClient):
             if cancelled_tools:
                 break
         await self._touch_quiet(session_id, route_id)
+        if team_pause:
+            if confirmed_pause is not None:
+                return confirmed_pause
+            if pause_failure is not None:
+                return pause_failure
+            if last_error is not None:
+                raise last_error
+            settled_pause = already_paused or idle_pause
+            if settled_pause is not None:
+                return settled_pause
+            return AgentResponse(
+                request_id=str(envelope.request_id or request_id),
+                channel_id=str(envelope.channel or "web"),
+                ok=True,
+                payload={
+                    "event_type": "chat.interrupt_result",
+                    "intent": "pause",
+                    "success": False,
+                    "work_stopped": False,
+                    "resumable": False,
+                    "outcome": "pause_unconfirmed",
+                },
+            )
         if primary is not None:
             return primary
         if last_error is not None:

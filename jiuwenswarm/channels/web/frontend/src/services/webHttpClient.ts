@@ -1440,7 +1440,9 @@ export class WebHttpClient {
               event.event === 'chat.processing_status' &&
               typeof event.payload?.is_processing === 'boolean'
             ) {
-              latestProcessing = event.payload.is_processing;
+              event.sessionLiveId = sessionId;
+              // The lifecycle handler verifies management Stop before it can settle the session.
+              if (event.payload.reason !== 'team_stopped') latestProcessing = event.payload.is_processing;
             }
             this.dispatchEvent(event);
           }

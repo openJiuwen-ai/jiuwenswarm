@@ -32,6 +32,7 @@ interface TeamInfo {
   sessions?: TeamSessionRef[];
   teamId?: string;
   status?: TeamStatus;
+  teamSessionId?: string;
   sessionId?: string;
   memberCount?: number;
 }
@@ -176,6 +177,7 @@ function mergeControlPlaneTeams(base: TeamInfo[], entities: TeamEntity[]): TeamI
     const existing = byName.get(entity.team_name) ?? { name: entity.team_name, sessionCount: 0, sessions: [] };
     existing.teamId = entity.team_id;
     existing.status = entity.status;
+    existing.teamSessionId = entity.team_session_id || undefined;
     existing.memberCount = Array.isArray(entity.memberships) ? entity.memberships.length : undefined;
     if (existing.sessionCount === 0 && entity.team_session_id) existing.sessionCount = 1;
     const chosen = applyChosenSession(existing, entity.team_session_id || existing.sessionId);
@@ -253,7 +255,7 @@ export function TeamPanel({ onSessionsDeleted }: TeamPanelProps) {
     if (!team.teamId || stoppingTeamId) return;
     setStoppingTeamId(team.teamId);
     try {
-      await stopTeam({ team_id: team.teamId });
+      await stopTeam({ team_id: team.teamId, session_id: team.teamSessionId });
       await loadTeams();
     } catch (stopError) {
       console.error('Failed to stop team:', stopError);

@@ -3142,6 +3142,11 @@ class JiuWenSwarm:
                     TEAM_PAUSE_FENCE_GENERATION_PARAM,
                     TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM,
                 )
+                from jiuwenswarm.runtime.team_session_lifecycle import (
+                    TEAM_PAUSE_UNCONFIRMED,
+                    team_pause_message,
+                    unconfirmed_team_pause_response,
+                )
 
                 # A pause reaching this legacy leg after the Runtime lifecycle
                 # already refused must stay bound to the generation and the
@@ -3178,6 +3183,8 @@ class JiuWenSwarm:
                             outcome="failed",
                         )
                     )
+                if pause_result.outcome == TEAM_PAUSE_UNCONFIRMED:
+                    return unconfirmed_team_pause_response(request)
                 if not pause_result.work_stopped and fenced:
                     # The fence refused the pause: a round admitted after the
                     # snapshot may already own the session, and a session-
@@ -3197,10 +3204,7 @@ class JiuWenSwarm:
                         reason,
                         wait_timeout=5.0,
                     )
-                if pause_result.resumable:
-                    message = "团队已暂停"
-                else:
-                    message = "当前没有可暂停的团队任务"
+                message = team_pause_message(request, pause_result.outcome, resumable=pause_result.resumable)
                 return self._build_interrupt_result_response(
                     request,
                     intent=intent,

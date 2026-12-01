@@ -237,6 +237,86 @@ async def test_team_control_method_by_team_id_is_pinned(harness):
 
 
 @pytest.mark.asyncio
+async def test_team_stop_does_not_retry_on_another_pod(harness):
+    await harness.client.connect("")
+    await _drain(harness.client.send_request_stream(_env(user="owner")))
+    original = harness.store.get_by_session("sess-team")
+    harness.route.pod = ("http://10.0.0.2:8086/sse", "pod-2")
+    harness.http.fail_first = True
+
+    env = _env(user="owner", mode="", method=ReqMethod.TEAM_STOP, stream=False)
+    with pytest.raises(httpx.ConnectError, match="pod gone"):
+        await harness.client.send_request(env)
+
+    assert len(harness.route.routes) == 1
+    assert [(kind, url) for kind, url, _ in harness.http.calls] == [
+        ("stream", original.endpoint), ("unary", original.endpoint),
+    ]
+    assert harness.store.get_by_session("sess-team") == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "outcomes", "expected"),
+    [
+        ("team", ("already_idle", "parked"), "parked"),
+        ("team", ("already_idle", "round_fence_refused"), "round_fence_refused"),
+        ("team", ("accepted",), "pause_unconfirmed"),
+        ("team.code.normal", ("pause_unconfirmed", "already_idle", "parked"), "parked"),
+        ("team", ("already_idle", "pause_unconfirmed"), "pause_unconfirmed"),
+        ("team", ("already_paused", "parked"), "parked"),
+        ("team", ("already_paused", "pause_unconfirmed"), "pause_unconfirmed"),
+        ("team", ("already_idle", "already_paused"), "already_paused"),
+        ("team", ("already_idle", "already_idle"), "already_idle"),
+        ("team", ("already_idle", None), None),
+        ("team", ("already_paused", None), None),
+        ("agent", ("already_idle", "parked"), "already_idle"),
+    ],
+)
+async def test_unpinned_team_pause_prefers_confirmed_outcomes(harness, monkeypatch, mode, outcomes, expected):
+    await harness.client.connect("")
+    env = _env(user="owner", mode=mode, method=ReqMethod.CHAT_CANCEL, params={"intent": "pause"}, stream=False)
+    targets = [f"http://10.0.0.{index}:8086" for index in range(1, len(outcomes) + 1)]
+    responses = dict(zip(targets, outcomes))
+    for target in targets:
+        harness.client._pod_clients[target] = types.SimpleNamespace()
+    attempted = []
+
+    async def send_request(envelope, *, base_url):
+        attempted.append(base_url)
+        outcome = responses[base_url]
+        if outcome is None:
+            raise httpx.ConnectError("pause target unreachable")
+        if outcome == "accepted":
+            return AgentResponse(
+                request_id=str(envelope.request_id), channel_id="web", ok=True, payload={"accepted": True}
+            )
+        stopped = outcome not in {"pause_unconfirmed", "round_fence_refused"}
+        return AgentResponse(
+            request_id=str(envelope.request_id),
+            channel_id="web",
+            ok=True,
+            payload={
+                "event_type": "chat.interrupt_result",
+                "intent": "pause",
+                "success": stopped,
+                "work_stopped": stopped,
+                "outcome": outcome,
+            },
+        )
+
+    monkeypatch.setattr(harness.http, "send_request", send_request)
+    if expected is None:
+        with pytest.raises(httpx.ConnectError, match="pause target unreachable"):
+            await harness.client.send_request(env)
+    else:
+        response = await harness.client.send_request(env)
+        assert response.payload["outcome"] == expected
+    assert attempted == targets
+    assert harness.route.touches[-1]["session_id"] == "sess-team"
+
+
+@pytest.mark.asyncio
 async def test_pinned_pod_failure_falls_back_to_route_and_rebinds(harness):
     await harness.client.connect("")
     await _drain(harness.client.send_request_stream(_env(user="owner")))
