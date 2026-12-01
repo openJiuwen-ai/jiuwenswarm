@@ -9,7 +9,10 @@ from typing import Any
 
 from a2ui.schema.constants import A2UI_OPEN_TAG
 
-from jiuwenswarm.server.runtime.a2ui.parser import strip_tagged_a2ui_blocks
+from jiuwenswarm.server.runtime.a2ui.parser import (
+    may_contain_a2ui_content,
+    strip_tagged_a2ui_blocks,
+)
 from jiuwenswarm.server.runtime.a2ui.types import A2UIResponsePart, A2UIValidationResult
 
 
@@ -174,25 +177,46 @@ def _extract_component_text(component_node: dict[str, Any]) -> list[str]:
 def _summarize_messages(messages: list[dict[str, Any]]) -> list[str]:
     lines: list[str] = []
     for message in messages:
+        if not isinstance(message, dict):
+            continue
         if "beginRendering" in message:
-            surface_id = message["beginRendering"].get("surfaceId", "default")
+            payload = message["beginRendering"]
+            surface_id = payload.get("surfaceId", "default") if isinstance(payload, dict) else "default"
             lines.append(f"A2UI surface: {surface_id}")
         elif "surfaceUpdate" in message:
-            components = message["surfaceUpdate"].get("components") or []
-            for component in components:
+            payload = message["surfaceUpdate"]
+            components = payload.get("components") if isinstance(payload, dict) else None
+            for component in components or []:
                 if isinstance(component, dict):
                     lines.extend(_extract_component_text(component))
         elif "dataModelUpdate" in message:
-            for entry in message["dataModelUpdate"].get("contents") or []:
+            payload = message["dataModelUpdate"]
+            contents = payload.get("contents") if isinstance(payload, dict) else None
+            for entry in contents or []:
                 if not isinstance(entry, dict):
                     continue
                 value = _literal_value(entry)
                 if value:
                     lines.append(f"{entry.get('key')}: {value}")
         elif "deleteSurface" in message:
-            surface_id = message["deleteSurface"].get("surfaceId", "default")
+            payload = message["deleteSurface"]
+            surface_id = payload.get("surfaceId", "default") if isinstance(payload, dict) else "default"
             lines.append(f"A2UI surface deleted: {surface_id}")
     return lines
+
+
+def _escape_summary_line(line: str) -> str:
+    """Quote a bare summary line that itself parses as an A2UI payload.
+
+    Extracted literal text may look like a raw A2UI message (for example a
+    Text literal holding ``{"deleteSurface": ...}``); left as-is it would be
+    re-detected and re-degraded on a second formatting pass, breaking the
+    idempotence the publication path relies on.
+    """
+    stripped = line.strip()
+    if stripped.startswith(("{", "[")) and may_contain_a2ui_content(stripped):
+        return f'"{line}"'
+    return line
 
 
 def format_for_text_channel(
@@ -219,7 +243,9 @@ def format_for_text_channel(
         summary = _summarize_messages(part.messages or [])
         if summary:
             lines.extend(summary)
-    return "\n".join(line for line in lines if line).strip()
+    return "\n".join(
+        _escape_summary_line(line) for line in lines if line
+    ).strip()
 
 
 __all__ = ["format_for_text_channel"]

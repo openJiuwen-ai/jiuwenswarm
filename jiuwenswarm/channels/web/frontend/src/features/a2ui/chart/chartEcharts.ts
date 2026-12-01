@@ -1,7 +1,7 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import { init, use } from 'echarts/core';
-import { BarChart, LineChart } from 'echarts/charts';
+import { BarChart, LineChart, PieChart, ScatterChart } from 'echarts/charts';
 import {
   GridComponent,
   LegendComponent,
@@ -16,6 +16,8 @@ import type { A2UIChartInstance } from './chartRuntime';
 use([
   LineChart,
   BarChart,
+  PieChart,
+  ScatterChart,
   GridComponent,
   TitleComponent,
   TooltipComponent,

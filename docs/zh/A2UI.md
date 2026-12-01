@@ -60,31 +60,38 @@ A2UI 默认关闭，需要显式开启后才会向 Web channel 注入 A2UI promp
 
 A2UI 0.8 项目 Catalog 在 Basic 组件之上增加 `Chart`，用于销售趋势、任务统计、资源监控和产品比较等结构化数据场景。Chart 仍是 `surfaceUpdate` 中的组件，不新增顶层消息、HTTP/WebSocket 接口或 client event。
 
-首阶段支持：
+支持的图表类型：
 
 - `line`：折线图；
 - `bar`：横向柱状图；
-- `column`：纵向柱状图。
+- `column`：纵向柱状图；
+- `pie`：饼图（整体占比，恰好一个系列）；
+- `scatter`：散点图（x/y 点分布）；
+- `area`：面积图（填充折线）。
+
+`bar`、`column`、`area` 还支持顶层 `stacked: true` 堆叠修饰。
 
 ### 字段与限制
 
 | 字段 | 契约 |
 | --- | --- |
-| `type` | 必填，`line`、`bar` 或 `column` |
+| `type` | 必填，`line`、`bar`、`column`、`pie`、`scatter` 或 `area` |
 | `title` | 可选，`{ "literalString": "..." }` 或 `{ "path": "/report/title" }` |
-| `categories` | 必填，`{ "literalArray": ["..."] }` 或 `{ "path": "/report/categories" }` |
-| `series` | 必填，`{ "literalArray": [{ "name": "...", "data": [1, 2] }] }` 或 `{ "path": "/report/series" }` |
-| `xAxis` / `yAxis` | 可选，仅支持 `show: boolean` 和 literal/path 形式的 `title` |
+| `categories` | 必填，`{ "literalArray": ["..."] }` 或 `{ "path": "/report/categories" }`；scatter 必须为空数组 |
+| `series` | 必填，`{ "literalArray": [{ "name": "...", "data": [1, 2] }] }` 或 `{ "path": "/report/series" }`；pie 恰好一个系列，scatter 的 data 元素为 `[x, y]` 二元数组 |
+| `stacked` | 可选 boolean，默认 false；仅 `bar`、`column`、`area` 支持 |
+| `xAxis` / `yAxis` | 可选，仅支持 `show: boolean` 和 literal/path 形式的 `title`；pie 忽略轴配置 |
 | `legend` | 可选，boolean 或 `{ "show": true, "position": "top" }`，position 也可为 `bottom`；默认显示在顶部 |
 | `height` | 可选像素高度，默认 320，范围 200–640 |
 
 统一边界如下，前端和后端都会校验：
 
-- 每图最多 8 个系列、2000 个 categories、每系列 2000 点，合计最多 10000 个数值点；
+- 每图最多 8 个系列（pie 恰好 1 个，0 个为合法空态）、2000 个 categories、每系列 2000 点，合计最多 10000 个数值点；
 - title 最长 256 字符，category、系列名和轴标题最长 128 字符；
-- 数值必须有限，不能是 boolean 或数值字符串，绝对值不超过 `1e15`；
-- 系列名必须非空且互不重复；非空系列的数据长度必须与 categories 一致；
-- 没有任何可绘制数据点（空 categories、零系列或全部空数据系列）是合法空态；坏 path、缺失数据、长度不一致或超限会拒绝当前 Chart，不静默截断或补点。
+- 数值必须有限，不能是 boolean，绝对值不超过 `1e15`；也接受形如 `"123"`、`"-1.5"`、`"1e3"` 的十进制数值字符串（整串匹配、无空白、最长 32 字符），前端归一为 number 后渲染；
+- `line`、`bar`、`column`、`area` 的点可以是 null：折线/面积渲染为断线，柱状渲染为缺柱；pie 和 scatter 不接受 null；
+- 系列名必须非空且互不重复；除 scatter 外，非空系列的数据长度必须与 categories 一致；
+- 没有任何可绘制数据点（空 categories、零系列、全部空数据系列或全 null 系列）是合法空态；坏 path、缺失数据、长度不一致或超限会拒绝当前 Chart，不静默截断或补点。
 
 ### 字面量多系列示例
 
@@ -108,7 +115,32 @@ A2UI 0.8 项目 Catalog 在 Basic 组件之上增加 `Chart`，用于销售趋�
 }
 ```
 
-将 `type` 改为 `bar` 可得到横向柱状图，改为 `column` 可得到纵向柱状图。
+将 `type` 改为 `bar` 可得到横向柱状图，改为 `column` 可得到纵向柱状图，改为 `area` 可得到填充的面积图（可叠加 `stacked: true`）。
+
+饼图复用 categories 作为切片标签，恰好一个系列；散点图的 `categories` 为空数组，每个系列点是 `[x, y]` 二元数组：
+
+```json
+{
+  "type": "pie",
+  "title": { "literalString": "区域占比" },
+  "categories": { "literalArray": ["北区", "南区", "东区", "西区"] },
+  "series": { "literalArray": [{ "name": "占比", "data": [40, 25, 20, 15] }] }
+}
+```
+
+```json
+{
+  "type": "scatter",
+  "title": { "literalString": "延迟与错误分布" },
+  "categories": { "literalArray": [] },
+  "series": {
+    "literalArray": [
+      { "name": "API", "data": [[12, 3], [20, 7], [8, 1]] },
+      { "name": "Web", "data": [[5, 2], [30, 9]] }
+    ]
+  }
+}
+```
 
 ### 数据绑定与动态更新
 
@@ -135,7 +167,7 @@ Web 使用官方 ECharts 按需模块和动态加载。空数据不加载图表�
 
 ### 发布兼容
 
-Chart 采用前后端配套发布：先部署带 Chart renderer 的 Web，再部署会生成 Chart 的后端。旧 Web 对未知组件可能显示空内容，首阶段不支持新旧前端混部，也不提供运行期 Catalog 能力协商。A2UI 总开关和非 Web channel 行为不变。
+Chart 采用前后端配套发布：先部署带 Chart renderer 的 Web，再部署会生成 Chart 的后端。旧 Web 对未知组件可能显示空内容，首阶段不支持新旧前端混部，也不提供运行期 Catalog 能力协商。A2UI 总开关和非 Web channel 行为不变。群聊 channel 只渲染 Markdown：群成员不会收到 A2UI prompt，成员消息中的 A2UI 载荷在发布前降级为有界文本摘要。
 
 ## 依赖版本
 

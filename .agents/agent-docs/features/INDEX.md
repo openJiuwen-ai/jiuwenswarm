@@ -18,6 +18,7 @@ generated: true
 | [docs](#module-docs) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
@@ -73,6 +74,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -89,6 +91,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261030_2018_teammate-swarmflow-adaptation](F_20261030_2018_teammate-swarmflow-adaptation.md) | F | 集群模式teammate支持swarmflow工具（jiuwenswarm 侧适配） | @xiajing | 无独立 D：本仓侧为 teammate 接入 swarmflow 的适配与硬化，无独立设计文档。 |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -219,6 +229,7 @@ generated: true
 | [F_20261117_1752_colleague-swarmchat](F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
 | [F_20261119_1039_app-hub](F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
 | [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -381,6 +392,7 @@ generated: true
 | [F_20261110_1438_opencode-go-provider](F_20261110_1438_opencode-go-provider.md) | F | 新增 opencode-go 模型供应商 | wang_njust_608 | 无独立 D：需求与方案由本地 Spec Kit 资产 specs/001-opencode-go-provider/ 承载（spec/plan/tasks，仅本地保留、不入库），未另建 .agents/agent-docs 下的 D 编号；上游供应商预设归 agent-gateway 仓。 |
 | [F_20261117_1752_colleague-swarmchat](F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
 | [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -442,3 +454,4 @@ generated: true
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
 | [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |

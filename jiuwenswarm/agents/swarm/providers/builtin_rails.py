@@ -23,6 +23,7 @@ from openjiuwen.agent_teams.harness.manifest import (
     ElementKind,
     context_field,
     harness_element,
+    param_field,
 )
 
 from jiuwenswarm.agents.harness.common.rails.avatar_rail import AvatarPromptRail
@@ -51,6 +52,10 @@ class ResponsePromptInput(ConstructionInput):
         default="default",
         description="Resolved channel key.",
     )
+    skip_a2ui: bool = param_field(
+        default=False,
+        description="Pin the A2UI prompt section off (e.g. group chat members).",
+    )
 
 
 @harness_element(
@@ -65,6 +70,7 @@ def _build_response_prompt_rail(
     inp = ResponsePromptInput.resolve(params, context)
     rail = ResponsePromptRail()
     rail.set_channel(inp.channel)
+    rail.set_skip_a2ui(inp.skip_a2ui)
     return rail
 
 

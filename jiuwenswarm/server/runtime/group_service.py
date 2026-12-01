@@ -51,6 +51,27 @@ GROUP_METHODS = frozenset(
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
+def format_group_message_content(content: Any) -> Any:
+    """Degrade A2UI payloads in a member message to bounded text summaries.
+
+    The group channel renders member messages as Markdown only, so an A2UI
+    payload would surface as a raw code fence. Formatting at the publication
+    point keeps persisted history and replays on the same degraded text. The
+    formatter is idempotent and leaves non-string or plain text untouched.
+    """
+    if not isinstance(content, str) or not content:
+        return content
+    from jiuwenswarm.server.runtime.a2ui.protocol import format_content_for_channel
+
+    try:
+        return format_content_for_channel(content, "group")
+    except Exception:  # noqa: BLE001
+        # Degradation must never block publication: fall back to the original
+        # text rather than failing the group message path.
+        logger.warning("Failed to degrade A2UI content for group message", exc_info=True)
+        return content
+
+
 async def _finish_group_lock_io(task: asyncio.Task) -> asyncio.CancelledError | None:
     """Defer cancellation until an uncancellable lock worker has actually finished."""
     cancellation = None

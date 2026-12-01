@@ -92,10 +92,16 @@ function createI18n() {
               kindLine: 'Line chart',
               kindBar: 'Bar chart',
               kindColumn: 'Column chart',
+              kindPie: 'Pie chart',
+              kindScatter: 'Scatter chart',
+              kindArea: 'Area chart',
               ariaSummary: '{{kind}} with {{seriesCount}} series and {{pointCount}} points',
               ariaSummaryWithTitle:
                 '{{kind}} "{{title}}" with {{seriesCount}} series and {{pointCount}} points',
               summaryCategory: 'Category',
+              summarySeries: 'Series',
+              summaryX: 'X',
+              summaryY: 'Y',
               summaryTruncated: 'Only first {{count}} rows shown',
             },
           },
@@ -283,8 +289,8 @@ function shareState(container) {
 
 const nullGetValue = () => null;
 
-test('buildChartViewModel accepts literal line/bar/column charts', () => {
-  for (const type of ['line', 'bar', 'column']) {
+test('buildChartViewModel accepts literal line/bar/column/area charts', () => {
+  for (const type of ['line', 'bar', 'column', 'area']) {
     const result = buildChartViewModel({ ...LITERAL_LINE_CHART, type }, nullGetValue);
     assert.equal(result.kind, 'ready', `type ${type} should be ready`);
     assert.equal(result.viewModel.type, type);
@@ -448,7 +454,7 @@ test('buildChartViewModel rejects an oversized series by its declared limit', ()
 
 test('buildChartViewModel rejects invalid types, bindings and structures', () => {
   const cases = [
-    [{ type: 'pie', categories: { literalArray: [] }, series: { literalArray: [] } }, 'invalid-type'],
+    [{ type: 'radar', categories: { literalArray: [] }, series: { literalArray: [] } }, 'invalid-type'],
     [{ type: 'line', series: { literalArray: [] } }, 'missing-categories'],
     [{ type: 'line', categories: { literalArray: [] } }, 'missing-series'],
     [
@@ -578,6 +584,235 @@ test('buildChartViewModel rejects invalid types, bindings and structures', () =>
     assert.equal(result.reason, expected, JSON.stringify(props));
   }
 });
+
+test('buildChartViewModel accepts pie with exactly one series and rejects more', () => {
+  const pie = buildChartViewModel(
+    {
+      type: 'pie',
+      categories: { literalArray: ['A', 'B', 'C'] },
+      series: { literalArray: [{ name: 'Share', data: [30, 45, 25] }] },
+    },
+    nullGetValue,
+  );
+  assert.equal(pie.kind, 'ready');
+  assert.equal(pie.viewModel.type, 'pie');
+
+  const zeroSeries = buildChartViewModel(
+    { type: 'pie', categories: { literalArray: ['A', 'B'] }, series: { literalArray: [] } },
+    nullGetValue,
+  );
+  assert.equal(zeroSeries.kind, 'empty');
+
+  const twoSeries = buildChartViewModel(
+    {
+      type: 'pie',
+      categories: { literalArray: ['A', 'B'] },
+      series: { literalArray: [{ name: 'S1', data: [1, 2] }, { name: 'S2', data: [3, 4] }] },
+    },
+    nullGetValue,
+  );
+  assert.equal(twoSeries.kind, 'error');
+  assert.equal(twoSeries.reason, 'invalid-pie-series');
+
+  // Pie slices are proportions: null points and mismatched lengths reject.
+  const nullPoint = buildChartViewModel(
+    {
+      type: 'pie',
+      categories: { literalArray: ['A', 'B'] },
+      series: { literalArray: [{ name: 'S', data: [1, null] }] },
+    },
+    nullGetValue,
+  );
+  assert.equal(nullPoint.kind, 'error');
+  assert.equal(nullPoint.reason, 'invalid-series-data');
+
+  const mismatched = buildChartViewModel(
+    {
+      type: 'pie',
+      categories: { literalArray: ['A', 'B'] },
+      series: { literalArray: [{ name: 'S', data: [1] }] },
+    },
+    nullGetValue,
+  );
+  assert.equal(mismatched.kind, 'error');
+  assert.equal(mismatched.reason, 'length-mismatch');
+});
+
+test('buildChartViewModel accepts scatter with empty categories and [x, y] pairs', () => {
+  const scatter = buildChartViewModel(
+    {
+      type: 'scatter',
+      categories: { literalArray: [] },
+      series: {
+        literalArray: [
+          { name: 'A', data: [[1, 2], [3, '4.5']] },
+          { name: 'B', data: [[5, 6]] },
+        ],
+      },
+    },
+    nullGetValue,
+  );
+  assert.equal(scatter.kind, 'ready');
+  assert.deepEqual(scatter.viewModel.series[0].data, [[1, 2], [3, 4.5]]);
+  assert.deepEqual(scatter.viewModel.series[1].data, [[5, 6]]);
+
+  // Independent series lengths are legal; zero series is the empty state.
+  const zeroSeries = buildChartViewModel(
+    { type: 'scatter', categories: { literalArray: [] }, series: { literalArray: [] } },
+    nullGetValue,
+  );
+  assert.equal(zeroSeries.kind, 'empty');
+
+  const nonEmptyCategories = buildChartViewModel(
+    {
+      type: 'scatter',
+      categories: { literalArray: ['x'] },
+      series: { literalArray: [{ name: 'A', data: [[1, 2]] }] },
+    },
+    nullGetValue,
+  );
+  assert.equal(nonEmptyCategories.kind, 'error');
+  assert.equal(nonEmptyCategories.reason, 'scatter-categories-not-empty');
+
+  const malformed = [
+    [{ name: 'A', data: [[1]] }],
+    [{ name: 'A', data: [[1, 2, 3]] }],
+    [{ name: 'A', data: [[1, null]] }],
+    [{ name: 'A', data: [[1, true]] }],
+    [{ name: 'A', data: ['12'] }],
+    [{ name: 'A', data: [5] }],
+  ];
+  for (const series of malformed) {
+    const result = buildChartViewModel(
+      { type: 'scatter', categories: { literalArray: [] }, series: { literalArray: series } },
+      nullGetValue,
+    );
+    assert.equal(result.kind, 'error', JSON.stringify(series));
+    assert.equal(result.reason, 'invalid-series-data', JSON.stringify(series));
+  }
+});
+
+test('buildChartViewModel accepts null gaps on line/bar/column/area only', () => {
+  for (const type of ['line', 'bar', 'column', 'area']) {
+    const result = buildChartViewModel(
+      {
+        type,
+        categories: { literalArray: ['a', 'b', 'c'] },
+        series: { literalArray: [{ name: 'S', data: [1, null, 3] }] },
+      },
+      nullGetValue,
+    );
+    assert.equal(result.kind, 'ready', `type ${type} should accept null gaps`);
+    assert.deepEqual(result.viewModel.series[0].data, [1, null, 3]);
+  }
+
+  // A series whose points are all null gaps is the legal empty state.
+  const allNull = buildChartViewModel(
+    {
+      type: 'line',
+      categories: { literalArray: ['a', 'b'] },
+      series: { literalArray: [{ name: 'S', data: [null, null] }] },
+    },
+    nullGetValue,
+  );
+  assert.equal(allNull.kind, 'empty');
+});
+
+test('buildChartViewModel normalizes numeric string points', () => {
+  const result = buildChartViewModel(
+    {
+      type: 'line',
+      categories: { literalArray: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] },
+      series: {
+        literalArray: [{ name: 'S', data: ['123', '-1.5', '.5', '1e3', '+2.5E-2', '0', '-0.0'] }],
+      },
+    },
+    nullGetValue,
+  );
+  assert.equal(result.kind, 'ready');
+  assert.deepEqual(result.viewModel.series[0].data, [123, -1.5, 0.5, 1000, 0.025, 0, -0]);
+});
+
+test('buildChartViewModel rejects non-numeric and extreme numeric strings', () => {
+  const rejected = [
+    '',
+    ' ',
+    ' 42',
+    '1 ',
+    '1\n',
+    '0x10',
+    '0o17',
+    '1_000',
+    '1,000',
+    'Infinity',
+    '-inf',
+    'NaN',
+    'nan',
+    '１２３',
+    '123abc',
+    '5.',
+    '.',
+    '1e999',
+    '2e15',
+    '1'.repeat(40),
+  ];
+  for (const value of rejected) {
+    const result = buildChartViewModel(
+      {
+        type: 'line',
+        categories: { literalArray: ['a'] },
+        series: { literalArray: [{ name: 'S', data: [value] }] },
+      },
+      nullGetValue,
+    );
+    assert.equal(result.kind, 'error', JSON.stringify(value));
+    assert.equal(result.reason, 'invalid-series-data', JSON.stringify(value));
+  }
+});
+
+test('buildChartViewModel validates the stacked modifier per type', () => {
+  for (const type of ['bar', 'column', 'area']) {
+    const result = buildChartViewModel(
+      {
+        type,
+        categories: { literalArray: ['a'] },
+        series: { literalArray: [{ name: 'S', data: [1] }] },
+        stacked: true,
+      },
+      nullGetValue,
+    );
+    assert.equal(result.kind, 'ready', `type ${type} should accept stacked`);
+    assert.equal(result.viewModel.stacked, true);
+  }
+
+  // Absent or explicit false is fine everywhere; default is false.
+  const absent = buildChartViewModel(LITERAL_LINE_CHART, nullGetValue);
+  assert.equal(absent.viewModel.stacked, false);
+  const explicitFalse = buildChartViewModel({ ...LITERAL_LINE_CHART, stacked: false }, nullGetValue);
+  assert.equal(explicitFalse.kind, 'ready');
+  assert.equal(explicitFalse.viewModel.stacked, false);
+
+  for (const type of ['line', 'pie', 'scatter']) {
+    const result = buildChartViewModel(
+      {
+        type,
+        categories: { literalArray: type === 'scatter' ? [] : ['a'] },
+        series: {
+          literalArray: [{ name: 'S', data: type === 'scatter' ? [[1, 2]] : [1] }],
+        },
+        stacked: true,
+      },
+      nullGetValue,
+    );
+    assert.equal(result.kind, 'error', `type ${type} should reject stacked`);
+    assert.equal(result.reason, 'unsupported-stacked');
+  }
+
+  const nonBoolean = buildChartViewModel({ ...LITERAL_LINE_CHART, stacked: 'yes' }, nullGetValue);
+  assert.equal(nonBoolean.kind, 'error');
+  assert.equal(nonBoolean.reason, 'invalid-stacked');
+});
+
 
 test('buildChartViewModel rejects non-string path text and non-contiguous array keys', () => {
   const numericTitle = buildChartViewModel(
@@ -770,6 +1005,94 @@ test('buildChartOption maps chart types to the whitelisted axes and series', () 
   for (const key of Object.keys(bar)) {
     assert.ok(allowedKeys.has(key), `unexpected option key: ${key}`);
   }
+});
+
+test('buildChartOption maps pie to an axis-less item-trigger chart', () => {
+  const pie = buildChartOption(
+    readyViewModel({
+      type: 'pie',
+      title: { literalString: 'Share' },
+      categories: { literalArray: ['A', 'B'] },
+      series: { literalArray: [{ name: 'S', data: [60, 40] }] },
+    }),
+    theme,
+    { disableInteraction: false },
+  );
+  assert.equal(pie.series[0].type, 'pie');
+  assert.deepEqual(pie.series[0].data, [
+    { name: 'A', value: 60 },
+    { name: 'B', value: 40 },
+  ]);
+  assert.equal(pie.tooltip.trigger, 'item');
+  // Hidden axes are emitted so a reused cartesian instance cannot keep stale
+  // axes visible after switching to pie.
+  assert.deepEqual(pie.xAxis, { show: false });
+  assert.deepEqual(pie.yAxis, { show: false });
+});
+
+test('buildChartOption maps scatter to two value axes', () => {
+  const scatter = buildChartOption(
+    readyViewModel({
+      type: 'scatter',
+      categories: { literalArray: [] },
+      series: { literalArray: [{ name: 'S', data: [[1, 2], [3, 4]] }] },
+      xAxis: { title: { literalString: 'Latency' } },
+      yAxis: { title: { literalString: 'Errors' } },
+    }),
+    theme,
+    { disableInteraction: false },
+  );
+  assert.equal(scatter.series[0].type, 'scatter');
+  assert.deepEqual(scatter.series[0].data, [[1, 2], [3, 4]]);
+  assert.equal(scatter.xAxis.type, 'value');
+  assert.equal(scatter.yAxis.type, 'value');
+  assert.equal(scatter.xAxis.name, 'Latency');
+  assert.equal(scatter.yAxis.name, 'Errors');
+  assert.equal(scatter.tooltip.trigger, 'axis');
+});
+
+test('buildChartOption maps area to a filled line series', () => {
+  const area = buildChartOption(
+    readyViewModel({ ...LITERAL_LINE_CHART, type: 'area' }),
+    theme,
+    { disableInteraction: false },
+  );
+  assert.equal(area.series[0].type, 'line');
+  assert.deepEqual(area.series[0].areaStyle, {});
+  assert.equal(area.series[0].stack, undefined);
+});
+
+test('buildChartOption applies the fixed stack identifier for stacked charts', () => {
+  const stacked = buildChartOption(
+    readyViewModel({ ...LITERAL_LINE_CHART, type: 'column', stacked: true }),
+    theme,
+    { disableInteraction: false },
+  );
+  for (const series of stacked.series) {
+    assert.equal(series.stack, 'a2ui-total');
+  }
+
+  const unstacked = buildChartOption(
+    readyViewModel({ ...LITERAL_LINE_CHART, type: 'column' }),
+    theme,
+    { disableInteraction: false },
+  );
+  for (const series of unstacked.series) {
+    assert.equal(series.stack, undefined);
+  }
+});
+
+test('buildChartOption keeps null gaps in the series data', () => {
+  const gapped = buildChartOption(
+    readyViewModel({
+      type: 'line',
+      categories: { literalArray: ['a', 'b', 'c'] },
+      series: { literalArray: [{ name: 'S', data: [1, null, '3'] }] },
+    }),
+    theme,
+    { disableInteraction: false },
+  );
+  assert.deepEqual(gapped.series[0].data, [1, null, 3]);
 });
 
 test('buildChartOption always emits the title component with an explicit show flag', () => {
@@ -1059,6 +1382,42 @@ test('switching between line and bar replace-merges the axes on the reused insta
     await processAndFlush([chartSurfaceUpdate({ ...LITERAL_LINE_CHART, type: 'line' })]);
     assert.equal(instance.options.length, 3);
     assert.equal(instance.options[2].option.xAxis.type, 'category');
+  } finally {
+    await act(async () => root.unmount());
+    setA2UIChartRuntimeLoader(null);
+    restore();
+  }
+});
+
+test('switching from line to pie replace-merges hidden axes on the reused instance', async () => {
+  const { restore } = installDom();
+  const i18n = createI18n();
+  const fake = useFakeRuntimeLoader();
+  const container = document.getElementById('root');
+  const root = createRoot(container);
+  try {
+    await renderHarness(root, i18n, {
+      content: chartContent(LITERAL_LINE_CHART),
+      messageId: MESSAGE_ID,
+    });
+    await flush();
+    const instance = fake.instances[0];
+    assert.equal(instance.options[0].option.xAxis.type, 'category');
+
+    await processAndFlush([
+      chartSurfaceUpdate({
+        type: 'pie',
+        categories: { literalArray: ['A', 'B'] },
+        series: { literalArray: [{ name: 'S', data: [60, 40] }] },
+      }),
+    ]);
+    assert.equal(fake.instances.length, 1, 'type switch must reuse the instance');
+    const update = instance.options[1];
+    assert.deepEqual(update.option.xAxis, { show: false });
+    assert.deepEqual(update.option.yAxis, { show: false });
+    assert.equal(update.option.series[0].type, 'pie');
+    assert.ok(update.updateOptions.replaceMerge.includes('xAxis'));
+    assert.ok(update.updateOptions.replaceMerge.includes('yAxis'));
   } finally {
     await act(async () => root.unmount());
     setA2UIChartRuntimeLoader(null);
@@ -1373,6 +1732,39 @@ test('runtime failure with valid data degrades to a bounded text summary', async
     assert.match(summary.textContent, /Q1/);
     assert.equal(container.querySelector('[data-testid="a2ui-chart"]').getAttribute('data-variant'), 'summary');
     assert.equal(shareState(container), 'complete');
+  } finally {
+    await act(async () => root.unmount());
+    setA2UIChartRuntimeLoader(null);
+    restore();
+  }
+});
+
+test('scatter runtime failure degrades to a point-list summary', async () => {
+  const { restore } = installDom();
+  const i18n = createI18n();
+  setA2UIChartRuntimeLoader(() => Promise.reject(new Error('load failed')));
+  const container = document.getElementById('root');
+  const root = createRoot(container);
+  try {
+    await renderHarness(root, i18n, {
+      content: chartContent({
+        type: 'scatter',
+        title: { literalString: 'Latency vs errors' },
+        categories: { literalArray: [] },
+        series: { literalArray: [{ name: 'API', data: [[12, 3], [20, 7]] }] },
+      }),
+      messageId: MESSAGE_ID,
+    });
+    await flush();
+    const summary = container.querySelector('[data-testid="a2ui-chart-summary"]');
+    assert.ok(summary, 'valid scatter data should degrade to a summary');
+    assert.match(summary.textContent, /Series/);
+    assert.match(summary.textContent, /API/);
+    assert.match(summary.textContent, /12/);
+    assert.equal(
+      container.querySelector('[data-testid="a2ui-chart"]').getAttribute('data-variant'),
+      'summary',
+    );
   } finally {
     await act(async () => root.unmount());
     setA2UIChartRuntimeLoader(null);

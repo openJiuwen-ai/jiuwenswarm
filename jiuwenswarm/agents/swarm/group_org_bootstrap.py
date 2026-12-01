@@ -2106,9 +2106,11 @@ async def _run_instance_followup(
                 execution_id, backend, result, attachments
             )
         else:
+            from jiuwenswarm.server.runtime.group_service import format_group_message_content
+
             await backend.append_group_message(
                 member_name,
-                result,
+                format_group_message_content(result),
                 attachments=attachments,
                 client_message_id=f"expert-followup-{follow_key[:24]}",
                 mentions=[],
@@ -3509,9 +3511,11 @@ async def _run_owner_proxy(
             organization_id=organization_id,
         )
         completed = True
+        from jiuwenswarm.server.runtime.group_service import format_group_message_content
+
         posted = await backend.append_group_message(
             backend.member_name,
-            result,
+            format_group_message_content(result),
             attachments=attachments,
             client_message_id=f"expert-result-{plan_id}",
             mentions=[],

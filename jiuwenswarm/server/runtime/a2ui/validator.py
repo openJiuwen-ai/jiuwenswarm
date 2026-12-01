@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -248,9 +249,11 @@ def _validate_template_runtime_semantics(messages: list[dict[str, Any]]) -> None
 
 
 _CHART_ALLOWED_PROPS = frozenset(
-    {"type", "title", "categories", "series", "xAxis", "yAxis", "legend", "height"}
+    {"type", "title", "categories", "series", "xAxis", "yAxis", "stacked", "legend", "height"}
 )
-_CHART_TYPES = frozenset({"line", "bar", "column"})
+_CHART_TYPES = frozenset({"line", "bar", "column", "pie", "scatter", "area"})
+_CHART_STACKED_TYPES = frozenset({"bar", "column", "area"})
+_CHART_NULLABLE_TYPES = frozenset({"line", "bar", "column", "area"})
 _CHART_SERIES_ALLOWED_PROPS = frozenset({"name", "data"})
 _CHART_AXIS_ALLOWED_PROPS = frozenset({"show", "title"})
 _CHART_LEGEND_ALLOWED_PROPS = frozenset({"show", "position"})
@@ -264,6 +267,13 @@ _CHART_MAX_LABEL_LENGTH = 128
 _CHART_MAX_ABS_VALUE = 1e15
 _CHART_MIN_HEIGHT = 200
 _CHART_MAX_HEIGHT = 640
+
+# Accepted numeric strings (single source of truth mirrored by the Web frontend):
+# optional sign, decimal mantissa, optional exponent, ASCII digits only; the whole
+# string must match (no padding), keeping the SDK schema, this validator, and the
+# frontend RegExp in exact parity.
+_CHART_NUMERIC_STRING_RE = re.compile(r"^[+-]?([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$")
+_CHART_MAX_NUMERIC_STRING_LENGTH = 32
 
 _CHART_UNRESOLVED = object()
 
@@ -463,7 +473,23 @@ def _resolve_chart_categories(
     return value
 
 
-def _validate_chart_number(value: Any, field: str, where: str) -> None:
+def _validate_chart_number(
+    value: Any,
+    field: str,
+    where: str,
+    *,
+    allow_null: bool = False,
+    allow_numeric_string: bool = False,
+) -> None:
+    if value is None:
+        if allow_null:
+            return
+        raise ValueError(f"{where}: {field} must be a number")
+    if isinstance(value, str):
+        if allow_numeric_string:
+            _validate_chart_numeric_string(value, field, where)
+            return
+        raise ValueError(f"{where}: {field} must be a number")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{where}: {field} must be a number")
     if not math.isfinite(value):
@@ -474,8 +500,42 @@ def _validate_chart_number(value: Any, field: str, where: str) -> None:
         )
 
 
+def _validate_chart_numeric_string(value: str, field: str, where: str) -> None:
+    if len(value) > _CHART_MAX_NUMERIC_STRING_LENGTH:
+        raise ValueError(
+            f"{where}: {field} numeric string exceeds "
+            f"{_CHART_MAX_NUMERIC_STRING_LENGTH} characters"
+        )
+    # fullmatch: Python's $ also matches before a trailing newline, unlike the
+    # JavaScript regex the frontend uses; the contract requires the whole string.
+    if _CHART_NUMERIC_STRING_RE.fullmatch(value) is None:
+        raise ValueError(
+            f"{where}: {field} must be a number or a decimal numeric string"
+        )
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"{where}: {field} must be a finite number")
+    if abs(parsed) > _CHART_MAX_ABS_VALUE:
+        raise ValueError(
+            f"{where}: {field} exceeds the allowed magnitude {_CHART_MAX_ABS_VALUE}"
+        )
+
+
+def _validate_chart_scatter_point(point: Any, field: str, where: str) -> None:
+    if not isinstance(point, list) or len(point) != 2:
+        raise ValueError(f"{where}: {field} must be a two-element [x, y] array")
+    for axis_index, coordinate in enumerate(point):
+        _validate_chart_number(
+            coordinate,
+            f"{field}[{axis_index}]",
+            where,
+            allow_numeric_string=True,
+        )
+
+
 def _resolve_chart_series(
     spec: Any,
+    chart_type: str,
     surface_id: str,
     models: dict[str, dict[str, Any]],
     where: str,
@@ -489,6 +549,10 @@ def _resolve_chart_series(
     if len(value) > _CHART_MAX_SERIES:
         raise ValueError(
             f"{where}: series exceeds {_CHART_MAX_SERIES} entries ({len(value)})"
+        )
+    if chart_type == "pie" and len(value) > 1:
+        raise ValueError(
+            f"{where}: pie requires exactly one series, got {len(value)}"
         )
     names: set[str] = set()
     normalized: list[dict[str, Any]] = []
@@ -522,19 +586,30 @@ def _resolve_chart_series(
                 f"{_CHART_MAX_POINTS_PER_SERIES} points ({len(data)})"
             )
         for point_index, point in enumerate(data):
-            _validate_chart_number(point, f"series[{index}].data[{point_index}]", where)
+            point_field = f"series[{index}].data[{point_index}]"
+            if chart_type == "scatter":
+                _validate_chart_scatter_point(point, point_field, where)
+            else:
+                _validate_chart_number(
+                    point,
+                    point_field,
+                    where,
+                    allow_null=chart_type in _CHART_NULLABLE_TYPES,
+                    allow_numeric_string=True,
+                )
         normalized.append({"name": name, "data": data})
     return normalized
 
 
 def _validate_chart_data_shape(
+    chart_type: str,
     categories: list[str],
     series: list[dict[str, Any]],
     where: str,
 ) -> None:
     total_points = 0
     for item in series:
-        if len(item["data"]) != len(categories):
+        if chart_type != "scatter" and len(item["data"]) != len(categories):
             raise ValueError(
                 f"{where}: series {item['name']!r} has {len(item['data'])} data "
                 f"points but categories has {len(categories)} entries; lengths "
@@ -615,6 +690,18 @@ def _validate_chart_height(height: Any, where: str) -> None:
         )
 
 
+def _validate_chart_stacked(stacked: Any, chart_type: str, where: str) -> None:
+    if stacked is None:
+        return
+    if not isinstance(stacked, bool):
+        raise ValueError(f"{where}: stacked must be a boolean")
+    if stacked and chart_type not in _CHART_STACKED_TYPES:
+        raise ValueError(
+            f"{where}: stacked is not supported for type {chart_type!r}; "
+            f"only {sorted(_CHART_STACKED_TYPES)} can stack series"
+        )
+
+
 def _validate_chart_component(
     surface_id: str,
     component_id: str,
@@ -646,8 +733,13 @@ def _validate_chart_component(
     categories = _resolve_chart_categories(
         props.get("categories"), surface_id, models, where
     )
-    series = _resolve_chart_series(props.get("series"), surface_id, models, where)
-    _validate_chart_data_shape(categories, series, where)
+    if chart_type == "scatter" and categories:
+        raise ValueError(
+            f"{where}: scatter requires empty categories, got {len(categories)} entries"
+        )
+    series = _resolve_chart_series(props.get("series"), chart_type, surface_id, models, where)
+    _validate_chart_data_shape(chart_type, categories, series, where)
+    _validate_chart_stacked(props.get("stacked"), chart_type, where)
     for axis_name in ("xAxis", "yAxis"):
         _validate_chart_axis(props.get(axis_name), axis_name, surface_id, models, where)
     _validate_chart_legend(props.get("legend"), where)

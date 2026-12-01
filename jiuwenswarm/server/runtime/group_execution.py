@@ -12,7 +12,13 @@ import uuid
 
 from openjiuwen.agent_teams.team_workspace.frontmatter import atomic_write
 
-from jiuwenswarm.server.runtime.group_service import GroupError, group_lock, group_path, read_group
+from jiuwenswarm.server.runtime.group_service import (
+    GroupError,
+    format_group_message_content,
+    group_lock,
+    group_path,
+    read_group,
+)
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime import group_files
 
@@ -423,6 +429,11 @@ class GroupExecutions:
 
     async def finish(self, execution_id: str, backend, result: str, attachments: list) -> dict:
         if not isinstance(result, str) or not result.strip():
+            raise GroupError("BAD_REQUEST", "result must be nonempty")
+        # The group channel renders Markdown only: degrade any A2UI payload to
+        # a bounded text summary before the result is stored or published.
+        result = format_group_message_content(result)
+        if not result.strip():
             raise GroupError("BAD_REQUEST", "result must be nonempty")
         if not isinstance(attachments, list) or any(not isinstance(item, dict) for item in attachments):
             raise GroupError("BAD_REQUEST", "attachments must be JSON objects")

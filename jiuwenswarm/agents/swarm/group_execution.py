@@ -210,6 +210,14 @@ class GroupMessageTool(GroupSendMessageTool):
             triggering_plan_id,
         )
 
+        # The group channel renders Markdown only: degrade A2UI payloads in the
+        # outgoing member message before any routing or publication.
+        content = inputs.get("content")
+        if isinstance(content, str) and content:
+            from jiuwenswarm.server.runtime.group_service import format_group_message_content
+
+            inputs = {**inputs, "content": format_group_message_content(content)}
+
         member_name = str(getattr(self.backend, "member_name", "") or "")
         message_id = await triggering_plan_id(self.backend, member_name)
         from jiuwenswarm.agents.swarm.group_turn import current_group_turn
@@ -388,9 +396,11 @@ class GroupTaskPolicyRail(DeepAgentRail):
         backend = get_team_backend(self.context)
         if backend is None or getattr(backend, "conversation_mode", None) != "group_chat":
             return
+        from jiuwenswarm.server.runtime.group_service import format_group_message_content
+
         await ordinary_reply(
             SimpleNamespace(backend=backend, context=self.context),
-            {"content": content, "organization_reply": "final_chat"},
+            {"content": format_group_message_content(content), "organization_reply": "final_chat"},
             turn.client_message_id,
             GroupSendMessageTool(backend, lambda _: "").invoke,
         )

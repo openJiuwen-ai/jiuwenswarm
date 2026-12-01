@@ -715,10 +715,18 @@ def enrich_team_spec_for_swarm(
     if group_members is not None:
         if agent_group_name:
             raise ValueError("a public group roster cannot also select a single AgentGroup")
-        from jiuwenswarm.agents.swarm.group_chat import assemble_group_members, GROUP_MEMBER_TEMPLATE
+        from jiuwenswarm.agents.swarm.group_chat import (
+            assemble_group_members,
+            GROUP_MEMBER_TEMPLATE,
+            pin_group_members_a2ui,
+        )
         from openjiuwen.harness.schema.deep_agent_spec import RailSpec
 
         assemble_group_members(spec, group_members)
+        # Group chat renders member messages as Markdown only: pin the A2UI
+        # prompt section off for every member of a group team so members never
+        # emit payloads the group channel cannot render.
+        pin_group_members_a2ui(spec)
         # Future members use the shared role without rewriting a running spec.
         teammate = spec.agents["teammate"]
         from jiuwenswarm.agents.swarm.group_execution import install_execution_policy

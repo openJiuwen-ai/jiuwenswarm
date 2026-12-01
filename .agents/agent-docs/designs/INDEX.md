@@ -18,6 +18,7 @@ generated: true
 | [agent_teams/workflow](#module-agent_teams-workflow) |
 | [docs](#module-docs) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
@@ -66,6 +67,12 @@ generated: true
 
 ## docs
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -84,6 +91,16 @@ generated: true
 | [SDD-0009](archive/SDD-0009-jiuwen-tui-swarmflow-human-session-adaptation/design.md) | jiuwen TUI 适配 SwarmFlow 三算子（human / human_session / agent_session） | shipped | @chenchunzhou | core | 2026-07-28 |
 | [SDD-0010](archive/SDD-0010-jiuwen-tui-nested-workflow-and-budget-observability/design.md) | jiuwen TUI 嵌套 Workflow 与 Budget 可观测性 | shipped | @chenchunzhou | observability | 2026-08-06 |
 | [SDD-0028](archive/SDD-0028-swarmflow-verify-fork-observability/design.md) | swarmflow verify / fork 可观测与前端呈现 | shipped | @xiajing | observability | 2026-09-29 |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
 
 <a id="module-jiuwenswarm-agents-harness-common"></a>
 
@@ -115,6 +132,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [SDD-0026](proposals/SDD-0026-trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
 
 ### 开发中 (active)
 
@@ -237,6 +255,12 @@ generated: true
 
 ## jiuwenswarm/server/runtime
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -298,6 +322,12 @@ generated: true
 <a id="module-tests"></a>
 
 ## tests
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
 
 ### 开发中 (active)
 

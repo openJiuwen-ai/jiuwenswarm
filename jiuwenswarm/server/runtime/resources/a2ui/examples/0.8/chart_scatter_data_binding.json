@@ -1,0 +1,116 @@
+[
+  {
+    "beginRendering": {
+      "surfaceId": "response-latency",
+      "root": "root"
+    }
+  },
+  {
+    "surfaceUpdate": {
+      "surfaceId": "response-latency",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "Chart": {
+              "type": "scatter",
+              "title": {
+                "literalString": "Request size vs latency"
+              },
+              "categories": {
+                "literalArray": []
+              },
+              "series": {
+                "path": "/samples/series"
+              },
+              "xAxis": {
+                "show": true,
+                "title": {
+                  "literalString": "Size (KB)"
+                }
+              },
+              "yAxis": {
+                "show": true,
+                "title": {
+                  "literalString": "Latency (ms)"
+                }
+              },
+              "height": 320
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "dataModelUpdate": {
+      "surfaceId": "response-latency",
+      "path": "/",
+      "contents": [
+        {
+          "key": "samples",
+          "valueMap": [
+            {
+              "key": "series",
+              "valueMap": [
+                {
+                  "key": "0",
+                  "valueMap": [
+                    {
+                      "key": "name",
+                      "valueString": "api"
+                    },
+                    {
+                      "key": "data",
+                      "valueMap": [
+                        {
+                          "key": "0",
+                          "valueMap": [
+                            {
+                              "key": "0",
+                              "valueNumber": 12
+                            },
+                            {
+                              "key": "1",
+                              "valueNumber": 45
+                            }
+                          ]
+                        },
+                        {
+                          "key": "1",
+                          "valueMap": [
+                            {
+                              "key": "0",
+                              "valueNumber": 48
+                            },
+                            {
+                              "key": "1",
+                              "valueNumber": 120
+                            }
+                          ]
+                        },
+                        {
+                          "key": "2",
+                          "valueMap": [
+                            {
+                              "key": "0",
+                              "valueNumber": 96
+                            },
+                            {
+                              "key": "1",
+                              "valueNumber": 260
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

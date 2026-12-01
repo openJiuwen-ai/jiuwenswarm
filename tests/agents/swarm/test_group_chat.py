@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from openjiuwen.agent_teams.schema.blueprint import LeaderSpec, TeamAgentSpec
-from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec
+from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec, RailSpec
 from jiuwenswarm.agents.swarm import group_chat as gc
 from tests.agents.swarm.agent_group_fixtures import _minimal_group
 
@@ -87,6 +87,28 @@ def test_proxy_roster_is_lazy_and_survives_serialization(tmp_path, monkeypatch):
     assert child.spawn_mode == "inprocess"
     assert not getattr(child, "enable_organization", False)
     assert "run_team" in restored.predefined_members[0].prompt
+
+
+def test_group_members_pin_a2ui_prompt_off():
+    """Every group member's response rail gets the params-sourced A2UI skip."""
+    from jiuwenswarm.agents.swarm.providers.builtin_rails import RESPONSE_PROMPT
+
+    outer = spec()
+    outer.agents["leader"].rails = [
+        RailSpec(type=RESPONSE_PROMPT, params={}),
+        RailSpec(type="swarm.other", params={"keep": 1}),
+    ]
+    outer.agents["teammate"].rails = [RailSpec(type=RESPONSE_PROMPT, params={"channel": "x"})]
+
+    gc.pin_group_members_a2ui(outer)
+
+    assert outer.agents["leader"].rails[0].params == {"skip_a2ui": True}
+    assert outer.agents["leader"].rails[1].params == {"keep": 1}
+    assert outer.agents["teammate"].rails[0].params == {"channel": "x", "skip_a2ui": True}
+    # Members without the response rail are untouched.
+    bare = spec()
+    gc.pin_group_members_a2ui(bare)
+    assert bare.agents["leader"].rails == [] or bare.agents["leader"].rails is None
 
 
 def test_invalid_roster_does_not_partially_modify_spec(tmp_path, monkeypatch):

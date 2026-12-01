@@ -96,9 +96,19 @@ def _series_map(series: list[tuple[str, list[float]]]) -> dict:
     }
 
 
-@pytest.mark.parametrize("chart_type", ["line", "bar", "column"])
-def test_chart_accepts_all_three_types(chart_type):
+@pytest.mark.parametrize("chart_type", ["line", "bar", "column", "pie", "area"])
+def test_chart_accepts_category_chart_types(chart_type):
     _expect_valid(_base_chart(type=chart_type))
+
+
+def test_chart_accepts_scatter_type():
+    _expect_valid(
+        _base_chart(
+            type="scatter",
+            categories={"literalArray": []},
+            series={"literalArray": [{"name": "S", "data": [[1, 2], [3, 4]]}]},
+        )
+    )
 
 
 def test_chart_accepts_literal_multi_series_with_full_options():
@@ -148,6 +158,43 @@ def test_chart_accepts_path_bindings_resolving_value_map_arrays():
             categories={"path": "/chart/categories"},
             series={"path": "/chart/series"},
             xAxis={"title": {"path": "/chart/xTitle"}},
+        ),
+        data_model=data_model,
+    )
+
+
+def test_chart_accepts_path_bound_numeric_string_and_null_points():
+    data_model = [
+        {
+            "key": "chart",
+            "valueMap": [
+                {"key": "categories", **_string_array_map(["A", "B", "C"])},
+                {
+                    "key": "series",
+                    "valueMap": [
+                        {
+                            "key": "0",
+                            "valueMap": [
+                                {"key": "name", "valueString": "S"},
+                                {
+                                    "key": "data",
+                                    "valueMap": [
+                                        {"key": "0", "valueNumber": 1},
+                                        {"key": "1", "valueString": "2.5"},
+                                        {"key": "2"},
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            ],
+        }
+    ]
+    _expect_valid(
+        _base_chart(
+            categories={"path": "/chart/categories"},
+            series={"path": "/chart/series"},
         ),
         data_model=data_model,
     )
@@ -279,7 +326,7 @@ def test_chart_rejects_missing_required_fields():
 
 
 def test_chart_rejects_unknown_type():
-    _expect_invalid(_base_chart(type="pie"), "not one of")
+    _expect_invalid(_base_chart(type="radar"), "not one of")
 
 
 def test_chart_rejects_raw_option_and_executable_fields():
@@ -456,15 +503,195 @@ def test_chart_rejects_non_finite_numbers(bad_value):
     )
 
 
-def test_chart_rejects_boolean_and_string_points():
+def test_chart_rejects_boolean_points():
     _expect_invalid(
         _base_chart(series={"literalArray": [{"name": "S", "data": [1, True, 3]}]}),
         "number",
     )
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["123", "-1.5", ".5", "1e3", "+2.5E-2", "0", "-0.0"],
+)
+def test_chart_accepts_numeric_string_points(value):
+    _expect_valid(
+        _base_chart(series={"literalArray": [{"name": "S", "data": [1, value, 3]}]})
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        " ",
+        " 42 ",
+        "1 ",
+        "1\n",
+        "0x10",
+        "0o17",
+        "1_000",
+        "1,000",
+        "Infinity",
+        "-inf",
+        "NaN",
+        "nan",
+        "１２３",
+        "123abc",
+        "5.",
+        ".",
+        "1e999",
+    ],
+)
+def test_chart_rejects_non_numeric_string_points(value):
     _expect_invalid(
-        _base_chart(series={"literalArray": [{"name": "S", "data": [1, "2", 3]}]}),
+        _base_chart(series={"literalArray": [{"name": "S", "data": [1, value, 3]}]}),
         "number",
     )
+
+
+def test_chart_rejects_overlong_numeric_string():
+    _expect_invalid(
+        _base_chart(series={"literalArray": [{"name": "S", "data": [1, "1" * 40, 3]}]}),
+        "exceeds",
+    )
+
+
+def test_chart_rejects_numeric_string_beyond_magnitude():
+    _expect_invalid(
+        _base_chart(series={"literalArray": [{"name": "S", "data": [1, "2e15", 3]}]}),
+        "magnitude",
+    )
+
+
+@pytest.mark.parametrize("chart_type", ["line", "bar", "column", "area"])
+def test_chart_accepts_null_points_for_cartesian_types(chart_type):
+    _expect_valid(
+        _base_chart(
+            type=chart_type,
+            series={"literalArray": [{"name": "S", "data": [1, None, 3]}]},
+        )
+    )
+
+
+@pytest.mark.parametrize("chart_type", ["pie", "scatter"])
+def test_chart_rejects_null_points_for_pie_and_scatter(chart_type):
+    if chart_type == "pie":
+        chart = _base_chart(
+            type="pie",
+            series={"literalArray": [{"name": "S", "data": [1, None, 3]}]},
+        )
+    else:
+        chart = _base_chart(
+            type="scatter",
+            categories={"literalArray": []},
+            series={"literalArray": [{"name": "S", "data": [[1, None]]}]},
+        )
+    _expect_invalid(chart, "number")
+
+
+def test_chart_pie_requires_at_most_one_series():
+    _expect_invalid(
+        _base_chart(
+            type="pie",
+            series={
+                "literalArray": [
+                    {"name": "A", "data": [1, 2, 3]},
+                    {"name": "B", "data": [4, 5, 6]},
+                ]
+            },
+        ),
+        "exactly one series",
+    )
+
+
+def test_chart_pie_zero_series_is_valid_empty_state():
+    _expect_valid(
+        _base_chart(type="pie", series={"literalArray": []}, categories={"literalArray": []})
+    )
+
+
+def test_chart_scatter_requires_empty_categories():
+    _expect_invalid(
+        _base_chart(
+            type="scatter",
+            series={"literalArray": [{"name": "S", "data": [[1, 2], [3, 4], [5, 6]]}]},
+        ),
+        "empty categories",
+    )
+
+
+@pytest.mark.parametrize(
+    ("point", "marker"),
+    [
+        ([1], "too short"),
+        ([1, 2, 3], "too long"),
+        ("12", "[x, y]"),
+        (5, "[x, y]"),
+        ({"x": 1, "y": 2}, "array"),
+    ],
+)
+def test_chart_scatter_rejects_malformed_points(point, marker):
+    _expect_invalid(
+        _base_chart(
+            type="scatter",
+            categories={"literalArray": []},
+            series={"literalArray": [{"name": "S", "data": [point]}]},
+        ),
+        marker,
+    )
+
+
+def test_chart_scatter_allows_independent_series_lengths():
+    _expect_valid(
+        _base_chart(
+            type="scatter",
+            categories={"literalArray": []},
+            series={
+                "literalArray": [
+                    {"name": "A", "data": [[1, 2]]},
+                    {"name": "B", "data": [[1, 2], [3, 4], [5, 6]]},
+                ]
+            },
+        )
+    )
+
+
+def test_chart_scatter_accepts_numeric_string_coordinates():
+    _expect_valid(
+        _base_chart(
+            type="scatter",
+            categories={"literalArray": []},
+            series={"literalArray": [{"name": "S", "data": [["1.5", 2], [3, "4e1"]]}]},
+        )
+    )
+
+
+@pytest.mark.parametrize("chart_type", ["bar", "column", "area"])
+def test_chart_accepts_stacked_for_supported_types(chart_type):
+    _expect_valid(_base_chart(type=chart_type, stacked=True))
+
+
+@pytest.mark.parametrize("chart_type", ["line", "pie", "scatter"])
+def test_chart_rejects_stacked_for_unsupported_types(chart_type):
+    if chart_type == "scatter":
+        chart = _base_chart(
+            type="scatter",
+            categories={"literalArray": []},
+            series={"literalArray": [{"name": "S", "data": [[1, 2]]}]},
+            stacked=True,
+        )
+    else:
+        chart = _base_chart(type=chart_type, stacked=True)
+    _expect_invalid(chart, "stacked is not supported")
+
+
+def test_chart_allows_explicit_stacked_false_on_any_type():
+    _expect_valid(_base_chart(type="pie", stacked=False))
+
+
+def test_chart_rejects_non_boolean_stacked():
+    _expect_invalid(_base_chart(stacked="yes"), "boolean")
 
 
 def test_chart_accepts_values_at_magnitude_boundary():

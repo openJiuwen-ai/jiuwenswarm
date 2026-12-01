@@ -2,13 +2,13 @@
   "components": {
     "Chart": {
       "type": "object",
-      "description": "A declarative cartesian chart for visualizing numeric series over shared categories. Use 'line' for trends, 'bar' for horizontal bar comparison, and 'column' for vertical column comparison. Supports multiple series, an optional title, axis configuration, a legend, and a fixed pixel height. Data may be provided inline (literalArray) or bound to the data model (path). Raw charting-library options, HTML, JavaScript, functions, executable formatters, and remote scripts are NOT allowed. Limits: at most 8 series, 2000 categories, 2000 points per series, and 10000 points in total. A non-empty series must contain exactly one data point per category, and series names must be non-empty and unique. Empty categories together with empty series is a valid empty state.",
+      "description": "A declarative chart for visualizing numeric series. Use 'line' for trends, 'area' for filled trends, 'bar' for horizontal bar comparison, 'column' for vertical column comparison, 'pie' for proportions of a whole, and 'scatter' for x/y point distributions. Supports multiple series (pie requires exactly one), an optional title, axis configuration, a legend, and a fixed pixel height. Data may be provided inline (literalArray) or bound to the data model (path). Raw charting-library options, HTML, JavaScript, functions, executable formatters, and remote scripts are NOT allowed. Limits: at most 8 series (exactly 1 for pie), 2000 categories, 2000 points per series, and 10000 points in total. For line/bar/column/pie/area a series must contain exactly one data point per category, and series names must be non-empty and unique. Points may be finite numbers or decimal numeric strings; null points (rendered as gaps) are allowed only for line/bar/column/area. Scatter points are two-element [x, y] arrays and scatter requires empty categories. Empty categories together with empty series is a valid empty state.",
       "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string",
-          "description": "The chart type: 'line' renders a line chart, 'bar' renders horizontal bars, and 'column' renders vertical columns.",
-          "enum": ["line", "bar", "column"]
+          "description": "The chart type: 'line' renders a line chart, 'area' renders a filled line chart, 'bar' renders horizontal bars, 'column' renders vertical columns, 'pie' renders a proportion chart (exactly one series, one point per category), and 'scatter' renders x/y point pairs (requires empty categories).",
+          "enum": ["line", "bar", "column", "pie", "scatter", "area"]
         },
         "title": {
           "type": "object",
@@ -26,7 +26,7 @@
         },
         "categories": {
           "type": "object",
-          "description": "The shared category labels (at most 2000 entries, each at most 128 characters). Either a literal string array or a reference to a string array in the data model ('path', e.g., '/chart/categories').",
+          "description": "The shared category labels (at most 2000 entries, each at most 128 characters). Either a literal string array or a reference to a string array in the data model ('path', e.g., '/chart/categories'). For pie these are the slice labels; for scatter this must resolve to an empty array.",
           "additionalProperties": false,
           "properties": {
             "literalArray": {
@@ -44,7 +44,7 @@
         },
         "series": {
           "type": "object",
-          "description": "The numeric series to render (at most 8 series). Each series has a non-empty unique 'name' (at most 128 characters) and a 'data' array of finite numbers (at most 2000 points) whose length must equal the number of categories. Either a literal array or a reference to an array of the same shape in the data model ('path', e.g., '/chart/series').",
+          "description": "The numeric series to render (at most 8 series; exactly 1 for pie). Each series has a non-empty unique 'name' (at most 128 characters) and a 'data' array (at most 2000 points). For line/bar/column/pie/area, 'data' has exactly one point per category; each point is a finite number, a decimal numeric string (e.g., \"123\", \"-1.5\", \"1e3\"), or null (a gap, not allowed for pie). For scatter, each point is a two-element [x, y] array of finite numbers or numeric strings (null not allowed) and series lengths are independent. Either a literal array or a reference to an array of the same shape in the data model ('path', e.g., '/chart/series').",
           "additionalProperties": false,
           "properties": {
             "literalArray": {
@@ -63,7 +63,34 @@
                     "type": "array",
                     "maxItems": 2000,
                     "items": {
-                      "type": "number"
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[+-]?([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
+                        },
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^[+-]?([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
+                              }
+                            ]
+                          }
+                        }
+                      ]
                     }
                   }
                 },
@@ -77,7 +104,7 @@
         },
         "xAxis": {
           "type": "object",
-          "description": "Optional x-axis configuration. 'show' toggles axis visibility; 'title' is an optional axis title (at most 128 characters) as a literal string or data-model path.",
+          "description": "Optional x-axis configuration (ignored for pie). 'show' toggles axis visibility; 'title' is an optional axis title (at most 128 characters) as a literal string or data-model path.",
           "additionalProperties": false,
           "properties": {
             "show": {
@@ -100,7 +127,7 @@
         },
         "yAxis": {
           "type": "object",
-          "description": "Optional y-axis configuration. 'show' toggles axis visibility; 'title' is an optional axis title (at most 128 characters) as a literal string or data-model path.",
+          "description": "Optional y-axis configuration (ignored for pie). 'show' toggles axis visibility; 'title' is an optional axis title (at most 128 characters) as a literal string or data-model path.",
           "additionalProperties": false,
           "properties": {
             "show": {
@@ -120,6 +147,11 @@
               }
             }
           }
+        },
+        "stacked": {
+          "type": "boolean",
+          "description": "Optional. When true, series of a 'bar', 'column', or 'area' chart are stacked instead of grouped. Not supported for 'line', 'pie', or 'scatter'. Defaults to false.",
+          "default": false
         },
         "legend": {
           "description": "Optional legend configuration. Either a boolean toggling legend visibility, or an object with optional 'show' (boolean) and 'position' ('top' or 'bottom'). Defaults to a visible legend at the top.",

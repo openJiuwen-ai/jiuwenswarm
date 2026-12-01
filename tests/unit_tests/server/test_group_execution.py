@@ -215,6 +215,68 @@ async def test_agent_can_start_work_and_submit_only_final_artifacts(service):
     assert backend.append_group_message.await_args.kwargs["attachments"] == [{"name": "report.md"}]
 
 
+A2UI_RESULT = (
+    'Here is the chart:\n<a2ui-json>\n[{"beginRendering": {"surfaceId": "s", "root": "root"}}, '
+    '{"surfaceUpdate": {"surfaceId": "s", "components": [{"id": "root", "component": {"Chart": '
+    '{"type": "pie", "title": {"literalString": "Share"}, "categories": {"literalArray": ["A", "B"]}, '
+    '"series": {"literalArray": [{"name": "S", "data": [60, 40]}]}}}}]}}]\n</a2ui-json>'
+)
+
+
+def test_format_group_message_content_degrades_a2ui_and_stays_idempotent():
+    """The Markdown-only group channel never receives raw A2UI payloads."""
+    formatted = gs.format_group_message_content(A2UI_RESULT)
+    assert "<a2ui-json>" not in formatted
+    assert "Chart (pie): Share" in formatted
+    assert formatted.startswith("Here is the chart:")
+    assert gs.format_group_message_content(formatted) == formatted
+    assert gs.format_group_message_content("plain text") == "plain text"
+    assert gs.format_group_message_content(None) is None
+
+
+@pytest.mark.asyncio
+async def test_execution_result_degrades_a2ui_payloads_before_publication(service):
+    """Stored results, conflict comparison and the posted message share one text."""
+    group = await make_group(service)
+    store = ge.GroupExecutions(group["group_id"])
+    key = (await store.create(["advisor"], "Report", "one"))[0]["execution_id"]
+    await store.begin_task(key, "advisor")
+    backend = SimpleNamespace(
+        member_name="advisor",
+        append_group_message=AsyncMock(return_value=SimpleNamespace(message=SimpleNamespace(message_id="m1"))),
+    )
+    record = await store.finish(key, backend, A2UI_RESULT, [])
+    posted = backend.append_group_message.await_args.args[1]
+    assert "<a2ui-json>" not in posted
+    assert "Chart (pie): Share" in posted
+    assert record["result"] == posted
+    # A retry with the original payload matches the stored degraded result.
+    retry = await store.finish(key, backend, A2UI_RESULT, [])
+    assert retry["message_id"] == "m1"
+    assert backend.append_group_message.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_group_message_tool_degrades_a2ui_content_before_publication(service):
+    from jiuwenswarm.agents.swarm.group_execution import GroupTaskTool, GroupMessageTool
+
+    group = await make_group(service)
+    backend = SimpleNamespace(
+        member_name="advisor",
+        append_group_message=AsyncMock(return_value=SimpleNamespace(message=SimpleNamespace(message_id="result"))),
+    )
+    context = SimpleNamespace(session_id=group["group_id"])
+    started = await GroupTaskTool(backend, context).invoke({"run_id": "one", "task": "Report"})
+    result = await GroupMessageTool(backend, context, "Post").invoke({
+        "execution_id": started.data["execution_id"], "content": A2UI_RESULT,
+    })
+    assert result.success and result.data["status"] == "completed"
+    posted = backend.append_group_message.await_args.args[1]
+    assert "<a2ui-json>" not in posted
+    assert "Chart (pie): Share" in posted
+
+
+
 @pytest.mark.asyncio
 async def test_core_task_events_without_status_use_factual_event_type(service):
     group = await make_group(service, kind="agent_group")

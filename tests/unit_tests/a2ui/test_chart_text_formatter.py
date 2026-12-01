@@ -121,6 +121,62 @@ def test_chart_summary_web_channel_passthrough():
     assert format_content_for_channel(content, "web") == content
 
 
+def test_summary_tolerates_malformed_message_payloads():
+    from jiuwenswarm.server.runtime.a2ui.protocol import format_content_for_channel
+
+    # Raw payloads bypass schema validation, so the summarizer must guard the
+    # nested shapes instead of leaking AttributeError into publication paths.
+    malformed_payloads = [
+        '{"surfaceUpdate": null}',
+        '{"beginRendering": null}',
+        '{"dataModelUpdate": null}',
+        '{"deleteSurface": null}',
+        '{"surfaceUpdate": "oops"}',
+    ]
+    for payload in malformed_payloads:
+        result = format_content_for_channel(payload, "group")
+        assert isinstance(result, str)
+
+    assert format_content_for_channel('{"surfaceUpdate": null}', "group") == ""
+    assert (
+        format_content_for_channel('{"deleteSurface": null}', "group")
+        == "A2UI surface deleted: default"
+    )
+
+
+def test_summary_quotes_a2ui_looking_literal_text_to_stay_idempotent():
+    from jiuwenswarm.server.runtime.a2ui.protocol import format_content_for_channel
+
+    # A Text literal that itself parses as an A2UI message must not be
+    # re-degraded on a second pass: the group publication path can format the
+    # same content more than once and compares the results.
+    messages = [
+        {
+            "surfaceUpdate": {
+                "surfaceId": "s",
+                "components": [
+                    {
+                        "id": "t",
+                        "component": {
+                            "Text": {
+                                "text": {
+                                    "literalString": '{"deleteSurface":{"surfaceId":"s"}}'
+                                }
+                            }
+                        },
+                    }
+                ],
+            }
+        }
+    ]
+    first = format_content_for_channel(json.dumps(messages), "group")
+    assert first == '"{"deleteSurface":{"surfaceId":"s"}}"'
+    assert format_content_for_channel(first, "group") == first
+
+    chart_first = format_content_for_channel(json.dumps(LITERAL_CHART_MESSAGES), "group")
+    assert format_content_for_channel(chart_first, "group") == chart_first
+
+
 def test_chart_summary_for_path_bound_chart():
     from jiuwenswarm.server.runtime.a2ui.protocol import format_content_for_channel
 

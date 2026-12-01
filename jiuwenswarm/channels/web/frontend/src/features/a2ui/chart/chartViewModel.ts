@@ -39,7 +39,23 @@ type TextResolution =
   | { ok: true; text: string }
   | { ok: false };
 
-const CHART_TYPES: readonly A2UIChartType[] = ['line', 'bar', 'column'];
+const CHART_TYPES: readonly A2UIChartType[] = ['line', 'bar', 'column', 'pie', 'scatter', 'area'];
+
+/** Types whose points may be null: a gap in a line/area, a missing bar/column. */
+const CHART_NULLABLE_TYPES: ReadonlySet<A2UIChartType> = new Set(['line', 'bar', 'column', 'area']);
+
+/** Types that support the stacked modifier. */
+const CHART_STACKED_TYPES: ReadonlySet<A2UIChartType> = new Set(['bar', 'column', 'area']);
+
+/**
+ * Decimal numeric strings accepted as points, identical to the backend
+ * validator. Deliberately uses [0-9] instead of \d: Python's re module
+ * matches full-width digits with \d while JavaScript does not, and the two
+ * sides must agree on the exact same inputs.
+ */
+const NUMERIC_STRING_PATTERN = /^[+-]?([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const MAX_NUMERIC_STRING_LENGTH = 32;
+
 const CHART_ALLOWED_PROPERTIES = new Set([
   'type',
   'title',
@@ -48,6 +64,7 @@ const CHART_ALLOWED_PROPERTIES = new Set([
   'xAxis',
   'yAxis',
   'legend',
+  'stacked',
   'height',
 ]);
 
@@ -203,9 +220,39 @@ function containerExceedsLimit(value: unknown, limit: number): boolean {
   return false;
 }
 
+type NumberPointResolution = { ok: true; value: number | null } | { ok: false };
+
+/**
+ * Normalizes a single category-chart point. Accepted inputs: finite numbers
+ * within the absolute-value limit, decimal numeric strings (same pattern and
+ * limits as the backend validator) and, for nullable types, null. Booleans,
+ * non-finite values and non-conforming strings are rejected, never coerced.
+ */
+function normalizeNumberPoint(item: unknown, allowNull: boolean): NumberPointResolution {
+  if (item === null) {
+    return allowNull ? { ok: true, value: null } : { ok: false };
+  }
+  let value = item;
+  if (typeof item === 'string') {
+    if (item.length > MAX_NUMERIC_STRING_LENGTH || !NUMERIC_STRING_PATTERN.test(item)) {
+      return { ok: false };
+    }
+    value = Number(item);
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Math.abs(value) > A2UI_CHART_LIMITS.maxAbsValue
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
 function normalizeSeriesData(
   value: unknown,
-): { ok: true; data: number[] } | { ok: false; reason: A2UIChartErrorCode } {
+  type: A2UIChartType,
+): { ok: true; data: Array<number | null> | Array<[number, number]> } | { ok: false; reason: A2UIChartErrorCode } {
   if (containerExceedsLimit(value, A2UI_CHART_LIMITS.maxPointsPerSeries)) {
     return { ok: false, reason: 'too-many-points-per-series' };
   }
@@ -216,13 +263,32 @@ function normalizeSeriesData(
   if (items.length > A2UI_CHART_LIMITS.maxPointsPerSeries) {
     return { ok: false, reason: 'too-many-points-per-series' };
   }
-  const data: number[] = [];
+  if (type === 'scatter') {
+    const data: Array<[number, number]> = [];
+    for (const item of items) {
+      // Scatter points are two-element [x, y] pairs; a pair itself may arrive
+      // as a valueMap-encoded container, so it is normalized like any array.
+      const pair = normalizeChartArray(item);
+      if (pair === null || pair.length !== 2) {
+        return { ok: false, reason: 'invalid-series-data' };
+      }
+      const x = normalizeNumberPoint(pair[0], false);
+      const y = normalizeNumberPoint(pair[1], false);
+      if (!x.ok || !y.ok || x.value === null || y.value === null) {
+        return { ok: false, reason: 'invalid-series-data' };
+      }
+      data.push([x.value, y.value]);
+    }
+    return { ok: true, data };
+  }
+  const allowNull = CHART_NULLABLE_TYPES.has(type);
+  const data: Array<number | null> = [];
   for (const item of items) {
-    // Booleans and non-finite numbers are rejected, never coerced.
-    if (typeof item !== 'number' || !Number.isFinite(item) || Math.abs(item) > A2UI_CHART_LIMITS.maxAbsValue) {
+    const point = normalizeNumberPoint(item, allowNull);
+    if (!point.ok) {
       return { ok: false, reason: 'invalid-series-data' };
     }
-    data.push(item);
+    data.push(point.value);
   }
   return { ok: true, data };
 }
@@ -239,6 +305,7 @@ function recordEntries(value: unknown): Array<[string, unknown]> | null {
 
 function normalizeSeriesItem(
   value: unknown,
+  type: A2UIChartType,
 ): { ok: true; series: A2UIChartSeries } | { ok: false; reason: A2UIChartErrorCode } {
   const entries = recordEntries(value);
   if (entries === null) {
@@ -266,11 +333,11 @@ function normalizeSeriesItem(
   if (name === null) {
     return { ok: false, reason: 'invalid-series-name' };
   }
-  const data = normalizeSeriesData(dataValue);
+  const data = normalizeSeriesData(dataValue, type);
   if (!data.ok) {
     return { ok: false, reason: data.reason };
   }
-  return { ok: true, series: { name, data: data.data } };
+  return { ok: true, series: { name, data: data.data } as A2UIChartSeries };
 }
 
 function normalizeAxis(
@@ -353,6 +420,22 @@ function normalizeHeight(value: unknown): { ok: true; height: number } | { ok: f
   return { ok: true, height: value };
 }
 
+function normalizeStacked(
+  value: unknown,
+  type: A2UIChartType,
+): { ok: true; stacked: boolean } | { ok: false; reason: A2UIChartErrorCode } {
+  if (value === undefined) {
+    return { ok: true, stacked: false };
+  }
+  if (typeof value !== 'boolean') {
+    return { ok: false, reason: 'invalid-stacked' };
+  }
+  if (value && !CHART_STACKED_TYPES.has(type)) {
+    return { ok: false, reason: 'unsupported-stacked' };
+  }
+  return { ok: true, stacked: value };
+}
+
 function signatureOf(viewModel: A2UIChartViewModel): string {
   return JSON.stringify(viewModel);
 }
@@ -407,6 +490,10 @@ export function buildChartViewModel(
     }
     categories.push(category);
   }
+  // Scatter series carry their own [x, y] pairs; categories must be empty.
+  if (type === 'scatter' && categories.length > 0) {
+    return failure('scatter-categories-not-empty');
+  }
 
   if (properties.series === undefined || properties.series === null) {
     return failure('missing-series');
@@ -418,11 +505,16 @@ export function buildChartViewModel(
   if (seriesBinding.items.length > A2UI_CHART_LIMITS.maxSeries) {
     return failure('too-many-series');
   }
+  // Pie renders proportions of a whole: exactly one series, with zero series
+  // remaining the legal empty state.
+  if (type === 'pie' && seriesBinding.items.length > 1) {
+    return failure('invalid-pie-series');
+  }
   const seriesList: A2UIChartSeries[] = [];
   const seenNames = new Set<string>();
   let totalPoints = 0;
   for (const item of seriesBinding.items) {
-    const normalized = normalizeSeriesItem(item);
+    const normalized = normalizeSeriesItem(item, type);
     if (!normalized.ok) {
       return failure(normalized.reason);
     }
@@ -435,7 +527,7 @@ export function buildChartViewModel(
     if (totalPoints > A2UI_CHART_LIMITS.maxTotalPoints) {
       return failure('too-many-points-total');
     }
-    if (series.data.length !== categories.length) {
+    if (type !== 'scatter' && series.data.length !== categories.length) {
       return failure('length-mismatch');
     }
     seriesList.push(series);
@@ -455,6 +547,11 @@ export function buildChartViewModel(
     return failure('invalid-legend');
   }
 
+  const stacked = normalizeStacked(properties.stacked, type);
+  if (!stacked.ok) {
+    return failure(stacked.reason);
+  }
+
   const height = normalizeHeight(properties.height);
   if (!height.ok) {
     return failure('invalid-height');
@@ -465,6 +562,7 @@ export function buildChartViewModel(
     title,
     categories,
     series: seriesList,
+    stacked: stacked.stacked,
     xAxis: xAxis.axis,
     yAxis: yAxis.axis,
     legend: legend.legend,
@@ -472,11 +570,11 @@ export function buildChartViewModel(
   };
   const signature = signatureOf(viewModel);
 
-  // A chart with no plottable points is the legal empty state: zero series
-  // (Array.prototype.every on an empty list is true) or all-empty series data.
-  // Non-empty categories alone must not load the runtime to draw bare axes.
-  const isEmpty = seriesList.every((item) => item.data.length === 0);
-  return isEmpty
-    ? { kind: 'empty', viewModel, signature }
-    : { kind: 'ready', viewModel, signature };
+  // A chart with no plottable points is the legal empty state: zero series,
+  // all-empty series data, or every point being a null gap. Non-empty
+  // categories alone must not load the runtime to draw bare axes.
+  const hasPlottablePoint = seriesList.some((item) => item.data.some((point) => point !== null));
+  return hasPlottablePoint
+    ? { kind: 'ready', viewModel, signature }
+    : { kind: 'empty', viewModel, signature };
 }

@@ -22,6 +22,7 @@ generated: true
 | [docs](#module-docs) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/code/rails/heartbeat](#module-jiuwenswarm-agents-harness-code-rails-heartbeat) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -133,8 +134,10 @@ generated: true
 |---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) | D | NPC 主从会话与按需搜索工具 | kdgmpw | — |
 | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) | D | A2UI 声明式 Chart Catalog 设计方案 | liaoqiwang | — |
+| [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | D | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | liaoqiwang | — |
 | [F_20261104_1225_npc-team-member-sessions](features/F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261127_1926_a2ui-chart-catalog](features/F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](features/F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -159,6 +162,15 @@ generated: true
 | [B_20261030_2020_pause-refires-consumed-popups](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261030_2020_pause-refires-consumed-popups.md) | B | 暂停/取消后已消费的 human 弹窗被重放层重投 | xiajing | 无独立 D：重放层过滤由主干既有机制承载，本修复补触发层清场与消费层去重两段。 |
 | [B_20261031_0946_ttse-codecheck-boundaries](bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md) | B | TTSE 相关 CodeCheck 受保护访问与关闭条件复杂度修复 | xinyang_bali | 无独立 D：按用户提供的 20 项 CodeCheck 清单修复实现边界，沿用当前 TTSE 通用运行契约，无独立 D。 |
 | [B_20261031_1053_atomgit-review](bugfix/jiuwenswarm/server/B_20261031_1053_atomgit-review.md) | B | PR 9317 AtomGit 取消、补丁兼容与注销恢复修复 | xinyang_bali | 无独立 D：根据机器人检视修复现有资源生命周期和可选补丁边界，不引入独立方案。 |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | D | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | liaoqiwang | — |
+| [F_20261130_1722_a2ui-chart-phase2](features/F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -347,6 +359,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) | D | A2UI 声明式 Chart Catalog 设计方案 | liaoqiwang | — |
+| [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | D | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | liaoqiwang | — |
 | [SDD-0026](designs/proposals/SDD-0026-trajectory-observability-web-ui/design.md) | D | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | @alan_cheng | — |
 | [F_20261029_1757_mcp-app-agent-stack-refresh](features/F_20261029_1757_mcp-app-agent-stack-refresh.md) | F | MCP App 到 Agent 的 stacked PR 更新 | LI Jinyang | 无独立 D：本次迁移已有 follow-up 实现，不新建方案；需求依据为主仓库 issue 4944 和原 MR !1。 |
 | [F_20261103_1106_app-market-containers-and-editing](features/app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
@@ -356,6 +369,7 @@ generated: true
 | [F_20261117_1752_colleague-swarmchat](features/F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
 | [F_20261119_1039_app-hub](features/F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
 | [F_20261127_1926_a2ui-chart-catalog](features/F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](features/F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
 | [B_20261105_0941_app-stop-graceful-and-page-close](bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md) | B | 应用市场停止强杀跳过应用清理与页面关闭无感知 | kdgmpw | 无独立 D：修复依据既有契约（app-builder SKILL.md 的"应用负责优雅退出和会话清理、市场只终止进程"与扩展 README 的运行描述），无独立 D；新增契约已固化为 specs/jiuwenswarm/extensions/app_market/S_02_app-market-stop-and-page-lifecycle.md。 |
@@ -643,10 +657,12 @@ generated: true
 |---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) | D | NPC 主从会话与按需搜索工具 | kdgmpw | — |
 | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) | D | A2UI 声明式 Chart Catalog 设计方案 | liaoqiwang | — |
+| [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | D | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | liaoqiwang | — |
 | [F_20261104_1225_npc-team-member-sessions](features/F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261110_1438_opencode-go-provider](features/F_20261110_1438_opencode-go-provider.md) | F | 新增 opencode-go 模型供应商 | wang_njust_608 | 无独立 D：需求与方案由本地 Spec Kit 资产 specs/001-opencode-go-provider/ 承载（spec/plan/tasks，仅本地保留、不入库），未另建 .agents/agent-docs 下的 D 编号；上游供应商预设归 agent-gateway 仓。 |
 | [F_20261117_1752_colleague-swarmchat](features/F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
 | [F_20261127_1926_a2ui-chart-catalog](features/F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](features/F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 | [B_20261110_1849_group-lock-cancellation](bugfix/jiuwenswarm/server/runtime/B_20261110_1849_group-lock-cancellation.md) | B | 群任务取消期间等待文件锁清理完成 | ShowHsiang | 无独立 D：修复现有群锁的取消清理契约，不新增管理器或调整任务并发策略。 |
 | [B_20261116_1701_my-plugin-installed-only](bugfix/jiuwenswarm/server/runtime/B_20261116_1701_my-plugin-installed-only.md) | B | 未安装插件草稿混入我的扩展并显示安装按钮 | lizhiyuan | 无独立 D：用户在本次对话明确确认插件列表归属及按钮策略，属于现有市场行为的小范围修复，无独立设计文档。 |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
@@ -764,8 +780,10 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) | D | A2UI 声明式 Chart Catalog 设计方案 | liaoqiwang | — |
+| [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | D | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | liaoqiwang | — |
 | [F_20261113_1040_del-ut-slim](features/F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
 | [F_20261127_1926_a2ui-chart-catalog](features/F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](features/F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-tests-fixtures-ttse_plugin"></a>
 

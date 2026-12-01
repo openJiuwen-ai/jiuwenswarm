@@ -3,16 +3,26 @@
 /**
  * Local protocol types for the declarative A2UI Chart component.
  *
- * These types describe the project Chart contract (line / bar / column)
- * independently of the A2UI SDK component union, which does not include Chart.
+ * These types describe the project Chart contract (line / bar / column / pie /
+ * scatter / area) independently of the A2UI SDK component union, which does
+ * not include Chart.
  */
 
-export type A2UIChartType = 'line' | 'bar' | 'column';
+export type A2UIChartType = 'line' | 'bar' | 'column' | 'pie' | 'scatter' | 'area';
 
-export interface A2UIChartSeries {
+/** Series of a category chart: one number-or-null point per category. */
+export interface A2UIChartCategorySeries {
   name: string;
-  data: number[];
+  data: Array<number | null>;
 }
+
+/** Series of a scatter chart: independent [x, y] point pairs. */
+export interface A2UIChartScatterSeries {
+  name: string;
+  data: Array<[number, number]>;
+}
+
+export type A2UIChartSeries = A2UIChartCategorySeries | A2UIChartScatterSeries;
 
 export interface A2UIChartAxis {
   show: boolean;
@@ -36,6 +46,7 @@ export interface A2UIChartViewModel {
   title: string | null;
   categories: string[];
   series: A2UIChartSeries[];
+  stacked: boolean;
   xAxis: A2UIChartAxis;
   yAxis: A2UIChartAxis;
   legend: A2UIChartLegend;
@@ -48,10 +59,12 @@ export type A2UIChartErrorCode =
   | 'invalid-title'
   | 'missing-categories'
   | 'invalid-categories'
+  | 'scatter-categories-not-empty'
   | 'too-many-categories'
   | 'missing-series'
   | 'invalid-series'
   | 'too-many-series'
+  | 'invalid-pie-series'
   | 'invalid-series-name'
   | 'duplicate-series-name'
   | 'invalid-series-data'
@@ -60,6 +73,8 @@ export type A2UIChartErrorCode =
   | 'length-mismatch'
   | 'invalid-axis'
   | 'invalid-legend'
+  | 'invalid-stacked'
+  | 'unsupported-stacked'
   | 'invalid-height';
 
 export type A2UIChartViewModelResult =

@@ -424,6 +424,42 @@ async def test_response_prompt_rail_does_not_infer_channel_from_tui_session_pref
 
 
 @pytest.mark.asyncio
+async def test_response_prompt_rail_construction_skip_pins_a2ui_off(monkeypatch):
+    """Group members pin A2UI off at rail construction regardless of channel."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.a2ui.config.get_current_a2ui_config",
+        lambda: A2UIConfig(enabled=True),
+    )
+    rail = ResponsePromptRail()
+    rail.set_channel("web")
+    rail.set_skip_a2ui(True)
+    rail.system_prompt_builder = _FakePromptBuilder()
+
+    await rail.before_model_call(SimpleNamespace(inputs={"channel": "web"}))
+
+    assert {"input", "output"} <= rail.system_prompt_builder.sections.keys()
+    assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
+
+
+def test_response_prompt_rail_builder_reads_skip_a2ui_param():
+    """The harness-element factory wires the params-sourced skip flag."""
+    from jiuwenswarm.agents.swarm.providers.builtin_rails import _build_response_prompt_rail
+
+    context = SimpleNamespace(channel="web")
+    pinned = _build_response_prompt_rail({"skip_a2ui": True}, context)
+    assert isinstance(pinned, ResponsePromptRail)
+    assert pinned._skip_a2ui is True
+    assert pinned._runtime_channel == "web"
+
+    default = _build_response_prompt_rail({}, context)
+    assert default._skip_a2ui is False
+
+    # Pydantic coerces common truthy strings for bool fields.
+    truthy_string = _build_response_prompt_rail({"skip_a2ui": "true"}, context)
+    assert truthy_string._skip_a2ui is True
+
+
+@pytest.mark.asyncio
 async def test_response_prompt_rail_reads_skip_flag_from_run_context(monkeypatch):
     """A repair retry keeps its request-scoped A2UI opt-out after normalization."""
     monkeypatch.setattr(

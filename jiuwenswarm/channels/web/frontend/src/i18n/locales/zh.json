@@ -140,9 +140,15 @@
       "kindLine": "折线图",
       "kindBar": "条形图",
       "kindColumn": "柱状图",
+      "kindPie": "饼图",
+      "kindScatter": "散点图",
+      "kindArea": "面积图",
       "ariaSummary": "{{kind}}，共 {{seriesCount}} 个系列、{{pointCount}} 个数据点",
       "ariaSummaryWithTitle": "{{kind}}“{{title}}”，共 {{seriesCount}} 个系列、{{pointCount}} 个数据点",
       "summaryCategory": "分类",
+      "summarySeries": "系列",
+      "summaryX": "X",
+      "summaryY": "Y",
       "summaryTruncated": "仅显示前 {{count}} 行数据"
     }
   },

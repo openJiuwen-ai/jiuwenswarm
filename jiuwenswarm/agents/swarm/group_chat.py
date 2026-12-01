@@ -56,6 +56,21 @@ PRIVATE_TASK_POLICY = "swarm.group_private_task_policy"
 BEGIN_TEAM_TASK = "swarm.group_begin_team_task"
 
 
+def pin_group_members_a2ui(spec) -> None:
+    """Pin the A2UI prompt section off for every member of a group team.
+
+    The group channel renders member messages as Markdown only, so members
+    must never receive the A2UI prompt section; publication points degrade any
+    residual payload to a bounded text summary.
+    """
+    from jiuwenswarm.agents.swarm.registry import RESPONSE_PROMPT
+
+    for member_spec in spec.agents.values():
+        for rail in member_spec.rails or []:
+            if rail.type == RESPONSE_PROMPT:
+                rail.params = {**(rail.params or {}), "skip_a2ui": True}
+
+
 def resolve_group_members(session_id: str, requested, *, is_first_request: bool):
     """Restore the saved roster; chat messages cannot silently replace it."""
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
@@ -1224,9 +1239,11 @@ class RunTeam(_GroupTool):
                 "result": state["result"], "posted_to_group": True,
             })
         # Stable client ID repairs a crash between result storage and publication.
+        from jiuwenswarm.server.runtime.group_service import format_group_message_content
+
         posted = await self.backend.append_group_message(
             self.backend.member_name,
-            state["result"],
+            format_group_message_content(state["result"]),
             client_message_id=f"expert-result-{key}",
             mentions=[],
         )

@@ -60,31 +60,38 @@ Legacy `JIUWENCLAW_A2UI_*` environment variables are not supported after this PR
 
 The A2UI 0.8 project Catalog adds `Chart` on top of the Basic components for structured data workflows such as sales trends, task statistics, resource monitoring, and product comparisons. A Chart remains a component inside `surfaceUpdate`; it does not add a top-level message, HTTP/WebSocket API, or client event.
 
-The first version supports:
+Supported chart types:
 
 - `line`: line charts;
 - `bar`: horizontal bar charts;
-- `column`: vertical column charts.
+- `column`: vertical column charts;
+- `pie`: pie charts (proportions of a whole, exactly one series);
+- `scatter`: scatter plots (x/y point distributions);
+- `area`: area charts (filled lines).
+
+`bar`, `column`, and `area` also accept the top-level `stacked: true` modifier.
 
 ### Fields and Limits
 
 | Field | Contract |
 | --- | --- |
-| `type` | Required: `line`, `bar`, or `column` |
+| `type` | Required: `line`, `bar`, `column`, `pie`, `scatter`, or `area` |
 | `title` | Optional `{ "literalString": "..." }` or `{ "path": "/report/title" }` |
-| `categories` | Required `{ "literalArray": ["..."] }` or `{ "path": "/report/categories" }` |
-| `series` | Required `{ "literalArray": [{ "name": "...", "data": [1, 2] }] }` or `{ "path": "/report/series" }` |
-| `xAxis` / `yAxis` | Optional objects supporting only `show: boolean` and a literal/path `title` |
+| `categories` | Required `{ "literalArray": ["..."] }` or `{ "path": "/report/categories" }`; must be an empty array for scatter |
+| `series` | Required `{ "literalArray": [{ "name": "...", "data": [1, 2] }] }` or `{ "path": "/report/series" }`; pie takes exactly one series, and scatter points are `[x, y]` pairs |
+| `stacked` | Optional boolean, default false; supported only for `bar`, `column`, and `area` |
+| `xAxis` / `yAxis` | Optional objects supporting only `show: boolean` and a literal/path `title`; ignored by pie |
 | `legend` | Optional boolean or `{ "show": true, "position": "top" }`; position may also be `bottom`. Defaults to visible at the top |
 | `height` | Optional pixel height; defaults to 320 and accepts 200–640 |
 
 Both frontend and backend enforce these limits:
 
-- At most 8 series, 2000 categories, 2000 points per series, and 10000 total numeric points per chart;
+- At most 8 series (exactly 1 for pie, with 0 as a valid empty state), 2000 categories, 2000 points per series, and 10000 total numeric points per chart;
 - Titles are limited to 256 characters; categories, series names, and axis titles are limited to 128 characters;
-- Values must be finite numbers, not booleans or numeric strings, with absolute value no greater than `1e15`;
-- Series names must be non-empty and unique; every non-empty series must have exactly as many points as categories;
-- A Chart with no plottable points (empty categories, zero series, or all-empty series data) is a valid empty state. Invalid paths, missing data, length mismatches, and limit violations reject the current Chart without truncation or implicit point filling.
+- Values must be finite, not booleans, with absolute value no greater than `1e15`. Decimal numeric strings such as `"123"`, `"-1.5"`, or `"1e3"` are also accepted (full-string match, no surrounding whitespace, at most 32 characters) and normalized to numbers by the frontend;
+- Points of `line`, `bar`, `column`, and `area` may be null: lines and areas render a gap, bars and columns render a missing bar; pie and scatter reject null;
+- Series names must be non-empty and unique; except for scatter, every non-empty series must have exactly as many points as categories;
+- A Chart with no plottable points (empty categories, zero series, all-empty series data, or all-null series) is a valid empty state. Invalid paths, missing data, length mismatches, and limit violations reject the current Chart without truncation or implicit point filling.
 
 ### Literal Multi-Series Example
 
@@ -108,7 +115,32 @@ The following object can be the properties of a `Chart` component in `surfaceUpd
 }
 ```
 
-Use `bar` for a horizontal bar chart or `column` for a vertical column chart.
+Use `bar` for a horizontal bar chart, `column` for a vertical column chart, or `area` for a filled line chart (optionally with `stacked: true`).
+
+A pie chart reuses categories as slice labels with exactly one series; a scatter plot takes an empty `categories` array and `[x, y]` point pairs per series:
+
+```json
+{
+  "type": "pie",
+  "title": { "literalString": "Region share" },
+  "categories": { "literalArray": ["North", "South", "East", "West"] },
+  "series": { "literalArray": [{ "name": "Share", "data": [40, 25, 20, 15] }] }
+}
+```
+
+```json
+{
+  "type": "scatter",
+  "title": { "literalString": "Latency vs errors" },
+  "categories": { "literalArray": [] },
+  "series": {
+    "literalArray": [
+      { "name": "API", "data": [[12, 3], [20, 7], [8, 1]] },
+      { "name": "Web", "data": [[5, 2], [30, 9]] }
+    ]
+  }
+}
+```
 
 ### Data Binding and Updates
 
@@ -135,7 +167,7 @@ Long-image sharing uses the existing `data-share-image-render-state` protocol to
 
 ### Release Compatibility
 
-Chart requires coordinated releases: deploy the Web frontend with the Chart renderer first, then deploy the backend that generates Charts. Older Web versions may render unknown components as empty content. Mixed old/new frontend deployments and runtime Catalog capability negotiation are not supported in this first version. The existing A2UI toggle and non-Web channel behavior remain unchanged.
+Chart requires coordinated releases: deploy the Web frontend with the Chart renderer first, then deploy the backend that generates Charts. Older Web versions may render unknown components as empty content. Mixed old/new frontend deployments and runtime Catalog capability negotiation are not supported in this first version. The existing A2UI toggle and non-Web channel behavior remain unchanged. Group chat channels render Markdown only: group members never receive the A2UI prompt, and any A2UI payload in a member message is degraded to a bounded text summary before publication.
 
 ## Dependency Versioning
 

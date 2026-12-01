@@ -1,11 +1,25 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-import type { A2UIChartViewModel } from './types';
+import type { A2UIChartAxis, A2UIChartType, A2UIChartViewModel } from './types';
 import type { A2UIChartThemeColors } from './chartTheme';
 
 export interface BuildChartOptionFlags {
   /** Read-only or export mode: disables animation, tooltip and all series interaction. */
   disableInteraction: boolean;
+}
+
+function echartsSeriesType(type: A2UIChartType): string {
+  switch (type) {
+    case 'pie':
+      return 'pie';
+    case 'scatter':
+      return 'scatter';
+    case 'bar':
+    case 'column':
+      return 'bar';
+    default:
+      return 'line';
+  }
 }
 
 /**
@@ -20,13 +34,16 @@ export function buildChartOption(
   flags: BuildChartOptionFlags,
 ): Record<string, unknown> {
   const { disableInteraction } = flags;
-  const isHorizontalBar = viewModel.type === 'bar';
+  const type = viewModel.type;
+  const isPie = type === 'pie';
+  const isScatter = type === 'scatter';
+  const isHorizontalBar = type === 'bar';
 
-  const categoryAxis: Record<string, unknown> = {
+  const buildCategoryAxis = (axis: A2UIChartAxis): Record<string, unknown> => ({
     type: 'category',
     data: viewModel.categories,
-    show: isHorizontalBar ? viewModel.yAxis.show : viewModel.xAxis.show,
-    name: isHorizontalBar ? (viewModel.yAxis.title ?? '') : (viewModel.xAxis.title ?? ''),
+    show: axis.show,
+    name: axis.title ?? '',
     nameLocation: 'middle',
     nameGap: 30,
     axisLine: {
@@ -42,12 +59,12 @@ export function buildChartOption(
       show: true,
       lineStyle: { color: theme.axisLineColor },
     },
-  };
+  });
 
-  const valueAxis: Record<string, unknown> = {
+  const buildValueAxis = (axis: A2UIChartAxis): Record<string, unknown> => ({
     type: 'value',
-    show: isHorizontalBar ? viewModel.xAxis.show : viewModel.yAxis.show,
-    name: isHorizontalBar ? (viewModel.xAxis.title ?? '') : (viewModel.yAxis.title ?? ''),
+    show: axis.show,
+    name: axis.title ?? '',
     nameLocation: 'middle',
     nameGap: 40,
     axisLine: {
@@ -61,23 +78,38 @@ export function buildChartOption(
       show: true,
       lineStyle: { color: theme.splitLineColor },
     },
-  };
+  });
 
   const series = viewModel.series.map((item) => {
     const base: Record<string, unknown> = {
-      type: viewModel.type === 'line' ? 'line' : 'bar',
+      type: echartsSeriesType(type),
       name: item.name,
-      data: item.data,
       silent: disableInteraction,
       emphasis: disableInteraction ? { disabled: true } : { disabled: false },
     };
-    if (viewModel.type === 'line') {
+    if (isPie) {
+      // Pie slices are keyed by category labels; null points were rejected.
+      base.data = viewModel.categories.map((category, index) => ({
+        name: category,
+        value: (item.data as Array<number | null>)[index],
+      }));
+    } else {
+      base.data = item.data;
+    }
+    if (type === 'line' || type === 'area') {
       base.showSymbol = viewModel.categories.length <= 60;
       base.symbol = 'circle';
       base.symbolSize = 6;
       base.lineStyle = { width: 2 };
-    } else {
+      if (type === 'area') {
+        base.areaStyle = {};
+      }
+    } else if (type === 'bar' || type === 'column') {
       base.barMaxWidth = 32;
+    }
+    if (viewModel.stacked) {
+      // Fixed stack identifier: grouping names are not part of the contract.
+      base.stack = 'a2ui-total';
     }
     return base;
   });
@@ -105,7 +137,7 @@ export function buildChartOption(
     },
     tooltip: {
       show: !disableInteraction,
-      trigger: 'axis',
+      trigger: isPie ? 'item' : 'axis',
       // Fixed rich-text rendering; no executable formatter is ever allowed.
       renderMode: 'richText',
       triggerOn: disableInteraction ? 'none' : 'mousemove',
@@ -114,13 +146,29 @@ export function buildChartOption(
       borderColor: theme.tooltipBorderColor,
       textStyle: { color: theme.tooltipTextColor },
       axisPointer: {
-        type: viewModel.type === 'line' ? 'line' : 'shadow',
+        type: type === 'bar' || type === 'column' ? 'shadow' : 'line',
       },
     },
-    xAxis: isHorizontalBar ? valueAxis : categoryAxis,
-    yAxis: isHorizontalBar ? categoryAxis : valueAxis,
     series,
   };
+
+  if (isPie) {
+    // Pie ignores axes entirely; hidden axes are still emitted so a reused
+    // instance that previously rendered a cartesian chart cannot keep stale
+    // axes visible after a type switch.
+    option.xAxis = { show: false };
+    option.yAxis = { show: false };
+  } else if (isScatter) {
+    // Scatter plots two value dimensions; the axis titles follow the
+    // configured xAxis/yAxis as-is without orientation flipping.
+    option.xAxis = buildValueAxis(viewModel.xAxis);
+    option.yAxis = buildValueAxis(viewModel.yAxis);
+  } else {
+    const categoryAxis = buildCategoryAxis(isHorizontalBar ? viewModel.yAxis : viewModel.xAxis);
+    const valueAxis = buildValueAxis(isHorizontalBar ? viewModel.xAxis : viewModel.yAxis);
+    option.xAxis = isHorizontalBar ? valueAxis : categoryAxis;
+    option.yAxis = isHorizontalBar ? categoryAxis : valueAxis;
+  }
 
   // Always emit the title component so removing the title on a reused
   // instance cannot leave the previous one rendered.

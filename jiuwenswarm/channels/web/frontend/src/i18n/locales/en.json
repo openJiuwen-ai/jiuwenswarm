@@ -140,9 +140,15 @@
       "kindLine": "Line chart",
       "kindBar": "Bar chart",
       "kindColumn": "Column chart",
+      "kindPie": "Pie chart",
+      "kindScatter": "Scatter chart",
+      "kindArea": "Area chart",
       "ariaSummary": "{{kind}} with {{seriesCount}} series and {{pointCount}} data points",
       "ariaSummaryWithTitle": "{{kind}} \"{{title}}\" with {{seriesCount}} series and {{pointCount}} data points",
       "summaryCategory": "Category",
+      "summarySeries": "Series",
+      "summaryX": "X",
+      "summaryY": "Y",
       "summaryTruncated": "Only the first {{count}} rows are shown"
     }
   },

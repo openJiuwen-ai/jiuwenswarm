@@ -23,6 +23,12 @@ function chartKindKey(type: string): string {
       return 'a2ui.chart.kindLine';
     case 'bar':
       return 'a2ui.chart.kindBar';
+    case 'pie':
+      return 'a2ui.chart.kindPie';
+    case 'scatter':
+      return 'a2ui.chart.kindScatter';
+    case 'area':
+      return 'a2ui.chart.kindArea';
     default:
       return 'a2ui.chart.kindColumn';
   }
@@ -54,6 +60,58 @@ function ChartSummaryFallback({
   viewModel: A2UIChartViewModel;
   t: TFunction;
 }) {
+  if (viewModel.type === 'scatter') {
+    // Scatter series have independent lengths, so the summary lists one row
+    // per point instead of aligning points by category.
+    const pointRows: Array<[string, number, number]> = [];
+    for (const item of viewModel.series) {
+      for (const point of item.data) {
+        if (pointRows.length >= SUMMARY_MAX_ROWS) {
+          break;
+        }
+        const [x, y] = point as [number, number];
+        pointRows.push([item.name, x, y]);
+      }
+      if (pointRows.length >= SUMMARY_MAX_ROWS) {
+        break;
+      }
+    }
+    const totalPoints = viewModel.series.reduce((total, item) => total + item.data.length, 0);
+    return (
+      <div className="a2ui-chart__summary" data-testid="a2ui-chart-summary">
+        <p className="a2ui-chart__summary-title" data-testid="a2ui-chart-summary-title">
+          {t('a2ui.chart.renderFailed')}
+        </p>
+        {viewModel.title !== null && (
+          <p className="a2ui-chart__summary-chart-title">{viewModel.title}</p>
+        )}
+        <table className="a2ui-chart__summary-table">
+          <thead>
+            <tr>
+              <th>{t('a2ui.chart.summarySeries')}</th>
+              <th>{t('a2ui.chart.summaryX')}</th>
+              <th>{t('a2ui.chart.summaryY')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pointRows.map(([seriesName, x, y], rowIndex) => (
+              <tr key={`${seriesName}-${rowIndex}`}>
+                <td>{seriesName}</td>
+                <td>{x}</td>
+                <td>{y}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {totalPoints > SUMMARY_MAX_ROWS && (
+          <p className="a2ui-chart__summary-note">
+            {t('a2ui.chart.summaryTruncated', { count: SUMMARY_MAX_ROWS })}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   const rows = viewModel.categories.slice(0, SUMMARY_MAX_ROWS);
   const truncated = viewModel.categories.length > SUMMARY_MAX_ROWS;
   return (

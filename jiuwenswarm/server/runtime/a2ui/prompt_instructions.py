@@ -190,12 +190,12 @@ def build_a2ui_browser_workflow_instruction() -> str:
 
 def build_a2ui_autonomy_instruction(language: str = "en") -> str:
     chart_rule_en = (
-        " For numeric trends or comparisons over shared categories, prefer the "
-        "Chart component (line/bar/column) with literal data or data-model paths "
-        "instead of tables, Mermaid, or static images. Chart fields, binding "
-        "shapes, and limits are defined by the Chart schema and examples; never "
-        "emit raw charting-library options, HTML, JavaScript, or executable "
-        "formatters."
+        " For numeric trends, comparisons over shared categories, proportions "
+        "of a whole, or x/y point distributions, prefer the Chart component "
+        "with literal data or data-model paths instead of tables, Mermaid, or "
+        "static images. Chart types, fields, binding shapes, and limits are "
+        "defined by the Chart schema and examples; never emit raw "
+        "charting-library options, HTML, JavaScript, or executable formatters."
     )
     template_binding_rule_en = (
         " For repeated list/card data, use A2UI template binding correctly: "
@@ -262,9 +262,9 @@ def build_a2ui_autonomy_instruction(language: str = "en") -> str:
     )
 
     chart_rule_zh = (
-        " 展示共享分类上的数值趋势或对比时，优先使用 Chart 组件（line/bar/column），"
+        " 展示共享分类上的数值趋势或对比、整体占比或 x/y 散点分布时，优先使用 Chart 组件，"
         "用字面量数据或 data model path 提供数据，而不是表格、Mermaid 或静态图片。"
-        "Chart 的字段、绑定形状和上限以 Chart schema 和示例为准；"
+        "Chart 的类型、字段、绑定形状和上限以 Chart schema 和示例为准；"
         "不要输出原始图表库 option、HTML、JavaScript 或可执行 formatter。"
     )
     template_binding_rule_zh = (

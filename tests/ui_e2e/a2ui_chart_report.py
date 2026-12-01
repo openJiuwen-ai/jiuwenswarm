@@ -621,14 +621,151 @@ async def run_browser(report_dir: Path) -> dict[str, Any]:
                 variant = await page.locator('[data-testid="a2ui-chart"]').get_attribute("data-variant")
                 assert variant == "error", variant
                 assert await page.evaluate("1 + 1") == 2
-                return {"measurements": performance_results, "oversizedVariant": variant}
+                # Snapshot: later cases keep appending to performance_results.
+                return {"measurements": list(performance_results), "oversizedVariant": variant}
+
+            async def extended_types() -> dict[str, Any]:
+                pie = chart_props(
+                    "pie",
+                    categories=["North", "South", "East", "West"],
+                    series=[{"name": "Share", "data": [40, 25, 20, 15]}],
+                    title="Region share",
+                )
+                scatter = chart_props(
+                    "scatter",
+                    categories=[],
+                    series=[
+                        {"name": "API", "data": [[12, 3], [20, 7], [8, 1]]},
+                        {"name": "Web", "data": [[5, 2], [30, 9]]},
+                    ],
+                    title="Latency vs errors",
+                )
+                area = chart_props("area", title="Stacked visits", stacked=True)
+                content = "\n".join(
+                    tagged(surface_messages(name, props))
+                    for name, props in (("pie", pie), ("scatter", scatter), ("area", area))
+                )
+                validation = spec.validate_response(content)
+                assert validation.valid, validation.error
+                await render(page, content)
+                await wait_charts(page, 3)
+                snapshots = [await canvas_snapshot(page, index) for index in range(3)]
+                for snapshot in snapshots:
+                    assert_pixels(snapshot)
+                aria = await page.locator('[data-testid="a2ui-chart"]').evaluate_all(
+                    "nodes => nodes.map(node => node.getAttribute('aria-label'))"
+                )
+                assert any("Pie chart" in text for text in aria), aria
+                assert any("Scatter chart" in text for text in aria), aria
+                assert any("Area chart" in text for text in aria), aria
+                await page.wait_for_timeout(500)
+                image = await screenshot(page, report_dir, "extended-types.png")
+                return {
+                    "aria": aria,
+                    "pixels": [{key: value for key, value in item.items() if key != "dataUrl"} for item in snapshots],
+                    "screenshot": image,
+                }
+
+            async def gaps_and_numeric_strings() -> dict[str, Any]:
+                props = chart_props(
+                    "line",
+                    categories=["Mon", "Tue", "Wed", "Thu", "Fri"],
+                    series=[{"name": "Visits", "data": [10, None, "30", "2.5e1", 22]}],
+                    title="Gaps and numeric strings",
+                )
+                content = tagged(surface_messages("gaps", props))
+                validation = spec.validate_response(content)
+                assert validation.valid, validation.error
+                await render(page, content)
+                await wait_charts(page, 1)
+                snapshot = await canvas_snapshot(page)
+                assert_pixels(snapshot)
+                return {"pixels": {key: value for key, value in snapshot.items() if key != "dataUrl"}}
+
+            async def type_hot_switch() -> dict[str, Any]:
+                line_messages = surface_messages("switch", chart_props("line", title="Switch"))
+                assert spec.validate_response(tagged(line_messages)).valid
+                await render(page, tagged(line_messages), message_id="hot-switch")
+                await wait_charts(page, 1)
+                await page.evaluate(
+                    "window.__switchCanvas = document.querySelector('[data-testid=\"a2ui-chart\"] canvas')"
+                )
+                before = await canvas_snapshot(page)
+                assert_pixels(before)
+
+                pie_messages = surface_messages(
+                    "switch",
+                    chart_props(
+                        "pie",
+                        title="Switch",
+                        series=[{"name": "Share", "data": [35, 30, 20, 15]}],
+                    ),
+                )
+                assert spec.validate_response(tagged(pie_messages)).valid
+                await render(page, tagged(pie_messages), message_id="hot-switch")
+                await wait_charts(page, 1)
+                after = await canvas_snapshot(page)
+                assert_pixels(after)
+                reused = await page.evaluate(
+                    "window.__switchCanvas === document.querySelector('[data-testid=\"a2ui-chart\"] canvas')"
+                )
+                assert reused, "type switch must reuse the same canvas instance"
+                assert pixel_digest(after) != pixel_digest(before)
+                aria = await page.locator('[data-testid="a2ui-chart"]').get_attribute("aria-label")
+                assert aria and "Pie chart" in aria, aria
+                return {"canvasReused": reused}
+
+            async def scatter_performance() -> dict[str, Any]:
+                series = [
+                    {
+                        "name": f"S{series_index}",
+                        "data": [
+                            [point_index % 500, ((point_index + series_index) % 101) - 50]
+                            for point_index in range(2000)
+                        ],
+                    }
+                    for series_index in range(2)
+                ]
+                messages = surface_messages(
+                    "scatter-performance",
+                    chart_props("scatter", categories=[], series=series, title="4000 scatter points"),
+                )
+                assert spec.validate_response(tagged(messages)).valid
+                started = await page.evaluate("performance.now()")
+                await render(page, tagged(messages), message_id="scatter-performance")
+                await wait_charts(page, 1, timeout=60000)
+                first_paint_ms = await page.evaluate("start => performance.now() - start", started)
+                snapshot = await canvas_snapshot(page)
+                assert_pixels(snapshot)
+                metrics = await page.evaluate(
+                    """() => ({
+                      longTasks: window.__chartLongTasks.splice(0),
+                      memory: performance.memory ? {
+                        usedJSHeapSize: performance.memory.usedJSHeapSize,
+                        totalJSHeapSize: performance.memory.totalJSHeapSize,
+                      } : null,
+                    })"""
+                )
+                performance_results.append(
+                    {
+                        "points": 4000,
+                        "kind": "scatter",
+                        "firstPaintMs": round(first_paint_ms, 1),
+                        **metrics,
+                    }
+                )
+                return {"firstPaintMs": round(first_paint_ms, 1)}
 
             await run_case("lazy-three-types", lazy_and_three_types)
+            await run_case("extended-types", extended_types)
+            await run_case("gaps-and-numeric-strings", gaps_and_numeric_strings)
+            await run_case("type-hot-switch", type_hot_switch)
             await run_case("surface-updates", surface_updates)
             await run_case("message-isolation", message_isolation)
             await run_case("states-history", states_and_history)
             await run_case("interaction-theme-resize-security", interaction_theme_resize_security)
             await run_case("performance-limits", performance_limits)
+            await run_case("scatter-performance", scatter_performance)
             return {
                 "browserVersion": browser.version,
                 "cases": cases,
@@ -683,8 +820,10 @@ def write_report(report_dir: Path, result: dict[str, Any]) -> None:
     lines.extend(["", "## Performance", ""])
     for item in result["performance"]:
         lines.append(
-            f"- {item['points']} points: first {item['firstPaintMs']} ms, "
-            f"update {item['updateMs']} ms, canvas reused={item['canvasReused']}"
+            f"- {item['points']} points"
+            + (f" ({item['kind']})" if item.get("kind") else "")
+            + f": first {item['firstPaintMs']} ms, "
+            f"update {item.get('updateMs', '-')} ms, canvas reused={item.get('canvasReused', '-')}"
         )
     lines.extend(
         [
