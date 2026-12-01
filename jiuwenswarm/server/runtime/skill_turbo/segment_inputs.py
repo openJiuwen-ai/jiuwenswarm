@@ -169,6 +169,8 @@ def _assemble(ctx, spec, params, ledger, upstream_facts):
     for key, value in list(inputs.items()):
         if _path_key(key) and key not in _CONTEXT_KEYS and value is not None:
             inputs[key] = _path_value(key, value, run_dir, roots)
+    if inputs.get('execution_contract'):
+        inputs['query'] = inputs['execution_contract']['source']
     return inputs, _validate_preconditions(ctx, spec, inputs, data, sources, provenance, upstream, warnings)
 
 

@@ -58,6 +58,12 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
     def _enabled(self):
         return self.config.get('enabled', False) is True and not self._acceleration_disabled
 
+    async def before_invoke(self, ctx):
+        query = getattr(ctx.inputs, 'query', None)
+        if self._enabled() and ctx.session is not None and isinstance(query, str):
+            from ..execution_contract import begin_turn
+            begin_turn(ctx.session, query)
+
     def _legacy_guide(self, language, names):
         return _build_skill_turbo_guide_text(language, names)
 

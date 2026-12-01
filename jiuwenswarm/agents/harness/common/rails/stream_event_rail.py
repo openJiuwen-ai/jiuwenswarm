@@ -1224,6 +1224,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # "default" sentinel as a conversation_id value — after_tool_call uses
         # truthiness to decide whether to emit todo.updated, and a literal
         # "default" would trigger _emit_todo_updated with a bogus session key.
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import remember_request
+        from jiuwenswarm.agents.harness.common.rails.skill_active_state import _is_interrupt_resume_invoke
+        if self._skill_turbo_adapter is not None and not _is_interrupt_resume_invoke(ctx):
+            remember_request(ctx.session, ctx.inputs.query, self._skill_turbo_request_metadata)
         raw_conv_id = ctx.inputs.conversation_id or ""
         sid = raw_conv_id or "default"
         if raw_conv_id:
@@ -1681,8 +1685,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         # SkillTurbo 专用 ContextVar 统一绑定（adapter / metadata / workspace /
         # interactive_ask / outer_todo / outer_todo_pending /
-        # outer_todo_completed_before / subagent_parent / resume_answers
-        # 共 9 个，条件语义与绑定实现见
+        # outer_todo_completed_before / subagent_parent / resume_answers / execution_turn
+        # 共 10 个，条件语义与绑定实现见
         # context_binding.bind_skill_turbo_context）
         try:
             _resume_answers = None
@@ -1702,8 +1706,15 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 _outer_todo_completed_before = extra.get(
                     SKILL_TURBO_OUTER_TODO_COMPLETED_BEFORE_EXTRA_KEY
                 )
+            from jiuwenswarm.server.runtime.skill_turbo.execution_contract import restore_turn
+            execution_turn = None
+            try:
+                execution_turn = await restore_turn(session, self._skill_turbo_request_metadata)
+            except Exception:
+                logger.warning("[StreamEventRail] restore execution contract failed", exc_info=True)
             bind_skill_turbo_context(
                 ctx,
+                execution_turn=execution_turn,
                 adapter=self._skill_turbo_adapter,
                 request_metadata=self._skill_turbo_request_metadata,
                 parent_session=session,
@@ -1712,6 +1723,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 outer_todo_pending=_outer_todo_pending,
                 outer_todo_completed_before=_outer_todo_completed_before,
             )
+            if session is not None and isinstance(ctx.inputs, ToolCallInputs) and tool_name == 'skill_complete':
+                from jiuwenswarm.server.runtime.skill_turbo.execution_contract import check_completion
+                progress = await check_completion(session, skill=ctx.inputs.tool_args.get('skill_name')
+                    if isinstance(ctx.inputs.tool_args, dict) else None)
+                if progress:
+                    from openjiuwen.harness.tools.base_tool import ToolOutput
+                    message = '[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False)
+                    ctx.extra['_skip_tool'] = True
+                    ctx.inputs.tool_result = ToolOutput(success=False, error=message)
+                    ctx.inputs.tool_msg = ToolMessage(content=message, tool_call_id=str(getattr(ctx.inputs.tool_call, 'id', '') or ''))
         except Exception:
             # metadata / resume_answers 绑定失败意味着 HITL 作答注入静默失效，
             # 升为 warning 保证可观测（debug 会被淹没）。

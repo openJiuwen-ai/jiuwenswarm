@@ -132,6 +132,14 @@ class CompatibleTodoModifyTool(_OpenJiuWenTodoModifyTool):
                 reason="Batch update failed: 'todos' must be a list",
             )
 
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import check_completion
+        progress = await check_completion(closing_ids=[row.get('id') for row in todos_data
+            if isinstance(row, dict) and row.get('status') == 'completed'], todos=current_todos)
+        if progress:
+            import json
+            raise build_error(StatusCode.TOOL_TODOS_VALIDATION_INVALID,
+                reason='[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False))
+
         todo_map = {todo.id: todo for todo in current_todos}
         deleted_ids: set[str] = set()
         kept_ids: list[str] = []

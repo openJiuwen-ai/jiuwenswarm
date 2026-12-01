@@ -155,6 +155,10 @@ async def run_segment_stream(
             raise SegmentInputError('invalid_args', 'unknown_or_invalid_accelerator')
         if accelerator == '__full__':
             raise SegmentInputError('invalid_args', 'full_pipeline_requires_legacy_boundary')
+        from .execution_contract import prepare_contract, check_scope
+        await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
+        check_scope(inputs, [accelerator])
+        query = inputs.get('query', '')
         snapshot = await asyncio.to_thread(execution_snapshot, skill_root)
         if batch_control is not None and snapshot != batch_control['execution_snapshot']:
             raise SegmentInputError('failed', 'batch_execution_definition_changed')
@@ -344,7 +348,14 @@ async def run_segment_stream(
                 'next_steps': list(next_steps), 'fallback_count': context.fallback_count,
                 'continue_hint': spec.handoff.continue_hint,
                 'delivery_confirmed': bool(delivery)}
-            error = context.error or context.root_output.get('error')
+            error = context.error or context.root_output.get('error') or context.root_output.get('reason')
+            repair_stage = context.root_output.get('repair_stage')
+            policy = actual_inputs.get('execution_contract')
+            if isinstance(repair_stage, str) and policy:
+                owner = next((step for step in policy['steps'] if step['id'] == repair_stage), None)
+                if owner:
+                    turbo._segment_result['repair_request'] = {**owner,
+                        'issues': copy.deepcopy(context.root_output.get('issues', []))}
             if error:
                 state.result['error'] = str(error)
             if delivery:

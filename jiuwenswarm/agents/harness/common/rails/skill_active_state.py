@@ -637,6 +637,10 @@ class SkillActiveStateRail(DeepAgentRail):
         self._bind_session_id(ctx, session_id)
         if tool_name not in {"skill_tool", "skill_complete"}:
             return
+        if tool_name == "skill_complete":
+            from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
+            if normalize_tool_result(getattr(inputs, "tool_result", None))["status"] == "error":
+                return
 
         skill_name = ""
         if tool_name == "skill_tool":

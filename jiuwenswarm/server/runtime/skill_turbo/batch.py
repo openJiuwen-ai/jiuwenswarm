@@ -255,6 +255,9 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                  'shared_params': copy.deepcopy(params), 'task_id': task_id,
                  'workspace_base': ''}
     try:
+        from .execution_contract import prepare_contract, auto_selection
+        await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
+        signature['query'] = inputs.get('query', task)
         if not isinstance(auto_batch, bool) or (accelerator and not auto_batch):
             raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
         if not isinstance(workspace, str) or not workspace.strip() or not Path(workspace).is_absolute():
@@ -304,6 +307,13 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             params = None
             signature['steps'] = copy.deepcopy(accelerators)
             signature['shared_params'] = None
+        if inputs.get('execution_contract'):
+            if not isinstance(accelerators, list) or any(not isinstance(step, dict) or 'id' not in step for step in accelerators):
+                raise SegmentInputError('invalid_args', 'batch_steps_invalid')
+            actual = auto_selection(inputs, [step['id'] for step in accelerators],
+                                    explicit=not auto_batch or inputs.get('execution_auto_explicit', False))
+            accelerators = accelerators[:len(actual)]
+        signature['steps'] = copy.deepcopy(accelerators)
         if workspace:
             signature['workspace_base'] = str(await asyncio.to_thread(Path(workspace).resolve))
         if resume_ctx is not None:
