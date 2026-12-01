@@ -101,3 +101,18 @@ Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC �
 该合并候选的后端 1003 passed（含新增原地模式切换回归）；前端 241 passed / 5 failed，其中 45 项 hook 用例全部通过，5 项输入套件失败在相同 develop 目标、相同依赖的隔离基线上逐项复现且断言一致。前端生产构建通过。本轮 Windows 后端默认 profile 布局在收集阶段触发符号链接权限检查，保留初次记录；正式定向测试使用独立数据目录及项目现有 `JIUWENSWARM_DATA_LAYOUT=legacy`，未改变系统权限。该测试不覆盖默认布局迁移，也未重新执行前轮的完整浏览器及 Worker 强杀验收。本轮记录位于 `D:/work_space/.codex-temp/issue6795-conflicts-20261201/`。
 
 !11296 与 releases/0.2.10 `84268b58451bc0f59ac46da5c2b661f705765916` 无冲突，本轮保持其分支代码不变；未将 develop 的新增测试结果记作 release 的本轮验证。
+
+
+## 2026-12-01 成员快照对账续修
+
+复核 !11295 `216ae94f` / !11296 `45ab34c0` 后确认一条残余路径：Worker 丢失后的成员已有 runtime_unavailable 停转提示，但重新载入或切回会话触发名册对账时，整体清理和部分成员清理都会丢弃该提示。实时 monitor 的名册同样来自数据库查询，不能据此证明旧成员已经重新执行。修复复用既有 preserveUnavailable 语义保护两处对账清理，仅由成员或任务的真实活动按成员解除；普通连接提示的清理保持原有行为。同步修正 0.2.10 hook 测试的静态资源装配。
+
+新增 11 项实际 hook / WebClient 回归，覆盖 db/null、db/true、live-scoped/true、live/true，整体及部分名册对账、普通连接提示和成员/任务真实活动。相同测试在未修正的隔离合并版上分别为 develop 10 failed / 1 passed、0.2.10 4 failed / 7 passed；修正后的完整 hook 分别 56 / 53 passed。成员集合按身份集合比较，不依赖名册顺序。前端总计 develop 252 passed / 5 failed、0.2.10 241 passed / 5 failed，5 项输入用例失败分别与相同目标、相同依赖的基线名称及断言一致；两分支生产构建通过。
+
+冻结目标 develop `bd4d455a30f1dff89cdd18048112dfb6d8aaede5`、releases/0.2.10 `a584e8edc7ae601af29479b3b4c1c4fee3af901b` 的隔离合并候选，后端 develop 1003 passed、0.2.10 796 passed / 4 failed。release 的 4 项仍是 SimpleNamespace 测试替身缺少锁定 SDK 的 settled_completion_snapshot 方法；相同目标未合入 PR 的独立预检为 9 passed / 4 failed，同名同断言，未将其计作通过。后端定向单测使用隔离 legacy 数据目录，未更改依赖或数据库状态契约。
+
+本轮重跑实际 Front / Gateway / Worker、完整生产 App 和 SQLite。develop 按默认 profile 布局运行，测试目录预置 junction/hardlink 兼容别名，未改变系统权限，也不据此宣称验证了安装迁移；release 按自身默认旧布局运行。最终场景的 Worker 分别从 18648 替换为 10876、从 47776 替换为 47040。两分支均通过强杀后停止确认、刷新和新请求，并在页面切换返回触发的名册对账中回放有效的 live/busy 响应，成员和任务可见运行图标均为 0。回放只改对应快照响应的来源/可用性标记，其余实际 RPC 和事件透传；该回放与真实服务故障注入分别记录。
+
+每个分支又在同一会话完成两次原生 Team 请求，每次回复后空闲 10 秒并刷新，仍无运行图标。故障注入首段使用显式标记的受控业务，原生 Team 请求使用本地确定性 OpenAI 兼容模型，未调用远程模型。只读 SQLite 确认旧 write 仍为 in_progress、done 仍为 completed，历史中有持久化中断冻结事件。测试服务、模型进程和监听已独立清理，未发现本轮所属残留。
+
+最终证据位于 `D:/work_space/.codex-temp/issue6795-roster-fix-20261201/` 的 verification-results.json、cleanup-and-data.json、provenance.json、浏览器结果与截图。首轮成员顺序断言、旧按钮定位及 release 目录探测的测试装配记录保留，未算作最终通过；最终 develop 场景使用全新隔离数据，仅强杀一个已核实身份的 Worker。本轮证据覆盖上述冻结版本和场景，不代替原 wheel、其他操作系统或远程模型长稳验收。

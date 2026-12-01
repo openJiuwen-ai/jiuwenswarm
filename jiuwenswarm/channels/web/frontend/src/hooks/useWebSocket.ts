@@ -1560,10 +1560,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().rememberDepartedTeamMember(sessionId, member);
       }
       if (changedMemberIds.size === 0) {
-        useSessionStore.getState().clearTeamConnectionPresentation(sessionId);
+        // A roster observation does not prove that a lost member execution resumed.
+        useSessionStore.getState().clearTeamConnectionPresentation(sessionId, undefined, true);
       } else {
         for (const memberId of reconciledMemberIds) {
-          useSessionStore.getState().clearTeamConnectionPresentation(sessionId, memberId);
+          useSessionStore.getState().clearTeamConnectionPresentation(sessionId, memberId, true);
         }
       }
     } catch {
