@@ -104,6 +104,7 @@ _JSONL_LOG_LOCK = threading.Lock()
 _GATEWAY_LOG_DIR_ENV = "AGENTOS_GATEWAY_LOG_DIR"
 _GATEWAY_CONFIG_DIR_ENV = "JIUWENSWARM_GATEWAY_CONFIG_DIR"
 _STOCK_GATEWAY_EXTENSION_DIRS = "${EXTENSION_DIRS:-agent_gateway/extensions}"
+_SWARM_GATEWAY_EXTENSION_DIR = "jiuwenswarm/extensions"
 
 
 @dataclass
@@ -1124,11 +1125,29 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
     migrate_config_from_template(template_path, gateway_dest, prune=False)
 
 
-def _include_swarm_gateway_extensions(config: Any) -> bool:
-    extensions = config.get("extensions") if isinstance(config, dict) else None
-    if not isinstance(extensions, dict) or extensions.get("extension_dirs") != _STOCK_GATEWAY_EXTENSION_DIRS:
+def _include_swarm_gateway_extensions(config: Any, *, ensure_builtin: bool = False) -> bool:
+    if not isinstance(config, dict):
         return False
-    extensions["extension_dirs"] = f"{_STOCK_GATEWAY_EXTENSION_DIRS};jiuwenswarm/extensions"
+
+    extensions = config.get("extensions")
+    if extensions is None and ensure_builtin:
+        extensions = {}
+        config["extensions"] = extensions
+    if not isinstance(extensions, dict):
+        return False
+
+    extension_dirs = extensions.get("extension_dirs")
+    if not ensure_builtin and extension_dirs != _STOCK_GATEWAY_EXTENSION_DIRS:
+        return False
+    if extension_dirs is not None and not isinstance(extension_dirs, str):
+        return False
+
+    configured_dirs = (extension_dirs or "").strip("; \t")
+    if any(Path(entry.strip()).as_posix() == _SWARM_GATEWAY_EXTENSION_DIR for entry in configured_dirs.split(";")):
+        return False
+    extensions["extension_dirs"] = (
+        f"{configured_dirs};{_SWARM_GATEWAY_EXTENSION_DIR}" if configured_dirs else _SWARM_GATEWAY_EXTENSION_DIR
+    )
     return True
 
 
@@ -1816,8 +1835,8 @@ def _ensure_mcp_builtins(
         pass  # 仅登记到 diff 摘要，文件已解压就位
 
 
-def _migrate_local_gateway_extension_dirs(config_path: Path) -> None:
-    """Add Swarm's built-ins to the old stock Gateway search path."""
+def _migrate_local_gateway_extension_dirs(config_path: Path, *, ensure_builtin: bool = False) -> None:
+    """Update a Gateway search path without replacing its configured directories."""
     from ruamel.yaml.error import YAMLError
     import portalocker
 
@@ -1826,7 +1845,7 @@ def _migrate_local_gateway_extension_dirs(config_path: Path) -> None:
     try:
         with config_write_lock(config_path=config_path):
             config = load_yaml_round_trip(config_path)
-            if _include_swarm_gateway_extensions(config):
+            if _include_swarm_gateway_extensions(config, ensure_builtin=ensure_builtin):
                 dump_yaml_round_trip(config_path, config)
     except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
         logger.warning("Could not migrate local Gateway extension directories in %s: %s", config_path, exc)
@@ -1845,8 +1864,14 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
     if is_agentos_runtime():
         return
 
+    ensure_builtin = env.get("JIUWENSWARM_DESKTOP") == "1" and not is_enterprise()
+    if ensure_builtin:
+        shared_config = get_user_workspace_dir() / "config" / "config.yaml"
+        if shared_config.is_file():
+            _migrate_local_gateway_extension_dirs(shared_config, ensure_builtin=True)
+
     if gateway_config.is_file():
-        _migrate_local_gateway_extension_dirs(gateway_config)
+        _migrate_local_gateway_extension_dirs(gateway_config, ensure_builtin=ensure_builtin)
         env[key] = str(gateway_config.parent)
         return
     env[key] = str(get_config_dir())

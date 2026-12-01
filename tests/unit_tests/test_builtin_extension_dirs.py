@@ -43,6 +43,7 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
     config.write_text(original_config, encoding="utf-8")
     if gateway_config == "explicit":
         env["JIUWENSWARM_GATEWAY_CONFIG_DIR"] = str(tmp_path / "gateway")
+        env["JIUWENSWARM_DESKTOP"] = "1"
 
     original = env.copy()
     if gateway_config == "managed":
@@ -71,6 +72,47 @@ def test_gateway_migrates_stock_config(tmp_path: Path, monkeypatch):
             legacy_dirs, f"{legacy_dirs};jiuwenswarm/extensions",
         )
         assert swarm_config.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("has_gateway_config", [False, True])
+@pytest.mark.parametrize("shared_dirs", [None, "", "${EXTENSION_DIRS:-}"])
+def test_desktop_gateway_adds_builtin_dir_to_managed_configs(
+    tmp_path: Path, monkeypatch, has_gateway_config: bool, shared_dirs: str | None,
+):
+    from agent_gateway.common.config import load_yaml_round_trip
+
+    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
+    monkeypatch.setattr(utils, "is_enterprise", lambda: False)
+    monkeypatch.delenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", raising=False)
+
+    shared_config = tmp_path / "config" / "config.yaml"
+    shared_config.parent.mkdir()
+    monkeypatch.setattr(utils, "get_config_dir", lambda: shared_config.parent)
+    shared_content = "extensions:\n  install_dir: extension_pkgs\n"
+    if shared_dirs is not None:
+        shared_content += f'  extension_dirs: "{shared_dirs}"\n'
+    shared_config.write_text(shared_content, encoding="utf-8")
+
+    gateway_config = utils.get_gateway_config_file()
+    if has_gateway_config:
+        gateway_config.parent.mkdir(parents=True, exist_ok=True)
+        gateway_config.write_text('extensions:\n  extension_dirs: "D:/custom/ext"\n', encoding="utf-8")
+
+    for _ in range(2):
+        env = {"JIUWENSWARM_DESKTOP": "1"}
+        utils.prepare_local_gateway_config(env)
+
+        expected_shared = f"{shared_dirs};jiuwenswarm/extensions" if shared_dirs else "jiuwenswarm/extensions"
+        assert load_yaml_round_trip(shared_config)["extensions"] == {
+            "install_dir": "extension_pkgs",
+            "extension_dirs": expected_shared,
+        }
+        if has_gateway_config:
+            assert load_yaml_round_trip(gateway_config)["extensions"]["extension_dirs"] == (
+                "D:/custom/ext;jiuwenswarm/extensions"
+            )
 
 
 def test_explicit_stock_gateway_config_is_migrated(tmp_path: Path, monkeypatch):
