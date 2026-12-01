@@ -126,6 +126,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261125_1245_memory-portal-team-migration](features/F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [S_01_feishu-trigger-images](specs/jiuwenswarm/server/jiuwenmate/S_01_feishu-trigger-images.md) | S | HyperAgent 飞书触发图片输入 | huanghongyun | — |
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
