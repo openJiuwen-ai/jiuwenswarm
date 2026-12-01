@@ -409,6 +409,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import build_server_pus
 from jiuwenswarm.server.runtime.session.session_history import append_history_record, load_history_records
 from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
 from jiuwenswarm.server.runtime import extension_package_manager as equipment
 
 from agent_gateway.common.mode_matrix import (  # pylint: disable=wrong-import-order
@@ -21217,6 +21218,10 @@ class JiuWenSwarmDeepAdapter:
                 )
             except ExternalHarnessBindingError as exc:
                 return self._equipment_error_response(request, str(exc))
+            except LifecycleError as exc:
+                response = self._equipment_error_response(request, str(exc))
+                response.payload["code"] = exc.code
+                return response
             try:
                 return await session_adapter.process_message_impl(request, inputs)
             finally:
@@ -22077,14 +22082,14 @@ class JiuWenSwarmDeepAdapter:
                     reserve_activity=not _is_attach_only_subscription(request.params),
                     external_harness_binding=runtime_binding,
                 )
-            except ExternalHarnessBindingError as exc:
+            except (ExternalHarnessBindingError, LifecycleError) as exc:
+                payload = {"event_type": "chat.error", "error": str(exc)}
+                if isinstance(exc, LifecycleError):
+                    payload["code"] = exc.code
                 yield AgentResponseChunk(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
-                    payload={
-                        "event_type": "chat.error",
-                        "error": str(exc),
-                    },
+                    payload=payload,
                     is_complete=True,
                 )
                 return

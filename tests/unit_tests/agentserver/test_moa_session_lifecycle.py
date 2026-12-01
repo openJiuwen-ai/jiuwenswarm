@@ -855,18 +855,22 @@ async def test_login_model_switch_preserves_stable_routing_and_persists(
 
 
 @pytest.mark.asyncio
-async def test_login_model_switch_reports_disappeared_session(disk_model_router, login_model_request):
-    from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
-
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_login_model_switch_reports_disappeared_session(disk_model_router, login_model_request, streaming):
     parent, _, _, _, _, sessions = disk_model_router
     session_id = "chat-a"
     await parent._get_or_create_session_adapter(session_id, model_selection=MODEL)
     request = login_model_request("free-glm")
 
-    with pytest.raises(LifecycleError) as error:
-        await parent._get_or_create_session_adapter(
-            session_id, model_name="free-glm", execution_request=request,
-        )
+    if streaming:
+        responses = [chunk async for chunk in parent._process_message_stream_impl(request, {})]
+        assert len(responses) == 1
+        response = responses[0]
+        assert response.is_complete
+    else:
+        response = await parent._process_message_impl(request, {})
+        assert not response.ok
 
-    assert error.value.code == "NOT_FOUND"
+    assert response.payload["event_type"] == "chat.error"
+    assert response.payload["code"] == "NOT_FOUND"
     assert not (sessions / session_id / "metadata.json").exists()
