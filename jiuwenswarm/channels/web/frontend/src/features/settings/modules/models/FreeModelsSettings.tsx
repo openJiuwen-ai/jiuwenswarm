@@ -12,12 +12,13 @@ import freeModelIcon from '../../../../assets/settings/models/free.svg';
 import { requestLogin, useAuthStore } from '../../../../stores/authStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useFreeModelsCampaign } from '../../../free-models/campaign';
+import { describeQuotaReset } from '../../../free-models/quotaReset';
 import { FreeModelSettingsDialog } from './FreeModelSettingsDialog';
 import { LOGIN_MODEL_SOURCE } from './modelListOperations';
 import './FreeModelsSettings.css';
 
 export function FreeModelsSettings({ onSaved }: { onSaved?: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const campaign = useFreeModelsCampaign();
   const campaignActive = campaign.state === 'active';
   const islogin = useAuthStore((state) => state.islogin);
@@ -57,6 +58,14 @@ export function FreeModelsSettings({ onSaved }: { onSaved?: () => void }) {
     const percentageLabel = percentage === null
       ? '—'
       : `${percentage.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+    // The campaign policy is configured on the server (daily today, weekly before), so the
+    // description must follow the quota API instead of hardcoding a cadence.
+    const reset = quota
+      ? describeQuotaReset(quota.reset_period, quota.reset_at, i18n.resolvedLanguage ?? i18n.language)
+      : null;
+    const quotaDescription = reset
+      ? t('settingsPanel.freeModels.quotaResetDescription', { reset: t(reset.key, reset.params) })
+      : t('settingsPanel.freeModels.quotaDescription');
 
     return (
       <>
@@ -67,9 +76,7 @@ export function FreeModelsSettings({ onSaved }: { onSaved?: () => void }) {
               <strong data-testid="settings-free-models-banner-title">{t('settingsPanel.freeModels.title')}</strong>
               <span className="free-models-card__status">{t('settingsPanel.freeModels.enabled')}</span>
             </div>
-            <p data-testid="settings-free-models-banner-description">
-              {t('settingsPanel.freeModels.weeklyQuotaDescription')}
-            </p>
+            <p data-testid="settings-free-models-banner-description">{quotaDescription}</p>
           </div>
           <div className="free-models-card__actions">
             <div className="free-models-card__quota" data-loading={quotaLoading || undefined}>
