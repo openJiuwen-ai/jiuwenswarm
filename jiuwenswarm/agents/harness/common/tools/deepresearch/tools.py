@@ -3791,8 +3791,10 @@ async def _deliver_race_completed_report(
         if not isinstance(safe_payload, dict):
             return False
         is_stage_update = safe_payload.get("event_type") == "task.update"
-        if is_stage_update and main_agent and scope is not None:
-            return True
+        if is_stage_update and main_agent:
+            if scope is not None:
+                return True
+            safe_payload["source"] = "deepresearch_main_agent"
         safe_payload = _scope_main_agent_process(safe_payload)
         if is_stage_update and not main_agent and todo_target is not None:
             try:
@@ -4052,8 +4054,10 @@ async def _consume_stream(
             raise _StreamProtocolInvalid("Gateway payload is not an object")
         is_stage_update = safe_payload.get("event_type") == "task.update"
         # 没有父待办时，当前请求显示研究阶段，但主 Agent 仍负责会话待办。
-        if is_stage_update and main_agent and scope is not None:
-            return True
+        if is_stage_update and main_agent:
+            if scope is not None:
+                return True
+            safe_payload["source"] = "deepresearch_main_agent"
         if scope_process:
             safe_payload = _scope_main_agent_process(safe_payload)
         if is_stage_update and not main_agent and todo_target is not None:

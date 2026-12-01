@@ -7564,6 +7564,7 @@ async def test_unbound_main_agent_closes_outline_and_stages_across_resume(tmp_pa
           (route["request_id"], "task.complete", "deepresearch_stage_2")]
     snapshots = [frame for frame in frames if frame["payload"]["event_type"] == "task.update"]
     assert snapshots[0]["request_id"] == route["request_id"]
+    assert all(frame["payload"].get("source") == "deepresearch_main_agent" for frame in snapshots)
     assert any(frame["payload"]["tasks"][1]["status"] == "in_progress" for frame in snapshots)
     final_snapshots = [frame for frame in snapshots
                        if all(task["status"] == "completed" for task in frame["payload"]["tasks"])]
@@ -7638,6 +7639,7 @@ async def test_main_agent_recovery_prepares_files_without_frontend_delivery(path
         snapshots = [c.args[0]["payload"] for c in push.send_push.await_args_list
                      if c.args[0]["payload"]["event_type"] == "task.update"]
         assert [snapshot["completed_tasks"] for snapshot in snapshots] == [4]
+        assert snapshots[0]["source"] == "deepresearch_main_agent"
 
 
 @pytest.mark.asyncio
