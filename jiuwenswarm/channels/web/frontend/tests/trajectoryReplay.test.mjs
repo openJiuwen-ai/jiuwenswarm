@@ -23,6 +23,7 @@ import {
   REPLAY_DETAIL_LIMIT,
   REPLAY_IO_LIMIT,
   replayDetailText,
+  replayInteractionDetail,
   replayMemberIO,
 } from '../node_modules/.cache/trajectory-replay/replayDetail.mjs';
 import {
@@ -37,6 +38,7 @@ import {
 import {
   buildReplayTimeline,
   hasReplayTiming,
+  interactionStableKey,
   subjectMemberKey,
   unixNanoToMs,
 } from '../node_modules/.cache/trajectory-replay/replayTimeline.mjs';
@@ -1025,4 +1027,650 @@ test('Mesh R3 regressions: group_send_message works with truncated/missing args,
   assert.equal(at175?.active, true);
   assert.equal(at175?.latestKind, 'review_reject');
   assert.equal(at175?.latestRecordId, 'r3-tool-6');
+});
+
+test('Task Board tool-call fallback restores tasks missing from OTLP spans without duplicating existing OTLP transitions', () => {
+  const groups = [
+    group('team:lead', '团队领导', 'team_leader'),
+    group('team:arch', '架构师', 'team_member'),
+    group('team:perf', '性能专家', 'team_member'),
+  ];
+  const toolCell = (idx, startOffsetMs, sec, text, extra = {}) => ({
+    index: idx,
+    recordId: `tb-tool-${idx}`,
+    kind: 'tool',
+    text,
+    startedAt: BASE + startOffsetMs,
+    timeSeconds: sec,
+    ...extra,
+  });
+
+  const snapshots = new Map([
+    ['team:lead', snapshot(
+      [request('l1', 0, 12_000, 100)],
+      [
+        toolCell(1, 500, 0.2, 'create_task \u00b7 {"tasks":[{"task_id":"arch-draft","assignee":"arch"},{"task_id":"perf-final","member":{"member_name":"perf"}}]}'),
+      ],
+    )],
+    ['team:arch', snapshot(
+      [request('a1', 1000, 10_000, 80)],
+      [
+        toolCell(2, 1200, 0.2, 'claim_task \u00b7 {"task_id":"arch-draft","status":"claimed"}'),
+        toolCell(3, 4000, 0.2, 'claim_task \u00b7 {"task_id":"arch-draft","status":"completed"}'),
+        // Errored claim_task must not create a task transition
+        toolCell(4, 4200, 0.2, 'claim_task \u00b7 {"task_id":"ghost-task","status":"claimed"}', { isError: true }),
+      ],
+    )],
+    ['team:perf', snapshot(
+      [request('p1', 4500, 11_000, 80)],
+      [
+        toolCell(5, 5000, 0.2, 'claim_task \u00b7 {"task_id":"perf-final","status":"claimed"}'),
+        toolCell(6, 9000, 0.2, 'claim_task \u00b7 {"task_id":"perf-final","status":"completed"}'),
+      ],
+    )],
+  ]);
+
+  // OTLP only recorded arch-draft (omitting perf-final completely, mirroring real session web_1a22f4480da_dda8bd991125)
+  const otlpEvents = [
+    spanRecord('task.arch-draft.created', BASE + 550, {
+      'agentteam.event_type': 'task_created',
+      'agentteam.task.id': 'arch-draft',
+      'agentteam.task.assignee': 'arch',
+    }),
+    spanRecord('task.arch-draft.claimed', BASE + 1250, {
+      'agentteam.event_type': 'task_claimed',
+      'agentteam.task.id': 'arch-draft',
+      'agentteam.task.assignee': 'arch',
+    }),
+    spanRecord('task.arch-draft.completed', BASE + 4050, {
+      'agentteam.event_type': 'task_completed',
+      'agentteam.task.id': 'arch-draft',
+      'agentteam.task.assignee': 'arch',
+    }),
+  ];
+
+  const tl = buildReplayTimeline(groups, snapshots, { eventRecords: otlpEvents });
+  assert.deepEqual([...tl.tasks.map(t => t.taskId)].sort(), ['arch-draft', 'perf-final']);
+  // arch-draft keeps exactly its 3 OTLP transitions (no duplicates from tool calls)
+  const archTask = tl.tasks.find(t => t.taskId === 'arch-draft');
+  assert.equal(archTask?.transitions.length, 3);
+  // perf-final is restored with created -> claimed -> completed assigned to memberKey 'perf'
+  const perfTask = tl.tasks.find(t => t.taskId === 'perf-final');
+  assert.deepEqual(perfTask?.transitions.map(tr => tr.status), ['created', 'claimed', 'completed']);
+  assert.equal(perfTask?.transitions[0]?.assignee, 'perf');
+  const endTasks = deriveReplayFrame(tl, tl.totalMs).tasks;
+  assert.equal(endTasks.filter(t => t.status === 'completed').length, 2);
+
+  // Quick reassignment (<15s) and quick rework re-completion (<15s) where OTLP omits the second transition MUST NOT be dropped.
+  const reworkSnapshots = new Map([
+    ['team:lead', snapshot([request('rl', 0, 12_000, 100)], [])],
+    ['team:arch', snapshot(
+      [request('ra', 500, 12_000, 80)],
+      [
+        toolCell(10, 1000, 0.2, 'claim_task \u00b7 {"task_id":"t-rework","status":"claimed"}'),
+        toolCell(11, 2000, 0.2, 'claim_task \u00b7 {"task_id":"t-rework","status":"completed"}'),
+        toolCell(12, 5000, 0.2, 'claim_task \u00b7 {"task_id":"t-rework","status":"claimed"}'),
+        toolCell(13, 9000, 0.2, 'claim_task \u00b7 {"task_id":"t-rework","status":"completed"}'),
+      ],
+    )],
+    ['team:perf', snapshot(
+      [request('rp', 500, 12_000, 80)],
+      [
+        // Different assignee claims t-rework within 6s of arch's OTLP claim -> must be preserved!
+        toolCell(14, 6000, 0.2, 'claim_task \u00b7 {"task_id":"t-rework","status":"claimed"}'),
+      ],
+    )],
+  ]);
+  const reworkOtlp = [
+    spanRecord('task.t-rework.created', BASE + 500, { 'agentteam.event_type': 'task_created', 'agentteam.task.id': 't-rework', 'agentteam.task.assignee': 'arch' }),
+    spanRecord('task.t-rework.claimed', BASE + 1050, { 'agentteam.event_type': 'task_claimed', 'agentteam.task.id': 't-rework', 'agentteam.task.assignee': 'arch' }),
+    spanRecord('task.t-rework.completed', BASE + 2050, { 'agentteam.event_type': 'task_completed', 'agentteam.task.id': 't-rework', 'agentteam.task.assignee': 'arch' }),
+  ];
+  const reworkTl = buildReplayTimeline(groups, reworkSnapshots, { eventRecords: reworkOtlp });
+  const rwTask = reworkTl.tasks.find(t => t.taskId === 't-rework');
+  // Expect: created (500), claimed arch (1050 OTLP), completed arch (2050 OTLP), claimed arch (5000), claimed perf (6000), completed arch (9000)
+  assert.equal(rwTask?.transitions.filter(tr => tr.status === 'completed').length, 2);
+  assert.ok(rwTask?.transitions.some(tr => tr.status === 'claimed' && tr.assignee === 'perf'));
+  assert.equal(deriveReplayFrame(reworkTl, reworkTl.totalMs).tasks[0]?.status, 'completed');
+
+  // Scheduled-dispatch mode: member_complete_task completes tasks without claim_task and fires downstream DAG handoff
+  const schedSnapshots = new Map([
+    ['team:lead', snapshot(
+      [request('sl', 0, 10_000, 100)],
+      [toolCell(20, 400, 0.2, 'create_task_scheduled \u00b7 {"tasks":[{"task_id":"sched-1","member":{"member_name":"arch"}},{"task_id":"sched-2","member":{"member_name":"perf"},"depends_on":["sched-1"]}]}')],
+    )],
+    ['team:arch', snapshot(
+      [request('sa', 800, 5000, 60)],
+      [toolCell(21, 3000, 0.2, 'member_complete_task \u00b7 {"task_id":"sched-1","summary":"done"}')],
+    )],
+    ['team:perf', snapshot(
+      [request('sp', 3500, 9000, 60)],
+      [toolCell(22, 8000, 0.2, 'member_complete_task \u00b7 {"task_id":"sched-2","summary":"final"}')],
+    )],
+  ]);
+  const schedTl = buildReplayTimeline(groups, schedSnapshots);
+  assert.equal(schedTl.tasks.length, 2);
+  assert.equal(deriveReplayFrame(schedTl, schedTl.totalMs).tasks.filter(t => t.status === 'completed').length, 2);
+  assert.ok(schedTl.interactions.some(
+    i => i.kind === 'handoff' && i.fromSubjectId === 'team:arch' && i.toSubjectId === 'team:perf' && i.taskId === 'sched-2' && i.timeMs === 3000,
+  ));
+
+  // Verify-gated task & running tool filter: member_complete_task on a reviewer-gated task must NOT mark completed
+  // or fire handoff before verify_task(pass), and still-running tool calls must NOT synthesize Task Board transitions.
+  const gatedSnapshots = new Map([
+    ['team:lead', snapshot(
+      [request('gl', 0, 12_000, 100)],
+      [
+        toolCell(30, 300, 0.2, 'create_task_scheduled \u00b7 {"tasks":[{"task_id":"gated-1","member":{"member_name":"arch"},"reviewer":["perf"]},{"task_id":"gated-2","member":{"member_name":"perf"},"depends_on":["gated-1"]}]}'),
+        // Still-running create_task must be ignored by Task Board fallback
+        toolCell(31, 400, null, 'create_task \u00b7 {"task_id":"inflight-task","assignee":"arch"}', { status: 'running' }),
+      ],
+    )],
+    ['team:arch', snapshot(
+      [request('ga', 800, 9000, 60)],
+      [
+        // First submission enters review (rejected at 5000ms) -> must NOT mark completed or trigger handoff at 3000ms!
+        toolCell(32, 3000, 0.2, 'member_complete_task \u00b7 {"task_id":"gated-1","summary":"v1"}', { outputDetail: 'Task submitted for review (in_review)' }),
+        // Resubmission at 7000ms
+        toolCell(33, 7000, 0.2, 'member_complete_task \u00b7 {"task_id":"gated-1","summary":"v2"}', { outputDetail: 'Task submitted for review (in_review)' }),
+      ],
+    )],
+    ['team:perf', snapshot(
+      [request('gp', 4500, 11_000, 60)],
+      [
+        toolCell(34, 5000, 0.2, 'verify_task_scheduled \u00b7 {"task_id":"gated-1","decision":"fail","feedback":"fix auth"}'),
+        toolCell(35, 9000, 0.2, 'verify_task_scheduled \u00b7 {"task_id":"gated-1","decision":"pass"}'),
+      ],
+    )],
+  ]);
+  const gatedTl = buildReplayTimeline(groups, gatedSnapshots);
+  assert.ok(!gatedTl.tasks.some(t => t.taskId === 'inflight-task'));
+  // At 6000ms (after first submit & reject), gated-1 MUST NOT be completed yet!
+  assert.notEqual(deriveReplayFrame(gatedTl, 6000).tasks.find(t => t.taskId === 'gated-1')?.status, 'completed');
+  // At 9500ms (after verify_task pass at 9000ms), gated-1 becomes completed and handoff fires at 9000ms (not 3000ms)!
+  assert.equal(deriveReplayFrame(gatedTl, 9500).tasks.find(t => t.taskId === 'gated-1')?.status, 'completed');
+  const gatedHandoff = gatedTl.interactions.find(i => i.kind === 'handoff' && i.taskId === 'gated-2');
+  assert.equal(gatedHandoff?.timeMs, 9000);
+});
+
+test('replayInteractionDetail formats message/review content opt-in and O(E log K) interaction index scales cleanly', () => {
+  const snap = snapshot(
+    [request('r1', 0, 10_000, 50)],
+    [
+      {
+        index: 1,
+        recordId: 'msg-1',
+        kind: 'tool',
+        text: 'send_message \u00b7 {"to":"sec"}',
+        inputDetail: JSON.stringify({ to: 'sec', summary: '限流参数对齐', content: 'L1 10万 QPS，L2 5万配额' }),
+        outputDetail: 'Message delivered',
+        startedAt: BASE + 1000,
+        timeSeconds: 0.3,
+      },
+      {
+        index: 2,
+        recordId: 'msg-trunc',
+        kind: 'tool',
+        text: 'send_message \u00b7 {"to":"sec","content":"truncated body without closing brace',
+        startedAt: BASE + 2000,
+        timeSeconds: 0.2,
+      },
+      {
+        index: 3,
+        recordId: 'msg-bare',
+        kind: 'tool',
+        text: 'group_send_message',
+        startedAt: BASE + 2500,
+        timeSeconds: 0.2,
+      },
+      {
+        index: 4,
+        recordId: 'verify-pass-no-feedback',
+        kind: 'tool',
+        text: 'verify_task \u00b7 {"task_id":"t-1","decision":"pass"}',
+        inputDetail: '{"task_id":"t-1","decision":"pass"}',
+        outputDetail: 'Task #t-1 verified and completed.',
+        startedAt: BASE + 3000,
+        timeSeconds: 0.2,
+      },
+    ],
+  );
+  const full = replayInteractionDetail(snap, 'msg-1', true);
+  assert.equal(full?.summary, '限流参数对齐');
+  assert.equal(full?.body, 'L1 10万 QPS，L2 5万配额');
+  assert.equal(full?.result, 'Message delivered');
+  // Pending call withholds tool result
+  assert.equal(replayInteractionDetail(snap, 'msg-1', false)?.result, undefined);
+  // Truncated JSON falls back safely to raw snippet
+  assert.ok(replayInteractionDetail(snap, 'msg-trunc', true)?.body?.includes('truncated body'));
+  // Bare tool name without args or result returns null (never renders tool name as message body)
+  assert.equal(replayInteractionDetail(snap, 'msg-bare', true), null);
+  // Routing-only JSON lets settled result render cleanly instead of raw JSON
+  const verifyDetail = replayInteractionDetail(snap, 'verify-pass-no-feedback', true);
+  assert.equal(verifyDetail?.body, undefined);
+  assert.equal(verifyDetail?.result, 'Task #t-1 verified and completed.');
+  assert.equal(replayInteractionDetail(snap, undefined, true), null);
+
+  // Large-scale O(E log K) interaction index test: 6,000 interactions across 6 directed pairs
+  const lanes = [
+    { subjectId: 'a', memberKey: 'a', label: 'A', kind: 'team_leader', activities: [] },
+    { subjectId: 'b', memberKey: 'b', label: 'B', kind: 'team_member', activities: [] },
+    { subjectId: 'c', memberKey: 'c', label: 'C', kind: 'team_member', activities: [] },
+  ];
+  const pairs = [['a', 'b'], ['b', 'a'], ['b', 'c'], ['c', 'b'], ['a', 'c'], ['c', 'a']];
+  const interactions = [];
+  for (let i = 0; i < 6000; i += 1) {
+    const [from, to] = pairs[i % pairs.length];
+    interactions.push({
+      id: `int:${String(i + 1).padStart(6, '0')}:rec-${i}:${to}`,
+      timeMs: i * 100,
+      endMs: i * 100 + 50,
+      fromSubjectId: from,
+      toSubjectId: to,
+      kind: i % 10 === 0 ? 'broadcast' : 'message',
+      recordId: `rec-${i}`,
+    });
+  }
+  const bigTimeline = {
+    totalMs: 600_000,
+    originMs: BASE,
+    hasTiming: true,
+    lanes,
+    tasks: [],
+    interactions,
+    hasPeerInteractions: true,
+    busyRanges: [],
+  };
+  const mid = deriveReplayFrame(bigTimeline, 300_000);
+  assert.equal(mid.interactions.length, 6);
+  const sumCounts = mid.interactions.reduce((acc, e) => acc + e.count, 0);
+  assert.equal(sumCounts, 3001);
+  // Forward/backward seek determinism (INV-1)
+  const midAgain = deriveReplayFrame(bigTimeline, 300_000);
+  assert.deepEqual(mid.interactions, midAgain.interactions);
+
+  // interactionStableKey remains invariant even if sequence prefix shifts on live updates
+  const keyA = interactionStableKey({
+    id: 'int:000002:rec-1:team:sec',
+    fromSubjectId: 'team:arch',
+    toSubjectId: 'team:sec',
+    kind: 'message',
+    recordId: 'rec-1',
+  });
+  const keyB = interactionStableKey({
+    id: 'int:000009:rec-1:team:sec',
+    fromSubjectId: 'team:arch',
+    toSubjectId: 'team:sec',
+    kind: 'message',
+    recordId: 'rec-1',
+  });
+  assert.equal(keyA, keyB);
+  const handoffA = interactionStableKey({
+    id: 'int:000005:handoff:t1:t2',
+    fromSubjectId: 'team:arch',
+    toSubjectId: 'team:sec',
+    kind: 'handoff',
+  });
+  const handoffB = interactionStableKey({
+    id: 'int:000014:handoff:t1:t2',
+    fromSubjectId: 'team:arch',
+    toSubjectId: 'team:sec',
+    kind: 'handoff',
+  });
+  assert.equal(handoffA, handoffB);
+});
+
+test('R6 review policy: structured reviewer objects, update_task, multi-reviewer tallies, and running calls', () => {
+  const groups = [
+    group('team:leader', 'Leader', 'team_leader'),
+    group('team:dev', 'Dev', 'team_member'),
+    group('team:rev1', 'Rev1', 'team_member'),
+    group('team:rev2', 'Rev2', 'team_member'),
+  ];
+
+  // 1. Structured object reviewer array on create_task + update_task attaching reviewer + split vote + running verify
+  const snapshots = new Map([
+    ['team:leader', snapshot(
+      [request('l1', 0, 20_000, 100)],
+      [
+        // t-split has 2 structured object reviewers (real OpenJiuwen schema)
+        toolCell(1, 500, 0.2, 'create_task \u00b7 {"tasks":[{"task_id":"t-split","assignee":"dev","reviewer":[{"type":"verifier","instruction":"check A"},{"type":"inspector"}]},{"task_id":"t-after-split","assignee":"rev2","depends_on":["t-split"]},{"task_id":"t-upd","assignee":"dev"}]}'),
+        // update_task attaches a structured reviewer after creation
+        toolCell(2, 800, 0.2, 'update_task \u00b7 {"task_id":"t-upd","reviewer":[{"type":"challenger"}]}'),
+      ],
+    )],
+    ['team:dev', snapshot(
+      [request('d1', 1000, 20_000, 100)],
+      [
+        // Output intentionally omitted (e.g. redacted/truncated): must STILL be gated via reviewer object array!
+        toolCell(3, 2000, 0.2, 'member_complete_task \u00b7 {"task_id":"t-split"}'),
+        toolCell(4, 2500, 0.2, 'member_complete_task \u00b7 {"task_id":"t-upd"}'),
+        // In-flight running call must NOT fire handoff or Task Board completion
+        {
+          index: 5,
+          recordId: 'dev-running-complete',
+          kind: 'tool',
+          status: 'running',
+          text: 'member_complete_task \u00b7 {"task_id":"t-running"}',
+          startedAt: BASE + 3000,
+        },
+      ],
+    )],
+    ['team:rev1', snapshot(
+      [request('r1', 3000, 20_000, 80)],
+      [
+        // Split vote round 1: rev1 votes pass (1 of 2) at t=5000ms
+        {
+          index: 6,
+          recordId: 'v-split-1',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-split","decision":"pass"}',
+          outputDetail: 'Vote recorded for task #t-split: pass (round 1: pass 1, fail 0, 2 reviewer(s)). The verdict settles once the tally decides — no further action needed from you.',
+          startedAt: BASE + 5000,
+          timeSeconds: 0.2,
+        },
+        // Running verify_task must NOT emit review_pass interaction yet
+        {
+          index: 7,
+          recordId: 'v-upd-running',
+          kind: 'tool',
+          status: 'running',
+          text: 'verify_task \u00b7 {"task_id":"t-upd","decision":"pass"}',
+          startedAt: BASE + 7000,
+        },
+      ],
+    )],
+    ['team:rev2', snapshot(
+      [request('r2', 5500, 20_000, 80)],
+      [
+        // Split vote round 1: rev2 votes fail at t=6000ms
+        {
+          index: 8,
+          recordId: 'v-split-2',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-split","decision":"fail"}',
+          outputDetail: 'Vote recorded for task #t-split: fail (round 1: pass 1, fail 1, 2 reviewer(s)). The verdict settles once the tally decides — no further action needed from you.',
+          startedAt: BASE + 6000,
+          timeSeconds: 0.2,
+        },
+      ],
+    )],
+  ]);
+
+  const tl = buildReplayTimeline(groups, snapshots);
+  // t-split had a split vote (1 pass, 1 fail) -> MUST NOT be marked completed or fire handoff!
+  const splitTrack = tl.tasks.find(t => t.taskId === 't-split');
+  assert.ok(splitTrack !== undefined);
+  assert.equal(splitTrack.transitions.some(tr => tr.status === 'completed'), false);
+  assert.equal(tl.interactions.some(i => i.kind === 'handoff' && i.taskId === 't-after-split'), false);
+  // Both individual reviewer votes still appear as directed review interactions
+  assert.equal(tl.interactions.some(i => i.kind === 'review_pass' && i.taskId === 't-split'), true);
+  assert.equal(tl.interactions.some(i => i.kind === 'review_reject' && i.taskId === 't-split'), true);
+
+  // t-upd had reviewer attached by update_task + running verify_task -> NOT completed and NO review_pass interaction yet!
+  const updTrack = tl.tasks.find(t => t.taskId === 't-upd');
+  assert.ok(updTrack !== undefined);
+  assert.equal(updTrack.transitions.some(tr => tr.status === 'completed'), false);
+  assert.equal(tl.interactions.some(i => i.taskId === 't-upd' && i.kind === 'review_pass'), false);
+
+  // 2. Multi-reviewer unanimous pass > 2s apart (5s and 9s) with OTLP task_completed at 9.1s (and redacted outputs)
+  const unanimousSnapshots = new Map([
+    ['team:leader', snapshot(
+      [request('l1', 0, 15_000, 100)],
+      [
+        toolCell(1, 500, 0.2, 'create_task \u00b7 {"tasks":[{"task_id":"t-multi","assignee":"dev","reviewer":[{"type":"verifier"},{"type":"inspector"}]},{"task_id":"t-next","assignee":"rev2","depends_on":["t-multi"]}]}'),
+      ],
+    )],
+    ['team:dev', snapshot(
+      [request('d1', 1000, 15_000, 100)],
+      [toolCell(2, 2000, 0.2, 'member_complete_task \u00b7 {"task_id":"t-multi"}')],
+    )],
+    ['team:rev1', snapshot(
+      [request('r1', 4000, 15_000, 80)],
+      [toolCell(3, 5000, 0.2, 'verify_task \u00b7 {"task_id":"t-multi","decision":"pass"}')],
+    )],
+    ['team:rev2', snapshot(
+      [request('r2', 8000, 15_000, 80)],
+      [toolCell(4, 9000, 0.2, 'verify_task \u00b7 {"task_id":"t-multi","decision":"pass"}')],
+    )],
+  ]);
+  const otlpEvent = {
+    resourceSpans: [{
+      scopeSpans: [{
+        spans: [{
+          startTimeUnixNano: `${BASE + 9100}000000`,
+          attributes: [
+            { key: 'agentteam.event_type', value: { stringValue: 'task_completed' } },
+            { key: 'agentteam.task.id', value: { stringValue: 't-multi' } },
+          ],
+        }],
+      }],
+    }],
+  };
+  const tlMulti = buildReplayTimeline(groups, unanimousSnapshots, { eventRecords: [otlpEvent] });
+  const multiTrack = tlMulti.tasks.find(t => t.taskId === 't-multi');
+  assert.ok(multiTrack !== undefined);
+  const completedTrs = multiTrack.transitions.filter(tr => tr.status === 'completed');
+  // Single authoritative completion at 9100ms (never premature at 5000ms!)
+  assert.equal(completedTrs.length, 1);
+  assert.equal(completedTrs[0]?.timeMs, 9100);
+  const handoffMulti = tlMulti.interactions.find(i => i.kind === 'handoff' && i.taskId === 't-next');
+  assert.equal(handoffMulti?.timeMs, 9100);
+});
+
+test('R7 review policy: inspector numeric scores, update_task gate clear, and mixed tallied/redacted cycles', () => {
+  const groups = [
+    group('team:leader', 'Leader', 'team_leader'),
+    group('team:dev', 'Dev', 'team_member'),
+    group('team:rev1', 'Rev1', 'team_member'),
+    group('team:rev2', 'Rev2', 'team_member'),
+  ];
+
+  const snapshots = new Map([
+    ['team:leader', snapshot(
+      [request('l1', 0, 25_000, 100)],
+      [
+        toolCell(1, 500, 0.2, 'create_task \u00b7 {"tasks":[{"task_id":"t-insp","assignee":"dev","reviewer":[{"type":"verifier"},{"type":"inspector"}]},{"task_id":"t-after-insp","assignee":"rev2","depends_on":["t-insp"]},{"task_id":"t-cleared","assignee":"dev","reviewer":[{"type":"verifier"}]},{"task_id":"t-mixed","assignee":"dev","reviewer":[{"type":"verifier"},{"type":"challenger"}]},{"task_id":"t-insp-fail","assignee":"dev","reviewer":[{"type":"inspector"}]}]}'),
+        // Explicitly clear t-cleared review gate via reviewer: []
+        toolCell(2, 1000, 0.2, 'update_task \u00b7 {"task_id":"t-cleared","reviewer":[]}'),
+      ],
+    )],
+    ['team:dev', snapshot(
+      [request('d1', 1500, 25_000, 100)],
+      [
+        toolCell(3, 2000, 0.2, 'member_complete_task \u00b7 {"task_id":"t-insp"}'),
+        // t-cleared gate was cleared at 1000ms -> completes directly at 2200ms!
+        toolCell(4, 2200, 0.2, 'member_complete_task \u00b7 {"task_id":"t-cleared"}'),
+        toolCell(5, 2500, 0.2, 'member_complete_task \u00b7 {"task_id":"t-mixed"}'),
+        toolCell(6, 2800, 0.2, 'member_complete_task \u00b7 {"task_id":"t-insp-fail"}'),
+      ],
+    )],
+    ['team:rev1', snapshot(
+      [request('r1', 3500, 25_000, 80)],
+      [
+        // Verifier passes t-insp (tally shows binary pass 1 of 2 total reviewers)
+        {
+          index: 7,
+          recordId: 'v-insp-1',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-insp","decision":"pass"}',
+          outputDetail: 'Vote recorded for task #t-insp: pass (round 1: pass 1, fail 0, 2 reviewer(s)).',
+          startedAt: BASE + 4000,
+          timeSeconds: 0.2,
+        },
+        // Mixed cycle: rev1 has tally output (pass 1, fail 0, 2 reviewer(s)), rev2 has redacted output
+        {
+          index: 8,
+          recordId: 'v-mixed-1',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-mixed","decision":"pass"}',
+          outputDetail: 'Vote recorded for task #t-mixed: pass (round 1: pass 1, fail 0, 2 reviewer(s)).',
+          startedAt: BASE + 6000,
+          timeSeconds: 0.2,
+        },
+      ],
+    )],
+    ['team:rev2', snapshot(
+      [request('r2', 4500, 25_000, 80)],
+      [
+        // Inspector passes t-insp with numeric score "0.92" (>= 0.85); binary pass_count stays 1 in tally!
+        {
+          index: 9,
+          recordId: 'v-insp-2',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-insp","decision":"0.92"}',
+          outputDetail: 'Vote recorded for task #t-insp: 0.92 (round 1: pass 1, fail 0, 2 reviewer(s)).',
+          startedAt: BASE + 5000,
+          timeSeconds: 0.2,
+        },
+        // Mixed cycle: rev2 votes pass with redacted/missing output -> must still reach 2/2 and settle at 7000ms!
+        toolCell(10, 7000, 0.2, 'verify_task \u00b7 {"task_id":"t-mixed","decision":"pass"}'),
+        // Inspector rejects t-insp-fail with numeric score "0.40" (< 0.85)
+        {
+          index: 11,
+          recordId: 'v-insp-low',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-insp-fail","decision":"0.40"}',
+          outputDetail: 'Vote recorded for task #t-insp-fail: 0.40 (round 1: pass 0, fail 0, 1 reviewer(s)).',
+          startedAt: BASE + 8000,
+          timeSeconds: 0.2,
+        },
+      ],
+    )],
+  ]);
+
+  const tl = buildReplayTimeline(groups, snapshots);
+
+  // 1. Inspector numeric score "0.92" emits review_pass arc AND settles t-insp at 5000ms (firing handoff)
+  assert.equal(tl.interactions.some(i => i.taskId === 't-insp' && i.fromSubjectId === 'team:rev2' && i.kind === 'review_pass'), true);
+  const inspTrack = tl.tasks.find(t => t.taskId === 't-insp');
+  const inspDone = inspTrack?.transitions.filter(tr => tr.status === 'completed') ?? [];
+  assert.equal(inspDone.length, 1);
+  assert.equal(inspDone[0]?.timeMs, 5000);
+  assert.equal(tl.interactions.find(i => i.kind === 'handoff' && i.taskId === 't-after-insp')?.timeMs, 5000);
+
+  // Low inspector score "0.40" emits review_reject arc and NEVER completes t-insp-fail
+  assert.equal(tl.interactions.some(i => i.taskId === 't-insp-fail' && i.fromSubjectId === 'team:rev2' && i.kind === 'review_reject'), true);
+  assert.equal(tl.tasks.find(t => t.taskId === 't-insp-fail')?.transitions.some(tr => tr.status === 'completed'), false);
+
+  // 2. update_task(reviewer: []) cleared t-cleared gate so member_complete_task completes it at 2200ms
+  const clearedDone = tl.tasks.find(t => t.taskId === 't-cleared')?.transitions.filter(tr => tr.status === 'completed') ?? [];
+  assert.equal(clearedDone.length, 1);
+  assert.equal(clearedDone[0]?.timeMs, 2200);
+
+  // 3. Mixed tallied + redacted multi-reviewer cycle settles cleanly at 7000ms
+  const mixedDone = tl.tasks.find(t => t.taskId === 't-mixed')?.transitions.filter(tr => tr.status === 'completed') ?? [];
+  assert.equal(mixedDone.length, 1);
+  assert.equal(mixedDone[0]?.timeMs, 7000);
+});
+
+test('R8 review policy: null reviewer no-op, rawOutputDetail JSON tally priority, inspector avg >= 0.85, fail->pass revote, and maxTallyReviewers', () => {
+  const groups = [
+    group('team:leader', 'Leader', 'team_leader'),
+    group('team:dev', 'Dev', 'team_member'),
+    group('team:rev1', 'Rev1', 'team_member'),
+    group('team:rev2', 'Rev2', 'team_member'),
+  ];
+
+  const snapshots = new Map([
+    ['team:leader', snapshot(
+      [request('l1', 0, 30_000, 100)],
+      [
+        toolCell(1, 500, 0.2, 'create_task \u00b7 {"tasks":[{"task_id":"t-null","assignee":"dev","reviewer":[{"type":"verifier"}]},{"task_id":"t-2insp","assignee":"dev","reviewer":[{"type":"inspector"},{"type":"inspector"}]},{"task_id":"t-revote","assignee":"dev","reviewer":[{"type":"verifier"},{"type":"inspector"}]}]}'),
+        // reviewer: null must be a no-op (must NOT clear the active verify gate!)
+        toolCell(2, 1000, 0.2, 'update_task \u00b7 {"task_id":"t-null","content":"updated","reviewer":null}'),
+      ],
+    )],
+    ['team:dev', snapshot(
+      [request('d1', 1500, 30_000, 100)],
+      [
+        toolCell(3, 2000, 0.2, 'member_complete_task \u00b7 {"task_id":"t-null"}'),
+        toolCell(4, 2200, 0.2, 'member_complete_task \u00b7 {"task_id":"t-2insp"}'),
+        toolCell(5, 2400, 0.2, 'member_complete_task \u00b7 {"task_id":"t-revote"}'),
+        // t-3rev has NO create_task in trace (truncated); 3 reviewers known only from rev1's tally
+        toolCell(6, 2600, 0.2, 'member_complete_task \u00b7 {"task_id":"t-3rev"}'),
+      ],
+    )],
+    ['team:rev1', snapshot(
+      [request('r1', 3500, 30_000, 80)],
+      [
+        // 2-inspector pool: rev1 votes 0.96
+        {
+          index: 7,
+          recordId: 'v-2insp-1',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-2insp","decision":"0.96"}',
+          outputDetail: 'Vote recorded for task #t-2insp: 0.96 (round 1: pass 0, fail 0, 2 reviewer(s)).',
+          startedAt: BASE + 4000,
+          timeSeconds: 0.2,
+        },
+        // Same-round fail -> pass re-vote on t-revote
+        toolCell(8, 6000, 0.2, 'verify_task \u00b7 {"task_id":"t-revote","decision":"fail"}'),
+        toolCell(9, 7000, 0.2, 'verify_task \u00b7 {"task_id":"t-revote","decision":"pass"}'),
+        // t-3rev: tally announces 3 reviewers required
+        {
+          index: 10,
+          recordId: 'v-3rev-1',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-3rev","decision":"pass"}',
+          outputDetail: 'Vote recorded for task #t-3rev: pass (round 1: pass 1, fail 0, 3 reviewer(s)).',
+          startedAt: BASE + 9000,
+          timeSeconds: 0.2,
+        },
+      ],
+    )],
+    ['team:rev2', snapshot(
+      [request('r2', 4500, 30_000, 80)],
+      [
+        // 2-inspector pool: rev2 votes 0.80 -> avg = 0.88 >= 0.85! Both outputDetail (text) and rawOutputDetail (structured JSON) present.
+        {
+          index: 11,
+          recordId: 'v-2insp-2',
+          kind: 'tool',
+          text: 'verify_task \u00b7 {"task_id":"t-2insp","decision":"0.80"}',
+          outputDetail: 'Vote recorded for task #t-2insp: 0.80 (round 1: pass 0, fail 0, 2 reviewer(s)).',
+          rawOutputDetail: JSON.stringify({
+            success: true,
+            data: {
+              tally: {
+                pass_count: 0,
+                fail_count: 0,
+                reviewer_count: 2,
+                verdict_total: 0,
+                verdict_voted: 0,
+                verdict_fail_count: 0,
+                inspector_count: 2,
+                inspector_voted: 2,
+                inspector_avg: 0.88,
+              },
+            },
+          }),
+          startedAt: BASE + 5000,
+          timeSeconds: 0.2,
+        },
+        // Inspector passes t-revote after rev1 corrected fail -> pass
+        toolCell(12, 8000, 0.2, 'verify_task \u00b7 {"task_id":"t-revote","decision":"0.92"}'),
+        // t-3rev: rev2 votes pass with redacted output -> only 2/3 voted, must NOT settle prematurely!
+        toolCell(13, 10_000, 0.2, 'verify_task \u00b7 {"task_id":"t-3rev","decision":"pass"}'),
+      ],
+    )],
+  ]);
+
+  const tl = buildReplayTimeline(groups, snapshots);
+
+  // 1. update_task(reviewer: null) preserved t-null verify gate -> NOT prematurely completed
+  assert.equal(tl.tasks.find(t => t.taskId === 't-null')?.transitions.some(tr => tr.status === 'completed'), false);
+
+  // 2 & 3a. 2-inspector average 0.88 >= 0.85 settles cleanly on rev2's 0.80 vote at 5000ms
+  const insp2Done = tl.tasks.find(t => t.taskId === 't-2insp')?.transitions.filter(tr => tr.status === 'completed') ?? [];
+  assert.equal(insp2Done.length, 1);
+  assert.equal(insp2Done[0]?.timeMs, 5000);
+
+  // 3b. Same-round fail -> pass re-vote + inspector pass settles t-revote at 8000ms
+  const revoteDone = tl.tasks.find(t => t.taskId === 't-revote')?.transitions.filter(tr => tr.status === 'completed') ?? [];
+  assert.equal(revoteDone.length, 1);
+  assert.equal(revoteDone[0]?.timeMs, 8000);
+
+  // 4. t-3rev knows 3 reviewers from rev1's tally -> 2/3 votes must NOT settle
+  assert.equal(tl.tasks.find(t => t.taskId === 't-3rev')?.transitions.some(tr => tr.status === 'completed') ?? false, false);
 });

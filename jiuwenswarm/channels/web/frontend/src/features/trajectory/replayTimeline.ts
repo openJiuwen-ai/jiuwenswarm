@@ -78,6 +78,22 @@ export interface ReplayInteraction {
   recordId?: string;
 }
 
+/**
+ * Sequence-independent stable identity for a `ReplayInteraction`.
+ *
+ * Unlike `ReplayInteraction.id` (whose numeric `int:000001:` prefix preserves tie-breaking order
+ * within one build pass), this key remains invariant across live trajectory polls when earlier
+ * lanes emit new events, keeping React keys, focused rows, and expanded thread bodies intact.
+ */
+export function interactionStableKey(
+  item: Pick<ReplayInteraction, 'id' | 'fromSubjectId' | 'toSubjectId' | 'kind' | 'recordId'>,
+): string {
+  if (item.recordId !== undefined) {
+    return `${item.fromSubjectId}\u0000${item.toSubjectId}\u0000${item.kind}\u0000${item.recordId}`;
+  }
+  return `${item.fromSubjectId}\u0000${item.toSubjectId}\u0000${item.id.replace(/^int:\d+:/, '')}`;
+}
+
 export interface ReplayBusyRange {
   startMs: number;
   endMs: number;
@@ -485,6 +501,461 @@ function createMemberResolver(lanes: readonly ReplayLane[]): (rawTarget: string)
   };
 }
 
+const IN_REVIEW_OUTPUT_RE = /\bin_review\b|submitted for review|等待验收|待评审/i;
+const VERIFY_TALLY_TEXT_RE = /\bpass\s+(\d+)\s*,\s*fail\s+(\d+)\s*,\s*(\d+)\s+reviewer/i;
+const NUMERIC_SCORE_RE = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/;
+const INSPECTOR_PASS_THRESHOLD = 0.85;
+
+function isReviewSubmissionOutput(cell: TrajectoryCell): boolean {
+  const candidates = [cell.outputDetail, cell.rawOutputDetail, cell.result];
+  return candidates.some(text => typeof text === 'string' && IN_REVIEW_OUTPUT_RE.test(text));
+}
+
+function isReviewerEntry(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.keys(value as Record<string, unknown>).length > 0;
+  }
+  return false;
+}
+
+function isInspectorEntry(value: unknown): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const typeVal = readStringField(value as Record<string, unknown>, 'type');
+  return typeVal !== undefined && typeVal.toLowerCase() === 'inspector';
+}
+
+function hasExplicitReviewerProp(item: Record<string, unknown>): boolean {
+  return (
+    ('reviewer' in item && item.reviewer !== undefined && item.reviewer !== null) ||
+    ('reviewers' in item && item.reviewers !== undefined && item.reviewers !== null)
+  );
+}
+
+function reviewerSpecOf(item: Record<string, unknown>): { count: number; hasInspector: boolean } {
+  let count = 0;
+  let hasInspector = false;
+  for (const key of ['reviewer', 'reviewers']) {
+    const value = item[key];
+    if (Array.isArray(value)) {
+      const valid = value.filter(isReviewerEntry);
+      if (valid.length > count) count = valid.length;
+      if (valid.some(isInspectorEntry)) hasInspector = true;
+    } else if (isReviewerEntry(value)) {
+      count = Math.max(count, 1);
+      if (isInspectorEntry(value)) hasInspector = true;
+    }
+  }
+  return { count, hasInspector };
+}
+
+interface VerifyTally {
+  pass: number;
+  fail: number;
+  reviewers: number;
+  verdictTotal?: number;
+  verdictVoted?: number;
+  verdictFailCount?: number;
+  inspectorCount?: number;
+  inspectorVoted?: number;
+  inspectorAvg?: number;
+}
+
+function readOptionalFiniteNumber(obj: Record<string, unknown>, key: string): number | undefined {
+  const v = obj[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function readTallyObject(obj: unknown): VerifyTally | null {
+  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const record = obj as Record<string, unknown>;
+  const direct = record.tally ?? (
+    record.data !== null && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>).tally
+      : undefined
+  );
+  if (direct === null || typeof direct !== 'object' || Array.isArray(direct)) return null;
+  const t = direct as Record<string, unknown>;
+  const pass = readOptionalFiniteNumber(t, 'pass_count');
+  const fail = readOptionalFiniteNumber(t, 'fail_count');
+  const reviewers = readOptionalFiniteNumber(t, 'reviewer_count');
+  const verdictTotal = readOptionalFiniteNumber(t, 'verdict_total');
+  const verdictVoted = readOptionalFiniteNumber(t, 'verdict_voted');
+  const verdictFailCount = readOptionalFiniteNumber(t, 'verdict_fail_count');
+  const inspectorCount = readOptionalFiniteNumber(t, 'inspector_count');
+  const inspectorVoted = readOptionalFiniteNumber(t, 'inspector_voted');
+  const inspectorAvg = readOptionalFiniteNumber(t, 'inspector_avg');
+  if (pass !== undefined && fail !== undefined && reviewers !== undefined) {
+    return {
+      pass,
+      fail,
+      reviewers,
+      ...(verdictTotal === undefined ? {} : { verdictTotal }),
+      ...(verdictVoted === undefined ? {} : { verdictVoted }),
+      ...(verdictFailCount === undefined ? {} : { verdictFailCount }),
+      ...(inspectorCount === undefined ? {} : { inspectorCount }),
+      ...(inspectorVoted === undefined ? {} : { inspectorVoted }),
+      ...(inspectorAvg === undefined ? {} : { inspectorAvg }),
+    };
+  }
+  if (verdictTotal !== undefined && verdictVoted !== undefined && verdictFailCount !== undefined) {
+    return {
+      pass: Math.max(0, verdictVoted - verdictFailCount),
+      fail: verdictFailCount,
+      reviewers: verdictTotal + (inspectorCount ?? 0),
+      verdictTotal,
+      verdictVoted,
+      verdictFailCount,
+      ...(inspectorCount === undefined ? {} : { inspectorCount }),
+      ...(inspectorVoted === undefined ? {} : { inspectorVoted }),
+      ...(inspectorAvg === undefined ? {} : { inspectorAvg }),
+    };
+  }
+  return null;
+}
+
+function parseVerifyTally(cell: TrajectoryCell): VerifyTally | null {
+  // Prefer structured JSON tallies (e.g. rawOutputDetail) over the lossy LLM text summary in outputDetail.
+  const candidates = [cell.rawOutputDetail, cell.outputDetail, cell.result];
+  let textFallback: VerifyTally | null = null;
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const tally = readTallyObject(parsed);
+        if (tally !== null) return tally;
+      } catch {
+        // Ignore non-JSON tool output.
+      }
+    }
+    if (textFallback === null) {
+      const match = VERIFY_TALLY_TEXT_RE.exec(raw);
+      if (match !== null) {
+        const pass = Number(match[1]);
+        const fail = Number(match[2]);
+        const reviewers = Number(match[3]);
+        if (Number.isFinite(pass) && Number.isFinite(fail) && Number.isFinite(reviewers)) {
+          textFallback = { pass, fail, reviewers };
+        }
+      }
+    }
+  }
+  return textFallback;
+}
+
+function readInspectorScore(args: Record<string, unknown>): number | null {
+  for (const key of ['decision', 'score', 'verdict']) {
+    const raw = args[key];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1) {
+      return raw;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (NUMERIC_SCORE_RE.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+function verifyDecisionOf(args: Record<string, unknown>): 'review_pass' | 'review_reject' | null {
+  const decisionRaw = readStringField(args, 'decision', 'status', 'verdict')?.toLowerCase();
+  const approved = typeof args.approved === 'boolean' ? args.approved : undefined;
+  if (decisionRaw === 'pass' || decisionRaw === 'approved' || decisionRaw === 'accept' || approved === true) {
+    return 'review_pass';
+  }
+  if (
+    decisionRaw === 'fail' ||
+    decisionRaw === 'reject' ||
+    decisionRaw === 'rejected' ||
+    decisionRaw === 'changes_requested' ||
+    approved === false
+  ) {
+    return 'review_reject';
+  }
+  const score = readInspectorScore(args);
+  if (score !== null) {
+    return score >= INSPECTOR_PASS_THRESHOLD ? 'review_pass' : 'review_reject';
+  }
+  return null;
+}
+
+function isTallySettled(
+  tally: VerifyTally,
+  evKind: 'review_pass' | 'review_reject',
+  inspectorPresent: boolean,
+  binaryFailCount: number,
+  totalVoted: number,
+  requiredCount: number,
+  inspectorVotedCount: number,
+  inspectorAvg: number,
+): boolean {
+  if (
+    tally.verdictTotal !== undefined &&
+    tally.verdictVoted !== undefined &&
+    tally.verdictFailCount !== undefined
+  ) {
+    const inspCount = tally.inspectorCount ?? 0;
+    if (tally.verdictTotal + inspCount <= 0) return false;
+    const binaryOk = tally.verdictVoted >= tally.verdictTotal && tally.verdictFailCount === 0;
+    const inspOk =
+      inspCount === 0 ||
+      ((tally.inspectorVoted ?? 0) >= inspCount && (tally.inspectorAvg ?? 0) >= INSPECTOR_PASS_THRESHOLD);
+    return binaryOk && inspOk;
+  }
+  if (inspectorPresent) {
+    // OpenJiuwen's text tally reports binary pass/fail counts alongside total reviewer_count (binary + inspector).
+    return (
+      tally.fail === 0 &&
+      binaryFailCount === 0 &&
+      totalVoted >= requiredCount &&
+      (inspectorVotedCount === 0 || inspectorAvg >= INSPECTOR_PASS_THRESHOLD)
+    );
+  }
+  return evKind === 'review_pass' && tally.fail === 0 && tally.reviewers > 0 && tally.pass >= tally.reviewers;
+}
+
+interface ReviewPolicy {
+  /** Whether `taskId` requires reviewer approval at wall-clock `timeAbs` (respecting `update_task` clears). */
+  isVerifyGated: (taskId: string, timeAbs: number) => boolean;
+  /** Unique `${subjectId}\u0000${recordId}` keys for `verify_task*(pass)` calls that actually settle a review round. */
+  settledVerifyPassKeys: ReadonlySet<string>;
+}
+
+/**
+ * Derive structural review-gating and multi-reviewer vote-settlement policy across all settled tool calls.
+ * Stores only task IDs, numeric reviewer counts, and cell keys—never message, prompt, or review feedback text (D-05).
+ */
+function collectReviewPolicy(
+  lanes: readonly ReplayLane[],
+  snapshots: ReadonlyMap<string, TrajectorySnapshot>,
+): ReviewPolicy {
+  const verifyGatedByOutput = new Set<string>();
+  interface ReviewerDecl {
+    timeAbs: number;
+    rank: number;
+    count: number;
+    hasInspector: boolean;
+  }
+  const reviewerDecls = new Map<string, ReviewerDecl[]>();
+  const addReviewerDecl = (taskId: string, timeAbs: number, rank: number, count: number, hasInspector: boolean): void => {
+    const list = reviewerDecls.get(taskId);
+    const entry: ReviewerDecl = { timeAbs, rank, count, hasInspector };
+    if (list === undefined) reviewerDecls.set(taskId, [entry]);
+    else list.push(entry);
+  };
+
+  interface CycleEvent {
+    timeAbs: number;
+    kind: 'submit' | 'review_pass' | 'review_reject';
+    cellKey?: string;
+    reviewerSubjectId?: string;
+    tally?: VerifyTally | null;
+    inspectorScore?: number;
+  }
+  const cycleEventsByTask = new Map<string, CycleEvent[]>();
+  const addCycleEvent = (taskId: string, ev: CycleEvent): void => {
+    const list = cycleEventsByTask.get(taskId);
+    if (list === undefined) cycleEventsByTask.set(taskId, [ev]);
+    else list.push(ev);
+  };
+
+  for (const lane of lanes) {
+    const snapshot = snapshots.get(lane.subjectId);
+    if (snapshot === undefined) continue;
+    for (const turn of snapshot.turns) {
+      for (const grp of turn.groups) {
+        for (const cell of grp.cells) {
+          if (
+            cell.kind !== 'tool' ||
+            !isFiniteNumber(cell.startedAt) ||
+            cell.isError === true ||
+            cell.status === 'error' ||
+            cell.status === 'running'
+          ) {
+            continue;
+          }
+          const toolName = toolNameOf(cell).toLowerCase();
+          const args = parseToolJsonArgs(cell);
+          if (args === null) continue;
+          if (toolName === 'create_task' || toolName === 'create_task_scheduled' || toolName === 'create_task_subtask') {
+            const items: Record<string, unknown>[] = Array.isArray(args.tasks)
+              ? args.tasks.filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x))
+              : [args];
+            for (const item of items) {
+              const taskId = readStringField(item, 'task_id', 'taskId', 'id');
+              if (taskId === undefined) continue;
+              const spec = reviewerSpecOf(item);
+              if (spec.count > 0 || hasExplicitReviewerProp(item)) {
+                addReviewerDecl(taskId, cell.startedAt, 0, spec.count, spec.hasInspector);
+              }
+            }
+          } else if (toolName === 'update_task' || toolName === 'update_task_scheduled') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            if (taskId !== undefined && hasExplicitReviewerProp(args)) {
+              const spec = reviewerSpecOf(args);
+              // Explicit `reviewer: []` clears the verify gate (`count === 0`).
+              addReviewerDecl(taskId, cell.startedAt, 1, spec.count, spec.hasInspector);
+            }
+          } else if (toolName === 'member_complete_task' || toolName === 'claim_task') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            if (taskId === undefined) continue;
+            if (isReviewSubmissionOutput(cell)) verifyGatedByOutput.add(taskId);
+            const claimStatus = readStringField(args, 'status')?.toLowerCase();
+            if (
+              toolName === 'member_complete_task' ||
+              claimStatus === undefined ||
+              claimStatus === 'completed' ||
+              claimStatus === 'claimed' ||
+              claimStatus === 'in_progress'
+            ) {
+              addCycleEvent(taskId, { timeAbs: cell.startedAt, kind: 'submit' });
+            }
+          } else if (toolName === 'verify_task' || toolName === 'verify_task_scheduled') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            const decision = verifyDecisionOf(args);
+            if (taskId !== undefined && decision !== null) {
+              const score = readInspectorScore(args);
+              const tally = parseVerifyTally(cell);
+              if (tally !== null) verifyGatedByOutput.add(taskId);
+              addCycleEvent(taskId, {
+                timeAbs: cell.startedAt,
+                kind: decision,
+                cellKey: `${lane.subjectId}\u0000${trajectoryRecordId(cell)}`,
+                reviewerSubjectId: lane.subjectId,
+                tally,
+                ...(score === null ? {} : { inspectorScore: score }),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const decls of reviewerDecls.values()) {
+    decls.sort((a, b) => a.timeAbs - b.timeAbs || a.rank - b.rank);
+  }
+  const declaredAt = (taskId: string, timeAbs: number): ReviewerDecl | undefined => {
+    const decls = reviewerDecls.get(taskId);
+    if (decls === undefined || decls.length === 0) return undefined;
+    let latest: ReviewerDecl | undefined;
+    for (const d of decls) {
+      if (d.timeAbs <= timeAbs) latest = d;
+      else break;
+    }
+    return latest;
+  };
+  const isVerifyGated = (taskId: string, timeAbs: number): boolean => {
+    const decl = declaredAt(taskId, timeAbs);
+    if (decl !== undefined) return decl.count > 0;
+    return verifyGatedByOutput.has(taskId);
+  };
+
+  const kindOrder: Record<CycleEvent['kind'], number> = {
+    submit: 0,
+    review_pass: 1,
+    review_reject: 2,
+  };
+  const settledVerifyPassKeys = new Set<string>();
+
+  for (const [taskId, events] of cycleEventsByTask) {
+    events.sort((a, b) => a.timeAbs - b.timeAbs || kindOrder[a.kind] - kindOrder[b.kind]);
+    // Split into review cycles delimited by task claim/submission calls.
+    const cycles: CycleEvent[][] = [];
+    let current: CycleEvent[] = [];
+    for (const ev of events) {
+      if (ev.kind === 'submit') {
+        if (current.length > 0) {
+          cycles.push(current);
+          current = [];
+        }
+      } else {
+        current.push(ev);
+      }
+    }
+    if (current.length > 0) cycles.push(current);
+
+    for (const cycle of cycles) {
+      const cycleHasInspector = cycle.some(ev => ev.inspectorScore !== undefined);
+      const distinctReviewers = new Set<string>();
+      let maxTallyReviewers = 0;
+      for (const ev of cycle) {
+        if (ev.reviewerSubjectId !== undefined) distinctReviewers.add(ev.reviewerSubjectId);
+        if (ev.tally !== null && ev.tally !== undefined && ev.tally.reviewers > maxTallyReviewers) {
+          maxTallyReviewers = ev.tally.reviewers;
+        }
+      }
+      // Latest-vote-per-reviewer maps matching OpenJiuwen's TaskManager (re-votes override earlier votes
+      // in the same round, and inspector pools settle on mean score >= 0.85 rather than individual veto).
+      const latestBinary = new Map<string, 'pass' | 'fail'>();
+      const latestInspector = new Map<string, number>();
+      let cycleSettled = false;
+
+      for (const ev of cycle) {
+        if (ev.kind === 'submit' || ev.cellKey === undefined) continue;
+        const voterId = ev.reviewerSubjectId ?? ev.cellKey;
+        if (ev.inspectorScore !== undefined) {
+          latestBinary.delete(voterId);
+          latestInspector.set(voterId, ev.inspectorScore);
+        } else {
+          latestInspector.delete(voterId);
+          latestBinary.set(voterId, ev.kind === 'review_pass' ? 'pass' : 'fail');
+        }
+        if (cycleSettled) continue;
+
+        let binaryFailCount = 0;
+        for (const v of latestBinary.values()) {
+          if (v === 'fail') binaryFailCount += 1;
+        }
+        let inspectorSum = 0;
+        for (const s of latestInspector.values()) inspectorSum += s;
+        const inspectorAvg = latestInspector.size > 0 ? inspectorSum / latestInspector.size : 0;
+        const totalVoted = latestBinary.size + latestInspector.size;
+
+        const decl = declaredAt(taskId, ev.timeAbs);
+        const inspectorPresent = cycleHasInspector || (decl?.hasInspector ?? false);
+        const required = Math.max(1, maxTallyReviewers, decl?.count ?? 0, distinctReviewers.size);
+
+        if (ev.tally !== null && ev.tally !== undefined) {
+          if (
+            isTallySettled(
+              ev.tally,
+              ev.kind,
+              inspectorPresent,
+              binaryFailCount,
+              totalVoted,
+              required,
+              latestInspector.size,
+              inspectorAvg,
+            )
+          ) {
+            settledVerifyPassKeys.add(ev.cellKey);
+            cycleSettled = true;
+          }
+          continue;
+        }
+        // Without a tally string (autonomous verify_task or redacted output), settle once all
+        // known reviewers have voted with zero binary fails and inspector mean >= threshold.
+        if (
+          binaryFailCount === 0 &&
+          totalVoted >= required &&
+          (latestInspector.size === 0 || inspectorAvg >= INSPECTOR_PASS_THRESHOLD)
+        ) {
+          settledVerifyPassKeys.add(ev.cellKey);
+          cycleSettled = true;
+        }
+      }
+    }
+  }
+
+  return { isVerifyGated, settledVerifyPassKeys };
+}
+
 /**
  * Extract privacy-safe directed interactions (DM, multicast, broadcast, review decisions, and
  * task-dependency handoffs) strictly from structural routing fields—never message or review text.
@@ -644,17 +1115,19 @@ function extractInteractions(
               }
             }
           } else if (toolName === 'claim_task') {
+            if (cell.status === 'running') continue;
             const taskId = readStringField(args, 'task_id', 'taskId', 'id');
-            const claimStatus = readStringField(args, 'status')?.toLowerCase();
             if (taskId !== undefined) {
               addTaskOwner(taskId, lane.subjectId, startMs, 1);
-              if (claimStatus === 'completed') {
-                addTaskCompletion(taskId, startMs);
-              } else {
-                addTaskClaim(taskId, startMs);
-              }
+            }
+          } else if (toolName === 'member_complete_task') {
+            if (cell.status === 'running') continue;
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            if (taskId !== undefined) {
+              addTaskOwner(taskId, lane.subjectId, startMs, 1);
             }
           } else if (toolName === 'create_task' || toolName === 'create_task_scheduled' || toolName === 'create_task_subtask') {
+            if (cell.status === 'running') continue;
             const items: Record<string, unknown>[] = Array.isArray(args.tasks)
               ? args.tasks.filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x))
               : [args];
@@ -682,15 +1155,9 @@ function extractInteractions(
               }
             }
           } else if (toolName === 'verify_task' || toolName === 'verify_task_scheduled') {
+            if (cell.status === 'running') continue;
             const taskId = readStringField(args, 'task_id', 'taskId', 'id');
-            const decisionRaw = readStringField(args, 'decision', 'status', 'verdict')?.toLowerCase();
-            const approved = typeof args.approved === 'boolean' ? args.approved : undefined;
-            const kind: 'review_pass' | 'review_reject' | null =
-              decisionRaw === 'pass' || decisionRaw === 'approved' || decisionRaw === 'accept' || approved === true
-                ? 'review_pass'
-                : decisionRaw === 'fail' || decisionRaw === 'reject' || decisionRaw === 'rejected' || decisionRaw === 'changes_requested' || approved === false
-                  ? 'review_reject'
-                  : null;
+            const kind = verifyDecisionOf(args);
             if (taskId !== undefined && kind !== null) {
               pendingVerifies.push({
                 reviewerSubjectId: lane.subjectId,
@@ -821,6 +1288,218 @@ export interface BuildReplayTimelineOptions {
  * with no activities, so it renders idle instead of hiding the whole stage. A member created by a
  * lifecycle span but absent from `groups` (it never made a request) still gets an empty lane.
  */
+/**
+ * Synthesize fallback task lifecycle transitions from non-errored `create_task` / `claim_task` tool calls
+ * whenever OTLP `agentteam.event_type` spans omit a task (e.g. batch-created or completed-via-tool tasks).
+ * Authoritative OTLP spans win whenever matched 1-to-1 within the tool span window (and matching assignee).
+ */
+function collectToolTaskEvents(
+  lanes: readonly ReplayLane[],
+  snapshots: ReadonlyMap<string, TrajectorySnapshot>,
+  otlpEvents: readonly RawTaskEvent[],
+  reviewPolicy: ReviewPolicy,
+): RawTaskEvent[] {
+  const resolveMember = createMemberResolver(lanes);
+  const memberKeyBySubjectId = new Map<string, string>();
+  for (const lane of lanes) memberKeyBySubjectId.set(lane.subjectId, lane.memberKey);
+
+  const normalizeAssigneeKey = (raw: string | undefined): string | undefined => {
+    if (raw === undefined) return undefined;
+    const sid = resolveMember(raw);
+    return sid !== null ? (memberKeyBySubjectId.get(sid) ?? raw) : raw;
+  };
+
+  interface IndexedOtlp {
+    idx: number;
+    timeAbs: number;
+    assigneeKey?: string;
+  }
+  const otlpCreated = new Set<string>();
+  const otlpByKey = new Map<string, IndexedOtlp[]>();
+  otlpEvents.forEach((ev, idx) => {
+    if (ev.status === 'created') otlpCreated.add(ev.taskId);
+    const key = `${ev.taskId}\u0000${ev.status}`;
+    const entry: IndexedOtlp = {
+      idx,
+      timeAbs: ev.timeAbs,
+      assigneeKey: normalizeAssigneeKey(ev.assignee),
+    };
+    const list = otlpByKey.get(key);
+    if (list === undefined) otlpByKey.set(key, [entry]);
+    else list.push(entry);
+  });
+  for (const list of otlpByKey.values()) {
+    list.sort((a, b) => a.timeAbs - b.timeAbs);
+  }
+
+  interface CandidateToolEvent {
+    taskId: string;
+    timeAbs: number;
+    endAbs: number;
+    status: ReplayTaskStatus;
+    assignee?: string;
+  }
+  const candidates: CandidateToolEvent[] = [];
+
+  for (const lane of lanes) {
+    const snapshot = snapshots.get(lane.subjectId);
+    if (snapshot === undefined) continue;
+    for (const turn of snapshot.turns) {
+      for (const grp of turn.groups) {
+        for (const cell of grp.cells) {
+          if (
+            cell.kind !== 'tool' ||
+            !isFiniteNumber(cell.startedAt) ||
+            cell.isError === true ||
+            cell.status === 'error' ||
+            cell.status === 'running'
+          ) {
+            continue;
+          }
+          const toolName = toolNameOf(cell).toLowerCase();
+          if (
+            toolName !== 'create_task' &&
+            toolName !== 'create_task_scheduled' &&
+            toolName !== 'create_task_subtask' &&
+            toolName !== 'claim_task' &&
+            toolName !== 'member_complete_task' &&
+            toolName !== 'verify_task' &&
+            toolName !== 'verify_task_scheduled'
+          ) {
+            continue;
+          }
+          const args = parseToolJsonArgs(cell);
+          if (args === null) continue;
+          const timeAbs = cell.startedAt;
+          const durMs = isFiniteNumber(cell.timeSeconds) ? Math.max(0, cell.timeSeconds) * 1000 : 0;
+          const endAbs = timeAbs + durMs;
+
+          if (toolName === 'verify_task' || toolName === 'verify_task_scheduled') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            const cellKey = `${lane.subjectId}\u0000${trajectoryRecordId(cell)}`;
+            if (taskId === undefined || !reviewPolicy.settledVerifyPassKeys.has(cellKey)) continue;
+            candidates.push({
+              taskId,
+              timeAbs,
+              endAbs,
+              status: 'completed',
+            });
+          } else if (toolName === 'member_complete_task') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            if (taskId === undefined || reviewPolicy.isVerifyGated(taskId, timeAbs) || isReviewSubmissionOutput(cell)) continue;
+            candidates.push({
+              taskId,
+              timeAbs,
+              endAbs,
+              status: 'completed',
+              assignee: lane.memberKey,
+            });
+          } else if (toolName === 'claim_task') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            if (taskId === undefined) continue;
+            const rawStatus = readStringField(args, 'status')?.toLowerCase();
+            const mappedStatus: ReplayTaskStatus | null =
+              rawStatus === undefined || rawStatus === 'claimed' || rawStatus === 'in_progress'
+                ? 'claimed'
+                : rawStatus === 'completed'
+                  ? (reviewPolicy.isVerifyGated(taskId, timeAbs) || isReviewSubmissionOutput(cell) ? null : 'completed')
+                  : rawStatus === 'failed' || rawStatus === 'cancelled'
+                    ? 'failed'
+                    : null;
+            if (mappedStatus === null) continue;
+            candidates.push({
+              taskId,
+              timeAbs,
+              endAbs,
+              status: mappedStatus,
+              assignee: lane.memberKey,
+            });
+          } else {
+            const items: Record<string, unknown>[] = Array.isArray(args.tasks)
+              ? args.tasks.filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x))
+              : [args];
+            for (const item of items) {
+              const taskId = readStringField(item, 'task_id', 'taskId', 'id');
+              if (taskId === undefined) continue;
+              let rawAssignee = readStringField(item, 'assignee', 'member_name', 'member_id');
+              if (
+                rawAssignee === undefined &&
+                item.member !== null &&
+                typeof item.member === 'object' &&
+                !Array.isArray(item.member)
+              ) {
+                rawAssignee = readStringField(item.member as Record<string, unknown>, 'member_name', 'member_id', 'name');
+              }
+              const assignee = normalizeAssigneeKey(rawAssignee);
+              candidates.push({
+                taskId,
+                timeAbs,
+                endAbs,
+                status: 'created',
+                ...(assignee === undefined ? {} : { assignee }),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Sort chronologically so 1-to-1 OTLP matching is independent of lane iteration order.
+  candidates.sort((a, b) => a.timeAbs - b.timeAbs || TASK_STATUS_RANK[a.status] - TASK_STATUS_RANK[b.status]);
+
+  const OTLP_MATCH_SLACK_MS = 2_000;
+  const consumedOtlp = new Set<number>();
+  const seenCreated = new Set<string>();
+  const seenTool = new Set<string>();
+  const fallback: RawTaskEvent[] = [];
+
+  for (const cand of candidates) {
+    if (cand.status === 'created') {
+      if (otlpCreated.has(cand.taskId) || seenCreated.has(cand.taskId)) continue;
+      seenCreated.add(cand.taskId);
+      fallback.push({
+        taskId: cand.taskId,
+        timeAbs: cand.timeAbs,
+        status: 'created',
+        ...(cand.assignee === undefined ? {} : { assignee: cand.assignee }),
+      });
+      continue;
+    }
+
+    const otlpList = otlpByKey.get(`${cand.taskId}\u0000${cand.status}`);
+    let matchedOtlpIdx = -1;
+    if (otlpList !== undefined) {
+      const winMin = cand.timeAbs - OTLP_MATCH_SLACK_MS;
+      const winMax = cand.endAbs + OTLP_MATCH_SLACK_MS;
+      for (const entry of otlpList) {
+        if (consumedOtlp.has(entry.idx)) continue;
+        if (entry.timeAbs < winMin || entry.timeAbs > winMax) continue;
+        if (entry.assigneeKey !== undefined && cand.assignee !== undefined && entry.assigneeKey !== cand.assignee) {
+          continue;
+        }
+        matchedOtlpIdx = entry.idx;
+        break;
+      }
+    }
+    if (matchedOtlpIdx >= 0) {
+      consumedOtlp.add(matchedOtlpIdx);
+      continue;
+    }
+
+    const dedupeKey = `${cand.taskId}\u0000${cand.status}\u0000${cand.assignee ?? ''}\u0000${Math.round(cand.timeAbs)}`;
+    if (seenTool.has(dedupeKey)) continue;
+    seenTool.add(dedupeKey);
+    fallback.push({
+      taskId: cand.taskId,
+      timeAbs: cand.timeAbs,
+      status: cand.status,
+      ...(cand.assignee === undefined ? {} : { assignee: cand.assignee }),
+    });
+  }
+  return fallback;
+}
+
 export function buildReplayTimeline(
   groups: readonly TrajectorySubjectGroup[],
   snapshots: ReadonlyMap<string, TrajectorySnapshot>,
@@ -882,7 +1561,10 @@ export function buildReplayTimeline(
       activities: [],
     });
   }
-  const tasks = buildTaskTracks(taskEvents, origin);
+  const reviewPolicy = collectReviewPolicy(lanes, snapshots);
+  const toolTaskEvents = collectToolTaskEvents(lanes, snapshots, taskEvents, reviewPolicy);
+  const mergedTaskEvents = toolTaskEvents.length === 0 ? taskEvents : [...taskEvents, ...toolTaskEvents];
+  const tasks = buildTaskTracks(mergedTaskEvents, origin);
   const { interactions, hasPeerInteractions } = extractInteractions(lanes, snapshots, tasks, origin, totalMs);
   return {
     totalMs,

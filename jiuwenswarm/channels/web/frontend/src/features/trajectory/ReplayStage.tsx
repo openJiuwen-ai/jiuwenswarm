@@ -47,7 +47,7 @@ import {
   setReplaySpeed,
   type ReplayClockState,
 } from './replayClock';
-import { replayMemberIO } from './replayDetail';
+import { replayInteractionDetail, replayMemberIO } from './replayDetail';
 import {
   clampPlayhead,
   deriveReplayFrame,
@@ -68,6 +68,7 @@ import { ReplaySwimlaneTheater, type ReplayTranslate } from './ReplaySwimlaneThe
 import {
   buildReplayTimeline,
   hasReplayTiming,
+  interactionStableKey,
   type ReplayActivityKind,
   type ReplayTimeline,
 } from './replayTimeline';
@@ -216,11 +217,26 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
   const [ioOpen, setIoOpen] = useState(false);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
+  const [focusedInteractionId, setFocusedInteractionId] = useState<string | null>(null);
+  const [inspectedEdge, setInspectedEdge] = useState<{
+    fromSubjectId: string;
+    toSubjectId: string;
+    /** Absolute epoch ms high-water mark so retention shifting `originMs` never leaks future items. */
+    ceilingAbsMs: number;
+  } | null>(null);
+  const [edgeThreadBothWays, setEdgeThreadBothWays] = useState(true);
+  const [expandedInteractionIds, setExpandedInteractionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [feedOnlySelected, setFeedOnlySelected] = useState(false);
 
   const dialogRef = useRef<HTMLElement | null>(null);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
+  const playheadRef = useRef(clock.playheadMs);
+  playheadRef.current = clock.playheadMs;
+  const inspectedEdgeRef = useRef(inspectedEdge);
+  inspectedEdgeRef.current = inspectedEdge;
+  const expandedInteractionIdsRef = useRef(expandedInteractionIds);
+  expandedInteractionIdsRef.current = expandedInteractionIds;
 
   // Move focus into the modal dialog on open and restore prior focus on close.
   useEffect(() => {
@@ -246,6 +262,25 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     for (const lane of timeline.lanes) map.set(lane.memberKey, lane.subjectId);
     return map;
   }, [timeline.lanes]);
+
+  const laneLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const lane of timeline.lanes) map.set(lane.subjectId, lane.label);
+    return map;
+  }, [timeline.lanes]);
+
+  const edgeThreadItems = useMemo(() => {
+    if (inspectedEdge === null) return [];
+    const { fromSubjectId, toSubjectId, ceilingAbsMs } = inspectedEdge;
+    // Grow ceiling as user scrubs or plays forward while keeping it anchored in epoch ms across retention shifts.
+    const relativeCeiling = Math.max(0, ceilingAbsMs - timeline.originMs);
+    const effectiveCeilingMs = Math.min(timeline.totalMs, Math.max(relativeCeiling, frame.playheadMs));
+    return (timeline.interactions ?? []).filter(item => {
+      if (item.timeMs > effectiveCeilingMs) return false;
+      if (item.fromSubjectId === fromSubjectId && item.toSubjectId === toSubjectId) return true;
+      return edgeThreadBothWays && item.fromSubjectId === toSubjectId && item.toSubjectId === fromSubjectId;
+    });
+  }, [edgeThreadBothWays, frame.playheadMs, inspectedEdge, timeline.interactions, timeline.originMs, timeline.totalMs]);
 
   // Resolve inspected agent: pinned selection, or automatically follow the primary running/leader agent.
   const inspectedLane = useMemo(() => {
@@ -308,13 +343,24 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     if (selectedSubjectId === null) setFeedOnlySelected(false);
   }, [selectedSubjectId]);
 
-  // Clear stale selection if live retention removes the pinned lane.
+  // Clear stale selection or inspected edge if live retention removes a pinned lane.
   useEffect(() => {
     if (selectedSubjectId !== null && !timeline.lanes.some(lane => lane.subjectId === selectedSubjectId)) {
       setSelectedSubjectId(null);
       setFocusedRecordId(null);
     }
-  }, [selectedSubjectId, timeline.lanes]);
+    if (
+      inspectedEdge !== null &&
+      (
+        !timeline.lanes.some(lane => lane.subjectId === inspectedEdge.fromSubjectId) ||
+        !timeline.lanes.some(lane => lane.subjectId === inspectedEdge.toSubjectId)
+      )
+    ) {
+      setInspectedEdge(null);
+      setFocusedInteractionId(null);
+      setExpandedInteractionIds(new Set());
+    }
+  }, [inspectedEdge, selectedSubjectId, timeline.lanes]);
 
   // Keep clock.playheadMs clamped if live window shrinks totalMs.
   useEffect(() => {
@@ -325,15 +371,63 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     ));
   }, [timeline.totalMs]);
 
+  const clearEdgeThread = useCallback(() => {
+    setInspectedEdge(null);
+    setFocusedInteractionId(null);
+    setExpandedInteractionIds(new Set());
+  }, []);
+
   const selectSubject = useCallback((subjectId: string | null) => {
     setSelectedSubjectId(subjectId);
     setFocusedRecordId(null);
-  }, []);
+    clearEdgeThread();
+  }, [clearEdgeThread]);
 
-  const inspectInteraction = useCallback((subjectId: string, timeMs: number, recordId?: string) => {
-    setSelectedSubjectId(subjectId);
+  const inspectInteraction = useCallback((
+    fromSubjectId: string,
+    toSubjectId: string | null,
+    timeMs: number,
+    recordId?: string,
+    interactionId?: string,
+  ) => {
+    setSelectedSubjectId(fromSubjectId);
     setClock(current => pauseReplay(seekPlayhead(current, timeMs, timelineRef.current.totalMs)));
     setFocusedRecordId(recordId ?? null);
+
+    // Team-wide broadcast clicked from Swimlane: focus sender without pinning a fake 1-to-1 pair.
+    if (toSubjectId === null) {
+      clearEdgeThread();
+      return;
+    }
+
+    setFocusedInteractionId(interactionId ?? null);
+    const nextCeilingRel = Math.min(timelineRef.current.totalMs, Math.max(playheadRef.current, timeMs));
+    const nextCeilingAbs = timelineRef.current.originMs + nextCeilingRel;
+    const prev = inspectedEdgeRef.current;
+    const samePair = prev !== null && (
+      (prev.fromSubjectId === fromSubjectId && prev.toSubjectId === toSubjectId) ||
+      (prev.fromSubjectId === toSubjectId && prev.toSubjectId === fromSubjectId)
+    );
+    if (!samePair) setExpandedInteractionIds(new Set());
+    setInspectedEdge({
+      fromSubjectId,
+      toSubjectId,
+      ceilingAbsMs: samePair && prev !== null ? Math.max(prev.ceilingAbsMs, nextCeilingAbs) : nextCeilingAbs,
+    });
+  }, [clearEdgeThread]);
+
+  const toggleThreadBody = useCallback((itemId: string, itemTimeMs: number, isFuture: boolean) => {
+    const currentlyShown = expandedInteractionIdsRef.current.has(itemId) && !isFuture;
+    const next = new Set(expandedInteractionIdsRef.current);
+    if (currentlyShown) {
+      next.delete(itemId);
+    } else {
+      next.add(itemId);
+      if (itemTimeMs > playheadRef.current) {
+        setClock(current => pauseReplay(seekPlayhead(current, itemTimeMs, timelineRef.current.totalMs)));
+      }
+    }
+    setExpandedInteractionIds(next);
   }, []);
 
   useEffect(() => {
@@ -360,11 +454,13 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
 
   const seekTo = useCallback((targetMs: number) => {
     setFocusedRecordId(null);
+    setFocusedInteractionId(null);
     setClock(current => seekPlayhead(current, targetMs, timelineRef.current.totalMs));
   }, []);
 
   const jumpMilestone = useCallback((direction: 'prev' | 'next') => {
     setFocusedRecordId(null);
+    setFocusedInteractionId(null);
     setClock(current => {
       const clamped = clampPlayhead(current.playheadMs, timelineRef.current.totalMs);
       const target = stepMilestone(milestones, clamped, direction);
@@ -374,6 +470,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
 
   const togglePlay = useCallback(() => {
     setFocusedRecordId(null);
+    setFocusedInteractionId(null);
     setClock(current => (current.playing ? pauseReplay(current) : playReplay(current, timelineRef.current.totalMs)));
   }, []);
 
@@ -401,6 +498,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
         event.preventDefault();
         event.stopPropagation();
         setFocusedRecordId(null);
+        setFocusedInteractionId(null);
         setClock(current => {
           const clamped = clampPlayhead(current.playheadMs, timelineRef.current.totalMs);
           return seekPlayhead(current, clamped - STEP_MS, timelineRef.current.totalMs);
@@ -409,6 +507,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
         event.preventDefault();
         event.stopPropagation();
         setFocusedRecordId(null);
+        setFocusedInteractionId(null);
         setClock(current => {
           const clamped = clampPlayhead(current.playheadMs, timelineRef.current.totalMs);
           return seekPlayhead(current, clamped + STEP_MS, timelineRef.current.totalMs);
@@ -436,6 +535,17 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     [translate],
   );
 
+  const rendererInspectedEdge = useMemo(
+    () => (inspectedEdge === null
+      ? null
+      : {
+          fromSubjectId: inspectedEdge.fromSubjectId,
+          toSubjectId: inspectedEdge.toSubjectId,
+          bothWays: edgeThreadBothWays,
+        }),
+    [edgeThreadBothWays, inspectedEdge],
+  );
+
   const rendererProps = {
     timeline,
     frame,
@@ -444,6 +554,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     skipIdle: clock.skipIdle,
     showDetails,
     selectedSubjectId,
+    inspectedEdge: rendererInspectedEdge,
     onSelectSubject: selectSubject,
     onInspectInteraction: inspectInteraction,
     onSeek: seekTo,
@@ -570,6 +681,139 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
           )}
 
           <aside className={css.inspector}>
+            {/* Opt-in Edge Conversation Thread (appears when clicking any peer interaction pill or swimlane marker) */}
+            {inspectedEdge !== null ? (
+              <div className={css.inspectorSection} data-testid="trajectory-replay-edge-thread">
+                <div className={css.sectionHeader}>
+                  <h3 className={css.sectionTitle}>
+                    {t('trajectory.replay.edgeThreadTitle')}
+                    <span className={css.edgeThreadCountPill}>
+                      {t('trajectory.replay.edgeThreadCount', { count: edgeThreadItems.length })}
+                    </span>
+                  </h3>
+                  <div className={css.edgeThreadActions}>
+                    <button
+                      type="button"
+                      className={css.sectionActionBtn}
+                      onClick={() => setEdgeThreadBothWays(prev => !prev)}
+                      data-testid="trajectory-replay-edge-direction-toggle"
+                    >
+                      {edgeThreadBothWays
+                        ? t('trajectory.replay.edgeThreadBothWays')
+                        : t('trajectory.replay.edgeThreadOneWay')}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.sectionActionBtn}
+                      onClick={clearEdgeThread}
+                      data-testid="trajectory-replay-edge-thread-close"
+                    >
+                      {t('trajectory.replay.edgeThreadClose')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className={css.edgeThreadHeaderPair}>
+                  <span>{laneLabelById.get(inspectedEdge.fromSubjectId) ?? inspectedEdge.fromSubjectId}</span>
+                  <span className={css.edgeThreadPairArrow} aria-hidden="true">
+                    {edgeThreadBothWays ? '⇄' : '→'}
+                  </span>
+                  <span>{laneLabelById.get(inspectedEdge.toSubjectId) ?? inspectedEdge.toSubjectId}</span>
+                </div>
+
+                <div className={css.edgeThreadList}>
+                  {edgeThreadItems.map(item => {
+                    const stableKey = interactionStableKey(item);
+                    const fromName = laneLabelById.get(item.fromSubjectId) ?? item.fromSubjectId;
+                    const toName = laneLabelById.get(item.toSubjectId) ?? item.toSubjectId;
+                    const isFocusedItem = focusedInteractionId !== null
+                      ? stableKey === focusedInteractionId
+                      : focusedRecordId !== null
+                        ? item.fromSubjectId === selectedSubjectId && item.recordId === focusedRecordId
+                        : false;
+                    const isFuture = item.timeMs > frame.playheadMs;
+                    const isExpanded = !isFuture && expandedInteractionIds.has(stableKey);
+                    const settled = !isFuture && item.endMs !== null && item.endMs <= frame.playheadMs;
+                    const detail = isExpanded && item.recordId !== undefined
+                      ? replayInteractionDetail(snapshots.get(item.fromSubjectId), item.recordId, settled)
+                      : null;
+                    const hasRenderableDetail = detail !== null && (
+                      detail.summary !== undefined || detail.body !== undefined || detail.result !== undefined
+                    );
+                    return (
+                      <div
+                        key={stableKey}
+                        className={css.edgeThreadItem}
+                        data-focused={isFocusedItem ? 'true' : 'false'}
+                        data-future={isFuture ? 'true' : 'false'}
+                        data-kind={item.kind}
+                        data-testid="trajectory-replay-edge-thread-item"
+                      >
+                        <div className={css.edgeThreadItemRow}>
+                          <button
+                            type="button"
+                            className={css.edgeThreadJumpBtn}
+                            onClick={() => {
+                              // Latch absolute high-water mark so jumping back never hides newly reached items.
+                              const nowAbs = timelineRef.current.originMs + playheadRef.current;
+                              setInspectedEdge(prev => (
+                                prev === null ? null : { ...prev, ceilingAbsMs: Math.max(prev.ceilingAbsMs, nowAbs) }
+                              ));
+                              setSelectedSubjectId(item.fromSubjectId);
+                              setClock(current => pauseReplay(seekPlayhead(current, item.timeMs, timelineRef.current.totalMs)));
+                              setFocusedRecordId(item.recordId ?? null);
+                              setFocusedInteractionId(stableKey);
+                            }}
+                          >
+                            <span className={css.edgeThreadTime}>{formatClock(item.timeMs)}</span>
+                            <span className={css.edgeThreadDir}>
+                              {fromName} → {toName}
+                            </span>
+                            <span className={css.edgeThreadKindChip} data-kind={item.kind}>
+                              {t(`trajectory.replay.interaction.${item.kind}`)}
+                            </span>
+                          </button>
+                          {item.recordId !== undefined ? (
+                            <button
+                              type="button"
+                              className={css.edgeThreadBodyToggle}
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleThreadBody(stableKey, item.timeMs, isFuture)}
+                              data-testid="trajectory-replay-edge-body-toggle"
+                            >
+                              {isExpanded
+                                ? t('trajectory.replay.edgeThreadHideBody')
+                                : t('trajectory.replay.edgeThreadShowBody')}
+                            </button>
+                          ) : null}
+                        </div>
+
+                        {isExpanded ? (
+                          <div className={css.edgeThreadBody} data-testid="trajectory-replay-edge-body">
+                            {!hasRenderableDetail ? (
+                              <span className={css.edgeThreadEmptyBody}>{t('trajectory.replay.edgeThreadNoBody')}</span>
+                            ) : (
+                              <>
+                                {detail.summary !== undefined ? (
+                                  <div className={css.edgeThreadSummary}>{detail.summary}</div>
+                                ) : null}
+                                {detail.body !== undefined ? (
+                                  <p className={css.edgeThreadBodyText}>{detail.body}</p>
+                                ) : null}
+                                {detail.summary === undefined && detail.body === undefined && detail.result !== undefined ? (
+                                  <p className={css.edgeThreadBodyText}>{detail.result}</p>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             {/* Section 1: Agent Telemetry Insight Card */}
             {inspectedLane !== null && inspectedTelemetry !== null ? (
               <div className={css.inspectorSection} data-testid="trajectory-replay-insight">
@@ -764,6 +1008,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                             data-changed={task.justChanged ? 'true' : 'false'}
                             onClick={() => {
                               if (assigneeSubjectId !== undefined) selectSubject(assigneeSubjectId);
+                              else clearEdgeThread();
                               seekTo(task.lastChangeMs);
                             }}
                           >
@@ -818,6 +1063,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                         data-latest={idx === 0 ? 'true' : 'false'}
                         data-selected={selectedSubjectId === item.subjectId ? 'true' : 'false'}
                         onClick={() => {
+                          clearEdgeThread();
                           setSelectedSubjectId(item.subjectId);
                           setClock(current => pauseReplay(seekPlayhead(current, item.startMs, timelineRef.current.totalMs)));
                           setFocusedRecordId(item.recordId);

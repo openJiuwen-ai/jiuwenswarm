@@ -27,9 +27,12 @@ import {
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph } from './replayIcons';
 import {
+  interactionStableKey,
   REPLAY_INSTANT_HOLD_MS,
   type ReplayActivity,
   type ReplayActivityKind,
+  type ReplayInteraction,
+  type ReplayInteractionKind,
   type ReplayLane,
   type ReplayTimeline,
 } from './replayTimeline';
@@ -48,13 +51,28 @@ export interface ReplayStageRendererProps {
   skipIdle: boolean;
   showDetails: boolean;
   selectedSubjectId: string | null;
+  inspectedEdge?: { fromSubjectId: string; toSubjectId: string; bothWays?: boolean } | null;
   onSelectSubject: (subjectId: string | null) => void;
-  onInspectInteraction?: (subjectId: string, timeMs: number, recordId?: string) => void;
+  onInspectInteraction?: (
+    fromSubjectId: string,
+    toSubjectId: string | null,
+    timeMs: number,
+    recordId?: string,
+    interactionId?: string,
+  ) => void;
   onSeek: (targetMs: number) => void;
   formatClock: (ms: number) => string;
   activityText: (kind: ReplayActivityKind, toolName: string | undefined) => string;
   t: ReplayTranslate;
 }
+
+const SWIMLANE_INTERACTION_PRIO: Record<ReplayInteractionKind, number> = {
+  review_reject: 5,
+  review_pass: 4,
+  handoff: 3,
+  message: 2,
+  broadcast: 1,
+};
 
 const RULER_TICKS = 6;
 
@@ -105,6 +123,7 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
   showDetails,
   selectedSubjectId,
   onSelectSubject,
+  onInspectInteraction,
   onSeek,
   formatClock,
   activityText,
@@ -241,6 +260,29 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
   const handleTrackPointerLeave = useCallback(() => {
     if (!draggingRef.current) setHoverState(null);
   }, []);
+
+  const laneLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const lane of timeline.lanes) map.set(lane.subjectId, lane.label);
+    return map;
+  }, [timeline.lanes]);
+
+  // Group outgoing peer interactions per lane (coalescing fan-out broadcasts into one marker per call).
+  const interactionsByLane = useMemo(() => {
+    const map = new Map<string, ReplayInteraction[]>();
+    const seenBroadcasts = new Set<string>();
+    for (const item of timeline.interactions ?? []) {
+      if (item.kind === 'broadcast') {
+        const bKey = `${item.fromSubjectId}\u0000${item.recordId ?? item.timeMs}`;
+        if (seenBroadcasts.has(bKey)) continue;
+        seenBroadcasts.add(bKey);
+      }
+      const list = map.get(item.fromSubjectId);
+      if (list === undefined) map.set(item.fromSubjectId, [item]);
+      else list.push(item);
+    }
+    return map;
+  }, [timeline.interactions]);
 
   return (
     <div className={css.swimlaneTheater} data-testid="trajectory-replay-swimlanes">
@@ -532,6 +574,63 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                         </span>
                       );
                     })}
+
+                    {/* Clickable outgoing peer-interaction / handoff / review markers along this lane */}
+                    {(() => {
+                      const rawItems = interactionsByLane.get(lane.subjectId);
+                      if (rawItems === undefined || rawItems.length === 0) return null;
+                      const visible: Array<{ item: ReplayInteraction; pct: number }> = [];
+                      for (const item of rawItems) {
+                        if (item.timeMs < winStart || item.timeMs > winEnd) continue;
+                        const pct = msToPct(item.timeMs);
+                        const prev = visible[visible.length - 1];
+                        if (prev !== undefined && Math.abs(pct - prev.pct) < 1.1) {
+                          if (SWIMLANE_INTERACTION_PRIO[item.kind] > SWIMLANE_INTERACTION_PRIO[prev.item.kind]) {
+                            visible[visible.length - 1] = { item, pct };
+                          }
+                          continue;
+                        }
+                        visible.push({ item, pct });
+                      }
+                      return visible.map(({ item, pct }) => {
+                        const stableKey = interactionStableKey(item);
+                        const toLabel = laneLabelById.get(item.toSubjectId) ?? item.toSubjectId;
+                        const kindLabel = t(`trajectory.replay.interaction.${item.kind}`);
+                        const tip = item.kind === 'broadcast'
+                          ? `${formatClock(item.timeMs)} · ${lane.label} · ${kindLabel}`
+                          : `${formatClock(item.timeMs)} · ${lane.label} → ${toLabel} · ${kindLabel}`;
+                        return (
+                          <button
+                            key={`s-int-${stableKey}`}
+                            type="button"
+                            className={css.swimlaneInteractionPin}
+                            data-kind={item.kind}
+                            data-past={item.timeMs <= frame.playheadMs ? 'true' : 'false'}
+                            style={{ left: `${pct}%` }}
+                            title={tip}
+                            aria-label={tip}
+                            data-testid="trajectory-replay-swimlane-interaction"
+                            onPointerDown={event => event.stopPropagation()}
+                            onClick={event => {
+                              event.stopPropagation();
+                              if (onInspectInteraction !== undefined) {
+                                // Coalesced broadcast markers target the whole team rather than a single arbitrary peer.
+                                onInspectInteraction(
+                                  item.fromSubjectId,
+                                  item.kind === 'broadcast' ? null : item.toSubjectId,
+                                  item.timeMs,
+                                  item.recordId,
+                                  stableKey,
+                                );
+                              } else {
+                                onSelectSubject(item.fromSubjectId);
+                                onSeek(item.timeMs);
+                              }
+                            }}
+                          />
+                        );
+                      });
+                    })()}
 
                     {hoverState !== null ? (
                       <span className={css.hoverGuideLine} style={{ left: `${hoverState.pct}%` }} aria-hidden="true" />

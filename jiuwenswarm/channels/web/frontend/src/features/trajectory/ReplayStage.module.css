@@ -50,7 +50,10 @@
 .viewSegmentBtn:focus-visible,
 .ioToggleBar:focus-visible,
 .focusZoomBtn:focus-visible,
-.sectionActionBtn:focus-visible {
+.sectionActionBtn:focus-visible,
+.swimlaneInteractionPin:focus-visible,
+.edgeThreadJumpBtn:focus-visible,
+.edgeThreadBodyToggle:focus-visible {
   outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
@@ -2389,6 +2392,237 @@
 .interactionEdgeGroup[data-active='true'] .interactionEdgePath {
   stroke-width: 2.35;
   opacity: 0.96;
+}
+
+.graphEdgeGroup[data-dimmed='true'] .graphEdgePath,
+.graphEdgeGroup[data-dimmed='true'] .graphPortDot {
+  opacity: 0.08;
+}
+
+.graphEdgePill[data-dimmed='true'] {
+  opacity: 0.28;
+}
+
+.interactionEdgeGroup[data-dimmed='true'] .interactionEdgePath,
+.interactionEdgeGroup[data-dimmed='true'] .graphPortDot {
+  opacity: 0.12;
+}
+
+.interactionPill[data-dimmed='true'] {
+  opacity: 0.28;
+}
+
+.interactionPill[data-selected='true'] {
+  box-shadow: var(--effect-shadow-md);
+}
+
+/* Clickable outgoing peer-interaction markers along each swimlane track */
+.swimlaneInteractionPin {
+  position: absolute;
+  bottom: 2px;
+  z-index: 4;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 1.5px solid var(--color-surface-card);
+  border-radius: 2px;
+  background: var(--color-action-primary);
+  transform: translateX(-50%) rotate(45deg);
+  cursor: pointer;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.swimlaneInteractionPin:hover {
+  transform: translateX(-50%) rotate(45deg) scale(1.35);
+}
+
+.swimlaneInteractionPin[data-past='false'] {
+  opacity: 0.32;
+}
+
+.swimlaneInteractionPin[data-kind='broadcast'] {
+  border-radius: 50%;
+}
+
+.swimlaneInteractionPin[data-kind='handoff'] {
+  background: var(--color-tag-team-text);
+}
+
+.swimlaneInteractionPin[data-kind='review_pass'] {
+  background: var(--color-feedback-success);
+}
+
+.swimlaneInteractionPin[data-kind='review_reject'] {
+  background: var(--color-feedback-danger);
+}
+
+/* Edge Conversation Thread (opt-in A <-> B chronological interaction inspector) */
+.edgeThreadCountPill {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.edgeThreadActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.edgeThreadHeaderPair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 9px;
+  background: var(--color-surface-muted);
+  color: var(--color-text-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.edgeThreadPairArrow {
+  color: var(--color-action-primary);
+  font-weight: 700;
+}
+
+.edgeThreadList {
+  display: flex;
+  max-height: 256px;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.edgeThreadItem {
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  background: var(--color-surface-card);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.edgeThreadItem[data-focused='true'] {
+  border-color: var(--color-border-accent);
+  background: var(--color-tag-info-surface);
+}
+
+.edgeThreadItem[data-future='true'] {
+  opacity: 0.65;
+}
+
+.edgeThreadItemRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.edgeThreadJumpBtn {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.edgeThreadTime {
+  flex: none;
+  color: var(--color-text-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.edgeThreadDir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.edgeThreadKindChip {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.edgeThreadKindChip[data-kind='handoff'] {
+  background: var(--color-tag-team-surface);
+  color: var(--color-tag-team-text);
+}
+
+.edgeThreadKindChip[data-kind='review_pass'] {
+  background: var(--color-connector-toast-success-surface);
+  color: var(--color-connector-toast-success-text);
+}
+
+.edgeThreadKindChip[data-kind='review_reject'] {
+  background: var(--color-connector-toast-error-surface);
+  color: var(--color-connector-toast-error-text);
+}
+
+.edgeThreadBodyToggle {
+  flex: none;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  padding: 2px 7px;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.edgeThreadBodyToggle:hover {
+  border-color: var(--color-border-accent);
+  color: var(--color-tag-info-text);
+}
+
+.edgeThreadBody {
+  border-top: 1px solid var(--color-border-default);
+  padding: 7px 9px 8px;
+  background: var(--color-surface-muted);
+  border-radius: 0 0 9px 9px;
+}
+
+.edgeThreadSummary {
+  margin-bottom: 4px;
+  color: var(--color-text-strong);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.edgeThreadBodyText {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.edgeThreadEmptyBody {
+  color: var(--color-text-meta);
+  font-size: 11px;
 }
 
 /* Clickable Floating Interaction Pill on Curve Midpoint */

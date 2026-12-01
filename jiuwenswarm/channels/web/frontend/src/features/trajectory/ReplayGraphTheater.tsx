@@ -246,6 +246,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
   skipIdle,
   showDetails,
   selectedSubjectId,
+  inspectedEdge = null,
   onSelectSubject,
   onInspectInteraction,
   onSeek,
@@ -473,6 +474,20 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
     }
     return set;
   }, [interactionArcs, leaderSubjectId]);
+
+  // Only dim the graph for `inspectedEdge` when at least one matching arc exists at the current playhead.
+  const matchesInspectedEdge = useCallback((fromId: string, toId: string): boolean => {
+    if (inspectedEdge === null) return false;
+    if (fromId === inspectedEdge.fromSubjectId && toId === inspectedEdge.toSubjectId) return true;
+    return inspectedEdge.bothWays !== false && fromId === inspectedEdge.toSubjectId && toId === inspectedEdge.fromSubjectId;
+  }, [inspectedEdge]);
+
+  const visibleInspectedEdge = useMemo(() => {
+    if (inspectedEdge === null) return null;
+    return interactionArcs.some(({ edge }) => matchesInspectedEdge(edge.fromSubjectId, edge.toSubjectId))
+      ? inspectedEdge
+      : null;
+  }, [inspectedEdge, interactionArcs, matchesInspectedEdge]);
 
   // Synchronized bottom scrubber calculations.
   const idleGaps = useMemo(() => skippableIdleGaps(timeline), [timeline]);
@@ -786,7 +801,15 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
       ) : null}
 
       {/* Light editorial dot-grid canvas */}
-      <div className={css.graphViewport} data-has-switch={canUseMesh ? 'true' : undefined}>
+      <div
+        className={css.graphViewport}
+        data-has-switch={canUseMesh ? 'true' : undefined}
+        onClick={event => {
+          if (event.target === event.currentTarget && (selectedSubjectId !== null || inspectedEdge !== null)) {
+            onSelectSubject(null);
+          }
+        }}
+      >
         <svg className={css.graphDotGrid} aria-hidden="true">
           <defs>
             <pattern id={dotPatternId} width="22" height="22" patternUnits="userSpaceOnUse">
@@ -801,6 +824,11 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
           data-mesh-count={effectiveLayout === 'mesh' ? meshCountAttr : undefined}
           data-hub-gutter={hasHubPeerGutter ? 'true' : undefined}
           ref={boardRef}
+          onClick={event => {
+            if (event.target === event.currentTarget && (selectedSubjectId !== null || inspectedEdge !== null)) {
+              onSelectSubject(null);
+            }
+          }}
         >
           {/* Unified SVG edge overlay: structural backbone + directed peer/handoff/review interaction arcs */}
           {boardSize.w > 0 && boardSize.h > 0 ? (
@@ -834,7 +862,16 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                 if (member === undefined) return null;
                 const tone = laneTone(member);
                 const active = !quietBackbone && member.linkActive;
-                const selected = selectedSubjectId === subjectId;
+                const connected = visibleInspectedEdge !== null
+                  ? (
+                    leaderSubjectId !== null && (
+                      matchesInspectedEdge(leaderSubjectId, subjectId) ||
+                      matchesInspectedEdge(subjectId, leaderSubjectId)
+                    )
+                  )
+                  : selectedSubjectId === null || selectedSubjectId === subjectId || selectedSubjectId === leaderSubjectId;
+                const dimmed = (visibleInspectedEdge !== null || selectedSubjectId !== null) && !connected;
+                const selected = !dimmed && (selectedSubjectId === subjectId || visibleInspectedEdge !== null);
                 return (
                   <g
                     key={`backbone-${subjectId}`}
@@ -843,6 +880,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                     data-active={active ? 'true' : 'false'}
                     data-spawned={member.spawned ? 'true' : 'false'}
                     data-selected={selected ? 'true' : 'false'}
+                    data-dimmed={dimmed ? 'true' : 'false'}
                     data-tone={tone}
                   >
                     <path d={geom.d} className={css.graphEdgePath} />
@@ -852,7 +890,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                         <circle cx={geom.x2} cy={geom.y2} r="3.2" className={css.graphPortDot} />
                       </>
                     )}
-                    {active ? (
+                    {active && !dimmed ? (
                       <circle key={geom.d} r="3.6" className={css.graphFlowBead}>
                         <animateMotion dur="1.75s" repeatCount="indefinite" path={geom.d} />
                       </circle>
@@ -864,8 +902,13 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
               {/* Layer 2: Directed Peer-to-Peer Messages, Task Handoffs & Review Pass/Reject Loops */}
               {interactionArcs.map(({ edge, geom }) => {
                 const key = `${edge.fromSubjectId}->${edge.toSubjectId}`;
-                const selected =
-                  selectedSubjectId === edge.fromSubjectId || selectedSubjectId === edge.toSubjectId;
+                const matchesEdge = visibleInspectedEdge !== null && matchesInspectedEdge(edge.fromSubjectId, edge.toSubjectId);
+                const matchesNode = selectedSubjectId !== null && (
+                  selectedSubjectId === edge.fromSubjectId || selectedSubjectId === edge.toSubjectId
+                );
+                const hasFocus = visibleInspectedEdge !== null || selectedSubjectId !== null;
+                const selected = visibleInspectedEdge !== null ? matchesEdge : matchesNode;
+                const dimmed = hasFocus && !selected;
                 return (
                   <g
                     key={`int-${key}`}
@@ -873,6 +916,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                     data-kind={edge.latestKind}
                     data-active={edge.active ? 'true' : 'false'}
                     data-selected={selected ? 'true' : 'false'}
+                    data-dimmed={dimmed ? 'true' : 'false'}
                   >
                     <path
                       d={geom.d}
@@ -880,7 +924,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                       markerEnd={`url(#${arrowId}-${edge.latestKind})`}
                     />
                     <circle cx={geom.x1} cy={geom.y1} r="3" className={css.graphPortDot} />
-                    {edge.active ? (
+                    {edge.active && !dimmed ? (
                       <circle key={geom.d} r="4" className={css.graphFlowBead}>
                         <animateMotion dur="1.45s" repeatCount="indefinite" path={geom.d} />
                       </circle>
@@ -902,11 +946,21 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
               : ownedTask !== undefined
                 ? ownedTask.taskId
                 : t('trajectory.replay.edgeActive');
+            const connected = visibleInspectedEdge !== null
+              ? (
+                leaderSubjectId !== null && (
+                  matchesInspectedEdge(leaderSubjectId, subjectId) ||
+                  matchesInspectedEdge(subjectId, leaderSubjectId)
+                )
+              )
+              : selectedSubjectId === null || selectedSubjectId === subjectId || selectedSubjectId === leaderSubjectId;
+            const dimmed = (visibleInspectedEdge !== null || selectedSubjectId !== null) && !connected;
             return (
               <span
                 key={`pill-${subjectId}`}
                 className={css.graphEdgePill}
                 data-tone={laneTone(member)}
+                data-dimmed={dimmed ? 'true' : 'false'}
                 style={{ left: `${geom.lx}px`, top: `${geom.ly}px` }}
                 aria-hidden="true"
               >
@@ -923,6 +977,13 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
             const fromLabel = laneById.get(edge.fromSubjectId)?.label ?? edge.fromSubjectId;
             const toLabel = laneById.get(edge.toSubjectId)?.label ?? edge.toSubjectId;
             const accessibleLabel = `${fromLabel} → ${toLabel} · ${text} (${formatClock(edge.latestTimeMs)})`;
+            const matchesEdge = visibleInspectedEdge !== null && matchesInspectedEdge(edge.fromSubjectId, edge.toSubjectId);
+            const matchesNode = selectedSubjectId !== null && (
+              selectedSubjectId === edge.fromSubjectId || selectedSubjectId === edge.toSubjectId
+            );
+            const hasFocus = visibleInspectedEdge !== null || selectedSubjectId !== null;
+            const selected = visibleInspectedEdge !== null ? matchesEdge : matchesNode;
+            const dimmed = hasFocus && !selected;
             return (
               <button
                 key={`ipill-${edge.fromSubjectId}->${edge.toSubjectId}`}
@@ -930,6 +991,8 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                 className={css.interactionPill}
                 data-kind={edge.latestKind}
                 data-active={edge.active ? 'true' : 'false'}
+                data-selected={selected ? 'true' : 'false'}
+                data-dimmed={dimmed ? 'true' : 'false'}
                 style={{ left: `${geom.lx}px`, top: `${geom.ly}px` }}
                 aria-label={accessibleLabel}
                 title={accessibleLabel}
@@ -937,7 +1000,13 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                 onClick={event => {
                   event.stopPropagation();
                   if (onInspectInteraction !== undefined) {
-                    onInspectInteraction(edge.fromSubjectId, edge.latestTimeMs, edge.latestRecordId);
+                    onInspectInteraction(
+                      edge.fromSubjectId,
+                      edge.toSubjectId,
+                      edge.latestTimeMs,
+                      edge.latestRecordId,
+                      edge.latestInteractionId,
+                    );
                   } else {
                     onSelectSubject(edge.fromSubjectId);
                     onSeek(edge.latestTimeMs);

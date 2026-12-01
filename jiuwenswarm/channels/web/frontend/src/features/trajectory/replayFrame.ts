@@ -5,7 +5,7 @@
  * playhead yields the same frame. The per-lane index is a memo keyed by lane identity and totalMs.
  */
 
-import { REPLAY_INSTANT_HOLD_MS } from './replayTimeline';
+import { interactionStableKey, REPLAY_INSTANT_HOLD_MS } from './replayTimeline';
 import type {
   ReplayActivity,
   ReplayActivityKind,
@@ -84,6 +84,7 @@ export interface ReplayInteractionEdgeFrame {
   toSubjectId: string;
   /** Number of interactions along this directed pair up to `playheadMs`. */
   count: number;
+  latestInteractionId: string;
   latestKind: ReplayInteractionKind;
   latestTimeMs: number;
   latestTaskId?: string;
@@ -316,7 +317,70 @@ function outranksActiveInteraction(
   const candPrio = INTERACTION_PRIORITY[candidate.kind];
   const curPrio = INTERACTION_PRIORITY[current.kind];
   if (candPrio !== curPrio) return candPrio > curPrio;
-  return candidate.timeMs >= current.timeMs;
+  if (candidate.timeMs !== current.timeMs) return candidate.timeMs > current.timeMs;
+  return candidate.id >= current.id;
+}
+
+interface InteractionPairBucket {
+  fromSubjectId: string;
+  toSubjectId: string;
+  items: ReplayInteraction[];
+  times: number[];
+  endWindows: number[];
+  maxEndPrefix: number[];
+  /** Index of the latest non-broadcast interaction at or before index `i`, or `-1` if none. */
+  directLastIdx: number[];
+}
+
+interface InteractionIndex {
+  buckets: InteractionPairBucket[];
+}
+
+const interactionIndexCache = new WeakMap<readonly ReplayInteraction[], InteractionIndex>();
+
+function interactionIndexOf(all: readonly ReplayInteraction[]): InteractionIndex {
+  const cached = interactionIndexCache.get(all);
+  if (cached !== undefined) return cached;
+
+  const map = new Map<string, InteractionPairBucket>();
+  const buckets: InteractionPairBucket[] = [];
+  for (const item of all) {
+    const key = `${item.fromSubjectId}\u0000${item.toSubjectId}`;
+    let bucket = map.get(key);
+    if (bucket === undefined) {
+      bucket = {
+        fromSubjectId: item.fromSubjectId,
+        toSubjectId: item.toSubjectId,
+        items: [],
+        times: [],
+        endWindows: [],
+        maxEndPrefix: [],
+        directLastIdx: [],
+      };
+      map.set(key, bucket);
+      buckets.push(bucket);
+    }
+    const endWindow = item.endMs !== null
+      ? Math.max(item.endMs, item.timeMs + REPLAY_INTERACTION_PULSE_MS)
+      : item.timeMs + REPLAY_INTERACTION_PULSE_MS;
+    const prevMaxEnd = bucket.maxEndPrefix.length === 0
+      ? Number.NEGATIVE_INFINITY
+      : (bucket.maxEndPrefix[bucket.maxEndPrefix.length - 1] as number);
+    const prevDirectIdx = bucket.directLastIdx.length === 0
+      ? -1
+      : (bucket.directLastIdx[bucket.directLastIdx.length - 1] as number);
+    const idx = bucket.items.length;
+
+    bucket.items.push(item);
+    bucket.times.push(item.timeMs);
+    bucket.endWindows.push(endWindow);
+    bucket.maxEndPrefix.push(Math.max(prevMaxEnd, endWindow));
+    bucket.directLastIdx.push(item.kind !== 'broadcast' ? idx : prevDirectIdx);
+  }
+
+  const index: InteractionIndex = { buckets };
+  interactionIndexCache.set(all, index);
+  return index;
 }
 
 function deriveInteractions(
@@ -324,64 +388,56 @@ function deriveInteractions(
   playheadMs: number,
 ): { edges: ReplayInteractionEdgeFrame[]; activeInteraction: ReplayInteraction | null } {
   if (all.length === 0) return { edges: [], activeInteraction: null };
-  const byPair = new Map<string, ReplayInteractionEdgeFrame>();
-  const activePrioByPair = new Map<string, number>();
+  const index = interactionIndexOf(all);
+  const edges: ReplayInteractionEdgeFrame[] = [];
   let activeInteraction: ReplayInteraction | null = null;
 
-  for (const item of all) {
-    if (item.timeMs > playheadMs) break;
-    const endWindow = item.endMs !== null
-      ? Math.max(item.endMs, item.timeMs + REPLAY_INTERACTION_PULSE_MS)
-      : item.timeMs + REPLAY_INTERACTION_PULSE_MS;
-    const isActive = playheadMs >= item.timeMs && playheadMs < endWindow;
-    if (isActive && outranksActiveInteraction(item, activeInteraction, playheadMs)) {
-      activeInteraction = item;
-    }
+  for (const bucket of index.buckets) {
+    const upper = countAtOrBefore(bucket.times, playheadMs);
+    if (upper === 0) continue;
 
-    const key = `${item.fromSubjectId}\u0000${item.toSubjectId}`;
-    const existing = byPair.get(key);
-    const isDirect = item.kind !== 'broadcast';
-    const itemPrio = INTERACTION_PRIORITY[item.kind];
-    const prevActivePrio = activePrioByPair.get(key) ?? 0;
-
-    if (existing === undefined) {
-      byPair.set(key, {
-        fromSubjectId: item.fromSubjectId,
-        toSubjectId: item.toSubjectId,
-        count: 1,
-        latestKind: item.kind,
-        latestTimeMs: item.timeMs,
-        ...(item.taskId === undefined ? {} : { latestTaskId: item.taskId }),
-        ...(item.recordId === undefined ? {} : { latestRecordId: item.recordId }),
-        hasDirectInteraction: isDirect,
-        active: isActive,
-      });
-      if (isActive) activePrioByPair.set(key, itemPrio);
-    } else {
-      existing.count += 1;
-      if (isDirect) existing.hasDirectInteraction = true;
-      if (isActive) {
-        existing.active = true;
-        if (itemPrio >= prevActivePrio) activePrioByPair.set(key, itemPrio);
-      }
-      // Preserve higher-signal direct/review edges: an expired direct interaction never clobbers a
-      // still-active span on the same pair, a fan-out broadcast never overrides a still-active
-      // higher-priority interaction, and consecutive active broadcasts advance latestTimeMs/recordId.
-      const shouldReplaceLatest = isDirect
-        ? (isActive || !existing.active)
-        : !existing.hasDirectInteraction || (isActive && prevActivePrio <= itemPrio);
-      if (shouldReplaceLatest) {
-        existing.latestKind = item.kind;
-        existing.latestTimeMs = item.timeMs;
-        if (item.taskId !== undefined) existing.latestTaskId = item.taskId;
-        else delete existing.latestTaskId;
-        if (item.recordId !== undefined) existing.latestRecordId = item.recordId;
-        else delete existing.latestRecordId;
+    let latestActiveDirect: ReplayInteraction | null = null;
+    let latestActiveBroadcast: ReplayInteraction | null = null;
+    for (let pos = upper - 1; pos >= 0; pos -= 1) {
+      if ((bucket.maxEndPrefix[pos] as number) <= playheadMs) break;
+      const item = bucket.items[pos] as ReplayInteraction;
+      const endWindow = bucket.endWindows[pos] as number;
+      if (playheadMs >= item.timeMs && playheadMs < endWindow) {
+        if (outranksActiveInteraction(item, activeInteraction, playheadMs)) {
+          activeInteraction = item;
+        }
+        if (item.kind !== 'broadcast') {
+          if (latestActiveDirect === null) latestActiveDirect = item;
+        } else if (latestActiveBroadcast === null) {
+          latestActiveBroadcast = item;
+        }
       }
     }
+
+    const lastDirectIdx = bucket.directLastIdx[upper - 1] as number;
+    const hasDirectInteraction = lastDirectIdx >= 0;
+    const active = latestActiveDirect !== null || latestActiveBroadcast !== null;
+    const chosen: ReplayInteraction = active
+      ? ((latestActiveDirect ?? latestActiveBroadcast) as ReplayInteraction)
+      : hasDirectInteraction
+        ? (bucket.items[lastDirectIdx] as ReplayInteraction)
+        : (bucket.items[upper - 1] as ReplayInteraction);
+
+    edges.push({
+      fromSubjectId: bucket.fromSubjectId,
+      toSubjectId: bucket.toSubjectId,
+      count: upper,
+      latestInteractionId: interactionStableKey(chosen),
+      latestKind: chosen.kind,
+      latestTimeMs: chosen.timeMs,
+      ...(chosen.taskId === undefined ? {} : { latestTaskId: chosen.taskId }),
+      ...(chosen.recordId === undefined ? {} : { latestRecordId: chosen.recordId }),
+      hasDirectInteraction,
+      active,
+    });
   }
 
-  return { edges: Array.from(byPair.values()), activeInteraction };
+  return { edges, activeInteraction };
 }
 
 /** Derive what every lane is doing at `playheadMs`. An empty timeline gives an empty frame. */

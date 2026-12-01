@@ -65,11 +65,11 @@ function clipSingleLine(text: string): string {
   return collapsed.length <= REPLAY_DETAIL_LIMIT ? collapsed : `${collapsed.slice(0, REPLAY_DETAIL_LIMIT)}\u2026`;
 }
 
-function clipBlock(text: string | undefined): string | undefined {
+function clipBlock(text: string | undefined, limit = REPLAY_IO_LIMIT): string | undefined {
   if (text === undefined) return undefined;
   const trimmed = text.trim();
   if (trimmed.length === 0) return undefined;
-  return trimmed.length <= REPLAY_IO_LIMIT ? trimmed : `${trimmed.slice(0, REPLAY_IO_LIMIT)}\u2026`;
+  return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit)}\u2026`;
 }
 
 function toolArgumentsText(cell: TrajectoryCell): string | undefined {
@@ -188,6 +188,72 @@ export function replayDetailText(
     : firstNonEmpty(cell.text, cell.result);
   const excerpt = clipSingleLine(text ?? '');
   return excerpt.length === 0 ? null : excerpt;
+}
+
+export interface ReplayInteractionDetail {
+  /** Short message summary / subject when supplied by `send_message` or `verify_task`. */
+  summary?: string;
+  /** Main message content or review feedback body, clipped for readability. */
+  body?: string;
+  /** Tool execution output once settled (withheld while pending). */
+  result?: string;
+}
+
+/**
+ * Opt-in read-only extractor for an individual interaction's formatted message or review content.
+ *
+ * Only invoked when the user explicitly opens/expands an item in the Edge Conversation Thread;
+ * never called during timeline or frame construction (D-05 privacy boundary).
+ */
+export function replayInteractionDetail(
+  snapshot: TrajectorySnapshot | undefined,
+  recordId: string | undefined,
+  settled = true,
+): ReplayInteractionDetail | null {
+  if (snapshot === undefined || recordId === undefined) return null;
+  const cell = cellIndexOf(snapshot).get(recordId);
+  if (cell === undefined) return null;
+
+  const rawArgs = firstNonEmpty(cell.inputDetail, (() => {
+    const sep = cell.text.indexOf(' \u00b7 ');
+    return sep >= 0 ? cell.text.slice(sep + 3).trim() : undefined;
+  })());
+  const result = settled ? clipBlock(firstNonEmpty(cell.outputDetail, cell.rawOutputDetail, cell.result), 320) : undefined;
+  let summary: string | undefined;
+  let body: string | undefined;
+  let parsedAsJsonObject = false;
+
+  if (rawArgs !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsedAsJsonObject = true;
+        const obj = parsed as Record<string, unknown>;
+        const readStr = (...keys: string[]): string | undefined => {
+          for (const k of keys) {
+            const v = obj[k];
+            if (typeof v === 'string' && v.trim().length > 0) return v.trim();
+          }
+          return undefined;
+        };
+        summary = clipBlock(readStr('summary', 'subject', 'title'), 180);
+        body = clipBlock(readStr('content', 'message', 'feedback', 'body', 'reason', 'text'), REPLAY_IO_LIMIT);
+      }
+    } catch {
+      // Fall back to clipped raw arguments when payload was truncated.
+      body = clipBlock(rawArgs, REPLAY_IO_LIMIT);
+    }
+  }
+  // Never fall back to bare tool name (`cell.text` without ` · ` args), and let `result` shine when JSON only had routing keys.
+  if (summary === undefined && body === undefined && result === undefined && rawArgs !== undefined && !parsedAsJsonObject) {
+    body = clipBlock(rawArgs, REPLAY_IO_LIMIT);
+  }
+  if (summary === undefined && body === undefined && result === undefined) return null;
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    ...(body === undefined ? {} : { body }),
+    ...(result === undefined ? {} : { result }),
+  };
 }
 
 /**
