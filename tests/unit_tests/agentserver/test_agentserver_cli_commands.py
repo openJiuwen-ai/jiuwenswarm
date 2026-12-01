@@ -586,6 +586,38 @@ async def test_handle_command_compact_pushes_current_compression_state_event(ser
 
 
 @pytest.mark.asyncio
+async def test_handle_command_compact_records_success_without_token_stats(server, fake_ws, monkeypatch):
+    from jiuwenswarm.server.handlers import commands
+
+    request = AgentRequest(
+        request_id="compact-without-stats", channel_id="web", session_id="session-1",
+        req_method=ReqMethod.COMMAND_COMPACT, params={"mode": "agent"},
+    )
+    agent = SimpleNamespace(
+        ensure_instance=AsyncMock(),
+        compress_context=AsyncMock(return_value={"result": "compressed", "stats": None, "summary": "saved summary"}),
+    )
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    pushed = AsyncMock()
+    monkeypatch.setattr(server, "send_push", pushed)
+    append_history = MagicMock()
+    monkeypatch.setattr(commands, "append_compact_history_records", append_history)
+
+    await server.handle_command_compact_for_test(fake_ws, request, asyncio.Lock())
+
+    assert fake_ws.sent[-1]["ok"] is True
+    assert fake_ws.sent[-1]["payload"] == {
+        "result": "compressed", "stats": None, "summary": "saved summary", "compact_summary": "saved summary",
+    }
+    assert append_history.call_args.kwargs["summary"] == "saved summary"
+    assert append_history.call_args.kwargs["stats"] is None
+    payload = pushed.await_args.args[0]["payload"]
+    assert payload["status"] == "completed"
+    assert payload["compact_summary"] == "saved summary"
+    assert not {"before", "after", "saved"}.intersection(payload)
+
+
+@pytest.mark.asyncio
 async def test_handle_command_compact_pushes_and_persists_usage_event(server, fake_ws, monkeypatch):
     request = AgentRequest(
         request_id="req-compact-usage",
