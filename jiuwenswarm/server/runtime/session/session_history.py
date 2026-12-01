@@ -15,13 +15,14 @@ import re
 import tempfile
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from agent_gateway.common.mode_matrix import is_team_mode, is_team_plan_mode
+from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
 from jiuwenswarm.common.schema.message import SESSION_REQUEST_COMPLETED_EVENT
@@ -1608,6 +1609,24 @@ def _enqueue_history_item(
             )
 
 
+def append_session_mode_changed(
+    *, session_id: str, channel_id: str, previous_mode: str | None, mode: str,
+) -> None:
+    """Record a routing transition without creating a chat turn."""
+    _enqueue_history_item(
+        session_id,
+        {
+            "id": f"mode:{uuid.uuid4().hex}",
+            "event_type": "session.mode_changed",
+            "request_id": "",
+            "channel_id": channel_id,
+            "timestamp": time.time(),
+            "previous_mode": previous_mode,
+            "mode": mode,
+        },
+    )
+
+
 def resolve_final_record_timestamp(
     *,
     event_type: str,
@@ -1731,10 +1750,9 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
             ),
             # 传入渠道元数据,首次写入时持久化
             channel_metadata=channel_metadata,
-            # A Team Plan stream can keep writing under its original mode
-            # after the leader has exited plan. Its output must not re-enter
-            # plan or replace the parent routing mode with a subagent label.
-            mode=None if subagent_id or (role_norm != "user" and is_team_plan_mode(mode)) else mode,
+            # ``mode`` only labels this record (``_is_team_relevant`` filters team history by it); it is
+            # not the route. A late team or subagent record writing it back would revive a route that
+            # mode.set replaced, past the revision guard. Only mode.set and session create set the route.
             # 用户消息时刷新 last_user_message_at(用消息时间戳,比请求到达时刻更精确;
             # 与 AgentServer 的 _sync_chat_request_metadata 互补,覆盖所有记录用户消息的路径)
             last_user_message_at=(

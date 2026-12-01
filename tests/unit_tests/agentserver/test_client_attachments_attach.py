@@ -143,6 +143,12 @@ def test_a_client_whose_resource_another_client_attached_is_told_so_until_it_att
     assert answer(renew(attachment_id, socket="ws-2"))["payload"]["code"] == "NOT_ATTACHED"
 
 
+def test_an_attach_says_whether_it_took_the_resource_from_another_socket() -> None:
+    assert answer(request())["payload"]["took_over"] is False
+    assert answer(request())["payload"]["took_over"] is False  # attached again from the same socket, as on a rename
+    assert answer(request(socket="ws-2"))["payload"]["took_over"] is True  # another window, or a reloaded page
+
+
 def test_after_the_server_forgot_its_attachments_a_renew_is_refused_and_an_attach_works_again() -> None:
     attachment_id = answer(request())["payload"]["attachment_id"]
     get_attachment_directory().close()  # a restarted Worker

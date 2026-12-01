@@ -277,3 +277,64 @@ async def test_load_slots_converged_to_strings(monkeypatch) -> None:
     assert result is not None
     assert result.debug["load_slots"] == ["react"]
     assert result.react is not None
+
+
+# ---------------------------------------------------------------------------
+# swarmflow 集群策略接线：loader 从 resolve_enterprise_swarmflow 取来源
+# ---------------------------------------------------------------------------
+
+
+def _stub_swarmflow(monkeypatch, *, payload=None, error=None) -> None:
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    async def _resolve(request):
+        if error is not None:
+            raise error
+        return payload
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _resolve)
+
+
+@pytest.mark.asyncio
+async def test_load_wires_swarmflow_cluster_policy(monkeypatch) -> None:
+    """集群策略命中 → EffectiveEnterpriseConfig.swarmflow（合并侧消费）。"""
+    _stub_db(monkeypatch)
+    _stub_swarmflow(monkeypatch, payload={"allowed": True, "default_enabled": True})
+
+    result = await load_effective_enterprise_config(
+        _request(), DEFAULT_AGENT_LOAD_SLOTS
+    )
+
+    assert result is not None
+    assert result.swarmflow == {"allowed": True, "default_enabled": True}
+    assert result.swarmflow_load_failed is False
+
+
+@pytest.mark.asyncio
+async def test_load_swarmflow_failure_fails_closed(monkeypatch) -> None:
+    """集群策略读取异常 → swarmflow 置空 + load_failed 置位（fail-closed）。"""
+    _stub_db(monkeypatch)
+    _stub_swarmflow(monkeypatch, error=RuntimeError("team_swarmflow_policy unavailable"))
+
+    result = await load_effective_enterprise_config(
+        _request(), DEFAULT_AGENT_LOAD_SLOTS
+    )
+
+    assert result is not None
+    assert result.swarmflow is None
+    assert result.swarmflow_load_failed is True
+
+
+@pytest.mark.asyncio
+async def test_load_swarmflow_unconfigured_returns_none(monkeypatch) -> None:
+    """集群未配置任何命中策略 → swarmflow 为 None，不置失败标记。"""
+    _stub_db(monkeypatch)
+    _stub_swarmflow(monkeypatch, payload=None)
+
+    result = await load_effective_enterprise_config(
+        _request(), DEFAULT_AGENT_LOAD_SLOTS
+    )
+
+    assert result is not None
+    assert result.swarmflow is None
+    assert result.swarmflow_load_failed is False

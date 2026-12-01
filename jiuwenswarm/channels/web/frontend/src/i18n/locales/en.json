@@ -376,7 +376,7 @@
         "requirement": "Microsoft 365: version 2504 or later on Windows, or 16.96 or later on Mac. Not on the web.",
         "data": "WorkSwarm for Office connects only to WorkSwarm on this computer. WorkSwarm sends the document content to the model service you configured in WorkSwarm.",
         "installNotice": "The system may ask you to trust a local certificate (on macOS, with your login password); Office uses it to connect securely to WorkSwarm on this computer.",
-        "removeNotice": "Office stops loading WorkSwarm, and the local certificate is deleted once no other add-in remains installed.",
+        "removeNotice": "Office stops loading WorkSwarm and the task panes in open documents disconnect; the ribbon button goes away when you restart Office. The local certificate is deleted once no other add-in remains installed.",
         "steps": {
           "restart": "Restart Office",
           "openPane": "Open WorkSwarm from Home → Add-ins",
@@ -389,7 +389,7 @@
         "requirement": "WPS Office for Mac or Windows, international or China edition.",
         "data": "WorkSwarm for WPS connects only to WorkSwarm on this computer. WorkSwarm sends the document content to the model service you configured in WorkSwarm.",
         "installNotice": "WorkSwarm joins the WPS add-in list; your other add-ins stay as they are. It takes effect after you restart WPS.",
-        "removeNotice": "WPS stops loading WorkSwarm; your other add-ins stay as they are.",
+        "removeNotice": "WPS stops loading WorkSwarm; your other add-ins stay as they are. Until you restart WPS, the WorkSwarm tab and WorkSwarm in documents already open keep working.",
         "steps": {
           "restart": "Restart WPS",
           "trust": "Trust WorkSwarm when WPS asks; it asks only the first time",
@@ -2704,6 +2704,12 @@
     },
     "configLockedHistory": "Session has messages — create a new session to change config",
     "modeSwitchDisabledProcessing": "This conversation is running. Start a new conversation to choose another mode",
+    "sessionModeSwitch": {
+      "busy": "This conversation is still running. Stop it, then switch modes again.",
+      "conflict": "Mode not switched: this conversation's mode was changed elsewhere.",
+      "uncertain": "Couldn't confirm the mode switch. Check the connection and try again.",
+      "failed": "Failed to switch mode: {{error}}"
+    },
     "teamSelect": {
       "unavailable": "Unavailable",
       "unavailableHint": "This Expert Team is unavailable. Reinstall its package to continue; history is preserved.",

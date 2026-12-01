@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-11-26 |
+| 最近修订 | 2026-11-30 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -119,6 +119,24 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 显示条件与每次 replace 一起完整替换，省略即移除之前的条件；后端快照、下行预算、失败回滚均包含它。客户端按实例身份保存，不按标题或包内槽位猜测实例。宿主依据该条件控制外层展示：right 对应 Tab，普通槽位对应实例容器；内部组件不感知此条件。隐藏移除容器和浏览上下文，保留运行时实例和后台观测。当前选中项隐藏后回到已有原生页签，重新开启不自动选中，也不改变用户手动关闭页签的状态。设置开关可独立保留，不自动隐藏同包所有贡献。
 
 已隐藏的源或目标不能产生打开面板请求。存储读取失败由实例错误边界呈现，不当作关闭偏好。客户端偏好控制显示统一使用实例级 visible_when；Box 和 Iframe 均不接受 visibleWhen 属性，也不保留组件级显示偏好的别名。Box.visibleFrom 继续按响应式断点控制子树活动状态。
+
+### 2.5 右侧面板的阶段唤起条件
+
+`UiRenderInput.open_when` 是可选的仅关键字参数，与 `root`、`visible_when` 同级，不属于任何组件 props。仅允许 `target.slot_id == "conversation.panel.right"` 且 `target.package_id` 非空的 `replace` 帧携带；其他槽位、`clear` 请求或 wire 传 `null` 均以 `SCHEMA_ERROR` 拒绝。缺省表示该贡献只能由用户从右侧加号添加、由同包 `Button.openPanel` 显式打开或由前端宿主编程调用打开。
+
+`open_when` 须为长度 `1..16` 的字符串序列（wire 为非空字符串数组）；每项去首尾空白后非空、最多 128 UTF-8 字节、不含孤立代理项，且只接受以下标准阶段 token：
+
+- `file`：当前会话收到实时 `chat.file` 新文件产出；
+- `tool.call:<pattern>`：当前会话收到实时 `chat.tool_call`；
+- `tool.done:<pattern>`：当前会话收到实时 `chat.tool_result` 且 `success == true`；
+- `subagent:<pattern>`：当前会话实时创建或首次上报子智能体；
+- `mode:<mode>`：当前会话实时切换到 `<mode>`（`<mode>` 为 `[A-Za-z0-9_-]+`）。
+
+其中 `<pattern>` 为 `*` 或 `[A-Za-z0-9_.:/-]+\*?`（仅支持末尾 `*` 前缀通配，不允许中间通配符）。工具与子智能体匹配同时比对原始名称、归一化蛇形名称及剥离 `__` / `.` / `:` / `/` 前缀后的短名。
+
+`open_when` 与每次 `replace` 一起完整替换，省略即移除之前的声明；服务端保存去首尾空白后的不可变元组快照，计入整帧 256 KiB 预算，投递失败时随实例回滚，状态依赖自动重绘（`_StateRenderSource`）时保留。前端仅从实时 WebSocket 事件采集信号，初次 `ui.ready` 发现与 HTTP 历史回放不触发打开；同一会话内每个 `panelId` 仅在右侧页签宿主实际挂入页签后记为已自动打开一次，用户手动关闭后同会话不再重复强弹；会话处于禁用自动唤起态（如 `auto_harness` 模式）或实例被 `visible_when` 隐藏期间到达的信号均推进截止序号，恢复启用或重新开启偏好时不追溯旧信号；已打开或本次刚唤起的页签命中 `tool.done:*` 或 `file` 时，宿主向该包定向重发 `ui.ready` 刷新。
+
+### 2.6 重渲染策略与本地状态
 
 `application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
 
@@ -779,7 +797,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx) | 应用作用域、按钮、头像、Dropdown 触发区与菜单 |
 | 任务功能入口：task.function | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx) | 入口组件、导航及应用作用域 |
 | 菜单 / 任务主页面：application.menu.main、task.function.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
-| 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx) | Panel / Iframe 的 title 与 icon、加号空白页签、选择后原地转插件页、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
+| 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
 | 聊天输入区：conversation.input.above、conversation.input.below | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
 | 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |

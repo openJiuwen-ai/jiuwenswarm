@@ -934,6 +934,33 @@ def _record_preference(record: ExtensionInstallRecord) -> tuple[bool, bool, str]
     return record.active, record.enabled, record.installed_at
 
 
+def record_copy_exists(
+    record: ExtensionInstallRecord, install_dir: Path | None = None
+) -> bool:
+    """Return whether a package record still has its copied version on disk.
+
+    A manual delete or a moved data root leaves the ledger row behind; readers
+    that project install state must check the copy before trusting the record.
+    """
+
+    candidates = [Path(record.install_path)] if record.install_path else []
+    if install_dir is not None:
+        candidates.append(Path(install_dir) / record.package_id / record.version)
+    return not candidates or any(path.is_dir() for path in candidates)
+
+
+def bundle_copy_exists(
+    record: ExtensionBundleRecord, install_dir: Path | None = None
+) -> bool:
+    """Return whether a bundle record still has its version directory on disk."""
+
+    if install_dir is not None:
+        # Same layout as bundle_version_dir: <install>/<bundle_id>/<version>.
+        return (Path(install_dir) / record.bundle_id / record.version).is_dir()
+    roots = [Path(member.root) for member in record.member_records if member.root]
+    return not roots or any(root.is_dir() for root in roots)
+
+
 def _version_text_key(version: str) -> tuple[int, int, int, str]:
     parts = str(version).split(".")
     numbers: list[int] = []
