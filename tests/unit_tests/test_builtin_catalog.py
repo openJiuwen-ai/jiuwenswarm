@@ -424,7 +424,13 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt():
             return SimpleNamespace(code=0, message="", data=SimpleNamespace(content=content))
 
     skills = _resource_path(utils.get_builtin_skills_dir())
-    rail = SkillUseRail(skills_dir=str(skills), skill_mode="all")
+    # 内置技能目录同时承载独立内置技能（如 te-* 科研流水线）：本用例只校验总目录
+    # 入口的注入契约，因此显式只启用总目录，避免其它内置技能影响断言。
+    rail = SkillUseRail(
+        skills_dir=str(skills),
+        skill_mode="all",
+        enabled_skills=[BUILTIN_CATALOG_NAME],
+    )
     rail.sys_operation = SimpleNamespace(fs=lambda: _Fs())
     rail.system_prompt_builder = SimpleNamespace(language="cn")
     asyncio.run(rail._prepare_skills())
