@@ -2942,7 +2942,16 @@ async def _team_round_settled(channel_id: str | None, session_id: str) -> bool |
 
 
 async def _team_has_unread_messages(channel_id: str | None, session_id: str) -> bool | None:
-    """team.db 未读消息真值（直读 DAO；与 is_team_completed 条件③同口径）。
+    """team.db 是否有“会阻塞回合收口”的未读（与 is_team_completed 条件③同口径）。
+
+    使用 DAO 的 ``has_blocking_unread_messages``：无运行时成员
+    （``UNSTARTED`` / ``STOPPED`` / ``SHUTDOWN``）的未读不计入——它们没有
+    消费者，等它们读消息会把回合永远钉住（取消广播发给未启动成员）。
+    直信收件人行缺失同样无消费者，也不计入；PAUSED / ERROR /
+    SHUTDOWN_REQUESTED 仍保持阻塞，避免吞掉真实业务未读。
+
+    若运行环境中的 openjiuwen 较旧、DAO 没有新方法，则回退到严格
+    ``has_unread_messages`` 并打 WARNING。
 
     访问链与 team_stall_watchdog.team_progress_snapshot_db 一致；解析不到
     team_name / DB 不可用返回 None（调用方按「未落定」退化）。
@@ -2988,10 +2997,30 @@ async def _team_has_unread_messages(channel_id: str | None, session_id: str) -> 
             # 读路径不前置建表 DDL（与 get_team_snapshot_from_db 同规）：
             # 前置写锁 DDL 会挤占进程唯一写锁；表不存在 = 团队从未建立，
             # 由下方 TeamNotEstablishedError 分支确定性收口。
-            if db.message is None:
+            message_dao = db.message
+            if message_dao is None:
                 return None
+            unread_check = getattr(
+                message_dao, "has_blocking_unread_messages", None
+            )
+            if not callable(unread_check):
+                unread_check = getattr(message_dao, "has_unread_messages", None)
+                if not callable(unread_check):
+                    logger.warning(
+                        "[TeamHelpers] team unread-messages check unavailable: "
+                        "session_id=%s openjiuwen DAO has neither "
+                        "has_blocking_unread_messages nor has_unread_messages",
+                        session_id,
+                    )
+                    return None
+                logger.warning(
+                    "[TeamHelpers] openjiuwen DAO lacks "
+                    "has_blocking_unread_messages; falling back to strict "
+                    "has_unread_messages: session_id=%s",
+                    session_id,
+                )
             try:
-                return await db.message.has_unread_messages(team_name)
+                return await unread_check(team_name)
             except Exception as read_err:
                 # 会话动态表不存在 = 团队从未建立（确定性终结），
                 # 上抛让 settle 复核立即收口；瞬态错误仍归 None。

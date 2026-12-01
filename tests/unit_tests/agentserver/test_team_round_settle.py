@@ -1412,7 +1412,7 @@ async def test_unread_check_reraises_not_established_through_real_impl(monkeypat
     fake_db = SimpleNamespace(
         initialize=_noop,
         create_cur_session_tables=_noop,
-        message=SimpleNamespace(has_unread_messages=_no_such_table),
+        message=SimpleNamespace(has_blocking_unread_messages=_no_such_table),
     )
     monkeypatch.setattr(shared_resources, "get_shared_db", lambda _cfg: fake_db)
 
@@ -1447,8 +1447,169 @@ async def test_unread_check_transient_error_still_none(monkeypatch) -> None:
     fake_db = SimpleNamespace(
         initialize=_noop,
         create_cur_session_tables=_noop,
-        message=SimpleNamespace(has_unread_messages=_locked),
+        message=SimpleNamespace(has_blocking_unread_messages=_locked),
     )
     monkeypatch.setattr(shared_resources, "get_shared_db", lambda _cfg: fake_db)
 
     assert await team_helpers._team_has_unread_messages("desktop", "s1") is None
+
+
+async def _run_unread_check_with_fake_dao(monkeypatch, message_dao):
+    """Drive the real _team_has_unread_messages with a fake message DAO."""
+    from jiuwenswarm.agents.harness.team import config_loader
+    from jiuwenswarm.common import config as common_config
+    from openjiuwen.agent_teams.spawn import shared_resources
+
+    class _Mgr:
+        @staticmethod
+        def get_active_team_name(session_id):
+            return "demo-team"
+
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _cid: _Mgr())
+    monkeypatch.setattr(
+        config_loader, "resolve_team_sqlite_db_path", lambda _cfg: "/tmp/team.db"
+    )
+    monkeypatch.setattr(common_config, "get_config", lambda: object())
+
+    async def _noop(*_a, **_kw):
+        return None
+
+    fake_db = SimpleNamespace(
+        initialize=_noop,
+        create_cur_session_tables=_noop,
+        message=message_dao,
+    )
+    monkeypatch.setattr(shared_resources, "get_shared_db", lambda _cfg: fake_db)
+    return await team_helpers._team_has_unread_messages("desktop", "s1")
+
+
+@pytest.mark.asyncio
+async def test_unread_check_prefers_blocking_dao(monkeypatch) -> None:
+    """新 DAO 可用时只走 has_blocking_unread_messages，不执行严格版。"""
+    calls: list[str] = []
+
+    async def _blocking(_team_name):
+        calls.append("blocking")
+        return False
+
+    async def _strict(_team_name):
+        calls.append("strict")
+        return True
+
+    result = await _run_unread_check_with_fake_dao(
+        monkeypatch,
+        SimpleNamespace(
+            has_blocking_unread_messages=_blocking,
+            has_unread_messages=_strict,
+        ),
+    )
+
+    assert result is False
+    assert calls == ["blocking"]
+
+
+@pytest.mark.asyncio
+async def test_unread_check_falls_back_to_strict_when_blocking_missing(
+        monkeypatch
+) -> None:
+    """旧 openjiuwen 无新方法时回退严格版，保持旧语义。"""
+
+    async def _strict(_team_name):
+        return True
+
+    result = await _run_unread_check_with_fake_dao(
+        monkeypatch,
+        SimpleNamespace(has_unread_messages=_strict),
+    )
+
+    assert result is True
+
+
+@pytest.mark.asyncio
+async def test_unread_check_none_when_no_supported_dao(monkeypatch) -> None:
+    """两个方法都不存在时按未知处理，不能伪装成“无未读”。"""
+    result = await _run_unread_check_with_fake_dao(
+        monkeypatch, SimpleNamespace()
+    )
+
+    assert result is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("member_status", "broadcast", "expected_blocking"),
+    [
+        pytest.param("unstarted", False, False, id="unstarted-direct"),
+        pytest.param("unstarted", True, False, id="unstarted-broadcast"),
+        pytest.param("stopped", True, False, id="stopped-broadcast"),
+        pytest.param("paused", False, True, id="paused-direct"),
+        pytest.param("paused", True, True, id="paused-broadcast"),
+        pytest.param("error", False, True, id="error-direct"),
+        pytest.param("error", True, True, id="error-broadcast"),
+        pytest.param("ready", True, True, id="ready-broadcast"),
+    ],
+)
+async def test_blocking_unread_predicate_real_dao(
+        member_status: str, broadcast: bool, expected_blocking: bool
+) -> None:
+    """真实 TeamDatabase：UNSTARTED/STOPPED 不阻塞，PAUSED/ERROR/READY 仍阻塞。
+
+    This guards both the DAO method's existence and its blocking semantics. If
+    the installed openjiuwen predates, the test skips with an explicit
+    reason; bumping jiuwenswarm's openjiuwen lock makes it run again.
+    """
+    from openjiuwen.agent_teams.context import reset_session_id, set_session_id
+    from openjiuwen.agent_teams.schema.status import MemberMode, MemberStatus
+    from openjiuwen.agent_teams.tools.database import (
+        DatabaseConfig,
+        DatabaseType,
+        TeamDatabase,
+    )
+    from openjiuwen.agent_teams.tools.database.message_dao import MessageDao
+    from openjiuwen.core.single_agent import AgentCard
+
+    if not callable(getattr(MessageDao, "has_blocking_unread_messages", None)):
+        pytest.skip(
+            "installed openjiuwen lacks has_blocking_unread_messages"
+        )
+
+    token = set_session_id("settle-real-dao")
+    database = TeamDatabase(
+        DatabaseConfig(db_type=DatabaseType.SQLITE, connection_string=":memory:")
+    )
+    try:
+        await database.initialize()
+        await database.team.create_team(
+            team_name="real_team",
+            display_name="Real Team",
+            leader_member_name="leader1",
+        )
+        for name, status in (
+                ("leader1", MemberStatus.READY.value),
+                ("target", member_status),
+        ):
+            await database.member.create_member(
+                member_name=name,
+                team_name="real_team",
+                display_name=name,
+                agent_card=AgentCard().model_dump_json(),
+                status=status,
+                mode=MemberMode.BUILD_MODE.value,
+            )
+        await database.message.create_message(
+            message_id="m1",
+            team_name="real_team",
+            from_member_name="leader1",
+            content="announce" if broadcast else "hello",
+            to_member_name=None if broadcast else "target",
+            broadcast=broadcast,
+        )
+
+        assert await database.message.has_unread_messages("real_team") is True
+        assert (
+                await database.message.has_blocking_unread_messages("real_team")
+                is expected_blocking
+        )
+    finally:
+        reset_session_id(token)
+        await database.close()
