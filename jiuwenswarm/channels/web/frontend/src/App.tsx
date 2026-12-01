@@ -2784,6 +2784,7 @@ function AppContent() {
           taskId: detail.taskId,
           stageId: detail.stageId,
           plainTitle: detail.plainTitle,
+          cronJobId: detail.cronJobId,
         },
       );
     };
