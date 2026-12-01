@@ -36,6 +36,11 @@ RUN if [ -z "$PIP_INDEX_URL" ]; then echo "PIP_INDEX_URL is empty" >&2; exit 1; 
 RUN mkdir -p /opt/jiuwenbox-pip && \
     chown app:app /opt/jiuwenbox-pip
 
+# sitecustomize.py: patch Python zipfile default permissions 0600 -> 0644 (issue #7553).
+# Placed in PYTHONUSERBASE user site-packages so Python auto-imports it in the sandbox.
+COPY deploy/sandbox/sitecustomize.py /opt/jiuwenbox-pip/lib/python3.11/site-packages/sitecustomize.py
+RUN chown app:app /opt/jiuwenbox-pip/lib/python3.11/site-packages/sitecustomize.py
+
 EXPOSE 8321
 EXPOSE 8322
 

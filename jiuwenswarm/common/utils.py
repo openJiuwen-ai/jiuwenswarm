@@ -4596,3 +4596,70 @@ def migrate_team_skill_views(
     return migrated
 
 
+
+
+def _normalize_zip_perms_enabled() -> bool:
+    """Whether zipfile permission normalization is enabled.
+
+    Controlled by ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` env var.
+    Default is off (empty/0/false/no/off). Set to 1/true/yes/on to enable.
+    """
+    return os.environ.get(
+        "JIUWENSWARM_NORMALIZE_ZIP_PERMS", ""
+    ).strip().lower() in ("1", "true", "yes", "on")
+
+
+def normalize_extracted_perms(root: str) -> int:
+    """Normalize restrictive permissions after zipfile extraction.
+
+    Fixes files with mode 0600 to 0644 and directories with mode 0700 to 0755.
+    No-op when ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is not set (default off).
+
+    Args:
+        root: Directory path to scan.
+
+    Returns:
+        Number of items fixed (0 if disabled or nothing to fix).
+    """
+    if not _normalize_zip_perms_enabled():
+        return 0
+    import stat as _stat
+    fixed = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        for dname in dirnames:
+            dpath = os.path.join(dirpath, dname)
+            try:
+                mode = _stat.S_IMODE(os.stat(dpath).st_mode)
+                if mode == 0o700:
+                    os.chmod(dpath, 0o755)
+                    fixed += 1
+            except OSError:
+                continue
+        for fname in filenames:
+            fpath = os.path.join(dirpath, fname)
+            try:
+                mode = _stat.S_IMODE(os.stat(fpath).st_mode)
+                if mode == 0o600:
+                    os.chmod(fpath, 0o644)
+                    fixed += 1
+            except OSError:
+                continue
+    return fixed
+
+
+def safe_extractall(zf, target) -> int:
+    """Extractall wrapper with optional permission normalization.
+
+    Calls ``zf.extractall(target)`` then normalizes permissions if
+    ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` is enabled (default off).
+    Use this instead of raw ``extractall`` everywhere in platform code.
+
+    Args:
+        zf: A ``zipfile.ZipFile`` instance (already opened).
+        target: Extraction target path (str or Path).
+
+    Returns:
+        Number of permission fixes applied (0 if disabled).
+    """
+    zf.extractall(target)
+    return normalize_extracted_perms(str(target))

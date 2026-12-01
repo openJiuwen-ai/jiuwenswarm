@@ -390,7 +390,8 @@ def _safe_extract_zip(archive: zipfile.ZipFile, target_dir: Path) -> None:
             (target_root / member_name).resolve().relative_to(target_root)
         except ValueError as exc:
             raise ValueError(f"Unsafe zip member path: {member.filename}") from exc
-    archive.extractall(target_root)
+    from jiuwenswarm.common.utils import safe_extractall
+    safe_extractall(archive, target_root)
 
 
 def _validate_item_dir(path: Path, *, scanner_cls) -> Path:
