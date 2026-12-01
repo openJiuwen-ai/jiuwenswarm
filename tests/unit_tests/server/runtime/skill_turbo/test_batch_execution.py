@@ -230,6 +230,53 @@ async def test_pause_resume_skips_completed_prefix_and_leaf(batch_fixture, monke
     assert await batch_fixture.state() is None
 
 
+async def test_resume_does_not_recheck_completed_prefix_workspace_file(batch_fixture):
+    prep_file = batch_fixture.segment.workspace / 'prep-only.txt'
+    prep_file.write_text('used by prep', encoding='utf-8')
+    batch_fixture.specs[0]['requires'] = [{
+        'kind': 'workspace_file', 'base': 'workspace_base', 'path_glob': 'prep-only.txt',
+    }]
+    batch_fixture.save()
+    items = [{'id': 'prep'}, {'id': 'outline', 'params': {'pause': True}}, {'id': 'generate'}]
+
+    with pytest.raises(AbortError):
+        await batch_fixture.run(items)
+    checkpoint = await batch_fixture.state()
+    assert checkpoint['segment']['batch']['cursor'] == 1
+    prep_file.unlink()
+
+    result, _ = await batch_fixture.run(
+        items, resume_ctx=checkpoint, user_input={'Review outline?': 'yes'},
+    )
+
+    assert result['status'] == 'ok', result
+    assert batch_fixture.calls['prep'] == 1
+    assert batch_fixture.calls['outline'] == batch_fixture.calls['generate'] == 1
+    assert await batch_fixture.state() is None
+
+
+async def test_resume_still_checks_current_step_workspace_file(batch_fixture):
+    outline_file = batch_fixture.segment.workspace / 'outline-required.txt'
+    outline_file.write_text('used by outline', encoding='utf-8')
+    batch_fixture.specs[1]['requires'] = [{
+        'kind': 'workspace_file', 'base': 'workspace_base', 'path_glob': 'outline-required.txt',
+    }]
+    batch_fixture.save()
+    items = [{'id': 'prep'}, {'id': 'outline', 'params': {'pause': True}}, {'id': 'generate'}]
+
+    with pytest.raises(AbortError):
+        await batch_fixture.run(items)
+    checkpoint = await batch_fixture.state()
+    outline_file.unlink()
+    result, _ = await batch_fixture.run(
+        items, resume_ctx=checkpoint, user_input={'Review outline?': 'yes'},
+    )
+
+    assert result['status'] == 'failed'
+    assert result['error'] == 'artifact_missing'
+    assert await batch_fixture.state() is None
+
+
 async def test_future_source_drift_refuses_resume_before_current_node(batch_fixture):
     items = [{'id':'prep'}, {'id':'outline','params':{'pause':True}}, {'id':'generate'}]
     with pytest.raises(AbortError):

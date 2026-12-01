@@ -53,3 +53,10 @@ PPT 拦截：精确单段和显式批次曾跳过模板/选区兜底。恢复统
 test_batch_execution、test_accelerator_model_integration、test_segment_tool_boundary，
 结果为 229 passed（19.48s）。修改行均不超过 120 字符，相关推导/生成器子句保持简单单行。
 日志为本机临时目录 pr11316-fixes-0c18d2bdfbd341b6b35229b1c4581ce4/followup-regression.log。
+
+## 批次恢复前缀校验修复（2026-12-01）
+
+恢复批次现在仍校验原调用、批次定义、身份和源码指纹，但从保存的 cursor 开始执行运行前提检查。
+已完成前缀只恢复其 fact/artifact 声明，不重新检查已经消费过的 workspace_file；当前和后续步骤的
+实际依赖仍严格校验。新增用例覆盖完成段独占文件删除后继续恢复，以及当前恢复段文件删除后返回
+artifact_missing。批次执行回归 69 passed（10.58s）。

@@ -41,7 +41,9 @@ class BatchPlan:
     p50_seconds: float
 
 
-async def build_batch_plan(env, *, skill, accelerators, params, inputs, ledger=None):
+async def build_batch_plan(
+    env, *, skill, accelerators, params, inputs, ledger=None, start_cursor=0,
+):
     config = env.config.get('skill_turbo', {'enabled': env.config.get('enabled', True)})
     if config.get('enabled', False) is not True or config.get('batch_enabled', True) is not True:
         raise SegmentInputError('blocked', 'batch_disabled')
@@ -96,7 +98,12 @@ async def build_batch_plan(env, *, skill, accelerators, params, inputs, ledger=N
     future = {}
     artifacts = []
     warnings = []
-    for step in steps:
+    for index, step in enumerate(steps):
+        if index < start_cursor:
+            # 已完成前缀只恢复其声明的 fact/artifact，不重新检查已经消费过的运行前提。
+            future.update({key: step.spec.id for key in step.spec.outputs.facts})
+            artifacts.extend(step.spec.outputs.artifacts)
+            continue
         warnings.extend(await validate_batch_inputs(ctx, step.spec, step.params, data, future, artifacts, params))
         future.update({key: step.spec.id for key in step.spec.outputs.facts})
         artifacts.extend(step.spec.outputs.artifacts)
@@ -322,8 +329,16 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                     ledger = stored
             else:
                 ledger = stored
-            plan = await build_batch_plan(env, skill=skill, accelerators=accelerators,
-                                          params=params, inputs=inputs, ledger=ledger)
+            start_cursor = state['cursor'] if state is not None else 0
+            plan = await build_batch_plan(
+                env,
+                skill=skill,
+                accelerators=accelerators,
+                params=params,
+                inputs=inputs,
+                ledger=ledger,
+                start_cursor=start_cursor,
+            )
             if state is not None and state['execution_snapshot'] != plan.snapshot:
                 raise SegmentInputError('failed', 'batch_execution_definition_changed')
             if ledger is None:
