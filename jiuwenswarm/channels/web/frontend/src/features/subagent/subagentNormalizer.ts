@@ -175,6 +175,7 @@ export function normalizeSubagentActivity(value: unknown, sessionId?: string): S
   const phaseId = asNonNegativeInteger(raw.phase_id ?? raw.phaseId);
   if (phaseId !== null && phaseId > 0) normalized.phase_id = phaseId;
   if (toolName) normalized.tool_name = toolName;
+  if (toolName === 'todo_write' && Array.isArray(raw.todo_snapshot)) normalized.todo_snapshot = raw.todo_snapshot;
   if (toolCallId) normalized.tool_call_id = toolCallId;
   if (typeof raw.ok === 'boolean') normalized.ok = raw.ok;
   const dropped = asNonNegativeInteger(raw.dropped);
