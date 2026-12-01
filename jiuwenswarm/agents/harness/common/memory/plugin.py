@@ -158,7 +158,7 @@ def memory_http_server_options(
 ) -> dict[str, Any]:
     """Keep legacy model configuration for the server, not client transport settings."""
     options = _merge_memory_plugin_config(host_config, package_config, overrides)
-    return {name: options[name] for name in ("sdk", "identity_org", "identity_user") if name in options}
+    return {name: options[name] for name in ("sdk", "identity_org", "user_id") if name in options}
 
 
 def _merge_memory_plugin_config(
