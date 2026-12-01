@@ -8,6 +8,24 @@ from types import SimpleNamespace
 from typing import Any
 
 
+def resolve_team_equipment(session_id: str, request: Any = None) -> dict[str, Any]:
+    """Restore omitted equipment without changing the caller's request.
+
+    Pass only equipment fields: the chat helper deliberately skips live Team
+    follow-ups, whereas this helper runs when a Team/worker spec is assembled.
+    Explicit empty selections still clear the persisted selection.
+    """
+    from jiuwenswarm.server.runtime.agent_adapter.interface import restore_chat_send_equipment_params
+
+    params = getattr(request, "params", None)
+    params = params if isinstance(params, dict) else {}
+    equipment = {
+        key: list(params[key]) if isinstance(params[key], list) else params[key]
+        for key in ("agent_template_name", "plugin_names", "mcp") if key in params
+    }
+    return restore_chat_send_equipment_params(session_id, equipment)
+
+
 async def resolve_team_config(
     session_id: str,
     *,
@@ -62,5 +80,5 @@ async def resolve_team_config(
 
     from jiuwenswarm.server.runtime.agent_adapter.interface import compute_chat_send_mcp_needed
 
-    selected = compute_chat_send_mcp_needed(getattr(request, "params", None))
+    selected = compute_chat_send_mcp_needed(resolve_team_equipment(session_id, request))
     return merge_selected_mcp_servers(config_base, selected)

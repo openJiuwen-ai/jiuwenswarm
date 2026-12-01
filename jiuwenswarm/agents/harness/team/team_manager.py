@@ -2024,13 +2024,14 @@ class TeamManager:
         metadata = get_session_metadata(session_id, cache_bust=True)
         team_name = str(metadata.get("team_name") or "").strip()
         selection = TeamManager._stored_model_selection(session_id, team_name)
+        load_kwargs = {"config_base": config_base} if config_base is not None else {}
         if selection is None:
-            return TeamManager._load_team_spec(session_id, config_base=config_base)
+            return TeamManager._load_team_spec(session_id, **load_kwargs)
         try:
             return TeamManager._load_team_spec(
                 session_id,
                 model_selection=TeamManager._default_if_deleted(selection),
-                config_base=config_base,
+                **load_kwargs,
             )
         except ModelSelectionError as exc:
             logger.warning(
@@ -2038,7 +2039,7 @@ class TeamManager:
                 session_id,
                 getattr(exc, "code", exc),
             )
-            return TeamManager._load_team_spec(session_id, config_base=config_base)
+            return TeamManager._load_team_spec(session_id, **load_kwargs)
 
     @staticmethod
     def _stored_model_selection(session_id: str, team_name: str) -> dict[str, Any] | None:

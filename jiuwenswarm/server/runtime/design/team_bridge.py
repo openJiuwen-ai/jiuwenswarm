@@ -340,8 +340,7 @@ class DesignTeamBridge:
 
             coordinator.media_root = canvas_output_dir(store.get_graph(graph_id))
         # Worker base for the TeamWorkerBackend: derive from the design team's
-        # teammate spec. Refresh on a live round so removed equipment does
-        # not survive in the context used by later canvas triggers.
+        # teammate spec. Refresh when the round's owner/equipment changes.
         await ensure_worker_base_spec(context, session_id, request=request)
         # Channel binding for tool-emitted canvas events: the authoring tool
         # (designer_graph_autorun) pushes its stage/graph frames on this
@@ -360,18 +359,22 @@ class DesignTeamBridge:
 async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any = None) -> None:
     """Derive the TeamWorkerBackend base spec onto a bound design context.
 
-    Background warm-up is idempotent. Live rounds refresh policy/equipment;
-    a failed refresh must not keep the previous round's capabilities.
+    Reuse a successful binding while owner/equipment remain unchanged. Build
+    replacements before publishing; failed changes cannot retain old tools.
     """
     if context.worker_base_spec is not None and request is None:
         return
-    if request is not None:
-        context.worker_base_spec = None
-        context.worker_build_context = None
-        context.expert_specs = {}
     try:
+        from jiuwenswarm.agents.swarm.config import resolve_team_equipment
+        from jiuwenswarm.common.request_identity import web_routing_identity
         from jiuwenswarm.agents.harness.team import get_team_manager
 
+        config_key = (
+            web_routing_identity(getattr(request, "metadata", None) or {}),
+            resolve_team_equipment(session_id, request),
+        )
+        if context.worker_base_spec is not None and getattr(context, "worker_config_key", None) == config_key:
+            return
         team_manager = get_team_manager()
         worker_spec = await team_manager.get_swarm_enriched_team_spec(
             session_id=session_id,
@@ -383,6 +386,7 @@ async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any
             worker_spec.agents.get("teammate") or worker_spec.agents.get("leader")
         )
         context.worker_build_context = worker_spec.build_context
+        context.worker_config_key = config_key
         context.team_name = worker_spec.team_name
         # SDD-0030 expert table (2026-10-14): derived once from the
         # same enriched spec — bare member names resolve against it
@@ -412,6 +416,9 @@ async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any
             exc_info=True,
         )
         context.worker_base_spec = None
+        context.worker_build_context = None
+        context.worker_config_key = None
+        context.expert_specs = {}
 
 
 async def ensure_design_context(graph: Any) -> None:

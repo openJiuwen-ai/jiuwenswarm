@@ -168,15 +168,22 @@ async def test_live_team_request_combines_policy_with_only_selected_connectors(t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("params", [{}, {"mcp": []}])
-async def test_live_empty_selection_does_not_restore_saved_connectors(monkeypatch, team_config_env, params):
+@pytest.mark.parametrize("params, expected", [
+    ({}, ["policy", "previous"]),
+    ({"mode": "team.design"}, ["policy", "previous"]),
+    ({"mcp": []}, ["policy"]),
+    ({"mode": "team", "mcp": []}, ["policy"]),
+])
+async def test_live_equipment_omission_keeps_and_explicit_empty_clears(monkeypatch, team_config_env, params, expected):
     from jiuwenswarm.agents.swarm.config import resolve_team_config
     from jiuwenswarm.server.runtime.session import session_metadata
 
     monkeypatch.setattr(session_metadata, "get_session_equipment", lambda sid: {"mcp": ["previous"]})
     request = SimpleNamespace(metadata={}, params=params)
+    before = copy.deepcopy(params)
     result = await resolve_team_config("session", request=request)
-    assert [s["name"] for s in result["mcp"]["servers"]] == ["policy"]
+    assert [s["name"] for s in result["mcp"]["servers"]] == expected
+    assert params == before
 
 
 @pytest.mark.asyncio
@@ -276,7 +283,7 @@ async def test_auxiliary_team_resolves_config_before_spec_build(monkeypatch, tea
 
 
 @pytest.mark.asyncio
-async def test_design_worker_refreshes_equipment_on_live_round(monkeypatch):
+async def test_design_worker_reuses_unchanged_equipment_and_refreshes_changes(monkeypatch, team_config_env):
     from jiuwenswarm.server.runtime.design import team_bridge, team_worker
     from jiuwenswarm.agents.harness import team
 
@@ -289,10 +296,14 @@ async def test_design_worker_refreshes_equipment_on_live_round(monkeypatch):
     await team_bridge.ensure_worker_base_spec(context, "s", request=request)
     assert context.worker_base_spec == "new"
     assert manager.get_swarm_enriched_team_spec.call_args.kwargs["request"] is request
+    await team_bridge.ensure_worker_base_spec(context, "s", request=request)
+    assert manager.get_swarm_enriched_team_spec.await_count == 1
+    await team_bridge.ensure_worker_base_spec(context, "s", request=SimpleNamespace(params={"mcp": ["picked"]}))
+    assert manager.get_swarm_enriched_team_spec.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_failed_design_refresh_cannot_retain_previous_capabilities(monkeypatch):
+async def test_failed_design_refresh_cannot_retain_previous_capabilities(monkeypatch, team_config_env):
     from jiuwenswarm.server.runtime.design import team_bridge
     from jiuwenswarm.agents.harness import team
 
