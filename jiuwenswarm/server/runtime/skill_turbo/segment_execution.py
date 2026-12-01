@@ -348,7 +348,9 @@ async def run_segment_stream(
                 'next_steps': list(next_steps), 'fallback_count': context.fallback_count,
                 'continue_hint': spec.handoff.continue_hint,
                 'delivery_confirmed': bool(delivery)}
-            error = context.error or context.root_output.get('error') or context.root_output.get('reason')
+            error = context.error or context.root_output.get('error')
+            if not error and checked['status'] == 'failed':
+                error = context.root_output.get('reason')
             repair_stage = context.root_output.get('repair_stage')
             policy = actual_inputs.get('execution_contract')
             if isinstance(repair_stage, str) and policy:

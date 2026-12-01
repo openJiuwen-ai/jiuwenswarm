@@ -3,7 +3,7 @@
 | 元信息 | 内容 |
 |---|---|
 | Spec ID | S_14 |
-| 修订日期 | 2026-12-01 |
+| 修订日期 | 2026-12-02 |
 | 关联 | [[S_09]]、[[S_11]]、[[S_12]]、[[S_13]] |
 
 ## 范围
@@ -32,6 +32,8 @@ bind_skill_turbo_context 的 execution_turn 通道绑定；成功、异常和 in
 ## 不变量
 
 缺少已保存请求/契约时沿用现有无契约行为，本轮不增加阻断；单段、批次和 full 范围函数规则保持原样。
+finish_call 在当前工具视图为空或缺少对应 source_id 时记录 warning 并原样返回业务结果；
+不依赖恢复输入中的旧契约补造上下文、完成记录或任务完成状态。
 TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持；业务完成判定不在两个 Rail 中复制。
 
 ## 执行路径全景
@@ -39,6 +41,8 @@ TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持�
 原始请求 → StreamEventRail 保存会话状态 → SDK 工具队列 → before_tool_call 恢复并 bind →
 现有范围校验/业务调用/共用完成判定 → 台账或 todo 原有事务保存 → reset。
 发送 owner 仅在传输确认后记录回执；下一工具调用从台账恢复，不复用前一异步任务内存。
+普通推送、企业对象存储和分布式发送均在去重标记之后独立处理回执记账异常；异常记录 warning，
+不改变已确认的发送结果和去重状态，也不根据发送提示补造交付证据。asyncio.CancelledError 继续透传。
 
 ## 执行约束
 

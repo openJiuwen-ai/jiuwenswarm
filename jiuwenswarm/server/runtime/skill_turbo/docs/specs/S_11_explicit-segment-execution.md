@@ -6,7 +6,7 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_11 / explicit-segment-execution |
-| 最近一次修订日期 | 2026-12-01 |
+| 最近一次修订日期 | 2026-12-02 |
 | 关联模块 | agent、executor、skill_turbo_tools、resume_context、permission_bridge |
 | 关联 feature | [[F_07]] |
 
@@ -74,6 +74,8 @@ P2 原答案通道 → 读原断点 → 身份/参数/工作区/入口/内容快
 ## 异常分支与退出路径
 
 参数 invalid_args、前提 blocked、业务 failed/partial 如实返回，段 chat.error 不外发为整轮失败。
+根输出 reason 仅是诊断说明，不单独构成错误信号；已有 failed 状态可用 reason 补充失败文案。
+context.error 与根输出 error 保留明确错误语义，repair_stage/issues 按修复交接处理，不因 reason 将成功结果归一为失败。
 执行器启动前找不到匹配 external_name 的技能记录时，抛出 PlanCodeLoadError(execution_definition_unknown_skill)，由段门面返回 failed；不执行业务节点、不记录完成 run。
 无断点答案返回 resume_context_unavailable；确定不可复用的本次断点清除，不清其他任务。
 取消先停止执行再清状态，保留业务文件和台账。

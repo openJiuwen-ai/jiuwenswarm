@@ -6,6 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,7 @@ from .resume_context import isolated_skill_state
 from .segment_inputs import SegmentInputError, _file_record
 from .skill_run_ledger import SkillRunLedger, _read_book
 
+logger = logging.getLogger(__name__)
 _io = asyncio.Semaphore(4)
 
 
@@ -372,6 +374,9 @@ async def finish_call(result, policy):
     if policy is None:
         return result
     turn = current_turn()
+    if turn is None or policy['source_id'] not in turn.contracts:
+        logger.warning('[ExecutionContract] 当前契约上下文不可用 source_id=%s', policy['source_id'])
+        return result
     entry = turn.contracts[policy['source_id']]
     successful = set()
     for item in result.get('results', []) + result.get('skipped', []) + [result]:

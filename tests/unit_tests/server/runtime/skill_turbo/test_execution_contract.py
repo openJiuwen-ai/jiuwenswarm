@@ -282,3 +282,24 @@ async def test_same_source_retry_reuses_policy_and_detects_manifest_changes(batc
     batch_fixture.save()
     with pytest.raises(Exception, match='execution_contract_definition_changed'):
         await contract.prepare_contract(batch_fixture.new()._env, session, 'demo-craft', inputs)
+
+
+@pytest.mark.parametrize('missing_turn', [True, False])
+@pytest.mark.parametrize('result', [
+    {'status': 'ok', 'accelerator': 'outline'},
+    {'status': 'ok', 'mode': 'batch', 'results': [{'status': 'ok', 'accelerator': 'outline'}]},
+    {'status': 'ok', 'success': True, 'result': '流程执行结束'},
+    {'status': 'failed', 'success': False, 'error': 'business failed'},
+])
+async def test_finish_call_preserves_result_when_contract_context_is_missing(missing_turn, result, caplog):
+    token = contract._turn.set(None if missing_turn else contract.TurnExecution('session', 'request'))
+    original = copy.deepcopy(result)
+    try:
+        actual = await contract.finish_call(result, {'source_id': 'saved-contract'})
+    finally:
+        contract._turn.reset(token)
+
+    assert actual is result
+    assert actual == original
+    assert 'saved-contract' in caplog.text
+
