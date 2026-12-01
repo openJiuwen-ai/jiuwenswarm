@@ -6306,7 +6306,13 @@
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
       "uninstallVersion": "仅卸载 v{{version}}",
-      "uninstallAll": "全部卸载"
+      "uninstallAll": "全部卸载",
+      "uninstallFallbackTitle": "卸载后继续生效的版本",
+      "uninstallFallbackMessage": "v{{version}} 是当前生效版本。卸载后可以启用其他已安装版本继续生效，或只卸载、不启用任何版本。",
+      "uninstallFallbackSelect": "继续生效的版本",
+      "uninstallFallbackEnable": "卸载并启用 v{{version}}",
+      "uninstallFallbackNone": "仅卸载",
+      "statusNotEffective": "未生效"
     },
     "common": {
       "back": "返回",

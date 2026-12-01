@@ -41,6 +41,10 @@
   overflow: hidden;
 }
 
+.ui-dialog.system-plugin-uninstall-fallback-dialog {
+  width: min(440px, calc(100vw - 32px));
+}
+
 .system-plugin-dialog-body {
   /* Match the dialog content box so only the inner pane scrolls. */
   max-height: calc(min(760px, 100vh - 32px) - 2px);

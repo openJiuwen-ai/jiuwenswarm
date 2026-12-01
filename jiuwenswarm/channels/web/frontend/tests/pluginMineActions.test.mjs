@@ -75,6 +75,7 @@ await build({
           export const systemPluginApi = {
             catalog: (...args) => globalThis.systemPluginActionApi.catalog(...args),
             inspectImportPath: (...args) => globalThis.systemPluginActionApi.inspectImportPath(...args),
+            show: (...args) => globalThis.systemPluginActionApi.show(...args),
           };`
           : `export const ${path} = {};`,
         loader: 'js',
@@ -114,6 +115,12 @@ await build({
 });
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+// jsdom 未实现原生 dialog 的模态方法；测试只关心内容与按钮。
+const dialogPrototype = dom.window.HTMLDialogElement?.prototype;
+if (dialogPrototype) {
+  dialogPrototype.showModal ??= function showModal() { this.setAttribute('open', ''); };
+  dialogPrototype.close ??= function close() { this.removeAttribute('open'); };
+}
 const previousGlobals = new Map();
 for (const [key, value] of Object.entries({
   window: dom.window,
@@ -188,7 +195,10 @@ function resetState({ installed = false, connected = false } = {}) {
     reload: async () => ({ ok: true }),
     setEnabled: async () => ({ ok: true }),
   };
-  globalThis.systemPluginActionApi = { catalog: async () => globalThis.systemPluginActionState.mine };
+  globalThis.systemPluginActionApi = {
+    catalog: async () => globalThis.systemPluginActionState.mine,
+    show: async () => null,
+  };
   return calls;
 }
 
@@ -610,6 +620,188 @@ test('system plugin detail toggle carries the version in view', async () => {
     await act(async () => toggle.click());
   });
   assert.deepEqual(toggles, [['demo.suite', false, '1.0.0']]);
+});
+
+function activeHandoverDetail() {
+  return {
+    id: 'target-asset', assetId: 'target-asset', packageId: 'target-plugin', version: '2.0.0',
+    versions: ['1.0.0', '2.0.0'], installedVersion: '2.0.0',
+    versionStates: [
+      { version: '2.0.0', status: 'active', error: '' },
+      { version: '1.0.0', status: 'standby', error: '' },
+    ],
+    displayName: { zh: '目标插件', en: 'Target plugin' }, displayDescription: '', details: '',
+    readme: '', tags: [], avatar: null, preview: null, events: [],
+    installed: true, active: true, enabled: true, source: 'hub', origin: 'hub',
+  };
+}
+
+for (const [choice, expected] of [
+  ['enable', [
+    ['install', 'target-asset', '1.0.0'],
+    ['uninstall', 'target-plugin', '2.0.0', 'target-asset'],
+  ]],
+  ['only', [['uninstall', 'target-plugin', '2.0.0', 'target-asset']]],
+]) {
+  test(`system plugin uninstall hands over to another version (${choice})`, async () => {
+    await i18next.changeLanguage('zh');
+    resetState();
+    const state = globalThis.systemPluginActionState;
+    state.detailCache['target-asset'] = activeHandoverDetail();
+    const order = [];
+    state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
+    state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
+    await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+      await act(async () => host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]').click());
+      const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+      await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+      const button = document.querySelector(`[data-testid="connector-market-system-plugin-uninstall-fallback-${choice}"]`);
+      assert.ok(button, 'fallback choice dialog appears');
+      await act(async () => button.click());
+    });
+    assert.deepEqual(order, expected);
+  });
+}
+
+test('system plugin uninstall keeps the active version when the chosen fallback fails', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  state.detailCache['target-asset'] = activeHandoverDetail();
+  const order = [];
+  state.install = async (id, version) => { order.push(['install', id, version]); return { ok: false, error: 'switch denied' }; };
+  state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    await act(async () => host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]').click());
+    const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+    await act(async () => document.querySelector('[data-testid="connector-market-system-plugin-uninstall-fallback-enable"]').click());
+    assert.deepEqual(order, [['install', 'target-asset', '1.0.0']]);
+    assert.equal(
+      host.querySelector('[data-testid="connector-market-system-plugin-detail-error"]')?.textContent,
+      'switch denied',
+    );
+  });
+});
+
+test('system plugin detail keeps the switch on for an enabled pending version', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  globalThis.systemPluginActionState.detailCache['target-asset'] = {
+    ...activeHandoverDetail(),
+    installedVersion: '1.0.0', active: false,
+    versionStates: [{ version: '1.0.0', status: 'pending', error: '' }],
+  };
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    assert.equal(
+      host.querySelector('[data-testid="connector-market-system-plugin-detail-not-effective"]'),
+      null,
+    );
+    const toggle = host.querySelector('[data-testid="connector-market-system-plugin-detail-enabled"] [role="switch"]');
+    assert.ok(toggle);
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  });
+});
+
+test('system plugin detail marks an installed version that is not active', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  globalThis.systemPluginActionState.detailCache['target-asset'] = {
+    ...activeHandoverDetail(),
+    installedVersion: '1.0.0', active: false,
+    versionStates: [{ version: '1.0.0', status: 'standby', error: '' }],
+  };
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    assert.equal(
+      host.querySelector('[data-testid="connector-market-system-plugin-detail-not-effective"]')?.textContent,
+      '未生效',
+    );
+    const toggle = host.querySelector('[data-testid="connector-market-system-plugin-detail-enabled"] [role="switch"]');
+    assert.ok(toggle);
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+  });
+});
+
+test('system plugin detail reads version states for a Hub asset entry', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  // Hub 投影不带本地副本的加载状态，需要按 package id 补读。
+  const hubDetail = { ...activeHandoverDetail(), versionStates: undefined };
+  state.detailCache['target-asset'] = hubDetail;
+  const shown = [];
+  globalThis.systemPluginActionApi.show = async (packageId, version) => {
+    shown.push([packageId, version]);
+    return { versionStates: activeHandoverDetail().versionStates };
+  };
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    await act(async () => {});
+    assert.deepEqual(shown, [['target-plugin', undefined]]);
+    await act(async () => host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]').click());
+    const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+    assert.ok(
+      document.querySelector('[data-testid="connector-market-system-plugin-uninstall-fallback-select"]'),
+      'fallback choice dialog appears for a Hub card detail',
+    );
+  });
+});
+
+test('system plugin uninstall confirms once when the Hub lists versions not installed locally', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  state.detailCache['target-asset'] = {
+    ...activeHandoverDetail(),
+    version: '2.0.0',
+    versions: ['1.0.0', '2.0.0'],
+    installedVersion: '1.0.0',
+    versionStates: undefined,
+  };
+  globalThis.systemPluginActionApi.show = async () => ({
+    versionStates: [{ version: '1.0.0', status: 'active', error: '' }],
+  });
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    await act(async () => {});
+    await act(async () => host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]').click());
+    const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    assert.ok(dialog);
+    assert.equal(dialog.querySelector('[data-testid="connector-market-confirm-secondary"]'), null);
+    assert.match(dialog.textContent, /只保留 v1\.0\.0 一个版本/);
+  });
+});
+
+test('system plugin bundle uninstall hands over to another installed version', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  state.detailCache['demo.suite'] = {
+    id: 'demo.suite', packageId: 'demo.suite', version: '2.0.0', versions: ['1.0.0', '2.0.0'],
+    installedVersion: '2.0.0',
+    versionStates: [
+      { version: '2.0.0', status: 'active', error: '' },
+      { version: '1.0.0', status: 'disabled', error: '' },
+    ],
+    displayName: { zh: '演示组合包', en: 'Demo suite' },
+    displayDescription: { zh: '', en: 'Bundle' }, details: '', readme: '', tags: [],
+    avatar: null, preview: null, events: [], installed: true, active: true, enabled: true,
+    kind: 'bundle', overallStatus: 'enabled', systemPlugins: [], source: 'local', origin: 'user',
+  };
+  const order = [];
+  state.install = async (id, version) => { order.push(['install', id, version]); return { ok: true }; };
+  state.uninstall = async (...args) => { order.push(['uninstall', ...args]); return { ok: true, detail: 'updated' }; };
+  await render(SystemPluginDetailPage, { id: 'demo.suite', onBack() {} }, async host => {
+    await act(async () => host.querySelector('[data-testid="connector-market-system-plugin-detail-uninstall"]').click());
+    const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-secondary"]').click());
+    const button = document.querySelector('[data-testid="connector-market-system-plugin-uninstall-fallback-enable"]');
+    assert.ok(button, 'bundle uninstall offers the fallback choice');
+    await act(async () => button.click());
+  });
+  assert.deepEqual(order, [
+    ['install', 'demo.suite', '1.0.0'],
+    ['uninstall', 'demo.suite', '2.0.0', 'demo.suite'],
+  ]);
 });
 
 for (const language of ['zh', 'en']) {
