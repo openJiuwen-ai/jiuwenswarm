@@ -1427,26 +1427,36 @@ def test_team_workspace_report_path_returns_none_without_root() -> None:
 
 
 @pytest.mark.asyncio
-async def test_team_workspace_report_path_uses_flat_mount_with_team_id() -> None:
-    """A session-scoped team id must not be repeated inside the mount path."""
+@pytest.mark.parametrize("local", [True, False])
+async def test_team_workspace_report_path_uses_native_absolute_path(monkeypatch, tmp_path, local) -> None:
+    """The member provider advertises the native alias only for local tools."""
+    from openjiuwen.core.sys_operation import OperationMode
+    from jiuwenswarm.agents.harness.team.rails import team_workspace_report_path_rail
+
     team_id = "oc_team_preset-research-insight_officeclaw_1a03cd0f2a9_26b2ec1a2e78"
     ctx = SwarmBuildContext(
-        team_ws_root=r"C:\Users\tester\.office-claw\agent_teams\team\team-workspace",
+        team_ws_root=str(tmp_path / "long workspace directory" / "team-workspace"),
         team_id=team_id,
     )
     rail = member_rails._build_team_workspace_report_path_rail({}, ctx)
     assert rail is not None
     builder = SystemPromptBuilder(language="cn")
-    rail.init(types.SimpleNamespace(system_prompt_builder=builder))
+    access_path = r"C:\Temp\ojt\team123"
+    monkeypatch.setattr(team_workspace_report_path_rail, "team_workspace_access_path", lambda _: access_path)
+    mode = OperationMode.LOCAL if local else OperationMode.SANDBOX
+    rail.init(types.SimpleNamespace(
+        system_prompt_builder=builder,
+        deep_config=types.SimpleNamespace(sys_operation=types.SimpleNamespace(mode=mode)),
+    ))
 
     await rail.before_model_call(
         AgentCallbackContext(agent=None, inputs=None, session=None)
     )
 
     prompt = builder.build()
-    assert "Internal mount path: `.team/`" in prompt
-    assert f".team/{team_id}/" not in prompt
-    assert ".team/<team>/team-workspace/" not in prompt
+    expected = access_path if local else ctx.team_ws_root
+    assert f"Team collaboration root: `{expected}`" in prompt
+    assert ".team/" not in prompt
     assert "project_dir" in prompt
     assert "当前项目目录，见运行时目录上下文" in prompt
     assert "once per user-facing deliverable" in prompt
