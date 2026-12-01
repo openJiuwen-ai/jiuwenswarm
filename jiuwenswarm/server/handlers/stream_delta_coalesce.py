@@ -87,7 +87,7 @@ class StreamDeltaCoalescer:
         congested = bool(self._is_congested and self._is_congested())
         if congested != self._merging:
             self._merging = congested
-            logger.debug(
+            logger.info(
                 "[StreamDeltaCoalescer] congestion gate %s request_id=%s",
                 "on" if congested else "off",
                 chunk.request_id,

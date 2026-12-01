@@ -353,10 +353,15 @@ def test_restored_plan_pushes_mode_exited(dp, server, monkeypatch):
     assert pushed[0].get("session_id") == req.session_id
 
 
-def test_deep_stream_coalescer_uses_sink_congestion_probe():
+def test_deep_stream_coalescer_uses_sink_congestion_probe(monkeypatch):
     from types import SimpleNamespace
 
+    from jiuwenswarm.server.handlers import stream_delta_coalesce
     from jiuwenswarm.server.handlers._default import _stream_delta_coalescer
+
+    # Fix the wall clock so the 100ms bucket is deterministic: two pushes at the
+    # same instant must merge in the congested case, not race the 100ms window.
+    monkeypatch.setattr(stream_delta_coalesce.time, "monotonic", lambda: 0.0)
 
     class _Sink:
         def __init__(self, congested: bool) -> None:

@@ -145,6 +145,8 @@ class ResponseSink:
 
 三大家族：WSSink（WebSocket 二进制推送，最终调 send_wire_payload）/ UnaryHTTPSink（HTTP 单次，HTTP status code 回写）/ SSESink（HTTP SSE 推送，按 session 过滤，有 budget 截断）。
 
+可选能力：`WSSink` 额外提供 `is_congested() -> bool`（基于连接写缓冲的迟滞拥堵态：≥8KiB 进入、≤2KiB 退出；探测不到或探测异常按拥堵处理，保留常开合并）。handler 用 `getattr(sink, "is_congested", None)` 探测该能力，决定 Deep 外层流是拥堵驱动合并还是常开合并；没有该能力的出口（SSE/HTTP）保持常开合并。该能力不属于 `ResponseSink` 必需契约。
+
 ## 数据结构
 
 | 结构 | 位置 | 谁写 | 谁读 | 生命周期 |

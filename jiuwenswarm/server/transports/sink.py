@@ -1,6 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""``ResponseSink``：业务层的统一出口，如何发送消息收敛到传输层。"""
+"""``ResponseSink``：业务层的统一出口，如何发送消息收敛到传输层。
+
+可选能力：``WSSink`` 额外提供 ``is_congested()``，供 handler 决定 Deep 外层流
+是否按连接写缓冲拥堵合并。该能力不属于 ``ResponseSink`` 必需契约；没有该方法的
+出口（SSE/HTTP）由 handler 保持原来的常开合并。
+"""
 
 from __future__ import annotations
 
@@ -130,14 +135,14 @@ class WSSink:
     def is_congested(self) -> bool:
         """连接写缓冲是否已积压到需要合并增量帧。
 
-        带迟滞：超过高水位置为拥堵，低于低水位才退出。探测不到写缓冲时按
-        不拥堵处理，保持原来的逐帧发送行为。只给 :class:`WSSink` 提供——
-        SSE/HTTP 没有同一条 TCP 上的心跳，不需要这层门控。
+        带迟滞：超过高水位置为拥堵，低于低水位才退出。探测不到写缓冲
+        （无 ``transport``、云上适配或探测异常）时按拥堵处理，保留基线
+        的常开合并——这类出口无法感知背压，放行会退化为“一 token 一帧且
+        无保护”。只给 :class:`WSSink` 提供，SSE/HTTP 没有同一条 TCP 上的
+        心跳，不需要这层门控。
         """
         size = _write_buffer_size(self._ws)
-        if size is None:
-            self._congested = False
-        elif size >= _WS_COALESCE_HIGH_WATER_BYTES:
+        if size is None or size >= _WS_COALESCE_HIGH_WATER_BYTES:
             self._congested = True
         elif size <= _WS_COALESCE_LOW_WATER_BYTES:
             self._congested = False

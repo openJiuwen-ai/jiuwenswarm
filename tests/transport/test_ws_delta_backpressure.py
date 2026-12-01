@@ -82,9 +82,9 @@ class _UnimplementedWs:
         self.sent.append(payload)
 
 
-def test_unimplemented_write_buffer_is_not_congested():
+def test_unimplemented_write_buffer_falls_back_to_congested():
     sink = WSSink(_UnimplementedWs(), asyncio.Lock())
-    assert sink.is_congested() is False
+    assert sink.is_congested() is True, "no probe must keep the baseline always-on merge"
 
 
 class _FailingTransport:
@@ -98,9 +98,9 @@ class _FailingWs(_UnimplementedWs):
         self.sent: list[str] = []
 
 
-def test_failed_write_buffer_probe_is_not_congested():
+def test_failed_write_buffer_probe_falls_back_to_congested():
     sink = WSSink(_FailingWs(), asyncio.Lock())
-    assert sink.is_congested() is False
+    assert sink.is_congested() is True, "probe failure must keep the baseline always-on merge"
 
 
 async def test_unimplemented_write_buffer_still_sends_delta():
