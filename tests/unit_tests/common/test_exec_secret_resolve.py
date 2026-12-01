@@ -11,6 +11,7 @@ the save round-trip, duplicate-key semantics, and the pending claim.
 from __future__ import annotations
 
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -81,6 +82,52 @@ def _echo_command(text: str) -> str:
 
 def _walk_resolved(cfg):
     return cfg["models"]["defaults"][0]["model_client_config"]["api_key"]
+
+
+class TestExecCommandLine:
+    """The Windows command line keeps its backslash paths intact."""
+
+    def test_windows_keeps_backslash_paths(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command(r"C:\tools\op.exe read op://x") == [
+            r"C:\tools\op.exe", "read", "op://x",
+        ]
+
+    def test_windows_quoted_path_with_space(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        command = r'"C:\Program Files\1Password\op.exe" read op://Vault/Item'
+        assert resolver._split_windows_command(command) == [
+            r"C:\Program Files\1Password\op.exe", "read", "op://Vault/Item",
+        ]
+
+    def test_windows_keeps_posix_quotes_working(self, monkeypatch):
+        """Existing command lines use ``shlex.quote``; single quotes must
+        still group a token instead of reaching the executable verbatim."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command("op read 'op://My Vault/x'") == [
+            "op", "read", "op://My Vault/x",
+        ]
+
+    def test_posix_splits_argv_without_a_shell(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", False)
+        assert resolver._build_exec_command("op read op://Vault/Item") == [
+            "op", "read", "op://Vault/Item",
+        ]
+
+    def test_windows_runs_the_line_subprocess_receives(self, monkeypatch):
+        """A quoted absolute path must reach subprocess unsplit by shlex:
+        rewriting it produced ``spawn failed (FileNotFoundError)``."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        captured: dict = {}
+
+        def fake_run(args, **kwargs):
+            captured["args"] = args
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="sk-ok", stderr="")
+
+        monkeypatch.setattr(resolver.subprocess, "run", fake_run)
+        command = r'"C:\Program Files\1Password\op.exe" read op://Vault/Item'
+        assert resolver._exec_secret_command("exec:" + command) == ("sk-ok", "")
+        assert captured["args"] == [r"C:\Program Files\1Password\op.exe", "read", "op://Vault/Item"]
 
 
 class TestExecResolution:
