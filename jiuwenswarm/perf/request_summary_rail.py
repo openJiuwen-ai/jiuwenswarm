@@ -51,7 +51,7 @@ from jiuwenswarm.perf.timing_log import CallTimingKey
 logger = logging.getLogger(__name__)
 _MODEL_TIMING = "agent.model.call"
 _TOOL_TIMING = "agent.tool.call"
-_TOOL_TIMING_SEQ_ATTR = "_perf_tool_timing_sequence"
+_TOOL_TIMING_SEQ_ATTR = "jiuwenswarm_tool_timing_sequence"
 _MEMORY_SEARCH_TOOLS = frozenset({"memory_search", "external_memory_search"})
 _timing_call_sequence = itertools.count()
 
