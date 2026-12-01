@@ -60,3 +60,14 @@ test_batch_execution、test_accelerator_model_integration、test_segment_tool_bo
 已完成前缀只恢复其 fact/artifact 声明，不重新检查已经消费过的 workspace_file；当前和后续步骤的
 实际依赖仍严格校验。新增用例覆盖完成段独占文件删除后继续恢复，以及当前恢复段文件删除后返回
 artifact_missing。批次执行回归 69 passed（10.58s）。
+
+## PR 文件数拆分（2026-12-01）
+
+按用户确认，将 768f32139 的技能记录缺失修复、四个对应回归用例和 B_15 记录从本 PR 移出，
+供后续 PR 与剩余代码一起提交。执行器恢复为目标分支原实现；其他检视与 CodeCheck 修复保留。
+技能记录缺失时仍可能触发 async generator raised StopIteration，此缺陷不在本次合入范围内。
+原提交保留在 Git 历史中，后续可提取其补丁并重新验证；本次不创建或推送新的修复 PR。
+
+移出后运行完整 SkillTurbo 模块及原有 HITL/ReAct、TIE 改写、中断恢复、resume usage、
+tools、prompt disabled 六组回归，1055 passed（100.40s），退出码 0。环境沿用锁定 SDK 与
+现有 venv；日志为上述本机临时目录中的 defer-unknown-skill-regression.log。

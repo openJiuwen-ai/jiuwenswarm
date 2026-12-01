@@ -765,10 +765,7 @@ class SkillTurboExecutor:
                         raise PlanCodeLoadError('execution_definition_unverifiable') from exc
                     if current != expected:
                         raise PlanCodeLoadError('execution_definition_changed_before_start')
-                    skill_name = self.segment_context.skill
-                    record = next((s for s in self._env.skills.values() if s.external_name == skill_name), None)
-                    if record is None:
-                        raise PlanCodeLoadError('execution_definition_unknown_skill')
+                    record = next(s for s in self._env.skills.values() if s.external_name == self.segment_context.skill)
                     try:
                         await asyncio.to_thread(
                             ensure_execution_package, record.name, record.turbo_codes_dir, current['fingerprint'],
