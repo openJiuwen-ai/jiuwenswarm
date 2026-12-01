@@ -376,7 +376,7 @@
         "requirement": "Microsoft 365 版，Windows 2504 及以上或 Mac 16.96 及以上；不支持网页版。",
         "data": "WorkSwarm for Office 只连接本机 WorkSwarm；文档内容由 WorkSwarm 发送给你在 WorkSwarm 中配置的模型服务。",
         "installNotice": "系统可能会请你信任一个本机证书（macOS 上需要输入登录密码），Office 靠它安全地连接本机 WorkSwarm。",
-        "removeNotice": "移除后 Office 不再加载 WorkSwarm；本机没有其他 WorkSwarm 加载项时，本机证书会一并删除。",
+        "removeNotice": "移除后 Office 不再加载 WorkSwarm，已打开文档的侧边栏会断开；功能区按钮在重启 Office 后消失。本机没有其他 WorkSwarm 加载项时，本机证书会一并删除。",
         "steps": {
           "restart": "重启 Office",
           "openPane": "在「开始 → 加载项」里打开 WorkSwarm",
@@ -389,7 +389,7 @@
         "requirement": "Mac 或 Windows 版 WPS Office（国际版或国内版）。",
         "data": "WorkSwarm for WPS 只连接本机 WorkSwarm；文档内容由 WorkSwarm 发送给你在 WorkSwarm 中配置的模型服务。",
         "installNotice": "WorkSwarm 会加入 WPS 的加载项列表，其他加载项不受影响。重启 WPS 后生效。",
-        "removeNotice": "移除后 WPS 不再加载 WorkSwarm，其他加载项不受影响。",
+        "removeNotice": "移除后 WPS 不再加载 WorkSwarm，其他加载项不受影响。重启 WPS 前，「WorkSwarm」选项卡和已打开文档里的 WorkSwarm 仍可使用。",
         "steps": {
           "restart": "重启 WPS",
           "trust": "WPS 第一次加载 WorkSwarm 时会询问是否信任，选择信任（只问这一次）",
@@ -2703,6 +2703,12 @@
       "noBreakdown": "后端未返回分类明细"
     },
     "modeSwitchDisabledProcessing": "当前对话运行中，请新建对话后选择模式",
+    "sessionModeSwitch": {
+      "busy": "当前对话仍在执行，请停止后再切换模式。",
+      "conflict": "未切换：该对话的模式已在其他地方更改。",
+      "uncertain": "无法确认模式是否已切换，请检查连接后重试。",
+      "failed": "切换模式失败：{{error}}"
+    },
     "teamSelect": {
       "unavailable": "不可用",
       "unavailableHint": "该专家团已不可用，请重新安装专家团后继续；历史记录仍可查看。",
@@ -2880,6 +2886,7 @@
       "compactBusy": "压缩已在进行中，请稍候。",
       "compactNoop": "上下文已是最优，无需压缩。",
       "compactDone": "✓ 上下文已压缩：{{after}}K / {{before}}K tokens（节省 {{rate}}%）",
+      "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",
@@ -4997,6 +5004,8 @@
     "confirm": {
       "deleteTitle": "删除专家「{{name}}」？",
       "deleteMessage": "确定要删除专家「{{name}}」吗？此操作不可恢复。",
+      "uninstallTitle": "卸载专家「{{name}}」？",
+      "uninstallMessage": "确定要卸载专家「{{name}}」吗？卸载后可重新安装。",
       "uninstallGroupTitle": "卸载专家团「{{name}}」？",
       "uninstallGroupMessage": "确定要卸载专家团「{{name}}」吗？"
     },
@@ -6419,7 +6428,13 @@
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
       "uninstallVersion": "仅卸载 v{{version}}",
-      "uninstallAll": "全部卸载"
+      "uninstallAll": "全部卸载",
+      "uninstallFallbackTitle": "卸载后继续生效的版本",
+      "uninstallFallbackMessage": "v{{version}} 是当前生效版本。卸载后可以启用其他已安装版本继续生效，或只卸载、不启用任何版本。",
+      "uninstallFallbackSelect": "继续生效的版本",
+      "uninstallFallbackEnable": "卸载并启用 v{{version}}",
+      "uninstallFallbackNone": "仅卸载",
+      "statusNotEffective": "未生效"
     },
     "common": {
       "back": "返回",

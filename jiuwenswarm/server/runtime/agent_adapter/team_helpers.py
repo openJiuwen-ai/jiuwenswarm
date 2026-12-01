@@ -2372,6 +2372,45 @@ def _approval_chunk_from_event(evt: Any) -> dict[str, Any] | None:
     return parsed
 
 
+async def _broadcast_cold_recovered_task_freeze(
+    channel_id: str | None,
+    session_id: str,
+    team_name: str,
+) -> None:
+    """Persist presentation for tasks whose former in-memory execution is gone.
+
+    Runtime-ready precedes the new leader's stream. A cold activation can read
+    the old board, but neither that board nor a new user message owns its tasks.
+    Real task transitions subsequently unfreeze individual rows.
+    """
+    try:
+        monitor = get_team_manager(channel_id).get_monitor_handler(session_id)
+        if monitor is None or monitor.team_id != team_name:
+            return
+        snapshot = await monitor.get_team_snapshot()
+        if not isinstance(snapshot, dict):
+            return
+        for task in snapshot.get("tasks", []):
+            if not isinstance(task, dict) or not task.get("task_id"):
+                continue
+            if task.get("status") not in {"planning", "in_progress", "in_review"}:
+                continue
+            event = _team_event_envelope("team.task", session_id, {
+                **task,
+                "type": "team.task.interrupted",
+                "team_id": team_name,
+                "progress_frozen": True,
+                "progress_frozen_reason": "runtime_unavailable",
+            })
+            await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            await _broadcast_event(channel_id, session_id, event)
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] cold recovered task freeze failed: session_id=%s team_name=%s",
+            session_id, team_name, exc_info=True,
+        )
+
+
 async def _broadcast_team_state_snapshot(
     channel_id: str | None,
     session_id: str,
@@ -3738,6 +3777,7 @@ async def _start_team_stream_round(
     cross_session_marker: dict[str, Any] | None = None,
     interrupt_input: Any | None = None,
     request: Any | None = None,
+    config_base: dict[str, Any] | None = None,
 ) -> asyncio.Queue | None:
     """Start a team stream round and register its waiter queue."""
     # Sync team observability with current config before streaming.
@@ -3792,6 +3832,8 @@ async def _start_team_stream_round(
     stream_kwargs["round_request_id"] = request_id
     if cross_session_marker is not None:
         stream_kwargs["cross_session_marker"] = cross_session_marker
+    if isinstance(config_base, dict):
+        stream_kwargs["config_base"] = config_base
     request_token = _TEAM_STREAM_REQUEST.set(request)
     try:
         stream = _consume_stream_with_query(
@@ -3963,6 +4005,7 @@ async def _process_team_message_stream_locked(
     session_id = request.session_id or "default"
     request_id = str(request.request_id or "")
     from jiuwenswarm.runtime.session.model import (
+        TEAM_ATTACH_ONLY_PARAM,
         TEAM_EXECUTION_CONTEXT_METADATA_KEY,
         TeamExecutionContext,
     )
@@ -4014,7 +4057,12 @@ async def _process_team_message_stream_locked(
     # （round 之前的 spec 组装 / 运行时激活等准备阶段也要覆盖）。
     begin_request = getattr(team_manager, "begin_request", None)
     end_request = getattr(team_manager, "end_request", None)
-    if callable(begin_request):
+    # An attach-only subscription submits no input and never owns a round, so
+    # it is not an in-flight turn. Marking it would keep the Session busy for
+    # as long as the observer stays connected.
+    request_params = request.params if isinstance(request.params, dict) else {}
+    attach_only = request_params.get(TEAM_ATTACH_ONLY_PARAM) is True
+    if callable(begin_request) and not attach_only:
         begin_request(session_id, request_id, generation=generation)
     execution_ids = []
     submitted = False
@@ -5526,6 +5574,7 @@ async def _process_team_message_stream(
                     ),
                     interrupt_input=interrupt_input,
                     request=request,
+                    config_base=team_runtime_config,
                 )
             except BaseException:
                 _remove_team_waiter(
@@ -6009,6 +6058,7 @@ async def _consume_stream_with_query(
     round_request_id: str | None = None,
     cross_session_marker: dict[str, Any] | None = None,
     interrupt_input: Any | None = None,
+    config_base: dict[str, Any] | None = None,
 ) -> None:
     """Consume the team stream in the background and broadcast parsed events."""
     _envs = envs or {}
@@ -6162,13 +6212,21 @@ async def _consume_stream_with_query(
             _safe_query_preview(initial_query),
         )
         runner_entered_at = time.monotonic()
+        from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+            resolve_runtime_config_for_advanced_switches,
+        )
         from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
             get_kv_cache_runtime,
         )
 
+        kv_config = (
+            config_base
+            if isinstance(config_base, dict)
+            else resolve_runtime_config_for_advanced_switches()
+        )
         team_session = create_agent_team_session(
             session_id=session_id,
-            kv_cache_runtime=get_kv_cache_runtime(),
+            kv_cache_runtime=get_kv_cache_runtime(kv_config),
         )
         # Interrupt-resume wait state: the no-input runtime stream is driven
         # with a frame budget and an overall budget until the team.recovered
@@ -6491,6 +6549,8 @@ async def _consume_stream_with_query(
                         hide_dm=hide_dm,
                         enable_swarmflow=bool(getattr(team_spec, "enable_swarmflow", False)),
                     )
+                    if activation_kind in {"cold_recover", "new_team_in_session"}:
+                        await _broadcast_cold_recovered_task_freeze(channel_id, session_id, ready_team_name)
                     ensure_team_evolution_watcher(
                         channel_id,
                         session_id,

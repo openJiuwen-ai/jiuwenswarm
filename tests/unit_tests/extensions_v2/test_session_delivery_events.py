@@ -413,6 +413,28 @@ async def test_nested_business_send_is_rejected_before_a_second_policy_chain(del
     assert (await _send(delivery, "fresh", key="fresh"))["accepted"]
 
 
+async def test_the_target_replies_from_the_turn_that_runs_the_delivered_message(delivery, monkeypatch):
+    replies = []
+
+    async def execute(record):
+        if record.target_session_id == "target-1":
+            try:
+                replies.append(await delivery.service.send_message(
+                    SessionMessageSource("target-1", "request-2", "reply", "reply", user_id="user-1"),
+                    target_session_id="source-1", message="done", input_mode="follow_up",
+                ))
+            except SessionMessagingError as error:
+                replies.append({"code": error.code})
+        return SessionMessageExecutionResult(status="succeeded")
+
+    monkeypatch.setattr(delivery.service, "_execute", execute)
+    await delivery.service.set_available(True)
+    await _send(delivery, "task", mode="follow_up")
+    await asyncio.wait_for(delivery.finished.wait(), 3)
+    reply, = replies
+    assert reply.get("accepted"), reply
+
+
 async def test_concurrent_business_calls_keep_their_own_destinations_and_receipts(delivery):
     results = await asyncio.gather(*(
         _send(delivery, f"item-{i}", key=f"call-{i}", target="target-1" if i % 2 else "target-2")

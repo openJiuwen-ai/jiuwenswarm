@@ -49,6 +49,43 @@ def _finite_number(value: Any) -> int | float | None:
         return None
 
 
+def build_manual_compact_state(
+    state: dict[str, Any],
+    summary: str,
+    stats: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build a completed manual compaction event with optional token statistics."""
+    processor = state.get("processor")
+    if not processor:
+        for line in summary.splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() == "processor":
+                processor = value.strip()
+                break
+    payload = {
+        **state,
+        "event_type": "context.compression_state",
+        "status": state.get("status") or "completed",
+        "phase": state.get("phase") or "active_compress",
+        "processor": processor or "",
+        "summary": "✓ Context compacted",
+        "compact_summary": summary,
+    }
+    if stats:
+        before = _finite_number(stats.get("raw_total_tokens"))
+        after = _finite_number(stats.get("total_tokens"))
+        if before is not None and after is not None:
+            saved = before - after
+            rate = round(saved / before * 100, 1) if before > 0 else 0
+            payload.update({
+                "before": state.get("before") or {"tokens": before},
+                "after": state.get("after") or {"tokens": after},
+                "saved": state.get("saved") or {"tokens": saved, "percent": rate},
+                "summary": f"✓ Context compacted: {after / 1000:.1f}K/{before / 1000:.1f}K tokens ({rate:.1f}% saved)",
+            })
+    return payload
+
+
 def normalize_occupancy_rate(value: Any) -> float | None:
     """Normalize ratio or percentage values to a ``[0, 1]`` ratio."""
     numeric_value = _finite_number(value)

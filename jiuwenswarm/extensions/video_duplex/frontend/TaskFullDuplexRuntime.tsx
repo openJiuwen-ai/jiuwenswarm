@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { describeDuplexError, duplexErrorDetail } from "./duplexErrorMessage";
 
 import type { ApplicationPluginTaskRuntimeProps } from "../../../channels/web/frontend/src/applicationPlugins/types";
 import { useTaskFullDuplexEnabled } from "../../../channels/web/frontend/src/features/taskFullDuplex/featureFlag";
@@ -25,10 +26,10 @@ import {
 } from "../../../channels/web/frontend/src/features/tool-events/toolEventNormalizer";
 import { getFileIdentityKey } from "../../../channels/web/frontend/src/utils/fileDownloadDedup";
 import { TaskDuplexJobs } from "./taskDuplexJobs";
-import { describeDuplexError } from "./duplexErrorMessage";
 import { applyDuplexSubagentEvent } from "./duplexSubagentEvents";
 import {
   registerTaskFullDuplexController,
+  ensureTaskFullDuplexConversation,
   setTaskFullDuplexRuntimeError,
   setTaskFullDuplexRuntimeState,
   setTaskDuplexScreenSharing,
@@ -114,34 +115,64 @@ type PersistedTimelineEvent = Record<string, unknown> & {
 type HistoryQueue = {
   events: Record<string, unknown>[];
   writing?: Promise<void>;
+  accepted: Set<unknown>;
 };
 const historyQueues = new Map<string, HistoryQueue>();
 
+function removeHistoryEvent(sessionId: string, queue: HistoryQueue, event: Record<string, unknown>): void {
+  queue.events = queue.events.filter((item) => item !== event);
+  queue.accepted.delete(event.event_id);
+  if (!queue.events.length && historyQueues.get(sessionId) === queue) historyQueues.delete(sessionId);
+}
+
+function historySyncFailed(error: unknown): void {
+  console.warn("Failed to persist Full-duplex timeline event:", error);
+  setTaskFullDuplexRuntimeError(describeDuplexError(
+    `历史同步失败：${duplexErrorDetail(error, { method: "video.conversation.append" })}`, "history",
+  ));
+}
+
 function writeHistory(sessionId: string, queue: HistoryQueue): Promise<void> {
   if (queue.writing) return queue.writing;
-  const writing = (async () => {
-    // Retain the failed event and its ID so retries remain ordered and idempotent.
-    while (queue.events.length) {
-      await webRequest("video.conversation.append", queue.events[0]);
-      queue.events.shift();
+  const writing = Promise.resolve().then(async () => {
+    // Wait only for acceptance before sending the next event. Disk confirmation
+    // runs independently and never gates starting media or sending typed input.
+    const attempted = new Set<unknown>();
+    while (true) {
+      const event = queue.events.find((item) => !queue.accepted.has(item.event_id) && !attempted.has(item.event_id));
+      if (!event) break;
+      attempted.add(event.event_id);
+      const response = await webRequest<{ accepted?: boolean; persisted?: boolean }>(
+        "video.conversation.append", event, { timeoutMs: 0 },
+      );
+      if (response.persisted) {
+        removeHistoryEvent(sessionId, queue, event);
+        continue;
+      }
+      if (!response.accepted) throw new Error("历史服务未确认接收事件");
+      queue.accepted.add(event.event_id);
+      void webRequest<{ persisted?: boolean }>("video.conversation.append", {
+        ...event, wait_for_persistence: true,
+      }, { timeoutMs: 0 }).then((receipt) => {
+        if (!receipt.persisted) throw new Error("历史服务未确认保存事件");
+        removeHistoryEvent(sessionId, queue, event);
+      }).catch((error) => {
+        queue.accepted.delete(event.event_id);
+        historySyncFailed(error);
+      });
     }
-  })();
+  });
   queue.writing = writing;
-  void writing.then(() => {
+  void writing.then(() => { queue.writing = undefined; }, (error) => {
     queue.writing = undefined;
-    if (queue.events.length) void writeHistory(sessionId, queue);
-    else if (historyQueues.get(sessionId) === queue) historyQueues.delete(sessionId);
-  }, (error) => {
-    queue.writing = undefined;
-    console.warn("Failed to persist Full-duplex timeline event:", error);
+    historySyncFailed(error);
   });
   return writing;
 }
 
-export async function flushConversationHistory(sessionId: string): Promise<void> {
-  while (historyQueues.has(sessionId)) {
-    await writeHistory(sessionId, historyQueues.get(sessionId)!);
-  }
+export async function retryConversationHistory(sessionId: string): Promise<void> {
+  const queue = historyQueues.get(sessionId);
+  if (queue) void writeHistory(sessionId, queue);
 }
 
 function timelineEventId(): string {
@@ -165,7 +196,7 @@ function persistTimelineEvent(
   event: PersistedTimelineEvent,
 ): void {
   if (!sessionId || sessionId === "new") return;
-  const queue = historyQueues.get(sessionId) ?? { events: [] };
+  const queue = historyQueues.get(sessionId) ?? { events: [], accepted: new Set() };
   queue.events.push({ ...event, session_id: sessionId, event_id: timelineEventId() });
   historyQueues.set(sessionId, queue);
   void writeHistory(sessionId, queue);
@@ -658,6 +689,7 @@ export function TaskFullDuplexRuntime({
     };
     void recover();
     const offConnection = webClient.onStateChange((state) => {
+      if (state === "ready") void retryConversationHistory(sessionId);
       if (state === "ready") void recover();
     });
     const offHistory = useChatStore.subscribe((state, previous) => {
@@ -690,7 +722,7 @@ export function TaskFullDuplexRuntime({
       runtimeSessionIdRef.current = targetSessionId;
       chatApprovalsRef.current = new Map();
       syncChatApprovals();
-      await flushConversationHistory(targetSessionId);
+      void retryConversationHistory(targetSessionId);
       return conversationJobsRef.current.bind(targetSessionId);
     }, cancelSessionTasks);
   }, [syncChatApprovals]);
@@ -716,9 +748,16 @@ export function TaskFullDuplexRuntime({
     <VideoLivePanel
       ref={setPanelRef}
       headless
-      onConversationItem={(role, text, presentation) => {
-        const targetSessionId = runtimeSessionIdRef.current || sessionId;
-        if (!targetSessionId) return;
+      prepareConversation={async (text) => {
+        const target = await ensureTaskFullDuplexConversation(text);
+        return target ? conversationJobsRef.current.bind(target) : undefined;
+      }}
+      onConversationItem={async (role, text, presentation) => {
+        let targetSessionId = runtimeSessionIdRef.current || sessionId;
+        if (!targetSessionId || targetSessionId === "new")
+          targetSessionId = await ensureTaskFullDuplexConversation(role === "user" ? text : undefined)
+            .catch((error) => { setTaskFullDuplexRuntimeError(duplexErrorDetail(error)); return null; });
+        if (!targetSessionId || targetSessionId === "new") return;
         onConversationItem(targetSessionId, role, text, presentation);
         persistTimelineEvent(targetSessionId, {
           kind: role,
@@ -727,9 +766,12 @@ export function TaskFullDuplexRuntime({
           timestamp: Date.now() / 1_000,
         });
       }}
-      onAssistantStream={(update) => {
-        const targetSessionId = runtimeSessionIdRef.current || sessionId;
-        if (!targetSessionId) return;
+      onAssistantStream={async (update) => {
+        let targetSessionId = runtimeSessionIdRef.current || sessionId;
+        if (!targetSessionId || targetSessionId === "new")
+          targetSessionId = await ensureTaskFullDuplexConversation()
+            .catch((error) => { setTaskFullDuplexRuntimeError(duplexErrorDetail(error)); return null; });
+        if (!targetSessionId || targetSessionId === "new") return;
         onAssistantStream(targetSessionId, update);
         if (!update.final || !update.content.trim()) return;
         const persistenceKey = `${targetSessionId}:${update.streamId}`;

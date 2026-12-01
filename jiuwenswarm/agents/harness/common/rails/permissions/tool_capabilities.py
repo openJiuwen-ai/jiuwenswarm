@@ -95,12 +95,7 @@ _SUBAGENT_RUNTIME_CONTROL_TOOLS = {
     "subagent_spawn",
     "subagent_wait",
 }
-_HOST_TODO_TOOLS = {
-    "todo_create",
-    "todo_list",
-    "todo_get",
-    "todo_modify",
-}
+_HOST_TODO_TOOLS = {"todo_write"}
 _LEGACY_TODO_TOOLS = {
     "todo_insert",
     "todo_complete",
@@ -169,8 +164,7 @@ _DYNAMIC_REPRESENTATIVE_TOOLS = {
     "cron_delete_job",
     "cron_preview_job",
     "mcp_unknown_tool",
-    "todo_create",
-    "todo_list",
+    "todo_write",
 }
 _DISCOVERED_WRITE_PATH_TOOLS: set[str] = set()
 

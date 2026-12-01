@@ -137,7 +137,7 @@ from openjiuwen.harness.schema.interaction import (
     InputDispatchMode,
     SendInputRequest,
 )
-from openjiuwen.harness.schema.task import TodoStatus
+from openjiuwen.harness.tools.todo import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import Workspace, WorkspaceNode
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
@@ -308,10 +308,6 @@ from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (  #
     normalize_auto_permission_options,
     resolve_declared_auto_workspace,
     supports_phase_auto_root,
-)
-from jiuwenswarm.agents.harness.common.tools.todo_compat import (
-    CompatibleTodoModifyTool,
-    install_todo_modify_compat_patch,
 )
 from jiuwenswarm.agents.harness.common.tools.subagent_compat import (
     install_subagent_control_compat_patch,
@@ -755,8 +751,6 @@ def _permission_group_types():
 create_deep_agent = harness_factory.create_deep_agent
 load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
 apply_free_search_runtime_defaults()
-TodoModifyTool = CompatibleTodoModifyTool
-install_todo_modify_compat_patch()
 install_subagent_control_compat_patch()
 
 _react_config = get_config().get("react", {})
@@ -16781,13 +16775,7 @@ class JiuWenSwarmDeepAdapter:
                     except Exception:  # noqa: BLE001 - skip an unrenderable card
                         logger.debug("[InputGuard] to_tool_info failed", exc_info=True)
                 if hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(
-                        ToolInfo(
-                            name=card.name,
-                            description=card.description or "",
-                            parameters=getattr(card, "input_params", {}),
-                        )
-                    )
+                    tools.append(self._tool_info_from_ability_card(card))
         try:
             tokens = int(token_counter.count_tools(tools)) if tools else 0
         except Exception:  # noqa: BLE001
@@ -18428,54 +18416,13 @@ class JiuWenSwarmDeepAdapter:
         if self._instance is None:
             return None
 
-        modify_tool = None
         try:
-            tool_card = self._instance.ability_manager.get("todo_modify")
-            registered_tool = Runner.resource_mgr.get_tool(tool_card.id)
-            if registered_tool is not None:
-                modify_tool = registered_tool
-        except Exception:
-            pass
-
-        if modify_tool is None:
             deep_config = self._instance.deep_config
-            modify_tool = TodoModifyTool(
-                operation=deep_config.sys_operation,
-                workspace=str(deep_config.workspace.get_node_path(WorkspaceNode.TODO)),
-                language=self._resolve_runtime_language(),
+            tool = TodoWriteTool(
+                workspace=deep_config.workspace.get_node_path(WorkspaceNode.TODO),
+                operation=getattr(deep_config, "sys_operation", None),
             )
-
-        try:
-            todos = await modify_tool.load_todos(session_id)
-            if not todos:
-                return None
-
-            _done_statuses = {
-                TodoStatus.COMPLETED.value,
-                TodoStatus.CANCELLED.value,
-            }
-
-            ids_to_cancel = []
-            for todo in todos:
-                if todo.status.value not in _done_statuses:
-                    ids_to_cancel.append(todo.id)
-
-            if ids_to_cancel:
-                session = create_agent_session(
-                    session_id=session_id,
-                    card=getattr(self._instance, "card", None),
-                )
-                await modify_tool.invoke(
-                    {"action": "cancel", "ids": ids_to_cancel},
-                    session=session,
-                )
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] 已将 session %s 的未完成任务标记为 cancelled",
-                    session_id,
-                )
-
-            # 重新加载并返回前端格式的待办列表。
-            updated_todos = await modify_tool.load_todos(session_id)
+            updated_todos = await tool.cancel_pending(session_id)
             if updated_todos and self._stream_event_rail is not None:
                 return self._stream_event_rail._format_todos_for_frontend(updated_todos)  # pylint: disable=protected-access
             return None
@@ -22426,7 +22373,7 @@ class JiuWenSwarmDeepAdapter:
         Returns:
             包含压缩结果的字典:
             - result: "busy" | "compressed" | "noop"
-            - stats: 压缩统计信息（仅当 result == "compressed" 时）
+            - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         if not self._is_session_scoped_adapter:
             session_adapter = await self._get_or_create_session_adapter(session_id)
@@ -22453,9 +22400,15 @@ class JiuWenSwarmDeepAdapter:
         if context is None:
             return {"result": "noop", "stats": None}
 
-        raw_total_tokens = await self._count_full_context_tokens(
-            context, react_agent, session_id
-        )
+        raw_total_tokens = None
+        try:
+            raw_total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+        except Exception:
+            logger.warning(
+                "Failed to measure context before manual compaction: session_id=%s",
+                session_id,
+                exc_info=True,
+            )
 
         # Native compaction: Retain the future manual bridge; execute the original compression path.
         # compact_service = self._bind_extension_compaction(session_id)
@@ -22510,6 +22463,7 @@ class JiuWenSwarmDeepAdapter:
                 response["compact_summary"] = compact_summary.strip()
 
         if result == "compressed":
+            response["stats"] = None
             context = context_engine.get_context(session_id=session_id)
             if context:
                 from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
@@ -22521,19 +22475,23 @@ class JiuWenSwarmDeepAdapter:
                 if effective_session is None:
                     raise RuntimeError("The compacted context has no persistent session")
                 await save_context_snapshot(context_engine=context_engine, session=effective_session)
-                total_tokens = await self._count_full_context_tokens(
-                    context, react_agent, session_id
-                )
-
-                stats = context.statistic()
-                response["stats"] = {
-                    "total_messages": stats.total_messages,
-                    "total_tokens": total_tokens,
-                    "raw_total_tokens": raw_total_tokens,
-                }
-                if summary:
-                    response["summary"] = summary
-                    response.setdefault("compact_summary", summary)
+                if raw_total_tokens is not None:
+                    try:
+                        total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+                        response["stats"] = {
+                            "total_messages": context.statistic().total_messages,
+                            "total_tokens": total_tokens,
+                            "raw_total_tokens": raw_total_tokens,
+                        }
+                    except Exception:
+                        logger.warning(
+                            "Failed to measure context after manual compaction: session_id=%s",
+                            session_id,
+                            exc_info=True,
+                        )
+            if summary:
+                response["summary"] = summary
+                response.setdefault("compact_summary", summary)
 
         return response
 
@@ -22614,11 +22572,7 @@ class JiuWenSwarmDeepAdapter:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
                 elif hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(ToolInfo(
-                        name=card.name,
-                        description=card.description or "",
-                        parameters=getattr(card, "input_params", {}),
-                    ))
+                    tools.append(self._tool_info_from_ability_card(card))
         if tools and token_counter:
             tools_tokens = token_counter.count_tools(tools) or 0
         elif tools:
@@ -23267,6 +23221,15 @@ class JiuWenSwarmDeepAdapter:
 
         return messages
 
+    @staticmethod
+    def _tool_info_from_ability_card(card: Any) -> ToolInfo:
+        """Project an ability card without a dedicated converter for token counting."""
+        return ToolInfo(
+            name=card.name,
+            description=card.description or "",
+            parameters=getattr(card, "input_params", None) or {},
+        )
+
     async def _count_full_context_tokens(
         self,
         context: Any,
@@ -23313,11 +23276,7 @@ class JiuWenSwarmDeepAdapter:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
                 elif hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(ToolInfo(
-                        name=card.name,
-                        description=card.description or "",
-                        parameters=getattr(card, "input_params", {}),
-                    ))
+                    tools.append(self._tool_info_from_ability_card(card))
 
         if tools:
             total_tokens += token_counter.count_tools(tools)
@@ -23839,6 +23798,14 @@ class JiuWenSwarmDeepAdapter:
         provider = getattr(rail, "_provider", None)
         if provider is None:
             return
+        drain = getattr(rail, "drain_pending_syncs", None)
+        if callable(drain):
+            try:
+                await drain()
+            except Exception as exc:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] pending memory sync drain failed: %s", exc
+                )
         sync_task = getattr(rail, "_sync_task", None)
         if sync_task is not None and not sync_task.done():
             try:

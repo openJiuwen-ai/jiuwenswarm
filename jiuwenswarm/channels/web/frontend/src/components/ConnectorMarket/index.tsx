@@ -16,7 +16,7 @@ import { OfficeSuiteDetail, useOfficeSuites } from '../../features/officeAddins/
 import type { SuiteId } from '../../features/officeAddins/officeAddins';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { webClient } from '../../services/webClient';
-import { EXTENSION_PACKAGE_BUSY } from '../../services/extensionsV2Api';
+import { EXTENSION_PACKAGE_BUSY, systemPluginApi } from '../../services/extensionsV2Api';
 import { browserClientCapabilities } from '../../features/webui/client/browserClient';
 import { isEnterprise } from '../../edition';
 import {
@@ -125,6 +125,7 @@ export function ConnectorMarketPanel({
 
   const loadConnectorList = useConnectorStore((s) => s.loadList);
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
+  const importPluginLocal = usePluginPackageStore((s) => s.importLocal);
   const enterpriseEdition = isEnterprise();
 
   // 2026-08-11：connectorStore/pluginPackageStore 的所有 action（connect/disconnect/enable/
@@ -562,7 +563,14 @@ export function ConnectorMarketPanel({
           }}
           onConfirm={async (filePath) => {
             setUploadError(null);
-            const result = await importPackagePath(filePath);
+            // 上传弹窗同时服务普通插件与系统插件：系统插件页直接走 extensions.v2；普通插件页
+            // 先按系统插件清单探测（package_type=extension），探测不到才回落到 plugin_packages 导入。
+            const systemPackage =
+              pluginKind === 'system' ||
+              Boolean(await systemPluginApi.inspectImportPath(filePath).catch(() => null));
+            const result = systemPackage
+              ? await importPackagePath(filePath)
+              : await importPluginLocal({ path: filePath });
             if (result.ok) {
               setUploadModalOpen(false);
               setSuccessToast(t('connectorMarket.upload.importSuccess'));

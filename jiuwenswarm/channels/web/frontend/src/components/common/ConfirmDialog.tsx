@@ -8,6 +8,8 @@ interface ConfirmDialogProps {
   onCancel: () => void;
   loading?: boolean;
   confirmLabel?: string;
+  /** loading 期间确认按钮的文案；缺省回落到通用的 common.loading。 */
+  loadingLabel?: string;
 }
 
 /** 通用确认弹窗：Portal 挂到 body，避免被面板限宽/overflow 裁切。 */
@@ -18,6 +20,7 @@ export function ConfirmDialog({
   onCancel,
   loading = false,
   confirmLabel,
+  loadingLabel,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
   return createPortal(
@@ -48,7 +51,7 @@ export function ConfirmDialog({
             className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             data-testid="common-confirm-ok"
           >
-            {loading ? t('common.loading') : confirmLabel ?? t('common.confirm')}
+            {loading ? (loadingLabel ?? t('common.loading')) : confirmLabel ?? t('common.confirm')}
           </button>
         </div>
       </div>

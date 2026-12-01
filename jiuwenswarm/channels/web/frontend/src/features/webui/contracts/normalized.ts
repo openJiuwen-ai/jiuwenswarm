@@ -38,6 +38,7 @@ export interface WebUINormalizedRenderFrame {
   tree: WebUINormalizedNode;
   nodeCount: number;
   visibleWhen?: WebUIPreferenceBinding;
+  openWhen?: readonly string[];
 }
 
 export interface WebUINormalizedClearFrame {

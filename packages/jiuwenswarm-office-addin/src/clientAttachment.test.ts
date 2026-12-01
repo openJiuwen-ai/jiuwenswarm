@@ -395,7 +395,8 @@ describe('ClientAttachment', () => {
     const events: GatewayEvent[] = [];
     attachment.onEvent(event => events.push(event));
     const question = { event_type: 'chat.ask_user_question', request_id: 'perm_1', source: 'permission_interrupt' };
-    gateway.answer('client.attach', attached(), attached({ pending: [toolRequest(), question] }));
+    // The reconnected socket takes the document from this pane's own lost one.
+    gateway.answer('client.attach', attached(), attached({ pending: [toolRequest(), question], took_over: true }));
     await attachment.start(S1);
     gateway.emit('chat.processing_status', { session_id: 's1', is_processing: true });
     gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1' }));
@@ -476,7 +477,7 @@ describe('ClientAttachment', () => {
     expect(gateway.sent('chat.send').map(send => [send.session_id, (send.answers as JsonObject[])
       .map(answer => answer.request_id)])).toEqual([['s2', ['call_2']]]);
 
-    attachment.cancelToolCalls();
+    attachment.cancelToolCalls(S2);
     gateway.answer('client.attach', attached({ pending: [toolRequest()] }));
     await attachment.attach(S1);
     await settle();
@@ -530,7 +531,7 @@ describe('ClientAttachment', () => {
     await attachment.start(S1);
     gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1' }));
     await settle();
-    attachment.cancelToolCalls();
+    attachment.cancelToolCalls(S1);
     finish({ ok: true, result: {} });
     gateway.emit('chat.processing_status', { session_id: 's1', is_processing: false });
     await settle();

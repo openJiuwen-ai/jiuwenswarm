@@ -125,6 +125,8 @@ export interface WebUIRuntime {
   confirmSystemPluginRestore(recordId: string, restoredAt: number): void;
   resetRequestContext(): void;
   refreshContributions(): Promise<void>;
+  /** Re-send ui.ready to a single package mounted in a specific session/slot scope. */
+  refreshPackage(sessionId: string, slotId: string, packageId: string): Promise<void>;
   getConnectionState(): WebUIConnectionState;
   /** Current appearance snapshot of the Gateway connection (S_08); null when none was received. */
   getAppearance(): WebUIAppearanceSnapshot | null;
