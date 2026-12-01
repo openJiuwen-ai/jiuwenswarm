@@ -123,6 +123,7 @@ import {
   canApplyHistoryCursorBatch,
   prefetchHistoryBatches,
 } from './features/historyPagination';
+import { deleteSessionViewport } from './features/chatTimeline/sessionViewportCache';
 import { isPlanWireMode, resolvePlanWireMode, stripPlanSuffix } from './features/planMode/wireMode';
 import { commitSessionMode, type SessionModeCommitOutcome } from './features/sessionMode/commitSessionMode';
 import { canSwitchSessionModeInPlace } from './features/sessionMode/inPlaceModeSwitch';
@@ -5114,6 +5115,7 @@ function AppContent({
       useHarnessStore.getState().removeRuntime(id);
       useGoalStore.getState().removeRuntime(id);
       usePlanStore.getState().removeRuntime(id);
+      deleteSessionViewport(id);
     }
     useWorkspaceStore.getState().removeSessions([...deleted]);
     if (routeSessionId && deleted.has(routeSessionId)) {

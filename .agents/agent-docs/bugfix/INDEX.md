@@ -361,6 +361,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261126_1055_file-size-unit-rounding](jiuwenswarm/channels/web/B_20261126_1055_file-size-unit-rounding.md) | B | 文件大小在单位边界显示为 1024K/1024M | openjiuwen_ai | 无独立 D：前端展示层单位进位缺陷，无独立设计方案，按 Issue |
 | [B_20261130_1129_plugin-uninstall-confirm-busy](jiuwenswarm/channels/web/frontend/B_20261130_1129_plugin-uninstall-confirm-busy.md) | B | 插件卸载确认弹窗飞行中可重复提交 | gunner_beat | 无独立 D：对既有确认弹窗契约的局部补齐（busy 透传对齐 MCP 详情页同款），无跨模块契约变化，无独立设计。 |
+| [B_20261125_1157_chat-session-viewport-restore](jiuwenswarm/channels/web/frontend/B_20261125_1157_chat-session-viewport-restore.md) | B | 跨主导航返回会话时恢复阅读位置 | taozhenyu | 无独立 D：局部体验缺陷修复，沿用现有虚拟时间线和会话滚动恢复契约，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 

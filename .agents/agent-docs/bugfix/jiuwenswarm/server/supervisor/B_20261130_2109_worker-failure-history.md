@@ -67,6 +67,12 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 
 本轮证据保存在 `D:\work_space\issue6794-revision-20261201\evidence`。Windows develop 新基线在导入时要求符号链接权限，本轮仅在独立测试环境中跳过与本修复无关的目录迁移；不改变系统权限，不将该方式视为目录迁移验收。Linux 完整 UT 和远端 CodeCheck 以新提交的 CI 结果为准。
 
+最终合并基线为 develop `9d80dc50e66f392cc69f5be21006ff2e4cf99213`、0.2.10 `7bfe782a31daffc9f80d0d2c7bb22e38be5c059f`。原所有权回归的三个 Windows 场景在两分支均通过，Linux zombie 场景各跳过一项。develop 的 22 个相关测试文件为 760 passed、1 skipped，最新目标额外 33 passed；release 的 20 个相关文件为 545 passed、1 skipped、1 failed，失败仍为既有 watchdog 测试替身缺少 `probe_heartbeat`。本轮将 develop 已有的六行替身修正同步到 release，保留“静默 Worker 被关闭”的断言，该文件全部 15 项与最新目标的 33 项共 48 passed。
+
+两分支重新完成 resident / front_loopback 共四组真实 Worker 终止、替换、同 session 下一轮及实验进程退出验证，并用本轮真实落盘数据完成 Chromium 的未打开标记、切换、刷新和下一轮验证，页面无异常。前端每分支的 37 项原相关用例通过，develop 另有最新目标的 25 项 viewport 回归通过；两分支产品构建通过。直接调用 viewport 的 Node 文件曾因未生成编译缓存出现模块缺失，使用仓库 `test:virtual-timeline` 脚本后 25 项全部通过。
+
+扩大 Windows AgentServer 扫测未作为全绿证据：release 一次运行在 1608 passed 后遇到 8 项失败并停止；7 项 A4P 在候选与原目标上独立重跑均通过，剩余 POSIX 路径假设在原目标也失败。原目标整目录扫测也出现 10 failed、3556 passed、8 skipped，包含权限链与心跳时序问题，不能用单例重跑掩盖整目录的顺序/平台限制。本轮以明确覆盖的相关回归、原失败用例、真实进程/浏览器证据及新提交的 Linux CI 分别验收。
+
 中英文 `docs/*/runtime-worker-lifecycle.md` 同步错误保留、清除、去重与存储失败边界。未增加独立 spec 或全仓规则；继续使用既有历史和生命周期事实源。相关源码、依赖或前端恢复契约变化时重验受影响路径。
 
-未验证原始 2026-11-17 WHL、Linux/macOS/HarmonyOS 真机、真实模型或远端 CI。PR 创建、CI 和合并状态分别查询，不以本地通过替代合并或原始环境验收。
+11 月 30 日首次交付未验证原始 2026-11-17 WHL、Linux/macOS/HarmonyOS 真机、真实模型或远端 CI。PR 创建、CI 和合并状态分别查询，不以本地通过替代合并或原始环境验收。
