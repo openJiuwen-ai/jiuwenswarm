@@ -486,7 +486,8 @@ function prepareRuntimeWorkspace() {
     'run',
     'python',
     '-c',
-    'from jiuwenswarm.common.utils import prepare_runtime_workspace; prepare_runtime_workspace(cleanup_stale_descs=False)',
+    'from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace; ' +
+      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config()',
   ]);
 }
 
