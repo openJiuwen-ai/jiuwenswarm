@@ -8,6 +8,8 @@ When the primary chat model supports images and native image input is enabled, u
 
 When native image input is disabled, unsupported, or unconfirmed, the existing image-understanding tools and capability notices still apply. Direct image reading depends on the current model and tool configuration.
 
+Automatic image inheritance requires the original task context to remain available. If a service restart has discarded that image context, restoring an interruption record alone does not restore native image input. Upload the images again to continue reading them.
+
 ## Add and select models
 
 Choose a purpose and one or more capabilities:

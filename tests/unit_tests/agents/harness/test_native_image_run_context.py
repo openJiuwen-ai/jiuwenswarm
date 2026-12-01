@@ -3,6 +3,7 @@
 
 from collections import UserDict
 from dataclasses import dataclass
+import json
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
@@ -173,5 +174,55 @@ def test_resume_without_an_existing_image_context_stays_empty():
     token = prompts.set_current_multimodal_image_files([_image("/unrelated-task.png")])
     try:
         assert prompts.multimodal_image_files_for_context(callback) == []
+    finally:
+        prompts.reset_current_multimodal_image_files(token)
+
+
+@pytest.mark.parametrize("snapshot", [None, [], [_image("/outer.png")]])
+def test_outer_snapshot_takes_precedence_over_bridged_snapshot(snapshot):
+    window = SimpleNamespace(_window_mutators=[])
+    pending = [_image("/pending.png")]
+    prompts.ensure_multimodal_image_window_mutator(window, pending)
+    key = "jiuwenswarm_multimodal_image_files"
+    callback = SimpleNamespace(
+        inputs=SimpleNamespace(run_context=RunContext(extra={key: snapshot})), context=window,
+        extra={"run_context": RunContext(extra={key: [_image("/bridged.png")]}),
+               "_original_query": "Resume the pending task"},
+    )
+    token = prompts.set_current_multimodal_image_files([_image("/unrelated.png")])
+    try:
+        assert prompts.multimodal_image_files_for_context(callback) == (pending if snapshot is None else snapshot)
+    finally:
+        prompts.reset_current_multimodal_image_files(token)
+
+
+def test_outer_metadata_without_a_snapshot_keeps_the_bridged_snapshot():
+    callback = SimpleNamespace(
+        inputs=SimpleNamespace(run_context=RunContext(extra={"existing": "metadata"})),
+        extra={"run_context": RunContext(extra={"jiuwenswarm_multimodal_image_files": [_image()]})},
+    )
+    token = prompts.set_current_multimodal_image_files([_image("/unrelated.png")])
+    try:
+        assert prompts.multimodal_image_files_for_context(callback) == [_image()]
+    finally:
+        prompts.reset_current_multimodal_image_files(token)
+
+
+def test_restored_resume_metadata_does_not_read_another_contexts_images():
+    old_window = SimpleNamespace(_window_mutators=[])
+    prompts.ensure_multimodal_image_window_mutator(old_window, [_image("/old-context.png")])
+    prepared = prompts.prepare_image_tool_inputs(
+        {}, {"query": InteractiveInput()},
+        enable_read_image_multimodal=True, vision_tool_available=False,
+    )
+    restored = normalize_run_context(json.loads(json.dumps(prepared["run"]["context"])))
+    callback = SimpleNamespace(
+        inputs=SimpleNamespace(run_context=restored), context=SimpleNamespace(_window_mutators=[]),
+        extra={"_original_query": "A restored interrupted task"},
+    )
+    token = prompts.set_current_multimodal_image_files([_image("/unrelated-request.png")])
+    try:
+        assert prompts.multimodal_image_files_for_context(callback) == []
+        assert old_window._window_mutators
     finally:
         prompts.reset_current_multimodal_image_files(token)
