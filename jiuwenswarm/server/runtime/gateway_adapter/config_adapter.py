@@ -12,6 +12,7 @@ from __future__ import annotations
 import inspect
 import logging
 import sys
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,11 +22,34 @@ from jiuwenswarm.runtime.config_reload import (
 )
 
 from jiuwenswarm.common.config import resolve_env_vars
+from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, build_error_response
 
 logger = logging.getLogger(__name__)
+
+
+async def _load_session_selection_catalog(request: AgentRequest) -> ModelCatalog | None:
+    """Load the same effective model catalog used by enterprise chats."""
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        return None
+
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+    from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+
+    result = await resolve_agent_config(get_config(), request=request)
+    config = getattr(result, "config", None)
+    if isinstance(config, dict) and config:
+        return ModelCatalog(config)
+
+    raise ModelSelectionError(
+        MODEL_SELECTION_NOT_FOUND,
+        "enterprise model catalog unavailable; cannot validate model selection",
+    )
 
 
 def _append_zen_free_models(payload: dict[str, Any]) -> None:
@@ -329,7 +353,7 @@ class ConfigAdapter(GatewayAdapter):
                 channel,
                 on_config_saved=self._on_config_saved,
                 user_id=request.user_id,
-                agent_request=request,
+                load_selection_catalog=partial(_load_session_selection_catalog, request),
             )
         handler = channel.methods.get(request.req_method.value)
         if handler is None:

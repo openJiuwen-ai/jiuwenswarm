@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from agent_gateway.common.model_selection import ModelSelection
 from jiuwenswarm.common.config import (
@@ -152,42 +153,12 @@ async def model_resource_handler(
         await channel.send_response(ws, req_id, ok=False, error=str(exc), code="BAD_REQUEST")
 
 
-async def _enterprise_selection_catalog(agent_request):
-    """用对话侧同一套企业生效配置构造 ModelCatalog；拿不到则返回 None。"""
-    if agent_request is None:
-        return None
-    from jiuwenswarm.common.config import get_config
-    from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
-
-    result = await resolve_agent_config(get_config(), request=agent_request)
-    config = result.config if isinstance(getattr(result, "config", None), dict) else None
-    if not config:
-        return None
-    return ModelCatalog(config)
-
-
-async def _validate_session_selection(selection, *, agent_request=None):
-    """落盘前校验选择；企业版与对话侧共用企业生效 catalog，失败前移到点选时刻。"""
+async def session_selection_handler(
+    channel, ws, req_id, params, session_id, *,
+    load_selection_catalog: Callable[[], Awaitable[ModelCatalog | None]] | None = None,
+):
+    """Validate against the request's catalog when supplied, then save the selection."""
     from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
-    from jiuwenswarm.enterprise import is_enterprise
-
-    if not is_enterprise():
-        ModelSelectionResolver().resolve(selection)
-        return
-
-    catalog = await _enterprise_selection_catalog(agent_request)
-    if catalog is None:
-        # 拿不到企业生效配置时，至少拒绝「不在当前 yaml catalog」的任意 id，
-        # 避免未校验就落盘；合法 template_id 也不应在无生效配置时被接受。
-        raise ModelSelectionError(
-            MODEL_SELECTION_NOT_FOUND,
-            "enterprise model catalog unavailable; cannot validate model selection",
-        )
-    # 与 ModelFactory.resolve_selection 一致：企业 catalog 的 model_id 是 template_id。
-    ModelSelectionResolver(catalog).resolve(selection)
-
-
-async def session_selection_handler(channel, ws, req_id, params, session_id, *, agent_request=None):
     from jiuwenswarm.common.model_selection_store import set_session_model_selection
 
     try:
@@ -199,7 +170,8 @@ async def session_selection_handler(channel, ws, req_id, params, session_id, *, 
 
             if (provider("session_metadata").get_session_metadata(target) or {}).get("cron_id"):
                 raise ValueError("Scheduled task sessions only support a single model")
-        await _validate_session_selection(selection, agent_request=agent_request)
+        catalog = await load_selection_catalog() if load_selection_catalog is not None else None
+        ModelSelectionResolver(catalog).resolve(selection)
         set_session_model_selection(target, selection)
         await channel.send_response(ws, req_id, ok=True, payload={"model_selection": selection.model_dump()})
     except Exception as exc:  # noqa: BLE001
@@ -207,7 +179,8 @@ async def session_selection_handler(channel, ws, req_id, params, session_id, *, 
 
 
 def register_model_resource_handlers(
-    channel, *, on_config_saved=None, agent_client=None, user_id="", agent_request=None,
+    channel, *, on_config_saved=None, agent_client=None, user_id="",
+    load_selection_catalog: Callable[[], Awaitable[ModelCatalog | None]] | None = None,
 ):
     from functools import partial
 
@@ -218,5 +191,5 @@ def register_model_resource_handlers(
         ))
     channel.register_method(
         "session.selection.set",
-        partial(session_selection_handler, channel, agent_request=agent_request),
+        partial(session_selection_handler, channel, load_selection_catalog=load_selection_catalog),
     )

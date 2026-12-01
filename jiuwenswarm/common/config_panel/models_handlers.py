@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from openjiuwen.core.foundation.llm import Model, ProviderType
@@ -1163,7 +1164,7 @@ def register_models_handlers(
     on_config_saved: Any = None,
     agent_client: Any = None,
     user_id: str = "",
-    agent_request: Any = None,
+    load_selection_catalog: Callable[[], Awaitable[ModelCatalog | None]] | None = None,
 ) -> None:
     """在 channel 上注册 Web 侧 models/config 域本地 handler。
 
@@ -1179,7 +1180,7 @@ def register_models_handlers(
         on_config_saved=on_config_saved,
         agent_client=agent_client,
         user_id=user_id,
-        agent_request=agent_request,
+        load_selection_catalog=load_selection_catalog,
     )
 
     async def _config_validate_model(ws, req_id, params, session_id):
