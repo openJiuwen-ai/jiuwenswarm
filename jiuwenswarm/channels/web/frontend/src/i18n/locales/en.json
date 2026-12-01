@@ -2644,6 +2644,8 @@
     "addAttachment": "Add attachment",
     "removeImage": "Remove image",
     "sendTask": "Send message without interrupting model",
+    "taskDeliveryFailed": "Send failed: {{error}}",
+    "taskDeliveryUnknown": "Delivery is not yet confirmed. Please wait and do not resend.",
     "editTask": "Edit",
     "dragTask": "Drag to reorder",
     "queueModeEnabled": "Queue mode enabled",
