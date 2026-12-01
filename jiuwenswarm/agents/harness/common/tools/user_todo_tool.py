@@ -181,14 +181,25 @@ def _serialize_todo_item(todo: TodoItem) -> str:
 
 def _write_todos_file(file_path: str, todos: List[TodoItem]):
     """Write todos to markdown file."""
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    
+    directory = os.path.dirname(file_path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
     content = "# User Todos\n\n"
     for todo in todos:
         content += _serialize_todo_item(todo)
-    
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write(content)
+
+    # Opening the target with "w" truncated it first: a crash or a failed write
+    # left half a todo list behind. Write beside it and replace in one step.
+    temp_path = os.path.join(directory, f".{os.path.basename(file_path)}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(temp_path, file_path)
+    except BaseException:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+        raise
 
 
 @tool(
