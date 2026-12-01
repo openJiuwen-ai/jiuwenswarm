@@ -226,6 +226,7 @@ class AgentManager:
         self._latest_env_overrides: dict[str, Any] = {}
         # reload 串行锁: 防止并发 reload 叠加导致内存爆炸
         self._reload_lock: asyncio.Lock = asyncio.Lock()
+        self._mcp_change_locks: dict[str, asyncio.Lock] = {}
         self._last_reload_fingerprint: str | None = None
         self._latest_effective_config: dict[str, Any] | None = None
         # A cached root may be returned before its first session processor or
@@ -238,6 +239,7 @@ class AgentManager:
         self._retirement_tasks: dict[int, asyncio.Task] = {}
         self._permissions_reload_tasks: set[asyncio.Task[None]] = set()
         self._permissions_reload_closing = False
+        self._cleanup_pending = False
         self._permissions_reload_tail: asyncio.Task[None] | None = None
         self._permissions_reload_schedule_failure: tuple[object, Exception] | None = None
         self._agent_create_locks: WeakValueDictionary[
@@ -246,8 +248,13 @@ class AgentManager:
         # 上一次默认模型的连接身份快照 (diff_key -> ModelClientConfig), 用于
         # 模型热更新后关闭"已被删除/改掉凭证"的 LLM 连接 (增量关闭)。
         self._last_model_conn_configs: dict[tuple, Any] = {}
+        # create_token 幂等表容量帽(FIFO):保证 ack 丢失后同 token 重投仍命中
+        # 原 claim,同时内存上界 8192 条 ≈ 12MB(issue#5240 残余 + MR#8528 检视)。
+        self._session_create_tokens_max = 8192
         self._session_create_tokens: dict[tuple[str, str], tuple[Any, Any]] = {}
         self._session_create_token_lock = asyncio.Lock()
+        self._preparation_admission: Any | None = None
+        self._foreground_preparation_tokens: list[tuple[Any, object]] = []
         from jiuwenswarm.server.runtime.agent_warm_pool import AgentWarmPool
 
         self.warm_pool = AgentWarmPool(self)
@@ -255,7 +262,7 @@ class AgentManager:
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the process-owned Heartbeat service into single and Team agents."""
         self._heartbeat_service = service
-        from jiuwenswarm.agents.swarm.context import set_heartbeat_job_service
+        from jiuwenswarm.common.heartbeat_service import set_heartbeat_job_service
 
         set_heartbeat_job_service(service)
         for agents in self.agents.values():
@@ -1085,6 +1092,25 @@ class AgentManager:
             return agent
         return None
 
+    @asynccontextmanager
+    async def mcp_change_guard(self, name: str):
+        """Serialize lifecycle changes for one MCP connector."""
+
+        key = str(name or "").strip().casefold()
+        if not key:
+            yield
+            return
+        locks = getattr(self, "_mcp_change_locks", None)
+        if locks is None:
+            locks = {}
+            self._mcp_change_locks = locks
+        lock = locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[key] = lock
+        async with lock:
+            yield
+
     async def apply_mcp_change(
         self, name: str, action: str, *, enabled: bool = True,
         target_channel_id: str | None = None,
@@ -1295,6 +1321,7 @@ class AgentManager:
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
+        npc_session: bool = False,
     ):
         token = str(create_token or "").strip()
         key = self.warm_pool.make_key(
@@ -1308,6 +1335,8 @@ class AgentManager:
         # Session，避免为布尔开关复制预热槽。但它属于 session.create 的幂等
         # 身份，同一 create_token 不允许用不同值重试。
         create_signature = (key, bool(prewarm_eligible), bool(persist_session), bool(moa_enabled))
+        if npc_session:
+            create_signature += ("npc_session",)
         if execution_profile != "default":
             create_signature += (execution_profile, role_instructions)
             # The roster definition is part of the same
@@ -1340,6 +1369,14 @@ class AgentManager:
                     "bypassed",
                 )
             if token:
+                # 容量帽而非消费式弹出:幂等窗口必须覆盖「ack 丢失/超时后的
+                # 同 token 重投」(网关接口契约),而会话激活发生在回 ack 之前,
+                # 激活即弹会令重投生成重复会话。FIFO 逐最旧保证内存有界
+                # (issue#5240 残余 + MR#8528 检视)。
+                if len(self._session_create_tokens) >= self._session_create_tokens_max:
+                    self._session_create_tokens.pop(
+                        next(iter(self._session_create_tokens)), None
+                    )
                 self._session_create_tokens[token_key] = (create_signature, claim)
             return claim
 
@@ -1347,11 +1384,31 @@ class AgentManager:
         if session_id:
             await self.warm_pool.wait_for_session(session_id)
 
+    def set_preparation_admission(self, admission: Any) -> None:
+        """Let the Worker pause its profile for the full Runtime chat turn."""
+        self._preparation_admission = admission
+
     async def begin_foreground_chat(self) -> None:
-        await self.warm_pool.begin_foreground()
+        admission = getattr(self, "_preparation_admission", None)
+        token = admission.pause_background() if admission is not None else None
+        try:
+            await self.warm_pool.begin_foreground()
+        except BaseException:
+            if admission is not None and token is not None:
+                admission.resume_background(token)
+            raise
+        if token is not None:
+            self._foreground_preparation_tokens.append((admission, token))
 
     async def end_foreground_chat(self) -> None:
-        await self.warm_pool.end_foreground()
+        tokens = getattr(self, "_foreground_preparation_tokens", [])
+        owner = tokens.pop() if tokens else None
+        try:
+            await self.warm_pool.end_foreground()
+        finally:
+            if owner is not None:
+                admission, token = owner
+                admission.resume_background(token)
 
     def activate_session_prewarm(self, session_id: str | None) -> None:
         """Mark a claimed prewarm workspace as a normal persisted session."""
@@ -1857,6 +1914,15 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            if not scope_set or "model" in scope_set:
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    managed_memory_http,
+                )
+
+                try:
+                    managed_memory_http.schedule_default_model(effective_config or {})
+                except Exception as exc:
+                    logger.warning("Memory default model update failed (%s)", type(exc).__name__)
             fingerprint = self._reload_fingerprint(
                 effective_config,
                 self._latest_env_overrides,
@@ -2317,6 +2383,7 @@ class AgentManager:
 
     async def cleanup(self) -> None:
         """清理所有 agent 实例."""
+        self._cleanup_pending = True
         self._permissions_reload_closing = True
         reload_tasks = [
             task for task in self._permissions_reload_tasks
@@ -2339,14 +2406,26 @@ class AgentManager:
         ]
         if retirement_tasks:
             await asyncio.gather(*retirement_tasks, return_exceptions=True)
+        failures: list[BaseException] = []
         for key, agents in list(self.agents.items()):
-            for agent in agents.values():
+            for cache_key, agent in list(agents.items()):
                 if hasattr(agent, "cleanup"):
                     try:
                         await agent.cleanup()
-                    except Exception as e:
+                    except BaseException as e:
                         logger.warning("[AgentManager] Agent cleanup failed: %s", e)
-            del self.agents[key]
+                        failures.append(e)
+                        continue
+                if agents.get(cache_key) is agent:
+                    agents.pop(cache_key, None)
+                    self._agent_create_params.get(key, {}).pop(cache_key, None)
+            if not agents and self.agents.get(key) is agents:
+                self.agents.pop(key, None)
+        if failures:
+            # Failed facades still own their adapters, SDK tasks and leases.
+            # Keep them reachable for the same Runtime's next close attempt.
+            raise failures[0]
+        self._cleanup_pending = False
         self._agent_create_params.clear()
         self._client_capabilities_by_channel.clear()
         self._session_create_tokens.clear()

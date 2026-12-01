@@ -262,6 +262,23 @@ test('terminal forwarding error settles the current stream without sending queue
   }
 });
 
+test('a replayed idle restores the UI without marking an in-flight metadata snapshot stale', async (context) => {
+  const c = await mount(context);
+  try {
+    const before = c.runtime().processingEndRevision;
+    c.receive('chat.processing_status', {
+      request_id: 'previous', is_processing: false,
+      runtime_event: { worker_instance: 'worker', sequence: 18, replayed: true },
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().processingEndRevision, before);
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false });
+    assert.equal(c.runtime().processingEndRevision, before + 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('late forwarding error cannot stop a newer request', async (context) => {
   const c = await mount(context);
   try {
@@ -346,6 +363,42 @@ test('MoA status events stay transient, isolate executions and clear after termi
     assert.deepEqual(c.runtime().moaOperations, {});
     status('late-verifier', 'verification');
     assert.deepEqual(c.runtime().moaOperations, {}, 'late starts must not revive a finished turn');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('duplicate execution.error adds only one conversation error', async (context) => {
+  const c = await mount(context);
+  try {
+    const error = { request_id: 'original', execution_id: 'execution-A', message: 'round failed' };
+    c.receive('execution.error', error);
+    const messages = c.runtime().messages;
+    assert.ok(messages.some(message => message.role === 'system' && message.content.includes(error.message)));
+    c.receive('execution.error', error);
+    assert.equal(c.runtime().messages, messages);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('late execution.error leaves the current conversation running', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => c.store.setThinking(c.sid, true));
+    const before = c.runtime();
+    assert.equal(before.activeExecutionId, 'execution-A');
+    assert.equal(before.isProcessing, true);
+    assert.ok(before.currentStreamId);
+    c.receive('execution.error', {
+      request_id: 'old-request', execution_id: 'old-execution', message: 'old round failed',
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().isThinking, true);
+    assert.equal(c.runtime().currentStreamId, before.currentStreamId);
+    assert.equal(c.runtime().activeExecutionId, before.activeExecutionId);
+    assert.equal(c.runtime().messages, before.messages);
+    assert.equal(c.runtime().executionError, before.executionError);
   } finally {
     await c.dispose();
   }
@@ -2277,6 +2330,30 @@ for (const tailOnly of [false, true]) {
   });
 }
 
+test('a routing replay without the worker marker still keeps one final answer', async context => {
+  const c = await mount(context);
+  try {
+    const restored = restoreCompletedSteerReply(c);
+    const replay = sequence => ({
+      request_id: restored.requestId,
+      execution_id: 'restored-execution',
+      output_phase_id: restored.phase,
+      output_order: { request_id: restored.requestId, sequence },
+      timestamp: restored.completedAt - 100,
+    });
+    c.receive('chat.output_phase', { ...replay(8), content: undefined });
+    c.receive('chat.delta', { ...replay(9), content: '9' });
+    await c.tick(16);
+    c.receive('chat.final', { ...replay(9), content: restored.content, timestamp: restored.completedAt });
+    await c.flush();
+    const answers = c.runtime().messages.filter(message => message.role === 'assistant');
+    assert.deepEqual(answers.map(message => [message.id, message.content]), [['restored-answer', restored.content]]);
+    assert.equal(c.runtime().currentStreamId, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('an old replay cannot reset the phase or close a newer running answer', async context => {
   const c = await mount(context);
   try {
@@ -2361,6 +2438,108 @@ test('history without an explicit completion boundary still restores unfinished 
     assert.equal(c.runtime().messages.at(-1).content, 'Continuation');
     assert.ok(c.runtime().currentStreamId);
     assert.equal(c.runtime().isProcessing, true);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a prompt sent while a mode switch is pending waits in the queue until the switch settles', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    act(() => c.store.setModeSwitchPending(c.sid, true));
+    let sent;
+    await act(async () => {
+      sent = await c.api().sendMessage('held prompt', c.sid);
+    });
+    assert.equal(sent, true, 'the prompt is accepted into the queue, not refused');
+    assert.equal(c.requests().length, 0);
+    const held = c.runtime().taskQueue[0];
+    assert.equal(held.content, 'held prompt');
+    assert.equal(c.runtime().isProcessing, false, 'a held prompt does not mark the Session busy');
+
+    // Steering and automatic draining wait as well, without a failure banner.
+    await act(async () => {
+      sent = await c.api().sendMessage('', c.sid, [], { queuedTaskId: held.id });
+    });
+    assert.equal(sent, false);
+    act(() => c.api().drainTaskQueueIfIdle(c.sid));
+    assert.equal(c.requests().length, 0);
+    assert.equal(c.runtime().taskQueue[0].status, 'queued');
+    assert.equal(c.runtime().interruptResult, null);
+
+    act(() => c.store.setModeSwitchPending(c.sid, false));
+    act(() => c.api().drainTaskQueueIfIdle(c.sid));
+    await c.flush();
+    assert.equal(c.requests().length, 1);
+    assert.equal(c.requests()[0].params.content, 'held prompt');
+    assert.equal(c.runtime().taskQueue.length, 0);
+    act(() => c.socket.response(c.requests()[0].id));
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('team mode shows prompts left in the queue and sends them one at a time', async (context) => {
+  const c = await mount(context);
+  try {
+    const first = c.queue('first leftover');
+    const second = c.queue('second leftover');
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    assert.ok(c.find(first, 'delete'), 'Team mode shows the queue');
+    assert.equal(c.find(first, 'send'), null, 'steering a queued prompt is Agent-only');
+
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    assert.equal(c.requests().length, 1);
+    const firstRequest = c.requests()[0];
+    assert.equal(firstRequest.params.content, 'first leftover');
+    assert.match(String(firstRequest.params.mode), /^team/);
+    assert.equal(firstRequest.params.input_mode, undefined, 'an ordinary Leader prompt, not steering');
+    assert.deepEqual(c.runtime().taskQueue.map((task) => task.id), [second]);
+    act(() => c.socket.response(firstRequest.id));
+
+    c.receive('chat.processing_status', { is_processing: true, request_id: firstRequest.id });
+    assert.equal(c.requests().length, 1, 'the next prompt waits for this round');
+    c.receive('chat.processing_status', { is_processing: false, request_id: firstRequest.id });
+    await c.flush();
+    assert.equal(c.requests().length, 2);
+    assert.equal(c.requests()[1].params.content, 'second leftover');
+    assert.equal(c.runtime().taskQueue.length, 0);
+    act(() => c.socket.response(c.requests()[1].id));
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('team mode Stop pauses the queue instead of sending the next prompt', async (context) => {
+  const { loadCallback } = await import('./loadProductionCallback.mjs');
+  const c = await mount(context);
+  try {
+    c.queue('must wait after stop');
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    const paused = [];
+    const handleCancel = loadCallback('App.tsx', 'handleCancel', {
+      sessionIdRef: { current: c.sid },
+      NEW_CONVERSATION_ID: 'new',
+      useGoalStore,
+      useChatStore,
+      mode: 'team',
+      organizationOwnerStopTarget: () => null,
+      cancel: () => assert.fail('a Team round is paused, not cancelled'),
+      pause: (id) => paused.push(id),
+      pauseGoal: () => assert.fail('no goal is active'),
+    });
+    act(() => handleCancel());
+    assert.deepEqual(paused, [c.sid]);
+    assert.equal(c.runtime().queuePaused, true);
+    // The stopped round ends with an ordinary processing_status(false).
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    assert.equal(c.requests().length, 0);
+    assert.equal(c.runtime().taskQueue.length, 1);
+    assert.ok(document.querySelector('[data-testid="chat-panel-task-queue-resume"]'), 'Resume is offered in Team mode');
   } finally {
     await c.dispose();
   }

@@ -14,6 +14,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlsplit
+from functools import partial
+from http.client import HTTPConnection
+import http.client
+import socket
+import struct
 
 import pytest
 
@@ -64,6 +69,10 @@ class _DownloadHandlerStub:
 
     # 复用真实 Gateway 代理逻辑（stub 提供其依赖的 self 接口）
     _proxy_file_download = _SpaStaticHandler._proxy_file_download
+    _DOCUMENT_MIME_TYPES = _SpaStaticHandler._DOCUMENT_MIME_TYPES
+    _apply_raw_file_security_headers = (
+        _SpaStaticHandler._apply_raw_file_security_headers
+    )
 
 
 class _UploadHandlerStub:
@@ -86,6 +95,7 @@ class _FakeAgentDownloadServer(BaseHTTPRequestHandler):
     """
 
     file_path: Path | None = None
+    omit_headers: frozenset[str] = frozenset()
 
     def do_GET(self) -> None:  # noqa: N802
         query = parse_qs(urlsplit(self.path).query)
@@ -107,6 +117,11 @@ class _FakeAgentDownloadServer(BaseHTTPRequestHandler):
             "Content-Type": mime_type or "application/octet-stream",
             "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded}",
             "Accept-Ranges": "bytes",
+        }
+        base_headers = {
+            name: value
+            for name, value in base_headers.items()
+            if name not in self.omit_headers
         }
         range_header = self.headers.get("Range")
         byte_range = _parse_single_byte_range(range_header, file_size) if range_header else None
@@ -142,6 +157,7 @@ class _FakeAgentDownloadServer(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def fake_agent_server(tmp_path: Path):
+    _FakeAgentDownloadServer.omit_headers = frozenset()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeAgentDownloadServer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -158,6 +174,7 @@ def _serve_file(
     *,
     command: str = "HEAD",
     headers: dict[str, str] | None = None,
+    omit_headers: tuple[str, ...] = (),
 ) -> _DownloadHandlerStub:
     """Phase 2 迁移后：Gateway 为薄代理，stub token 校验失败走纯代理路径。"""
     monkeypatch.setattr(
@@ -166,6 +183,7 @@ def _serve_file(
         lambda _token, **_kwargs: None,
     )
     _FakeAgentDownloadServer.file_path = file_path
+    _FakeAgentDownloadServer.omit_headers = frozenset(omit_headers)
     monkeypatch.setattr(
         app_web,
         "_resolve_agent_http_base",
@@ -179,7 +197,7 @@ def _serve_file(
 def test_package_avatar_url_downloads_original_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from jiuwenswarm.server.runtime.package_avatars import resolve_package_avatar_url
 
-    monkeypatch.setattr("jiuwenswarm.common.utils._workspace_base_dir", tmp_path)
+    monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", tmp_path)
     monkeypatch.setattr(WebFileDownloadManager, "_instance", WebFileDownloadManager(secret="s" * 32))
     monkeypatch.delenv("JIUWENSWARM_AGENT_DOWNLOAD_HTTP_BASE", raising=False)
     monkeypatch.delenv("JIUWENSWARM_AGENT_HTTP_BASE", raising=False)
@@ -345,6 +363,100 @@ def test_download_handler_keeps_attachment_disposition_for_download(
     assert handler.response_headers["Content-Disposition"] == (
         "attachment; filename*=UTF-8''report.pdf"
     )
+
+
+def test_inline_proxy_sandboxes_document_without_upstream_disposition(
+    tmp_path,
+    fake_agent_server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A legacy upstream may omit Content-Disposition; the request flag wins."""
+    file_path = tmp_path / "report.html"
+    file_path.write_text("<script>alert(1)</script>", encoding="utf-8")
+    handler = _serve_file(
+        monkeypatch,
+        fake_agent_server,
+        file_path,
+        {"token": "signed-token", "inline": "1"},
+        omit_headers=("Content-Disposition",),
+    )
+
+    assert handler.status == 200
+    assert handler.response_headers["Content-Type"] == "text/html"
+    assert "Content-Disposition" not in handler.response_headers
+    assert handler.response_headers["X-Content-Type-Options"] == "nosniff"
+    assert handler.response_headers["Content-Security-Policy"] == (
+        "sandbox allow-scripts allow-popups"
+    )
+
+
+def test_inline_proxy_treats_missing_content_type_as_document(
+    tmp_path,
+    fake_agent_server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a declared type the browser sniffs a document, so keep the CSP."""
+    file_path = tmp_path / "report.html"
+    file_path.write_text("<script>alert(1)</script>", encoding="utf-8")
+    handler = _serve_file(
+        monkeypatch,
+        fake_agent_server,
+        file_path,
+        {"token": "signed-token", "inline": "1"},
+        omit_headers=("Content-Disposition", "Content-Type"),
+    )
+
+    assert handler.status == 200
+    assert "Content-Type" not in handler.response_headers
+    assert handler.response_headers["X-Content-Type-Options"] == "nosniff"
+    assert handler.response_headers["Content-Security-Policy"] == (
+        "sandbox allow-scripts allow-popups"
+    )
+
+
+def test_proxy_sandboxes_document_without_inline_flag_or_disposition(
+    tmp_path,
+    fake_agent_server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing disposition renders inline even when the client asked to save."""
+    file_path = tmp_path / "report.html"
+    file_path.write_text("<script>alert(1)</script>", encoding="utf-8")
+    handler = _serve_file(
+        monkeypatch,
+        fake_agent_server,
+        file_path,
+        {"token": "signed-token"},
+        omit_headers=("Content-Disposition",),
+    )
+
+    assert handler.status == 200
+    assert handler.response_headers["Content-Type"] == "text/html"
+    assert handler.response_headers["X-Content-Type-Options"] == "nosniff"
+    assert handler.response_headers["Content-Security-Policy"] == (
+        "sandbox allow-scripts allow-popups"
+    )
+
+
+def test_proxy_leaves_attachment_downloads_without_sandbox_csp(
+    tmp_path,
+    fake_agent_server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit attachment response is saved, so it needs no sandbox."""
+    file_path = tmp_path / "report.html"
+    file_path.write_text("<script>alert(1)</script>", encoding="utf-8")
+    handler = _serve_file(
+        monkeypatch,
+        fake_agent_server,
+        file_path,
+        {"token": "signed-token"},
+    )
+
+    assert handler.status == 200
+    assert "attachment" in handler.response_headers["Content-Disposition"]
+    assert handler.response_headers["X-Content-Type-Options"] == "nosniff"
+    assert "Content-Security-Policy" not in handler.response_headers
 
 
 @pytest.mark.parametrize(
@@ -554,13 +666,19 @@ def test_verified_single_user_upload_persists_without_http_bridge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    # 会话轨迹收敛 profile 布局：token 相对路径为 profile/agent/sessions/…
     monkeypatch.setattr(
         web_file_download,
         "validate_file_download_token",
-        lambda _token, **_kwargs: {"path": "agent/sessions/s1/uploads/report.txt"},
+        lambda _token, **_kwargs: {"path": "profile/agent/sessions/s1/uploads/report.txt"},
     )
+    # app_web 为函数内局部 import（from common.utils import …），patch 需落
+    # utils 命名空间；paths 层一并重定向保证边界校验根一致
     monkeypatch.setattr(
         "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_user_workspace_dir", lambda: tmp_path
     )
     handler = _UploadHandlerStub(b"legacy upload")
 
@@ -568,7 +686,7 @@ def test_verified_single_user_upload_persists_without_http_bridge(
         handler, SimpleNamespace(query="token=legacy-upload-token")
     )
 
-    target = tmp_path / "agent" / "sessions" / "s1" / "uploads" / "report.txt"
+    target = tmp_path / "profile" / "agent" / "sessions" / "s1" / "uploads" / "report.txt"
     assert target.read_bytes() == b"legacy upload"
     assert handler.response == (200, {"path": str(target), "size": 13})
 
@@ -659,6 +777,46 @@ def test_expired_skill_image_remains_rejected(monkeypatch):
     assert responses == [(403, {"error": "invalid_or_expired_token"})]
 
 
+def test_expired_asset_export_token_is_rejected(monkeypatch, tmp_path):
+    monkeypatch.delenv("JIUWENSWARM_AGENT_DOWNLOAD_HTTP_BASE", raising=False)
+    monkeypatch.delenv("JIUWENSWARM_AGENT_HTTP_BASE", raising=False)
+    manager = WebFileDownloadManager(secret="s" * 32)
+    monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
+    file_path = tmp_path / "my-expert.zip"
+    file_path.write_bytes(b"zip-bytes")
+    info = web_file_download.build_file_download_info(
+        str(file_path), "my-expert.zip", expires_in=-60, purpose="asset_export",
+    )
+    token = info["download_token"]
+    # 过期豁免只属于交付产物 token：签名与路径均有效，purpose 标记过期即 403
+    assert manager.validate_token(token, check_expiry=False)["purpose"] == "asset_export"
+    handler = _DownloadHandlerStub()
+    responses = []
+    handler._write_json = lambda status, body: responses.append((status, body))
+
+    _SpaStaticHandler._handle_file_download(handler, {"token": token})
+
+    assert responses == [(403, {"error": "invalid_or_expired_token"})]
+
+
+def test_valid_asset_export_token_still_downloads(monkeypatch, tmp_path):
+    manager = WebFileDownloadManager(secret="s" * 32)
+    monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
+    file_path = tmp_path / "my-expert-1.2.0.zip"
+    file_path.write_bytes(b"zip-bytes")
+    token = manager.generate_token(str(file_path), expires_in=600, purpose="asset_export")
+    handler = _DownloadHandlerStub(command="GET")
+
+    _SpaStaticHandler._handle_file_download(handler, {"token": token})
+
+    assert handler.status == 200
+    assert handler.wfile.getvalue() == b"zip-bytes"
+    # 落盘 basename 即契约文件名，通用文件桥据此生成 Content-Disposition
+    assert handler.response_headers["Content-Disposition"] == (
+        "attachment; filename*=UTF-8''my-expert-1.2.0.zip"
+    )
+
+
 def test_expired_upload_remains_invalid_after_artifact_download(monkeypatch, tmp_path):
     manager = WebFileDownloadManager(secret="s" * 32)
     monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
@@ -673,3 +831,282 @@ def test_expired_upload_remains_invalid_after_artifact_download(monkeypatch, tmp
     encoded, signature = artifact.split(".")
     altered = encoded + "." + ("0" if signature[0] != "0" else "1") + signature[1:]
     assert web_file_download.validate_file_download_token(altered, check_expiry=False) is None
+
+
+class _BrokenWriteStream(io.BytesIO):
+    """下游连接中断的 wfile 替身：响应头已发出后 body 写入即失败。"""
+
+    def write(self, data) -> int:
+        raise BrokenPipeError("client went away mid-download")
+
+
+def test_download_proxy_mid_stream_failure_does_not_append_second_response(
+    monkeypatch: pytest.MonkeyPatch, fake_agent_server, tmp_path: Path
+) -> None:
+    """响应头已写出后 body 中途写失败：不得在残响应上追加第二条响应。
+
+    基线缺陷：``_proxy_file_download`` 在 copyfileobj 抛错后统一返回 False，
+    调用方随即回退补写本地文件或 503 JSON——同一 socket 上出现第二个 HTTP
+    响应，浏览器按声明 Content-Length 收到损坏文件。修复后标记连接关闭并
+    返回 True（响应已终止），截断本身就是客户端可见的失败信号。
+    """
+    monkeypatch.setattr(
+        web_file_download,
+        "validate_file_download_token",
+        lambda _token, **_kwargs: None,
+    )
+    file_path = tmp_path / "payload.bin"
+    file_path.write_bytes(b"persistent-download-body")
+    _FakeAgentDownloadServer.file_path = file_path
+    monkeypatch.setattr(
+        app_web,
+        "_resolve_agent_http_base",
+        lambda: f"http://127.0.0.1:{fake_agent_server.server_address[1]}",
+    )
+    handler = _DownloadHandlerStub(command="GET")
+    handler.wfile = _BrokenWriteStream()
+    second_responses: list[tuple[int, dict]] = []
+    handler._write_json = lambda status, payload: second_responses.append((status, payload))
+
+    _SpaStaticHandler._handle_file_download(handler, {"token": "tok"})
+
+    assert handler.status == 200
+    assert handler.headers_ended is True
+    # 修复语义：连接标记关闭，调用方不再补写第二条响应（基线在此追加 503）。
+    assert getattr(handler, "close_connection", False) is True
+    assert second_responses == []
+
+
+def test_download_proxy_unreachable_upstream_still_reports_retryable_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """上游网络级不可达（响应头未写出）仍返回 False，保留回退/503 契约。"""
+    probe = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    unreachable_port = probe.server_address[1]
+    probe.server_close()
+    monkeypatch.setattr(
+        app_web,
+        "_resolve_agent_http_base",
+        lambda: f"http://127.0.0.1:{unreachable_port}",
+    )
+    handler = _DownloadHandlerStub(command="GET")
+
+    result = _SpaStaticHandler._proxy_file_download(handler, "tok")
+
+    assert result is False
+    assert handler.headers_ended is False
+    assert getattr(handler, "close_connection", False) is not True
+
+
+def test_agentos_download_proxy_streams_upstream_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AgentOS 下载分支走流式转发：上游未写完时下游已开始接收。
+
+    上游写出第一段后等待下游确认才继续写第二段——流式实现下客户端在
+    上游结束前就能收到数据；整包 ``resp.read()`` 实现会互相等待直至
+    客户端读超时（红）。客户端用标准库 ``http.client``（其按
+    Content-Length 短读；httpx/h11 对 HTTP/1.0 响应按连接关闭读体，
+    与本用例的流式断言语义不兼容）。
+    """
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: True)
+    part1 = b"A" * 16384
+    part2 = b"B" * 16384
+    release = threading.Event()
+    upstream_requests: list[str] = []
+
+    class StreamingUpstream(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            upstream_requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(part1) + len(part2)))
+            self.end_headers()
+            self.wfile.write(part1)
+            self.wfile.flush()
+            if not release.wait(timeout=5):
+                raise AssertionError("client never received the first streamed chunk")
+            self.wfile.write(part2)
+            self.wfile.flush()
+
+        def log_message(self, format, *args) -> None:  # noqa: A002
+            pass
+
+    (tmp_path / "index.html").write_text("<html>SPA entry</html>", encoding="utf-8")
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), StreamingUpstream)
+    upstream.daemon_threads = True
+    upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    upstream_thread.start()
+    try:
+        class FrontendHandler(_SpaStaticHandler):
+            api_target = f"http://127.0.0.1:{upstream.server_address[1]}"
+
+            def log_message(self, format, *args) -> None:  # noqa: A002
+                pass
+
+        frontend = ThreadingHTTPServer(
+            ("127.0.0.1", 0), partial(FrontendHandler, directory=str(tmp_path))
+        )
+        frontend.daemon_threads = True
+        frontend_thread = threading.Thread(target=frontend.serve_forever, daemon=True)
+        frontend_thread.start()
+        connection = HTTPConnection("127.0.0.1", frontend.server_address[1], timeout=10)
+        try:
+            connection.request("GET", "/file-api/download?token=tok&user_id=u1")
+            response = connection.getresponse()
+            assert response.status == 200
+            assert response.getheader("Content-Type") == "application/octet-stream"
+            head = response.read(1024)
+            release.set()
+            tail = response.read()
+        finally:
+            connection.close()
+            frontend.shutdown()
+            frontend_thread.join(timeout=5)
+            frontend.server_close()
+        assert head + tail == part1 + part2
+        assert "user_id=u1" in upstream_requests[0]
+    finally:
+        upstream.shutdown()
+        upstream_thread.join(timeout=5)
+        upstream.server_close()
+
+
+def _agentos_streaming_frontend(
+    tmp_path: Path, upstream: ThreadingHTTPServer
+) -> tuple[ThreadingHTTPServer, threading.Thread]:
+    """AgentOS 下载链路端到端台架：真实 `_SpaStaticHandler` + api_target 指向 mock 上游。"""
+    (tmp_path / "index.html").write_text("<html>SPA entry</html>", encoding="utf-8")
+
+    class FrontendHandler(_SpaStaticHandler):
+        api_target = f"http://127.0.0.1:{upstream.server_address[1]}"
+
+        def log_message(self, format, *args) -> None:  # noqa: A002
+            pass
+
+    frontend = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(FrontendHandler, directory=str(tmp_path))
+    )
+    frontend.daemon_threads = True
+    thread = threading.Thread(target=frontend.serve_forever, daemon=True)
+    thread.start()
+    return frontend, thread
+
+
+def test_agentos_download_proxy_mid_stream_upstream_reset_is_observable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """AgentOS 流式下载中途上游硬断开：失败可观测，且不追加第二条响应。
+
+    基线缺陷：``_proxy_http`` 流式转发分支把 body 中途的
+    OSError/HTTPException 静默吞掉——无日志、无 close_connection 标记，与
+    同 PR ``_proxy_file_download`` 的修复语义（warning + 截断即失败信号）
+    不一致。上游用 SO_LINGER(0) 发 RST 模拟"头已透传后 body 中途断开"
+    （干净 EOF 不抛错、走不到该分支）。修复后：记 warning 并标记连接
+    关闭；客户端恰好收到已转发的字节，短读可见，无 503 JSON 粘包。
+    """
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: True)
+    part1 = b"A" * 16384
+    release = threading.Event()
+
+    class ResettingUpstream(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(part1) + 8))
+            self.end_headers()
+            self.wfile.write(part1)
+            self.wfile.flush()
+            assert release.wait(timeout=5), "client never received the streamed chunk"
+            # Hard mid-body failure: RST so the gateway's read loop raises
+            # instead of treating the truncation as a normal end of stream.
+            self.connection.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+            self.connection.close()
+
+        def log_message(self, format, *args) -> None:  # noqa: A002
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), ResettingUpstream)
+    upstream.daemon_threads = True
+    upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    upstream_thread.start()
+    frontend, frontend_thread = _agentos_streaming_frontend(tmp_path, upstream)
+    connection = HTTPConnection("127.0.0.1", frontend.server_address[1], timeout=10)
+    try:
+        with caplog.at_level(logging.WARNING):
+            connection.request("GET", "/file-api/download?token=tok&user_id=u1")
+            response = connection.getresponse()
+            assert response.status == 200
+            head = response.read(1024)
+            release.set()
+            with pytest.raises(http.client.IncompleteRead) as incomplete:
+                response.read()
+    finally:
+        connection.close()
+        frontend.shutdown()
+        frontend_thread.join(timeout=5)
+        frontend.server_close()
+        upstream.shutdown()
+        upstream_thread.join(timeout=5)
+        upstream.server_close()
+
+    received = head + incomplete.value.partial
+    assert received == part1, "client must get exactly the bytes forwarded (no second response)"
+    assert any(
+        "流式代理中断" in record.getMessage() for record in caplog.records
+    ), "mid-stream download failure must be logged"
+
+
+def test_agentos_download_proxy_upstream_truncation_appends_no_second_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AgentOS 流式下载上游干净截断（EOF）：恰好收到已转发字节，无粘包。
+
+    上游声明 Content-Length 后只写出部分 body 即正常关闭：read1 循环按
+    EOF 正常结束，客户端短读可见（IncompleteRead），响应流上不出现第二条
+    HTTP 响应——issue #7191 的粘包形态不在该路径复现。守护用例：修复前
+    后均应通过。
+    """
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: True)
+    part1 = b"A" * 16384
+
+    class TruncatingUpstream(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(part1) + 8))
+            self.end_headers()
+            # Write only part of the declared body, then close cleanly (EOF).
+            self.wfile.write(part1)
+            self.wfile.flush()
+
+        def log_message(self, format, *args) -> None:  # noqa: A002
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), TruncatingUpstream)
+    upstream.daemon_threads = True
+    upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    upstream_thread.start()
+    frontend, frontend_thread = _agentos_streaming_frontend(tmp_path, upstream)
+    connection = HTTPConnection("127.0.0.1", frontend.server_address[1], timeout=10)
+    try:
+        connection.request("GET", "/file-api/download?token=tok&user_id=u1")
+        response = connection.getresponse()
+        assert response.status == 200
+        head = response.read(1024)
+        with pytest.raises(http.client.IncompleteRead) as incomplete:
+            response.read()
+    finally:
+        connection.close()
+        frontend.shutdown()
+        frontend_thread.join(timeout=5)
+        frontend.server_close()
+        upstream.shutdown()
+        upstream_thread.join(timeout=5)
+        upstream.server_close()
+
+    assert head + incomplete.value.partial == part1

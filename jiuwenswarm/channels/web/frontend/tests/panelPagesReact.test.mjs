@@ -35,7 +35,7 @@ async function setup(initial = {}) {
     return h('div', null, `Plugin ${name}`);
   }
   function Harness({ names = ['a', 'b'], title = '', activeTab = 'planning', showMiddleTab = true, openRequest,
-    sessionId = 'session', discoveredPanels }) {
+    sessionId = 'session', discoveredPanels, hiddenPanels, onClose }) {
     const slotId = useId();
     const [selection, setSelection] = useState(activeTab);
     const [closedBrowserSessions, setClosedBrowserSessions] = useState([]);
@@ -44,6 +44,7 @@ async function setup(initial = {}) {
       slotId,
       sessionId,
       panels: discoveredPanels ?? [],
+      hiddenPanels: hiddenPanels ?? [],
       renderPanel: (key) => h(Body, { key, name: key }),
     });
     useEffect(() => setSelection(activeTab), [activeTab]);
@@ -59,12 +60,14 @@ async function setup(initial = {}) {
       },
       onTabClose(key) {
         if (pluginTabs.closeTab(key)) return;
+        onClose?.(sessionId, key);
         closed.push(key);
         setClosedBrowserSessions((sessions) => [...sessions, sessionId]);
       },
       addTab: discoveredPanels && { label: 'New tab', onOpen: pluginTabs.openDraft },
       additionalPanels: discoveredPanels ? pluginTabs.tabs : names.map((name) => ({
         key: `webui:${name}`, label: `${name}${title}`, content: h(Body, { key: name, name }),
+        closable: Boolean(onClose), animateClose: Boolean(onClose),
       })),
       onCollapse() {},
       middleTab: { key: 'team', label: 'Team', icon: null }, showMiddleTab, showBrowserTab,
@@ -227,6 +230,65 @@ test('clearing a plugin in the next session preserves tabs whose panels have not
   }
 });
 
+test('a visibility preference round-trip restores the plugin tab without re-selecting it', async () => {
+  const app = await setup({ sessionId: 'a', discoveredPanels: [usagePanel('a')] });
+  try {
+    await app.addPlugin(usagePanelId);
+    assert.ok(app.tab(usageTabKey));
+    assert.equal(app.active(), usageTabKey);
+    // The instance-visibility preference turns off: the panel leaves the visible discovery
+    // result but is still mounted in the scope, so the tab is parked, not pruned.
+    await app.render({ sessionId: 'a', discoveredPanels: [], hiddenPanels: [usagePanel('a')] });
+    assert.equal(app.tab(usageTabKey), null, 'a preference-hidden tab does not render');
+    assert.equal(app.active(), 'planning', 'hiding the active tab falls back to the native page');
+    // The preference turns back on: the tab returns in its original position and stays unselected.
+    await app.render({ sessionId: 'a', discoveredPanels: [usagePanel('a')] });
+    assert.ok(app.tab(usageTabKey), 're-enabling the preference restores the parked tab');
+    assert.equal(app.active(), 'planning', 'the restored tab is not auto-selected');
+    assert.equal(app.content(), 'Native tasks');
+    await app.click(app.tab(usageTabKey));
+    assert.equal(app.active(), usageTabKey);
+    assert.equal(app.content(), 'Plugin a-usage');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('pruning still removes tabs whose contribution left while its preference was off', async () => {
+  const app = await setup({ sessionId: 'a', discoveredPanels: [usagePanel('a')] });
+  try {
+    await app.addPlugin(usagePanelId);
+    await app.render({ sessionId: 'a', discoveredPanels: [], hiddenPanels: [usagePanel('a')] });
+    assert.equal(app.tab(usageTabKey), null);
+    // The contribution is cleared while hidden: it is in neither discovery list, so the tab is
+    // permanently pruned and a later re-registration only comes back through a fresh choice.
+    await app.render({ sessionId: 'a', discoveredPanels: [], hiddenPanels: [] });
+    await app.render({ sessionId: 'a', discoveredPanels: [usagePanel('a')] });
+    assert.equal(app.tab(usageTabKey), null, 'a cleared contribution does not resurrect its tab');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('a parked tab stays unselected when the conversation switches with the preference already off', async () => {
+  const app = await setup({ sessionId: 'a', discoveredPanels: [usagePanel('a')] });
+  try {
+    await app.addPlugin(usagePanelId);
+    assert.equal(app.active(), usageTabKey);
+    // The conversation switch rebuilds the discovery baseline, so the hidden panel is only known
+    // from the new result: it must still hand the content area back to the native page.
+    await app.render({ sessionId: 'b', discoveredPanels: [], hiddenPanels: [usagePanel('b')] });
+    assert.equal(app.tab(usageTabKey), null, 'a preference-hidden tab does not render');
+    assert.equal(app.active(), 'planning', 'a pre-hidden active tab falls back to the native page');
+    // Re-enabling the preference restores the parked tab without taking the selection back.
+    await app.render({ sessionId: 'b', discoveredPanels: [usagePanel('b')] });
+    assert.ok(app.tab(usageTabKey), 're-enabling the preference restores the parked tab');
+    assert.equal(app.active(), 'planning', 'the restored tab is not auto-selected');
+  } finally {
+    await app.dispose();
+  }
+});
+
 test('closing an active draft skips neighbours that are still waiting to render', async () => {
   const app = await setup({ sessionId: 'a', discoveredPanels: [usagePanel('a'), filesPanel('a')] });
   try {
@@ -258,6 +320,26 @@ test('closing the browser tab takes effect before switching sessions', async () 
     await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 160)); });
     assert.equal(app.active(), 'browser');
     assert.deepEqual(app.closed, ['browser']);
+  } finally {
+    await app.dispose();
+    Object.defineProperty(prototype, 'offsetWidth', width);
+  }
+});
+
+test('an animated close calls the handler for the conversation in which it started', async () => {
+  const prototype = window.HTMLElement.prototype;
+  const width = Object.getOwnPropertyDescriptor(prototype, 'offsetWidth');
+  Object.defineProperty(prototype, 'offsetWidth', { configurable: true, get: () => 100 });
+  const calls = [];
+  const onClose = (sessionId, key) => calls.push([sessionId, key]);
+  const app = await setup({ sessionId: 'first', activeTab: 'webui:a', onClose });
+  try {
+    await app.click(app.tab('webui:a').querySelector('[data-testid="tool-panel-tab-close"]'));
+    assert.deepEqual(calls, []);
+    await app.render({ sessionId: 'second', activeTab: 'webui:a', onClose });
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 160)); });
+    assert.deepEqual(calls, [['first', 'webui:a']]);
+    assert.equal(app.active(), 'webui:a');
   } finally {
     await app.dispose();
     Object.defineProperty(prototype, 'offsetWidth', width);

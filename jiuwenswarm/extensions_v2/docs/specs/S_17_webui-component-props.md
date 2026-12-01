@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-11-09 |
+| 最近修订 | 2026-11-30 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -104,9 +104,10 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 Panel / Iframe 只能作为允许其使用的槽位的树根。
 `conversation.panel.right` 的根白名单为 Panel / Iframe，二者的 title 同时作为右侧页签名称，可选的 icon 作为页签图标。
 `application.menu.main` 和 `task.function.main` 允许 Iframe 专用根，也允许普通组件树。
-`task.function` 与 `task.function.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
-空对话也可挂载，切换会话不改变实例归属或关闭已打开的任务页面。入口与页面共享包和实例标识。
-切到聊天时，当前应用范围任务页面仅隐藏、保留 iframe；返回同一任务入口不重建页面。
+`application.menu`、`application.menu.main`、`task.function` 与 `task.function.main` 使用应用作用域，按当前 Web 连接隔离，不携带 `session_id`；
+空对话也可挂载，切换会话不重新挂载入口、不改变实例归属或关闭已打开的页面。入口与页面共享包和实例标识。
+在应用作用域槽位的 Handler 中 `ops.session_context` 为 `None`，插件构造 `RenderTarget` 时应传 `session_id=""`（或直接复用 `request.target.session_id`）且不得声明 `scope="session"`；此前按会话作用域编写并强依赖 `ops.session_context` 或显式 `scope="session"` 的 `application.menu` 插件需移除会话依赖并重载/重装。
+切到聊天时，当前应用范围页面仅隐藏、保留实例与 iframe；返回同一入口不重建页面。
 MediaSurface 只能作为 Gateway 槽位 `application.background`、`application.splash` 的树根，这两个槽位也只接受 MediaSurface 根。
 其他挂载位置和作用域见 [catalog/slots.ts](../../../channels/web/frontend/src/features/webui/catalog/slots.ts)、[后端 constants.py](../../webui/constants.py) 与 [F_07 槽位与交互](../features/F_07_ui-contributions.md)。
 槽位容量、页面导航和插件启停由宿主控制。Button.openPanel 仅表达显式点击后的同包、同会话面板打开意图，不绕过槽位声明、实例存在和生命周期校验。
@@ -118,6 +119,26 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 显示条件与每次 replace 一起完整替换，省略即移除之前的条件；后端快照、下行预算、失败回滚均包含它。客户端按实例身份保存，不按标题或包内槽位猜测实例。宿主依据该条件控制外层展示：right 对应 Tab，普通槽位对应实例容器；内部组件不感知此条件。隐藏移除容器和浏览上下文，保留运行时实例和后台观测。当前选中项隐藏后回到已有原生页签，重新开启不自动选中，也不改变用户手动关闭页签的状态。设置开关可独立保留，不自动隐藏同包所有贡献。
 
 已隐藏的源或目标不能产生打开面板请求。存储读取失败由实例错误边界呈现，不当作关闭偏好。客户端偏好控制显示统一使用实例级 visible_when；Box 和 Iframe 均不接受 visibleWhen 属性，也不保留组件级显示偏好的别名。Box.visibleFrom 继续按响应式断点控制子树活动状态。
+
+### 2.5 右侧面板的阶段唤起条件
+
+`UiRenderInput.open_when` 是可选的仅关键字参数，与 `root`、`visible_when` 同级，不属于任何组件 props。仅允许 `target.slot_id == "conversation.panel.right"` 且 `target.package_id` 非空的 `replace` 帧携带；其他槽位、`clear` 请求或 wire 传 `null` 均以 `SCHEMA_ERROR` 拒绝。缺省表示该贡献只能由用户从右侧加号添加、由同包 `Button.openPanel` 显式打开或由前端宿主编程调用打开。
+
+`open_when` 须为长度 `1..16` 的字符串序列（wire 为非空字符串数组）；每项去首尾空白后非空、最多 128 UTF-8 字节、不含孤立代理项，且只接受以下标准阶段 token：
+
+- `file`：当前会话收到实时 `chat.file` 新文件产出；
+- `tool.call:<pattern>`：当前会话收到实时 `chat.tool_call`；
+- `tool.done:<pattern>`：当前会话收到实时 `chat.tool_result` 且 `success == true`；
+- `subagent:<pattern>`：当前会话实时创建或首次上报子智能体；
+- `mode:<mode>`：当前会话实时切换到 `<mode>`（`<mode>` 为 `[A-Za-z0-9_-]+`）。
+
+其中 `<pattern>` 为 `*` 或 `[A-Za-z0-9_.:/-]+\*?`（仅支持末尾 `*` 前缀通配，不允许中间通配符）。工具与子智能体匹配同时比对原始名称、归一化蛇形名称及剥离 `__` / `.` / `:` / `/` 前缀后的短名。
+
+`open_when` 与每次 `replace` 一起完整替换，省略即移除之前的声明；服务端保存去首尾空白后的不可变元组快照，计入整帧 256 KiB 预算，投递失败时随实例回滚，状态依赖自动重绘（`_StateRenderSource`）时保留。前端仅从实时 WebSocket 事件采集信号，初次 `ui.ready` 发现与 HTTP 历史回放不触发打开；同一会话内每个 `panelId` 仅在右侧页签宿主实际挂入页签后记为已自动打开一次，用户手动关闭后同会话不再重复强弹；会话处于禁用自动唤起态（如 `auto_harness` 模式）或实例被 `visible_when` 隐藏期间到达的信号均推进截止序号，恢复启用或重新开启偏好时不追溯旧信号；已打开或本次刚唤起的页签命中 `tool.done:*` 或 `file` 时，宿主向该包定向重发 `ui.ready` 刷新。
+
+### 2.6 重渲染策略与本地状态
+
+`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
 
 ## 3. 嵌套数据结构
 
@@ -212,16 +233,13 @@ Box 不接受 background、style 或 className 等自定义背景与样式属性
 | `icon` | IconName | 否 | — | 白名单图标名 |
 | `iconPlacement` | `start` / `end` | 否 | — | 图标在文案前或后 |
 | `aria-label` | LocalizedText | 否 | — | 纯图标按钮必需的无障碍名称 |
-| `openPanel` | string（<= 128 UTF-8 字节） | 否 | — | 已接受的点击回执后选中同包、同会话的活动右侧面板实例 |
 | `form` | string，最多 200 UTF-8 字节 | 否 | — | Gateway 页面中同一实例的 Form.name；去空白后非空 |
-| `openPanel` | string，最多 128 UTF-8 字节 | 否 | — | 同包、同会话右侧面板的实例 key |
+| `openPanel` | string，最多 128 UTF-8 字节 | 否 | — | 同包右侧面板的实例 key |
 
 字号显示回退 medium。icon 存在且 value 去空白后为空时，必须提供非空 aria-label；target 只能与 href 一起提供。loading.delay 当前只要求有限数值。支持 ui.click；加载、禁用或断连时不能派发。
 form 引用必须有效；点击时先校验表单，成功后直接发送字段值，失败时展示本地错误并且不发送事件。
 普通按钮始终发送空 data。表单能力不改变 value、type、variant 或无障碍属性的名称。
-openPanel 遵循 `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`。只有用户实际点击且 ui.click 返回明确 accepted 回执、源实例仍存活、目标已在 conversation.panel.right 渲染时，当前客户端打开并选中该目标。目标身份从可信源实例派生，不接受其他包或会话。普通 render、失败、未知或迟到的失效交互不得切换页签。显式再次打开可恢复本客户端关闭的插件 Tab；关闭/隐藏释放 iframe 浏览上下文，后台观测不因此停止。
-
-openPanel 仅接受 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`；实例必须已挂载且活动。渲染更新不触发跳转，拒绝回执不跳转。
+`openPanel` 遵循 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`。用户点击且 `ui.click` 返回明确的 `accepted` 回执后，当前客户端可以打开并选中目标，此时源实例和 `conversation.panel.right` 中已渲染的目标都须保持挂载且活动。目标包取自可信源实例。会话范围源使用源实例的会话，application 范围源使用宿主当前会话。没有当前会话、收到普通渲染帧、失败回执、未知回执或交互已失效时，不切换页签。显式再次打开可恢复本客户端关闭的插件 Tab。关闭或隐藏 Tab 会释放 iframe 浏览上下文，后台观测继续运行。
 
 ### 4.4 Input
 
@@ -243,6 +261,10 @@ openPanel 仅接受 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`；实例必须已挂�
 | `autoComplete` | string | 否 | — | Gateway 原生自动填充提示；浏览器可以忽略 off |
 
 初始化 value / defaultValue 和事件值均不得超过 maxLength，长度按 UTF-16 计算。支持 ui.click、ui.change、ui.press_enter；readOnly 仅允许 click。输入法组合期间标识 isComposing，组合提交不重复发送 Enter；未绑定 change 也允许本地编辑。
+
+在保留组件树的槽位中，同一位置的独立 Input 在 `ariaLabel`、`type`、生效的 `defaultValue` 或事件绑定变更时重新初始化。未提供 `value` 时，仅更新 `placeholder` 等展示属性会保留草稿。绑定参数的对象字段顺序不影响判断。由 Form.Item 管理的 Input 使用表单本身的草稿规则。
+
+独立 Input 在输入法组合期间保留正在编辑的文本。组合期间收到的 `value` 不覆盖草稿，组合结束后收到的新帧会应用显式 `value`。同一 `value` 在新帧中重复下发时也会同步到输入框。
 
 ### 4.5 Switch
 
@@ -281,6 +303,10 @@ checked 优先于 defaultChecked。支持 ui.click、ui.change，初始化不派
 | `showSearch` | boolean | 否 | — | 允许搜索 |
 
 options 的 value 非空、唯一且同类型；tags 仅接受字符串，允许创建非空新值。单选 value / defaultValue 为标量或 null，多选 / tags 必须为无重复数组，且不超过 maxCount。未提供 showSearch 时，准备阶段按是否声明 mode 决定。支持 ui.select、ui.change、ui.search、ui.clear，门禁见第 5 章。
+
+Select 默认宽度为 180px，最大宽度为容器的 100%；宿主外观样式可覆盖这两个值。
+
+保留组件树时，新帧中的显式 `value` 会同步到 Select。省略 `value` 时，保留仍符合新帧的选择和有效自定义标签，多选按 `maxCount` 保留靠前的值。原有选择全部失效或数据形态与模式不符时，回退到新帧的 `defaultValue`，未设置时清空。已经清空的同模式选择继续保持为空。应用新帧不派发选择事件。
 
 ### 4.7 TreeSelect
 
@@ -339,7 +365,7 @@ value / 实际 key 在全树非空且唯一，省略 key 时使用 value。准�
 | `destroyOnHidden` | boolean | 否 | `false` | 销毁隐藏页签内容 |
 | `ariaLabel` | string | 否 | — | 无障碍名称 |
 
-items.key 非空且唯一；activeKey / defaultActiveKey 必须存在且未禁用。省略激活值时，适配器选择首个未禁用页签，无可用项则不激活。内容只放 items[].children，包含隐藏内容的整树一起校验和计数。支持 ui.change。
+items.key 非空且唯一；activeKey / defaultActiveKey 必须存在且未禁用。提供 activeKey 时，用户点击派发 ui.change，选中项随服务端帧更新。未提供 activeKey 时，适配器保留仍可用的本地选中项；初始化未指定默认项或当前项被删除、禁用时，回退到首个可用项，无可用项时不激活。应用新帧和自动回退均不派发 ui.change。内容只放 items[].children，包含隐藏内容的整树一起校验和计数。
 
 ### 4.10 Empty
 
@@ -441,6 +467,59 @@ file=null 表示无文件；非空对象至少提供 content 或 downloadUrl，n
 
 ### 4.18 Iframe
 
+在允许 Iframe 作为根节点的槽位（例如 AgentServer 插件的 `conversation.panel.right`）里，用 `src` 加载网页或插件资源，或用 `srcDoc` 预览内联 HTML。两者必填其一，同时提供 `title`。Iframe 无子节点或业务事件。
+
+#### 默认支持
+
+- 两种输入都默认开放脚本、表单提交、弹窗、模态对话框和下载。弹窗继承沙盒，浏览器仍会应用各项功能本身的使用条件。
+- 在启用宿主文档隔离的内置 Personal Web 中，`src` 指向与工作台不同来源的 HTTP(S) 网页时，宿主添加 `allow-same-origin`，让网页保留自己的来源，可使用自己的 `localStorage` 和 `IndexedDB`。来源由浏览器按协议、主机和端口判断。由 WorkSwarm 启动、由插件启动或已部署的网页遵循同一规则。
+- `srcDoc`、宿主同源的 URL 和未启用宿主文档隔离的入口使用基本沙盒，文档在不透明来源中运行。加载到带有更严格沙盒响应头的宿主文件或插件资源时，浏览器继续执行该响应的隔离规则。
+
+#### 通过 `permissions` 申请
+
+`src` 可以按实例声明浏览器支持的能力名，例如 `fullscreen`（全屏）、`camera`（摄像头）、`microphone`（麦克风）、`clipboard-write`（剪贴板写入）和 `autoplay`（自动播放）。每项只填一个名称。宿主校验名称格式，按首次出现的顺序去重，再生成 iframe 的 `allow` 属性。省略字段或传空列表时，浏览器使用默认策略。浏览器忽略无法识别的名称。 [Permissions Policy](https://www.w3.org/TR/permissions-policy/)
+
+声明只开放申请资格。网页照常调用自己的浏览器 API。摄像头和麦克风还要求页面保留可用的来源、处于安全上下文，并获得浏览器或桌面宿主的设备权限。全屏等能力也受浏览器的用户操作要求和上层策略约束。
+
+当 WorkSwarm 的 Electron 主窗口通过内置 Personal Web 服务加载工作台时，保留自身来源的跨源 V2 iframe 可以申请摄像头或麦克风。宿主核对 iframe 已声明所需设备，再在授权弹窗中显示请求来源和所需设备。缺少对应声明时直接拒绝。如果有多个 iframe 加载同一地址，Electron 无法区分由哪一个发起请求，候选实例都须声明此次请求的设备。选择「允许本次」只批准当前请求。选择「拒绝」或关闭对话框会拒绝请求，设备使用仍受浏览器策略和操作系统授权约束。
+
+FrontendOnly 模式通过 `file://` 加载本地前端，V2 iframe 使用基础沙盒并以不透明来源运行。此模式下，即使 `permissions` 声明了 `camera` 或 `microphone`，设备请求也会被拒绝，Electron 不会显示授权弹窗。
+
+#### 组件边界
+
+- 宿主忽略 `srcDoc` 上的 `permissions`，内联 HTML 照常预览。基本沙盒中的文档无法使用 `localStorage`、`IndexedDB` 等依赖正常来源的存储，也无法通过声明权限启用摄像头或麦克风。
+- iframe 的原始 `sandbox` 和 `allow` 属性由宿主生成。插件不能通过 `permissions` 修改沙盒、访问工作台 DOM 或存储、导航工作台顶层页面，或让弹窗脱离沙盒。内置 Personal Web 通过 HTTP 响应头阻止嵌入工作台和登录回调，宿主文件的来源隔离也覆盖重定向及嵌套加载。
+- 被嵌入网页可以用响应头禁止自身被嵌入。它的限制与浏览器、用户和操作系统的权限决定都会继续生效。
+
+#### JSON 示例
+
+用 `src` 加载会议网页并申请摄像头、麦克风和全屏。把示例 URL 换成实际允许嵌入的网页地址。
+
+```json
+{
+  "component": "Iframe",
+  "props": {
+    "title": "会议室",
+    "src": "https://meeting.example.com/room/demo",
+    "permissions": ["camera", "microphone", "fullscreen"]
+  }
+}
+```
+
+用 `srcDoc` 预览插件生成的 HTML。
+
+```json
+{
+  "component": "Iframe",
+  "props": {
+    "title": "处理结果",
+    "srcDoc": "<!doctype html><html lang='zh-CN'><body><p>处理完成。</p></body></html>"
+  }
+}
+```
+
+#### 属性与渲染
+
 | 属性 | 类型 | 必填 | 默认值 | 含义 |
 | --- | --- | --- | --- | --- |
 | `src` | LocalizedText | 与 srcDoc 二选一 | — | 网页或插件资源地址；每种语言分别遵循本组件的严格 URL 规则 |
@@ -448,16 +527,27 @@ file=null 表示无文件；非空对象至少提供 content 或 downloadUrl，n
 | `title` | LocalizedText（每种语言 <= 200 UTF-8 字节） | 是 | — | 页面名称 / 右侧页签名称，各语言去空白后必须非空 |
 | `minWidth` | number（>= 0，<= 4096） | 否 | `0` | iframe 文档的最小宽度，单位 px；容器不足此宽度时由宿主外层提供横向滚动 |
 | `icon` | IconName | 否 | — | 右侧页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 |
+| `permissions` | string[] | 否 | — | `src` 页面申请的浏览器能力。每项为单个非空名称，只含 ASCII 字母、数字、`-`、`_`、`.`。`srcDoc` 忽略该字段 |
 
-只允许作为具备专用根许可的树根，无子节点或事件。URL 额外拒绝控制字符、反斜杠、三斜杠开头、凭据、无效 authority 与端口。宿主固定 sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"，不含 allow-same-origin，插件不可覆盖。iframe 宽度取容器可用宽度与 minWidth 中较大者；URL 和内联文档采用相同规则，不提供适应 / 桌面宽度切换。容器尺寸变化只调整布局，不重建浏览上下文；插件发送 replace 仍遵循整树重建契约。同 URL/文档刷新、URL 模式的外链打开与 15 秒慢加载提示为宿主功能。仅在 active 且 connected 时创建，隐藏 / 断连时卸载，不承诺保活。src 与 srcDoc 必须且只能提供一个；地址、文档和标题独立按宿主语言选择，切换文档释放旧浏览上下文，不接受不完整的语言映射。icon 只影响宿主渲染的页签图标，不改写节点内容。
+URL 额外拒绝控制字符、反斜杠、三斜杠开头、凭据、无效 authority 与端口。宿主基本沙盒为 `allow-scripts allow-forms allow-popups allow-modals allow-downloads`。
+
+iframe 宽度取容器可用宽度与 `minWidth` 中较大者。URL 和内联文档采用相同规则，不提供适应 / 桌面宽度切换。容器尺寸变化只调整布局。Iframe 仅在 active 且 connected 时创建，隐藏和断连时卸载。地址、文档和标题独立按宿主语言选择，语言映射必须完整。切换文档或有效 `allow` 时重建 iframe，插件发送 replace 遵循整树重建契约。
+
+`icon` 只设置宿主渲染的页签图标。
+
+The built-in Personal Web server isolates host documents. On that entry point, the host adds `allow-same-origin` when `src` resolves to an HTTP(S) URL with an origin different from the host's. Applications can use storage for their own origin regardless of how they are launched or deployed. Same-origin URLs, inline documents, and deployments without host document isolation use the base sandbox. Host document response policies apply across redirects and nested frames.
+
+URL-backed documents may request browser features using `permissions`. Each entry is a nonempty feature name containing only ASCII letters, digits, `-`, `_`, or `.`. The host emits each distinct name once in the iframe's `allow` attribute, preserving first occurrence order. If the list is omitted or empty, the host omits `allow` and the browser applies its default policy. The host ignores `permissions` on inline documents and applies the base sandbox. The browser ignores unrecognized features. Origin, inherited policies, and user consent still apply.
+
+When the WorkSwarm Electron main window loads the workbench from the built-in Personal Web server, a cross-origin V2 iframe that retains its own origin can request access to the camera or microphone. The host checks that the iframe declared the requested devices before showing the requesting origin and devices in the permission dialog. Missing declarations cause immediate denial. When several iframes load the same address, Electron cannot distinguish the requester, so every candidate must declare the requested devices. “Allow once” approves the current request. Denying or closing the dialog rejects it. Browser policy and operating system permissions still apply.
+
+FrontendOnly mode loads the local frontend through `file://`. V2 iframes use the base sandbox and run with opaque origins. Camera and microphone requests are denied without an Electron permission dialog, even when `permissions` includes `camera` or `microphone`.
 
 以 `/extension-assets/` 开头的插件资源地址由宿主按配置的 Gateway API 基址解析；保留基址的路径前缀。没有显式 API 基址时保持同源相对地址。Electron FrontendOnly 的 file:// 页面使用桌面注入的 HTTP(S) API 基址；普通宿主相对网页和外部绝对地址保持原语义。iframe、来源展示和打开外链使用同一解析后的地址。
 
 插件文件 URL 的部署基址由宿主统一解析，前端不按文件所在后端进程查浏览器能力清单。HTML 继续通过原生 iframe URL 加载，保留相对 CSS 引用。
 
-srcDoc 不开放宿主权限；仍使用同一固定 sandbox。文档随语言变化重建；没有 src 时不显示打开外链按钮。
-
-宿主工具栏只读展示来源：URL 文档显示实际使用的 src（插件资源为解析后的 Gateway 地址），内联文档显示随宿主语言切换的“插件页面 / Plugin page”。来源文字可选择复制，超出可用宽度时单行省略，悬停显示完整值。此处不提供地址编辑，也不表示跨域 iframe 内部导航后的当前 URL。
+宿主工具栏提供手动刷新和 URL 模式下的外链按钮，加载超过 15 秒时提示慢加载。工具栏只读展示来源。URL 文档显示初始加载的实际地址（插件资源为解析后的 Gateway 地址），内联文档显示随宿主语言切换的“插件页面 / Plugin page”。来源文字可选择复制，超出可用宽度时单行省略，悬停显示完整值。iframe 内部跳转不会更新工具栏的来源。
 
 
 ### 4.19 Avatar
@@ -578,15 +668,24 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 | --- | --- | --- | --- | --- |
 | `title` | LocalizedText | 是 | — | 形态入口及窗口无障碍名称；每种语言去空白非空、最多 200 UTF-8 字节 |
 | `src` | string | 是 | — | 当前包、当前激活代次的受管 HTML 素材地址；仅允许 `/extension-assets/` 路径 |
-| `width` | integer，160..960 | 否 | 360 | 初始窗口宽度，CSS px |
-| `height` | integer，120..960 | 否 | 440 | 初始窗口高度，CSS px |
+| `mode` | `desktop` / `overlay` | 否 | `desktop` | desktop 使用透明原生窗口；overlay 使用应用内悬浮容器，浏览器与桌面客户端均可使用 |
+| `autoStart` | boolean | 否 | `false` | 实例挂载后按 mode 直接显示，不进入形态切换菜单；desktop 仍要求桌面客户端 |
+| `width` | integer，160..960 | 否 | 360 | 初始承载容器宽度，CSS px |
+| `height` | integer，120..960 | 否 | 440 | 初始承载容器高度，CSS px |
 | `config` | JSON 对象 | 否 | `{}` | 插件自有展示配置；只接受有限、可序列化 JSON，最多 16 KiB |
 
 只能作为 Gateway `application.presentation` 的根，不接受 children 或上行 events。
 页面运行在不具备同源身份的脚本沙箱中，布局、素材映射、动画及展示状态由插件负责。
-宿主提供真实会话数据和限定动作，使用[应用形态协议](../../../gateway/extensions_v2/docs/specs/S_11_application-presentation.md)，
-不把桌宠业务逻辑写入普通组件。客户端确认页面 ready 后才收起主工作台。
-页面可通过形态协议申请通用窗口过渡。宿主仅提供当前工作台画面、局部坐标及窗口交接，
+宿主提供会话数据和限定动作，协议见独立 agent-gateway 仓库的 [S_11](https://gitcode.com/openJiuwen/agent-gateway/blob/develop/agent_gateway/extensions_v2/docs/specs/S_11_application-presentation.md)。
+
+desktop 在页面 ready 后收起主工作台；overlay 保留工作台，覆盖应用内容区，不受会话和设置页滚动容器限制。一个连接同时只激活一个形态。
+mode 或 src 更新结束当前形态，autoStart=true 时按新声明显示；config 更新保留页面。autoStart=true 随挂载显示，停用、卸载或断线时关闭，应用重载后重新显示。
+手动关闭后普通更新不再次打开；可从插件设置、显式启动入口、重新启用插件或重载应用恢复。自动启动不替换已有活动形态，容量占用时提示用户关闭后重新启用。
+
+插件通过受控 Switch.checked / ui.change 管理显示状态，在后端用 ops.ui.render 发布 autoStart=true 的形态或 CLEAR。DELIVERED 只表示渲染帧已下发，打开失败通过 ui.closed 通知插件；visible_when 仅控制挂载条件。
+容器关闭时，宿主通过 webui.dispatch 上报 ui.closed，携带 reason、revision 和 presentation_id。Gateway 校验连接、包、实例、版本和容器序号后通知插件；插件更新显示状态、设置页并决定是否 CLEAR 候选声明。
+
+desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当前工作台画面、局部坐标及窗口交接，
 插件决定过渡的绘制与时长；画面仅在当前窗口代次内使用，不进入 Gateway、存储或会话状态。
 该能力不增加组件 props，消息、生命周期与限制统一由上述形态协议定义。
 该组件不在 AgentServer 提供；既有 Iframe、MediaSurface 的接口不变。
@@ -695,10 +794,10 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 | 功能 / 槽位 | 页面与宿主入口 | props 变化时关注 |
 | --- | --- | --- |
 | 首次欢迎页：application.entry | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIEntryHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIEntryHost.tsx) | Avatar、Card、Button、首次显示与关闭 |
-| 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx) | 按钮、头像、Dropdown 触发区与菜单 |
+| 侧栏菜单与用户入口：application.menu、application.sidebar.footer | [SessionSidebar/index.tsx](../../../channels/web/frontend/src/components/SessionSidebar/index.tsx) | 应用作用域、按钮、头像、Dropdown 触发区与菜单 |
 | 任务功能入口：task.function | [ConversationSidebar.tsx](../../../channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx) | 入口组件、导航及应用作用域 |
 | 菜单 / 任务主页面：application.menu.main、task.function.main | [App.tsx](../../../channels/web/frontend/src/App.tsx)、[WebUINavigation.tsx](../../../channels/web/frontend/src/features/webui/react/WebUINavigation.tsx)：WebUINavigationHost / WebUIPageHost | 普通树与 Iframe 专用根、页面切换 |
-| 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx) | Panel / Iframe 的 title 与 icon、加号空白页签、选择后原地转插件页、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
+| 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
 | 聊天输入区：conversation.input.above、conversation.input.below | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
 | 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |

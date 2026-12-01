@@ -1,7 +1,7 @@
 # 右侧工作区插件页签与空白页
 
 建档日期：2026-11-06。
-最近修订：2026-11-20。
+最近修订：2026-11-30。
 
 关联契约：[S_17 WebUI 组件 Props 权威规约](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md)、
 [F_08 前端渲染](../../../../../../../../extensions_v2/docs/features/F_08_frontend-render.md)。
@@ -24,9 +24,9 @@
 `panelId = packageId|instanceKey`；实例键仍用于渲染。宿主侧通过
 [useWebUIPluginPanelTabs.tsx](../../react/useWebUIPluginPanelTabs.tsx) 拿到页签列表、空白页签动作和
 裁剪逻辑，不直接接触状态细节；状态由 [pluginPanelTabs.ts](../../react/pluginPanelTabs.ts)
-的纯函数维护，并放在 [pluginPanelTabsStore.ts](../../react/pluginPanelTabsStore.ts) 的按槽位注册的
-内存 store 中：右侧面板被隐藏或卸载（窄屏、离开聊天页）不丢页签，页面刷新仍从空集合重新收集；
-以后新增插件面板区域可按 `slotId` 复用同一套 store 与 hook，互不共享页签。
+的纯函数维护。右侧面板为每个对话保留独立的内存页签状态，面板卸载后再次挂载时复用。
+Store 在创建时从浏览器标签页的 `sessionStorage` 读取该对话的一条记录，包含展收状态、按原顺序保存的已打开插件页签和选中的插件 `panelId`。
+会话记录缺少展收状态时默认收起。新建会话提升为真实会话时迁移草稿的展收状态、页签与选中项，然后清空草稿；重新创建会话从空白状态开始。
 
 状态字段：
 
@@ -48,9 +48,30 @@
    已添加的插件页签与空白页签保留，单纯收起和展开面板仍保留插件选择。
 5. 关闭只从页签列表移除条目，不记录“已关闭”名单；插件仍在发现结果中，因此新的空白页签仍列出它
    （不再显示“已添加”），可随时重新选择。面板挂载期间插件实例仍由槽位消费者持有，重新选择立即显示当前帧。
-6. 页签在切换对话时保留（同一 `panelId` 在目标会话重新出帧后继续显示）；页面刷新后重新收集。
-7. 切换对话时重建发现结果的比较基线。此后只移除在同一会话内从可见变为不可见的插件页签，
-   包括收到 `webui.render.clear` 或卸载的插件。激活的贡献消失时回到原生页签。
+6. 切回对话时读取该对话的页签和展收状态。恢复已展开的侧栏时，在原先选中的插件页签显示加载态，
+   可见首帧到达后用同一个页签显示标题和内容。等待 5 秒后回到原生页签，保存的插件仍可供下次刷新恢复。
+   用户关闭插件或切换到原生页签后，刷新时以新的选择为准。
+7. 切换对话时重建发现结果的比较基线。发现结果分为可见与偏好隐藏两列：仅被实例级
+   `visible_when` 客户端偏好隐藏的插件页签**停靠**（保留在页签列表、仅摘除激活，页签栏只渲染
+   可见发现结果命中的页签），偏好重新开启后回到原位且不自动选中；只有同时离开两列的贡献
+   （收到 `webui.render.clear` 或卸载）才被永久移除，隐藏期间被清除的贡献同样移除、不复活。
+   激活的贡献消失或被停靠时回到原生页签。
+8. 宿主主动打开与阶段自动唤起（契约见 [S_17 §2.5](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件)）：
+   - 宿主可通过 `requestHostPanelOpen` 或 `useWebUIPanels().openPanel` 直接打开任意可见的右侧插件页签，
+     无需同包源按钮；`panelNavigation` 按会话隔离维护最多 64 个会话的 LRU 状态与去重 FIFO 请求队列，
+     发现结果可解析的请求依次挂入页签栏、激活最后一项。消费后续请求时一并移除它跳过的不可解析请求。
+     切换会话时保留其他会话的待处理请求，允许面板重新出帧后继续消费。
+   - 右侧面板贡献可在 `UiRenderInput` / `RenderFrame` 信封层声明可选 `open_when`（1～16 条规则，支持
+     `tool.call:<pattern>`、`tool.done:<pattern>`、`file`、`subagent:<pattern>`、`mode:<mode>`，`<pattern>`
+     支持末尾 `*` 前缀通配与工具限定名剥离匹配）。
+   - 信号仅从实时 WebSocket 事件流采集（含 Team 隐藏队友分支），HTTP 历史回放与初次 `ui.ready` 发现不触发打开。
+     `mode:<mode>` 仅在已有的会话运行时模式发生变化时发出；
+     新建会话（`new` → 真实 `sessionId`）期间先于 `ui.ready` 到达的实时信号按会话保留，待发现完成后补匹配；
+     尚未挂载页签消费者的宿主（如 `GroupChatWorkspace`）显式设置 `autoOpenEnabled: false`。
+   - 同一会话内每个 `panelId` 仅在 `useWebUIPluginPanelTabs` 实际挂入页签后记为已自动唤起一次，用户手动关闭后不再重复强弹；
+     当已打开（或本次刚唤起）的插件命中 `tool.done:*` 或 `file` 信号时，宿主调用 `runtime.refreshPackage` 向该包定向重发 `ui.ready` 刷新内容。
+   - 会话禁用自动唤起期间（如 `auto_harness` 或 `autoOpenEnabled: false`）及被 `visible_when` 客户端偏好隐藏期间
+     到达的信号均推进截止序号，恢复启用或重新开启偏好时不会因旧信号追溯弹出。
 
 空白页签样式沿用语义主题变量，空态使用共享 `EmptyState`。插件条目在名称右侧显示“添加”或“已添加”，
 让整卡可点击的行为有明确提示。插件较多时列表纵向滚动（页面根容器 `overflow-y: auto`），
@@ -74,7 +95,7 @@ Chromium 使用 6px 原生滚动条并隐藏两端箭头，其他引擎使用标
 - **不自动打开**：旧行为把发现到的插件全部挂成页签，本次改为用户从空白页签显式选择，避免插件占用页签栏。
 - **空白页签也是普通页签**：它参与激活、关闭与相邻回退，不需要额外的“页面态”字段。
 - **仅在展开面板提供入口**：收起态悬浮面板保持原有块；插件页签只属于展开面板。
-- **不持久化**：插件贡献是运行期发现结果，刷新后以新的发现结果重新收集；页面不保存插件快照。
+- **刷新恢复范围**：浏览器保存展收状态、已打开的插件页签和选中项。插件内容继续从运行时发现，空白页签随页面结束。
 - **不做插件级开关**：启停仍由扩展管理链路负责；宿主只消费发现结果。
 - **标题与图标来源**：仍要求根组件 `title` 为非空字符串；新增可选 `icon` 只用于页签显示，
   不新增对 manifest `panel.title` / `panel.icon` 的使用。
@@ -82,6 +103,9 @@ Chromium 使用 6px 原生滚动条并隐藏两端箭头，其他引擎使用标
   未写入帧的控件本地状态（展开项、输入草稿等）不保留；重新选择按当前帧重新挂载。
 
 ## 验证
+
+- 2026-11-30 使用 JSDOM 验证刷新后恢复同一插件的多个已打开页签及其原顺序，保留选中项，切换对话时状态相互隔离，收起后仍记住插件。
+  WebUI 组件测试 478 项、插件页签测试 31 项、App 挂载测试 1 项通过。
 
 - `npm run test:webui-plugin-panels`：28 项通过，包含原有 19 项状态规则和新增 9 项原生入口回归验证。
   新增用例覆盖单 Agent / 团队模式切换到代码审查、重复打开同一原生页签、收起后再展开，以及面板未挂载时
@@ -92,6 +116,10 @@ Chromium 使用 6px 原生滚动条并隐藏两端箭头，其他引擎使用标
 - 上一轮 Edge 手工验收覆盖了插件列表的两列卡片、hover 描边、“添加/已添加”提示、连续添加两个插件和
   关闭当前页签回退相邻页签；本轮“加号先建空白页签、选择后原地转换”的交互尚未在真实浏览器验收。
   空态、长标题、多页签溢出、窄屏、会话切换和键盘焦点同样待覆盖。
+- 2026-11-24 行为规则 7 修正：仅被实例级 `visible_when` 客户端偏好隐藏的插件页签停靠而非移除，
+  偏好重新开启后原位恢复且不自动选中（对齐 S_17 §2.4 与 Token Weather 验收记录）；只有同时离开
+  可见与隐藏两列发现结果的贡献才永久移除。此前“只移除从可见变为不可见的页签”的表述把偏好隐藏
+  误当作贡献消失，导致偏好往返后页签被误删。
 - 2026-11-09 页签栏滚动条改为 4px 细条，仅在悬浮或键盘聚焦时显示；滚动条仍走 `::-webkit-scrollbar`，
   非 Chromium 引擎经 `@supports not selector(::-webkit-scrollbar)` 继续隐藏。
 - 2026-11-09 加号位置试了两版后定稿：先试“新增后滚动到末端”，生长动画期间内容宽度一直在变，真实浏览器
@@ -121,8 +149,15 @@ click creates a blank, plugin-agnostic tab that lists the registered plugins; ch
 that same tab into the plugin tab in place. Blank and plugin tabs share activation and close rules:
 closing the active tab selects the nearest visible tab to its right, then to its left, and falls back to the
 native page when neither is available. Choosing an already open plugin closes the blank tab and
-activates the existing one. Tabs survive conversation switches in memory and are re-collected after a
-page reload. Only contributions observed disappearing within the same conversation are removed.
+activates the existing one. Each conversation keeps its own tabs in memory. Reloading the browser tab
+restores the conversation's expanded state. The remembered plugin tab shows loading until the plugin
+is discovered. After five seconds, the native page takes over for the current view and the saved
+selection remains available for the next reload. Discovery splits into visible and preference-hidden results: a tab whose contribution
+is hidden only by the instance-level `visible_when` client preference stays parked (kept in the tab
+list with its activation dropped, since the tab bar only renders tabs backed by the visible result);
+re-enabling the preference restores it in place without re-selecting it. Only contributions that
+left both results (`webui.render.clear` or unmount) are permanently removed, including ones cleared
+while hidden.
 Native navigation requests, including review and
 file-opening actions, clear plugin selection even when the native tab value is unchanged or the host is
 unmounted; existing tabs remain available, and collapsing the panel preserves selection. Plugins declare nothing new: the manifest slot

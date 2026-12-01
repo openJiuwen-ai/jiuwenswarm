@@ -1,6 +1,8 @@
 """会话元数据管理模块"""
 from __future__ import annotations
 
+
+
 import copy
 import contextvars
 from concurrent.futures import Future
@@ -20,11 +22,14 @@ from datetime import datetime, timezone
 from agent_gateway.common.mode_matrix import (
     NEW_AGENT_CODE_NORMAL,
     NEW_AGENT_WORK_NORMAL,
+    NEW_CANONICAL_MODES,
+    base_mode_without_plan,
     deprecate_mode,
     is_new_canonical_mode,
     is_team_mode,
 )
 
+from jiuwenswarm.common.cron_session import cron_session_has_job_identity
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
@@ -35,6 +40,7 @@ from jiuwenswarm.server.runtime.session.work_mode import (
 )
 
 from jiuwenswarm.server.runtime.session.session_info import session_type_from_metadata
+from jiuwenswarm.runtime.app_role import APP_ROLE_PROFILE, is_npc_session
 
 logger = logging.getLogger(__name__)
 
@@ -87,15 +93,47 @@ _COLLECT_INFLIGHT: dict[tuple[str, str, bool], Future] = {}
 _METADATA_CACHE: dict[str | tuple[str, str], dict[str, Any]] = {}
 _METADATA_CACHE_GENERATIONS: dict[str | tuple[str, str], int] = {}
 _CACHE_LOCK = threading.Lock()
-_CACHE_DISK_STAMPS: dict[str | tuple[str, str], tuple[int, int] | None] = {}
+_CACHE_DISK_STAMPS: dict[str | tuple[str, str], tuple[int, ...] | None] = {}
 _PENDING_FIELDS: dict[str | tuple[str, str], dict[str, tuple[int, Any]]] = {}
 _WRITE_REVISION = 0
 
 
-def _disk_stamp(session_id: str) -> tuple[int, int] | None:
+# 缓存容量帽:键空间随累计会话数增长,无帽则每会话一条永驻(issue#5240 残余:
+# 受控 census 实测 ≈+2-3 obj/会话,adapter 逐出不删会话目录故无自然回收)。
+# FIFO 逐最旧;miss 只退化为一次 metadata.json 小文件读,无正确性影响。
+_METADATA_CACHE_MAX = 8192
+
+
+def _evict_metadata_cache_locked() -> None:
+    """容量帽驱逐;调用方必须已持有 ``_CACHE_LOCK``(threading.Lock 不可重入)。
+
+    缓存拆成四张同键表,驱逐时同步清 ``_METADATA_CACHE_GENERATIONS`` /
+    ``_CACHE_DISK_STAMPS`` / ``_PENDING_FIELDS``,避免残留半套状态。
+    """
+    if len(_METADATA_CACHE) < _METADATA_CACHE_MAX:
+        return
+    victim = next(iter(_METADATA_CACHE))
+    _METADATA_CACHE.pop(victim, None)
+    _METADATA_CACHE_GENERATIONS.pop(victim, None)
+    _CACHE_DISK_STAMPS.pop(victim, None)
+    _PENDING_FIELDS.pop(victim, None)
+
+
+def _read_model_selection_snapshot(session_id: str) -> str | None:
+    """Expose a strict byte snapshot under the metadata writer's process lock."""
+    from jiuwenswarm.server.runtime.session.lifecycle import resource_lock
+
+    with resource_lock("session", session_id):
+        try:
+            return (get_agent_sessions_dir() / session_id / "metadata.json").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
+
+def _disk_stamp(session_id: str) -> tuple[int, ...] | None:
     try:
         stat = (get_agent_sessions_dir() / session_id / "metadata.json").stat()
-        return stat.st_mtime_ns, stat.st_size
+        return stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino
     except OSError:
         return None
 
@@ -106,9 +144,12 @@ def _changed_fields(before: dict[str, Any], after: dict[str, Any]) -> frozenset[
 
 
 def _refresh_written_cache(session_id: str, written: dict[str, Any], options: _MetadataWriteOptions) -> None:
-    stamp = _disk_stamp(session_id)
+    # Another process may have written after our atomic replacement. Force a
+    # disk comparison before trusting this write snapshot on the next read.
+    stamp = None
     cache_key = _metadata_cache_key(session_id)
     with _CACHE_LOCK:
+        _evict_metadata_cache_locked()
         pending = _PENDING_FIELDS.get(cache_key, {})
         if options.write_revision:
             pending = {key: value for key, value in pending.items() if value[0] > options.write_revision}
@@ -142,6 +183,166 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     written = _write_metadata_sync(session_id, metadata, options)
     _refresh_written_cache(session_id, written, options)
     return written
+
+
+class SessionModeConflictError(ValueError):
+    """The stored Session mode changed before an explicit mode switch."""
+
+
+class SessionModeBusyError(ValueError):
+    """Another AgentServer still owns this Session's Runtime."""
+
+
+# Channels whose clients commit a Session's execution mode with mode.set and
+# read it back with mode.get.
+MODE_SWITCH_CHANNELS = frozenset({"web"})
+
+
+def normalize_switchable_session_mode(mode: Any) -> str | None:
+    """Resolve supported switchable routes without inventing a missing route."""
+    if not isinstance(mode, str):
+        return None
+    resolved = deprecate_mode(mode)
+    return resolved if resolved in NEW_CANONICAL_MODES and resolved != "team.design" else None
+
+
+def mode_switch_channel_owns(metadata: dict[str, Any], channel_id: str | None) -> bool:
+    """Whether a mode-switch channel owns the Session these metadata describe."""
+    if channel_id not in MODE_SWITCH_CHANNELS:
+        return False
+    # A Session without a recorded channel belongs to no mode-switch channel.
+    return str(metadata.get("channel_id") or "").strip() == channel_id
+
+
+def mode_switch_session_visible_to(
+    metadata: dict[str, Any],
+    *,
+    channel_id: str | None,
+    user_id: str,
+) -> bool:
+    """Whether a mode-switch caller may address the Session these metadata describe.
+
+    Only the recorded owner may. A blank owner is the anonymous user, so it
+    matches only an anonymous caller (the single-user edition); an identified
+    caller cannot address an ownerless Session.
+    """
+    if not mode_switch_channel_owns(metadata, channel_id):
+        return False
+    stored_user_id = str(metadata.get("user_id") or "").strip()
+    return stored_user_id == str(user_id or "").strip()
+
+
+def session_mode_switch_blocker(metadata: dict[str, Any]) -> str | None:
+    """Return why a Session's executor is fixed, or None when mode.set may route it.
+
+    Agent groups, external CLI harnesses, and scheduled tasks bind one executor
+    for the Session's whole life; changing its mode would orphan that binding.
+    An application role fixes its form at creation: a single character, a lead
+    consulting member Sessions, or a native Team roster selected by its mode.
+    """
+    if str(metadata.get("agent_group_name") or "").strip() or isinstance(
+        metadata.get("team_group_identity"), dict
+    ):
+        return "agent group sessions cannot switch mode"
+    if metadata.get("session_runtime_binding") is not None:
+        return "external agent sessions cannot switch mode"
+    if str(metadata.get("cron_id") or "").strip():
+        return "scheduled task sessions cannot switch mode"
+    if metadata.get("execution_profile") == "app_role":
+        return "application role sessions cannot switch mode"
+    return None
+
+
+def compare_and_set_session_mode(
+    session_id: str,
+    target_mode: str,
+    expected_mode: str | None,
+    *,
+    channel_id: str,
+    user_id: str,
+) -> tuple[str | None, dict[str, Any], bool]:
+    """Commit a mode change while keeping the Session's project index fixed."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    initial = lc.raw_metadata(session_id)
+    if not initial:
+        raise FileNotFoundError(f"session not found: {session_id}")
+    project_id = lc.project_id_for(initial)
+    with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
+        lc.write_guard(session_id, None)
+        with _FILE_LOCK:
+            current = lc.raw_metadata(session_id)
+            if not current:
+                raise FileNotFoundError(f"session not found: {session_id}")
+            if not mode_switch_session_visible_to(
+                current, channel_id=channel_id, user_id=user_id,
+            ):
+                raise FileNotFoundError(f"session not found: {session_id}")
+            if lc.project_id_for(current) != project_id:
+                raise SessionModeConflictError("session project changed during mode switch")
+            previous_mode = normalize_switchable_session_mode(current.get("mode"))
+            if previous_mode == target_mode:
+                return previous_mode, dict(current, mode=previous_mode), False
+            # Chat adoption uses claim_runtime under this same cross-process
+            # Session lock. A foreign live owner may still be executing after
+            # its request stream is parked, so local probes are insufficient.
+            try:
+                lc.assert_runtime_owner(session_id)
+            except lc.LifecycleError as exc:
+                raise SessionModeBusyError(str(exc)) from exc
+            # An explicit target repairs unknown legacy routes. Once a route
+            # is known, stale clients must still pass the normal CAS check.
+            # Plan entry and exit bypass mode.set, so plan state alone may
+            # differ from the client's; only another route is a conflict.
+            expected_route = normalize_switchable_session_mode(expected_mode)
+            if previous_mode is not None and expected_mode is not None:
+                if (
+                    expected_route is None
+                    or base_mode_without_plan(previous_mode) != base_mode_without_plan(expected_route)
+                ):
+                    raise SessionModeConflictError(
+                        f"session mode changed from {expected_mode!r} to {previous_mode!r}"
+                    )
+            revision = _mode_revision(current.get("mode_revision")) + 1
+            options = _MetadataWriteOptions(
+                merge_fields=frozenset({"mode", "mode_revision"}),
+            )
+            written = _write_metadata_unfenced(
+                session_id,
+                {"mode": target_mode, "mode_revision": revision},
+                options,
+            )
+        with _CACHE_LOCK:
+            key = _metadata_cache_key(session_id)
+            _METADATA_CACHE.pop(key, None)
+            _METADATA_CACHE_GENERATIONS.pop(key, None)
+            _CACHE_DISK_STAMPS.pop(key, None)
+            # Only the route was committed; other queued fields stay readable.
+            pending = _PENDING_FIELDS.get(key)
+            if pending:
+                pending.pop("mode", None)
+                pending.pop("mode_revision", None)
+        return previous_mode, written, True
+
+
+def _mode_revision(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _request_mode_keeps_committed_route(metadata: dict[str, Any], requested_mode: str) -> bool:
+    """Whether a request's explicit mode may replace the stored mode.
+
+    After mode.set committed a route (``mode_revision`` is present), a request
+    may change only plan state, which is entered and left without mode.set.
+    ``AgentRuntime.normalize_request`` applies the same rule to chat requests;
+    this keeps it for writers that reach the metadata without that step.
+    """
+    if "mode_revision" not in metadata:
+        return True
+    stored_mode = metadata.get("mode")
+    if not isinstance(stored_mode, str) or not stored_mode.strip():
+        return True
+    return base_mode_without_plan(requested_mode) == base_mode_without_plan(deprecate_mode(stored_mode))
 
 # 会话级 project 重绑版本号: 每次 rebind_session_project 自增。
 # _enqueue_write 入队时捕获当前值; worker 处理时若发现入队值 < 当前值,
@@ -201,6 +402,17 @@ _INJECTED_TAG_RE = re.compile(
 _INJECTED_TAG_START_RE = re.compile(
     r"<[a-z][\w-]*(?:\s[^>]*)?>?"
 )
+# 用户面注入的【上传文档】提示块（独占一行，或 _auto_title 收成单行后的形态）
+_UPLOAD_DOC_BLOCK_RE = re.compile(
+    r"(?:^|\n)【上传文档】(?:\n|$)[\s\S]*$"
+)
+_UPLOAD_DOC_NAMED_BLOCK_RE = re.compile(
+    r"(?:^|\n)【上传文档[:：][^\n]*(?:\n|$)[\s\S]*$"
+)
+_UPLOAD_DOC_COLLAPSED_RE = re.compile(
+    r"(?:^|\s)【上传文档】\s+@[\s\S]*$"
+)
+_AT_PATH_RE = re.compile(r'@(?:"([^"]+)"|(\S+))')
 
 
 def _has_valid_work_mode(value: Any) -> bool:
@@ -331,6 +543,8 @@ def _apply_metadata_defaults_with_inference(
     metadata.setdefault("pinned", False)
     metadata.setdefault("pin_order", 0)
     metadata.setdefault("status", "idle")
+    if is_npc_session(metadata):
+        metadata["npc_session"] = True
 
     changed = False  # 是否有需要写盘的确定性推断
     changed_fields: set[str] = set()
@@ -394,7 +608,7 @@ def _apply_metadata_defaults_with_inference(
     # 静默映射到新三段命名 canonical（agent.work.normal 等）。仅迁移非空且非新
     # canonical 的 mode 字段；映射后写盘以避免后续读路径重复迁移。
     existing_mode = metadata.get("mode")
-    if existing_mode and not is_new_canonical_mode(existing_mode):
+    if isinstance(existing_mode, str) and existing_mode and not is_new_canonical_mode(existing_mode):
         new_mode = deprecate_mode(existing_mode)
         if new_mode != existing_mode:
             logger.log(logging.INFO if enable_writeback else logging.DEBUG,
@@ -560,6 +774,28 @@ def _read_metadata(
         session_id: 会话 ID
         cache_bust: 强制跳过缓存，直接从磁盘读取（用于跨进程同步场景，如 session.list）
     """
+    return _read_metadata_with_status(
+        session_id, cache_bust, lifecycle_state=lifecycle_state, archived=archived
+    )[0]
+
+
+def _read_metadata_with_status(
+    session_id: str, cache_bust: bool = False, *,
+    lifecycle_state: dict | None = None, archived: bool | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """``_read_metadata`` 的显式状态版：额外区分「读取失败」与「合法缺失/空」。
+
+    返回 ``(metadata, read_failed)``。``read_failed=True`` 仅表示文件存在但
+    不可读（半写窗口、磁盘满、JSON 解析失败、内容非 dict、空文件）；文件
+    不存在与合法空对象 ``{}`` 都不算失败。供列表等呈现路径区分「损坏会话」
+    与「旧会话无 metadata」，避免靠文件存在性反推把健康会话误标为损坏。
+    其余语义与 ``_read_metadata`` 完全一致，``_read_metadata`` 的 ``{}``
+    返回契约（read-modify-write 调用方依赖）保持不变。
+
+    Args:
+        session_id: 会话 ID
+        cache_bust: 强制跳过缓存，直接从磁盘读取（用于跨进程同步场景，如 session.list）
+    """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     if lifecycle_state is None:
         lifecycle_state = lc.state("session", session_id)
@@ -567,7 +803,8 @@ def _read_metadata(
     if lifecycle_state.get("write_blocked") or (
         lc.session_paths(session_id)[1].exists() if archived is None else archived
     ):
-        return lc.raw_metadata(session_id)
+        # lifecycle 保护路径有独立的 raw_metadata 语义，此处不判定损坏。
+        return lc.raw_metadata(session_id), False
     if not cache_bust:
         stamp = _disk_stamp(session_id)
         with _CACHE_LOCK:
@@ -580,22 +817,30 @@ def _read_metadata(
                 _METADATA_CACHE.pop(key, None)
                 cached = None
             if cached is not None and _CACHE_DISK_STAMPS.get(key, stamp) == stamp:
-                return cached.copy()
+                # 缓存只在成功读取后写入，命中即健康。
+                return cached.copy(), False
     # cache_bust=True 或缓存没有数据时，强制读磁盘
     fpath = get_agent_sessions_dir() / session_id / "metadata.json"
     if not fpath.exists():
-        return {}
+        return {}, False
     # Reading must be mutually exclusive with _write_metadata_sync: the writer
     # replaces the whole file, so an unlocked read can land inside the
     # replacement window and observe empty content.
     try:
-        with _FILE_LOCK:
-            raw = fpath.read_text(encoding="utf-8")
+        for _attempt in range(3):
+            with _FILE_LOCK:
+                before_stamp = _disk_stamp(session_id)
+                raw = fpath.read_text(encoding="utf-8")
+                read_stamp = _disk_stamp(session_id)
+            if before_stamp == read_stamp:
+                break
+        else:
+            raise OSError("metadata changed repeatedly during read")
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "failed to read metadata.json: %s (session_id=%s)", exc, session_id,
         )
-        return {}
+        return {}, True
     if not raw.strip():
         # An empty file is a FAILURE, not "empty metadata". It must never be
         # returned as a valid {}: callers do read-modify-write and would write
@@ -605,7 +850,7 @@ def _read_metadata(
             "metadata.json is empty, treating as read failure (session_id=%s)",
             session_id,
         )
-        return {}
+        return {}, True
     try:
         data = json.loads(raw)
     except Exception as exc:  # noqa: BLE001
@@ -613,21 +858,24 @@ def _read_metadata(
             "failed to parse metadata.json: %s (session_id=%s, size=%d)",
             exc, session_id, len(raw),
         )
-        return {}
+        return {}, True
     if not isinstance(data, dict):
         logger.warning(
             "metadata.json content is not a dict: %s (session_id=%s)",
             type(data).__name__, session_id,
         )
-        return {}
+        return {}, True
     if not cache_bust:
         with _CACHE_LOCK:
             cache_key = _metadata_cache_key(session_id)
             data.update({field: value[1] for field, value in _PENDING_FIELDS.get(cache_key, {}).items()})
+            _evict_metadata_cache_locked()
             _METADATA_CACHE[cache_key] = data.copy()
             _METADATA_CACHE_GENERATIONS[cache_key] = generation
-            _CACHE_DISK_STAMPS[cache_key] = _disk_stamp(session_id)
-    return data
+            # Bind the decoded bytes to their read version. An external writer
+            # may replace the file after parsing and before cache publication.
+            _CACHE_DISK_STAMPS[cache_key] = read_stamp
+    return data, False
 
 
 def _read_metadata_file_in(session_dir: Path) -> dict[str, Any]:
@@ -747,6 +995,15 @@ def _write_metadata_unfenced(
             to_write = to_write.copy()
             to_write["team_group_identity"] = copy.deepcopy(current["team_group_identity"])
 
+        # A queued chat snapshot captured before mode.set cannot restore its
+        # old route, including through the identity recovery path above.
+        if current is not None and _mode_revision(current.get("mode_revision")) > _mode_revision(
+            metadata.get("mode_revision")
+        ):
+            to_write = to_write.copy()
+            to_write["mode"] = current["mode"]
+            to_write["mode_revision"] = current["mode_revision"]
+
         # External Harness runtime selection is a first-binding field. Preserve
         # the authoritative on-disk value against stale queued snapshots and
         # later attempts to switch the session to another runtime.
@@ -765,6 +1022,11 @@ def _write_metadata_unfenced(
                     to_write[pinned] = current[pinned]
                 else:
                     to_write.pop(pinned, None)
+        if current:
+            if is_npc_session(current):
+                to_write = {**to_write, "npc_session": True}
+            elif "npc_session" in to_write:
+                to_write = {key: value for key, value in to_write.items() if key != "npc_session"}
         if current is not None and isinstance(
             current.get("session_runtime_binding"),
             dict,
@@ -1056,6 +1318,7 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
     if preserve_pin_fields:
         metadata = _merge_pin_fields_from_disk(session_id, metadata)
     with _CACHE_LOCK:
+        _evict_metadata_cache_locked()
         _WRITE_REVISION += 1
         revision = _WRITE_REVISION
         cache_key = _metadata_cache_key(session_id)
@@ -1104,6 +1367,7 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         if preserve_pin_fields:
             metadata = _merge_pin_fields_from_disk(session_id, metadata)
             with _CACHE_LOCK:
+                _evict_metadata_cache_locked()
                 _METADATA_CACHE[_metadata_cache_key(session_id)] = metadata.copy()
         # 队列满退化为同步写: 版本检查同样下沉到 _write_metadata_sync 持锁后执行
         try:
@@ -1115,6 +1379,28 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
             _refresh_written_cache(session_id, written, options)
 
 
+def _strip_upload_document_blocks_for_title(content: str) -> str:
+    """从标题候选中去掉【上传文档】提示块（含收成单行后的形态）。"""
+    if "【上传文档" not in content:
+        return content
+    cleaned = _UPLOAD_DOC_BLOCK_RE.sub("", content)
+    cleaned = _UPLOAD_DOC_NAMED_BLOCK_RE.sub("", cleaned)
+    cleaned = _UPLOAD_DOC_COLLAPSED_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _title_from_upload_at_path(content: str) -> str:
+    """纯上传消息：取首个 @path / @\"path\" 的 basename 作标题。"""
+    match = _AT_PATH_RE.search(content)
+    if not match:
+        return ""
+    path = (match.group(1) or match.group(2) or "").strip()
+    if not path:
+        return ""
+    name = Path(path).name
+    return name if name and name not in (".", "..") else ""
+
+
 def _auto_title(content: str) -> str:
     """从首条用户消息自动生成会话标题"""
     # 先剥离所有小写 XML 注入标签，
@@ -1123,10 +1409,14 @@ def _auto_title(content: str) -> str:
     cleaned, _ = strip_debug_directive(cleaned)
     if not cleaned:
         return ""
-    title = cleaned.replace("\n", " ")
-    if len(title) > _TITLE_MAX_LEN:
-        title = title[:_TITLE_MAX_LEN] + "..."
-    return title
+    without_upload = _strip_upload_document_blocks_for_title(cleaned)
+    if without_upload:
+        title = without_upload.replace("\n", " ")
+        if len(title) > _TITLE_MAX_LEN:
+            title = title[:_TITLE_MAX_LEN] + "..."
+        return title
+    # 纯上传：不把协议标记当标题，改用文件名；无可用路径则空串交给侧栏 fallback
+    return _title_from_upload_at_path(cleaned)
 
 
 def init_session_metadata(
@@ -1153,6 +1443,8 @@ def init_session_metadata(
     npc_team: dict[str, Any] | None = None,
     npc_member: dict[str, Any] | None = None,
     npc_member_sessions: dict[str, str] | None = None,
+    npc_session: bool = False,
+    session_equipment: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
 
@@ -1199,10 +1491,15 @@ def init_session_metadata(
         metadata["client_app"] = client_app
     from jiuwenswarm.runtime.app_role import normalize_execution_profile, normalize_npc_team
 
-    execution_profile, role_instructions = normalize_execution_profile(execution_profile, role_instructions)
+    execution_profile, role_instructions = normalize_execution_profile(
+        execution_profile, role_instructions, channel_id=channel_id,
+    )
+    if npc_session or execution_profile == APP_ROLE_PROFILE:
+        metadata["npc_session"] = True
+    if role_instructions:
+        metadata["role_instructions"] = role_instructions
     if execution_profile != "default":
         metadata["execution_profile"] = execution_profile
-        metadata["role_instructions"] = role_instructions
         normalized_team = normalize_npc_team(npc_team)
         if normalized_team is not None:
             metadata["npc_team"] = normalized_team
@@ -1214,6 +1511,33 @@ def init_session_metadata(
             }
     if isinstance(channel_metadata, dict) and channel_metadata:
         metadata["channel_metadata"] = channel_metadata
+    if session_equipment is not None:
+        metadata["session_equipment"] = copy.deepcopy(session_equipment)
+    # 配额门禁：metadata.json 落盘前检查（对齐 !7494；覆盖 designer/rename 等
+    # 不经 session.create bootstrap 预检的调用方）。
+    try:
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            WorkspaceQuotaExceeded as _workspace_quota_exceeded,
+            check_workspace_write,
+            is_workspace_quota_enabled,
+        )
+    except Exception:  # noqa: BLE001
+        _workspace_quota_exceeded = ()  # type: ignore[misc, assignment]
+        check_workspace_write = None  # type: ignore[assignment]
+        is_workspace_quota_enabled = None  # type: ignore[assignment]
+    if callable(is_workspace_quota_enabled) and is_workspace_quota_enabled():
+        try:
+            approx = len(
+                json.dumps(metadata, ensure_ascii=False, default=str).encode("utf-8")
+            )
+            check_workspace_write(additional_bytes=max(64, approx))
+        except _workspace_quota_exceeded:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "[workspace.quota] init_session_metadata precheck skipped",
+                exc_info=True,
+            )
     _write_metadata_sync(session_id, metadata)
 
 
@@ -1253,6 +1577,7 @@ def update_session_metadata(
     group_members: list[dict[str, Any]] | None = None,
     conversation_type: str | None = None,
     organization_owner_stopped: bool | None = None,
+    is_paused: bool | None = None,
 ) -> None:
     """更新会话元数据(异步写入,不阻塞调用方)
 
@@ -1264,6 +1589,10 @@ def update_session_metadata(
 
     pinned / pin_order 语义：覆盖式，由 session.pin handler 传入；
     未传(None)时不修改。紧凑重编号由 handler 层统一完成。
+
+    is_paused：覆盖式。Team Stop/pause 成功后写 True，cancel 或续跑恢复后写
+    False；未传(None)时不修改。企业版刷新靠此字段重建暂停看板，不应只依赖
+    Runner 内存态。
 
     touch_last_message_at：是否刷新 ``last_message_at`` 为当前时刻。默认 ``True``
     (消息追加等场景)。纯状态更新(如 ``set_session_pinned`` 的置顶/重编号)应传
@@ -1286,6 +1615,8 @@ def update_session_metadata(
         if conversation_type == "chat" and group_members is not None:
             raise ValueError("a group roster requires group_chat type")
 
+    if is_paused is not None and not isinstance(is_paused, bool):
+        raise ValueError("is_paused must be a boolean")
     metadata = _read_metadata(session_id, cache_bust=cache_bust)
     before = copy.deepcopy(metadata)
 
@@ -1336,6 +1667,7 @@ def update_session_metadata(
             "pin_order": pin_order if pin_order is not None else 0,
             "status": "idle",
             "work_mode": resolved_work_mode,
+            "is_paused": bool(is_paused) if is_paused is not None else False,
         }
         # 首次创建时写入 channel_metadata
         if channel_metadata:
@@ -1445,6 +1777,8 @@ def update_session_metadata(
             metadata["session_harness_checkpoint"] = copy.deepcopy(
                 session_harness_checkpoint
             )
+        if is_paused is not None:
+            metadata["is_paused"] = bool(is_paused)
 
         # 更新最后消息时间(可由 touch_last_message_at=False 关闭,供置顶重编号等
         # 非消息操作复用本函数而不腐蚀 last_message_at 语义)
@@ -1465,7 +1799,7 @@ def update_session_metadata(
         ("organization_owner_stopped", organization_owner_stopped),
         ("accent_color", accent_color), ("pinned", pinned), ("pin_order", pin_order),
         ("moa_enabled", moa_enabled), ("session_harness_checkpoint", session_harness_checkpoint),
-        ("group_members", group_members),
+        ("group_members", group_members), ("is_paused", is_paused),
     )
     changed = _changed_fields(before, metadata) | frozenset(
         name for name, value in explicit_fields if value is not None
@@ -1521,6 +1855,8 @@ def sync_session_request_metadata(
         时才覆盖磁盘值；未显式携带（如只读 RPC 用默认推断值）则保持磁盘原值，不腐蚀
         已锁定的会话 mode（如 team 会话被只读 RPC 默认推断成 agent）。调用方应传入
         canonical mode（"agent.plan"/"team"）。与 append_history_record 联动一致。
+        已由 mode.set 提交路由（存在 ``mode_revision``）的会话，请求只能改变计划态，
+        换路由的值被忽略。
       - persist_session：**初始化后不可变**。新 Session 由 ``session.create`` 显式写入；
         仅为兼容旧客户端，历史 metadata 缺字段时允许第一条旧式 chat 请求完成一次初始化，
         此后任何不一致请求只告警、不覆盖。
@@ -1682,13 +2018,22 @@ def sync_session_request_metadata(
         if mode is not None and explicit_mode_provided:
             new_mode = deprecate_mode(mode)
             old_mode = metadata.get("mode")
-            if new_mode != old_mode:
-                logger.info(
-                    "session_metadata 显式更新 mode: session=%s '%s' -> '%s' "
-                    "(raw=%r)",
-                    session_id, old_mode, new_mode, mode,
+            if not _request_mode_keeps_committed_route(metadata, new_mode):
+                # mode_revision guards only queued snapshots; a fresh request
+                # value would otherwise undo a committed mode.set.
+                logger.warning(
+                    "session_metadata 保留 mode.set 已提交的路由，忽略请求 mode: "
+                    "session=%s stored=%r requested=%r",
+                    session_id, old_mode, new_mode,
                 )
-            metadata["mode"] = new_mode
+            else:
+                if new_mode != old_mode:
+                    logger.info(
+                        "session_metadata 显式更新 mode: session=%s '%s' -> '%s' "
+                        "(raw=%r)",
+                        session_id, old_mode, new_mode, mode,
+                    )
+                metadata["mode"] = new_mode
         # channel_id：首次锁定——仅当磁盘值为空时写入，后续不覆盖
         # （与 project_dir/project_id/cron_id/user_id/work_mode 一致语义）
         if channel_id and not (
@@ -1696,10 +2041,9 @@ def sync_session_request_metadata(
             and metadata.get("channel_id", "").strip()
         ):
             metadata["channel_id"] = channel_id
-        # user_id：首次锁定，已锁定则忽略请求值（与 project_id/cron_id 一致不可改）。
-        # 由 envelope.user_id 透传，供 gateway 列表接口按用户隔离会话历史。
-        if user_id and not (isinstance(metadata.get("user_id"), str) and metadata.get("user_id", "").strip()):
-            metadata["user_id"] = user_id
+        # user_id：只在创建时记录（见上方新建分支），已有会话不再由请求补写。
+        # 归属者为空即匿名用户；若在此补写，任意已识别用户发一条消息就能
+        # 成为无归属会话的归属者，绕过 mode.set 的归属校验。
         # last_message_at：仅 chat 轮次刷新。语义为「agent 最后输出时间」，
         # 只读 RPC 无 agent 输出，不应刷新——否则只读查询会把历史会话的排序时间
         # 刷新成「现在」，导致旧会话被置顶。
@@ -1899,6 +2243,42 @@ def get_session_equipment(
     }
 
 
+class SessionPinRejection(RuntimeError):
+    """置顶被拒绝：该会话置顶后将落入侧边栏可见性盲区。
+
+    置顶区准入（``load_pinned_sessions``）只接纳 ``web`` 渠道会话与带 job
+    身份（``cron_id`` 非空或目录名嵌 job id）的 cron 执行会话；cron 分组
+    与项目普通列表均排除 pinned。不满足准入的会话置顶后三个列表无一可见，
+    用户在 UI 上无法再触达该会话取消置顶。置顶前直接拒绝，``code`` 供
+    handler 映射为 FORBIDDEN 错误码。
+    """
+
+    code = "FORBIDDEN"
+
+
+def pinned_session_admitted(session_id: str, meta: dict[str, Any]) -> bool:
+    """Whether the pinned area would list this session once pinned.
+
+    Single source of truth for the sidebar visibility contract, shared in both
+    directions: ``load_pinned_sessions`` admits by this predicate and
+    ``set_session_pinned`` rejects on its negation, so the two can never
+    disagree (a disagreement reopens the black hole where a pinned session
+    appears in no sidebar list).
+
+    The admission set mirrors what the sidebar can actually show: ``web``
+    channel sessions (the project list), plus any session carrying a cron job
+    identity (``cron_session_has_job_identity``) — the cron group lists those
+    by ``cron_id`` or job-shaped directory name regardless of ``channel_id``,
+    so a blank/missing channel value on a cron-named session must not flip its
+    visibility (``channel_id or ""`` write paths can legitimately leave it
+    empty on disk). Everything else (blank/TUI sessions without job identity)
+    is invisible in every list once pinned and must be rejected at pin time.
+    """
+    if str(meta.get("channel_id") or "").strip() == "web":
+        return True
+    return cron_session_has_job_identity(session_id, meta.get("cron_id"))
+
+
 # 会话级 pin 重编号全局序列化锁:保障「设置目标 → 收集所有置顶 → 重编号 → 写回」全过程原子性。
 # Gateway 为会话级 pin 的唯一写入方(仅经 Web 本地 handler 处理,不转发 AgentServer)。
 _SESSION_PIN_LOCK = threading.Lock()
@@ -1927,6 +2307,12 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
     Returns:
         ``(操作后的 pinned, 操作后的 pin_order)``;会话不存在(metadata 缺失)时返回 ``None``。
         取消置顶时 ``pin_order`` 恒为 0。
+
+    Raises:
+        SessionPinRejection: 置顶(``pinned=True``)一个置顶区不会接纳的会话
+        (``pinned_session_admitted`` 为 False:非 ``web`` 渠道且不带 cron job
+        身份,含 ``channel_id`` 落空的执行会话)。这类会话置顶后三个侧边栏
+        列表均不可见(见类 docstring);取消置顶不受影响。
     """
     started = time.perf_counter()
     lock_ms = read_ms = scan_ms = write_ms = 0.0
@@ -1943,6 +2329,15 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
                 return None
 
             current_order = int(meta.get("pin_order", 0))
+            if pinned and not pinned_session_admitted(session_id, meta):
+                # Pin would drop this session into the sidebar visibility
+                # black hole (pinned area rejects it, cron group and project
+                # list exclude pinned). Refuse before any write.
+                outcome = "rejected_cron_without_identity"
+                raise SessionPinRejection(
+                    "cron execution session without cron_id cannot be pinned: "
+                    "it would disappear from every sidebar list"
+                )
             if bool(meta.get("pinned")) == pinned and (
                 current_order > 0 if pinned else current_order == 0
             ):
@@ -2385,7 +2780,9 @@ def get_all_sessions_metadata(
         archived = lc.session_paths(session_id)[1].exists()
         if archived:
             continue
-        metadata = _read_metadata(session_id, lifecycle_state=state, archived=False)
+        metadata, metadata_read_failed = _read_metadata_with_status(
+            session_id, lifecycle_state=state, archived=False
+        )
 
         if not metadata:
             # 没有 metadata.json 的旧会话: 只构造最小信息,不读取 history.json
@@ -2414,6 +2811,17 @@ def get_all_sessions_metadata(
                 id_to_work_mode=id_to_work_mode,
                 enable_writeback=False,
             )
+            # 文件存在但读取失败/损坏（半写窗口、磁盘满等）不能静默伪装成合法
+            # 空会话：team_name/work_mode 等身份字段已丢失，打上标记让消费方
+            # 可以诚实呈现，而不是当作正常旧会话误导用户。判定依据读取侧的
+            # 显式失败状态而非文件存在性反推：合法空对象 `{}` 与一次性 OSError
+            # 语义不同，前者不标损坏（详见 _read_metadata_with_status）。
+            if metadata_read_failed:
+                metadata["metadata_corrupted"] = True
+                logger.warning(
+                    "metadata.json exists but unreadable, listing with corrupted marker (session_id=%s)",
+                    session_id,
+                )
         else:
             # 低优先级迁移去重入队；队列满时留待下次扫描，不同步写盘。
             metadata = _apply_metadata_defaults_with_inference(

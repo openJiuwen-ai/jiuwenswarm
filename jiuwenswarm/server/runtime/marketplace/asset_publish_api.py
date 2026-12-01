@@ -16,10 +16,10 @@ import yaml
 
 from openjiuwen.core.extension.versions import parse_version
 
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_app_market_dir
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
-from jiuwenswarm.extensions.app_market.app_market.storage import APP_MARKET_DIRNAME, MarketStorage
+from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
 
 from .asset_package_builder import PackageBuildError
 from .asset_publish_adapters import PublishValidationError
@@ -117,15 +117,29 @@ def resolve_local_asset(kind: str, local_id: str):
         ]
         if not candidates:
             raise PublishAPIError("RESOURCE_NOT_FOUND")
-        record = ExtensionInstallState.for_install_dir(root).get(local_id)
+        state = ExtensionInstallState.for_install_dir(root)
+        record = state.get(local_id)
+        preferred = (
+            record.version if record is not None else _active_bundle_version(state, local_id)
+        )
         chosen = next(
-            (path for path in candidates if record is not None and path.name == record.version),
+            (path for path in candidates if preferred and path.name == preferred),
             None,
         ) or max(candidates, key=_version_key)
         if not chosen.resolve().is_relative_to(root.resolve()):
             raise PublishAPIError("RESOURCE_NOT_FOUND")
         return chosen
     raise PublishAPIError("INVALID_KIND")
+
+
+def _active_bundle_version(state, bundle_id: str) -> str:
+    """Prefer the loaded bundle version; fall back to the newest installed one."""
+
+    records = [record for record in state.bundles() if record.bundle_id == bundle_id]
+    if not records:
+        return ""
+    active = next((record for record in records if record.active), None)
+    return (active or records[0]).version
 
 
 def _version_key(path: Path) -> tuple[int, int, int, str]:
@@ -139,7 +153,7 @@ def _version_key(path: Path) -> tuple[int, int, int, str]:
 def _resolve_local_app(local_id: str, owner_id: str) -> AppManifest:
     if not owner_id and is_enterprise():
         raise PublishAPIError("RESOURCE_NOT_FOUND")
-    storage = MarketStorage(str(get_user_workspace_dir() / APP_MARKET_DIRNAME))
+    storage = MarketStorage(str(get_app_market_dir()))
     manifest = storage.load_manifest(local_id)
     if (
         manifest is None
@@ -177,7 +191,6 @@ def _app_defaults(app: AppManifest) -> dict:
         "description": get_app_description(app),
         "tags": [],
         "visibility": "public",
-        "requires_project": app.requires_project,
     }
 
 
@@ -467,13 +480,20 @@ class AssetPublishAPI:
                     "dependency_sources",
                 }
                 if kind == "app":
+                    # Accept the flag sent by older publishers. The package always requires a project.
                     allowed_fields.add("requires_project")
                 if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
+                version = metadata.get("version", "")
+                if isinstance(source, AppManifest):
+                    # An app is published under the locally registered version.
+                    # The entry page declaration is aligned to it while packaging,
+                    # so the form value cannot change the distributed version.
+                    version = source.version
                 identity = PublishIdentity(
                     kind,
                     metadata.get("asset_name", ""),
-                    metadata.get("version", ""),
+                    version,
                     params.get("target_asset_id") or None,
                 )
                 force = params.get("force", False)
@@ -491,7 +511,6 @@ class AssetPublishAPI:
                 }
                 package_metadata["force"] = force
                 if isinstance(source, AppManifest):
-                    package_metadata.setdefault("requires_project", source.requires_project)
                     package_metadata["app_entry"] = source.page_entry_path or "index.html"
                     package_metadata["app_permissions"] = source.permissions
                     prepared = await self.service.prepare_snapshot(

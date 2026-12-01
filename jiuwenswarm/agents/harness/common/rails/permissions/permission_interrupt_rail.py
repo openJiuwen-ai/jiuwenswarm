@@ -34,6 +34,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
 from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import (
     NativePathGuardProjection, current_native_path_access,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions import (
+    PathGuardExemptions, SkillRootsProvider,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import shell_path_digest
 from jiuwenswarm.common.utils import logger
 
 ExactPermissionPersistCallback = Callable[..., bool]
@@ -97,13 +101,28 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 return outcome
             self._host.permission_scene_hook = preserve_confirmation
 
+    def set_skill_read_roots(self, skill_roots: SkillRootsProvider | None) -> None:
+        """Let the path guard skip its question for reads under the folders ``skill_roots`` returns."""
+        self._skill_read_roots = skill_roots
+        self._project_native_path_guard()
+
     def _project_native_path_guard(self) -> None:
-        if getattr(self, "_exact_persist_callback", None) is None:
-            return
         # SDK exposes no guard injection API; preserve its checker on each rebuild.
         checker = self._engine._file_guard  # pylint: disable=protected-access
-        if checker is not None and not isinstance(checker, NativePathGuardProjection):
-            self._engine._file_guard = NativePathGuardProjection(checker)  # pylint: disable=protected-access
+        if checker is None:
+            return
+        projected = isinstance(checker, NativePathGuardProjection)
+        inner = checker.checker if projected else checker
+        if not isinstance(inner, PathGuardExemptions):
+            inner = PathGuardExemptions(inner)
+        inner.set_skill_roots(getattr(self, "_skill_read_roots", None))
+        if projected:
+            checker.checker = inner
+        elif getattr(self, "_exact_persist_callback", None) is not None:
+            checker = NativePathGuardProjection(inner)
+        else:
+            checker = inner
+        self._engine._file_guard = checker  # pylint: disable=protected-access
 
     def _sync_engine_workspace_root(self) -> None:
         """Refresh file_guard workspace when the host resolver changes."""
@@ -237,6 +256,9 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 name, args, permissions,
             ),
         }
+        shell_digest = shell_path_digest(name, args)
+        if shell_digest is not None:
+            request.metadata["permission_shell_path_sha256"] = shell_digest
         request.auto_confirm_key = ""
 
     def _invoke_permissions_hook(
@@ -290,9 +312,13 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 return outcome if outcome is not None and outcome[0] == "reject" else None
             self._host.permission_scene_hook = preserve_scene_rejection
         try:
-            return await self._resolve_interrupt_with_run_policy(
+            decision = await self._resolve_interrupt_with_run_policy(
                 ctx, tool_call, user_input, auto_confirm_config
             )
+            from jiuwenswarm.runtime.client_tools import supports_host_approval
+            if not supports_host_approval(ctx, self) and getattr(decision, "request", None) is not None:
+                return self.reject(tool_result="[PERMISSION_DENIED] This channel has no human approval interface.")
+            return decision
         finally:
             RUN_PERMISSIONS.reset(run_token)
             if original_hook is not None:
@@ -333,6 +359,11 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 metadata = getattr(request, "metadata", {}) or {}
                 args = self.parse_tool_args(tool_call)
                 if metadata.get("permission_arguments_sha256") != self._approval_arguments_digest(args):
+                    self._remove_exact_auto_confirm(ctx, tool_call)
+                    return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
+                expected_shell = metadata.get("permission_shell_path_sha256")
+                name = self._normalize_tool_name(tool_call.name)
+                if expected_shell is not None and expected_shell != shell_path_digest(name, args):
                     self._remove_exact_auto_confirm(ctx, tool_call)
                     return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
                 attempt.accesses = tuple(tuple(item) for item in metadata.get("permission_ask_accesses", ()))

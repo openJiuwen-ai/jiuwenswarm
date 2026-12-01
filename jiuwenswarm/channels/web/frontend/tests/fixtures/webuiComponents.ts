@@ -24,9 +24,12 @@ export { createMockTransport } from '../../src/features/webui/transport/index.ts
 export { WebUIHost } from '../../src/features/webui/react/WebUIHost.tsx';
 export { WebUIEntryHost } from '../../src/features/webui/react/WebUIEntryHost.tsx';
 export { WebUIBackgroundHost } from '../../src/features/webui/react/WebUIBackgroundHost.tsx';
-export { WebUIAppearanceHost } from '../../src/features/webui/react/WebUIAppearanceHost.tsx';
+export { setFavicon, WebUIAppearanceHost } from '../../src/features/webui/react/WebUIAppearanceHost.tsx';
 export * as appearanceModule from '../../src/features/webui/appearance/index.ts';
 export * as splashModule from '../../src/features/webui/splash/index.ts';
+export * as brandModule from '../../src/features/webui/react/appearanceBrand.tsx';
+export { WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION } from '../../src/components/ChatPanel/WelcomeBrand.tsx';
+export { SidebarBrandLogo } from '../../src/components/SessionSidebar/SidebarBrandLogo.tsx';
 export { WebUISplashGate } from '../../src/features/webui/react/WebUISplashGate.tsx';
 export { MediaSurfacePolicyContext } from '../../src/features/webui/renderer/adapters/webuiMediaSurface/hostPolicy.ts';
 export { WebUIProvider } from '../../src/features/webui/react/WebUIProvider.tsx';
@@ -43,7 +46,31 @@ export { readSettingsCatalog } from '../../src/features/settings/registry/usePlu
 export { readPreference, writePreference } from '../../src/features/webui/client/preferences.ts';
 export { usePluginSettings } from '../../src/features/settings/registry/usePluginSettings.tsx';
 export { SettingsServicesProvider } from '../../src/features/settings/services/SettingsServicesProvider.tsx';
-export { panelNavigation, requestPanelOpen } from '../../src/features/webui/client/panelNavigation.ts';
+export {
+  clearPanelNavigationSession,
+  panelNavigation,
+  requestHostPanelOpen,
+  requestPanelOpen,
+} from '../../src/features/webui/client/panelNavigation.ts';
+export {
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  getSessionHostPanelSignals,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  resetHostPanelSignals,
+} from '../../src/features/webui/client/hostPanelSignals.ts';
 export { useWebUIPanels } from '../../src/features/webui/react/useWebUIPanels.tsx';
+export { useWebUIPluginPanelTabs } from '../../src/features/webui/react/useWebUIPluginPanelTabs.tsx';
+export {
+  clearConversationPluginPanelTabs,
+  createWebUIPluginPanelTabsStore,
+  getWebUIPluginPanelTabsStore,
+  setConversationPanelExpanded,
+} from '../../src/features/webui/react/pluginPanelTabsStore.ts';
+export { chooseWebUIPluginPanel } from '../../src/features/webui/react/pluginPanelTabs.ts';
 export * as transfersModule from '../../src/features/webui/transfers/index.ts';
 export { WebUIUploadContext } from '../../src/features/webui/renderer/adapters/webuiFileImport/uploadContext.ts';

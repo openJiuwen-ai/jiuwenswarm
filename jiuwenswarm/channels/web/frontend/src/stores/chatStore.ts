@@ -1,3 +1,4 @@
+import { withArtifactReferences } from '../features/humanMemberDeliveries';
 /**
  * 聊天状态管理（多 session 版本）
  *
@@ -213,6 +214,8 @@ export interface ChatRuntime {
   isProcessing: boolean;
   foregroundIsProcessing: boolean;
   turnRevision: number;
+  /** Counts non-replayed idle updates, including those arriving after a segment final. */
+  processingEndRevision: number;
   organizationIsProcessing: boolean;
   activeExecutionId: string | null;
   executionError: string | null;
@@ -226,6 +229,13 @@ export interface ChatRuntime {
   pausedTask: string | null;
   interruptResult: InterruptResultPayload | null;
   switchingMode: boolean;
+  /**
+   * An in-place `mode.set` for this Session is waiting for its outcome. Prompts
+   * wait in `taskQueue` and nothing leaves the queue until it settles, so a
+   * prompt cannot reach the server before the switch the user made first.
+   * Only the commit that set it clears it; runtime resets keep it.
+   */
+  modeSwitchPending: boolean;
   isNewSession: boolean;
   currentStreamContent: string;
   currentStreamId: string | null;
@@ -294,6 +304,7 @@ function createEmptyRuntime(): ChatRuntime {
     isProcessing: false,
     foregroundIsProcessing: false,
     turnRevision: 0,
+    processingEndRevision: 0,
     organizationIsProcessing: false,
     activeExecutionId: null,
     executionError: null,
@@ -307,6 +318,7 @@ function createEmptyRuntime(): ChatRuntime {
     interruptResult: null,
     interruptSettledEpoch: null,
     switchingMode: false,
+    modeSwitchPending: false,
     isNewSession: false,
     currentStreamContent: '',
     currentStreamId: null,
@@ -353,7 +365,8 @@ function assignMessageRenderKeys(
 ): { messages: Message[]; messageRenderKeySeq: number } {
   let messageRenderKeySeq = runtime.messageRenderKeySeq;
   return {
-    messages: messages.map((message) => {
+    messages: messages.map((rawMessage) => {
+      const message = withArtifactReferences(rawMessage);
       if (message.renderKey) {
         return message;
       }
@@ -428,7 +441,11 @@ interface ChatState {
   bumpThinkingAnchor: (sessionId: string) => void;
   setExecutionError: (sessionId: string, error: string | null) => void;
   setAgentGroupUnavailable: (sessionId: string, unavailable: boolean) => void;
-  setProcessing: (sessionId: string, status: boolean, options?: { newTurn?: boolean }) => void;
+  setProcessing: (
+    sessionId: string,
+    status: boolean,
+    options?: { newTurn?: boolean; fromLiveStatus?: boolean },
+  ) => void;
   setOrganizationProcessing: (sessionId: string, status: boolean) => void;
   setActiveExecutionId: (sessionId: string, executionId: string) => void;
   setThinking: (sessionId: string, status: boolean) => void;
@@ -455,6 +472,7 @@ interface ChatState {
    */
   settleLifecycleStoppedSession: (sessionId: string) => void;
   setSwitchingMode: (sessionId: string, switching: boolean) => void;
+  setModeSwitchPending: (sessionId: string, pending: boolean) => void;
   setNewSession: (sessionId: string, isNew: boolean) => void;
   addToolCall: (
     sessionId: string,
@@ -730,7 +748,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             messages: runtime.messages.map((msg) =>
-              msg.id === id ? { ...msg, ...updates } : msg
+              msg.id === id ? withArtifactReferences({ ...msg, ...updates }) : msg
             ),
           },
         },
@@ -1142,6 +1160,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           [sessionId]: {
             ...runtime,
             foregroundIsProcessing: status,
+            processingEndRevision: runtime.processingEndRevision + (!status && options?.fromLiveStatus ? 1 : 0),
             ...(status && (turnStart || options?.newTurn) ? { turnRevision: runtime.turnRevision + 1 } : {}),
             isProcessing: status || runtime.organizationIsProcessing,
             ...(!status ? {
@@ -1289,6 +1308,21 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, queuePaused: paused },
+        },
+      };
+    });
+  },
+
+  setModeSwitchPending: (sessionId, pending) => {
+    set((state) => {
+      const existing = state.runtimes[sessionId];
+      if (existing ? existing.modeSwitchPending === pending : !pending) return state;
+      // A pending switch is recorded even before the Session's runtime exists.
+      const runtime = existing ?? createEmptyRuntime();
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, modeSwitchPending: pending },
         },
       };
     });
@@ -2051,6 +2085,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         !runtime ||
         runtime.isProcessing ||
         runtime.isPaused ||
+        runtime.modeSwitchPending ||
         runtime.pendingQuestions.length ||
         runtime.taskQueue.some((task) => task.status === 'sending')
       )
@@ -2082,6 +2117,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         runtime.isPaused ||
         runtime.isLoadingHistory ||
         runtime.switchingMode ||
+        runtime.modeSwitchPending ||
         runtime.pendingQuestions.length
       )
         return state;

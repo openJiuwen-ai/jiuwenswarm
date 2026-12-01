@@ -15,6 +15,16 @@ export type { WebUIEntryHostProps } from './react/WebUIEntryHost.tsx';
 export { WebUIBackgroundHost } from './react/WebUIBackgroundHost.tsx';
 export type { WebUIBackgroundHostProps } from './react/WebUIBackgroundHost.tsx';
 export { WebUIAppearanceHost } from './react/WebUIAppearanceHost.tsx';
+export {
+  DEFAULT_BRAND_LOGO,
+  DEFAULT_BRAND_NAME,
+  useAppearancePart,
+  useBrandIdentity,
+  useBrandImage,
+} from './react/appearanceBrand.tsx';
+export { localizedText, welcomeSuffix } from './appearance/appearance.ts';
+export { parseColor, readableHighlight } from './appearance/derive.ts';
+export type { WebUIHighlightScope, WebUIIdentity, WebUIMascot, WebUIWelcome } from './appearance/appearance.ts';
 export { WebUISplashGate } from './react/WebUISplashGate.tsx';
 export type { WebUISplashGateProps } from './react/WebUISplashGate.tsx';
 export type { WebUIAppearanceHostProps } from './react/WebUIAppearanceHost.tsx';
@@ -24,7 +34,7 @@ export { WebUISlotProvider } from './react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx';
 export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
 export { useWebUIPanels } from './react/useWebUIPanels.tsx';
-export type { WebUIPanelEntry } from './react/useWebUIPanels.tsx';
+export type { WebUIPanelEntry, WebUIPanelOpenTarget } from './react/useWebUIPanels.tsx';
 export { useWebUIPluginPanelTabs } from './react/useWebUIPluginPanelTabs.tsx';
 export type {
   UseWebUIPluginPanelTabsOptions,
@@ -54,5 +64,26 @@ export type {
   WebUINormalizedTarget,
 } from './contracts/index.ts';
 export type { WebUICatalog, WebUIComponentRule, WebUIPropRule, WebUISlotRule } from './catalog/index.ts';
-export { browserClientCapabilities, createClientCapabilityHost } from './client/index.ts';
-export type { ClientDeclarationSnapshot, RequestBinding } from './client/index.ts';
+export {
+  browserClientCapabilities,
+  clearPanelNavigationSession,
+  createClientCapabilityHost,
+  emitFileSignal,
+  emitHostPanelSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  requestHostPanelOpen,
+  resetHostPanelSignals,
+} from './client/index.ts';
+export type {
+  ClientDeclarationSnapshot,
+  HostPanelOpenTarget,
+  HostPanelSignalEvent,
+  HostPanelSignalInput,
+  PanelOpenRequest,
+  RequestBinding,
+} from './client/index.ts';

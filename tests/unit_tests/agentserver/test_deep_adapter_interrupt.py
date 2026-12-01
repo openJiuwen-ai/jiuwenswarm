@@ -1451,6 +1451,7 @@ def test_reset_runtime_cron_context_resets_shell_session(
         "_CRON_TOOL_BOUND",
         "_CRON_TOOL_MODE",
         "_CRON_TOOL_METADATA",
+        "_CRON_TOOL_HAS_PERSISTED_ID",
         "_CRON_TOOL_SESSION_ID",
         "_CRON_TOOL_CHANNEL_ID",
         "_CRON_TOOL_USER_ID",
@@ -1465,6 +1466,7 @@ def test_reset_runtime_cron_context_resets_shell_session(
         interface_deep._RuntimeCronContextTokens(
             channel=MagicMock(),
             session=MagicMock(),
+            has_persisted_id=MagicMock(),
             metadata=MagicMock(),
             mode=MagicMock(),
             bound=MagicMock(),

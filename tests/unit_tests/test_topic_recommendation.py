@@ -131,6 +131,7 @@ def test_recommendation_switches_reload_ui_only():
 
 import asyncio
 import json
+import threading
 
 import pytest
 import yaml
@@ -361,6 +362,61 @@ def _topic_service(tmp_path, *, enabled: bool = False, now: float = 2.0) -> Topi
                                                   context_window_tokens=131072),
         enabled=enabled, now=lambda: now,
     )
+
+
+@pytest.mark.asyncio
+async def test_preparation_reads_the_store_off_the_worker_loop(tmp_path, monkeypatch):
+    """The prepare gate decodes the profile snapshot and the newest manifests.
+
+    Both are SQLite reads that can wait behind a writer, so they belong on the
+    executor rather than on the Runtime Worker's event loop.
+    """
+
+    from jiuwenswarm.agents.harness.common.recommendation import topic_service as service_module
+    from jiuwenswarm.agents.harness.common.recommendation.topic_history import (
+        load_latest_history_state,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_model import ArkBackgroundConfig
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import GLOBAL_NEW_CHAT_SCOPE
+
+    loop_thread = threading.get_ident()
+    reads: list[int] = []
+
+    class _RecordingStore(TopicStarterStore):
+        def query_events(self, *args, **kwargs):
+            reads.append(threading.get_ident())
+            return super().query_events(*args, **kwargs)
+
+    def recording_loader(store):
+        reads.append(threading.get_ident())
+        return load_latest_history_state(store)
+
+    async def prepare_state(_config):
+        return "no_eligible_history"
+
+    service = TopicService(
+        _RecordingStore(tmp_path / "recommendation-loop-thread.db"),
+        generate=None,
+        search_provider_id="test",
+        prepare_state=prepare_state,
+        config_loader=lambda: ArkBackgroundConfig(
+            api_key="test", model="test", context_window_tokens=131072,
+        ),
+        enabled=True,
+        now=lambda: 2.0,
+    )
+    monkeypatch.setattr(service_module, "load_latest_history_state", recording_loader)
+    try:
+        await service.schedule_successor(
+            context_scope=GLOBAL_NEW_CHAT_SCOPE,
+            project_id=None,
+            visit_id="visit-loop-thread",
+        )
+    finally:
+        await service.shutdown()
+
+    assert reads
+    assert loop_thread not in reads
 
 
 @pytest.mark.asyncio
@@ -1294,6 +1350,7 @@ def test_outcome_signal_rejects_not_interested() -> None:
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -1313,6 +1370,7 @@ from agent_gateway.channel_manager.web.web_connect import (  # pylint: disable=w
     WebChannelConfig,
 )
 
+
 from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
     TopicStarterStore,
 )
@@ -1327,6 +1385,18 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
 from jiuwenswarm.agents.harness.common.recommendation.topic_service import (
     TopicService,
 )
+
+
+@pytest.fixture
+async def recommendation_web_channel(enabled_recommendation_consent: None) -> AsyncIterator[WebChannel]:
+    """Close the channel and its lazy extension runtime after each test."""
+    channel = WebChannel(WebChannelConfig(enabled=True), RobotMessageRouter())
+    channel.on_message(lambda _msg: False)
+    try:
+        yield channel
+    finally:
+        await channel.stop()
+
 
 CHANNEL_NOW = 1_700_000_000.0
 CHANNEL_REQUEST_IDS = (
@@ -1618,7 +1688,7 @@ def _ui_event(
 def _register_panel(channel, *, service, store, queue) -> None:
     """Register the panel methods against an AgentServer that owns the stub pipeline."""
     from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
-    from jiuwenswarm.common.e2a.gateway_normalize import e2a_response_to_agent_response
+    from e2a.gateway_normalize import e2a_response_to_agent_response
     from e2a.models import E2AResponse
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.runtime.recommendation_host import RecommendationHost
@@ -1657,17 +1727,14 @@ def _register_panel(channel, *, service, store, queue) -> None:
 @pytest.mark.asyncio
 async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
     tmp_path: Any,
-    enabled_recommendation_consent,
+    recommendation_web_channel,
 ) -> None:
     store = TopicStarterStore(tmp_path / "wiring.sqlite3")
     _install_manifest_and_card(store)
     service = _TopicServiceStub(store)
     queue = NewPageOutcomeQueue()
     assert queue.attach_sink(TopicStarterStoreOutcomeSink(store)) == []
-    channel = WebChannel(
-        WebChannelConfig(enabled=True), RobotMessageRouter()
-    )
-    channel.on_message(lambda _msg: False)
+    channel = recommendation_web_channel
     _register_panel(channel, service=service, store=store, queue=queue)
     ws = _OpenWebSocket("/ws?user_id=alice&session_id=visit-session")
     connection = asyncio.create_task(channel.handle_connection(ws, path=ws.path))
@@ -1786,7 +1853,7 @@ async def test_webchannel_scopes_exposure_and_server_derived_outcomes(
 
 @pytest.mark.asyncio
 async def test_webchannel_rebuilds_product_lane_when_free_search_is_off(
-    enabled_recommendation_consent,
+    recommendation_web_channel,
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -1794,10 +1861,7 @@ async def test_webchannel_rebuilds_product_lane_when_free_search_is_off(
 
     monkeypatch.setenv("FREE_SEARCH_DDG_ENABLED", "false")
     monkeypatch.setenv("FREE_SEARCH_BING_ENABLED", "false")
-    channel = WebChannel(
-        WebChannelConfig(enabled=True), RobotMessageRouter()
-    )
-    channel.on_message(lambda _msg: False)
+    channel = recommendation_web_channel
     store = TopicStarterStore(tmp_path / "webchannel-free-search-off.db")
     # Simulate a prior build that left the product lane empty; ensure_services
     # must recreate it even while both free-search engines are off.
@@ -1852,7 +1916,7 @@ def _save_profile_with_dismissals(store: TopicStarterStore, times: tuple[float, 
 @pytest.mark.asyncio
 async def test_not_interested_event_is_rejected_without_refill(
     tmp_path: Any,
-    enabled_recommendation_consent,
+    recommendation_web_channel,
 ) -> None:
     store = TopicStarterStore(tmp_path / "dismiss.sqlite3")
     _install_manifest_and_card(store)
@@ -1860,8 +1924,7 @@ async def test_not_interested_event_is_rejected_without_refill(
     service = _TopicServiceStub(store)
     queue = NewPageOutcomeQueue()
     assert queue.attach_sink(TopicStarterStoreOutcomeSink(store)) == []
-    channel = WebChannel(WebChannelConfig(enabled=True), RobotMessageRouter())
-    channel.on_message(lambda _msg: False)
+    channel = recommendation_web_channel
     _register_panel(channel, service=service, store=store, queue=queue)
     ws = _OpenWebSocket("/ws?user_id=alice&session_id=visit-session")
     connection = asyncio.create_task(channel.handle_connection(ws, path=ws.path))
@@ -2763,12 +2826,20 @@ def test_language_change_invalidates_pool_identity():
 
 def test_recommendation_language_normalizes_preferred_language(monkeypatch):
     from jiuwenswarm.agents.harness.common.recommendation import topic_controls
+    from jiuwenswarm.common.i18n import normalize_preferred_language
+    from jiuwenswarm.enterprise.config import preferred_language as pref
 
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: False,
+    )
     for raw, expected in (
-        ("en", "en"), ("EN", "en"), ("zh", "zh"), ("fr", "zh"), (None, "zh"),
+        ("en", "en"), ("EN", "en"), ("zh", "zh"), ("fr", "en"), (None, "en"),
     ):
         monkeypatch.setattr(
-            topic_controls, "get_config", lambda _raw=raw: {"preferred_language": _raw},
+            pref,
+            "_yaml_or_en",
+            lambda _raw=raw: normalize_preferred_language(_raw),
         )
         topic_controls.clear_recommendation_language_cache()
         assert topic_controls.recommendation_language() == expected
@@ -4426,6 +4497,106 @@ async def test_v6_ark_stage_invoker_caps_parallel_provider_calls() -> None:
     assert inflight == 0
 
 
+def test_candidate_interest_slots_keep_only_the_best_ranked() -> None:
+    """The tail beyond the best-ranked interests only costs a pairwise score."""
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        _MAX_INTEREST_CANDIDATES,
+        _top_ranked_interests,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_retrieval import (
+        RankedStarterInterest,
+    )
+
+    interests = [
+        RankedStarterInterest(
+            interest_summary_id=f"interest-{rank}",
+            interest_summary=f"summary {rank}",
+            rank=rank,
+        )
+        for rank in (3, 1, 5, 2, 4, 7, 6, 9, 8)
+    ]
+
+    kept = _top_ranked_interests(interests)
+
+    assert len(kept) == _MAX_INTEREST_CANDIDATES
+    # The highest ranks survive and the released order is preserved.
+    assert [item.rank for item in kept] == [3, 1, 5, 2, 4, 6]
+    assert _top_ranked_interests(interests[:3]) == interests[:3]
+
+
+@pytest.mark.asyncio
+async def test_diversity_batches_carry_only_the_candidates_they_score() -> None:
+    """A pair batch re-sent the whole candidate list; only its pairs decide it."""
+
+    from jiuwenswarm.agents.harness.common.recommendation.topic_pipeline import (
+        _invoke_batched_diversity_proxy,
+    )
+
+    candidates = [
+        {"candidate_id": f"candidate-{index}", "title": f"title {index}"}
+        for index in range(12)
+    ]
+    sent: list[dict[str, Any]] = []
+
+    async def invoke_stage(_stage: str, _prompt: str, payload: str) -> Any:
+        request = json.loads(payload)
+        sent.append(request)
+        return {
+            "pairwise_scores": [
+                {
+                    "left_candidate_id": pair["left_candidate_id"],
+                    "right_candidate_id": pair["right_candidate_id"],
+                    "reason": "different explanations",
+                    "compatible": True,
+                    "diversity_score_nullable": 0.5,
+                }
+                for pair in request["requested_pairs"]
+            ],
+            "marginal_scores": [
+                {
+                    "candidate_id": candidate_id,
+                    "marginal_diversity_nullable": 0.5,
+                }
+                for candidate_id in request["requested_marginal_candidate_ids"]
+            ],
+        }
+
+    result = await _invoke_batched_diversity_proxy(
+        {"input_snapshot_id": "snapshot", "request_id": "r", "candidates": candidates},
+        invoke_stage=invoke_stage,
+    )
+
+    assert len(sent) > 1
+    assert len(result["pairwise_scores"]) == len(candidates) * (len(candidates) - 1) // 2
+    for request in sent:
+        involved = set(request["requested_marginal_candidate_ids"])
+        for pair in request["requested_pairs"]:
+            involved.add(pair["left_candidate_id"])
+            involved.add(pair["right_candidate_id"])
+        assert {item["candidate_id"] for item in request["candidates"]} == involved
+    # A pair-only batch leaves the candidates it never asked about out entirely.
+    assert any(len(request["candidates"]) < len(candidates) for request in sent)
+
+
+def test_global_pool_target_leaves_five_ordinary_slots_beside_the_news_card() -> None:
+    from jiuwenswarm.agents.harness.common.recommendation.topic_selection import (
+        GLOBAL_POOL_TARGET_SIZE,
+        ListSearchConstraints,
+    )
+    from jiuwenswarm.agents.harness.common.recommendation.topic_product import (
+        GLOBAL_NEW_CHAT_SCOPE,
+    )
+
+    assert GLOBAL_POOL_TARGET_SIZE == 6
+    assert ListSearchConstraints(
+        context_scope=GLOBAL_NEW_CHAT_SCOPE, leading_cards=1,
+    ).target_size == 5
+    assert ListSearchConstraints(
+        context_scope=GLOBAL_NEW_CHAT_SCOPE,
+    ).target_size == 6
+
+
 @pytest.mark.asyncio
 async def test_recommendation_retries_when_model_rejects_disabled_thinking() -> None:
     from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
@@ -4720,7 +4891,7 @@ async def test_recommendation_host_stop_failure_does_not_escape() -> None:
 
 @pytest.mark.asyncio
 async def test_rebind_reports_success_when_recommendation_hook_fails(monkeypatch) -> None:
-    from jiuwenswarm.common.e2a.gateway_normalize import e2a_response_to_agent_response
+    from e2a.gateway_normalize import e2a_response_to_agent_response
     from e2a.models import E2AResponse
     from jiuwenswarm.common.schema.agent import AgentRequest
     from jiuwenswarm.common.schema.message import ReqMethod
@@ -4746,7 +4917,7 @@ async def test_rebind_reports_success_when_recommendation_hook_fails(monkeypatch
             raise RuntimeError("sqlite locked")
 
     monkeypatch.setattr(
-        "jiuwenswarm.server.agent_ws_server.get_session_metadata",
+        "jiuwenswarm.server.management.sessions.get_session_metadata",
         metadata,
     )
     monkeypatch.setattr(

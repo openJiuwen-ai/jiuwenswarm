@@ -4,6 +4,8 @@
  * 工具面板，显示 Todo 列表和状态信息
  */
 
+import { MemberExecutionStatus } from '../teamArea/MemberExecutionStatus';
+import { shouldPresentTeamMemberIdle } from '../../features/teamConnectionPresentation';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useTranslation } from 'react-i18next';
 import { conversationKey, useChatStore, useSessionStore, useTodoStore } from '../../stores';
@@ -49,6 +51,7 @@ import type { CodeReviewTarget } from '../../features/code-mode/types';
 import { useCodeGitDiffWatch } from '../../features/code-mode/useCodeGitDiffWatch';
 import { type SingleAgentToolTab } from '../../features/singleAgentPanelState';
 import { useBrowserAgentActivity } from '../../features/browserAgentActivity';
+import { resolveSubagentDisplayName } from '../../features/subagent/subagentNormalizer';
 import { useDesktopBrowserHeadless } from '../../features/desktopBrowserDisplay';
 import { closeDesktopBrowserTab, openFileInDesktopBrowser, useDesktopBrowserTabFlags } from '../../features/desktopBrowserFile';
 import { SubagentExpandedPanel } from '../subagent/SubagentExpandedPanel';
@@ -162,7 +165,7 @@ export function ToolPanel({
   shouldFullscreen = false,
   onCloseFloating,
 }: ToolPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const organizationUiEnabled = useTeamOrganizationUiEnabled();
   const isConnected = useSessionStore((state) => state.isConnected);
   const activeSessionId = useChatStore(s => s.activeSessionId);
@@ -199,13 +202,13 @@ export function ToolPanel({
     () =>
       subagentList.map(subagent => ({
         task_id: subagent.subagent_id,
-        title: subagent.display_name,
+        title: resolveSubagentDisplayName(subagent, i18n.language),
         content: subagent.role || subagent.task_description || undefined,
         status: (subagent.status === 'running' ? 'in_progress' : 'completed') as TeamTaskStatus,
         assignee: subagent.subagent_id,
         timestamp: subagent.updated_at,
       })),
-    [subagentList],
+    [subagentList, i18n.language],
   );
   const [subagentsExpanded, setSubagentsExpanded] = useState(false);
   const sessionArtifacts = useSessionArtifacts();
@@ -308,6 +311,11 @@ export function ToolPanel({
         imageClassName="rounded-full"
       />
     );
+  };
+  const memberRowStatus = (task: TeamTask) => {
+    const member = teamMembers.find(item => item.member_id === task.assignee);
+    return member ? <MemberExecutionStatus member={member}
+      showIdleStatus={shouldPresentTeamMemberIdle(member.member_id, member.status, teamConnectionPresentation)} /> : null;
   };
   // 规划/性能模式下复用 TaskPlanningPanel 紧凑态：把 TodoItem 降级为 TeamTask
   const todos = useTodoStore(s => s.runtimes[activeSessionId ?? '']?.todos ?? []);
@@ -460,6 +468,13 @@ export function ToolPanel({
           const mergedTasks = mergeById(historyState.tasks, liveTasksForMerge, task => task.task_id);
           setTeamTasks(sessionId, mergedTasks);
         }
+        // History may restore in_progress without progress_frozen; re-apply
+        // session pause freeze after the board is rebuilt (enterprise HTTP refresh).
+        // develop 无 mergeTeamTaskProgressBaseline，只接 freeze。
+        if (useChatStore.getState().getRuntime(sessionId)?.isPaused) {
+          useSessionStore.getState().freezeRunningTeamTasks(sessionId);
+        }
+
 
         // 同一次调用在两条路径下的 id 不同（实时 stableEventId vs 历史恢复
         // hist-*），按 id 合并会留下两张卡片；调用/结果改按 (member, kind,
@@ -467,9 +482,7 @@ export function ToolPanel({
         const executionEventKey = (event: TeamMemberExecutionEvent) =>
           event.tool_call_id ? `${event.member_id}:${event.kind}:${event.tool_call_id}` : event.id;
         const mergedExecutionEvents = mergeById(historyState.executionEvents, current?.teamMemberExecutionEvents ?? [], executionEventKey);
-        if (mergedExecutionEvents.length > 0) {
-          setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
-        }
+        setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
         for (const [teamId, events] of Object.entries(historyState.organizationExecutionEvents ?? {})) {
           const key = conversationKey(sessionId, teamId);
           const store = useSessionStore.getState();
@@ -524,10 +537,12 @@ export function ToolPanel({
     slotId: 'conversation.panel.right',
     sessionId: resolvedSessionId && resolvedSessionId !== 'new' ? resolvedSessionId : null,
     panels: webUIPanels.panels,
+    hiddenPanels: webUIPanels.hiddenPanels,
     renderPanel: webUIPanels.renderPanel,
     openRequest: webUIPanels.openRequest,
     consumeOpenRequest: webUIPanels.consumeOpenRequest,
     enabled: mode !== 'auto_harness',
+    expanded: panelExpanded,
   });
 
   const handleTabClose = (tab: string) => {
@@ -768,7 +783,9 @@ export function ToolPanel({
                   expanded={teamMembersExpanded}
                   emptyText={t('team.noMemberData')}
                   emptyIllustration={emptyMembersIcon}
-                  renderStatusIcon={memberRowAvatar}
+                  renderTaskIcon={memberRowAvatar}
+                  renderStatusIcon={memberRowStatus}
+                  statusIconAtEnd
                   onTaskClick={memberId => expandTo('team', memberId)}
                 />
               )}
@@ -784,7 +801,9 @@ export function ToolPanel({
                       hideAssignee
                       maxCollapsedCount={4}
                       expanded={teamMembersExpanded}
-                      renderStatusIcon={memberRowAvatar}
+                      renderTaskIcon={memberRowAvatar}
+                      renderStatusIcon={memberRowStatus}
+                      statusIconAtEnd
                       onTaskClick={memberId => expandTo('team', memberId)}
                     />
                     {remaining > 0 && <div className="px-2 py-1 text-xs text-text-muted">{t('team.moreTasks', { count: remaining })}</div>}
@@ -843,6 +862,7 @@ export function ToolPanel({
             renderTaskIcon={task => (
               <TeamMemberAvatar
                 member={task.assignee ?? ''}
+                avatarUrl={subagentRuntime?.subagentsById[task.task_id]?.avatar}
                 alt={task.title ?? ''}
                 className="h-4 w-4 rounded-full shrink-0"
                 imageClassName="rounded-full"

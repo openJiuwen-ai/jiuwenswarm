@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 async def handle_mcp_list(ctx: RequestContext) -> None:
     """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only).
 
-    filter: builtin(预置目录) | local(已连接预置 + 全部自定义)。缺省传 None，
-    非法值原样透传，由 marketplace 校验/兜底。
+    filter: builtin(单机广场) | hub(企业远端广场) | local(我的)。
+    单机省略时由 marketplace 默认 builtin；企业必须显式 hub|local。
     web 不转发此入口（网关本地已处理），保留只为语义对齐。
     """
     request = ctx.request
@@ -32,18 +32,14 @@ async def handle_mcp_list(ctx: RequestContext) -> None:
             list_mcps_with_hub,
         )
         params = request.params or {}
-        raw_filter = params.get("filter")
-        if raw_filter is None or str(raw_filter).strip() == "":
-            filter_val: str | None = None
-        else:
-            filter_val = str(raw_filter).strip().lower()
+        filter_val = str(params.get("filter") or "").strip().lower() or None
         items = await list_mcps_with_hub(
             filter_val,
             cache_mode=params.get("cache_mode"),
             refresh=params.get("refresh") is True,
             query=str(params.get("query") or ""),
-            source_id=params.get("source_id"),
-            metadata=params.get("metadata"),
+            source_id=str(params.get("source_id") or "").strip() or None,
+            metadata=request.metadata if isinstance(request.metadata, dict) else None,
         )
         resp = AgentResponse(
             request_id=request.request_id,
@@ -71,7 +67,11 @@ async def handle_mcp_show(ctx: RequestContext) -> None:
         name = str(params.get("id") or params.get("name") or "").strip()
         if not name:
             raise ValueError("mcp id or name is required")
-        item = await show_mcp_with_hub(name)
+        item = await show_mcp_with_hub(
+            name,
+            source_id=str(params.get("source_id") or "").strip() or None,
+            metadata=request.metadata if isinstance(request.metadata, dict) else None,
+        )
         if item is None:
             raise KeyError(f"mcp '{name}' not found")
         # Connected MCP but ToolMgr returned no tools: fall back to a
@@ -122,10 +122,10 @@ async def handle_mcp_install(ctx: RequestContext) -> None:
         asset_id = str(params.get("id") or "").strip()
         item = await install_hub_mcp(
             asset_id,
-            source_id=params.get("source_id"),
-            version_id=params.get("version_id"),
-            package_name=params.get("package_name"),
-            metadata=params.get("metadata"),
+            source_id=str(params.get("source_id") or "").strip() or None,
+            version_id=str(params.get("version_id") or "").strip() or None,
+            package_name=str(params.get("package_name") or "").strip() or None,
+            metadata=request.metadata if isinstance(request.metadata, dict) else None,
         )
         name = str(item.get("name") or "").strip()
         # Connect failure is non-fatal after a successful download.
@@ -173,6 +173,41 @@ async def handle_mcp_install(ctx: RequestContext) -> None:
             channel_id=request.channel_id,
             ok=False,
             payload={"type": "install_failed", "error": str(exc), "code": "MCP_INTERNAL"},
+        )
+    await ctx.sink.send_response(resp)
+
+
+async def handle_mcp_sources_providers(ctx: RequestContext) -> None:
+    """Handle ``mcp.sources.providers``: list registered connector catalogue sources."""
+    request = ctx.request
+    try:
+        from jiuwenswarm.server.runtime.mcp.marketplace import (
+            list_connector_source_providers,
+        )
+
+        providers = await list_connector_source_providers(
+            request=request,
+            metadata=request.metadata if isinstance(request.metadata, dict) else None,
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload={"type": "list", "providers": providers},
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "[AgentWebSocketServer] mcp.sources.providers failed: %s", exc
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={
+                "type": "internal_error",
+                "error": str(exc),
+                "code": "MCP_INTERNAL",
+            },
         )
     await ctx.sink.send_response(resp)
 
@@ -348,7 +383,10 @@ async def handle_mcp_connect(ctx: RequestContext) -> None:
         name = str(params.get("name", "")).strip()
         if not name:
             raise ValueError("mcp name is required")
-        payload = await _run_mcp_connect_flow(services, name)
+        from jiuwenswarm.server.runtime.mcp.control import mcp_change_guard
+
+        async with mcp_change_guard(services.agent_manager, name):
+            payload = await _run_mcp_connect_flow(services, name)
         if payload.get("type") == "connect_failed":
             resp = AgentResponse(
                 request_id=request.request_id,
@@ -523,54 +561,57 @@ async def handle_mcp_disconnect(ctx: RequestContext) -> None:
         name = str(params.get("name", "")).strip()
         if not name:
             raise ValueError("mcp name is required")
-        removed = await asyncio.to_thread(disconnect_mcp, name)
-        applied = True
-        error_message = ""
-        try:
-            # Phase-2: targeted unregister (no full reload). SSE/HTTP MCP
-            # removal can raise "Attempted to exit cancel scope in a
-            # different task" (openjiuwen closes the client TaskGroup from
-            # the wrong task) — that propagates as CancelledError and tears
-            # down this handler before it can reply. Shield + timeout so the
-            # state.json change (already done above) still lands and the
-            # frontend gets a response; the MCP server process is torn down
-            # by the agent's next reload even if this call fails.
-            await asyncio.wait_for(
-                asyncio.shield(services.agent_manager.apply_mcp_change(name, "remove")),
-                timeout=15.0,
-            )
-        except asyncio.TimeoutError:
-            applied = False
-            error_message = "MCP unregister timed out (state updated; server will clear on next reload)"
-            logger.warning("[mcp] apply_mcp_change after disconnect timed out for '%s'", name)
-        except asyncio.CancelledError:
-            # apply_mcp_change runs inside asyncio.shield, so an inner
-            # SSE cancel-scope error cannot surface here as a
-            # CancelledError (shield absorbs it). The only way this
-            # except fires is the *outer* request being cancelled (ws
-            # disconnect) — propagate it so the request unwinds cleanly
-            # instead of dragging through clear/refresh and sending a
-            # response to a dead socket.
-            logger.warning(
-                "[mcp] apply_mcp_change after disconnect CancelledError for '%s'", name
-            )
-            raise
-        except Exception as reload_exc:  # noqa: BLE001
-            applied = False
-            error_message = str(reload_exc)
-            logger.warning("[mcp] apply_mcp_change after disconnect failed: %s", reload_exc)
-        # Clear this MCP's token env vars from the agent process so a
-        # disconnected skill-only MCP's token doesn't linger.
-        try:
-            services.agent_manager.clear_mcp_credentials(name)
-        except Exception as clear_exc:  # noqa: BLE001
-            logger.warning("[mcp] clear_mcp_credentials after disconnect failed: %s", clear_exc)
-        # disconnect uninstalled the bundled skills + unregistered the dir;
-        # reload SkillUseRail so the agent stops seeing those skills.
-        try:
-            await services.agent_manager.refresh_skill_rails()
-        except Exception as skill_exc:  # noqa: BLE001
-            logger.warning("[mcp] refresh_skill_rails after disconnect failed: %s", skill_exc)
+        from jiuwenswarm.server.runtime.mcp.control import mcp_change_guard
+
+        async with mcp_change_guard(services.agent_manager, name):
+            removed = await asyncio.to_thread(disconnect_mcp, name)
+            applied = True
+            error_message = ""
+            try:
+                # Phase-2: targeted unregister (no full reload). SSE/HTTP MCP
+                # removal can raise "Attempted to exit cancel scope in a
+                # different task" (openjiuwen closes the client TaskGroup from
+                # the wrong task) — that propagates as CancelledError and tears
+                # down this handler before it can reply. Shield + timeout so the
+                # state.json change (already done above) still lands and the
+                # frontend gets a response; the MCP server process is torn down
+                # by the agent's next reload even if this call fails.
+                await asyncio.wait_for(
+                    asyncio.shield(services.agent_manager.apply_mcp_change(name, "remove")),
+                    timeout=15.0,
+                )
+            except asyncio.TimeoutError:
+                applied = False
+                error_message = "MCP unregister timed out (state updated; server will clear on next reload)"
+                logger.warning("[mcp] apply_mcp_change after disconnect timed out for '%s'", name)
+            except asyncio.CancelledError:
+                # apply_mcp_change runs inside asyncio.shield, so an inner
+                # SSE cancel-scope error cannot surface here as a
+                # CancelledError (shield absorbs it). The only way this
+                # except fires is the *outer* request being cancelled (ws
+                # disconnect) — propagate it so the request unwinds cleanly
+                # instead of dragging through clear/refresh and sending a
+                # response to a dead socket.
+                logger.warning(
+                    "[mcp] apply_mcp_change after disconnect CancelledError for '%s'", name
+                )
+                raise
+            except Exception as reload_exc:  # noqa: BLE001
+                applied = False
+                error_message = str(reload_exc)
+                logger.warning("[mcp] apply_mcp_change after disconnect failed: %s", reload_exc)
+            # Clear this MCP's token env vars from the agent process so a
+            # disconnected skill-only MCP's token doesn't linger.
+            try:
+                services.agent_manager.clear_mcp_credentials(name)
+            except Exception as clear_exc:  # noqa: BLE001
+                logger.warning("[mcp] clear_mcp_credentials after disconnect failed: %s", clear_exc)
+            # disconnect uninstalled the bundled skills + unregistered the dir;
+            # reload SkillUseRail so the agent stops seeing those skills.
+            try:
+                await services.agent_manager.refresh_skill_rails()
+            except Exception as skill_exc:  # noqa: BLE001
+                logger.warning("[mcp] refresh_skill_rails after disconnect failed: %s", skill_exc)
         payload = {
             "type": "disconnected",
             "name": name,

@@ -628,6 +628,23 @@ def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:
     spec_dict["swarmflow_budget"] = budget_value
 
 
+def _resolve_team_runtime_language() -> str:
+    """Map UI preferred language to team harness ``cn`` / ``en``.
+
+    Always ``resolve_preferred_language()`` (memo after bind, else yaml / ``en``),
+    then ``to_runtime_language``. Does not read ``config_base`` — that would
+    reintroduce yaml/dict overriding request memo. Never passes bare ``zh``
+    into harness ``resolve_language`` (``cn`` / ``en`` only).
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_preferred_language,
+    )
+
+    mapped = to_runtime_language(resolve_preferred_language())
+    return mapped if mapped is not None else "en"
+
+
 def load_team_spec_dict(
     config_base: dict[str, Any] | None = None,
     *,
@@ -714,8 +731,7 @@ def load_team_spec_dict(
             raise ValueError("leader.goal is not supported for a CLI leader")
 
     spec_dict["agents"] = agents
-    language = str(config_base.get("preferred_language", "zh")).strip().lower()
-    spec_dict["language"] = resolve_language("cn" if language == "zh" else language)
+    spec_dict["language"] = _resolve_team_runtime_language()
 
     workspace_spec = _build_workspace_spec(team_raw)
     if workspace_spec is not None:

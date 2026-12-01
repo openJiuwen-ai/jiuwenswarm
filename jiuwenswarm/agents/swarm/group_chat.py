@@ -195,6 +195,8 @@ def assemble_group_members(spec, members: list[dict]) -> None:
                 "and loads the context from its earlier child task. "
                 "Results are posted automatically; do not post or submit them twice. "
                 "For a message mentioning only multiple expert teams, the first mentioned team is the Owner. "
+                "An unmentioned message may also be assigned to several expert teams with a named Owner; "
+                "it follows the same rules. "
                 "Only the Owner decides: ordinary conversation uses group_send_message; "
                 "substantive work uses run_team; "
                 "missing requirements use ask_user. A mention alone does not require an organization task. "
@@ -456,6 +458,45 @@ class CompleteTeamRun(_GroupTool):
         submission = {"result": result, "attachments": attachments} if attachments else result
         future.set_result(submission)
         return ToolOutput(success=True, data={"submitted": True})
+
+
+def _sync_child_model_config(child: TeamAgentSpec, backend) -> None:
+    """Sync private expert-team model pool from the live outer group runtime.
+
+    A group's compiled child_spec may be captured before the user picks a model
+    or model group in an empty group (or during live member addition). Aligning
+    with the outer group's active model pool keeps private teams consistent.
+    """
+    outer = getattr(backend, "group_chat_spec", None)
+    outer_pool = getattr(outer, "model_pool", None) if outer is not None else None
+    if not outer_pool:
+        return
+    outer_strategy = getattr(outer, "model_pool_strategy", None)
+    is_group_pool = (
+        (callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool())
+        or outer_strategy == "intelli_router"
+    )
+    if is_group_pool:
+        target_model = "*"
+    elif len(outer_pool) == 1 and getattr(outer_pool[0], "model_name", None):
+        target_model = outer_pool[0].model_name
+    else:
+        return
+    child.model_pool = [
+        entry.model_copy(deep=True) if hasattr(entry, "model_copy") else entry
+        for entry in outer_pool
+    ]
+    if outer_strategy:
+        child.model_pool_strategy = outer_strategy
+    if is_group_pool:
+        child.model_router = None
+        child.model_intelli_router = None
+    if getattr(child, "leader", None) is not None:
+        child.leader.model_name = target_model
+    for member in child.predefined_members or []:
+        role_type = getattr(member, "role_type", None)
+        if role_type != TeamRole.EXTERNAL_CLI and getattr(role_type, "value", role_type) != "external_cli":
+            member.model_name = target_model
 
 
 class RunTeam(_GroupTool):
@@ -956,6 +997,7 @@ class RunTeam(_GroupTool):
 
         if not state.get("result"):
             child = TeamAgentSpec.model_validate(self.child_spec)
+            _sync_child_model_config(child, self.backend)
             team_key = execution.get("private_team_key", key) if execution is not None else key
             child.team_name = f"group-expert-{team_key[:24]}"
             child_session = f"group-run-{team_key[:32]}"

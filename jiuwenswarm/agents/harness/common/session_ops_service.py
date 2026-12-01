@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
+
+from jiuwenswarm.common.stage_timer import async_stage
 from jiuwenswarm.common.utils import get_agent_sessions_dir, get_agent_workspace_dir
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
@@ -640,8 +642,10 @@ def fork_session(
     # NPC 主从 fork：leader 会话透传 roster 定义，并为 fork 级联
     # 创建全新 member 会话（空历史，成员历史属于原会话资产）；member 被单独
     # fork 时剥离从属标记，成为独立的单 NPC 会话。运行时绑定不随 fork 复制。
-    from jiuwenswarm.runtime.app_role import APP_ROLE_PROFILE, is_app_role_team
+    from jiuwenswarm.runtime.app_role import APP_ROLE_PROFILE, is_app_role_team, is_npc_session
 
+    if is_npc_session(source_meta):
+        metadata["npc_session"] = True
     if source_meta.get("execution_profile") == APP_ROLE_PROFILE:
         raw_team = source_meta.get("npc_team")
         npc_team = raw_team if isinstance(raw_team, dict) else None
@@ -1485,7 +1489,16 @@ def _build_context_messages_from_history(
                         if isinstance(cross_session, dict)
                         else {}
                     )
-                    language = str(cross_session.get("language") or "zh").strip()
+                    from jiuwenswarm.common.i18n import normalize_preferred_language
+                    from jiuwenswarm.enterprise.config.preferred_language import (
+                        resolve_preferred_language,
+                    )
+
+                    language = normalize_preferred_language(
+                        cross_session.get("language")
+                        if cross_session.get("language")
+                        else resolve_preferred_language()
+                    )
                     content = render_cross_session_history_content(
                         content,
                         cross_session,
@@ -1671,6 +1684,7 @@ def _build_context_messages_from_history(
     return filtered_messages, skipped
 
 
+@async_stage("context_warmup")
 async def warmup_session_context(
     *,
     deep_agent: "DeepAgent",
@@ -1717,7 +1731,7 @@ async def warmup_session_context(
 
         bind_context_checkpoint(context_engine, live_session)
     existing_context = context_engine.get_context(session_id=session_id)
-    if existing_context is not None and not refresh_existing:
+    if existing_context is not None and existing_context.get_messages() and not refresh_existing:
         # 内存上下文已存在（进程未重启 / 已 warmup / rewind 重建过）
         return True
 
@@ -1737,12 +1751,17 @@ async def warmup_session_context(
     if same_failed_prefix and not has_snapshot:
         logger.info("Reused overlapping legacy group limit: session=%s", session_id)
         raise LegacyGroupLimit(prior_limit)
-    if not has_snapshot and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id):
+    from jiuwenswarm.server.runtime.session.session_history import pending_history_records
+
+    if (not has_snapshot and not pending_history_records(session_id)
+            and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id)):
         return False
 
     async with admit_context_recovery(session_id):
         existing_context = context_engine.get_context(session_id=session_id)
-        if existing_context is not None and not refresh_existing:
+        # Initialization may publish an empty SDK context before disk recovery.
+        # Its existence alone does not mean the saved conversation was restored.
+        if existing_context is not None and existing_context.get_messages() and not refresh_existing:
             return True
         # Another owner may have published a checkpoint while this request waited.
         if callable(get_state) and await restore_checkpoint_context(
@@ -1761,15 +1780,20 @@ async def _restore_history_prefix(
     session: Any, existing_context: Any, boundary_request_id: str,
     history_snapshot: SessionHistorySnapshot | None, refresh_existing: bool,
 ) -> bool:
+    from jiuwenswarm.server.runtime.session.session_history import (
+        pending_history_records, read_session_history_replay,
+    )
+
     replay_cursor = None
-    if history_snapshot is not None and await run_history_io(
+    if history_snapshot is not None and not pending_history_records(session_id) and await run_history_io(
         _history_snapshot_is_current, history_snapshot, session_id, boundary_request_id,
     ):
         history_records = list(history_snapshot.records)
         replay_cursor = history_snapshot.replay_cursor
     else:
         try:
-            batch = await run_history_io(read_history_replay, session_id,
+            reader = read_session_history_replay if pending_history_records(session_id) else read_history_replay
+            batch = await run_history_io(reader, session_id,
                                          before_request_id=boundary_request_id)
         except HistoryReplayError as exc:
             if exc.code != "HISTORY_RESTORE_LIMIT" or session is None:

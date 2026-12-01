@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import errno
 import hashlib
 import io
 import os
 import shutil
+import stat
+import subprocess
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.app_market import hub_install
-from jiuwenswarm.extensions.app_market.app_market.models import AppManifest, platform_key
+from jiuwenswarm.extensions.app_market.app_market.models import AppInstance, AppManifest, platform_key
 from jiuwenswarm.extensions.app_market.app_market.market_service import MarketService, _application_env
 from jiuwenswarm.extensions.app_market.manager import (
     AppMarketError,
@@ -36,20 +41,29 @@ OWNER = "alice"
 ASSET = "0f1e2d3c4b5a"
 HUB_URL = "https://hub.example.test"
 DOWNLOAD_URL = "https://downloads.example.test/gomoku.zip"
+ICON_URL = "https://downloads.example.test/icon.png?X-Amz-Expires=60"
+PNG_ICON = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRuoAAAAASUVORK5CYII="
+)
+SVG_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></svg>'
 
 
-def _app_zip(version: str = "1.2.3", marker: str = "v1") -> bytes:
+def _app_zip(version: str = "1.2.3", marker: str = "v1", *, wrapper_icon: bool = False) -> bytes:
     stream = io.BytesIO()
     html = (
         "<!doctype html><html><head>"
         '<meta name="application-name" content="五子棋">'
         '<meta name="description" content="对弈应用">'
         f'<meta name="application-version" content="{version}">'
+        '<link rel="icon" href="assets/icon.svg">'
         "</head><body><script>/* WorkSwarmApp */</script></body></html>"
     )
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr("gomoku/plugin.yaml", f"name: gomoku\nversion: {version}\n")
+        if wrapper_icon:
+            archive.writestr("gomoku/icon.png", base64.b64decode(PNG_ICON))
         archive.writestr("gomoku/gomoku/index.html", html)
+        archive.writestr("gomoku/gomoku/assets/icon.svg", SVG_ICON)
         archive.writestr("gomoku/gomoku/assets/app.js", f"const marker = '{marker}';\n")
         archive.writestr("gomoku/gomoku/scripts/app_server.py", "print('ok')\n")
         archive.writestr("gomoku/gomoku/README.md", f"# gomoku {version}\n")
@@ -63,6 +77,7 @@ class FakePort:
         self.payload = payload
         self.version = version
         self.requires_project = requires_project
+        self.icon_uri = ""
         self.checksum = hashlib.sha256(payload).hexdigest()
 
     async def search_assets(self, request) -> HubSearchPage:
@@ -98,7 +113,7 @@ class FakePort:
             display_name="五子棋 · Gomoku",
             short_description="对弈应用",
             detail_description="",
-            icon_uri="",
+            icon_uri=self.icon_uri,
             tags=("game",),
             package_name="gomoku",
             file_size=len(self.payload),
@@ -140,9 +155,10 @@ def _manager(tmp_path: Path) -> AppMarketManager:
 
 
 def test_install_writes_manifest_scripts_and_install_record(tmp_path):
-    payload = _app_zip()
+    payload = _app_zip(wrapper_icon=True)
     manager = _manager(tmp_path)
     port = FakePort(payload)
+    port.icon_uri = ICON_URL
     result = asyncio.run(
         hub_install.install_hub_app(
             manager=manager,
@@ -168,6 +184,8 @@ def test_install_writes_manifest_scripts_and_install_record(tmp_path):
     assert manifest.hub_asset_id == ASSET
     assert manifest.artifact_sha256 == port.checksum
     assert manifest.permissions == ["ai"]
+    assert manifest.icon_url == f"data:image/png;base64,{PNG_ICON}"
+    assert manager.list_apps(OWNER)["apps"][0]["icon_url"] == manifest.icon_url
     assert manager.service._skill_adapter.has_generated_static_start(manifest)
     record = manager.storage.load_install_record(app_id)
     assert record is not None
@@ -175,6 +193,34 @@ def test_install_writes_manifest_scripts_and_install_record(tmp_path):
     assert record["version"] == "1.2.3"
     assert record["artifact_sha256"] == port.checksum
     assert record["work_dir"] == str(destination)
+
+
+def test_list_legacy_hub_app_uses_installed_icon(tmp_path):
+    manager = _manager(tmp_path)
+    root = tmp_path / "installed"
+    root.mkdir()
+    (root / "index.html").write_text('<link rel="icon" href="icon.svg">', encoding="utf-8")
+    (root / "icon.svg").write_text(SVG_ICON, encoding="utf-8")
+    manifest = AppManifest(
+        app_id="hub-legacy",
+        name="Legacy app",
+        version="1.2.3",
+        run_type="static",
+        work_dir=str(root),
+        description="Description",
+        owner_id=OWNER,
+        source="hub",
+        icon_url=ICON_URL,
+    )
+    manager.storage.save_manifest(manifest.app_id, manifest)
+
+    icon = manager.list_apps(OWNER)["apps"][0]["icon_url"]
+    assert icon == "data:image/svg+xml;base64," + base64.b64encode(SVG_ICON.encode()).decode()
+    assert manager.storage.load_manifest(manifest.app_id).icon_url == ICON_URL
+
+    (root / "index.html").write_text('<link rel="icon" href="../icon.svg">', encoding="utf-8")
+    (tmp_path / "icon.svg").write_text(SVG_ICON, encoding="utf-8")
+    assert manager.list_apps(OWNER)["apps"][0]["icon_url"] == ""
 
 
 def test_install_rejects_existing_destination(tmp_path):
@@ -270,7 +316,8 @@ def test_requires_project_injection_and_start_guard(tmp_path):
     assert empty["WORKSWARM_APP_PROJECT_ID"] == ""
 
 
-def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path):
+def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_MARKET_INSTALL_ROOT", str(tmp_path / "default-apps"))
     manager = _manager(tmp_path)
     payload = _app_zip()
     installed = asyncio.run(hub_install.install_hub_app(
@@ -287,6 +334,9 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path):
     manifest.project_id = "existing-project"
     manifest.project_dir = str(source_dir)
     manifest.project_work_mode = "code"
+    manifest.source_session = "source-session"
+    manifest.editor_session_id = "edit-current"
+    manifest.editor_session_ids = ["edit-current"]
     manager.storage.save_manifest(app_id, manifest)
 
     with pytest.raises(ValueError, match="Convert this Hub app"):
@@ -305,6 +355,8 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path):
     assert local.source == "local" and local.work_dir == str(source_dir)
     assert local.hub_asset_id == local.hub_url == local.artifact_sha256 == ""
     assert local.project_id == "existing-project" and local.requires_project and local.permissions == ["ai"]
+    assert local.source_session == "source-session"
+    assert manager.get_editor_app("edit-current", OWNER)["app_id"] == app_id
     assert (source_dir / "data" / "save.json").is_file() and (source_dir / ".git").is_dir()
     assert manager.storage.load_install_record(app_id) is None
     assert manager._installed_hub_app(ASSET, OWNER, HUB_URL)[1] is None
@@ -323,10 +375,324 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path):
     assert republished["app_id"] == app_id
     assert len(manager.storage.list_apps()) == 1
     assert (source_dir / "data" / "save.json").is_file()
+    removed = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source_dir))
+    )
+    assert removed["removed_files"] is True
+    assert not source_dir.exists()
+    archive = Path(removed["preserved_dir"])
+    assert (archive / "data" / "save.json").is_file()
+    assert (archive / ".git").is_dir()
+
+
+def test_download_again_after_conversion_uses_a_new_id(tmp_path, monkeypatch):
+    payload = _app_zip()
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    root_a = tmp_path / "apps-a"
+    root_b = tmp_path / "apps-b"
+    root_c = tmp_path / "apps-c"
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=root_a,
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    first_id = installed["app_id"]
+    first_dir = Path(installed["work_dir"])
+    converted = asyncio.run(manager.convert_to_local(first_id, OWNER))
+    assert converted["app_id"] == first_id
+
+    async def start(install_dir):
+        response = await manager.start_install(
+            asset_id=ASSET, install_dir=str(install_dir), owner_id=OWNER,
+        )
+        if not response["job_id"]:
+            return response
+        await manager._get_job(response["job_id"], OWNER).task
+        return manager.install_status(response["job_id"], OWNER)
+
+    # The converted app still owns the original directory.
+    occupied = asyncio.run(start(root_a))
+    assert occupied["state"] == "failed"
+    assert occupied["error"]["code"] == "install_path_conflict"
+
+    # Moving the files does not release the directory while it is still registered.
+    moved_dir = first_dir.rename(tmp_path / "moved-gomoku")
+    reserved = asyncio.run(start(root_a))
+    assert reserved["state"] == "failed"
+    assert reserved["error"]["code"] == "install_path_conflict"
+    assert not first_dir.exists()
+    assert manager.service.get_app(first_id).work_dir == str(first_dir)
+    moved_dir.rename(first_dir)
+
+    # An empty directory receives an independent copy under a derived id.
+    second = asyncio.run(start(root_b))
+    assert second["state"] == "done", second
+    second_result = second["result"]
+    second_id = second_result["app_id"]
+    second_dir = (root_b / "gomoku").resolve()
+    assert Path(second_result["work_dir"]) == second_dir
+    assert second_id == hub_install.app_install_id_for_destination(first_id, second_dir)
+    assert second_id != first_id
+    local = manager.service.get_app(first_id)
+    assert local.source == "local" and local.work_dir == str(first_dir)
+    hub_copy = manager.service.get_app(second_id)
+    assert hub_copy.source == "hub" and hub_copy.hub_asset_id == ASSET
+
+    listing = asyncio.run(manager.market_list(owner_id=OWNER))
+    assert listing["items"][0]["installed"] is True
+    assert listing["items"][0]["installed_app_id"] == second_id
+    detail = asyncio.run(manager.market_detail(asset_id=ASSET, owner_id=OWNER))
+    assert detail["installed_app_id"] == second_id
+
+    # One Hub copy per asset: another directory is refused as already installed.
+    already = asyncio.run(start(root_c))
+    assert already["state"] == "done" and already["already_installed"] is True
+    assert already["app_id"] == second_id
+
+    # Converting the second copy frees the asset for the next download cycle.
+    assert asyncio.run(manager.convert_to_local(second_id, OWNER))["app_id"] == second_id
+    third = asyncio.run(start(root_c))
+    assert third["state"] == "done", third
+    third_id = third["result"]["app_id"]
+    assert third_id not in {first_id, second_id}
+    assert len([app for app in manager.storage.list_apps() if app.source == "local"]) == 2
+
+
+def test_reinstall_protects_derived_app_during_project_binding(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    open_editor = AsyncMock(return_value={"session_id": "local-editor"})
+    monkeypatch.setattr(manager.editors, "open", open_editor)
+    reinstall_params = {"asset_id": ASSET, "owner_id": OWNER, "install_dir": str(tmp_path / "second")}
+
+    async def run():
+        first = await hub_install.install_hub_app(
+            manager=manager, asset_id=ASSET, install_root=tmp_path / "first",
+            owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+        )
+        await manager.convert_to_local(first["app_id"], OWNER)
+
+        async def request(method, params):
+            if method == ReqMethod.PROJECT_LIST:
+                market = await manager.market_detail(asset_id=ASSET, owner_id=OWNER)
+                app_id = market["installed_app_id"]
+                assert app_id and app_id != first["app_id"]
+                retry = await manager.start_install(**reinstall_params)
+                assert retry["job_id"] == started["job_id"]
+                with pytest.raises(AppMarketError) as conflict:
+                    await manager.convert_to_local(app_id, OWNER)
+                assert conflict.value.code == "app_operation_conflict"
+                with pytest.raises(AppMarketError) as conflict:
+                    await asyncio.wait_for(manager.delete_app(app_id, OWNER), timeout=1)
+                assert conflict.value.code == "app_operation_conflict"
+                editor = await asyncio.wait_for(
+                    manager.edit_session(first["app_id"], OWNER, None, {}), timeout=1,
+                )
+                assert editor["session_id"] == "local-editor"
+                snapshot = manager.install_status(started["job_id"], OWNER)
+                assert snapshot["app_id"] == first["app_id"]
+                assert snapshot["resolved_app_id"] == app_id
+                rows = {item["app_id"]: item for item in manager.list_apps(OWNER)["apps"]}
+                assert rows[app_id]["installing"] is True
+                assert rows[first["app_id"]]["installing"] is False
+                return True, {"projects": []}
+            assert method == ReqMethod.PROJECT_CREATE
+            return True, {
+                "project": {
+                    "project_id": "proj_reinstalled",
+                    "project_dir": params["project_dir"],
+                    "work_mode": params["work_mode"],
+                }
+            }
+
+        started = await manager.start_install(**reinstall_params, project_request=request)
+        await manager._get_job(started["job_id"], OWNER).task
+        status = manager.install_status(started["job_id"], OWNER)
+        assert status["state"] == "done", status
+        app_id = status["result"]["app_id"]
+        assert status["resolved_app_id"] == app_id
+        assert all(not row["installing"] for row in manager.list_apps(OWNER)["apps"])
+        assert manager.service.get_app(app_id).project_id == "proj_reinstalled"
+        assert manager.storage.load_install_record(app_id) is not None
+        updating = await manager.start_update(app_id=app_id, owner_id=OWNER)
+        retry = await manager.start_install(**reinstall_params, version="2.0.0")
+        assert retry["job_id"] == updating["job_id"]
+        assert retry["app_id"] == app_id
+        await manager._get_job(updating["job_id"], OWNER).task
+        await manager.convert_to_local(app_id, OWNER)
+        assert manager.service.get_app(app_id).source == "local"
+        assert manager.storage.load_install_record(app_id) is None
+
+    asyncio.run(run())
+
+
+def test_hub_registration_does_not_inherit_project_or_editor(tmp_path):
+    manager = _manager(tmp_path)
+    app_dir = tmp_path / "installs" / "copy"
+    app_dir.mkdir(parents=True)
+    (app_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+    app_id = "hub-inherited"
+    manager.storage.save_manifest(app_id, AppManifest(
+        app_id=app_id,
+        name="Old Copy",
+        version="1.0.0",
+        run_type="static",
+        work_dir=str(app_dir),
+        owner_id=OWNER,
+        source="local",
+        project_id="proj_old",
+        project_dir=str(tmp_path / "old-temp"),
+        project_work_mode="code",
+        editor_session_id="edit-old",
+        editor_create_token="token-old",
+        editor_session_ids=["edit-old"],
+    ))
+
+    published = asyncio.run(manager.service.publish_app(str(app_dir), {
+        "app_id": app_id,
+        "name": "Hub Copy",
+        "version": "1.0.0",
+        "run_type": "static",
+        "work_dir": str(app_dir),
+        "owner_id": OWNER,
+        "source": "hub",
+        "hub_asset_id": ASSET,
+        "hub_url": HUB_URL,
+        "artifact_sha256": "a" * 64,
+        "requires_project": True,
+    }))
+    assert published is not None
+    manifest = manager.storage.load_manifest(app_id)
+    assert manifest.source == "hub"
+    assert manifest.project_id == ""
+    assert manifest.project_dir == ""
+    assert manifest.project_work_mode == ""
+    assert not manifest.source_session
+    assert manifest.editor_session_id == ""
+    assert manifest.editor_create_token == ""
+    assert manifest.editor_session_ids == []
+
+
+def test_convert_detaches_stale_project_and_binds_app_directory(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "installs",
+        owner_id=OWNER, hub_port=FakePort(payload, requires_project=True),
+        downloader=_downloader(payload),
+    ))
+    app_id = installed["app_id"]
+    source_dir = Path(installed["work_dir"])
+    manifest = manager.service.get_app(app_id)
+    manifest.project_id = "proj_old"
+    manifest.project_dir = str(tmp_path / "old-temp")
+    manifest.project_work_mode = "code"
+    manifest.source_session = "old-session"
+    manifest.editor_session_id = "edit-old"
+    manifest.editor_create_token = "token-old"
+    manifest.editor_session_ids = ["edit-old"]
+    manager.storage.save_manifest(app_id, manifest)
+    manager.storage.save_instance(AppInstance("running-old", app_id, state="running", owner_id=OWNER))
+
+    async def stop_old_instance(instance_id):
+        assert instance_id == "running-old"
+        assert manager.service.get_app(app_id).project_id == "proj_old"
+        instance = manager.service.get_instance(instance_id)
+        instance.state = "stopped"
+        manager.storage.save_instance(instance)
+        return True
+
+    monkeypatch.setattr(manager.service, "stop_app", stop_old_instance)
+
+    calls = []
+
+    async def request(method, params):
+        calls.append((method, params))
+        if method == ReqMethod.PROJECT_LIST:
+            return True, {
+                "projects": [{
+                    "project_id": "proj_old",
+                    "project_dir": str(tmp_path / "old-temp"),
+                    "work_mode": "code",
+                }]
+            }
+        if method == ReqMethod.PROJECT_CREATE:
+            assert Path(params["project_dir"]) == source_dir
+            return True, {
+                "project": {
+                    "project_id": "proj_new",
+                    "project_dir": params["project_dir"],
+                    "work_mode": params["work_mode"],
+                }
+            }
+        raise AssertionError(method)
+
+    converted = asyncio.run(
+        manager.convert_to_local(app_id, OWNER, project_request=request)
+    )
+    saved = manager.service.get_app(app_id)
+    assert converted["project_id"] == "proj_new"
+    assert saved.project_id == "proj_new"
+    assert Path(saved.project_dir) == source_dir
+    assert saved.source_session == ""
+    assert saved.editor_session_id == ""
+    assert manager.service.get_instance("running-old").state == "stopped"
+    assert any(method == ReqMethod.PROJECT_CREATE for method, _ in calls)
+
+
+def test_delete_waits_for_conversion_and_registration_stays_removed(tmp_path):
+    manager = _manager(tmp_path)
+    app_id = "hub-converting"
+    source = tmp_path / "app"
+    source.mkdir()
+    manager.storage.save_manifest(app_id, AppManifest(
+        app_id=app_id,
+        name="App",
+        version="1.0.0",
+        run_type="static",
+        work_dir=str(source),
+        owner_id=OWNER,
+        source="hub",
+    ))
+
+    async def convert_and_delete():
+        binding_started = asyncio.Event()
+        release_binding = asyncio.Event()
+
+        async def request(method, params):
+            assert method == ReqMethod.PROJECT_LIST
+            binding_started.set()
+            await release_binding.wait()
+            return True, {"projects": [{"project_id": "project", "project_dir": str(source), "work_mode": "code"}]}
+
+        conversion = asyncio.create_task(manager.convert_to_local(app_id, OWNER, project_request=request))
+        await asyncio.wait_for(binding_started.wait(), timeout=5)
+        deletion = asyncio.create_task(manager.delete_app(app_id, OWNER))
+        await asyncio.sleep(0)
+        deleted_during_binding = deletion.done()
+        release_binding.set()
+        converted, deleted = await asyncio.gather(conversion, deletion)
+        assert not deleted_during_binding
+        assert converted["project_id"] == "project"
+        assert deleted["deleted"] is True
+
+    asyncio.run(convert_and_delete())
+    assert manager.service.get_app(app_id) is None
+    assert source.is_dir()
 
 
 def test_update_preserves_data_git_and_project_binding(tmp_path):
-    payload_v1 = _app_zip("1.0.0", "v1")
+    payload_v1 = _app_zip("1.0.0", "v1", wrapper_icon=True)
     manager = _manager(tmp_path)
     port = FakePort(payload_v1, version="1.0.0")
     result = asyncio.run(
@@ -350,10 +716,19 @@ def test_update_preserves_data_git_and_project_binding(tmp_path):
     (destination / "new-resource.txt").write_text("untracked", encoding="utf-8")
     manifest.project_id = "proj_1"
     manifest.project_dir = str(destination)
+    manifest.project_work_mode = "code"
+    manifest.pinned = True
+    manifest.created_at = "2026-01-01T00:00:00+00:00"
+    manifest.editor_session_id = "edit-old"
+    manifest.editor_create_token = "token-old"
+    manifest.editor_session_ids = ["edit-old"]
     manager.service.storage.save_manifest(app_id, manifest)
+    assert manager.set_app_pinned(app_id, OWNER, True) == {"app_id": app_id, "pinned": True}
+    created_before = manager.service.get_app(app_id).created_at
 
     payload_v2 = _app_zip("2.0.0", "v2")
     port2 = FakePort(payload_v2, version="2.0.0")
+    port2.icon_uri = ICON_URL
     port2.base_url = "https://other.example.test"
     with pytest.raises(hub_install.AppInstallError, match="original Hub"):
         asyncio.run(hub_install.update_hub_app(
@@ -380,45 +755,81 @@ def test_update_preserves_data_git_and_project_binding(tmp_path):
     assert (destination / ".git" / "HEAD").is_file()
     manifest = manager.service.get_app(app_id)
     assert manifest.version == "2.0.0"
+    assert manifest.icon_url == "data:image/svg+xml;base64," + base64.b64encode(SVG_ICON.encode()).decode()
     assert manifest.project_id == "proj_1"
+    assert manifest.project_dir == str(destination)
+    assert manifest.project_work_mode == "code"
+    assert manifest.pinned is True
+    assert manifest.created_at == "2026-01-01T00:00:00+00:00"
+    assert manifest.editor_session_id == "edit-old"
+    assert manifest.editor_create_token == "token-old"
+    assert manifest.editor_session_ids == ["edit-old"]
     assert manifest.artifact_sha256 == port2.checksum
+    assert manifest.pinned is True, "updating a Hub app must keep the user pin"
+    assert manifest.created_at == created_before, "updates must not reset the registration time"
     assert "v2" in (destination / "assets" / "app.js").read_text(encoding="utf-8")
     assert manager.storage.load_install_record(app_id)["version"] == "2.0.0"
 
 
-@pytest.mark.parametrize("name_conflict", [False, True])
-def test_requires_project_is_resolved_before_start(tmp_path, name_conflict):
+@pytest.mark.parametrize(("history", "busy_on_check"), [(True, 1), (True, 2), (True, 3), (False, 1)])
+def test_update_refuses_any_busy_editor_before_directory_swap(tmp_path, history, busy_on_check):
     manager = _manager(tmp_path)
-    work_dir = tmp_path / "apps" / "needs-project"
-    work_dir.mkdir(parents=True)
-    (work_dir / "index.html").write_text("<html></html>", encoding="utf-8")
-    manifest = AppManifest(
-        app_id="hub-needs",
-        name="Needs Project",
-        version="1.0.0",
-        run_type="static",
-        work_dir=str(work_dir),
-        owner_id=OWNER,
-        source="hub",
-        artifact_sha256="a" * 64,
-        requires_project=True,
-    )
-    manager.service.storage.save_manifest(manifest.app_id, manifest)
+    original = _app_zip("1.0.0", "v1")
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=tmp_path / "apps", owner_id=OWNER,
+        hub_port=FakePort(original, version="1.0.0"), downloader=_downloader(original),
+    ))
+    app_id = installed["app_id"]
+    manifest = manager.storage.load_manifest(app_id)
+    manifest.editor_session_id = "latest"
+    if history:
+        manifest.editor_session_ids = ["older", "latest"]
+    manager.storage.save_manifest(app_id, manifest)
+    editor_id = "older" if history else "latest"
+    checks = 0
 
-    with pytest.raises(AppMarketError) as missing:
-        asyncio.run(manager._ensure_runtime_project(manifest.app_id, None))
-    assert missing.value.code == "app_project_unavailable"
+    def editor_is_busy(session_id):
+        nonlocal checks
+        if session_id != editor_id:
+            return False
+        checks += 1
+        return checks == busy_on_check
 
+    replacement = _app_zip("2.0.0", "v2")
+    with pytest.raises(hub_install.AppInstallError, match="Stop the active editor session") as failure:
+        asyncio.run(hub_install.update_hub_app(
+            manager=manager, app_id=app_id, owner_id=OWNER,
+            hub_port=FakePort(replacement, version="2.0.0"),
+            downloader=_downloader(replacement), editor_is_busy=editor_is_busy,
+        ))
+    assert failure.value.code == "app_operation_conflict"
+    assert checks == busy_on_check
+    assert manager.storage.load_manifest(app_id) == manifest
+    assert "v1" in (Path(installed["work_dir"]) / "assets" / "app.js").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("requires_project", [False, True])
+def test_install_binds_project_before_conversion(tmp_path, monkeypatch, requires_project):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload, requires_project=requires_project)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
     calls = []
-    suffixed_name = f"{manifest.name}-{manifest.app_id[-8:]}"
-    occupied_names = {manifest.name, suffixed_name} if name_conflict else set()
+    source_dir = tmp_path / "installs" / "gomoku"
+    install_params = {"asset_id": ASSET, "install_dir": str(source_dir.parent), "owner_id": OWNER}
 
     async def request(method, params):
         calls.append((method, params))
         if method == ReqMethod.PROJECT_LIST:
-            return True, {"projects": [{"name": name, "work_mode": "code"} for name in occupied_names]}
+            return True, {"projects": []}
         if method == ReqMethod.PROJECT_CREATE:
-            assert params["name"] not in occupied_names
+            assert Path(params["project_dir"]) == source_dir
+            assert source_dir.is_dir()
+            existing = await manager.start_install(**install_params)
+            assert existing["state"] == "running"
+            assert existing["job_id"]
             return True, {
                 "project": {
                     "project_id": "proj_app",
@@ -428,16 +839,175 @@ def test_requires_project_is_resolved_before_start(tmp_path, name_conflict):
             }
         raise AssertionError(method)
 
-    asyncio.run(manager._ensure_runtime_project(manifest.app_id, request))
-    saved = manager.service.storage.load_manifest(manifest.app_id)
+    async def install():
+        response = await manager.start_install(**install_params, project_request=request)
+        job_id = response["job_id"]
+        await manager._get_job(job_id, OWNER).task
+        status = manager.install_status(job_id, OWNER)
+        assert status["state"] == "done", status
+        return status["result"]
+
+    installed = asyncio.run(install())
+    app_id = installed["app_id"]
+    before = manager.storage.load_manifest(app_id)
+    assert before.requires_project is requires_project
+    assert installed["project_id"] == before.project_id == "proj_app"
+    converted = asyncio.run(manager.convert_to_local(app_id, OWNER))
+    saved = manager.service.storage.load_manifest(app_id)
+    assert converted["project_id"] == "proj_app"
     assert saved.project_id == "proj_app"
-    assert saved.project_dir == str(work_dir)
+    assert saved.project_dir == str(source_dir)
     assert saved.project_work_mode == "code"
-    assert calls[-1][1]["name"] == (f"{suffixed_name}-2" if name_conflict else manifest.name)
     assert [method for method, _ in calls] == [
         ReqMethod.PROJECT_LIST,
         ReqMethod.PROJECT_CREATE,
     ]
+
+
+def test_install_keeps_app_when_project_binding_fails(tmp_path):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload, requires_project=True)
+
+    async def failing_request(method, params):
+        return False, {"code": "project_rpc_unavailable", "message": "agent unavailable"}
+
+    async def run():
+        return await hub_install.install_hub_app(
+            manager=manager,
+            asset_id=ASSET,
+            install_root=tmp_path / "installs",
+            owner_id=OWNER,
+            hub_port=port,
+            downloader=_downloader(payload),
+            project_request=failing_request,
+        )
+
+    installed = asyncio.run(run())
+    app_id = installed["app_id"]
+    destination = Path(installed["work_dir"])
+    # A failed bind must not discard a package that is already installed.
+    assert destination.is_dir()
+    assert (destination / "index.html").is_file()
+    assert installed["project_id"] == ""
+    manifest = manager.storage.load_manifest(app_id)
+    assert manifest is not None and not manifest.project_id
+    assert manager.storage.load_install_record(app_id) is not None
+
+
+def test_install_stays_done_when_project_binding_is_cancelled(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    payload = _app_zip()
+    port = FakePort(payload, requires_project=True)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    install_params = {"asset_id": ASSET, "install_dir": str(tmp_path / "installs"), "owner_id": OWNER}
+
+    async def run():
+        binding_started = asyncio.Event()
+
+        async def request(method, params):
+            assert method == ReqMethod.PROJECT_LIST
+            binding_started.set()
+            await asyncio.Future()
+
+        response = await manager.start_install(**install_params, project_request=request)
+        job_id, app_id = response["job_id"], response["app_id"]
+        task = manager._get_job(job_id, OWNER).task
+        await asyncio.wait_for(binding_started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        status = manager.install_status(job_id, OWNER)
+        assert status["state"] == status["phase"] == "done"
+        assert not status["cancellable"]
+        assert status["result"]["app_id"] == app_id
+        assert status["result"]["project_id"] == ""
+        assert (Path(status["result"]["work_dir"]) / "index.html").is_file()
+        assert manager.storage.load_install_record(app_id) is not None
+        assert manager.storage.load_manifest(app_id).project_id == ""
+        retry = await manager.start_install(**install_params)
+        assert retry["app_id"] == app_id and retry["already_installed"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("launch_fails", [False, True])
+def test_local_app_with_recorded_owner_preserves_ownership(tmp_path, monkeypatch, launch_fails):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+
+    manager = _manager(tmp_path)
+    page = tmp_path / "gomoku.html"
+    page.write_text('<html><meta name="description" content="Play"><body>gomoku</body></html>')
+
+    async def run():
+        app = await manager.publish_app(str(page), "session", owner_id=OWNER)
+        app_id = app["app_id"]
+        manifest = manager.storage.load_manifest(app_id)
+        manifest.project_id = "proj_local"
+        manifest.project_dir = str(tmp_path)
+        manifest.project_work_mode = "code"
+        manager.storage.save_manifest(app_id, manifest)
+        spawn = AsyncMock(return_value=1234)
+        if launch_fails:
+            spawn.side_effect = OSError("spawn failed")
+        monkeypatch.setattr(manager._service._supervisor, "start", spawn)
+        monkeypatch.setattr(manager._service, "_wait_for_running", AsyncMock(return_value=True))
+
+        started = await manager.start_app(app_id, owner_id="")
+
+        if launch_fails:
+            assert started is None
+        else:
+            assert started and started["state"] == "running"
+        assert spawn.await_count == 1
+        assert manager.storage.load_manifest(app_id).owner_id == OWNER
+        assert [app["app_id"] for app in manager.list_apps(OWNER)["apps"]] == [app_id]
+
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+        with pytest.raises(AppMarketError) as failure:
+            await manager.start_app(app_id, owner_id="")
+        assert failure.value.code == "permission_denied"
+
+    asyncio.run(run())
+
+
+def test_legacy_hub_install_binds_project_before_launch(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload, requires_project=False)
+
+    async def run():
+        installed = await hub_install.install_hub_app(
+            manager=manager, asset_id=ASSET, install_root=tmp_path / "installs",
+            owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+        )
+        app_id = installed["app_id"]
+        manifest = manager.storage.load_manifest(app_id)
+        assert not manifest.requires_project and not manifest.project_id
+        spawn = AsyncMock(return_value=1234)
+        monkeypatch.setattr(manager.service._supervisor, "start", spawn)
+        monkeypatch.setattr(manager.service, "_wait_for_running", AsyncMock(return_value=True))
+
+        async def request(method, params):
+            if method == ReqMethod.PROJECT_LIST:
+                return True, {"projects": []}
+            assert method == ReqMethod.PROJECT_CREATE
+            return True, {"project": {
+                "project_id": "proj_app", "project_dir": params["project_dir"], "work_mode": "code",
+            }}
+
+        started = await manager.start_app(app_id, OWNER, {"artifact_sha256": port.checksum}, request)
+        assert started["state"] == "running"
+        env = spawn.await_args.kwargs["env"]
+        assert env["WORKSWARM_APP_PROJECT_ID"] == "proj_app"
+        assert env["WORKSWARM_APP_WORK_MODE"] == "code"
+        assert manager.storage.load_manifest(app_id).project_id == "proj_app"
+
+    asyncio.run(run())
 
 
 def test_recovery_does_not_delete_an_unowned_target_or_backup(tmp_path):
@@ -685,14 +1255,14 @@ def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monk
     (destination / "data").mkdir()
     (destination / "data" / "save.json").write_text("{}", encoding="utf-8")
     if cleanup_fails:
-        remove_tree = hub_install.shutil.rmtree
+        def remove_locked_app(path):
+            assert path == destination
+            assert manager.service.get_app(app_id) is None
+            error = PermissionError("Application files are locked")
+            error.winerror = 32
+            raise error
 
-        def remove_except_locked_app(path, *args, **kwargs):
-            if Path(path) == destination:
-                raise PermissionError("Application files are locked")
-            return remove_tree(path, *args, **kwargs)
-
-        monkeypatch.setattr(hub_install.shutil, "rmtree", remove_except_locked_app)
+        monkeypatch.setattr(hub_install, "_remove_tree", remove_locked_app)
 
     removed = asyncio.run(
         manager.uninstall_app(app_id, OWNER, remove_files=True)
@@ -701,6 +1271,7 @@ def test_uninstall_keeps_files_by_default_and_archives_on_cleanup(tmp_path, monk
     assert destination.exists() is cleanup_fails
     assert removed["work_dir"] == str(destination)
     assert removed["cleanup_warning"] == ("Application files are locked" if cleanup_fails else "")
+    assert removed["cleanup_code"] == ("filesystem_busy" if cleanup_fails else "")
     archived = Path(removed["preserved_dir"])
     assert (archived / "data" / "save.json").is_file()
     assert manager.service.get_app(app_id) is None
@@ -827,3 +1398,407 @@ def test_empty_owner_is_local_single_user_identity(tmp_path, monkeypatch):
     assert result["app_id"].startswith("hub-")
     record = manager.storage.load_install_record(result["app_id"])
     assert record["owner_id"] == ""
+
+
+def test_local_delete_keep_files_only_unregisters(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    app_id = published["app_id"]
+    manifest = manager.service.get_app(app_id)
+    manifest.project_id = "proj_keep"
+    manifest.project_dir = str(tmp_path / "project")
+    manifest.project_work_mode = "code"
+    manager.storage.save_manifest(app_id, manifest)
+
+    result = asyncio.run(manager.delete_app(app_id, OWNER, remove_files=False))
+    assert result["deleted"] is True
+    assert result["removed_files"] is False
+    assert result["project_retained"] is True
+    assert source.is_dir()
+    assert manager.service.get_app(app_id) is None
+
+
+def test_local_delete_clean_removes_app_owned_dir_and_archives_data(tmp_path, monkeypatch):
+    install_root = tmp_path / "apps"
+    monkeypatch.setenv("APP_MARKET_INSTALL_ROOT", str(install_root))
+    manager = _manager(tmp_path)
+    source = install_root / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    (source / "data").mkdir()
+    (source / "data" / "save.json").write_text("{}", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    app_id = published["app_id"]
+    manifest = manager.service.get_app(app_id)
+    manifest.project_id = "proj_keep"
+    manifest.project_dir = str(tmp_path / "project")
+    manifest.project_work_mode = "code"
+    manager.storage.save_manifest(app_id, manifest)
+
+    result = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+    assert result["deleted"] is True
+    assert result["removed_files"] is True
+    assert result["project_retained"] is True
+    assert not source.exists()
+    preserved = Path(result["preserved_dir"])
+    assert (preserved / "data" / "save.json").is_file()
+    assert manager.service.get_app(app_id) is None
+
+
+def test_local_delete_clean_removes_user_source_directory(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    (source / ".workswarm-app-release").write_text("unverified", encoding="ascii")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    app_id = published["app_id"]
+
+    result = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+    assert result["deleted"] is True
+    assert result["removed_files"] is True
+    assert result["cleanup_warning"] == ""
+    assert not source.exists()
+    assert manager.service.get_app(app_id) is None
+
+
+def test_local_delete_clean_removes_read_only_files(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    (source / "data").mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    locked = source / "data" / "save.json"
+    locked.write_text("{}", encoding="utf-8")
+    os.chmod(locked, stat.S_IREAD)
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+
+    result = asyncio.run(
+        manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+
+    assert result["removed_files"] is True
+    assert result["cleanup_warning"] == ""
+    assert not source.exists()
+    assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+
+
+def test_local_delete_clean_does_not_follow_directory_links(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    if os.name == "nt":
+        linked = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(source / "linked"), str(outside)],
+            capture_output=True,
+        )
+        if linked.returncode != 0:
+            pytest.skip("directory junctions are unavailable")
+    else:
+        try:
+            os.symlink(outside, source / "linked", target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory links are unavailable: {exc}")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+
+    result = asyncio.run(
+        manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+
+    assert result["removed_files"] is True
+    assert not source.exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize(
+    "app_path,other_entry,registered,cleanup_code",
+    [
+        (".", "other/index.html", False, "protected_directory"),
+        ("demo", "demo/nested/index.html", True, "directory_in_use"),
+        ("demo", "demo/other.html", True, "directory_in_use"),
+    ],
+)
+def test_local_delete_clean_protects_other_files(
+    tmp_path, monkeypatch, app_path, other_entry, registered, cleanup_code
+):
+    install_root = tmp_path / "apps"
+    monkeypatch.setenv("APP_MARKET_INSTALL_ROOT", str(install_root))
+    manager = _manager(tmp_path)
+    entry = install_root / app_path / "index.html"
+    other = install_root / other_entry
+    other.parent.mkdir(parents=True)
+    for page in (entry, other):
+        page.write_text("<html></html>", encoding="utf-8")
+    app = asyncio.run(manager.publish_app(str(entry), "", OWNER))
+    other_app = asyncio.run(manager.publish_app(str(other), "", "bob")) if registered else None
+
+    result = asyncio.run(
+        manager.delete_app(app["app_id"], OWNER, remove_files=True, confirm_work_dir=str(entry.parent))
+    )
+    assert result["deleted"] is True
+    assert result["removed_files"] is False
+    assert result["cleanup_code"] == cleanup_code
+    assert result["cleanup_warning"]
+    assert entry.is_file() and other.is_file()
+    assert manager.service.get_app(app["app_id"]) is None
+    if other_app is not None:
+        assert manager.service.get_app(other_app["app_id"]) is not None
+
+
+def test_overlap_check_uses_canonical_paths(tmp_path):
+    manager = _manager(tmp_path)
+    app_dir = tmp_path / "apps" / "demo"
+    app_dir.mkdir(parents=True)
+    manager.storage.save_manifest("other-app", AppManifest(
+        app_id="other-app",
+        name="Other",
+        version="1.0.0",
+        run_type="static",
+        work_dir=str(app_dir / ".." / "demo"),
+        owner_id=OWNER,
+    ))
+
+    assert manager.storage.has_overlapping_work_dir(app_dir) is True
+    assert manager.storage.has_overlapping_work_dir(app_dir / "nested") is True
+    assert manager.storage.has_overlapping_work_dir(tmp_path / "elsewhere") is False
+
+
+def test_overlap_check_treats_unresolvable_input_as_overlap(tmp_path):
+    manager = _manager(tmp_path)
+    assert manager.storage.has_overlapping_work_dir(Path("bad\0path")) is True
+
+
+def test_local_delete_clean_keeps_files_when_deregistration_fails(tmp_path, monkeypatch):
+    install_root = tmp_path / "apps"
+    monkeypatch.setenv("APP_MARKET_INSTALL_ROOT", str(install_root))
+    manager = _manager(tmp_path)
+    entry = install_root / "demo" / "index.html"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("<html></html>", encoding="utf-8")
+    app = asyncio.run(manager.publish_app(str(entry), "", OWNER))
+    registration = manager.storage.install_record_path(app["app_id"]).parent
+    rmtree = shutil.rmtree
+
+    def fail_registry_removal(path, *args, **kwargs):
+        if path == registration:
+            raise PermissionError("Registry directory is locked")
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", fail_registry_removal)
+    result = asyncio.run(
+        manager.delete_app(app["app_id"], OWNER, remove_files=True, confirm_work_dir=str(entry.parent))
+    )
+    assert result == {"deleted": False}
+    assert entry.is_file()
+    assert manager.service.get_app(app["app_id"]) is not None
+
+
+def test_local_delete_clean_requires_directory_confirmation(tmp_path):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+
+    for confirmation in ("", str(tmp_path / "workspace"), str(source / "index.html")):
+        with pytest.raises(AppMarketError) as error:
+            asyncio.run(
+                manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=confirmation)
+            )
+        assert error.value.code == "app_delete_confirm_required"
+
+    assert source.is_dir() and (source / "index.html").is_file()
+    assert manager.service.get_app(published["app_id"]) is not None
+
+
+def test_local_delete_clean_keeps_the_current_working_directory(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    monkeypatch.chdir(source)
+
+    result = asyncio.run(
+        manager.delete_app(published["app_id"], OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+
+    assert result["deleted"] is True
+    assert result["removed_files"] is False
+    assert result["cleanup_code"] == "protected_directory"
+    assert (source / "index.html").is_file()
+
+
+@pytest.mark.parametrize("path", [Path.home(), Path(Path.cwd().anchor)])
+def test_protected_directory_guard_rejects_roots_and_home(path):
+    assert hub_install._protected_directory_reason(path)
+    assert hub_install._protected_directory_reason(Path.home() / "wrong") == ""
+
+
+@pytest.mark.parametrize(
+    "error_number,cleanup_code",
+    [(errno.EBUSY, "filesystem_busy"), (errno.EACCES, "filesystem_error")],
+)
+def test_local_delete_deregisters_even_if_cleanup_fails(tmp_path, monkeypatch, error_number, cleanup_code):
+    manager = _manager(tmp_path)
+    source = tmp_path / "workspace" / "demo"
+    (source / "data").mkdir(parents=True)
+    (source / "index.html").write_text("<html></html>", encoding="utf-8")
+    (source / "data" / "save.json").write_text("{}", encoding="utf-8")
+    published = asyncio.run(manager.publish_app(str(source / "index.html"), "session", OWNER))
+    app_id = published["app_id"]
+
+    def remove_failed(path):
+        assert path == source
+        assert manager.service.get_app(app_id) is None
+        raise OSError(error_number, "Could not remove application directory")
+
+    monkeypatch.setattr(hub_install, "_remove_tree", remove_failed)
+    result = asyncio.run(
+        manager.delete_app(app_id, OWNER, remove_files=True, confirm_work_dir=str(source))
+    )
+    assert result["deleted"] is True
+    assert result["removed_files"] is False
+    assert result["cleanup_code"] == cleanup_code
+    assert result["work_dir"] == str(source)
+    assert (source / "index.html").is_file()
+    assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+
+
+def test_rewrite_entry_version_matches_the_hub_scan_window(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    entry = app / "index.html"
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        '<body><meta name="application-version" content="1.0.0"></body></html>',
+        encoding="utf-8",
+    )
+    assert hub_install.rewrite_entry_version(app, "2.0.0") == "1.0.0"
+    text = entry.read_text(encoding="utf-8")
+    assert '<head><meta name="application-version" content="2.0.0">' in text
+    # The Hub stops reading at <body>, so a later declaration stays untouched.
+    assert '<body><meta name="application-version" content="1.0.0">' in text
+    assert hub_install.rewrite_entry_version(app, "2.0.0") is None
+
+    headless = tmp_path / "headless"
+    headless.mkdir()
+    (headless / "index.html").write_text(
+        '<html><meta name="application-version" content="1.0.0"><body>demo</body></html>',
+        encoding="utf-8",
+    )
+    # The Hub accepts a declaration without an explicit <head>; publishing must
+    # align it even though the install-side parser does not read it.
+    assert hub_install.rewrite_entry_version(headless, "2.0.0") == "1.0.0"
+    assert 'content="2.0.0"' in (headless / "index.html").read_text(encoding="utf-8")
+
+    undeclared = tmp_path / "undeclared"
+    undeclared.mkdir()
+    page = "<html><body>demo</body></html>"
+    (undeclared / "index.html").write_text(page, encoding="utf-8")
+    assert hub_install.rewrite_entry_version(undeclared, "2.0.0") is None
+    assert (undeclared / "index.html").read_text(encoding="utf-8") == page
+
+
+def test_rewrite_entry_version_only_changes_html_meta_attributes(tmp_path):
+    entry = tmp_path / "index.html"
+    before_meta = (
+        '<html>\r\n<head>\r\n'
+        '<script>const template = \'<meta name="application-version" content="9.9.9"><body>\';</script>\r\n'
+        '<!-- <body> -->\r\n'
+    )
+    real_meta = '<META data-note="a > b" content="1&#46;0.0" NAME="application-version">'
+    after_meta = '</head><body><meta name="application-version" content="8.8.8"></body></html>'
+    entry.write_bytes((before_meta + real_meta + after_meta).encode("utf-8"))
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    expected_meta = real_meta.replace("1&#46;0.0", "2.0.0")
+    assert entry.read_bytes() == (before_meta + expected_meta + after_meta).encode("utf-8")
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+    no_meta = (before_meta + after_meta).encode("utf-8")
+    entry.write_bytes(no_meta)
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") is None
+    assert entry.read_bytes() == no_meta
+
+
+@pytest.mark.parametrize("version", ["2.0", "3.0"])
+def test_rewrite_entry_version_preserves_shadowed_template_metadata(tmp_path, version):
+    entry = tmp_path / "index.html"
+    template = '<template id="example"><meta name="application-version" content="1.0"></template>'
+    declared = '<meta name="application-version" content="2.0">'
+    before = f"<html><head>{template}{declared}</head><body>Demo</body></html>".encode()
+    entry.write_bytes(before)
+
+    assert hub_install.rewrite_entry_version(tmp_path, version) == (None if version == "2.0" else "2.0")
+    assert entry.read_bytes() == before.replace(declared.encode(), declared.replace("2.0", version).encode())
+
+
+def test_rewrite_entry_version_aligns_the_last_declaration_in_each_validation_scope(tmp_path):
+    entry = tmp_path / "index.html"
+    entry.write_bytes(
+        b'<html><head><meta name="application-version" content="1.0"></head>'
+        b'<meta name="application-version" content="2.0"><body>Demo</body></html>'
+    )
+
+    assert hub_install.rewrite_entry_version(tmp_path, "3.0") == "2.0"
+    assert entry.read_bytes() == (
+        b'<html><head><meta name="application-version" content="3.0"></head>'
+        b'<meta name="application-version" content="3.0"><body>Demo</body></html>'
+    )
+
+
+def test_rewrite_entry_version_limits_scanning_to_64_kib_of_bytes(tmp_path):
+    entry = tmp_path / "index.html"
+    padding = "应用" * 12_000
+    meta = '<meta name="application-version" content="1.0.0">'
+    after_head = "</head>" + padding + meta + "<body>Demo</body></html>"
+    html = ("<html><head>" + meta + after_head).encode("utf-8")
+    entry.write_bytes(html)
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    expected_meta = meta.replace("1.0.0", "2.0.0")
+    assert entry.read_bytes() == ("<html><head>" + expected_meta + after_head).encode("utf-8")
+
+
+def test_entry_metadata_ignores_head_tokens_inside_body(tmp_path):
+    entry = tmp_path / "index.html"
+    embedded = '<template><head><meta name="application-version" content="0.1.0"></head></template>'
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        f"<body>{embedded}</body></html>",
+        encoding="utf-8",
+    )
+    # The body token closes the metadata scope; template content is application
+    # data even when it looks like a document head.
+    assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    text = entry.read_text(encoding="utf-8")
+    assert '<head><meta name="application-version" content="2.0.0">' in text
+    assert embedded in text
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+
+def test_entry_metadata_ignores_a_head_reopened_after_body(tmp_path):
+    entry = tmp_path / "index.html"
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        '<body>demo</body><head><meta name="application-version" content="0.1.0"></head></html>',
+        encoding="utf-8",
+    )
+    # A later head must not override the validated declaration, otherwise the
+    # publishing rewrite (which stops at <body>) could never satisfy it.
+    assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
