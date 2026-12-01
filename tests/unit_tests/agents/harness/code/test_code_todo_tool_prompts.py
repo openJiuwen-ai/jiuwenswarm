@@ -19,7 +19,7 @@ def test_code_and_work_share_todo_registration():
 def test_code_guidance_uses_the_shared_todo_protocol():
     from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import build_code_system_prompt
 
-    text = build_code_system_prompt()
+    text = build_code_system_prompt() + CodeTaskPlanningRail._build_task_reminder_content()
     assert "todo_write" in text
     assert "todo_snapshot" in text
     assert "revision" in text
