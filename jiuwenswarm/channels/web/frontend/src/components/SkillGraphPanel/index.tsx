@@ -902,20 +902,15 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
 
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase();
-    const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
     const previousById = new Map(visibleRef.current.nodes.map((node) => [node.id, node]));
-    const matchedSkillIds = new Set(
-      graph.nodes
-        .filter(isSkillNode)
-        .filter((node) => !text || nodeSearchText(node).toLowerCase().includes(text))
-        .map((node) => node.id),
-    );
-    let edges = graph.edges.filter((edge) => {
+    const matchedSkillIds = text
+      ? new Set(graph.nodes
+        .filter((node) => isSkillNode(node) && nodeSearchText(node).toLowerCase().includes(text))
+        .map((node) => node.id))
+      : null;
+    const edges = graph.edges.filter((edge) => {
       if (edge.confidence < minConfidence) return false;
-      const source = nodeById.get(edge.source);
-      const target = nodeById.get(edge.target);
-      if (!source || !target) return false;
-      if (!text) return true;
+      if (!matchedSkillIds) return true;
       return matchedSkillIds.has(edge.source) || matchedSkillIds.has(edge.target);
     });
 
@@ -925,10 +920,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       linkedIds.add(edge.target);
     });
 
-    const nodes = graph.nodes.filter((node) => {
-      if (!text) return linkedIds.has(node.id) || graph.edges.length === 0 || (isSkillNode(node) && node.degree === 0);
-      return linkedIds.has(node.id) || matchedSkillIds.has(node.id);
-    }).map((node) => {
+    const nodes = graph.nodes.filter((node) => linkedIds.has(node.id)).map((node) => {
       const previous = previousById.get(node.id);
       return {
         ...node,
@@ -942,8 +934,6 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       };
     });
 
-    const visibleIds = new Set(nodes.map((node) => node.id));
-    edges = edges.filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target));
     const visibleById = new Map(nodes.map((node) => [node.id, node]));
     edges.forEach((edge) => {
       const source = visibleById.get(edge.source);
