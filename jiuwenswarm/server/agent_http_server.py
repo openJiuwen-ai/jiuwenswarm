@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Any
 
 import uvicorn
 
-from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.server.agent_http_routes import build_http_app
 from jiuwenswarm.server.app_services import AppServices
+from jiuwenswarm.server.startup_switches import http_mtls_required
 
 if TYPE_CHECKING:
     from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
@@ -27,10 +27,6 @@ DEFAULT_HTTP_HOST = "127.0.0.1"
 DEFAULT_HTTP_PORT = 8766
 
 _running: AgentHTTPServer | None = None
-
-
-def http_mtls_required() -> bool:
-    return is_enterprise() and os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() == "enforce"
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
