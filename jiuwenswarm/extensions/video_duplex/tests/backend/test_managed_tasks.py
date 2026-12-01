@@ -14,7 +14,7 @@ from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support impor
 
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskModification
-from jiuwenswarm.extensions.video_duplex.backend.tasks.checkpoint import TaskCheckpoint
+from jiuwenswarm.server.runtime.video_task.checkpoint import TaskCheckpoint
 from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 from jiuwenswarm.server.runtime.video_task.rail import task_checkpoint
 

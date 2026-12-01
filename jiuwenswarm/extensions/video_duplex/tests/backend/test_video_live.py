@@ -2515,7 +2515,7 @@ async def test_execute_core_agent_uses_unary_content_without_custom_wrapper(monk
 
     class FakeAgentClient:
         async def send_request(self, envelope):
-            from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
             prepare_request(SimpleNamespace(
                 session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
@@ -2611,7 +2611,7 @@ async def test_execute_core_agent_extracts_generated_brief_protocol() -> None:
 
     class FakeAgentClient:
         async def send_request(self, envelope):
-            from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
             prepare_request(SimpleNamespace(
                 session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
@@ -3446,7 +3446,7 @@ async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None
 
     class FakeAgentClient:
         async def send_request(self, envelope):
-            from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
             prepare_request(SimpleNamespace(
                 session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
@@ -3693,7 +3693,7 @@ async def test_invalid_qwen_call_telemetry_retains_bounded_arguments(monkeypatch
 
 @pytest.mark.asyncio
 async def test_task_trace_telemetry_retains_queue_identity_but_drops_results(monkeypatch) -> None:
-    from jiuwenswarm.extensions.video_duplex.backend.tasks import diagnostics
+    from jiuwenswarm.server.runtime.video_task import diagnostics
 
     channel = _video_channel()
     captured = []

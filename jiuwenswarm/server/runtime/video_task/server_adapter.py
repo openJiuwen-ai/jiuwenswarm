@@ -106,7 +106,7 @@ class VoiceTaskServerAdapter(GatewayAdapter):
             if (request.params or {}).get("interaction_id") or (request.params or {}).get("card_binding"):
                 payload.update(self._card_status(session, request.params))
         elif request.req_method == ReqMethod.VOICE_SESSION_RECEIPTS:
-            from jiuwenswarm.extensions.video_duplex.backend.session_receipts import configure
+            from jiuwenswarm.server.runtime.session.session_receipts import configure
 
             payload = await configure(request)
         else:
@@ -115,7 +115,7 @@ class VoiceTaskServerAdapter(GatewayAdapter):
             from jiuwenswarm.server.runtime.session.session_history import (
                 flush_pending_writes, load_history_records,
             )
-            from jiuwenswarm.extensions.video_duplex.backend.video_files import (
+            from jiuwenswarm.server.runtime.video_task.files import (
                 normalize_file_items,
             )
 

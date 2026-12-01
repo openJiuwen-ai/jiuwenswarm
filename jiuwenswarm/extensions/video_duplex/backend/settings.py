@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
+from jiuwenswarm.server.runtime.session.core_receipts import tool_language
+
 from jiuwenswarm.common.utils import get_env_file
 from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
@@ -164,20 +166,6 @@ def reply_language() -> str:
     return raw if raw in ALLOWED_REPLY_LANGUAGES else DEFAULTS["reply_language"]
 
 
-def tool_language() -> str:
-    """Resolve tool-result language from duplex setting; match uses preferred_language."""
-    selected = reply_language()
-    if selected in {"en", "zh-CN"}:
-        return selected
-    try:
-        from jiuwenswarm.enterprise.config.preferred_language import (
-            resolve_preferred_language,
-        )
-
-        raw = resolve_preferred_language()
-    except Exception:
-        raw = "zh"
-    return "en" if raw == "en" else "zh-CN"
 
 
 def set_enabled(enabled: bool) -> None:

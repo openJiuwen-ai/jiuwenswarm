@@ -1,17 +1,16 @@
 """Shared Core answer, summary protocol and voice receipt presentation."""
 
+import os
 import re
 from typing import Any
 
-from .tasks.prompts import build_brief_prompt
 
 MAX_REALTIME_BRIEF_CHARS = 180
 
 
 def full_answer_language_rule() -> str:
     """Language for the visible Core Agent answer; same source as the spoken receipt."""
-    from jiuwenswarm.extensions.video_duplex.backend import settings
-    if settings.tool_language() == "en":
+    if tool_language() == "en":
         return (
             "The complete answer before the markers must be written in English. "
             "Do not write that answer in Chinese. "
@@ -20,9 +19,9 @@ def full_answer_language_rule() -> str:
 
 
 def core_agent_brief_protocol(nonce: str = "") -> str:
-    from . import settings, joyai_provider
     begin, end = "[[JIUWEN_BRIEF_BEGIN]]", "[[JIUWEN_BRIEF_END]]"
-    language_rule = joyai_provider.response_language_instruction(settings.tool_language())
+    language_rule = ("Speak to the user in English." if tool_language() == "en"
+                     else "Speak to the user in Simplified Chinese.")
     return (
         f"\n\n{full_answer_language_rule()}\n{language_rule}"
         + build_brief_prompt(begin, end, language_rule)
@@ -115,3 +114,35 @@ def receipt_payload(result: dict, *, question: str = "") -> dict:
     else:
         presented = {"display_result": "", "realtime_brief": None}
     return {"result": presented["display_result"], **presented}
+
+
+def tool_language() -> str:
+    """Resolve tool-result language from duplex setting; match uses preferred_language."""
+    selected = (os.getenv("VIDEO_DUPLEX_REPLY_LANGUAGE") or "match").strip()
+    if selected in {"en", "zh-CN"}:
+        return selected
+    try:
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
+
+        raw = resolve_preferred_language()
+    except Exception:
+        raw = "zh"
+    return "en" if raw == "en" else "zh-CN"
+
+
+def build_brief_prompt(begin, end, language_rule="Speak to the user in Simplified Chinese."):
+    return (
+        "\n\nVoice receipt protocol (place after the full answer):\n"
+        f"{begin}\n"
+        f"Write a separate, natural, brief receipt in one or two sentences. {language_rule} Summarize the "
+        "task result for the realtime model to announce. Do not include code, JSON, URLs, Markdown links or full "
+        "page contents. The Core Agent turn ending does not prove that a background workflow or the user goal "
+        "is complete. "
+        "Preserve pending, partial, blocked and failed outcomes from the full answer. Only claim an artifact is ready "
+        "when its production is confirmed; starting a workflow is not completion. Do not promise automatic follow-up "
+        "unless a notification mechanism is confirmed.\n"
+        f"{end}\n"
+        "Output these random markers exactly once, unchanged."
+    )

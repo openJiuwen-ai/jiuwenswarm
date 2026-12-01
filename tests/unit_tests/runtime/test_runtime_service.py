@@ -3999,7 +3999,7 @@ async def test_runtime_context_is_inherited_by_child_tasks_and_isolated() -> Non
 
 @pytest.mark.asyncio
 async def test_unary_receipt_cleanup_failure_still_resets_runtime_context(monkeypatch) -> None:
-    from jiuwenswarm.extensions.video_duplex.backend import session_receipts
+    from jiuwenswarm.server.runtime.session import session_receipts
 
     async def initialize() -> None:
         return None
@@ -5916,3 +5916,43 @@ async def test_voice_task_approval_resume_reaches_the_chat_agent_that_owns_it() 
 
     assert [event.event_type for event in resumed] == ["chat.final"]
     assert seen == [("stream", "task-1"), ("control", "task-1")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_chat_runtime_works_without_duplex_plugin(monkeypatch, streaming):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_duplex(name, *args, **kwargs):
+        if name == "jiuwenswarm.extensions.video_duplex" or name.startswith(
+            "jiuwenswarm.extensions.video_duplex."
+        ):
+            raise ModuleNotFoundError(name, name=name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_duplex)
+    from jiuwenswarm.server.runtime.agent_adapter.adapter_hooks import ExtensionAdapterHookServices
+    from jiuwenswarm.server.runtime.video_task.server_adapter import VoiceTaskServerAdapter
+
+    await ExtensionAdapterHookServices().sync_conversation_context(object(), "ordinary-chat")
+    assert VoiceTaskServerAdapter.methods
+    manager = FakeAgentManager()
+
+    async def no_op(*args):
+        return None
+
+    runtime = AgentRuntime(
+        agent_manager=manager, initializer=no_op, plan_controller=FakePlanController()
+    )
+    runtime._trigger_before_chat_request_hook = no_op
+    request = AgentRequest(
+        request_id="without-duplex", channel_id="process_cli", req_method=ReqMethod.CHAT_SEND,
+        params={"query": "hello", "mode": "agent", "work_mode": "work"},
+    )
+    events = ([event async for event in runtime.stream(request)] if streaming
+              else await runtime.invoke(request))
+    assert events[-1].event_type == "chat.final"
+    assert events[-1].is_complete
+    assert manager.foreground_calls == ["begin", "end"]

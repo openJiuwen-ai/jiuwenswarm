@@ -2795,7 +2795,7 @@ class JiuWenSwarm:
         """
         from jiuwenswarm.agents.harness.team import get_team_manager
         from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
-        from jiuwenswarm.extensions.video_duplex.backend.tasks.design_execution import control_target
+        from jiuwenswarm.server.runtime.video_task.design_execution import control_target
 
         voice_round = control_target(request)
 
@@ -3035,7 +3035,7 @@ class JiuWenSwarm:
         if request.req_method == ReqMethod.CHAT_ANSWER:
             if (request.channel_id == "video_tool" and (request.params or {}).get("mode") == "team.design"
                     and (request.params or {}).get("managed_task_request")):
-                from jiuwenswarm.extensions.video_duplex.backend.tasks.design_execution import answer_design_task
+                from jiuwenswarm.server.runtime.video_task.design_execution import answer_design_task
 
                 return await answer_design_task(request, self._build_inputs)
             adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))

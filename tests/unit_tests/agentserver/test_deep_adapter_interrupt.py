@@ -50,7 +50,7 @@ def _isolate_voice_context_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     Voice import and restore validation run in the shared conversation tests;
     these tests exercise only interruption and permission dispatch ownership.
     """
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context
+    from jiuwenswarm.server.runtime.session import conversation_context
 
     monkeypatch.setattr(conversation_context, "sync_conversation_context", AsyncMock())
 

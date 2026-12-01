@@ -12,7 +12,7 @@ import portalocker
 
 from .store import TaskStore
 from .errors import QueueVersionConflict, TaskRevisionConflict
-from .diagnostics import trace_task, task_state
+from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task, task_state
 
 TERMINAL = {"completed", "failed", "cancelled"}
 logger = logging.getLogger(__name__)

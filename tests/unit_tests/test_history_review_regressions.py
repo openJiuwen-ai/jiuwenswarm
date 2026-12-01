@@ -133,7 +133,7 @@ async def test_warmup_rolls_back_and_preserves_process_control_exceptions(stored
 
 @pytest.mark.asyncio
 async def test_voice_import_accepts_a_reader_without_a_durable_cursor(stored, monkeypatch):
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context as voice
+    from jiuwenswarm.server.runtime.session import conversation_context as voice
 
     engine = ContextEngine()
     context = await engine.create_context(session=stored.session)
@@ -146,7 +146,7 @@ async def test_voice_import_accepts_a_reader_without_a_durable_cursor(stored, mo
 @pytest.mark.parametrize("signal", [KeyboardInterrupt, SystemExit])
 async def test_voice_import_rolls_back_and_preserves_process_control_exceptions(stored, monkeypatch, signal):
     from jiuwenswarm.agents.harness.common import session_ops_service as service
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context as voice
+    from jiuwenswarm.server.runtime.session import conversation_context as voice
 
     engine = ContextEngine()
     context = await engine.create_context(session=stored.session, history_messages=[UserMessage(content="PRIOR")])

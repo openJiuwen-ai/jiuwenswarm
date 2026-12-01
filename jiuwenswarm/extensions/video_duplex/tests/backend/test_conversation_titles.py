@@ -156,7 +156,7 @@ async def test_accepted_history_is_visible_once_before_and_after_storage(tmp_pat
     import asyncio
     import threading
     from openjiuwen.core.foundation.llm import UserMessage
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context
+    from jiuwenswarm.server.runtime.session import conversation_context
 
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE", {})

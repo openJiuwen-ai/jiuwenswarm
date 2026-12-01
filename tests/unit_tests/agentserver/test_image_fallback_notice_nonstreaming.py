@@ -151,7 +151,7 @@ def quiet_runtime(monkeypatch):
     monkeypatch.setattr(f"{module}.setup_permission_context", lambda request: None)
     monkeypatch.setattr(f"{module}.cleanup_permission_context", lambda token: None)
     monkeypatch.setattr(
-        "jiuwenswarm.extensions.video_duplex.backend.conversation_context."
+        "jiuwenswarm.server.runtime.session.conversation_context."
         "sync_conversation_context",
         AsyncMock(),
     )
@@ -173,7 +173,7 @@ def quiet_runtime(monkeypatch):
     # agent instance. These tests exercise the notice, not history replay, and
     # their mock instance would otherwise trip the replay cursor check.
     monkeypatch.setattr(
-        "jiuwenswarm.extensions.video_duplex.backend.conversation_context.sync_conversation_context",
+        "jiuwenswarm.server.runtime.session.conversation_context.sync_conversation_context",
         AsyncMock(),
     )
 

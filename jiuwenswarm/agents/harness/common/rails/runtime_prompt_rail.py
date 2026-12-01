@@ -157,9 +157,9 @@ class RuntimePromptRail(DeepAgentRail):
     def _apply_voice_summary_policy(self, ctx: AgentCallbackContext) -> None:
         """Apply voice receipt policy only when the optional module is present."""
         try:
-            from jiuwenswarm.extensions.video_duplex.backend.session_receipts import apply_summary_policy
+            from jiuwenswarm.server.runtime.session.session_receipts import apply_summary_policy
         except ModuleNotFoundError as exc:
-            if exc.name != "jiuwenswarm.extensions.video_duplex.backend.session_receipts":
+            if exc.name != "jiuwenswarm.server.runtime.session.session_receipts":
                 raise
             if self.system_prompt_builder is not None:
                 self.system_prompt_builder.remove_section("video_duplex.voice_receipt")

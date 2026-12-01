@@ -2833,7 +2833,7 @@ async def test_a4p_prompt_injection_observation(monkeypatch, case, reason, injec
         assert not items
 
 
-_POLICY_MODULE = "jiuwenswarm.extensions.video_duplex.backend.session_receipts"
+_POLICY_MODULE = "jiuwenswarm.server.runtime.session.session_receipts"
 
 
 @pytest.mark.parametrize("with_builder", [True, False])

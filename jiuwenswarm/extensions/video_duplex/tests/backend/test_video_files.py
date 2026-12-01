@@ -13,7 +13,7 @@ from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support impor
 )
 
 from jiuwenswarm.extensions.video_duplex.backend import video_live, video_search
-from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+from jiuwenswarm.server.runtime.video_task.files import normalize_file_items
 from jiuwenswarm.server.runtime.session import session_history, session_metadata
 from jiuwenswarm.agents.harness.common.tools.file_delivery_policy import is_send_file_enabled
 from jiuwenswarm.agents.harness.common.tools import send_file_to_user, web_file_download
@@ -131,9 +131,9 @@ async def test_file_history_uses_native_chat_file_record_in_visible_conversation
     }, "transport-session")
     assert channel.send_response.call_args.kwargs["ok"] is True
     assert records[0][0] == "visible-session"
-    assert records[0][1]["event_type"] == "chat.file"
-    assert records[0][1]["files"] == [FILE]
-    assert records[0][1]["channel_id"] == "video_duplex"
+    assert records[0][1].prepared.record["event_type"] == "chat.file"
+    assert records[0][1].prepared.record["files"] == [FILE]
+    assert records[0][1].prepared.record["channel_id"] == "video_duplex"
     await append_handler(None, "bad", {
         "session_id": "visible-session", "event_id": "invalid", "kind": "file", "files": [{"name": "no-resource"}],
     }, None)

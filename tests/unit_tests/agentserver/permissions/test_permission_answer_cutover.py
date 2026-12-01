@@ -316,7 +316,7 @@ async def test_manual_to_smart_rejects_answer_without_exact_locator(answer_host,
 @pytest.mark.parametrize("action", ["allow_once", "reject"])
 async def test_smart_stream_preparation_rejection_can_retry(answer_host, monkeypatch, invalid, action):
     from jiuwenswarm.agents.harness import agent_observability
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context
+    from jiuwenswarm.server.runtime.session import conversation_context
 
     h = answer_host
     answer = await _interrupt(h, monkeypatch, mode="auto", kind="permission")

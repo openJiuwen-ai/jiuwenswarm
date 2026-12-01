@@ -12,9 +12,9 @@ import pytest
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.events import RuntimeEvent
-from jiuwenswarm.extensions.video_duplex.backend import session_receipts as receipts
+from jiuwenswarm.server.runtime.session import session_receipts as receipts
 from jiuwenswarm.extensions.video_duplex.backend.video_search import present_core_agent_result
-from jiuwenswarm.extensions.video_duplex.backend.core_receipts import receipt_payload
+from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
 
 
 @pytest.fixture(autouse=True)

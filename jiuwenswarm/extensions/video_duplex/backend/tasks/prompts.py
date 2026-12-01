@@ -181,19 +181,3 @@ def build_execution_prompt(
         "retries or verification. Follow the user's "
         "requested format and detail; otherwise be concise."
     )
-
-
-def build_brief_prompt(begin, end, language_rule="Speak to the user in Simplified Chinese."):
-    return (
-        "\n\nVoice receipt protocol (place after the full answer):\n"
-        f"{begin}\n"
-        f"Write a separate, natural, brief receipt in one or two sentences. {language_rule} Summarize the "
-        "task result for the realtime model to announce. Do not include code, JSON, URLs, Markdown links or full "
-        "page contents. The Core Agent turn ending does not prove that a background workflow or the user goal "
-        "is complete. "
-        "Preserve pending, partial, blocked and failed outcomes from the full answer. Only claim an artifact is ready "
-        "when its production is confirmed; starting a workflow is not completion. Do not promise automatic follow-up "
-        "unless a notification mechanism is confirmed.\n"
-        f"{end}\n"
-        "Output these random markers exactly once, unchanged."
-    )

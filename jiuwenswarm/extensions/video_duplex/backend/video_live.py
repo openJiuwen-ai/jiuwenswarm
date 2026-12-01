@@ -28,7 +28,7 @@ from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
 )
 from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.tasks.prompts import task_receipt_followup
-from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+from jiuwenswarm.server.runtime.video_task.files import normalize_file_items
 from .task_adapter import task_agent_query
 
 _ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -123,7 +123,7 @@ def _append_realtime_log(source: str, event: dict[str, Any]) -> None:
                     if debug or (failed and key in {"raw_content", "model_raw_content"}):
                         result[key] = item[:2_000]
                 elif key in {"search_job", "queue_management"} and isinstance(item, dict):
-                    from .tasks.diagnostics import receipt_state
+                    from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state
 
                     result[key] = receipt_state(item)
                 else:
@@ -665,7 +665,7 @@ def register_video_live_handler(
             if isinstance(allowed.get(key), str):
                 allowed[key] = allowed[key][:50_000]
         if event_name.startswith("task_trace_"):
-            from .tasks.diagnostics import trace_task
+            from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 
             if event_name.startswith("task_trace_") and isinstance(params.get("jobs"), list):
                 allowed["jobs"] = []
