@@ -630,10 +630,15 @@ class RuntimeSessionCoordinator:
         active = self._registry.select(
             session_id=session_id, generation=record.generation, active_only=True,
         )
-        if any(handle.waiting_control_ids for handle in active):
-            raise SessionInputRejectedError(
-                "session is waiting for an interaction answer; supplemental input was not sent"
-            )
+        for handle in active:
+            # Keep answered IDs for duplicate delivery and failure recovery,
+            # but do not mistake an in-flight resume for an unanswered card.
+            delivery = record.deliveries.get(handle.execution_id)
+            answered = delivery.answered if delivery is not None else frozenset()
+            if handle.waiting_control_ids - answered:
+                raise SessionInputRejectedError(
+                    "session is waiting for an interaction answer; supplemental input was not sent"
+                )
         parents = []
         for handle in active:
             if handle.state is not SessionExecutionState.RUNNING:

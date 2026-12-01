@@ -1111,6 +1111,45 @@ test('the original final completes one task without duplicating text around the 
   }
 });
 
+for (const language of ['zh', 'en']) {
+  for (const withImage of [false, true]) {
+    test(`queue rejection shows its reason and allows manual retry (${language}, image=${withImage})`, async (context) => {
+      const c = await mount(context);
+      const previousLanguage = i18n.language;
+      try {
+        await act(async () => i18n.changeLanguage(language));
+        const media = withImage ? [{
+          type: 'image', path: '/uploads/shot.png', filename: 'shot.png', mime_type: 'image/png',
+        }] : undefined;
+        const id = c.queue('keep this body', media);
+        const originalStream = c.runtime().currentStreamId;
+        await c.click(id, 'send');
+        const request = c.requests()[0];
+        assert.equal(request.params.input_mode, 'steer');
+        const error = 'session is waiting for an interaction answer; supplemental input was not sent';
+        c.receive('chat.error', { request_id: request.id, code: 'SESSION_INPUT_REJECTED', error });
+        await c.flush();
+        const feedback = c.find(id, 'feedback');
+        assert.equal(feedback.textContent, i18n.t('chat.taskDeliveryFailed', { error }));
+        assert.equal(feedback.getAttribute('role'), 'status');
+        assert.equal(c.runtime().taskQueue[0].status, 'failed');
+        assert.equal(c.runtime().currentStreamId, originalStream);
+        assert.equal(c.runtime().isProcessing, true);
+        await c.click(id, 'send');
+        assert.equal(c.requests().length, 2);
+        assert.equal(c.find(id, 'feedback'), null, 'retry clears the previous failure');
+        c.receive('runtime.accepted', { request_id: c.requests()[1].id });
+        await c.flush();
+        assert.equal(c.runtime().taskQueue.length, 0);
+        assert.equal(c.runtime().isProcessing, true);
+      } finally {
+        await act(async () => i18n.changeLanguage(previousLanguage));
+        await c.dispose();
+      }
+    });
+  }
+}
+
 test('Host rejection preserves original output, pending question and Goal, and requires manual retry', async (context) => {
   const c = await mount(context);
   try {
@@ -1136,6 +1175,7 @@ test('Host rejection preserves original output, pending question and Goal, and r
     assert.equal(c.runtime().interruptResult, null, 'request feedback does not overwrite interrupt feedback');
     assert.equal(c.receipt(id).status, 'failed');
     assert.equal(c.receipt(id).error, "session is waiting for an interaction answer");
+    assert.ok(c.find(id, 'feedback').textContent.includes(c.receipt(id).error));
     assert.equal(c.requests().length, 1);
     assert.equal(c.find(id, 'send').disabled, false);
     assert.equal(c.find(id, 'requeue'), null, 'no additional UI controls');
@@ -1161,6 +1201,7 @@ test('unknown delivery is retained and never drained/retried; late ACK only sett
     await c.flush();
     assert.equal(c.runtime().taskQueue[0].status, 'unknown');
     assert.equal(c.receipt(id).status, 'unknown');
+    assert.equal(c.find(id, 'feedback').textContent, i18n.t('chat.taskDeliveryUnknown'));
     assert.equal(c.receipt(id).error, "delivery uncertain");
     assert.equal(c.runtime().taskInputReceipts[id].errorCode, 'SESSION_INPUT_DELIVERY_UNKNOWN');
     assert.equal(c.find(id, 'send').disabled, false);

@@ -1,0 +1,50 @@
+---
+id: B_20261201_1009_approval-resume-session-input
+title: 审批恢复期间队列补充输入被拒绝且没有失败提示
+type: B
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - jiuwenswarm/runtime/session
+  - jiuwenswarm/channels/web/frontend
+files:
+  - jiuwenswarm/runtime/session/coordinator.py
+  - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+  - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
+  - jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+  - jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+designs: []
+design_note: 对既有补充输入和审批恢复契约的局部修复，无独立设计。
+---
+
+# 审批恢复期间的补充输入与队列反馈
+
+## 现象与根因
+
+关联 [#6328](https://gitcode.com/openJiuwen/jiuwenswarm/issues/6328)。CUA 工具审批通过后，原执行恢复为 RUNNING，已回答的 waiting_control_ids 保留至恢复操作结束，以支持重复回答拒绝和失败重试。补充输入只检查这些 ID 是否存在，把正在恢复的审批误判为仍未回答，返回 SESSION_INPUT_REJECTED，消息未进入 Agent。
+
+Web 将纯文本队列项和回执记录为 failed，但队列行不展示状态或原因；原有全局补充提示只覆盖附件，因此用户看不到发送失败。
+
+## 修复决策与保留范围
+
+- 补充输入准入按执行查询当前 delivery，仅排除该执行本次已接收回答的 ID。其他未回答审批和恢复中新提出的审批仍拦截，包括在另一个执行上重新提出的同名审批。
+- 保留审批记录和原清理时机。恢复失败或取消后，delivery 释放，原等待状态和回答重试能力保持有效；取消与 expected_execution_id 检查保持原行为。
+- 队列项直接展示失败原因和未确认送达提示，沿用原发送按钮手动重试。回执仍与原任务的运行状态和全局中断反馈隔离。
+
+没有采用提前清空审批记录的方案，因为它会改变去重和失败恢复；没有删除整个审批拦截条件，因为这会放过其他未回答的问题。队列展示直接消费既有 task.status/error，不另建反馈状态。
+
+## 验证与适用范围
+
+基线：develop c421f43a6。新增准入用例在未修改基线上表现为 2 failed / 8 passed；两项失败均为恢复中的流式或非流式审批错误拒绝补充输入。修复后 Runtime 相关四个测试文件 189 passed，覆盖补充输入、审批恢复、取消、重复回答、跨会话保护和执行目标变化；新增用例还通过 Web 兼容入口及类型化 Runtime 入口确认补充消息到达 Agent 且原任务继续。
+
+Web 新增中英文、纯文本/图片发送失败及手动重试验证通过。完整 sessionInput 测试为 111 passed / 5 failed；未修改基线为 107 passed / 相同的 5 failed，失败均属于既有 forwarding terminal、断连 MoA 状态或历史 reconciliation 预期。本次不修改这些行为。
+
+releases/0.2.10 在其锁定的 Core/Gateway 源码下同样为 189 passed；完整前端为 107 passed / 5 failed，未修改基线为 103 passed / 相同的 5 failed。两个分支 Vite 生产构建均通过。
+
+额外执行真实 SDK 与确定性模型的 8 项集成场景：两个分支均为 4 passed / 4 failed。失败均为 ask_user 恢复测试要求补充内容出现在 user 角色消息的断言；未修改 develop 基线也复现相同 4 项失败。该测试直接调用未改动的 adapter/SDK，不经过本次修改的协调器，未将其记作验收通过。
+
+使用 Windows Python 3.12 和各目标分支锁定的 Core/Gateway 源码，E2A 为锁定版本；前端为 Node/React/JSDOM。最新 develop 的 Windows profile 迁移预检影响测试收集，Runtime 回归使用既有 JIUWENSWARM_DATA_LAYOUT=legacy 开关隔离迁移，不涉及系统权限修改。浏览器宿主及本机 Computer Use 管道不可用，实际截图未取得；真实模型与原报告安装包的 CUA 端到端运行未覆盖。目标分支、依赖或相关路径变化后应重验受影响场景，远端 CI 结果单独核对。
+
+## 资料同步
+
+中英文《项目与会话管理》同步了审批恢复、队列失败重试和送达未确认的用户可见行为。当前模块没有独立集中 spec；本次沿用 stream_session_input 与控制投递的现有接口，不修改协议字段。
