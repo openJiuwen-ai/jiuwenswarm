@@ -3662,15 +3662,15 @@ def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
 def get_default_equipment_mcp_names() -> list[str]:
     """Effective global default MCP set for fresh web sessions.
 
-    Single source (2026-11-24 simplification, community-aligned): state.json
-    records flagged ``is_default`` (runtime UI toggles), filtered to live
-    (connected/connecting) records by ``list_default_mcps``. The config.yaml
-    preset layer was dropped — ``mcp.servers`` registrations are already
-    visible to every session by design and need no default mechanism. Any
-    provider failure degrades to ``[]``: default equipment must never break
-    chat.send. Read by ``restore_chat_send_equipment_params`` when a session
-    has no equipment snapshot yet; an empty list simply means the feature is
-    off (per-session manual selection behavior).
+    The default equipment's single source of truth is the ``is_default`` flag
+    on state.json MCP records (runtime UI toggles), filtered to live
+    (connected/connecting) records by ``list_default_mcps``. ``mcp.servers``
+    config.yaml registrations are already visible to every session by design
+    and need no default mechanism. Any provider failure degrades to ``[]``:
+    default equipment must never break chat.send. Read by
+    ``restore_chat_send_equipment_params`` when a session has no equipment
+    snapshot yet; an empty list simply means the feature is off (per-session
+    manual selection behavior).
     """
     try:
         from jiuwenswarm.common.external_providers import provider

@@ -275,11 +275,12 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
     setDefaultsBusy(true);
     setDefaultsError(null);
     try {
-      // set 是 PUT 语义：传完整期望清单。响应只回 mcp/runtime 两键，merge 进现有视图。
+      // set 是 PUT 语义：传完整期望清单。响应与 GET 同源（写后由后端按落盘
+      // 状态组装，含 unavailable），整体替换本地视图即可。
       const resp = await setEquipmentDefaults(nextList);
-      setDefaultsView((prev) => (prev ? { ...prev, mcp: resp.mcp, runtime: resp.runtime } : resp));
+      setDefaultsView(resp);
     } catch (err) {
-      // 后端校验（未连接/超上限）等错误原样透出，hint 区红字显示；视图保持旧值不动。
+      // 后端校验（未连接等）错误原样透出，hint 区红字显示；视图保持旧值不动。
       setDefaultsError(err instanceof Error ? err.message : String(err));
     } finally {
       setDefaultsBusy(false);

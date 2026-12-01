@@ -185,6 +185,7 @@ class TestSessionEquipmentDefaultsHandlers:
         monkeypatch.setattr(
             cfg_mod, "get_default_equipment_mcp_names", lambda: ["a", "b"]
         )
+        monkeypatch.setattr(ss, "list_default_flagged_mcps", lambda: ["a", "b"])
 
         ctx = _ctx({"mcp": ["b", " a ", "b"]})
         await session_handlers.handle_session_equipment_defaults_set(ctx)
@@ -192,8 +193,10 @@ class TestSessionEquipmentDefaultsHandlers:
         ok, payload = await _resp_payload(ctx)
         assert ok is True
         assert replaced == [["b", "a"]]
+        # SET 响应与 GET 同源：写后按落盘状态组装（含 unavailable）。
         assert payload["mcp"] == ["a", "b"]
         assert payload["runtime"] == ["a", "b"]
+        assert payload["unavailable"] == []
 
     async def test_set_rejects_non_list(self, monkeypatch) -> None:
         from jiuwenswarm.server.handlers import session as session_handlers
@@ -236,6 +239,7 @@ class TestSessionEquipmentDefaultsHandlers:
         )
         monkeypatch.setattr(ss, "replace_default_mcps", lambda names: None)
         monkeypatch.setattr(cfg_mod, "get_default_equipment_mcp_names", lambda: ["x"])
+        monkeypatch.setattr(ss, "list_default_flagged_mcps", lambda: ["x"])
 
         ctx = _ctx({"mcp": ["x"]})
         await session_handlers.handle_session_equipment_defaults_set(ctx)

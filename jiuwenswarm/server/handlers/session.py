@@ -1570,11 +1570,12 @@ def get_conversation_history_cursor(
 
 
 class EquipmentDefaultsError(ValueError):
-    """Validation failure carrying a stable machine-readable code."""
+    """Validation failure for the default-equipment write path.
 
-    def __init__(self, message: str, *, code: str = "BAD_REQUEST") -> None:
-        super().__init__(message)
-        self.code = code
+    Callers translate it to a ``BAD_REQUEST`` response (all current raise
+    sites are input-validation failures); kept as a distinct subclass so the
+    write path can distinguish validation errors from other ValueErrors.
+    """
 
 
 async def read_session_equipment_defaults_payload() -> dict[str, Any]:
@@ -1582,9 +1583,9 @@ async def read_session_equipment_defaults_payload() -> dict[str, Any]:
 
     Consumed by ``handle_session_equipment_defaults_get`` (dispatch.py HTTP
     route) and by ``JiuWenSwarm._handle_session_equipment_defaults_request``
-    (WS chat wire, see ``agent_adapter/interface.py``). Single source:
-    state.json ``is_default`` flags (2026-11-24 simplification, the yaml
-    preset layer was dropped). Returns the live effective list, the
+    (WS chat wire, see ``agent_adapter/interface.py``). The default
+    equipment's single source of truth is the ``is_default`` flag on
+    state.json MCP records. Returns the live effective list, the
     runtime-flagged set, and the flagged-but-not-live subset (``unavailable``)
     so the settings UI can warn about dropped connections.
     """
@@ -1612,7 +1613,9 @@ async def apply_session_equipment_defaults_payload(params: dict) -> dict[str, An
     flags are replaced atomically). Every name must have a live
     (connected/connecting) state.json record — a default entry for a
     disconnected MCP would silently no-op at restore time, so reject it here
-    where the user can see the error.
+    where the user can see the error. The response is assembled by
+    ``read_session_equipment_defaults_payload`` after the write, so SET and
+    GET return the same post-write view (including ``unavailable``).
     """
     raw = params.get("mcp")
     if not isinstance(raw, list):
@@ -1647,15 +1650,7 @@ async def apply_session_equipment_defaults_payload(params: dict) -> dict[str, An
         )
 
     await asyncio.to_thread(replace_default_mcps, names)
-
-    from jiuwenswarm.common.config import get_default_equipment_mcp_names
-
-    effective = await asyncio.to_thread(get_default_equipment_mcp_names)
-    return {
-        "type": "session_equipment_defaults",
-        "mcp": effective,
-        "runtime": sorted(names),
-    }
+    return await read_session_equipment_defaults_payload()
 
 
 async def handle_session_equipment_defaults_get(ctx: RequestContext) -> None:
