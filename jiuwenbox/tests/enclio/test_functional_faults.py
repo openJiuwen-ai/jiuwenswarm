@@ -7,18 +7,19 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from test_functional_boundaries import command
+
 from jiuwenbox.enclio import LiteSandboxEngine
 from jiuwenbox.enclio._engine import _read_result, _register_resources
 from jiuwenbox.enclio._linux import socket_pair
 from jiuwenbox.enclio._supervisor import _send_result
-
-from test_functional_boundaries import command
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux SOCK_SEQPACKET")
@@ -63,7 +64,9 @@ async def test_untrusted_bwrap_is_rejected_before_command(vm_deployment, vm_poli
             reference = subprocess.run([vm_deployment.bwrap, *args], capture_output=True, timeout=5)
             if direct.returncode and reference.returncode == 0:
                 assert result.error_code != "untrusted_binary_mode", result
-                pytest.skip(f"BLOCKED: copied bwrap cannot establish namespaces outside engine either: {direct.stderr!r}")
+                pytest.skip(
+                    f"BLOCKED: copied bwrap cannot establish namespaces outside engine either: {direct.stderr!r}"
+                )
         assert (result.status, result.exit_code, result.command_started) == ("exited", 0, True), result
         assert (tmp_path / "wrong").exists()
     else:
@@ -122,7 +125,7 @@ async def test_result_parser_rejects_malformed_json():
         engine.setblocking(False)
         supervisor.send(b"not-json")
         with pytest.raises(ValueError):
-            await _read_result(engine, None, __import__("time").monotonic() + 1, 0.1, asyncio.Event())
+            await _read_result(engine, None, time.monotonic() + 1, 0.1, asyncio.Event())
 
 
 @pytest.mark.asyncio
@@ -153,7 +156,7 @@ async def test_collect_preserves_result_when_pipe_or_cleanup_fails(vm_deployment
         }).encode())
         result = await engine._collect(
             process, None, control, registry, resources,
-            {"id": "fault-test", "deadline": None}, b"", __import__("time").monotonic() + 1, asyncio.Event(),
+            {"id": "fault-test", "deadline": None}, b"", time.monotonic() + 1, asyncio.Event(),
         )
     assert (result.status, result.initial_status, result.stdout, result.command_started, result.cleanup_complete) == (
         "cleanup_error", "exited", b"know", True, False,
@@ -176,8 +179,6 @@ def test_existing_group_is_not_adopted_or_removed(monkeypatch, tmp_path):
 
 
 def test_target_inherits_deployment_rlimits_in_dedicated_caller(vm_deployment, tmp_path):
-    import subprocess
-    import sys
 
     result = subprocess.run([sys.executable, "-c", """
 import asyncio,json,resource,sys

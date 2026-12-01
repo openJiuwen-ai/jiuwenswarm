@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -17,7 +18,7 @@ from functional_origin import Origin
 def origins():
     target = Origin(("127.0.0.1", 0))
     base = f"http://127.0.0.1:{target.server_port}"
-    source = Origin(("127.0.0.1", 0), base + "/target")
+    source = Origin(("127.0.0.1", 0), urllib.parse.urljoin(base, "/target"))
     servers = (source, target)
     threads = [threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}) for server in servers]
     for thread in threads:
@@ -65,7 +66,10 @@ def test_upload_origin_stays_silent_until_body_and_records_disconnect(origins, c
             client.shutdown(socket.SHUT_WR)
         client.settimeout(2)
         response = bytearray()
-        while data := client.recv(1024):
+        while True:
+            data = client.recv(1024)
+            if not data:
+                break
             response.extend(data)
         assert (b"200 OK" in response) == complete
     deadline = time.monotonic() + 2

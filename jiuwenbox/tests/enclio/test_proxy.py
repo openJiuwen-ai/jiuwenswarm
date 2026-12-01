@@ -228,4 +228,4 @@ def test_rejects_mixed_dns_before_opening_socket(monkeypatch):
     with pytest.raises(ValueError):
         connect_endpoint(allowed, frozenset({allowed}), proxy.time.monotonic() + 2)
     with pytest.raises(PermissionError):
-        connect_endpoint(("ip", "1.1.1.1", 443), frozenset({allowed}), proxy.time.monotonic() + 2)
+        connect_endpoint(("ip", PUBLIC_IPV4_SAMPLE, 443), frozenset({allowed}), proxy.time.monotonic() + 2)

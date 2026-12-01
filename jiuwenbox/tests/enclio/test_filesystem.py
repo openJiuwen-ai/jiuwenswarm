@@ -56,7 +56,8 @@ def test_chown_failure_preserves_existing_write_fallback(tmp_path, monkeypatch, 
     monkeypatch.setattr(filesystem.os, "geteuid", lambda: 1000)
     # Treat the backing owner as different from the current process.
     monkeypatch.setattr(filesystem.os, "getuid", lambda: 123456)
-    spec = FileMount(path="/entry", permissions="0755") if is_file else DirectoryMount(path="/entry", permissions="0755")
+    mount_type = FileMount if is_file else DirectoryMount
+    spec = mount_type(path="/entry", permissions="0755")
     materialize = filesystem.materialize_files if is_file else filesystem.materialize_directories
     row, = materialize([spec], tmp_path, SecurityPolicy(), 1000, 1001)
     assert Path(row["host_path"]).stat().st_mode & 0o777 == 0o757

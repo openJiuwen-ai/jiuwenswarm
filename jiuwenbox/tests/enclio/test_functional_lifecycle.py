@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenbox.enclio import CommandRequest, Endpoint, LiteSandboxEngine, Mount, Network
-
 from test_functional_boundaries import command, successful
 from quality_observation import TREE_HOLD, counters, wait_until
+
+from jiuwenbox.enclio import CommandRequest, Endpoint, LiteSandboxEngine, Mount, Network
+
 
 pytestmark = pytest.mark.asyncio
 
@@ -29,7 +30,9 @@ async def ready(path):
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.parametrize("victim,sig", [("supervisor", signal.SIGTERM), ("supervisor", signal.SIGKILL), ("bwrap", signal.SIGKILL)])
+@pytest.mark.parametrize("victim,sig", [
+    ("supervisor", signal.SIGTERM), ("supervisor", signal.SIGKILL), ("bwrap", signal.SIGKILL),
+])
 async def test_component_signal_reclaims_target(vm_engine, vm_policy, tmp_path, victim, sig):
     baseline = children(os.getpid())
     task = asyncio.create_task(vm_engine.run(vm_policy, command(
@@ -93,7 +96,9 @@ async def test_repeated_execution_returns_to_fd_and_process_baseline(vm_engine, 
     assert len(os.listdir("/proc/self/fd")) <= baseline_fds
 
 
-async def test_cpu_quota_throttles_without_forcing_business_failure(vm_engine, resource_policy, tmp_path, external_observer):
+async def test_cpu_quota_throttles_without_forcing_business_failure(
+    vm_engine, resource_policy, tmp_path, external_observer,
+):
     from jiuwenbox.models.policy import CgroupPolicy
 
     for limited in (False, True):
@@ -132,7 +137,9 @@ while not (p/'release').exists(): time.sleep(0.01)
         observer.close()
 
 
-async def test_process_limit_is_observable_even_when_tool_handles_it(vm_engine, resource_policy, tmp_path, external_observer):
+async def test_process_limit_is_observable_even_when_tool_handles_it(
+    vm_engine, resource_policy, tmp_path, external_observer,
+):
     from jiuwenbox.models.policy import CgroupPolicy
 
     for maximum in (96, 16):
@@ -174,7 +181,9 @@ finally:
         after = counters(leaf / "pids.events")
         members = list(map(int, (leaf / "cgroup.procs").read_text().split()))
         await wait_until(lambda: set(members) <= observer.live_pids())
-        observer.record("pids", {"limit": maximum, "before": before, "after": after, "members": members, "created": count})
+        observer.record("pids", {
+            "limit": maximum, "before": before, "after": after, "members": members, "created": count,
+        })
         assert hit == (maximum == 16)
         assert (after["max"] > before["max"]) == hit
         assert len(members) <= maximum and len(members) >= count + 2
@@ -205,7 +214,10 @@ print('B survived')
     for memory in (256, 80):
         work = tmp_path / str(memory)
         work.mkdir()
-        policy = replace(resource_policy, mounts=(Mount(str(work), "/work"),), limits=CgroupPolicy(memory_max=f"{memory}MiB", pids_max=32))
+        policy = replace(
+            resource_policy, mounts=(Mount(str(work), "/work"),),
+            limits=CgroupPolicy(memory_max=f"{memory}MiB", pids_max=32),
+        )
         task = asyncio.create_task(vm_engine.run(policy, command("""
 import json,os,pathlib,time
 p=pathlib.Path('/work'); (p/'ready').touch()

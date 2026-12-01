@@ -40,7 +40,9 @@ def assert_output_boundary(result, budget, size, stream):
 
 @pytest.mark.parametrize("code", [0, 1, 124, 125, 126, 137])
 async def test_explicit_exit_is_not_a_signal(vm_engine, vm_policy, code):
-    result = await vm_engine.run(vm_policy, command("import sys; print('setup_error'); sys.exit(int(sys.argv[1]))", str(code)))
+    result = await vm_engine.run(
+        vm_policy, command("import sys; print('setup_error'); sys.exit(int(sys.argv[1]))", str(code)),
+    )
     assert (result.status, result.exit_code, result.term_signal, result.stdout, result.cleanup_complete) == (
         "exited", code, None, b"setup_error\n", True,
     ), result
@@ -62,7 +64,9 @@ async def test_target_signal_and_core_disabled(vm_engine, vm_policy, sig, tmp_pa
 async def test_stdin_budget_and_binary_bytes(vm_deployment, vm_policy, size):
     engine = LiteSandboxEngine(replace(vm_deployment, max_input_bytes=32))
     data = (b"\x00\xff" * 17)[:size]
-    result = await engine.run(vm_policy, command("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())", stdin=data))
+    result = await engine.run(
+        vm_policy, command("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())", stdin=data),
+    )
     if size > 32:
         assert (result.status, result.command_started) == ("invalid_request", False), result
     else:
@@ -70,7 +74,9 @@ async def test_stdin_budget_and_binary_bytes(vm_deployment, vm_policy, size):
         assert result.stdout == data
 
 
-@pytest.mark.parametrize("budget,size,stream", [(32, 31, 1), (32, 32, 2), (32, 33, 1), (32, 33, 2), (0, 0, 1), (0, 1, 2)])
+@pytest.mark.parametrize("budget,size,stream", [
+    (32, 31, 1), (32, 32, 2), (32, 33, 1), (32, 33, 2), (0, 0, 1), (0, 1, 2),
+])
 async def test_exact_output_boundary(vm_deployment, vm_policy, budget, size, stream):
     engine = LiteSandboxEngine(replace(vm_deployment, max_output_bytes=budget))
     result = await engine.run(vm_policy, command(
@@ -121,7 +127,9 @@ async def test_unmounted_host_sentinel_and_symlink(vm_engine, vm_policy, tmp_pat
         sentinel.unlink()
 
 
-@pytest.mark.parametrize("cwd,expected", [("relative", "invalid_request"), ("/missing-directory", "setup_error"), ("/work", "exited")])
+@pytest.mark.parametrize("cwd,expected", [
+    ("relative", "invalid_request"), ("/missing-directory", "setup_error"), ("/work", "exited"),
+])
 async def test_cwd_boundaries(vm_engine, vm_policy, cwd, expected):
     result = await vm_engine.run(vm_policy, command("import os; print(os.getcwd())", cwd=cwd))
     assert result.status == expected and result.cleanup_complete, result
@@ -165,7 +173,8 @@ value=lib.syscall(nr)
 if sys.argv[1]=='blocked': assert value==-1 and ctypes.get_errno()==errno.EPERM
 else: assert value>0
 """
-    result = await vm_engine.run(policy, command(source, "allowed" if variant in ("empty", "other") else "blocked", variant))
+    expectation = "allowed" if variant in ("empty", "other") else "blocked"
+    result = await vm_engine.run(policy, command(source, expectation, variant))
     successful(result)
     assert b"READY" in result.stdout
 
@@ -192,7 +201,9 @@ print(value,flush=True)
 
 
 async def test_unknown_syscall_and_same_version_policy_changes(vm_engine, vm_policy):
-    rules = SyscallPolicy.model_validate({arch: {"blocked": ["definitely_not_a_linux_syscall"]} for arch in ("arm64", "x86_64")})
+    rules = SyscallPolicy.model_validate({
+        arch: {"blocked": ["definitely_not_a_linux_syscall"]} for arch in ("arm64", "x86_64")
+    })
     result = await vm_engine.run(replace(vm_policy, syscall=rules, version="same"), command("print('allowed')"))
     successful(result)
     blocked = SyscallPolicy.model_validate({arch: {"blocked": ["getppid"]} for arch in ("arm64", "x86_64")})
@@ -231,7 +242,8 @@ async def test_network_namespace_and_no_proxy(vm_deployment, vm_policy, mode):
     result = await engine.run(replace(vm_policy, network=Network(mode)), command(
         "import json,os,socket; s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); "
         "c=socket.create_connection(s.getsockname()); a,_=s.accept(); a.close(); c.close(); s.close(); "
-        "print(json.dumps([os.readlink('/proc/self/ns/net'),{k:v for k,v in os.environ.items() if 'proxy' in k.lower()}]))",
+        "print(json.dumps([os.readlink('/proc/self/ns/net'),"
+        "{k:v for k,v in os.environ.items() if 'proxy' in k.lower()}]))",
     ))
     successful(result)
     namespace, proxy = json.loads(result.stdout)

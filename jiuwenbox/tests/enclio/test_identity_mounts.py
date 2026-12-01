@@ -14,6 +14,7 @@ from jiuwenbox.enclio._mounts import build_mounts
 from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
 from jiuwenbox.models.policy import BindMount, FilesystemPolicy, ProcessPolicy
 
+
 def _deployment(tmp_path):
     return Deployment(
         runtime_mounts=(Mount('/usr', '/usr', mode='ro'),),

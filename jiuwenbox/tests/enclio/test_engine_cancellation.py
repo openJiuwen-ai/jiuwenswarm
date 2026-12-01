@@ -201,7 +201,9 @@ async def test_cleanup_failure_preserves_second_inflight_run(engine, monkeypatch
         rejected = await asyncio.wait_for(c, 1)
         later = await engine.run(policy, CommandRequest(("D",)))
         for result in (rejected, later):
-            assert (result.status, result.error_code, result.command_started) == ("setup_error", "cleanup_required", False)
+            assert (result.status, result.error_code, result.command_started) == (
+                "setup_error", "cleanup_required", False,
+            )
         assert calls == ["A", "B"]
     finally:
         release_b.set()

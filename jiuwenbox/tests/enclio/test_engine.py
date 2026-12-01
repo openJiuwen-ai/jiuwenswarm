@@ -59,7 +59,9 @@ async def test_direct_bytes_exit_and_signal(engine, policy):
     data = b"\xff\x00" * 150_000
     result = await engine.run(policy, shell("cat; printf '\\377' >&2; exit 137", stdin=data))
     assert (result.status, result.exit_code, result.term_signal) == ("exited", 137, None), result
-    assert (result.stdout, result.stderr, result.command_started, result.cleanup_complete) == (data, b"\xff", True, True)
+    assert (result.stdout, result.stderr, result.command_started, result.cleanup_complete) == (
+        data, b"\xff", True, True,
+    )
     result = await engine.run(policy, shell("kill -TERM $$"))
     assert (result.status, result.term_signal) == ("signalled", signal.SIGTERM), result
     result = await engine.run(policy, CommandRequest(("/does-not-exist",)))
@@ -383,7 +385,9 @@ async def test_unwritable_resource_controls_fail_before_start(engine, policy, wo
     assert not (workspace / "forbidden-resource-start").exists()
 
 
-@pytest.mark.skipif(os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1", reason="requires writable v2 resource controls")
+@pytest.mark.skipif(
+    os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1", reason="requires writable v2 resource controls",
+)
 async def test_resource_limits_cleanup_and_oom(deployment, policy, workspace):
     parent = Path("/sys/fs/cgroup/jiuwenbox")
     engine = LiteSandboxEngine(deployment)
@@ -404,7 +408,9 @@ async def test_resource_limits_cleanup_and_oom(deployment, policy, workspace):
     assert {path for path in set(parent.glob("lite-*")) - baseline if path.is_dir()} == set()
 
 
-@pytest.mark.skipif(os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1", reason="requires writable v2 resource controls")
+@pytest.mark.skipif(
+    os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1", reason="requires writable v2 resource controls",
+)
 async def test_proxy_and_workers_stay_outside_tool_cgroup(deployment, policy, workspace):
     parent = Path("/sys/fs/cgroup/jiuwenbox")
     engine = LiteSandboxEngine(deployment)
@@ -529,7 +535,9 @@ asyncio.run(engine.run(policy, CommandRequest(('/usr/bin/python3', '-c', target,
             await asyncio.sleep(0.02)
 
 
-@pytest.mark.skipif(os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1", reason="requires writable v2 resource controls")
+@pytest.mark.skipif(
+    os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1", reason="requires writable v2 resource controls",
+)
 @pytest.mark.parametrize("group_kill", [False, True])
 async def test_caller_cleans_cgroup_after_supervisor_death(deployment, policy, workspace, group_kill):
     parent = Path("/sys/fs/cgroup/jiuwenbox")

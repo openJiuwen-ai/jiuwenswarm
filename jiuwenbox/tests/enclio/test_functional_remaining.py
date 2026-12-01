@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenbox.enclio import CommandRequest, LiteSandboxEngine, Mount
-
 from test_functional_boundaries import command, successful
 from test_functional_lifecycle import children, ready
 from quality_observation import TREE_HOLD, wait_until
+
+from jiuwenbox.enclio import CommandRequest, LiteSandboxEngine, Mount
 
 
 @pytest.mark.asyncio
@@ -90,7 +90,9 @@ async def test_no_command_deadline_after_startup(vm_deployment, vm_policy):
 @pytest.mark.parametrize("resource", [False, True])
 @pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
 @pytest.mark.parametrize("phase", ["running", "startup"])
-async def test_caller_death_cleans_proxy_workers_and_optional_group(vm_deployment, tmp_path, resource, sig, phase, external_observer):
+async def test_caller_death_cleans_proxy_workers_and_optional_group(
+    vm_deployment, tmp_path, resource, sig, phase, external_observer,
+):
     if resource and os.environ.get("JIUWENBOX_LITE_RESOURCE_TESTS") != "1":
         pytest.skip("BLOCKED: requires writable isolated cgroup view")
     root = Path("/sys/fs/cgroup/jiuwenbox")
@@ -145,7 +147,8 @@ def test_invalid_chunked_upload_never_becomes_complete_message(body):
     with client, ingress, upstream, server:
         client.sendall(body)
         client.shutdown(socket.SHUT_WR)
-        _upload(_Input(ingress, ProxyFlow(time.monotonic() + 1)), upstream, _Request(("dns", "example.com", 80), b"", 0, True))
+        request = _Request(("dns", "example.com", 80), b"", 0, True)
+        _upload(_Input(ingress, ProxyFlow(time.monotonic() + 1)), upstream, request)
         assert server.recv(1024) == b""
 
 
@@ -174,7 +177,8 @@ async def test_network_body_does_not_consume_stdio_budget(vm_deployment, vm_poli
     engine = LiteSandboxEngine(replace(vm_deployment, max_output_bytes=0))
     policy = replace(vm_policy, network=Network("isolated", (Endpoint("dns", "example.com", 443),)))
     result = await engine.run(policy, command(
-        "import urllib.request; data=urllib.request.urlopen('https://example.com/',timeout=10).read(); assert len(data)>100",
+        "import urllib.request; "
+        "data=urllib.request.urlopen('https://example.com/',timeout=10).read(); assert len(data)>100",
         timeout_seconds=20,
     ))
     successful(result)

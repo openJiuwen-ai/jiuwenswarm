@@ -9,6 +9,7 @@ import pytest
 
 from jiuwenbox.enclio._supervisor import Supervisor, _Stop
 
+
 @pytest.mark.parametrize('number,code', [
     (errno.ENOENT, 'workdir_not_found'),
     (errno.EACCES, 'workdir_permission_denied'),
