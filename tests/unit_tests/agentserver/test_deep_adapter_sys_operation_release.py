@@ -60,9 +60,16 @@ def _bind_resolver(
     resource_mgr: _FakeResourceMgr,
     sys_operation_id: str,
 ) -> None:
-    """Make ``_resolve_sys_operation`` hand back a registered fake sys operation."""
+    """Make ``_resolve_sys_operation`` hand back a registered fake sys operation.
+
+    桩签名必须镜像真实方法的关键字参数（``project_dir_override``）：
+    ``_create_sys_operation`` 无条件传该参数，零参桩会直接 TypeError
+    （CI 回归，见 docs/bugfix/B_08）。
+    """
     sys_operation = resource_mgr.register(_FakeSysOperation(sys_operation_id))
-    adapter._resolve_sys_operation = lambda: sys_operation
+    adapter._resolve_sys_operation = (
+        lambda *, project_dir_override=None: sys_operation
+    )
 
 
 def test_cleanup_releases_locally_owned_sys_operation(resource_mgr: _FakeResourceMgr) -> None:
@@ -127,7 +134,10 @@ def test_local_sysop_survives_agent_sysop_rebuild(
 
     sandbox = resource_mgr.register(_FakeSysOperation("sandbox_1"))
     local = resource_mgr.register(_FakeSysOperation("local_1"))
-    adapter._resolve_sys_operation = lambda: sandbox
+    # 桩镜像真实关键字签名（project_dir_override），理由同 _bind_resolver。
+    adapter._resolve_sys_operation = (
+        lambda *, project_dir_override=None: sandbox
+    )
 
     assert adapter._create_sys_operation() is sandbox
     adapter._sys_operation = sandbox
@@ -190,7 +200,8 @@ def test_releasing_an_unheld_id_leaves_it_registered(resource_mgr: _FakeResource
 def test_failed_resolution_retains_nothing(resource_mgr: _FakeResourceMgr) -> None:
     """A None resolution leaves the refcount table untouched."""
     adapter = _make_adapter()
-    adapter._resolve_sys_operation = lambda: None
+    # 桩镜像真实关键字签名（project_dir_override），理由同 _bind_resolver。
+    adapter._resolve_sys_operation = lambda *, project_dir_override=None: None
 
     assert adapter._create_sys_operation() is None
     assert adapter._retained_sys_operation_ids == []

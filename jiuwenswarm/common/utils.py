@@ -372,15 +372,36 @@ def merge_template_with_override(
 
     - override 中独有的顶层键**不会保留**，会被清理（与 migrate_config_from_template
       的 Remove 规则一致）。
+    - 例外：``sandbox.<launcher_type>`` 插件参数块（键名由插件定义，模板无法预知）
+      按当前 ``sandbox.launcher_type`` 保留。
     - 深度递归（上限 4 层）。
     """
     return _deep_merge(template, override, depth=0)
+
+
+def active_sandbox_launcher_block(
+    parent_key: str,
+    override: dict[str, Any],
+) -> str | None:
+    """返回需要保留的 ``sandbox.<launcher_type>`` 插件参数块键名。
+
+    ``sandbox.<launcher_type>`` 的键名由插件自定义、模板无法预知；如果按
+    "override 独有键一律剔除"的规则处理，插件参数会在启动清理 / 运行时合并时
+    被静默丢弃。因此只在 ``launcher_type`` 指向非内置载体且该键确实是 dict 时保留。
+    """
+    if parent_key != "sandbox" or not isinstance(override, dict):
+        return None
+    launcher = str(override.get("launcher_type") or "").strip().lower()
+    if not launcher or launcher == "pre_deploy":
+        return None
+    return launcher if isinstance(override.get(launcher), dict) else None
 
 
 def _deep_merge(
     template: dict[str, Any],
     override: dict[str, Any],
     depth: int = 0,
+    parent_key: str = "",
 ) -> dict[str, Any]:
     """Recursively merge template with user override, cleaning deprecated fields.
 
@@ -388,6 +409,7 @@ def _deep_merge(
     - Add: fields only in template → use template value
     - Keep: override values for fields that exist in template (preserve user settings)
     - Remove: fields only in override (deprecated config, cleanup)
+    - Keep: ``sandbox.<launcher_type>`` 插件参数块（见 active_sandbox_launcher_block）
     - Max recursion depth: 4
     """
     if depth >= 4:
@@ -403,9 +425,13 @@ def _deep_merge(
             if not tmpl_val:
                 result[key] = copy.deepcopy(override[key])
             else:
-                result[key] = _deep_merge(tmpl_val, override[key], depth + 1)
+                result[key] = _deep_merge(tmpl_val, override[key], depth + 1, key)
         else:
             result[key] = override[key]
+
+    launcher_block = active_sandbox_launcher_block(parent_key, override)
+    if launcher_block and launcher_block not in template:
+        result[launcher_block] = copy.deepcopy(override[launcher_block])
 
     return result
 

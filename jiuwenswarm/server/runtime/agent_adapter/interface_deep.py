@@ -238,6 +238,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _skill_turbo_answers_to_confirm_payload,
     _strip_skill_md_fence,
     _structured_goal_op_from_request,
+    _resolved_sys_operation_isolation_key,
     _sys_operation_isolation_key,
     _ttse_consult_knobs,
     _valid_deepresearch_rewrite_request_id,
@@ -763,6 +764,8 @@ from jiuwenswarm.common.config import (
     get_skill_evolution_enabled,
     get_jiuwenbox_startup_mode,
     get_sandbox_endpoint,
+    get_sandbox_launcher_params,
+    get_sandbox_launcher_type,
     get_sandbox_runtime,
     get_sandbox_startup_mode,
     is_dll_sandbox_enabled,
@@ -1183,6 +1186,10 @@ class JiuWenSwarmDeepAdapter:
         # 或字符串嗅探 agent_name 反推。
         self._is_code_agent: bool = False
         self._sandbox_active_workspace_root: str | None = None
+        # 插件载体：当前 sandbox policy 对应的会话工作区。policy 在创建沙箱时
+        # 下发，插件路径不支持运行时热更，工作区变化必须重建 sysop
+        # （见 _sync_sandbox_workspace）。
+        self._sandbox_bound_workspace: str | None = None
         self._vision_tools_registered: bool = False
         self._audio_tools_registered: bool = False
         self._video_tool_registered: bool = False
@@ -3320,7 +3327,11 @@ class JiuWenSwarmDeepAdapter:
                 "language": language,
                 "channel": channel,
                 "agent": self._agent_name,
-                "platform": f"{platform.system()} {platform.machine()}",
+                "platform": (
+                    "Linux"
+                    if self._remote_sandbox_os_type()
+                    else f"{platform.system()} {platform.machine()}"
+                ),
                 "python": platform.python_version(),
                 "git_branch": git_branch,
                 "git_main_branch": git_main_branch,
@@ -6028,6 +6039,8 @@ class JiuWenSwarmDeepAdapter:
         *,
         runtime: dict[str, Any] | None = None,
         project_dir: str | None = None,
+        launcher_type: str | None = None,
+        launcher_params: dict[str, Any] | None = None,
     ) -> SysOperationCard | None:
         """Create a sandbox SysOperationCard.
 
@@ -6070,6 +6083,8 @@ class JiuWenSwarmDeepAdapter:
             is_code_agent=self._is_code_agent,
             startup_mode=get_jiuwenbox_startup_mode(),
             shared_dir=shared_dir,
+            launcher_type=launcher_type,
+            launcher_params=launcher_params,
         )
         return card
 
@@ -6088,8 +6103,68 @@ class JiuWenSwarmDeepAdapter:
                 return str(value)
         return str(get_agent_root_dir())
 
+    def _remote_sandbox_workspace(self) -> str | None:
+        """插件载体配置了 sandbox_workspace 且沙箱开关开启时的远端工作区根。
 
-    def _create_sys_operation(self) -> SysOperation | None:
+        从配置直接读，不依赖 ``self._sys_operation_card.mode``（agent 主 sysop 是
+        LOCAL，只有 sandbox-bound rail 走沙箱；但 agent cwd 必须是沙箱内部路径，
+        否则沙箱工具会拿 Windows 路径当 workdir 传给 Linux 载体）。返回 None 表示
+        维持宿主语义。
+
+        判定含 ``sandbox.enabled``（与 ``use_sandbox_sysop`` 同口径，评审
+        #205588087）：``enabled=false`` 时本地工具会拿沙箱路径在宿主上执行，必须
+        立即回到宿主语义；``enabled`` 是运行时开关，**不进实例缓存**。静态部分
+        （``launcher_type`` / ``sandbox_workspace``，不支持热更）按实例缓存——本
+        方法一次请求内被调用多次（platform 字段、identity prompt、seed_cwd、
+        update_runtime_config）；缓存的是静态路径而非动态 ``base_url``（后者由
+        SandboxGateway 按 isolation_key 缓存，与本方法无关）。
+        """
+        cache_key = "_remote_sandbox_workspace_cached"
+        if cache_key not in self.__dict__:
+            try:
+                endpoint = get_sandbox_endpoint()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[remote_ws] get_sandbox_endpoint failed: %s", exc)
+                self.__dict__[cache_key] = None
+            else:
+                launcher_type = str(endpoint.get("launcher_type") or "").strip().lower()
+                params = (
+                    get_sandbox_launcher_params(launcher_type) if launcher_type else None
+                )
+                sandbox_ws = (
+                    str((params or {}).get("sandbox_workspace") or "").strip() or None
+                )
+                logger.info(
+                    "[remote_ws] launcher_type=%r sandbox_workspace=%r",
+                    launcher_type,
+                    sandbox_ws,
+                )
+                if not launcher_type or launcher_type == "pre_deploy":
+                    sandbox_ws = None
+                self.__dict__[cache_key] = sandbox_ws
+        sandbox_ws = self.__dict__[cache_key]
+        if sandbox_ws is None:
+            return None
+        if not get_sandbox_runtime().get("enabled"):
+            # 关闭时维持宿主语义；开关可运行时切换，故不写缓存。
+            return None
+        return sandbox_ws
+
+    def _remote_sandbox_os_type(self) -> str | None:
+        """远端沙箱工作区激活时返回 ``"linux"``，否则 ``None``（保持宿主平台）。
+
+        供 prompt 环境身份注入使用：远端模式下 platform/shell 提示应描述沙箱
+        （Linux），而非宿主机（如 Windows）。
+        """
+        return "linux" if self._remote_sandbox_workspace() else None
+
+
+    def _create_sys_operation(
+        self,
+        *,
+        project_dir_override: str | None = None,
+        release_previous: bool = True,
+    ) -> SysOperation | None:
         """Resolve this adapter's sys operation and take a reference on it.
 
         Wraps :meth:`_resolve_sys_operation` with the bookkeeping that keeps
@@ -6109,7 +6184,9 @@ class JiuWenSwarmDeepAdapter:
         if self._local_sys_operation is not None:
             local_keep_id = str(self._local_sys_operation.id)
 
-        sys_operation = self._resolve_sys_operation()
+        sys_operation = self._resolve_sys_operation(
+            project_dir_override=project_dir_override
+        )
         if sys_operation is not None:
             self._retain_sys_operation(str(sys_operation.id))
             try:
@@ -6137,7 +6214,8 @@ class JiuWenSwarmDeepAdapter:
         )
         if same_card_as_local and prior_local_retain:
             to_release.append(local_keep_id)
-        self._release_sys_operations(to_release)
+        if release_previous:
+            self._release_sys_operations(to_release)
         if sys_operation is not None:
             self._install_file_soft_delete()
         return sys_operation
@@ -6227,7 +6305,9 @@ class JiuWenSwarmDeepAdapter:
             if not local_id or local_id not in self._retained_sys_operation_ids:
                 self._local_sys_operation = None
 
-    def _resolve_sys_operation(self) -> SysOperation | None:
+    def _resolve_sys_operation(
+        self, *, project_dir_override: str | None = None
+    ) -> SysOperation | None:
         """Create a sys operation.
 
         是否走沙箱由 ``config.yaml::sandbox.enabled`` 决定（同时要求
@@ -6246,14 +6326,18 @@ class JiuWenSwarmDeepAdapter:
         try:
             endpoint = get_sandbox_endpoint()
             sandbox_type = endpoint.get("type") or None
+            launcher_type = endpoint.get("launcher_type") or None
+            is_plugin_launcher = bool(launcher_type) and launcher_type != "pre_deploy"
             # box-server 端口运行时分配且可变, 优先取 runner 本轮存活的 endpoint,
             # 避免陈旧 url 钉进 isolation key 与 card base_url; 端口进 key 后,
             # 端口变 → 新 key → 新 card, 不被 registry 去重复用旧端口。
             # 仅 jiuwenbox 覆盖: get_owned_endpoint 与 sandbox.type 无关, 对其它
             # type 会误用 jiuwenbox 端点污染其 isolation key。runner 未 spawn
             # (冷启动窗口) / 进程死亡 / 非本 runner 拥有时返回 None, 回落 config。
+            # 插件路径必须跳过该覆盖: 其 url 由 launch() 现场生成, 本地 runner
+            # 与它无关。
             sandbox_url = endpoint.get("url") or None
-            if sandbox_type == "jiuwenbox":
+            if sandbox_type == "jiuwenbox" and not is_plugin_launcher:
                 try:
                     owned = JiuwenBoxRunner.instance().get_owned_endpoint()
                     if owned is not None:
@@ -6264,14 +6348,24 @@ class JiuWenSwarmDeepAdapter:
                         "failed, fall back to config/holder url: %s", exc,
                     )
             runtime = get_sandbox_runtime()
+            launcher_params = (
+                get_sandbox_launcher_params(launcher_type)
+                if is_plugin_launcher
+                else None
+            )
+            sandbox_project_dir = (
+                project_dir_override or self._resolve_project_dir_for_sandbox()
+            )
             # G.CTL.03：复合判断先收成变量。DLL 沙箱由运行时 Guard 接管，不创建
             # jiuwenbox sys_operation，也不打 create_sandbox 审计 UA；判据在 add
             # 成功后复用，避免两处条件漂移。
+            # 插件路径没有预置 url，由 launcher_type 单独构成"沙箱目标"。
+            has_sandbox_target = bool(sandbox_url) or is_plugin_launcher
             use_sandbox_sysop = bool(
                 runtime.get("enabled")
                 and not is_dll_sandbox_enabled()
-                and sandbox_url
-                and sandbox_type
+                and has_sandbox_target
+                and (sandbox_type or is_plugin_launcher)
             )
             sysop_card: SysOperationCard | None
             if use_sandbox_sysop:
@@ -6281,17 +6375,35 @@ class JiuWenSwarmDeepAdapter:
                 # 的 override (如果将来需要的话) 静默吃掉, 且 staticmethod 时代
                 # 的 caller 风格不再适用。
                 sysop_card = self._create_sandbox_sys_operation(
-                    sandbox_url,
-                    sandbox_type,
+                    sandbox_url or "",
+                    sandbox_type or "",
                     runtime=runtime,
-                    project_dir=self._resolve_project_dir_for_sandbox(),
+                    project_dir=sandbox_project_dir,
+                    launcher_type=launcher_type,
+                    launcher_params=launcher_params,
                 )
             else:
+                if is_plugin_launcher:
+                    # 配置了插件载体却仍走本地：明确告警，避免"以为在远端跑"。
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] sandbox.launcher_type=%r 已配置，"
+                        "但当前走本地执行（enabled=%s, dll=%s, 有 url=%s, type=%r）；"
+                        "插件载体不会被调用",
+                        launcher_type,
+                        bool(runtime.get("enabled")),
+                        is_dll_sandbox_enabled(),
+                        bool(sandbox_url),
+                        sandbox_type,
+                    )
                 sysop_card = create_local_sysop_card()
             if sysop_card is None:
                 logger.warning("[JiuWenSwarmDeepAdapter] add sys_operation failed: sysop_card is None")
                 return None
             self._sys_operation_card = sysop_card
+            if use_sandbox_sysop:
+                self._sandbox_bound_workspace = (
+                    str(sandbox_project_dir) if sandbox_project_dir else None
+                )
             isolation_key_template = _sys_operation_isolation_key(sysop_card)
             registered_sys_operation = (
                 _get_registered_sys_operation_by_isolation_key(
@@ -6333,7 +6445,23 @@ class JiuWenSwarmDeepAdapter:
                 )
             return Runner.resource_mgr.get_sys_operation(sysop_card.id)
         except Exception as exc:
-            logger.warning("[JiuWenSwarmDeepAdapter] add sys_operation failed: %s", exc)
+            # 插件载体路径的建卡失败不能只留一句泛化 warning（N15）：明确带上
+            # launcher_type，便于区分"本地链路失败"与"插件配置/注册错误"。
+            try:
+                launcher_name = get_sandbox_launcher_type()
+            except Exception:  # noqa: BLE001
+                launcher_name = ""
+            if launcher_name and launcher_name != "pre_deploy":
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] add sys_operation failed "
+                    "(launcher_type=%r): %s；插件载体不可用，本次没有沙箱 sysop",
+                    launcher_name,
+                    exc,
+                )
+            else:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] add sys_operation failed: %s", exc,
+                )
             return None
 
     def _create_local_sys_operation(self) -> SysOperation | None:
@@ -6710,6 +6838,141 @@ class JiuWenSwarmDeepAdapter:
             )
 
 
+    def _rebind_sysop_on_rails(self, sysop: SysOperation) -> None:
+        """把 sandbox-bound rails 的 sys_operation 引用切到新的 sysop。"""
+        rails: list[Any] = []
+        if self._instance is not None:
+            deep_cfg = getattr(self._instance, "deep_config", None)
+            if deep_cfg is not None:
+                deep_cfg.sys_operation = sysop
+            configured = getattr(self._instance, "configured_rails", None)
+            if callable(configured):
+                try:
+                    rails.extend(configured() or [])
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] configured_rails() failed: %s", exc
+                    )
+        rails.extend(self._iter_adapter_rails())
+        seen: set[int] = set()
+        rebound = 0
+        for rail in rails:
+            rid = id(rail)
+            if rid in seen or not _is_sandbox_bound_rail(rail):
+                continue
+            seen.add(rid)
+            if not _set_rail_sys_operation(rail, sysop):
+                continue
+            # init-time 注册的工具（bash/fs/code/skill）在 ``init()`` 里捕获了旧
+            # 的 ``sys_operation`` 引用（见 openjiuwen SysOperationRail.init /
+            # SkillUseRail.init）；只调 ``set_sys_operation`` 不会重建这些工具实例，
+            # 它们会继续打旧沙箱。这里按 uninit -> init 重放一遍，``add_ability``
+            # 对 stateful 工具以 refresh 语义先摘旧再加新，天然处理同 id 残留 rebind。
+            agent = self._instance
+            uninit = getattr(rail, "uninit", None)
+            init = getattr(rail, "init", None)
+            if agent is not None and callable(uninit) and callable(init):
+                try:
+                    uninit(agent)
+                    init(agent)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] rebind rail %s re-init failed: %s",
+                        type(rail).__name__,
+                        exc,
+                    )
+            rebound += 1
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] rebind sandbox sysop to rails: rebound=%d",
+            rebound,
+        )
+
+    async def _sync_sandbox_workspace(self, workspace: str | None) -> None:
+        """插件载体：会话工作区变化时重建 sandbox sysop。
+
+        policy 在创建沙箱时下发给载体，插件路径又不支持运行时热更
+        （``apply_sandbox_runtime_patch`` 直接跳过）；如果组卡时还没拿到
+        会话工作区（回退成 agent 根），工具 cwd 会落在 policy 之外，被
+        provider 判越界。这里在首轮 ``_update_runtime_config`` 解析出
+        ``task_workspace`` 后重建一次，并释放旧 isolation key 的沙箱。
+        """
+        if not workspace:
+            return
+        card = self._sys_operation_card
+        if card is None or card.mode != OperationMode.SANDBOX:
+            return
+        launcher = card.gateway_config.launcher_config if card.gateway_config else None
+        if launcher is None:
+            return
+        launcher_type = str(
+            getattr(launcher, "launcher_type", "") or ""
+        ).strip().lower()
+        if not launcher_type or launcher_type == "pre_deploy":
+            return
+        if self._sandbox_bound_workspace == workspace:
+            return
+
+        lock = self.__dict__.get("_sandbox_workspace_lock")
+        if lock is None:
+            lock = asyncio.Lock()
+            self.__dict__["_sandbox_workspace_lock"] = lock
+        async with lock:
+            if self._sandbox_bound_workspace == workspace:
+                return
+            old_sysop = self._sys_operation
+            # 释放旧沙箱必须用"解析后的 isolation key"（SESSION 作用域的模板含
+            # {session_id} 占位符，直接传模板会查不到 store 记录而漏释放）。
+            # _sync_sandbox_workspace 运行在请求上下文内，session_id 已绑定，
+            # 此时解析得到真实 key；解析失败回退模板（CUSTOM 作用域两者相同）。
+            old_key = _resolved_sys_operation_isolation_key(old_sysop) or _sys_operation_isolation_key(card)
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] rebuild sandbox sysop for workspace change: "
+                "old=%r new=%r",
+                self._sandbox_bound_workspace,
+                workspace,
+            )
+            self._sandbox_active_workspace_root = str(workspace)
+            new_sysop = self._create_sys_operation(
+                project_dir_override=str(workspace),
+                release_previous=False,
+            )
+            if new_sysop is None:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] rebuild sandbox sysop failed, "
+                    "keep old workspace=%r",
+                    self._sandbox_bound_workspace,
+                )
+                return
+            self._sys_operation = new_sysop
+            self._sandbox_bound_workspace = str(workspace)
+            self._rebind_sysop_on_rails(new_sysop)
+            if old_sysop is not None and str(old_sysop.id) != str(new_sysop.id):
+                self._release_sys_operations([str(old_sysop.id)])
+            new_key = _resolved_sys_operation_isolation_key(new_sysop) or _sys_operation_isolation_key(
+                self._sys_operation_card
+            )
+            if old_key and new_key and old_key != new_key:
+                try:
+                    from openjiuwen.core.sys_operation.sandbox.gateway.gateway import (
+                        SandboxGateway,
+                    )
+
+                    response = await SandboxGateway.get_instance().release_sandbox(
+                        old_key, on_stop="delete"
+                    )
+                    logger.info(
+                        "[JiuWenSwarmDeepAdapter] released stale sandbox key=%r: %s",
+                        old_key,
+                        getattr(response, "message", ""),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] release stale sandbox key=%r "
+                        "failed: %s",
+                        old_key,
+                        exc,
+                    )
+
     async def apply_sandbox_runtime_patch(
         self, runtime: dict[str, Any], *, files_changed: bool
     ) -> None:
@@ -6737,6 +7000,21 @@ class JiuWenSwarmDeepAdapter:
         if launcher is None:
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] apply_sandbox_runtime_patch: missing launcher_config"
+            )
+            return
+
+        # 插件载体路径不做运行时策略热更：policy 在 create 时下发给载体内的
+        # jiuwenbox，且 SandboxLauncherConfig 没有 base_url 字段（下游对
+        # launcher.base_url 的访问会 AttributeError）。
+        launcher_type = str(
+            getattr(launcher, "launcher_type", "pre_deploy") or "pre_deploy"
+        ).strip().lower()
+        if launcher_type and launcher_type != "pre_deploy":
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] apply_sandbox_runtime_patch skipped: "
+                "launcher_type=%r 为插件后端，运行时策略热更不支持"
+                "（policy 在创建沙箱时下发；改配置需重启并回收旧沙箱）",
+                launcher_type,
             )
             return
 
@@ -9171,6 +9449,7 @@ class JiuWenSwarmDeepAdapter:
             rails=rails,
             system_prompt=build_agent_identity_prompt(
                 language=self._resolve_prompt_language(),
+                os_type=self._remote_sandbox_os_type(),
             ),
             # 子 Agent 不得继承 send_file_to_user 等主 Agent 专属工具。
             tools=filter_excluded_spawn_tools(normalized_tool_cards),
@@ -9186,6 +9465,7 @@ class JiuWenSwarmDeepAdapter:
             tool_owner_id=self._tool_owner_id(),
             system_prompt=build_agent_identity_prompt(
                 language=self._resolve_prompt_language(),
+                os_type=self._remote_sandbox_os_type(),
             ),
             context_engine_config=_deep_agent_context_engine_config(config),
             kv_cache_affinity_config=_deep_agent_kv_cache_affinity_config(config, model),
@@ -10272,6 +10552,7 @@ class JiuWenSwarmDeepAdapter:
                     tool_owner_id=self._tool_owner_id(),
                     system_prompt=build_agent_identity_prompt(
                         language=self._resolve_prompt_language(),
+                        os_type=self._remote_sandbox_os_type(),
                     ),
                     tools=tool_cards if tool_cards else [],
                     subagents=configured_subagents,
@@ -11504,6 +11785,20 @@ class JiuWenSwarmDeepAdapter:
         absolute-path writes by membership in the workspace tree). When
         unset, falls back to the agent's instance-level workspace.
         """
+        # 远端工作区：agent 的 cwd/workspace 就是沙箱机器上的远端路径（如
+        # /workspace）。该路径在宿主机上不存在，不能走下面的 os.path.isdir 校验，
+        # 直接信任注入。remote=True 打标：本地执行类工具（宿主 Popen，如
+        # mcp_exec_command）据此拒绝"拿沙箱路径在宿主机执行"——Linux 宿主上
+        # 若恰有同名目录会静默写穿宿主文件系统（跨文件系统写穿）。
+        remote_ws = self._remote_sandbox_workspace()
+        if remote_ws:
+            init_cwd(
+                remote_ws,
+                project_root=remote_ws,
+                workspace=remote_ws,
+                remote=True,
+            )
+            return
         workspace_root = str(
             collapse_nested_agent_workspace_dir(
                 workspace or self._workspace_dir or self._project_dir or os.getcwd()
@@ -11679,24 +11974,53 @@ class JiuWenSwarmDeepAdapter:
             task_name=runtime_config.task_name,
             bind_request=bind_request,
         )
-        task_workspace = str(runtime_paths.runtime_workspace_root)
-        task_cwd = str(runtime_paths.cwd)
-        if task_workspace != getattr(self, "_sandbox_active_workspace_root", None):
-            self._sandbox_active_workspace_root = task_workspace
-            if get_sandbox_runtime().get("enabled"):
-                await self.apply_sandbox_runtime_patch(
-                    get_sandbox_runtime(), files_changed=True
-                )
-        self._seed_runtime_cwd(task_cwd, workspace=task_workspace)
+        host_workspace_root = str(runtime_paths.runtime_workspace_root)
+        host_cwd = str(runtime_paths.cwd)
+        # 远端工作区（E2B）：agent 的 cwd / workspace 是沙箱机器上的远端路径
+        # （sandbox_workspace，如 /workspace）。policy 不写 bind_mounts——host_path 由
+        # 插件 launch 时确定；_sync_sandbox_workspace 只负责维护 isolation key 分槽
+        # （用本地 session 工作区），不生成远端目录。
+        remote_ws = self._remote_sandbox_workspace()
+        if remote_ws:
+            agent_cwd = remote_ws
+            agent_workspace = remote_ws
+        else:
+            agent_cwd = host_cwd
+            agent_workspace = host_workspace_root
+            if host_workspace_root != getattr(self, "_sandbox_active_workspace_root", None):
+                self._sandbox_active_workspace_root = host_workspace_root
+                if get_sandbox_runtime().get("enabled"):
+                    await self.apply_sandbox_runtime_patch(
+                        get_sandbox_runtime(), files_changed=True
+                    )
+        self._seed_runtime_cwd(agent_cwd, workspace=agent_workspace)
+        try:
+            await self._sync_sandbox_workspace(host_workspace_root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] sync sandbox workspace failed: %s", exc
+            )
         # Persist paths on StreamEventRail so the interaction round task can
         # rebind openjiuwen CwdState (request-task init_cwd does not propagate).
         if self._stream_event_rail is not None:
             self._stream_event_rail.set_runtime_cwd_paths(
-                cwd=task_cwd,
-                project_root=runtime_config.project_dir
-                or self._project_dir
-                or task_workspace,
-                workspace=task_workspace,
+                cwd=agent_cwd,
+                project_root=(
+                    # 远端模式下 project_root 必须同为远端路径：混挂宿主
+                    # project_dir 会造成 remote cwd + host project_root 的
+                    # 撕裂态（评审 #205588030）。
+                    remote_ws
+                    if remote_ws
+                    else (
+                        runtime_config.project_dir
+                        or self._project_dir
+                        or host_workspace_root
+                    )
+                ),
+                workspace=agent_workspace,
+                # remote 标记随路径持久化：轮任务重绑 init_cwd 时透传，
+                # 否则本地执行类工具的远端拒绝守卫在工具上下文失效。
+                remote=bool(remote_ws),
             )
         resolved_language = self._resolve_runtime_language()
         resolved_channel = (
@@ -11748,18 +12072,23 @@ class JiuWenSwarmDeepAdapter:
             self._runtime_prompt_rail.set_trusted_dirs(
                 runtime_config.trusted_dirs if bind_request else None
             )
+            self._runtime_prompt_rail.set_remote_workspace(remote_ws)
             self._runtime_prompt_rail.set_runtime_paths(
-                cwd=task_cwd,
+                cwd=agent_cwd,
                 project_dir=runtime_config.project_dir or self._project_dir,
                 workspace_dir=self._workspace_dir,
-                task_workspace_root=task_workspace if runtime_paths.is_projectless else None,
+                task_workspace_root=agent_workspace if runtime_paths.is_projectless else None,
                 task_work_dir=str(runtime_paths.work_dir) if runtime_paths.work_dir else None,
                 task_outputs_dir=str(runtime_paths.outputs_dir) if runtime_paths.outputs_dir else None,
             )
             self._runtime_prompt_rail.set_execution_paths(
-                cwd=task_cwd,
-                project_root=str(runtime_paths.project_root),
-                workspace=task_workspace,
+                cwd=agent_cwd,
+                project_root=(
+                    # 远端模式下同为远端路径，理由同 StreamEventRail 侧。
+                    remote_ws if remote_ws else str(runtime_paths.project_root)
+                ),
+                workspace=agent_workspace,
+                remote=bool(remote_ws),
             )
             self._runtime_prompt_rail.set_model_name(self._resolve_model_name())
             self._runtime_prompt_rail.set_mode(runtime_config.mode)
@@ -11781,7 +12110,7 @@ class JiuWenSwarmDeepAdapter:
                 self._sync_permission_workspace(permission_rail)
                 trusted_dirs = list(runtime_config.trusted_dirs or ())
                 if runtime_paths.is_projectless:
-                    trusted_dirs.append(task_workspace)
+                    trusted_dirs.append(host_workspace_root)
                 permission_rail.set_trusted_dirs(trusted_dirs)
             except Exception:
                 logger.debug(
@@ -11796,7 +12125,7 @@ class JiuWenSwarmDeepAdapter:
             channel=resolved_channel,
             session_id=runtime_config.session_id,
             project_dir=runtime_config.project_dir
-            or task_cwd
+            or agent_cwd
             or self._project_dir
             or str(get_default_project_session_workspace_dir(runtime_config.session_id)),
         )
@@ -11852,7 +12181,7 @@ class JiuWenSwarmDeepAdapter:
                 # _resolve_prompt_language 同一配置，归一化 cn/en）。
                 # wire metadata 不携带该键，须显式补齐。
                 meta.setdefault("language", self._resolve_runtime_language())
-                # effective_project_dir：优先 metadata 的 effective_project_dir，回退 task_workspace。
+                # effective_project_dir：优先 metadata 的 effective_project_dir，回退 agent_workspace。
                 # 与 effective_request_workspace_dir ContextVar 对齐，随 metadata 副本转绑到工具执行上下文。
                 md_epd = (
                     meta.get("effective_project_dir")
@@ -11860,7 +12189,7 @@ class JiuWenSwarmDeepAdapter:
                     else None
                 )
                 meta["effective_project_dir"] = (
-                    md_epd.strip() if md_epd and md_epd.strip() else task_workspace
+                    md_epd.strip() if md_epd and md_epd.strip() else agent_workspace
                 )
                 # interactive_ask：引导模式显式 opt-in。不得回退 supports_user_interaction
                 # （OfficeClaw 会话 HITL 能力恒为 True，否则未点引导模式也会走大纲审阅）。

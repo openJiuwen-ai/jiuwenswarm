@@ -1,0 +1,19 @@
+id: sandbox_e2b_launcher
+name: Sandbox Backend Launcher (E2B shape)
+version: 0.1.0
+description: 示例 sandbox 后端 launcher：E2B 形态（launch 动态创建微虚机并返回其 base_url）
+author: jiuwenswarm
+min_jiuwenswarm_version: "0.2.3"
+dependencies: {}
+config_schema:
+  type: object
+  properties:
+    sandbox_workspace:
+      type: string
+      description: 沙箱内部工作区路径；驱动 agent cwd，缺省 /workspace
+    host_workspace:
+      type: string
+      description: 宿主机（载体）上的数据根，如 /home/sandbox；插件 launch 时用它自定 host_path 并写 bind_mounts
+    template:
+      type: string
+      description: E2B 平台连接信息（示例透传项）；真实下游可自定义为 api_key / template 等，框架整块透传

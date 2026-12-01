@@ -36,6 +36,7 @@ from jiuwenswarm.common.utils import (
     get_config_file,
     load_yaml_dict,
     merge_template_with_override,
+    active_sandbox_launcher_block,
     resolve_shipped_template_config_path,
 )
 from jiuwenswarm.edition import is_enterprise
@@ -2860,6 +2861,7 @@ def _deep_merge(
     template: dict[str, Any],
     user: dict[str, Any],
     depth: int = 0,
+    parent_key: str = "",
 ) -> dict[str, Any]:
     """Recursively merge template with user config, cleaning deprecated fields.
 
@@ -2889,9 +2891,13 @@ def _deep_merge(
             if not template_value:
                 result[key] = user[key]
             else:
-                result[key] = _deep_merge(template_value, user[key], depth + 1)
+                result[key] = _deep_merge(template_value, user[key], depth + 1, key)
         else:
             result[key] = user[key]
+
+    launcher_block = active_sandbox_launcher_block(parent_key, user)
+    if launcher_block and launcher_block not in template:
+        result[launcher_block] = user[launcher_block]
 
     return result
 
@@ -3019,7 +3025,11 @@ def _prune_override_keys(
         if key not in template:
             if parent_key == "permissions" and key in _PERMISSIONS_OVERRIDE_KEEP_KEYS:
                 result[key] = over_val
-            # 模板没有此字段 → 丢弃（permissions 扩展键除外）
+            elif key == active_sandbox_launcher_block(parent_key, override):
+                # sandbox.<launcher_type> 插件参数块：键名由插件定义，模板无法预知，
+                # 按当前 launcher_type 保留（否则插件参数会在启动清理时被静默丢弃）。
+                result[key] = over_val
+            # 模板没有此字段 → 丢弃（permissions 扩展键 / sandbox 插件块除外）
             continue
         tmpl_val = template[key]
         if isinstance(tmpl_val, dict) and isinstance(over_val, dict):
@@ -3659,6 +3669,7 @@ def get_sandbox_endpoint() -> dict[str, Any]:
     result: dict[str, Any] = {
         "url": url,
         "type": sandbox_type,
+        "launcher_type": str(sandbox.get("launcher_type") or "").strip().lower(),
         "preserve_file_sharing_mode": mode or "",
         "startup_mode": _normalize_sandbox_startup_mode(sandbox.get("startup_mode")),
         "policy_file": str(sandbox.get("policy_file") or "").strip(),
@@ -3670,6 +3681,33 @@ def get_sandbox_endpoint() -> dict[str, Any]:
             if key in sandbox:
                 result[key] = sandbox[key]
     return result
+
+
+def get_sandbox_launcher_type() -> str:
+    """返回 ``sandbox.launcher_type``（归一化小写/去空白）；未配置返回空串。
+
+    空串等价于内置的 ``pre_deploy``（现状链路）：只使用已存在的沙箱地址、
+    不启动任何载体。其它取值表示"由插件提供载体"，须已在
+    ``SandboxRegistry`` 注册。
+    """
+    cfg = get_config() or {}
+    sandbox = cfg.get("sandbox") or {}
+    return str(sandbox.get("launcher_type") or "").strip().lower()
+
+
+def get_sandbox_launcher_params(launcher_type: str) -> dict[str, Any]:
+    """返回 ``sandbox.<launcher_type>`` 参数块（插件自定义键，框架不解释）。
+
+    参数块不是 dict 时按"未配置"处理；必填项缺失与类型校验由插件在自己的
+    ``launch()`` 内 fail-fast，框架不做 schema 校验。
+    """
+    launcher = str(launcher_type or "").strip().lower()
+    if not launcher:
+        return {}
+    cfg = get_config() or {}
+    sandbox = cfg.get("sandbox") or {}
+    block = sandbox.get(launcher)
+    return dict(block) if isinstance(block, dict) else {}
 
 
 def update_sandbox_endpoint(

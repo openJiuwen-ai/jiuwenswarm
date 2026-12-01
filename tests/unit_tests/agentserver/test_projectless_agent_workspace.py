@@ -656,6 +656,8 @@ async def test_code_runtime_config_uses_projectless_task_workspace(
         "cwd": str(task_root / "work"),
         "project_root": str(task_root),
         "workspace": str(task_root),
+        # remote 标记随路径持久化（评审 #205588030）；本地模式恒 False。
+        "remote": False,
     }
     assert runtime_rail.runtime_paths["workspace_dir"] == str(internal_dir)
     assert runtime_rail.runtime_paths["task_outputs_dir"] == str(task_root / "outputs")
@@ -684,6 +686,7 @@ async def test_code_runtime_config_uses_projectless_task_workspace(
         "cwd": str(explicit_project),
         "project_root": str(explicit_project),
         "workspace": str(explicit_project),
+        "remote": False,
     }
     assert deep_config.cwd == str(explicit_project)
     assert deep_config.project_root == str(explicit_project)

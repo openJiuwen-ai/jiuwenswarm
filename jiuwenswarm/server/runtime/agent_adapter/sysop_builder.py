@@ -20,6 +20,7 @@ from openjiuwen.core.sys_operation.config import (
     ContainerScope,
     PreDeployLauncherConfig,
     SandboxIsolationConfig,
+    SandboxLauncherConfig,
 )
 
 from jiuwenswarm.common.config import (
@@ -712,13 +713,37 @@ def create_sandbox_sysop_card(
     is_code_agent: bool = False,
     startup_mode: str | None = None,
     shared_dir: str | Path | None = None,
+    launcher_type: str | None = None,
+    launcher_params: dict[str, Any] | None = None,
 ) -> SysOperationCard | None:
-    """Create sandbox SysOperationCard (jiuwenbox or yuanrong)."""
+    """Create sandbox SysOperationCard (pre_deploy / plugin launcher / yuanrong).
+
+    ``launcher_type`` 为空或 ``pre_deploy`` 时沿用现状（``PreDeployLauncherConfig``）；
+    其它取值表示"载体由插件创建"，此时 ``launcher_params`` 作为插件自定义参数
+    整块放进 ``extra_params``，框架不解释其内容。
+    """
     _t0 = time.monotonic()
     # 触发 sandbox provider 注册（@SandboxRegistry.provider 装饰器副作用）
     import openjiuwen.extensions.sys_operation.sandbox.providers  # noqa: F401
 
     normalized_type = str(sandbox_type or "").strip().lower()
+    normalized_launcher = str(launcher_type or "").strip().lower()
+    is_plugin_launcher = bool(normalized_launcher) and normalized_launcher != "pre_deploy"
+    if is_plugin_launcher and normalized_type == "yuanrong":
+        raise ValueError(
+            "sandbox.type=yuanrong 由 provider 自行创建沙箱，不能同时配置 "
+            f"sandbox.launcher_type={normalized_launcher!r}"
+        )
+    if is_plugin_launcher and not normalized_type:
+        # 插件路径未配置 type 时按 jiuwenbox 交互（载体里跑的就是它），
+        # 避免落到 SandboxLauncherConfig.sandbox_type 的默认值 "mock"。
+        normalized_type = "jiuwenbox"
+        sandbox_type = "jiuwenbox"
+        logger.warning(
+            "[sysop_builder] sandbox.type 未配置，launcher_type=%r 路径默认使用 "
+            "type=jiuwenbox",
+            normalized_launcher,
+        )
     isolation_custom_id = ""
     try:
         if normalized_type == "yuanrong":
@@ -767,23 +792,46 @@ def create_sandbox_sysop_card(
             return sysop_card
 
         _t_policy0 = time.monotonic()
-        policy, upload_list = build_filesystem_policy(
-            files_runtime,
-            project_dir=project_dir,
-            is_code_agent=is_code_agent,
-            startup_mode=startup_mode,
-            shared_dir=shared_dir,
+        # 远端工作区（插件载体 + sandbox_workspace）：框架不写 bind_mounts——
+        # host_path（载体上的数据目录）是插件在 launch() 时才确定的、是插件自己的事，
+        # 框架不知道也不该替它定。框架只给 sandbox_workspace（沙箱内部路径，agent cwd
+        # 用它）+ isolation_key（分槽标识）；policy 空，bind_mounts 由插件 launch 时写。
+        remote_workspace = (
+            str(launcher_params.get("sandbox_workspace") or "").strip() or None
+            if is_plugin_launcher and isinstance(launcher_params, dict)
+            else None
         )
+        if remote_workspace:
+            policy: dict[str, Any] = {}
+            upload_list: list[dict[str, str]] = []
+        else:
+            policy, upload_list = build_filesystem_policy(
+                files_runtime,
+                project_dir=project_dir,
+                is_code_agent=is_code_agent,
+                startup_mode=startup_mode,
+                shared_dir=shared_dir,
+            )
         policy_ms = (time.monotonic() - _t_policy0) * 1000
         if is_enterprise():
             process_policy = build_process_policy()
             if process_policy:
                 policy['process'] = process_policy
+        effective_fallback = bool(fallback_on_failure)
+        if is_plugin_launcher and effective_fallback:
+            # 插件路径 fail-closed：provider 的"失败回落本地执行"会让用户在
+            # 宿主机裸跑而不自知，配置里写了也不生效。
+            logger.warning(
+                "[sysop_builder] launcher_type=%r 为插件后端，"
+                "sandbox.fallback_on_failure 不生效（禁止静默回落本地执行）",
+                normalized_launcher,
+            )
+            effective_fallback = False
         extra_params = {
             "policy": policy,
             "policy_mode": "append",
             "excluded_commands": list(excluded_commands or []),
-            "fallback_on_failure": bool(fallback_on_failure),
+            "fallback_on_failure": effective_fallback,
             "preserve_file_sharing_mode": _PRESERVE_FILE_SHARING_MODE,
             "preserve_files_upload": upload_list,
         }
@@ -791,20 +839,62 @@ def create_sandbox_sysop_card(
         if idle_check_interval is not None:
             extra_params["idle_check_interval"] = idle_check_interval
 
-        isolation_custom_id = _sandbox_isolation_custom_id(
-            project_dir, shared_dir=shared_dir, sandbox_url=sandbox_url,
-        )
-        gateway_config = SandboxGatewayConfig(
-            isolation=SandboxIsolationConfig(
-                container_scope=ContainerScope.CUSTOM,
-                custom_id=isolation_custom_id,
-            ),
-            launcher_config=PreDeployLauncherConfig(
+        # 会话级隔离开关：插件载体可在 sandbox.<launcher_type>.isolation_scope
+        # 声明 session，框架据此把 isolation key 从项目级(CUSTOM)切成会话级
+        # (SESSION，openjiuwen 用 {session_id} 占位符在 invoke 时解析)。默认
+        # custom 保持既有语义（pre_deploy / yuanrong / 未声明的插件全不变）；
+        # 非法值 fail-open 回落 custom，不阻断组卡。
+        isolation_scope = "custom"
+        if is_plugin_launcher and isinstance(launcher_params, dict):
+            raw_scope = str(launcher_params.get("isolation_scope") or "").strip().lower()
+            if raw_scope in ("custom", "session"):
+                isolation_scope = raw_scope
+            elif raw_scope:
+                logger.warning(
+                    "[sysop_builder] launcher_type=%r isolation_scope=%r 非法，"
+                    "回退 custom",
+                    normalized_launcher,
+                    raw_scope,
+                )
+        session_scoped = isolation_scope == "session"
+
+        # 插件路径下地址由 launch() 现场生成，不能把运行时 url 折进 isolation key；
+        # pre_deploy 路径保留 endpoint 进 digest（修端口抖动回归）。
+        # SESSION 分槽用 {session_id} 占位符、custom_id 被忽略，故跳过目录 hash。
+        if session_scoped:
+            isolation_custom_id = ""
+        else:
+            isolation_custom_id = _sandbox_isolation_custom_id(
+                project_dir,
+                shared_dir=shared_dir,
+                sandbox_url=None if is_plugin_launcher else sandbox_url,
+            )
+        if is_plugin_launcher:
+            # 插件自定义参数在前，框架保留键在后：policy / policy_mode 等由
+            # jiuwenbox provider 消费，插件不得覆盖。
+            launcher_extra = dict(launcher_params or {})
+            launcher_extra.update(extra_params)
+            launcher_config = SandboxLauncherConfig(
+                launcher_type=normalized_launcher,
+                sandbox_type=sandbox_type,
+                idle_ttl_seconds=idle_ttl_seconds,
+                extra_params=launcher_extra,
+            )
+        else:
+            launcher_config = PreDeployLauncherConfig(
                 base_url=sandbox_url,
                 sandbox_type=sandbox_type,
                 idle_ttl_seconds=idle_ttl_seconds,
                 extra_params=extra_params,
+            )
+        gateway_config = SandboxGatewayConfig(
+            isolation=SandboxIsolationConfig(
+                container_scope=(
+                    ContainerScope.SESSION if session_scoped else ContainerScope.CUSTOM
+                ),
+                custom_id=isolation_custom_id,
             ),
+            launcher_config=launcher_config,
         )
         sysop_card = SysOperationCard(
             mode=OperationMode.SANDBOX,
@@ -815,7 +905,8 @@ def create_sandbox_sysop_card(
         logger.info(
             "[sysop_builder] sandbox SysOperationCard created:\n"
             "  base_url=%s sandbox_type=%s\n"
-            "  isolation_custom_id=%s\n"
+            "  isolation_scope=%s isolation_custom_id=%s\n"
+            "  launcher_type=%s\n"
             "  idle_ttl=%s idle_check_interval=%s\n"
             "  preserve_file_sharing_mode=%s\n"
             "  excluded_commands(%d)=%s\n"
@@ -824,7 +915,9 @@ def create_sandbox_sysop_card(
             "  policy_mode=%s",
             sandbox_url,
             sandbox_type,
+            isolation_scope,
             isolation_custom_id,
+            normalized_launcher or "pre_deploy",
             idle_ttl_seconds,
             idle_check_interval,
             _PRESERVE_FILE_SHARING_MODE,

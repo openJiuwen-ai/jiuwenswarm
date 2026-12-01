@@ -257,6 +257,28 @@ def _sys_operation_isolation_key(sysop_card: SysOperationCard) -> str | None:
         return None
 
 
+def _resolved_sys_operation_isolation_key(sys_operation: Any) -> str | None:
+    """返回 SysOperation 实例按当前会话解析后的 isolation key。
+
+    SESSION 作用域的模板含 ``{session_id}`` 占位符，须在请求上下文（session_id
+    已绑定）内解析才得到真实分槽键；CUSTOM 作用域下解析结果与模板相同。
+    释放 / 比对沙箱分槽时必须用解析后的 key——直接用模板会在 SESSION 作用域
+    查不到 store 记录而漏释放。非沙箱实例或解析失败返回 None（调用方回退模板）。
+    """
+    if sys_operation is None:
+        return None
+    try:
+        resolver = getattr(sys_operation, "get_resolved_isolation_key", None)
+        if callable(resolver):
+            return resolver()
+    except Exception as exc:
+        logger.debug(
+            "[JiuWenSwarmDeepAdapter] failed to resolve live isolation key: %s",
+            exc,
+        )
+    return None
+
+
 def _get_registered_sys_operation_by_isolation_key(
     isolation_key_template: str | None,
 ) -> SysOperation | None:

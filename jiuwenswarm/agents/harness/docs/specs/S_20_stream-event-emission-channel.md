@@ -8,8 +8,9 @@
 | 编号 / slug | S_20 / stream-event-emission-channel |
 | 关联模块（agent-core 仓） | `openjiuwen/core/session/stream/`（`base.py` 三 schema 与模式枚举 / `emitter.py` StreamEmitter + AsyncStreamQueue / `writer.py` StreamWriter 三型 / `manager.py` StreamWriterManager / `chunk_logging.py` 分块日志开关） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（发射面：六个 `_emit_*` + sid 解析 + cwd rebind + symphony 桥接）；`agents/harness/common/rails/symphony/tool_stream_events.py`（SymphonyToolStreamHandler）；装配层：`server/runtime/agent_adapter/interface_deep.py`（`_build_stream_event_rail` @9620 / `_RailBuildInfo` 注册 @10618）、`server/runtime/agent_adapter/interface_code.py`（@730）、`server/runtime/agent_adapter/interface_flash.py`（`_FLASH_RAIL_KEEP` @238 继承）、`server/runtime/skill_turbo/executor.py`（@471）、`agents/harness/team/team_runtime_inheritance.py`（@202）、`agents/harness/common/auto_harness/service.py`（@276）、`agents/swarm/providers/builtin_rails.py`（`swarm.stream_event` 命名空间）；消费侧：`jiuwenswarm/cli/events.py`（终态/交互判定）、`jiuwenswarm/perf/todo_tracker.py`（todo 快照旁路） |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-01 |)
 | 关联 feature | 暂无 |
+| 关联 bugfix | server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N5：remote 随路径存取） |
 
 ## 范围 / 边界
 
@@ -18,7 +19,7 @@
 - **agent-core stream 底层契约**（`core/session/stream/` 五件）：`OutputSchema(type, index, payload)` / `TraceSchema` / `CustomSchema` 三型与 `BaseStreamMode` 枚举；`StreamEmitter`（END_FRAME 终止语义）+ `AsyncStreamQueue`（send 重试 / receive 超时 / close 强清）；`StreamWriter` 三型（schema 校验后 emit）；`StreamWriterManager`（三默认 writer + `stream_output` 迭代器 + 首帧/间隔超时）；`chunk_logging`（`OPENJIUWEN_LOG_STREAM_CHUNKS=1` 才开 per-chunk 追踪，默认只发 summary 行）
 - **六类事件的发射时机与 payload 构造**（`stream_event_rail.py`）：`tool_call` / `tool_result` / `tool_update` / `todo.updated` / `context.usage` / `chat.ask_user_question`，全部经 `session.write_stream(OutputSchema(...))` 单一入口
 - **sid 解析三序**：`ctx.extra[_SID_KEY]` 继承（子代理继承父 invoke）→ `_main_sessions` 身份反查 → `"default"` 兜底；`before_invoke` 捕获 conversation_id 并写 extra、注册 shell 会话 token
-- **cwd rebind 双模式**：`set_runtime_cwd_paths` 存储（project_root / workspace 缺省回落 cwd）→ `_rebind_runtime_cwd(replace=True)` 在 `before_invoke`（gather 复制 ContextVar 引用前 `init_cwd`）→ `replace=False` 在 `before_model_call` / `before_tool_call`（mutate 共享 CwdState）；含 `_rebase_path_from_agent_workspace`（agent 内部子树前缀白名单不重写）与 whitespace 路径修复旁路
+- **cwd rebind 双模式**：`set_runtime_cwd_paths` 存储（project_root / workspace 缺省回落 cwd + **remote 远端标记**——远端工作区模式下重绑 `init_cwd` 必须透传 `remote=True`，否则本地执行类工具的远端拒绝守卫在轮任务里失效，评审 #205588030）→ `_rebind_runtime_cwd(replace=True)` 在 `before_invoke`（gather 复制 ContextVar 引用前 `init_cwd`）→ `replace=False` 在 `before_model_call` / `before_tool_call`（mutate 共享 CwdState，remote 标记随 replace 装入的状态保留、mutate 分支只改路径）；含 `_rebase_path_from_agent_workspace`（agent 内部子树前缀白名单不重写）与 whitespace 路径修复旁路
 - **装配挂载七处**：deep / code / flash（继承不重建）/ skill_turbo executor / team_runtime_inheritance / auto_harness / swarm builtin_rails
 - **symphony 工具进度桥接**：`SymphonyToolStreamHandler` 的 progress ContextVar 绑定、`tool_update` 进度发射、结果字段富化、`request_force_finish`
 - **消费侧判定**：`cli/events.py` 的 `is_terminal_event` / `needs_user_input` / `event_kind`；`perf/todo_tracker.sync_main_agent_todos` 旁路（仅主 rail，`_member_name` 为空）
@@ -108,7 +109,7 @@ _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail)   # deep @10
 set_checkpointer(cp)                    # 早 checkpoint 用（见 S_21）
 set_skill_turbo_adapter(adapter)        # HITL 桥接（见 S_21）
 set_skill_turbo_request_metadata(meta)  # 请求 metadata 转绑（见 S_21）
-set_runtime_cwd_paths(cwd=, project_root=, workspace=)  # 本 spec N5
+set_runtime_cwd_paths(cwd=, project_root=, workspace=, remote=)  # 本 spec N5
 cleanup_session(sid)                    # 会话计数归零时清全部 per-session 态（见 S_21）
 ```
 
@@ -127,6 +128,7 @@ _main_todo_tool: TodoListTool | None      # 跨会话共享（同 workspace 同�
 _symphony_stream_handler: SymphonyToolStreamHandler
 _bg_emit_tasks: set                       # 类级！轻量模式后台发射任务防 GC
 _runtime_cwd / _runtime_project_root / _runtime_workspace: str | None
+_runtime_cwd_remote: bool                # 远端工作区标记，随路径存取（N5）
 # 谁写：adapter 在请求任务里 set_runtime_cwd_paths
 # 谁读：_rebind_runtime_cwd（invoke / model / tool 边界）
 # 何时清：下一次 set 覆盖（per-request，无显式清理）

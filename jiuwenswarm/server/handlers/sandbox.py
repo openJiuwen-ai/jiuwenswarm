@@ -13,6 +13,8 @@ from jiuwenswarm.common.config import (
     DEFAULT_SANDBOX_POLICY_FILE,
     DEFAULT_SANDBOX_STARTUP_MODE,
     get_sandbox_endpoint,
+    get_sandbox_launcher_params,
+    get_sandbox_launcher_type,
     get_sandbox_runtime,
     get_sandbox_startup_mode,
     resolve_preserve_file_sharing_mode_default,
@@ -243,15 +245,94 @@ def _require_sandbox_supported() -> None:
     ``SANDBOX_BAD_REQUEST`` 错误, 而不是被 "拉起子进程失败 / 端口连接超时"
     之类的下游报错搪塞。
 
+    插件载体路径例外: 沙箱在远端（E2B 微虚机 / 远程服务），本机不需要
+    bwrap / WFP，因此不受平台限制（N16）。
+
     Raises:
         ValueError: 当 ``sys.platform`` 不是 ``"linux"`` 或 ``"win32"`` 时。
     """
+    launcher_type = get_sandbox_launcher_type()
+    if launcher_type and launcher_type != "pre_deploy":
+        return
     if sys.platform not in ("linux", "win32"):
         raise ValueError(
             f"/sandbox is only supported on Linux/Windows (current platform: {sys.platform!r}); "
             "jiuwenbox depends on platform-specific isolation features and cannot "
             "run on macOS or other platforms."
         )
+
+
+def _launcher_registered(launcher_type: str) -> bool:
+    """插件 launcher 是否已注册（``pre_deploy`` 由 gateway 初始化时注册）。"""
+    if not launcher_type or launcher_type == "pre_deploy":
+        return True
+    try:
+        from openjiuwen.core.sys_operation.sandbox.sandbox_registry import (
+            SandboxRegistry,
+        )
+
+        return SandboxRegistry.get_launcher_cls(launcher_type) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _handle_plugin_sandbox_command(
+    ctx,
+    channel_id: str,
+    sub: str,
+    params: dict[str, Any],
+    endpoint: dict[str, Any],
+    launcher_type: str,
+) -> dict[str, Any]:
+    """插件载体路径下的 ``/sandbox`` 子命令。
+
+    边界（N17）：``status`` 只读；``enable`` / ``disable`` 只切
+    ``sandbox.enabled``，不创建 / 销毁远端沙箱；policy 相关写操作在插件路径
+    不支持（policy 在建沙箱时下发），返回明确错误而不是静默无效。
+    """
+    del params  # 当前插件路径不消费子命令参数
+    sandbox_type = str(endpoint.get("type") or "").strip().lower()
+    if sub == "status":
+        runtime = get_sandbox_runtime()
+        return {
+            "runtime": runtime,
+            "launcher": {
+                "type": launcher_type,
+                "registered": _launcher_registered(launcher_type),
+                "params": sorted(get_sandbox_launcher_params(launcher_type).keys()),
+            },
+            "endpoint": {"type": sandbox_type, "launcher_type": launcher_type},
+            "local_execution": not bool(runtime.get("enabled")),
+        }
+    if sub in ("enable", "disable"):
+        runtime = update_sandbox_runtime({"enabled": sub == "enable"})
+        await ctx.services.agent_manager.recreate_agent(channel_id, immediate=True)
+        return {
+            "runtime": runtime,
+            "launcher": launcher_type,
+            "agent_recreated": True,
+            "remote_untouched": True,
+        }
+    if sub in (
+        "files.allow",
+        "files.deny",
+        "files.remove",
+        "exclude.add",
+        "exclude.remove",
+    ):
+        raise ValueError(
+            f"当前沙箱后端（launcher_type={launcher_type}）不支持运行时文件/命令"
+            "策略变更：policy 在创建沙箱时下发，改配置后需重启并回收旧沙箱"
+        )
+    if sub == "files.list":
+        return {"files": dict(get_sandbox_runtime().get("files") or {})}
+    if sub == "exclude.list":
+        return {
+            "excluded_commands": list(
+                get_sandbox_runtime().get("excluded_commands") or []
+            )
+        }
+    raise ValueError(f"unknown sub: {sub!r}")
 
 
 async def _handle_sandbox_enable(ctx, channel_id: str) -> dict[str, Any]:
@@ -760,7 +841,20 @@ async def handle_command_sandbox(ctx: RequestContext) -> None:
         _require_sandbox_supported()
         endpoint = get_sandbox_endpoint()
         sandbox_type = str(endpoint.get("type") or "").strip().lower()
-        if sandbox_type == "yuanrong":
+        launcher_type = str(endpoint.get("launcher_type") or "").strip().lower()
+        if launcher_type and launcher_type != "pre_deploy":
+            # 插件载体路径：status 只读、enable/disable 只切开关、policy 写操作
+            # 明确拒绝（N17）；不触碰远端沙箱，也不走 jiuwenbox 专属展示逻辑。
+            payload = await _handle_plugin_sandbox_command(
+                ctx, channel_id, sub, params, endpoint, launcher_type
+            )
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload=payload,
+            )
+        elif sandbox_type == "yuanrong":
             if sub != "status":
                 raise ValueError(
                     "sandbox.type=yuanrong: only /sandbox (view config) is "
