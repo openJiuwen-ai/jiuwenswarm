@@ -1870,6 +1870,7 @@
         "notePlaceholder": "对已选轨迹补充问题描述（可选）。例：答非所问；工具失败后未重试；未产出预期文件",
         "cancel": "取消",
         "start": "开始执行",
+        "confirmPluginGeneration": "确认范围并生成 SwarmSkill",
         "starting": "启动中…",
         "summary": "已选择 {{count}} 个 Agent · {{spans}} 个节点",
         "emptyNodes": "选中范围内没有完整可诊断的节点（起止未都被覆盖的记录已被剔除）",

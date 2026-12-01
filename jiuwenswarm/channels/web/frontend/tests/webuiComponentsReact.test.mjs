@@ -2181,6 +2181,27 @@ test('Text renders antd typography modifiers and ellipsis from normalized props'
   } finally { await app.close(); }
 });
 
+for (const packageId of ['pkg.demo', 'jiuwenswarm.trajectory-swarmskill']) {
+  test(`Iframe registers the message bridge only for SwarmSkill: ${packageId}`, async (context) => {
+    const addListener = context.mock.method(window, 'addEventListener');
+    const removeListener = context.mock.method(window, 'removeEventListener');
+    const sendEvent = 'jiuwenswarm:webui-iframe-send';
+    const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+      ...target, package_id: packageId, slot_id: 'conversation.panel.right',
+    });
+    try {
+      assert.ok(app.container.querySelector('iframe'));
+      const registrations = addListener.mock.calls.filter(({ arguments: args }) => args[0] === sendEvent);
+      assert.equal(registrations.length, packageId === 'pkg.demo' ? 0 : 1);
+      if (registrations.length) {
+        const callback = registrations[0].arguments[1];
+        await app.activity(false);
+        assert.ok(removeListener.mock.calls.some(({ arguments: args }) => args[0] === sendEvent && args[1] === callback));
+      }
+    } finally { await app.close(); }
+  });
+}
+
 test('Iframe releases inactive documents and resets loading on source changes and reconnection', async () => {
   const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
   const app = await setup(tree('https://example.com/first'), { ...target, slot_id: 'conversation.panel.right' });
