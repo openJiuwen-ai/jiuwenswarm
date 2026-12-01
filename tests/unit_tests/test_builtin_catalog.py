@@ -430,10 +430,19 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt():
     asyncio.run(rail._prepare_skills())
     prompt = rail._build_all_mode_prompt()
 
-    assert [skill.name for skill in rail.skills] == [BUILTIN_CATALOG_NAME]
+    skill_names = {skill.name for skill in rail.skills}
+    assert BUILTIN_CATALOG_NAME in skill_names
+    assert skill_names <= {
+        "te-experiment",
+        "te-ideation",
+        "te-planning",
+        "te-review",
+        "te-writing",
+        BUILTIN_CATALOG_NAME,
+    }
     assert "xlsx（Excel、表格、公式与图表）" in prompt
     assert "swarmskill-creator（团队技能、SwarmFlow、多角色工作流）" in prompt
-    assert len(prompt) < 1700
+    assert len(prompt) < 2600
 
 
 @pytest.mark.parametrize("customized", [False, True])

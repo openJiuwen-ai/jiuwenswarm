@@ -2117,6 +2117,7 @@ def test_open_rea_component_opens_macos_app_bundle(
     commands: list[list[str]] = []
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
     monkeypatch.setattr(rea_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_setup, "_macos_version_supported", lambda: True)
     monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
     monkeypatch.setattr(
         rea_setup,
@@ -2155,6 +2156,7 @@ def test_open_rea_component_uses_manifest_discovered_launcher(
     launcher.write_text("", encoding="utf-8")
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
     monkeypatch.setattr(rea_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_setup, "_macos_version_supported", lambda: True)
     monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
     monkeypatch.setattr(
         rea_setup,
