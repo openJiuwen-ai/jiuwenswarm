@@ -1310,6 +1310,8 @@ def test_private_expert_team_does_not_reappend_group_capabilities(tmp_path, monk
         assert len(fetch) == 1
         assert fetch[0].build(language="cn").card.name == "fetch_webpage"
         assert sum(rail.type == registry.RESPONSE_PROMPT for rail in member.rails) == 1
+        subagent_names = [sub.agent_card.name for sub in member.subagents or []]
+        assert subagent_names.count("statusline-setup") == (0 if name == "leader" else 1)
     assert child.agents["leader"].agent_template_spec
 
 
@@ -4025,16 +4027,11 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
     config = {"react": {"subagents": {"browser_agent": {"enabled": True}}}}
     spec = build_member_deep_agent_spec(config, "team", "teammate", base)
 
-    # The shared entry must be gone and exactly one SWARM_BROWSER_AGENT present.
-    subagent_factories = [
-        getattr(s, "factory_name", None) for s in (spec.subagents or [])
+    browser_factories = [
+        subagent.factory_name for subagent in spec.subagents or []
+        if subagent.agent_card.name == "browser_agent"
     ]
-    shared_entries = []
-    for s in (spec.subagents or []):
-        if getattr(s, "factory_name", None) is None and getattr(s, "subagent_type", None) == "browser_agent":
-            shared_entries.append(s)
-    assert not shared_entries, "shared playwright_official_stdio entry must be removed"
-    assert subagent_factories.count(SWARM_BROWSER_AGENT) == 1
+    assert browser_factories == [SWARM_BROWSER_AGENT]
 
 
 @pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
