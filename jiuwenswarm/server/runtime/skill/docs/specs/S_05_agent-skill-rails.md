@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_05 / agent-skill-rails |
 | 关联模块 | jiuwenswarm/agents/harness/common/rails/skill_*.py + runtime_prompt_rail.py + subagent_skill_authorization_rail.py + rails/permissions/skill_authorization/（file_store + runtime）；flash/prompt/content/{tools,persona}.py |
-| 最近一次修订日期 | 2026-11-26 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | B_02_skill-state-storage-failure-degradation.md、B_03_skill-install-state-and-runtime-paths.md、B_04_code-adapter-missing-skill-rails.md（bugfix 归档） |
 
 ## 范围 / 边界
@@ -44,7 +44,7 @@ rail 回调框架按 **priority 数值大者先执行**。技能链装配点与�
 
 写入（`after_tool_call`）：
 - `skill_tool` 成功且**非目录列举**（tool_msg metadata `is_directory_listing` 为假）→ `active_skill = skill_name`，计数清零；与旧值不同则记录 switch。
-- `skill_complete` → **仅当名字匹配**当前 active 时 reset；不匹配只告警不清空（防状态挂死无从排查）。
+- `skill_complete` → 完成判定拒绝（原始 ToolOutput 或归一结果为失败）时不清状态、不回收授权、不移除使用关联；成功时**仅当名字匹配**当前 active 时 reset；不匹配只告警不清空（防状态挂死无从排查）。
 
 清空四路径：① `skill_complete`（名字匹配）② 切换到另一技能 ③ 会话删除 / teardown（`clear_session_skill_state`）④ **过期兜底**：连续 `stale_invoke_limit`（`react.skill_stale_invoke_limit`，默认 5）轮 invoke 无 skill_tool 调用 → 下一轮 `before_invoke` 清空（④与③的写入走非严格路径，存储失败降级放行，见失败语义）。兜底存在的原因：模型对 skill_complete 遵从性不可靠，防止"遗忘的技能占着凭据注入窗口一整场会话"。**HITL 恢复轮**（permission / confirm / ask_user interrupt 来源，经 `_CHAT_SEND_SOURCE_EXTRA_KEY` 识别）不递增计数。
 

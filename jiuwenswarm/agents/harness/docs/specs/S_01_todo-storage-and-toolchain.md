@@ -8,7 +8,7 @@
 | 编号 / slug | S_01 / todo-storage-and-toolchain |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/tools/todo_resume.py`、`todo_compat.py`、`todo_toolkits.py`；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`install_todo_modify_compat_patch` 模块级调用） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen/harness/tools/todo.py`（主链四工具）、`openjiuwen/harness/schema/task.py`（`TodoItem` / `TodoStatus`）、`openjiuwen/harness/workspace/workspace.py`（workspace 布局中的 `todo` 目录） |
-| 最近一次修订日期 | 2026-11-24 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -199,3 +199,11 @@ session state 三键：`todo_generation_token`（常量定义在 agent-core `too
 - `jiuwenswarm/server/runtime/agent_adapter/AGENTS.md`：bump 生产者（`stale_todo_cleanup_helpers.py`）、广播层过滤、patch 安装点（`interface_deep.py`）的装配职责
 - 用户侧契约：`docs/zh/任务规划.md`（四工具 / 路径 / 四状态的用户表述）——语义变更时同步修订
 - agent-core 仓：`tools/todo.py` 无本仓 AGENTS.md 覆盖，本 spec 即其契约文档；跨仓改动（agent-core 侧）同样受本 spec 约束并按 `docs/AGENTS.md` 提交约定归档
+
+## SkillTurbo 完成契约的共用入口
+
+CompatibleTodoModifyTool._update_todos 在现有 todo_operation 事务内、修改和保存之前调用 SkillTurbo 的
+check_completion；普通 todo_modify 和 Flash todo(action=modify, modify_action=update) 复用同一实现。
+阶段 ID 关联的完成项检查阶段结果；契约根任务及整表最后的非阶段执行项检查完整目标和所需交付证据。
+拒绝抛原校验错误并附 TASK_INCOMPLETE/remaining_work，原 todo 文件保持不变；无契约沿用原行为。
+请求恢复、task_id 与回执契约见 server/runtime/skill_turbo/docs/specs/S_14_task-execution-contract.md。

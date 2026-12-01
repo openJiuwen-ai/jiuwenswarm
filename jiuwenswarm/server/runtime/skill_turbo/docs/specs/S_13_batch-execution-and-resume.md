@@ -11,6 +11,11 @@
 
 ## 公开入口与范围
 
+任务目标与加速范围以 [[S_14]] 的宿主契约为准。自动展开后检查实际列表；省略 auto_batch 的
+默认调用在首个标准阶段前截止，显式越界列表或显式 auto_batch=true 拒绝，不能静默扩大范围。
+权限拒绝发生在业务任务创建/目录写入之前；宿主原始需求契约本身可先持久化。
+批次 completed 不代表任务完成。公开工具另返 task_progress/next_action，剩余标准工作继续由原技能执行。
+
 `skill_acceleration_exec`在旧query/fresh_start/skill/accelerator/params位置之后追加accelerators。
 None不选择批模式；空列表非法，不能回legacy。必须准确skill，与accelerator互斥。
 每批1～8段，元素只含id、params、严格bool force；不支持__full__、重复、乱序、跨技能。
