@@ -4,14 +4,21 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
+
+const announceStart = source.indexOf('  const announceAgentGroupAvailability =');
+const announceEnd = source.indexOf('  const getSelectableGroup =');
+assert.ok(announceStart >= 0, 'announceAgentGroupAvailability anchor must exist');
+assert.ok(announceEnd > announceStart, 'getSelectableGroup must follow announceAgentGroupAvailability');
 const announce = source
-  .slice(
-    source.indexOf('  const announceAgentGroupAvailability ='),
-    source.indexOf('  const getSelectableGroup ='),
-  )
+  .slice(announceStart, announceEnd)
   .replace('(id: string)', '(id)');
+
+const installStart = source.indexOf('  const handleInstallGroup =');
+const installEnd = source.indexOf('  const handleUninstallGroup =');
+assert.ok(installStart >= 0, 'handleInstallGroup anchor must exist');
+assert.ok(installEnd > installStart, 'handleUninstallGroup must follow handleInstallGroup');
 const handler = source
-  .slice(source.indexOf('  const handleInstallGroup ='), source.indexOf('  const requestUninstallGroup ='))
+  .slice(installStart, installEnd)
   .replace('const handleInstallGroup = async (id: string) =>', 'async function handleInstallGroup(id)');
 
 test('a successful AgentGroup install announces availability for blocked sessions', async () => {
