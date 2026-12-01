@@ -9,9 +9,11 @@ import {
   enqueuePendingQuestions,
   isAnsweredAskUserQuestion,
   isQuestionAnswered,
+  isStaleSwarmflowHumanReply,
   markQuestionsAnswered,
   pendingQuestionIdentity,
   shouldClearPermissionQuestionsForLifecycleEvent,
+  swarmflowHumanQuestions,
 } from '../node_modules/.cache/pending-question-queue/pendingQuestionQueue.mjs';
 
 function permission(cardId, text = cardId) {
@@ -224,4 +226,24 @@ test('a re-delivered question replaces the stored interrupt id', () => {
   const queue = enqueuePendingQuestions(enqueuePendingQuestions([], ask('a')), ask('b'));
   assert.equal(queue.length, 1);
   assert.equal(queue[0].interruptId, 'b');
+});
+
+test('not_active is recognised as the stale swarmflow human reply code', () => {
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active' }), true);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'gate_closed' }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'Team is initializing, please try again later' }), false);
+  assert.equal(isStaleSwarmflowHumanReply({}), false);
+});
+
+test('a stale swarmflow reply clears only swarmflow human cards', () => {
+  const human = {
+    request_id: 'swarmflow:wf_x:Ask:human:0',
+    source: 'swarmflow_human',
+    questions: [{ header: 'Confirmation', question: 'Continue?', options: [{ label: 'Yes' }] }],
+  };
+  const ask = askUser('call-keep');
+  const card = permission('card-keep');
+
+  assert.deepEqual(swarmflowHumanQuestions([human, ask, card]), [human]);
+  assert.deepEqual(swarmflowHumanQuestions([ask, card]), []);
 });

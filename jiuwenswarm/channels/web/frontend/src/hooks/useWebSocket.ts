@@ -91,8 +91,10 @@ import {
 } from '../features/teamConnectionPresentation';
 import {
   bindPendingPermissionCard,
+  isStaleSwarmflowHumanReply,
   pendingQuestionIdentity,
   shouldClearPermissionQuestionsForLifecycleEvent,
+  swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
 import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
@@ -5888,6 +5890,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             updateSession(sessionId, { is_processing: false });
             useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
           }
+        }
+        // A swarmflow human reply whose team runtime is already gone (stopped,
+        // switched, restarted, or the run finished) has no turn to resume; the
+        // server answers with the raw "not_active" code. Drop the dead card
+        // and keep the internal code out of the conversation.
+        if (isStaleSwarmflowHumanReply(payload)) {
+          const chatState = useChatStore.getState();
+          const pendingQuestions = chatState.getRuntime(sessionId)?.pendingQuestions ?? [];
+          for (const question of swarmflowHumanQuestions(pendingQuestions)) {
+            chatState.consumePendingQuestion(sessionId, question);
+          }
+          return;
         }
         useChatStore.getState().setExecutionError(sessionId, errorMsg);
         onErrorRef.current?.(errorMsg);
