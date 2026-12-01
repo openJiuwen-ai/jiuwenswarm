@@ -316,6 +316,7 @@ Symphony 只会使用已安装技能。请先在左侧导航栏 **技能** 页�
 ### 开关、模型和会话
 
 - `retrieval.enabled` 控制分类树检索。开启「发现技能包」后，Swarm 在运行时启用所需的编排能力，接收新观测并沉淀技能包。Swarm 默认关闭这些开关，`null` 继承缺省值。
+- Work 和 Code 模式都通过「技能自动检索」启用 `capability_search`。开启后请新建会话。关闭检索后，两种模式都按 `react.skill_mode` 恢复常规技能发现。
 - 面板的「发现技能包」保存 `orchestration.experience.enabled`。规划是否采用已有动态观测由 `orchestration.plan.dynamic_graph_enabled` 独立配置。
 - 分类树和关系图使用宿主默认模型构建；在线编排使用当前会话模型。没有独立检索 `llm` 配置。指纹 `max_output_tokens: null` 沿用宿主模型输出预算。
 - Discovery 的 `retrieval.prompt.context_window_tokens` 缺省由实际会话模型解析，显式值优先。配置保存影响新会话；已建立会话的预算与索引版本保持冻结。工具和提示 Rail 共用绑定在智能体 Runtime 上的能力目录。
