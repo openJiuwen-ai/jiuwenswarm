@@ -289,6 +289,26 @@ _CRON_ROUTES: tuple[WebHttpMappedRoute, ...] = (
     ),
 )
 
+_NOTIFICATION_ROUTES: tuple[WebHttpMappedRoute, ...] = (
+    WebHttpMappedRoute(
+        "GET", "/notifications", "notification.list",
+        "notification", "读当前用户通知（since 补账 / unread_only / unread_count）",
+        query_keys=_TENANT_QUERY + ("since", "unread_only", "limit"),
+    ),
+    WebHttpMappedRoute(
+        "POST", "/notifications/read", "notification.read",
+        "notification", "标记通知已读（body.ids 列表或 body.all）",
+        query_keys=_TENANT_QUERY,
+        accept_body=True,
+    ),
+    WebHttpMappedRoute(
+        "POST", "/notifications/delete", "notification.delete",
+        "notification", "删除通知（body.ids 列表或 body.all 一键清空）",
+        query_keys=_TENANT_QUERY,
+        accept_body=True,
+    ),
+)
+
 _IM_HOSTING_ROUTES: tuple[WebHttpMappedRoute, ...] = (
     WebHttpMappedRoute(
         "GET", "/im/hosting/status", "im.hosting.status",
@@ -359,6 +379,7 @@ SETTINGS_ROUTES: tuple[WebHttpMappedRoute, ...] = (
     *_LOCALE_ROUTES,
     *_SENSITIVE_MASK_ROUTES,
     *_CRON_ROUTES,
+    *_NOTIFICATION_ROUTES,
     *_IM_HOSTING_ROUTES,
 )
 

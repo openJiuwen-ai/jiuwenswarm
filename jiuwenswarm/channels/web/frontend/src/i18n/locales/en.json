@@ -29,6 +29,20 @@
     "all": "All",
     "retry": "Retry"
   },
+  "notification": {
+    "title": "Notifications",
+    "delete": "Delete",
+    "clearAll": "Clear",
+    "markAllRead": "Mark all read",
+    "empty": "No notifications",
+    "today": "Today",
+    "earlier": "Earlier",
+    "justNow": "Just now",
+    "minutesAgo": "{{count}} min ago",
+    "hoursAgo": "{{count}} h ago",
+    "daysAgo": "{{count}} d ago",
+    "artifactCount": "{{count}} artifacts"
+  },
   "approvals": {
     "myTitle": "My requests",
     "mySubtitle": "View and manage approval requests you submitted",

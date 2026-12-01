@@ -1,0 +1,356 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""用户通知存储（``user_notification`` 表，完成通知铃铛）。
+
+写入一律 best-effort：失败只记日志，不影响调用方主链路。
+按 (source, session_id, request_id) 幂等——同一趟运行/同一轮会话只发一条。
+保留策略：``NOTIFICATION_RETENTION_DAYS``（默认 7 天），写入时节流触发清理。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+import uuid
+from datetime import datetime, timedelta, timezone as dt_timezone
+from typing import Any
+
+from jiuwenswarm.gateway.storage.protocols.persistent import PersistentStore
+
+logger = logging.getLogger(__name__)
+
+_TABLE = "user_notification"
+
+_DEFAULT_RETENTION_DAYS = 7
+_DEFAULT_LIST_LIMIT = 20
+_MAX_LIST_LIMIT = 50
+# 计数/补账读取窗口：未读数与 since 过滤在此范围内统计（协议无 count，
+# 保留期约束总量，1000 足够覆盖）。
+_COUNT_SCAN_LIMIT = 1000
+# 清理节流：每小时最多扫一次。
+_CLEANUP_THROTTLE_SECONDS = 3600
+# 单次清理扫描上限。
+_CLEANUP_SCAN_LIMIT = 1000
+
+_last_cleanup_ts = 0.0
+# 后台清理任务强引用集合（asyncio 仅弱引用裸任务）。
+_cleanup_tasks: set["asyncio.Task[None]"] = set()
+
+
+def _utc_now() -> datetime:
+    return datetime.now(dt_timezone.utc)
+
+
+def _retention_days() -> int:
+    raw = str(os.getenv("NOTIFICATION_RETENTION_DAYS", "")).strip()
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return _DEFAULT_RETENTION_DAYS
+
+
+_DT_FIELDS = ("read_at", "created_at", "updated_at")
+
+
+def _normalize_utc_iso(value: Any) -> Any:
+    """库表时间为无时区标记的 UTC；补上偏移，前端才能按本地时区正确渲染。"""
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=dt_timezone.utc)
+        return dt.isoformat()
+    raw = str(value or "").strip()
+    if not raw:
+        return value
+    if raw.endswith("Z") or "+" in raw[10:] or raw.count("-") > 2:
+        return raw
+    return raw.replace(" ", "T", 1) + "+00:00"
+
+
+def _row_to_notification(row: dict[str, Any]) -> dict[str, Any]:
+    artifacts = row.get("artifacts")
+    if isinstance(artifacts, str):
+        try:
+            import json
+
+            artifacts = json.loads(artifacts)
+        except Exception:  # noqa: BLE001
+            artifacts = []
+    if not isinstance(artifacts, list):
+        artifacts = []
+    out = dict(row)
+    out["artifacts"] = artifacts
+    for key in _DT_FIELDS:
+        if key in out:
+            out[key] = _normalize_utc_iso(out[key])
+    out.pop("id", None)
+    return out
+
+
+def _cleanup_due(now_ts: float) -> bool:
+    global _last_cleanup_ts
+    if now_ts - _last_cleanup_ts < _CLEANUP_THROTTLE_SECONDS:
+        return False
+    _last_cleanup_ts = now_ts
+    return True
+
+
+async def record_notification(
+    *,
+    user_id: str,
+    source: str,
+    result: str,
+    title: str,
+    session_id: str,
+    request_id: str = "",
+    run_id: str | None = None,
+    job_id: str | None = None,
+    job_name: str | None = None,
+    artifacts: list[dict[str, Any]] | None = None,
+) -> None:
+    """落一条通知（幂等：同 (source, session_id, request_id) 已存在则跳过）。"""
+    uid = str(user_id or "").strip()
+    sid = str(session_id or "").strip()
+    if not uid or not sid or not str(title or "").strip():
+        return
+    source = str(source or "").strip()
+    result = str(result or "").strip() or "completed"
+    request_id = str(request_id or "").strip()
+    now = _utc_now()
+    record = {
+        "nid": uuid.uuid4().hex,
+        "user_id": uid,
+        "source": source,
+        "result": result,
+        "title": str(title).strip()[:512],
+        "session_id": sid,
+        "request_id": request_id or None,
+        "run_id": str(run_id or "").strip() or None,
+        "job_id": str(job_id or "").strip() or None,
+        "job_name": str(job_name or "").strip()[:256] or None,
+        "artifacts": artifacts or [],
+        "read_at": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    try:
+        store = await _get_store()
+        if request_id:
+            existing = await store.list(
+                _TABLE,
+                filters={
+                    "source": source,
+                    "session_id": sid,
+                    "request_id": request_id,
+                },
+                limit=1,
+            )
+            if existing:
+                return
+        await store.create(_TABLE, record)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[Notify] record failed user=%s source=%s session=%s request=%s",
+            uid,
+            source,
+            sid,
+            request_id,
+            exc_info=True,
+        )
+    finally:
+        if _cleanup_due(time.time()):
+            # 清理走后台任务：内联 await 会阻塞通知写入路径（该路径挂在
+            # 消息处理的流式收尾帧上，阻塞即拖慢 chat.final 后的收口帧）。
+            task = asyncio.create_task(_safe_cleanup_expired())
+            _cleanup_tasks.add(task)
+            task.add_done_callback(_cleanup_tasks.discard)
+
+
+async def _safe_cleanup_expired() -> None:
+    """后台执行的过期通知清理（强引用防 GC）。"""
+    try:
+        await cleanup_expired()
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] cleanup failed", exc_info=True)
+
+
+async def _get_store() -> PersistentStore:
+    from jiuwenswarm.gateway.storage.access import require_persistent_store
+
+    return await require_persistent_store()
+
+
+async def list_notifications(
+    *,
+    user_id: str,
+    since: str = "",
+    unread_only: bool = False,
+    limit: int = _DEFAULT_LIST_LIMIT,
+) -> dict[str, Any]:
+    """读当前用户的通知（新→旧）。返回 ``{items, unread_count}``。
+
+    ``since``（ISO 时间）用于打开页面时补齐关页期间错过的事件：只返回
+    ``created_at > since`` 的条目。``unread_count`` 按读取窗口内的未读计。
+
+    持久化协议无 count 接口，未读计数与 since 补账只能读行统计：读取
+    窗口取 ``_COUNT_SCAN_LIMIT``（受保留期约束的量级），展示条目再按
+    调用方 ``limit`` 截断——比展示窗口更宽，避免只看最新 50 条导致
+    未读数与补账双双失真。
+    """
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {"items": [], "unread_count": 0}
+    limit = min(_MAX_LIST_LIMIT, max(1, int(limit or _DEFAULT_LIST_LIMIT)))
+    try:
+        store = await _get_store()
+        rows = await store.list(
+            _TABLE,
+            filters={"user_id": uid},
+            order_by="id DESC",
+            limit=_COUNT_SCAN_LIMIT,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] list failed user=%s", uid, exc_info=True)
+        rows = []
+    since_iso = str(since or "").strip()
+    since_dt: datetime | None = None
+    if since_iso:
+        try:
+            since_dt = datetime.fromisoformat(since_iso.replace("Z", "+00:00"))
+            if since_dt.tzinfo is None:
+                since_dt = since_dt.replace(tzinfo=dt_timezone.utc)
+        except Exception:  # noqa: BLE001
+            since_dt = None
+    unread_count = 0
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = _row_to_notification(row)
+        if item.get("read_at") is None:
+            unread_count += 1
+        if unread_only and item.get("read_at") is not None:
+            continue
+        if since_dt is not None:
+            created = str(item.get("created_at") or "").strip()
+            try:
+                created_dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=dt_timezone.utc)
+                if created_dt <= since_dt:
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+        items.append(item)
+        if len(items) >= limit:
+            break
+    return {"items": items, "unread_count": unread_count}
+
+
+async def mark_read(
+    *,
+    user_id: str,
+    ids: list[str] | None = None,
+    mark_all: bool = False,
+) -> int:
+    """标记已读（按 nid 列表或全部）。返回标记条数。"""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return 0
+    now = _utc_now()
+    marked = 0
+    try:
+        store = await _get_store()
+        if mark_all:
+            rows = await store.list(
+                _TABLE,
+                filters={"user_id": uid},
+                order_by="id DESC",
+                limit=_CLEANUP_SCAN_LIMIT,
+            )
+            for row in rows:
+                if row.get("read_at") is not None:
+                    continue
+                await store.update(
+                    _TABLE, {"nid": row.get("nid")}, {"read_at": now, "updated_at": now}
+                )
+                marked += 1
+            return marked
+        for nid in ids or []:
+            raw = str(nid or "").strip()
+            if not raw:
+                continue
+            updated = await store.update(
+                _TABLE, {"nid": raw, "user_id": uid}, {"read_at": now, "updated_at": now}
+            )
+            if updated is not None:
+                marked += 1
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] mark read failed user=%s", uid, exc_info=True)
+    return marked
+
+
+async def delete_notifications(
+    *,
+    user_id: str,
+    ids: list[str] | None = None,
+    delete_all: bool = False,
+) -> int:
+    """删除通知（按 nid 列表或全部）。删除前校验归属，返回删除条数。"""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return 0
+    removed = 0
+    try:
+        store = await _get_store()
+        if delete_all:
+            rows = await store.list(
+                _TABLE,
+                filters={"user_id": uid},
+                order_by="id DESC",
+                limit=_CLEANUP_SCAN_LIMIT,
+            )
+        else:
+            wanted = {str(x or "").strip() for x in (ids or []) if str(x or "").strip()}
+            if not wanted:
+                return 0
+            rows = await store.list(
+                _TABLE,
+                filters={"user_id": uid},
+                order_by="id DESC",
+                limit=_CLEANUP_SCAN_LIMIT,
+            )
+            rows = [row for row in rows if str(row.get("nid") or "") in wanted]
+        for row in rows:
+            await store.delete(_TABLE, {"nid": row.get("nid")})
+            removed += 1
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] delete failed user=%s", uid, exc_info=True)
+    return removed
+
+
+async def cleanup_expired() -> int:
+    """删除超过保留期的通知（节流由写入方触发）。返回删除条数。"""
+    cutoff = _utc_now() - timedelta(days=_retention_days())
+    removed = 0
+    try:
+        store = await _get_store()
+        rows = await store.list(
+            _TABLE,
+            filters=None,
+            order_by="id ASC",
+            limit=_CLEANUP_SCAN_LIMIT,
+        )
+        for row in rows:
+            created_raw = str(row.get("created_at") or "").strip()
+            try:
+                created = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=dt_timezone.utc)
+            except Exception:  # noqa: BLE001
+                continue
+            if created >= cutoff:
+                continue
+            await store.delete(_TABLE, {"nid": row.get("nid")})
+            removed += 1
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] cleanup failed", exc_info=True)
+    return removed

@@ -29,6 +29,20 @@
     "all": "全部",
     "retry": "重试"
   },
+  "notification": {
+    "title": "通知",
+    "delete": "删除",
+    "clearAll": "清空",
+    "markAllRead": "全部已读",
+    "empty": "暂无通知",
+    "today": "今天",
+    "earlier": "更早",
+    "justNow": "刚刚",
+    "minutesAgo": "{{count}} 分钟前",
+    "hoursAgo": "{{count}} 小时前",
+    "daysAgo": "{{count}} 天前",
+    "artifactCount": "{{count}} 个产物"
+  },
   "approvals": {
     "myTitle": "我的申请",
     "mySubtitle": "查看并管理本人提交的审批单",

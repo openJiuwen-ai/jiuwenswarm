@@ -4,6 +4,7 @@ import { Check, ChevronDown, CircleAlert, Code2, LoaderCircle, Workflow } from '
 import { useTranslation } from 'react-i18next';
 import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
 import { webClient } from '../../services/webClient';
+import { NotificationBell } from '../../components/NotificationBell';
 import { DeleteDialog } from '../dialogs/Dialogs';
 import {
   PROJECT_SESSION_PAGE_SIZE,
@@ -858,6 +859,13 @@ export function ConversationSidebar({
     return () => window.clearInterval(timer);
   }, []);
 
+  // 通知删除/已读时同步清未读蓝点：外部改 localStorage 后派发事件，这里重读。
+  useEffect(() => {
+    const handler = () => setUnreadSessions(loadUnreadSessions());
+    window.addEventListener('jiuwenswarm:session-unread-changed', handler);
+    return () => window.removeEventListener('jiuwenswarm:session-unread-changed', handler);
+  }, []);
+
   useEffect(() => {
     if (!activeSessionId) return;
     setUnreadSessions((current) => {
@@ -1277,6 +1285,10 @@ export function ConversationSidebar({
             </button>
           </div>
         ) : null}
+        {/* 顶行右端：通知铃铛（完成/中止/失败通知入口，面板向下弹出） */}
+        <div className="conversation-sidebar__mode-bell">
+          <NotificationBell />
+        </div>
       </div>
       <div className="conversation-sidebar__operations">
         <button type="button" className="conversation-sidebar__new" onClick={() => {

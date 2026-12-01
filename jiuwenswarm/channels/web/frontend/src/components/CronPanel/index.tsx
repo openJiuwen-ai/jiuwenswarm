@@ -819,7 +819,12 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
           ] as [TabKey, string][]).map(([key, label]) => (
             <button
               key={key}
-              onClick={() => setActiveTab(key)}
+              onClick={() => {
+                // 顶部 tab 手动切换到执行历史时清空行菜单带入的预选任务，
+                // 避免旧的一次性跳转语义残留成长效过滤。
+                if (key === 'history') setHistoryFocusJobId(null);
+                setActiveTab(key);
+              }}
               className={`-mb-px border-b-2 px-1 py-2.5 text-sm font-bold transition-colors ${
                 activeTab === key ? 'border-text-strong text-text-strong' : 'border-transparent text-text-muted hover:text-text'
               }`}

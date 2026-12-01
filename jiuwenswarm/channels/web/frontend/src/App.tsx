@@ -57,6 +57,7 @@ import {
   mergePersistedGoalCompletionMessages,
   stampGoalObjectiveMessages,
   useCronJobSync,
+  useNotificationSync,
 } from './hooks';
 import { webRequest } from './services/webClient';
 import { OPEN_SESSION_EVENT, type OpenSessionDetail } from './features/longHorizon/sessionNav';
@@ -403,6 +404,10 @@ function AppContent() {
   const enterpriseMode = isEnterprise();
   const cronJobPullSyncEnabled = enterpriseMode && getWebTransport() === 'http';
   useCronJobSync(cronJobPullSyncEnabled);
+  // 通知铃铛：与业务形态解耦的通用能力——两种传输都轮询（WS 模式下
+  // notification.* 方法经 WebChannel 派发同样可达）；旧网关由 store 的
+  // 404/METHOD_NOT_FOUND 降级隐藏铃铛。
+  useNotificationSync(true);
   const enterpriseBlockedNav = useMemo(
     () => new Set<MainNavKey>(enterpriseMode ? ENTERPRISE_HIDDEN_NAV_ITEMS : (['approvals'] as const)),
     [enterpriseMode],
@@ -2707,7 +2712,7 @@ function AppContent() {
     targetSessionId: string,
     title?: string,
     kickQuery?: string,
-    extra?: { taskId?: string; stageId?: string },
+    extra?: { taskId?: string; stageId?: string; plainTitle?: boolean },
   ) => {
     const existing = useChatStore.getState().getRuntime(targetSessionId);
     const hasChat = (existing?.messages ?? []).some(
@@ -2715,6 +2720,16 @@ function AppContent() {
     );
     const sessionTitle = (() => {
       const raw = (title || '').trim();
+      // 通用跳转（通知铃铛等）：标题原样；长程入口维持既有前缀风格。
+      if (extra?.plainTitle) {
+        if (raw) return raw;
+        // 跳转方未带标题（如会话轮通知）时，用会话在本地列表里的既有标题，
+        // 避免空标题占位行把侧栏里的真实标题顶成"未命名对话"。
+        const known = useSessionStore
+          .getState()
+          .sessions.find((item) => item.session_id === targetSessionId)?.title;
+        return String(known || '').trim();
+      }
       if (!raw) return '长程任务';
       return raw.startsWith('长程') ? raw : `长程·${raw}`;
     })();
@@ -2764,6 +2779,7 @@ function AppContent() {
         {
           taskId: detail.taskId,
           stageId: detail.stageId,
+          plainTitle: detail.plainTitle,
         },
       );
     };
