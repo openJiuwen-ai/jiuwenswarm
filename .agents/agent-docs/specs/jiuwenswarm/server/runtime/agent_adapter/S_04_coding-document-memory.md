@@ -14,11 +14,11 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
 
-最近一次修订日期：2026-11-26。
+最近一次修订日期：2026-12-01。
 
 ## 单人 Work / Code 插件
 
-- `agent-memory-plugin` 是 Work/Code 主 Agent 的唯一自动长期记忆入口。运行时启动时安装发行资源；会话创建时按 `memory.plugin.default_enabled` 决定默认选择，旧会话沿用 `session_equipment.plugin_names`。显式空列表表示关闭。创建响应携带已保存的 `session_equipment`（存在时），Web 会话据此同步插件开关。创建前的 Work/Code 单 Agent 草稿读取已安装插件列表中的 `default_enabled`，手动关闭优先于默认值。
+- `agent-memory-plugin` 是 Work/Code 主 Agent 的唯一自动长期记忆入口。首次启动时从发行资源播种一次，并在 `plugin_packages/.builtin_seeded` 记录；此后启动不再自动安装，用户从插件市场卸载后保持未安装，与内置 AgentGroup 的播种契约一致。会话创建时按 `memory.plugin.default_enabled` 决定默认选择，旧会话沿用 `session_equipment.plugin_names`。显式空列表表示关闭。创建响应携带已保存的 `session_equipment`（存在时），Web 会话据此同步插件开关。创建前的 Work/Code 单 Agent 草稿读取已安装插件列表中的 `default_enabled`，手动关闭优先于默认值。
 - 插件契约声明主 Agent 的 Work/Code profile、`memory_context` 服务和 `automatic_memory` 能力。主 Agent 旧 Rail、云记忆钩子、AutoMemory 抽取和 Dreaming 启动路径不再接管，也不启用第二套回写。Team 保留原入口；会话历史、项目说明 `ProjectMemoryRail` 及用户启用的 MCP 连接器独立。
 - `rails/memory_rail.py` 按 profile 调用 `build_jiuwen_memory_rail`，只使用 WorkSwarm 内置 HTTP 服务。包配置、`memory.builtin.jiuwen` 和 `plugins.agent-memory-plugin` 仍按顺序合并模型和路由参数；客户端模式、URL 和密钥不再由配置决定。
 - 新会话默认开启，不受旧记忆开关影响。监听器不可用时，Work/Code 本轮跳过记忆装配且继续对话，保留已选插件；目标续接和有并行回合时沿用当前挂载状态，下一次允许切换装备时再根据服务状态调整，不回退到旧记忆入口。
