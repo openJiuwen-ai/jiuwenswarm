@@ -29,7 +29,9 @@ def test_local_uninstall_reports_failure_and_keeps_ledger(tmp_path: Path) -> Non
 
     assert result["success"] is False
     assert result["error_code"] == sm.ERROR_SKILL_REMOVE_FAILED
-    assert "demo-lock" in result["detail"]
+    assert "技能目录删除失败" in result["detail"]
+    assert str(dest) not in result["detail"]
+    assert str(dest) not in result["error_message"]
     assert dest.is_dir()
     assert (dest / "SKILL.md").is_file()
     assert any(item.get("name") == "demo-lock" for item in manager.get_local_skills())
@@ -63,6 +65,7 @@ def test_enterprise_uninstall_reports_failure_and_keeps_installation(tmp_path: P
 
     assert result["success"] is False
     assert result["error_code"] == sm.ERROR_SKILL_REMOVE_FAILED
+    assert str(dest) not in result["error_message"]
     assert dest.is_dir()
     assert (dest / "SKILL.md").is_file()
     assert [item["name"] for item in manager.list_skill_installations()] == ["demo-lock"]

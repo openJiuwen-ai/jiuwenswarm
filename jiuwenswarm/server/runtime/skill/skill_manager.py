@@ -5664,9 +5664,9 @@ class SkillManager:
             protected = self._referenced_member_uninstall_error(entity_name, logical_name)
             if protected is not None:
                 return protected
-            removed, failed_copies = self._remove_skill_copies(dest)
+            removed = self._remove_skill_copies(dest)
             if not removed:
-                return self._skill_remove_failed_result(logical_name, failed_copies)
+                return self._skill_remove_failed_result(logical_name)
             origin = str(installation.get("origin") or raw_origin or "").strip() or None
             self._remove_installed_plugin(logical_name, origin=origin)
             self._remove_local_skill(logical_name, origin=origin)
@@ -5688,7 +5688,7 @@ class SkillManager:
             "referencing_skillpacks": protected_packs,
         }
 
-    def _remove_skill_copies(self, dest: Path) -> tuple[bool, list[str]]:
+    def _remove_skill_copies(self, dest: Path) -> bool:
         """Remove the primary skill directory and mirror copies.
 
         The primary copy is authoritative: if it cannot be removed, the mirror
@@ -5698,7 +5698,7 @@ class SkillManager:
         """
         if not _safe_rmtree(dest):
             logger.warning("[SkillManager] failed to remove skill directory: %s", dest)
-            return False, [str(dest)]
+            return False
         failed: list[str] = []
         for mirror_root in self._get_mirror_skills_dirs():
             mirror_dest = _safe_child_path(mirror_root, dest.name, "skill")
@@ -5706,13 +5706,11 @@ class SkillManager:
                 failed.append(str(mirror_dest))
         if failed:
             logger.warning("[SkillManager] failed to remove mirrored skill copies: %s", failed)
-        return True, failed
+        return True
 
     @staticmethod
-    def _skill_remove_failed_result(
-        skill_name: str, failed_paths: list[str]
-    ) -> dict[str, Any]:
-        detail = "技能目录删除失败，文件可能正在被占用或权限不足：" + ", ".join(failed_paths)
+    def _skill_remove_failed_result(skill_name: str) -> dict[str, Any]:
+        detail = "技能目录删除失败，文件可能正在被占用或权限不足。请关闭占用该技能文件的程序后重试。"
         return {
             "success": False,
             "name": skill_name,
@@ -5799,9 +5797,9 @@ class SkillManager:
         # 内置技能拒绝校验通过后才备份，避免拒绝路径留下无意义备份文件
         member_backup = self._capture_container_member_backup(name, dest)
 
-        removed, failed_copies = self._remove_skill_copies(dest)
+        removed = self._remove_skill_copies(dest)
         if not removed:
-            return self._skill_remove_failed_result(name, failed_copies)
+            return self._skill_remove_failed_result(name)
 
         origin = str(origin_raw or "").strip() or None
         self._remove_installed_plugin(str(name or raw_name), origin=origin)

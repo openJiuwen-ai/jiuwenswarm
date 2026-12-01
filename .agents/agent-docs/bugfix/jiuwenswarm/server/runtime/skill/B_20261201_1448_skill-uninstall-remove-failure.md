@@ -31,7 +31,7 @@ Windows 下 `SKILL.md` 被其他进程占用时，Web 端卸载技能会显示�
 
 - **根因**：`SkillManager._handle_enterprise_skills_uninstall`（安装记录路径）与 `_uninstall_skill_body`（普通路径）都直接调用 `_safe_rmtree(dest)`，忽略返回值，随后继续删除 `local_skills` / `installed_plugins` / enabled 配置并返回成功。
 - **修复**：新增 `_remove_skill_copies`，先删除主目录；主目录删除失败时立即返回 `SKILL_REMOVE_FAILED`，保留账本和配置。主目录成功后再清理 mirror 副本，mirror 失败仅记录 warning，不把已删除的主技能重新登记。
-- **错误信息**：`_skill_remove_failed_result` 返回失败的技能名、失败路径和可读原因，Web 卸载包装层会把它映射为 `error_code` / `error_message`，前端展示失败而不是成功 toast。
+- **错误信息**：`_skill_remove_failed_result` 返回失败的技能名和可读原因，不把本机绝对路径回传给前端；完整失败路径只写 SkillManager warning 日志。Web 卸载包装层会把它映射为 `error_code` / `error_message`，前端展示失败而不是成功 toast。
 - **未采用**：在主目录删除失败后仍清账本、由下次扫描自愈。这正是原缺陷的假成功路径，无法让用户知道文件仍被占用。
 
 ## 回归证据与适用范围
