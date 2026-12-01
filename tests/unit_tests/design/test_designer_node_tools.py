@@ -346,7 +346,7 @@ def _wire_sheets(run_env: Any, tmp_path: Path, *, character: bool = True, scene:
     clip["config"].update({"clip_index": 1, "setting_id": "set_1", "on_screen": ["char_1"]})
 
 
-async def test_a_clip_with_sheets_receives_no_appearance_locks(node_tools, run_env, tmp_path):
+async def test_a_clip_with_a_scene_sheet_stops_restating_the_room(node_tools, run_env, tmp_path):
     run_env["graph"]["metadata"] = {
         "production_specs": "FILM BIBLE: Grandma wears a cream wool sweater in every shot.",
         "style_lock": {"look": "photoreal"},
@@ -366,12 +366,15 @@ async def test_a_clip_with_sheets_receives_no_appearance_locks(node_tools, run_e
 
     assert [(b["order"]) for b in packet["reference_bindings"]] == [1, 2]
     locks = packet["locks"]
-    assert "costume_lock" not in locks
-    assert "style_lock" not in locks
     assert "spatial_lock" not in locks
     assert "production_specs" not in locks
+    # Wardrobe and the film look are facts the prompt still states: hiding them
+    # made a live clip agent invent clothes for a partly drawn cast.
+    assert locks["costume_lock"] == "Grandma: cream wool sweater"
+    assert locks["style_lock"] == {"look": "photoreal"}
     # Story locks still reach the shot.
     assert locks["positioning_lock"] == "Grandma stays by the window"
+    assert packet["appearance_binding"]["covers"]
 
 
 async def test_a_clip_with_a_character_sheet_but_no_scene_sheet_keeps_the_room(
@@ -386,9 +389,9 @@ async def test_a_clip_with_a_character_sheet_but_no_scene_sheet_keeps_the_room(
     packet = await node_tools.read_node_context(_ticket("n_clip"))
 
     locks = packet["locks"]
-    assert "costume_lock" not in locks
     # No scene sheet is attached, so the room has to be described in words.
     assert locks["spatial_lock"] == {"layout": "a table under a window"}
+    assert locks["costume_lock"] == "Grandma: cream wool sweater"
 
 
 async def test_a_clip_with_a_scene_sheet_but_no_character_sheet_keeps_the_wardrobe(
@@ -416,6 +419,8 @@ async def test_a_clip_without_sheets_keeps_its_locks(node_tools, run_env):
     packet = await node_tools.read_node_context(_ticket("n_clip"))
 
     assert packet["locks"]["costume_lock"] == "Grandma: cream wool sweater"
+    # Nothing is attached, so there is nothing to bind and nothing to withhold.
+    assert packet["appearance_binding"] is None
 
 
 async def test_a_character_member_keeps_its_locks(node_tools, run_env):

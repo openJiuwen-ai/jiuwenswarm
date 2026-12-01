@@ -219,6 +219,7 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
     approved_key = {"brief": "approved_brief", "storyboard": "approved_storyboard"}.get(pipeline)
     approved = str(meta.get(approved_key) or "").strip() if approved_key else ""
     edits = meta.get("user_canvas_edits")
+    plates = _clip_plates(ctx, node)
     return {
         "node": {
             "id": node_id,
@@ -235,7 +236,8 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
         "approved_text": approved or None,
         "upstream_outputs": _upstream_outputs(ctx, node),
         "storyboard_row": _storyboard_row(ctx, node),
-        "locks": _locks(cfg, meta, clip_plates=_clip_plates(ctx, node)),
+        "locks": _locks(cfg, meta, clip_plates=plates),
+        "appearance_binding": _appearance_binding(plates),
         "continuity": _continuity(cfg, meta),
         "reference_bindings": _reference_bindings(ctx, node),
         "prompt_limit": _prompt_limit(kind),
@@ -315,18 +317,19 @@ def _locks(
 ) -> dict[str, Any]:
     """Graph-level ``*_lock`` entries overlaid by the node's own.
 
-    For a clip, a drawn sheet carries the fact it would otherwise repeat: the
-    character sheet shows face and wardrobe, the scene sheet shows the room.
-    A clip with no sheet keeps every lock — words are its only authority.
+    A scene sheet already shows the room, so a clip that attaches one stops
+    restating it (and stops inheriting a camera-specific reading of a room it
+    has to shoot from several sides). The production bible stays with the image
+    nodes that draw it.
+
+    Wardrobe stays: a clip whose cast is only partly drawn — someone walking out
+    of frame has no sheet in this call — still needs the words, and an agent with
+    no wardrobe facts invents them instead of following the plate.
     """
     character_plate, scene_plate = clip_plates
     hidden: set[str] = set()
-    if character_plate:
-        hidden |= {"costume_lock", "wardrobe_lock"}
     if scene_plate:
         hidden.add("spatial_lock")
-    if character_plate or scene_plate:
-        hidden |= {"style_lock", "time_of_day_lock"}
     locks: dict[str, Any] = {}
     for source in (meta, cfg):
         for key, value in source.items():
@@ -339,6 +342,29 @@ def _locks(
     if specs and not (character_plate or scene_plate):
         locks["production_specs"] = specs
     return locks
+
+
+def _appearance_binding(clip_plates: tuple[bool, bool]) -> dict[str, Any] | None:
+    """What the attached sheets already say, so a clip binds them instead of rewriting them."""
+    character_plate, scene_plate = clip_plates
+    if not (character_plate or scene_plate):
+        return None
+    covers: list[str] = []
+    if character_plate:
+        covers.append("the face and wardrobe on each attached character sheet")
+    if scene_plate:
+        covers.append("the room on the attached scene sheet")
+    return {
+        "authority": "the attached reference images",
+        "covers": covers,
+        "rule": (
+            "Bind each attached sheet by its slot (Image N) and keep the face, wardrobe "
+            "and set exactly as drawn. Do not redescribe or redesign what a sheet covers: "
+            "state this shot's action, camera, who is in frame, where they stand or sit, "
+            "the exact lines and any change since the previous shot. A character with no "
+            "sheet attached still needs the words for how they look."
+        ),
+    }
 
 
 _CONTINUITY_KEYS = (
