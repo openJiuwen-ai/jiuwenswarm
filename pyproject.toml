@@ -28,7 +28,7 @@ dependencies = [
     "filelock>=3.25.0,<4",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
     # Gateway 传输层已拆分为独立仓 agent-gateway
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@47ffa704cce079b5fa20899bb84e5907ba1e052f",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@e59a7ee05729ef6f51b4d5dcd3198c1de24d2212",
     "pgvector>=0.4.2,<0.5",
     "portalocker>=3.2.0,<4",
     "prompt-toolkit>=3.0,<4.0",
@@ -99,7 +99,7 @@ dependencies = [
 harmony = [
     "a4p==0.1.0",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@47ffa704cce079b5fa20899bb84e5907ba1e052f",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@e59a7ee05729ef6f51b4d5dcd3198c1de24d2212",
     "a2ui-agent-sdk==0.2.1",
     "ruamel.yaml>=0.18.0",
     "lark-oapi>=1.5.3",
@@ -262,7 +262,7 @@ override-dependencies = [
 
 [tool.uv.sources]
 workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-source
-agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "47ffa704cce079b5fa20899bb84e5907ba1e052f" }
+agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "e59a7ee05729ef6f51b4d5dcd3198c1de24d2212" }
 openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "5eba664c40daed81a1304c2ab6bebbb4d961b153" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "15146004031aa4b8328b944491d6c3b8473bcfea", subdirectory = "openjiuwen-e2a" }
 
