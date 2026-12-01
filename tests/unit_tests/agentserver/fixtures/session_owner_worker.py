@@ -50,7 +50,7 @@ class OwnershipRuntime:
 
 
 def configure() -> None:
-    async def load_runtime(_host, _port, signals, dispatcher, loaded):
+    async def load_runtime(_host, _port, signals, dispatcher, loaded, trace_state=None):
         runtime = OwnershipRuntime()
         await dispatcher.bind_runtime(runtime)
         loaded["runtime"] = runtime

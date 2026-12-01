@@ -684,7 +684,7 @@ async def test_resident_service_pins_identity_even_after_failed_first_hello(
 
     server = Server("unused")
 
-    async def load_runtime(_host, _port, _signals, _dispatcher, loaded):
+    async def load_runtime(_host, _port, _signals, _dispatcher, loaded, trace_state=None):
         loaded["runtime"] = runtime
         runtime_started.set()
         return runtime

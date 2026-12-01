@@ -46,6 +46,7 @@ if 'jiuwenswarm.server.worker.main' in sys.orig_argv:
         signals: Any,
         dispatcher: Any,
         loaded: dict[str, Any],
+        trace_state: Any = None,
     ) -> ControlledRuntime:
         runtime = ControlledRuntime()
         loaded['runtime'] = runtime

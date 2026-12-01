@@ -66,13 +66,9 @@ class _Proc:
 
 @pytest.fixture(autouse=True)
 def _fake_launch_identity(monkeypatch):
-    """Keep the private launch-identity probe off the real process tree."""
-    from jiuwenswarm.server.supervisor import identity, identity_probe
+    """Keep the launch identity payload deterministic."""
+    from jiuwenswarm.server.supervisor import identity
 
-    async def _probe():
-        return "identity", "observation"
-
-    monkeypatch.setattr(identity_probe, "probe_identity", _probe)
     monkeypatch.setattr(
         identity, "launch_identity_payload", lambda *args, **kwargs: b"payload"
     )

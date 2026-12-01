@@ -290,8 +290,6 @@ class Scheduler:
         start_ns = time.monotonic_ns()
         try:
             await self._execute_scheduled_task(task)
-        except asyncio.CancelledError:
-            raise
         except Exception:
             self._record_task(start_ns, failed=True)
             raise

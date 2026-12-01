@@ -234,12 +234,8 @@ async def test_spawn_injects_run_trace_without_traceparent(
         return proc
 
     monkeypatch.setattr(worker_process.subprocess, "Popen", fake_popen)
-    from jiuwenswarm.server.supervisor import identity, identity_probe
+    from jiuwenswarm.server.supervisor import identity
 
-    async def _probe():
-        return "identity", "observation"
-
-    monkeypatch.setattr(identity_probe, "probe_identity", _probe)
     monkeypatch.setattr(
         identity, "launch_identity_payload", lambda *args, **kwargs: b"payload"
     )

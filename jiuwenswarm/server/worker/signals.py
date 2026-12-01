@@ -128,7 +128,8 @@ class RuntimeSignalSink:
         self._degraded_reason = reason
         self._emit("DEGRADED", reason)
 
-    def _record_agent_ready_wait(self) -> None:
+    @staticmethod
+    def _record_agent_ready_wait() -> None:
         """Account for the wait between the last startup stage and readiness."""
         try:
             recorder = _trace_recorder()
@@ -155,7 +156,8 @@ class RuntimeSignalSink:
                 "[Worker] runtime trace agent_ready wait failed", exc_info=True
             )
 
-    def _finish_startup(self, outcome: str, reason_code: str | None) -> None:
+    @staticmethod
+    def _finish_startup(outcome: str, reason_code: str | None) -> None:
         try:
             recorder = _trace_recorder()
             handle = getattr(recorder, "startup_handle", None) if recorder else None
@@ -168,7 +170,8 @@ class RuntimeSignalSink:
         except Exception:  # noqa: BLE001
             logger.debug("[Worker] runtime trace startup finish failed", exc_info=True)
 
-    def _startup_event(self, name: str) -> None:
+    @staticmethod
+    def _startup_event(name: str) -> None:
         try:
             recorder = _trace_recorder()
             handle = getattr(recorder, "startup_handle", None) if recorder else None

@@ -794,6 +794,16 @@ class RuntimeSupervisor:
         if shutdown_error is not None:
             raise shutdown_error
 
+    async def abort_startup(self) -> None:
+        """A failed Front startup only stops the process it just spawned."""
+        process = self._process if self._owns_process else None
+        if self._loop_task is not None and not self._loop_task.done():
+            self._loop_task.cancel()
+            await asyncio.gather(self._loop_task, return_exceptions=True)
+        await self.stop()
+        if process is not None:
+            await process.stop(timeout=5)
+
     async def _finish_stop(self, conn: IpcConnection | None) -> None:
         try:
             if conn is not None:
@@ -2307,7 +2317,7 @@ class RuntimeSupervisor:
                 process.stderr_path,
             )
             self._trace_worker_exit(
-                process.pid,
+                getattr(process, "pid", None),
                 getattr(process, "launch", None),
                 code,
                 instance=self._worker_instance,
