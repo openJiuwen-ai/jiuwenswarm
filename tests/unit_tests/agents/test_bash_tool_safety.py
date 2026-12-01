@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import psutil
 import pytest
 
 from unittest.mock import MagicMock
 
+from jiuwenswarm.agents.harness.common.tools import bash_tool_safety, command_tools
 from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
     _ensure_bash_background_card,
     _ensure_powershell_background_card,
@@ -34,6 +38,99 @@ def test_pre_execute_blocks_pkill_on_jiuwenswarm_tui() -> None:
 def test_pre_execute_allows_unrelated_ps() -> None:
     err = _pre_execute_shell_command("ps aux | grep node | head -5")
     assert err is None
+
+
+@pytest.fixture
+def kill_paths(monkeypatch):
+    """Stand-in originals for both openjiuwen kill paths, restored after the test."""
+    from openjiuwen.core.sys_operation import shell_process_registry
+    from openjiuwen.core.sys_operation.local.utils import AsyncProcessHandler
+
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        AsyncProcessHandler,
+        "_kill_process_tree",
+        lambda self: calls.append(("kill_tree", self._process.pid)),
+    )
+    monkeypatch.setattr(
+        shell_process_registry,
+        "terminate_shell_process",
+        lambda proc: calls.append(("terminate", proc.pid)) or True,
+    )
+    monkeypatch.setattr(
+        command_tools, "terminate_shell_process", shell_process_registry.terminate_shell_process
+    )
+    return SimpleNamespace(
+        calls=calls, handler_cls=AsyncProcessHandler, registry=shell_process_registry
+    )
+
+
+@pytest.fixture
+def fake_process_tree(monkeypatch) -> list[int]:
+    """Root pid 123 with descendants 124 and 125; returns the pids killed."""
+    killed: list[int] = []
+
+    class _Descendant:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def kill(self) -> None:
+            killed.append(self.pid)
+
+    class _Root:
+        def __init__(self, pid: int) -> None:
+            if pid != 123:
+                raise psutil.NoSuchProcess(pid)
+
+        @staticmethod
+        def children(recursive: bool = False) -> list[_Descendant]:
+            assert recursive
+            return [_Descendant(124), _Descendant(125)]
+
+    monkeypatch.setattr(psutil, "Process", _Root)
+    return killed
+
+
+def test_windows_timeout_kills_the_whole_tree(monkeypatch, kill_paths, fake_process_tree) -> None:
+    monkeypatch.setattr(bash_tool_safety, "os", SimpleNamespace(name="nt"))
+    install_shell_tool_safety_hooks()
+    reset_installed_flag()
+    install_shell_tool_safety_hooks()  # a second install must not wrap twice
+
+    kill_paths.handler_cls._kill_process_tree(SimpleNamespace(_process=SimpleNamespace(pid=123)))
+
+    assert fake_process_tree == [125, 124]
+    assert kill_paths.calls == [("kill_tree", 123)]
+
+
+def test_windows_interrupt_kills_the_whole_tree(monkeypatch, kill_paths, fake_process_tree) -> None:
+    monkeypatch.setattr(bash_tool_safety, "os", SimpleNamespace(name="nt"))
+    install_shell_tool_safety_hooks()
+
+    assert command_tools.terminate_shell_process is kill_paths.registry.terminate_shell_process
+    assert command_tools.terminate_shell_process(SimpleNamespace(pid=123, returncode=None)) is True
+    assert fake_process_tree == [125, 124]
+
+    # An exited process may have a recycled PID: leave its "descendants" alone.
+    command_tools.terminate_shell_process(SimpleNamespace(pid=123, returncode=0))
+    assert fake_process_tree == [125, 124]
+    assert kill_paths.calls == [("terminate", 123), ("terminate", 123)]
+
+
+def test_windows_timeout_skips_descendants_of_an_exited_process(
+    monkeypatch, kill_paths, fake_process_tree
+) -> None:
+    monkeypatch.setattr(bash_tool_safety, "os", SimpleNamespace(name="nt"))
+    install_shell_tool_safety_hooks()
+
+    # returncode already observed: the PID may have been recycled, so the
+    # "descendants" of 123 might belong to a stranger.
+    kill_paths.handler_cls._kill_process_tree(
+        SimpleNamespace(_process=SimpleNamespace(pid=123, returncode=0))
+    )
+
+    assert fake_process_tree == []
+    assert kill_paths.calls == [("kill_tree", 123)]
 
 
 def test_bash_rejects_powershell_cmdlet() -> None:
@@ -110,7 +207,7 @@ async def test_bash_wrapper_forces_bash_shell_type() -> None:
 
 
 @pytest.mark.asyncio
-async def test_bash_wrapper_drops_hidden_background_inputs() -> None:
+async def test_bash_wrapper_preserves_background_inputs() -> None:
     calls = []
 
     class Parsed:
@@ -138,21 +235,75 @@ async def test_bash_wrapper_drops_hidden_background_inputs() -> None:
     assert result == "ok"
     assert calls[0]["shell_type"] == "bash"
     assert calls[0]["timeout"] == 1800
-    assert "run_in_background" not in calls[0]
-    assert "background" not in calls[0]
+    assert calls[0]["run_in_background"] is True
+    assert calls[0]["background"] is True
 
 
-def test_install_hides_bash_background_input() -> None:
+@pytest.mark.asyncio
+async def test_bash_wrapper_registers_background_task(monkeypatch, tmp_path) -> None:
+    from openjiuwen.harness.tools.base_tool import ToolOutput
+
+    from jiuwenswarm.agents.harness.common.tools.background_tasks import (
+        get_background_task,
+        reset_background_tasks,
+    )
+
+    class Parsed:
+        command = "sleep 5"
+        workdir = ""
+
+    class Tool:
+        def _parse_inputs(self, inputs):
+            return Parsed()
+
+    async def original(self, inputs, **kwargs):
+        return ToolOutput(
+            success=True,
+            data={
+                "task_id": inputs["_task_id"],
+                "pid": 123,
+                "status": "started",
+                "stdout_path": inputs["_stdout_path"],
+                "stderr_path": inputs["_stderr_path"],
+            },
+        )
+
+    from jiuwenswarm.agents.harness.common.tools import background_notifier
+
+    monkeypatch.setattr(
+        bash_tool_safety,
+        "_background_output_paths",
+        lambda session_id, task_id: (
+            str(tmp_path / "out.log"),
+            str(tmp_path / "err.log"),
+        ),
+    )
+    monkeypatch.setattr(background_notifier, "start_background_monitor", lambda task_id: None)
+    reset_background_tasks()
+    wrapped = _wrap_invoke(original, "bash")
+    result = await wrapped(Tool(), {"command": "sleep 5", "run_in_background": True})
+
+    assert result.data["session_id"] == "default"
+    assert result.data["output_file"] == str(tmp_path / "out.log")
+    assert result.data["output_stderr_file"] == str(tmp_path / "err.log")
+    task = get_background_task(result.data["task_id"])
+    assert task is not None
+    assert task.pid == 123
+    assert task.stdout_path == str(tmp_path / "out.log")
+    assert task.stderr_path == str(tmp_path / "err.log")
+
+
+def test_install_exposes_bash_background_input() -> None:
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
     install_shell_tool_safety_hooks()
     tool = BashTool(MagicMock(), language="cn")
     properties = tool.card.input_params["properties"]
-    assert "run_in_background" not in properties
+    assert properties["run_in_background"]["type"] == "boolean"
     assert "description" not in properties
     assert "shell_type" not in properties
     assert "执行 Bash 命令并返回输出" in tool.card.description
-    assert "run_in_background" not in tool.card.description
+    assert "run_in_background" in tool.card.description
     assert "起前" not in tool.card.description
     assert "子进程" not in tool.card.description
     assert "失败换端口" not in tool.card.description
@@ -168,24 +319,25 @@ def test_ensure_bash_background_card_sets_compact_en_description() -> None:
         card = Card()
 
     _ensure_bash_background_card(Tool(), "en")
-    assert "run_in_background" not in Tool.card.input_params["properties"]
+    assert Tool.card.input_params["properties"]["run_in_background"]["type"] == "boolean"
     assert "shell_type" not in Tool.card.input_params["properties"]
     assert Tool.card.description.startswith("Execute a command with Bash")
+    assert "run_in_background" in Tool.card.description
     assert "will not exit on its own" not in Tool.card.description
     assert "Before start" not in Tool.card.description
     assert "child of this PID" not in Tool.card.description
 
 
-def test_install_hides_powershell_background_input() -> None:
+def test_install_exposes_powershell_background_input() -> None:
     from openjiuwen.harness.tools.shell.powershell._tool import PowerShellTool
 
     install_shell_tool_safety_hooks()
     tool = PowerShellTool(MagicMock(), language="cn")
-    assert "background" not in tool.card.input_params["properties"]
+    assert tool.card.input_params["properties"]["background"]["type"] == "boolean"
     assert "description" not in tool.card.input_params["properties"]
     assert "执行 PowerShell 命令并返回输出" in tool.card.description
     assert "Start-Process" not in tool.card.description
-    assert "background=true" not in tool.card.description
+    assert "background=true" in tool.card.description
     assert "-Wait" not in tool.card.description
     assert "RedirectStandardOutput" not in tool.card.description
     assert "起前" not in tool.card.description
@@ -219,17 +371,18 @@ def test_ensure_powershell_background_card_sets_compact_en_description() -> None
     _ensure_powershell_background_card(Tool(), "en")
     assert Tool.card.description.startswith("Execute a PowerShell command")
     assert "Start-Process" not in Tool.card.description
-    assert "background=true" not in Tool.card.description
+    assert "background=true" in Tool.card.description
     assert "will not exit" not in Tool.card.description
     assert "finite long jobs" not in Tool.card.description
     assert "before start" not in Tool.card.description
     assert "child of this PID" not in Tool.card.description
 
 
-def test_ensure_bash_background_card_removes_existing_property() -> None:
+def test_ensure_bash_background_card_keeps_existing_property() -> None:
     existing = {
         "type": "boolean",
         "description": "upstream already exposes this",
+        "x-extra": "keep",
     }
 
     class Card:
@@ -240,7 +393,9 @@ def test_ensure_bash_background_card_removes_existing_property() -> None:
         card = Card()
 
     _ensure_bash_background_card(Tool(), "cn")
-    assert "run_in_background" not in Tool.card.input_params["properties"]
+    entry = Tool.card.input_params["properties"]["run_in_background"]
+    assert entry["type"] == "boolean"
+    assert entry["x-extra"] == "keep"
     assert "执行 Bash 命令并返回输出" in Tool.card.description
 
 

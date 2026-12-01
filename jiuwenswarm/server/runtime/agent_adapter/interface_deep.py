@@ -293,6 +293,7 @@ from jiuwenswarm.symphony.config import load_symphony_config
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import get_tools as get_acp_output_tools
 from jiuwenswarm.agents.harness.common.tools.multi_session_toolkits import MultiSessionToolkit
 from jiuwenswarm.agents.harness.common.tools.acp_chat import acp_chat
+from jiuwenswarm.agents.harness.common.tools.background_tools import bash_kill, bash_output
 from jiuwenswarm.agents.harness.common.tools.invoke_meta.invoke_tool import InvokeTool
 from jiuwenswarm.agents.harness.common.tools.invoke_meta.workspace_context import (
     set_effective_request_workspace_dir,
@@ -6328,6 +6329,12 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             )
             self._register_agent_owned_tool(tool_instance, agent_id)
             tool_cards.append(tool_instance.card)
+
+        if self._filesystem_rail_enabled_for_profile():
+            self._register_shared_tool(bash_output)
+            tool_cards.append(bash_output.card)
+            self._register_shared_tool(bash_kill)
+            tool_cards.append(bash_kill.card)
         
         self._vision_tools = []
         self._vision_tools_registered = False
@@ -8538,6 +8545,26 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         except Exception:
             logger.debug(
                 "[JiuWenSwarmDeepAdapter] interrupt(%s): kill_shell_processes failed",
+                intent,
+                exc_info=True,
+            )
+        try:
+            from jiuwenswarm.agents.harness.common.tools.background_notifier import (
+                cleanup_background_tasks,
+            )
+
+            removed_tasks = await cleanup_background_tasks(sid)
+            if removed_tasks:
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] interrupt(%s): removed %d background "
+                    "task(s) session=%s",
+                    intent,
+                    removed_tasks,
+                    sid,
+                )
+        except Exception:
+            logger.debug(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): background task cleanup failed",
                 intent,
                 exc_info=True,
             )
