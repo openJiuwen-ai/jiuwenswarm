@@ -377,6 +377,8 @@ class SessionModeSwitchError(ValueError):
 
 def is_stateless_method_request(request: AgentRequest) -> bool:
     """Return whether the RPC skips session adapter setup."""
+    if request.req_method is ReqMethod.ASSETS_EXPORT:
+        return True
     return request.req_method is not None and request.req_method.value.startswith(
         ("skills.", "skilldev.", "plugins.", "symphony.", "agent_groups.", "agent_templates.", "plugin_packages.")
     )
