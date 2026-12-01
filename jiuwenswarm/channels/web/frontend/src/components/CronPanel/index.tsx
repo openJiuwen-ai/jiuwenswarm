@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDown, Search, TrendingUp, Newspaper, Briefcase } from 'lucide-react';
 import { webRequest, webClient } from '../../services/webClient';
 import { resolveConfiguredModelName, useCronStore, useSessionStore } from '../../stores';
+import { useNotificationStore } from '../../stores/notificationStore';
 import { isEnterprise } from '../../edition';
 import { projectRegistryClient } from '../../features/workspace/projectRegistryClient';
 import type { ProjectInfo } from '../../features/workspace/projectTypes';
@@ -680,6 +681,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       setSuccess(t('cron.success.deleted'));
       await loadJobs(projects);
       void reloadCronStore();
+      // 任务已删：重拉一次通知（服务端删除联动已清其通知，不等下一拍轮询）。
+      void useNotificationStore.getState().poll();
     } catch (deleteError) {
       const message = deleteError instanceof Error ? deleteError.message : t('cron.errors.deleteFailed');
       setError(message);

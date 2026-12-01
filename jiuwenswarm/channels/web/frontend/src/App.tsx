@@ -83,6 +83,7 @@ import {
   useCronStore,
   useSubagentStore,
 } from './stores';
+import { useNotificationStore } from './stores/notificationStore';
 import { chatRoutePath } from './multi-session/routing/route';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
@@ -2818,6 +2819,8 @@ function AppContent() {
     await Promise.all(loadedProjectIds.map((projectId) => workspaceState.loadProjectSessions(projectId)));
 
     await refreshCronListsAfterDelete(deletedSessionIds);
+    // 会话已删：重拉一次通知（服务端删除联动已清其通知，不等下一拍轮询）。
+    void useNotificationStore.getState().poll();
   }, [routeSessionId]);
 
   const handleDeleteConversation = useCallback(async () => {
@@ -2846,6 +2849,8 @@ function AppContent() {
           ? (deletedSession.project_id?.trim() || 'default')
           : undefined,
       );
+      // 会话已删：重拉一次通知（服务端删除联动已清其通知，不等下一拍轮询）。
+      void useNotificationStore.getState().poll();
       if (deletingCurrent) {
         enterNewConversation();
       }
