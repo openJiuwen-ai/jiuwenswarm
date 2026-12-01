@@ -11,6 +11,7 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     resolve_coding_memory_project_name,
 )
 from jiuwenswarm.agents.harness.common.memory.plugin import mutable_config, resolve_memory_plugin_options
+from jiuwenswarm.enterprise import is_enterprise
 
 logger = getLogger(__name__)
 
@@ -110,6 +111,10 @@ class MemoryRailFactory(DeepAgentRail):
     @classmethod
     def prepare_plugin_context(cls, runtime: Any) -> dict[str, Any]:
         runtime.require("memory_context")
+        if is_enterprise() and runtime.profile != "work":
+            from jiuwenswarm.enterprise.memory_request_auth import memory_http_text
+
+            raise ValueError(memory_http_text("enterprise.memory_http.work_only"))
         if set(runtime.options) - {"mode", "base_url", "api_key", "identity_org", "identity_user", "sdk"}:
             raise ValueError("Unknown Agent Memory plugin options")
         options = resolve_memory_plugin_options(runtime.host_config, runtime.package_config, runtime.options)
@@ -148,6 +153,7 @@ class MemoryRailFactory(DeepAgentRail):
             scene="team" if is_team else "code" if is_code else "agent",
             project=host.team_project if is_team else resolve_coding_memory_project_name(host.project_dir),
             shared_document_root=True,
+            enterprise_http=is_enterprise(),
             team_binding=host.team_binding if is_team else None,
             collective_agent=host.team_agent if is_team else "",
             wrap_rail_class=lifecycle,

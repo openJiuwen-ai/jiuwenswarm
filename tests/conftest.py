@@ -13,6 +13,17 @@ from typing import Generator
 import pytest
 
 
+@pytest.fixture
+def isolated_enterprise_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give edition-switching request tests their own lazy plane and tenant pool."""
+    from jiuwenswarm.enterprise import plane
+    from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
+
+    monkeypatch.setattr(plane, "_PLANE", None)
+    monkeypatch.setattr(plane, "_BUILD_ATTEMPTED", False)
+    monkeypatch.setattr(TenantAgentPool, "_instance", None)
+
+
 # Both Swarm and the extracted Gateway resolve configuration at import time.
 # Collection happens before fixtures, so install a private home before importing either.
 _collection_home = tempfile.TemporaryDirectory(prefix="jiuwenswarm-test-home-")

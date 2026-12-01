@@ -3,7 +3,9 @@
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from ipaddress import ip_address
 from typing import Any
+from urllib.parse import urlsplit
 
 from agent_gateway.common.mode_matrix import resolve_request_mode
 
@@ -135,14 +137,53 @@ def memory_plugin_selected_by_default(params: dict[str, Any]) -> bool:
     )
 
 
+def enterprise_memory_connection(config: Mapping[str, Any]) -> dict[str, str]:
+    """Resolve the administrator's endpoint and the current Work user's scope."""
+    from jiuwenswarm.enterprise.memory_request_auth import current_memory_key, memory_http_text
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    endpoint = config.get("memory", {}).get("plugin", {}).get("remote_url", "")
+    if not endpoint:
+        raise ValueError(memory_http_text("enterprise.memory_http.multi_tenant_remote_required"))
+    if not isinstance(endpoint, str) or any(ord(char) <= 32 or char == chr(92) for char in endpoint):
+        raise ValueError(memory_http_text("enterprise.memory_http.invalid_url"))
+    try:
+        url = urlsplit(endpoint)
+        host = url.hostname
+        port = url.port
+    except ValueError:
+        raise ValueError(memory_http_text("enterprise.memory_http.invalid_url")) from None
+    has_extra_components = "@" in url.netloc or bool(url.query) or bool(url.fragment)
+    if not host or port == 0 or has_extra_components:
+        raise ValueError(memory_http_text("enterprise.memory_http.invalid_url"))
+    try:
+        loopback = ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    if url.scheme != "https" and not (url.scheme == "http" and loopback):
+        raise ValueError(memory_http_text("enterprise.memory_http.https_required"))
+    group, _, user = TenantContext.current_triple()
+    if not group or not user or not current_memory_key():
+        raise ValueError(memory_http_text("enterprise.memory_http.credential_required"))
+    settings = get_jiuwen_builtin_config(config)
+    axes = {name: settings[name] for name in ("agent_id", "session_id", "space")
+            if name in settings}
+    return {
+        **axes, "mode": "http", "base_url": endpoint.rstrip("/"), "identity_org": group, "identity_user": user,
+        "scope_id": group, "user_id": user,
+    }
+
+
 def resolve_memory_plugin_options(
     host_config: Mapping[str, Any], package_config: Mapping[str, Any], overrides: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Resolve the live listener for both shipped and previously installed Rails."""
+    """Resolve the host-owned connection, independently of package overrides."""
     from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
     if is_enterprise():
-        raise ValueError("Built-in memory HTTP is unavailable in multi-tenant deployments")
+        # The runtime snapshot may include per-agent overrides. Only deployment
+        # configuration can choose a destination for a user's credential.
+        return enterprise_memory_connection(get_config())
     settings = _merge_memory_plugin_config(host_config, package_config, overrides)
     routing = {
         name: settings[name] for name in ("user_id", "scope_id", "agent_id", "session_id", "session_end_extract")

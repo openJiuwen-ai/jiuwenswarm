@@ -20,6 +20,7 @@ generated: true
 | [docs](#module-docs) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
+| [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
@@ -105,6 +106,16 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261103-1123-builtin-skill-catalog](active/D-20261103-1123-builtin-skill-catalog/design.md) | 内置 Skill 总目录与按需加载设计方案 | in-development | kdgmpw | harness | 2026-11-03 |
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+
+<a id="module-jiuwenswarm-agents-harness-common-memory"></a>
+
+## jiuwenswarm/agents/harness/common/memory
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261201-1418-agent-memory-http-delivery](active/D-20261201-1418-agent-memory-http-delivery/design.md) | 独立部署 Agent Memory 的 HTTP 接入 | in-development | LaiYongqiang | memory | 2026-12-01 |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -273,6 +284,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+| [D-20261201-1418-agent-memory-http-delivery](active/D-20261201-1418-agent-memory-http-delivery/design.md) | 独立部署 Agent Memory 的 HTTP 接入 | in-development | LaiYongqiang | memory | 2026-12-01 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 

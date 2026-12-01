@@ -28,6 +28,7 @@ from jiuwenswarm.common.log_context import (
     current_log_session_id,
     unbind_log_session,
 )
+from jiuwenswarm.enterprise.memory_request_auth import MEMORY_KEY_HEADER, bind_memory_key, current_memory_subject
 from jiuwenswarm.common.request_ext import METADATA_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -70,6 +71,63 @@ class RequestBodyLimitMiddleware:
         if body is None:
             return
         await self.app(scope, _replay_body(body, receive), send)
+
+
+async def _memory_error(headers: Headers, status_code: int, message_id: str) -> JSONResponse:
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language_async
+
+    # This rejection runs before the Work tenant and language contexts bind.
+    user_ids = headers.getlist("x-user-id")
+    user = user_ids[0].strip() if len(user_ids) == 1 and "," not in user_ids[0] else None
+    language = await resolve_preferred_language_async(user or None)
+    return JSONResponse({"detail": t(message_id, language=language)}, status_code=status_code)
+
+
+class MemoryCredentialMiddleware:
+    """Keep the enterprise Memory key outside general request metadata for the entire SSE lifetime."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    @staticmethod
+    def _valid_key(value: str) -> bool:
+        if not (1 <= len(value) <= 4096 and value.isascii() and value.isprintable()):
+            return False
+        return " " not in value and "," not in value
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        from jiuwenswarm.enterprise import is_enterprise
+
+        key = None
+        subject = None
+        headers = Headers(scope=scope)
+        values = headers.getlist(MEMORY_KEY_HEADER)
+        if values:
+            scope = dict(scope)
+            scope["headers"] = [(name, value) for name, value in headers.raw
+                                if name.lower() != MEMORY_KEY_HEADER.encode("ascii")]
+            if (is_enterprise() and scope["method"] == "POST"
+                    and scope["path"] in {f"{API_PREFIX}/chat", f"{API_PREFIX}/chat/completions",
+                                          f"{API_PREFIX}/chat/resume"}):
+                value = values[0]
+                if len(values) != 1 or not self._valid_key(value):
+                    response = await _memory_error(headers, 400, "enterprise.memory_http.invalid_header")
+                    await response(scope, receive, send)
+                    return
+                group = headers.getlist("x-group-id")
+                user = headers.getlist("x-user-id")
+                if any(len(field) != 1 or not field[0].strip() or "," in field[0] for field in (group, user)):
+                    response = await _memory_error(headers, 400, "enterprise.memory_http.explicit_routing_required")
+                    await response(scope, receive, send)
+                    return
+                subject = (group[0].strip(), user[0].strip())
+                key = value
+        with bind_memory_key(key, subject=subject):
+            await self.app(scope, receive, send)
 
 
 class SessionLogMiddleware:
@@ -123,6 +181,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
     app.add_middleware(SessionLogMiddleware)
     # 后加的包在最外层，先拦超大请求体，再记日志。
     app.add_middleware(RequestBodyLimitMiddleware)
+    app.add_middleware(MemoryCredentialMiddleware)
 
     @app.get(f"{API_PREFIX}/health")
     async def health() -> JSONResponse:
@@ -142,6 +201,18 @@ def build_http_app(app_services: AppServices) -> FastAPI:
     @app.post(f"{API_PREFIX}/chat")
     async def chat(request: Request):
         body = await _read_json(request)
+        subject = current_memory_subject()
+        if subject is not None:
+            # The legacy envelope supplies the routing actually used by Work.
+            from jiuwenswarm.common.request_identity import normalize_routing_identity, web_routing_identity
+
+            identity = normalize_routing_identity(
+                {"user_id": body.get("user_id")}, web_routing_identity(body.get("metadata")),
+            )
+            if not identity.get("group_id") or not identity.get("user_id"):
+                return await _memory_error(request.headers, 400, "enterprise.memory_http.explicit_envelope_required")
+            if (identity["group_id"], identity["user_id"]) != subject:
+                return await _memory_error(request.headers, 403, "enterprise.memory_http.routing_mismatch")
         is_stream = bool(body.get("is_stream"))
         if is_stream:
             sink = SSESink()
@@ -552,7 +623,9 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
             )
         else:
             if ext:
-                metadata[METADATA_KEY] = ext
+                ext = {name: value for name, value in ext.items() if name.lower() != MEMORY_KEY_HEADER}
+                if ext:
+                    metadata[METADATA_KEY] = ext
     from jiuwenswarm.enterprise.edition import is_enterprise
 
     if is_enterprise():
@@ -639,7 +712,8 @@ def _context_from_mapping(
     metadata = body.get("metadata")
     if isinstance(metadata, dict):
         # Request-scoped credentials must not come from client-supplied metadata.
-        metadata = {key: value for key, value in metadata.items() if key != METADATA_KEY}
+        metadata = {key: value for key, value in metadata.items()
+                    if key != METADATA_KEY and key.lower() != MEMORY_KEY_HEADER}
     else:
         metadata = None
     agent_request = AgentRequest(

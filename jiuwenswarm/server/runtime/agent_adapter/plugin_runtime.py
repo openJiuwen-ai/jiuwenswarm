@@ -415,7 +415,9 @@ class PluginRuntimeManager:
             memory_context = services["memory_context"]
             fingerprint["memory_project_dir"] = memory_context.project_dir
             if name == MEMORY_PLUGIN_ID:
-                fingerprint["memory_endpoint"] = [runtime.options.get("base_url"), runtime.options.get("api_key")]
+                fingerprint["memory_endpoint"] = [
+                    runtime.options.get(name) for name in ("base_url", "api_key", "identity_org", "identity_user")
+                ]
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         return PluginCandidate(name, version, path, contract, runtime, digest)
 
