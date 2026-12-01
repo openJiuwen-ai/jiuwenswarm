@@ -42,9 +42,11 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
       previous?.contentView.removeChildView(entry.view);
       (embedded ? owner : entry.window).contentView.addChildView(entry.view);
       entry.embedded = embedded;
+      // An embedded page is shown by the panel viewport; reopening it must not hide the page
+      // that is already on screen. Only a container switch changes native visibility here.
+      entry.view.setVisible(!embedded);
     }
     entry.hidden = false;
-    entry.view.setVisible(!embedded);
     if (embedded) entry.window.hide();
     else resizeWindow(entry);
   };

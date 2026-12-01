@@ -17,7 +17,9 @@ app's rail to show the model. A renew refused with ``NOT_ATTACHED`` (the lease l
 Worker restarted, the socket reconnected) makes the client attach again; one
 refused with ``DISPLACED`` (another client attached the same resource, as when
 a copied file is open too) makes it stop renewing and leave the resource to the
-other client until its user chooses otherwise.
+other client until its user chooses otherwise. An attach says whether it took
+the resource from another socket (``took_over``): another window, a reloaded
+page, or the same client's earlier socket, which only the client can tell apart.
 
 ``resource.key`` is a stable identity the client keeps with the resource itself
 (for a document, an id written into the file), so it survives save-as, renames
@@ -167,7 +169,7 @@ async def _attach(request: AgentRequest, params: dict[str, Any], push: Push) -> 
             ClientAttachErrorCode.UNAVAILABLE, f"the client could not attach: {exc}") from exc
     await announce_change(push, owner)
     return {"attachment_id": connection.attachment_id, "session_id": session_id, "client_app": app.id,
-            "pending": pending, **_LEASE}
+            "pending": pending, "took_over": any(c.key != connection.key for c in displaced), **_LEASE}
 
 
 def _conversation_app(session_id: str) -> ClientApp:
