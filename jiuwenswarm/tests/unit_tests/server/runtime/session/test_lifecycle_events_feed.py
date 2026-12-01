@@ -1,7 +1,9 @@
 """JW-56：lifecycle 事件轮询的 mtime 短路与死资源/孤儿锁回收。
 
 1. event_snapshots：目录无变化时命中 mtime 快照缓存（不重读文件）；
-   状态变化（atomic_json 替写）/ 文件新增 / 文件删除都会使缓存失效。
+   状态变化（atomic_json 替写）/ 文件新增 / 文件删除都会使缓存失效；
+   粗粒度 mtime 文件系统上，未关闭的 mtime 桶本轮不写缓存；单个坏资源
+   （语法错误/非 UTF-8/字段缺失/并发删除）跳过，不拖垮整轮 feed。
 2. GC 两段式回收：
    - T+24h 压缩：completed+deleted 资源重写为最小墓碑（guard 准入语义
      保留），伴生 .lock 回收；
@@ -88,11 +90,27 @@ def test_snapshot_cache_hits_when_directory_unchanged(
 ) -> None:
     root = _setup_root(monkeypatch, tmp_path)
     directory = _resource_dir(root)
-    _write_resource(directory, "session_s1.json", status="running")
+    # mtime 桶关闭后才允许写缓存；老 mtime 模拟“目录已静默”。
+    _write_resource(
+        directory,
+        "session_s1.json",
+        status="running",
+        mtime_age=10.0,
+    )
 
     lc.clear_snapshot_cache()
     first = lc.event_snapshots()
+
+    reads: list[Path] = []
+    real_read_json = lc.read_json
+
+    def counting_read_json(path: Path) -> dict:
+        reads.append(path)
+        return real_read_json(path)
+
+    monkeypatch.setattr(lc, "read_json", counting_read_json)
     second = lc.event_snapshots()
+    assert reads == []  # 真正命中缓存：没有再次读文件
     assert first == second
     assert len(first) == 1
     assert first[0]["payload"]["resource_id"] == "s1"
@@ -103,7 +121,12 @@ def test_snapshot_cache_invalidates_on_state_write(
 ) -> None:
     root = _setup_root(monkeypatch, tmp_path)
     directory = _resource_dir(root)
-    _write_resource(directory, "session_s1.json", status="running")
+    _write_resource(
+        directory,
+        "session_s1.json",
+        status="running",
+        mtime_age=10.0,
+    )
 
     lc.clear_snapshot_cache()
     running = lc.event_snapshots()
@@ -113,10 +136,9 @@ def test_snapshot_cache_invalidates_on_state_write(
     value = lc.read_json(directory / "session_s1.json")
     value["operation"]["status"] = "completed"
     lc.atomic_json(directory / "session_s1.json", value)
-    # Windows 文件时间源存在毫秒级量化：连续两次 atomic_json 可能落在同一
-    # mtime 桶里导致缓存命中（生产中 2s 轮询间隔远大于量化桶，不可达）。
-    # 这里显式拉开 mtime，保证测试确定性。
-    stamp = time.time() + 1.0
+    # 显式把 mtime 改到另一个已关闭的桶，保证走“签名变化 → 缓存失效”
+    # 而不是“最近 mtime 桶 → 本轮不缓存”的旁路。
+    stamp = time.time() - 5.0
     os.utime(directory / "session_s1.json", (stamp, stamp))
 
     updated = lc.event_snapshots()
@@ -128,8 +150,10 @@ def test_snapshot_cache_invalidates_on_file_removal(
 ) -> None:
     root = _setup_root(monkeypatch, tmp_path)
     directory = _resource_dir(root)
-    p1 = _write_resource(directory, "session_s1.json", status="running")
-    _write_resource(directory, "session_s2.json", status="running")
+    p1 = _write_resource(
+        directory, "session_s1.json", status="running", mtime_age=10.0
+    )
+    _write_resource(directory, "session_s2.json", status="running", mtime_age=10.0)
 
     lc.clear_snapshot_cache()
     assert len(lc.event_snapshots()) == 2
@@ -143,18 +167,113 @@ def test_snapshot_cache_isolated_per_data_directory(
     # 缓存键含目录路径：切换数据目录不会串台。
     root_a = _setup_root(monkeypatch, tmp_path / "a")
     da = _resource_dir(root_a)
-    _write_resource(da, "session_s1.json", status="running")
+    _write_resource(da, "session_s1.json", status="running", mtime_age=10.0)
     assert lc.event_snapshots()[0]["completed"] is False
 
     # 切换数据目录：同名文件、不同状态，缓存不得串台。
     root_b = _setup_root(monkeypatch, tmp_path / "b")
     db = _resource_dir(root_b)
-    _write_resource(db, "session_s1.json", status="completed")
+    _write_resource(db, "session_s1.json", status="completed", mtime_age=10.0)
     assert lc.event_snapshots()[0]["completed"] is True
 
     # 切回目录 a：缓存仍在且内容正确。
     monkeypatch.setattr(lc, "get_agent_sessions_dir", lambda: root_a / "sessions")
     assert lc.event_snapshots()[0]["completed"] is False
+
+
+def test_snapshot_cache_does_not_store_open_mtime_bucket(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """同 mtime 桶内的第二次 rename 不能被旧快照永久遮住。"""
+    root = _setup_root(monkeypatch, tmp_path)
+    directory = _resource_dir(root)
+    # 两个状态字符串等长，保证 st_size 不变；只有 mtime/内容语义变化。
+    path = _write_resource(directory, "session_s1.json", status="cancelled")
+    bucket = time.time() - 100.0
+    os.utime(path, (bucket, bucket))
+
+    now = {"value": bucket + 0.1}
+    monkeypatch.setattr(lc.time, "time", lambda: now["value"])
+
+    first = lc.event_snapshots()
+    assert first[0]["completed"] is False
+
+    # 同一 mtime 桶内改写为 completed：mtime 仍为 bucket。
+    value = lc.read_json(path)
+    value["operation"]["status"] = "completed"
+    lc.atomic_json(path, value)
+    os.utime(path, (bucket, bucket))
+
+    # 桶关闭后的下一轮必须看到新状态，而不是命中上一轮缓存。
+    now["value"] = bucket + 3.0  # 超过 2s 粒度窗口
+    second = lc.event_snapshots()
+    assert second[0]["completed"] is True
+
+    # 桶关闭后建立的快照可以正常命中。
+    reads: list[Path] = []
+    real_read_json = lc.read_json
+
+    def counting_read_json(p: Path) -> dict:
+        reads.append(p)
+        return real_read_json(p)
+
+    monkeypatch.setattr(lc, "read_json", counting_read_json)
+    third = lc.event_snapshots()
+    assert reads == []
+    assert third == second
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{ not json",
+        b"\x80\x81\x9f\xfe\xff\x00binary",
+    ],
+)
+def test_event_snapshots_skips_broken_resource(
+    monkeypatch, tmp_path: Path, payload: bytes
+) -> None:
+    """坏 JSON/二进制垃圾只跳过本文件，不打挂整轮 feed，修复后重新出现。"""
+    root = _setup_root(monkeypatch, tmp_path)
+    directory = _resource_dir(root)
+    broken = directory / "session_a_broken.json"
+    broken.write_bytes(payload)
+    old = time.time() - 10.0
+    os.utime(broken, (old, old))
+    _write_resource(
+        directory, "session_b_valid.json", status="running", mtime_age=10.0
+    )
+
+    first = lc.event_snapshots()
+    assert [event["payload"]["resource_id"] for event in first] == ["b_valid"]
+    # 坏文件仍在签名里：同签名命中缓存，不应重新抛异常。
+    assert lc.event_snapshots() == first
+
+    # 修复坏文件（新 mtime）后重新进入事件流。
+    _write_resource(directory, "session_a_broken.json", status="completed")
+    repaired = lc.event_snapshots()
+    assert {event["payload"]["resource_id"] for event in repaired} == {
+        "a_broken",
+        "b_valid",
+    }
+
+
+def test_event_snapshots_skips_schema_broken_resource(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """合法 JSON 但字段缺失（KeyError）同样只跳过本文件。"""
+    root = _setup_root(monkeypatch, tmp_path)
+    directory = _resource_dir(root)
+    broken = directory / "session_a_broken.json"
+    broken.write_text('{"operation": {"resource_type": "session"}}', encoding="utf-8")
+    old = time.time() - 10.0
+    os.utime(broken, (old, old))
+    _write_resource(
+        directory, "session_b_valid.json", status="running", mtime_age=10.0
+    )
+
+    events = lc.event_snapshots()
+    assert [event["payload"]["resource_id"] for event in events] == ["b_valid"]
 
 
 # ---------- events_feed：GC 两段式回收 ----------
