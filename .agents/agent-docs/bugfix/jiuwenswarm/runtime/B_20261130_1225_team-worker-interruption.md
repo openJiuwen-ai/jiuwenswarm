@@ -93,3 +93,11 @@ Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC �
 两套新依赖下均通过生产 Front / Gateway / Worker 与完整 App 的单 Worker 强杀、替换、停止确认、刷新、同会话新发送，以及真实 Team 配合本地确定性模型的连续两次请求。每次回复完成后再空闲 10 秒并刷新，任务和成员均无运行图标，旧任务仍为 in_progress 且冻结，完成结果保留。0.2.10 首次页面连接未就绪的记录保留，重开页面后主链路通过，未将首次失败计为通过。
 
 通过只读 SQLite 与历史文件独立确认任务原始状态和持久化冻结事件；测试服务、模型进程及监听的清理记录和最终源码/远端一致性见本轮 verification.json。实际模型是本地 OpenAI 协议替身，未调用远程模型；这些证据不替代原 wheel、其他操作系统或远程模型长稳验收。
+
+## 2026-12-01 develop 冲突处理
+
+!11295 合并 develop `f277fbb1082e5c24977965396023cc21b3629e95` 时，`chat.interrupt_result` 的冷 resume 分支与原地模式切换的队列调整发生冲突。保留 `settleUnavailableTeamRuntime` 对旧 Team 执行的收尾及冻结，同时采用目标分支的统一 `drainTaskQueueIfIdle` 模式判断，不恢复外层重复的 mode 判断。补充三项实际 React hook / WebClient 回归：可发送队列继续提交新的 Team 请求，暂停队列及模式切换中的队列继续等待；三种状态均保留旧任务、成员的 runtime_unavailable 提示及已完成结果。同步为 hook 测试装配增加静态资源处理，以匹配目标分支新增的导入链。
+
+该合并候选的后端 1003 passed（含新增原地模式切换回归）；前端 241 passed / 5 failed，其中 45 项 hook 用例全部通过，5 项输入套件失败在相同 develop 目标、相同依赖的隔离基线上逐项复现且断言一致。前端生产构建通过。本轮 Windows 后端默认 profile 布局在收集阶段触发符号链接权限检查，保留初次记录；正式定向测试使用独立数据目录及项目现有 `JIUWENSWARM_DATA_LAYOUT=legacy`，未改变系统权限。该测试不覆盖默认布局迁移，也未重新执行前轮的完整浏览器及 Worker 强杀验收。本轮记录位于 `D:/work_space/.codex-temp/issue6795-conflicts-20261201/`。
+
+!11296 与 releases/0.2.10 `84268b58451bc0f59ac46da5c2b661f705765916` 无冲突，本轮保持其分支代码不变；未将 develop 的新增测试结果记作 release 的本轮验证。

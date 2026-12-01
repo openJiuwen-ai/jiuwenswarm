@@ -418,3 +418,39 @@ async def test_prompt_marks_departed_member_history_and_excludes_from_candidates
     assert '"departed": true' in prompt[1]["content"]
     assert '"from": "小九"' in prompt[1]["content"]
     assert all(item["member_name"] != "former-mate" for item in candidates)
+
+
+async def test_build_model_follows_session_model_group_via_first_enabled_route(monkeypatch):
+    from agent_gateway.common.model_selection import ModelSelection, ResolvedModel, ResolvedModelGroup, ResolvedRoute
+    from jiuwenswarm.server.runtime import model_compiler_adapter, model_routing_registry
+    from jiuwenswarm.server.runtime.session import model_selection_store
+
+    session_group_selection = ModelSelection(type="model_group", id="mg-fast")
+    monkeypatch.setattr(model_selection_store, "get_session_model_selection", lambda _gid: session_group_selection)
+    resolved_group = ResolvedModelGroup(
+        model_group_id="mg-fast",
+        routes=[
+            ResolvedRoute(
+                route_id="r1",
+                model=ResolvedModel(
+                    model_id="m1", source="defaults", model_name="fast-model",
+                    provider="openai", api_base="https://example.com/v1", api_key="k",
+                ),
+                enabled=True,
+            )
+        ],
+        routing={"strategy": "simple-shuffle"},
+    )
+    monkeypatch.setattr(model_routing_registry.ModelSelectionResolver, "__init__", lambda self: None)
+    monkeypatch.setattr(model_routing_registry.ModelSelectionResolver, "resolve", lambda self, sel: resolved_group)
+    captured = []
+
+    def fake_build(resolved):
+        captured.append(resolved)
+        return "built-judge-model"
+
+    monkeypatch.setattr(model_compiler_adapter, "build_model_from_selection", fake_build)
+    state = {"group_id": GROUP, "auto_reply": {"enabled": True, "model_selection": None}}
+    assert auto.build_model(state) == "built-judge-model"
+    assert len(captured) == 1 and isinstance(captured[0], ResolvedModelGroup)
+    assert captured[0].model_group_id == "mg-fast"

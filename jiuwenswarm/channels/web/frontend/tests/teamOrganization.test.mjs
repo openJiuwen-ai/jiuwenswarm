@@ -336,7 +336,7 @@ for (const scenario of [
       ...controls,
     });
     const onClick = loadCallback('components/ChatPanel/InputArea.tsx', 'handleSendButtonClick', {
-      designLandingSubmitting: false,
+      landingSubmitting: false,
       showStop: true,
       onCancel,
       handleSubmit: () => assert.fail('Stop must not send a new message'),
@@ -497,7 +497,7 @@ test('organization composer preserves Send for a follow-up draft', () => {
   visit(source);
   assert.ok(expression);
   const bindings = {
-    designLandingSubmitting: false, isProcessing: true, isPaused: false, isTeamMode: true,
+    landingSubmitting: false, isProcessing: true, isPaused: false, isTeamMode: true,
     ownerOrganizationIsProcessing: false, organizationEnabled: true, hasDraft: true, hasPendingQuestion: false,
   };
   const evaluate = (overrides) => {
@@ -1103,7 +1103,7 @@ test('composer rejects new input for an unavailable selected team without affect
   assert.equal(evaluate(true, 'owner'), false);
   assert.equal(evaluate(false, 'expert'), false);
   const bindings = { agentGroupUnavailable: false, organizationTeamUnavailable: true, isCompactRunning: false,
-    hasPendingQuestion: false, hasRunningAgent: false, designLandingSubmitting: false };
+    hasPendingQuestion: false, hasRunningAgent: false, landingSubmitting: false };
   assert.equal(new Function(...Object.keys(bindings), `return ${disabled};`)(...Object.values(bindings)), true);
 });
 

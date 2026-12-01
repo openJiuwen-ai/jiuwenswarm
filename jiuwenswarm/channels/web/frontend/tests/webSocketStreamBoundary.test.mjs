@@ -39,7 +39,9 @@ before(async () => {
     format: 'esm',
     platform: 'node',
     packages: 'external',
-    define: { 'import.meta.env': '{"DEV":false}' },
+    define: { 'import.meta.env': '{"DEV":false}', 'import.meta.glob': '__testAssetGlob' },
+    banner: { js: 'const __testAssetGlob = () => ({});' },
+    loader: { '.svg': 'dataurl', '.css': 'empty', '.png': 'dataurl', '.webp': 'dataurl' },
     outdir: cacheDir,
   });
   ({ useWebSocket } = await import(pathToFileURL(join(cacheDir, 'hook.js')).href));
@@ -623,6 +625,53 @@ for (const intent of ['pause', 'cancel', 'resume']) {
       assertTeamSettled(connection, sid);
       assert.equal(connection.runtime().isPaused, false);
     } finally { await connection.dispose(); }
+  });
+}
+
+for (const queueState of ['ready', 'paused', 'switching']) {
+  test(`cold Team resume preserves lost work while its queue is ${queueState}`, async (context) => {
+    const sid = `cold-team-resume-queue-${queueState}`;
+    const connection = await mountConnection(context, [sid]);
+    let request;
+    try {
+      runningTeam(connection, sid);
+      const chat = useChatStore.getState();
+      act(() => {
+        chat.addToTaskQueue(sid, 'A fresh request after recovery');
+        chat.setQueuePaused(sid, queueState === 'paused');
+        chat.setModeSwitchPending(sid, queueState === 'switching');
+      });
+      connection.receive('chat.interrupt_result', {
+        session_id: sid, intent: 'resume', success: true, has_active_task: false,
+        work_stopped: true, resumable: false, outcome: 'already_idle',
+      });
+      await act(async () => {});
+      request = connection.requests.find(frame => frame.method === 'chat.send');
+      if (queueState === 'ready') {
+        assert.ok(request, 'the shared queue drain sends the next Team prompt');
+        assert.match(request.params.mode, /^team/);
+        assert.equal(request.params.content, 'A fresh request after recovery');
+        await connection.respond(request, {});
+        request = undefined;
+        assert.equal(connection.runtime().taskQueue.length, 0);
+      } else {
+        assert.equal(request, undefined, 'paused queues and pending mode switches retain the prompt');
+        assert.equal(connection.runtime().taskQueue.length, 1);
+      }
+      const team = useSessionStore.getState().getRuntime(sid);
+      const task = team.teamTasks.find(item => item.task_id === 'write');
+      assert.equal(task.status, 'in_progress');
+      assert.equal(task.progress_frozen, true);
+      assert.equal(task.progress_frozen_reason, 'runtime_unavailable');
+      assert.deepEqual(team.teamConnectionPresentation?.memberIds, ['writer']);
+      assert.equal(team.teamConnectionPresentation?.reason, 'runtime_unavailable');
+      assert.equal(team.teamTasks.find(item => item.task_id === 'done').status, 'completed');
+      assert.ok(connection.runtime().messages.filter(message => message.id.startsWith('team-leader-'))
+        .every(message => !message.isStreaming));
+    } finally {
+      if (request) await connection.respond(request, {});
+      await connection.dispose();
+    }
   });
 }
 

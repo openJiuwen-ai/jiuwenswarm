@@ -57,6 +57,15 @@ Each model type supports the following parameters:
 
 ![Model Configuration Tab](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
 
+#### Non-streaming model responses
+
+For a directly selected model in native single-agent chat, set `provider_streaming: false`
+under the existing `models.defaults[].model_client_config` entry in `config.yaml`.
+This option requires an OpenAI-compatible Chat Completions endpoint that accepts
+non-streaming requests. Each model response arrives in full before the agent emits
+its text. The agent still sends tool progress and completion events through the
+normal chat stream. The default is `true`.
+
 #### Configuration Examples
 
 **OpenAI-compatible API**

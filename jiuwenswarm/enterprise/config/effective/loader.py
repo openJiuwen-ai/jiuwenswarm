@@ -547,23 +547,19 @@ async def load_effective_enterprise_config(
         )
         result.advanced_config = None
 
-    # Swarmflow 企业策略：来自 agent_template 的 expert_package 槽引用的
-    # expert_package_template.swarmflow JSON 列（企业最小接入设计方案 §4.2）。
-    expert_package_ids = [
-        str(tid or "").strip()
-        for tid in (merged_refs.get("expert_package") or [])
-        if str(tid or "").strip()
-    ]
+    # Swarmflow 企业策略：来自集群级 team_swarmflow_policy（管理面配额管理页
+    # 推送，gateway 共享库/本地镜像），按 match_expr 命中 + priority 取最高。
+    # 原 expert_package_template.swarmflow 引用链来源已废弃。
     try:
-        result.swarmflow = await db_queries.fetch_expert_package_swarmflow(
-            expert_package_ids
+        from jiuwenswarm.enterprise.team.swarmflow_policy import (
+            resolve_enterprise_swarmflow,
         )
+
+        result.swarmflow = await resolve_enterprise_swarmflow(request)
     except Exception:
         logger.warning(
-            "[enterprise_config] swarmflow load failed: resource_id=%r "
-            "expert_package_ids=%s",
+            "[enterprise_config] swarmflow load failed: resource_id=%r",
             rid,
-            expert_package_ids,
             exc_info=True,
         )
         result.swarmflow = None

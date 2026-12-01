@@ -1977,6 +1977,12 @@ for (const desktop of [false, true]) {
         request: () => pending.promise,
         useSessionStore: { getState: () => store },
         useChatStore: { getState: () => ({ setInputValue: (_, value) => { draft.value = value; } }) },
+        useWorkspaceStore: { getState: () => ({
+          projects: [{ project_id: '2048' }],
+          expandedProjectIds: {},
+          toggleProjectExpanded() {},
+        }) },
+        setAppEditSessionToReveal() {},
         t: key => key,
         closeSidebarPeek: () => changes.push('closePeek'),
         handleRestoreSession: async (id, mode, session, seedUserMessage, options) => {
@@ -1987,7 +1993,7 @@ for (const desktop of [false, true]) {
         setHeartbeatPanelOpen: () => changes.push('heartbeat'),
         setToolPanelHidden: () => changes.push('toolPanel'),
         setSingleAgentPanelActiveTab: () => changes.push('appTab'),
-        setSingleAgentPanelExpanded: () => changes.push('expanded'),
+        setConversationPanelExpanded: (id, expanded) => changes.push(['expanded', id, expanded]),
       });
       const ctx = await mount(method => method === 'app_market.list' ? { apps: [{ ...app, entry_path: '/apps/game/index.html' }] } : response(method, [running]), { onEdit: handler });
       try {
@@ -1999,6 +2005,8 @@ for (const desktop of [false, true]) {
         assert.deepEqual(restored, canceled ? [] : [session]);
         assert.equal(draft.value, 'existing editor draft');
         assert.equal(changes.length > 0, !canceled);
+        if (!canceled) assert.ok(changes.some((change) =>
+          Array.isArray(change) && change[0] === 'expanded' && change[1] === session.session_id && change[2] === true));
       } finally { await ctx.close(); delete window.jiuwenDesktop; }
     });
   }
@@ -2121,7 +2129,7 @@ function firstEditHarness(request, language = 'en') {
       useChatStore.getState().ensureRuntime(id);
     },
     setHeartbeatPanelOpen: () => {}, setToolPanelHidden: () => {},
-    setSingleAgentPanelActiveTab: () => {}, setSingleAgentPanelExpanded: () => {},
+    setSingleAgentPanelActiveTab: () => {}, setConversationPanelExpanded: () => {},
   });
   return { handler, restores, requests, reveals, workspace, modeChanges, projectLoads };
 }

@@ -54,6 +54,7 @@ import {
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
@@ -1023,6 +1024,13 @@ export function AgentManagementPanel({
     [groupSelectedId, loadGroups, openGroupDetail, view],
   );
 
+  // A reinstall restores the AgentGroup for sessions that were blocked by
+  // AGENT_GROUP_NOT_INSTALLED. Chat surfaces clear their local disabled state
+  // on this event instead of requiring a browser refresh.
+  const announceAgentGroupAvailability = (id: string) => {
+    window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
+  };
+
   const getSelectableGroup = async (id: string) => {
     const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
     if (!item?.installed || !item.capabilities.canUse) return null;
@@ -1067,6 +1075,7 @@ export function AgentManagementPanel({
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
@@ -1208,6 +1217,7 @@ export function AgentManagementPanel({
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
       await groupClient.installGroup(result.id);
+      announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
       setMineKind('group');
@@ -1269,15 +1279,20 @@ export function AgentManagementPanel({
     setUploadError(null);
     setGroupUploadError(null);
     try {
-      const result = kind === 'group'
-        ? await groupClient.importGroup(path)
-        : await client.importAgentTemplate(path);
+      // Unified import entry (design contract: two-step import = staged path,
+      // then assets.import). Both dialog channels hand over a staged path:
+      // browser files via upload-temp, desktop local picks via
+      // assets.stage_local. An explicit kind skips server-side sniffing; the
+      // unified adapters delegate to the same package-manager functions the
+      // legacy per-kind methods used.
+      const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
       let installFailed = false;
       let installOutcomeUnknown = false;
       let installErrorMessage = '';
       if (kind === 'group') {
         try {
           await groupClient.installGroup(result.id);
+          announceAgentGroupAvailability(result.id);
         } catch (installError) {
           // The package is already imported at this point; keep the imported
           // group visible and report "imported but install failed" instead of
@@ -1326,7 +1341,13 @@ export function AgentManagementPanel({
         showActionNotice(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
       }
     } catch (error) {
-      const message = formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'));
+      // Import failures carrying an ASSET_* contract code map to precise i18n
+      // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
+      // first); anything else keeps the legacy generic fallback with details.
+      const issueKey = assetIssueKeyForKind(error, kind);
+      const message = issueKey === 'assetTransfer.errors.requestFailed'
+        ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
+        : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
     }

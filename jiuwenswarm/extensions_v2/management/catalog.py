@@ -451,7 +451,7 @@ def project_detail(
             "details": _localized(display.get("details"), ""),
             "readme": _readme(entry.root),
             "preview": _preview_image(entry.root),
-            "events": [] if entry.is_bundle else _events(display),
+            "events": _entry_events(entry, display),
             "systemPlugins": _system_plugins(entry, store, bundle_record),
             "versionStates": _version_states(store, entry.package_id, entry.is_bundle),
         }
@@ -900,6 +900,26 @@ def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
             continue
         result.append({"name": name.strip(), "description": _localized(item.get("description"), "")})
     return result
+
+
+def _entry_events(entry: MarketEntry, display: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Root events, plus each bundle member's events in member order."""
+
+    events = _events(display)
+    if not entry.is_bundle:
+        return events
+    seen = {item["name"] for item in events}
+    for member in entry.members:
+        try:
+            member_display = _display(read_manifest_document(member.root))
+        except (OSError, ValueError):
+            continue
+        for item in _events(member_display):
+            if item["name"] in seen:
+                continue
+            seen.add(item["name"])
+            events.append(item)
+    return events
 
 
 def _avatar(root: Path, display: Mapping[str, Any]) -> str | None:

@@ -39,7 +39,7 @@
 
 当前真实调用点是 `JiuWenSwarmDeepAdapter._handle_slash_command()`。它由原来的 unary/stream 请求处理调用；每次进入该位置的一条 `/name args` 触发一次。原先的命令代码保存在 `_handle_native_slash_command()`，只有事件链继续到 CORE 时才执行。
 
-2026-11-30 修订：命令入口优先保留本次请求的可信 `SessionContext` 资料；未采集的目录与模型字段从匹配会话的已准备工作区、权限工作区绑定和 Agent 配置补齐。执行目录和项目根分别传递，projectless 会话不把内部工作目录伪装成用户项目根；模型快照来自当前 Agent 已配置的模型，不额外选择模型或创建客户端。没有事实时仍允许 `cwd()` / `model()` 返回 `None`；`model()` 的公开结果是模型名字符串，`messages()` 是已提交消息数组。故障、原包对照与验证范围见 [Issue #7360 修复记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1035_command-session-context.md)。
+2026-11-30 修订：命令入口优先保留本次请求的可信 `SessionContext` 资料；未采集的目录与模型字段从匹配会话的已准备工作区、权限工作区绑定和确认已应用的模型补齐。执行目录和项目根分别传递，projectless 会话不把内部工作目录伪装成用户项目根；模型快照来自 `_apply_model_to_react_agent` 记录的 `_active_request_model`，不把构建期默认模型作为已应用的事实。尚未应用时，模型查询沿用会话保存信息，只有选择 ID 而无名称时仍为 `None`，不额外选择模型或创建客户端。会话身份与工作区查询共用宿主归一化口径；适配对象未提供工作区 getter 时，只消费其余可得资料。没有事实时仍允许 `cwd()` / `model()` 返回 `None`；`model()` 的公开结果是模型名字符串，`messages()` 是已提交消息数组。故障、原包对照与验证范围见 [Issue #7360 修复记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1035_command-session-context.md)。
 
 **query 如何进入事件链：**请求先通过原有的实例、会话和来源检查，再由 [run_adapter_slash_command](../../../server/runtime/commands/adapter_commands.py) 统一识别。query 必须是字符串；忽略开头空白后，整条输入须符合 `/([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?`。命令名只接受 ASCII 字母、数字、下划线和短横线，至少一个字符；后面可以没有参数，或用空白分隔参数。解析后去掉 `/`，命令名转为小写，余下内容作为一个 args 字符串，不按 shell 规则拆词。例如 `/PROJECT_status demo` 得到 command="project_status"、args="demo"；`请执行 /project_status`、`/` 和 `/项目检查` 不符合该格式，继续原处理，不触发本事件。
 
@@ -50,6 +50,7 @@
 | Worker 的 /evolve、/evolve_list、/evolve_simplify、/evolve_rebuild、/evolve_rollback | 先经过事件，再执行已有演进命令代码 |
 | TUI 原生文本 /goal 的即时处理分支 | 在它进入原生文本命令方法时经过事件；原本延迟至 attach 后执行的 set/resume 分支继续遵守原调度 |
 | 用户包自己处理 /project_status | 同样经过事件；USER 返回结果，原生命令不执行 |
+| Web 普通消息 `/plan 你好`、`/fork custom title` | 保留输入面板的无参操作语义，带正文时原文继续普通消息路径，不触发命令事件 |
 | 普通文字、结构化 A2UI 输入 | 继续原处理，不触发本事件 |
 | Web 的普通聊天文字 /goal ... | 保留原有“普通文字”策略，不触发本事件 |
 | 跨会话内部消息 | 原流程已跳过文本命令解析，本次保持该来源边界 |
@@ -255,6 +256,8 @@ async def on_list(event, ops, next_handler):
 ### 5.2 兼容与迁移
 
 没有用户 Handler 时，已知原生命令通过 CORE 执行原实现。未知斜杠命令在 Extensions V2 已启用且进入本入口时明确报 COMMAND_UNKNOWN；这是对齐 Claude“未知命令拒绝”的行为变化。Extensions V2 不可用时保留原生行为。
+
+2026-11-30 修复 #7121：Web 已约定带正文的 `/plan`、`/fork` 是普通消息，Worker 在进入事件链前保留该语义，原文交给原有消息路径。命令名忽略大小写，参数以空白分隔并用去空白后的非空正文判定；无参输入和其他渠道不受此例外影响。没有将所有未知命令回退为模型消息，也没有用原生命令白名单限制用户自定义命令。验证范围见[故障记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md)。
 
 文本命令、单独 RPC 和前端/Gateway 命令分属不同入口。本次没有把 command.compact 等 RPC 改成文本命令，也没有改变其压缩流程。调用方不能仅凭事件类型已注册，就推定所有 UI 命令都已接入。
 

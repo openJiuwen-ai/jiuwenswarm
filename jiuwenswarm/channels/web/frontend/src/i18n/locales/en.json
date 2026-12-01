@@ -376,7 +376,7 @@
         "requirement": "Microsoft 365: version 2504 or later on Windows, or 16.96 or later on Mac. Not on the web.",
         "data": "WorkSwarm for Office connects only to WorkSwarm on this computer. WorkSwarm sends the document content to the model service you configured in WorkSwarm.",
         "installNotice": "The system may ask you to trust a local certificate (on macOS, with your login password); Office uses it to connect securely to WorkSwarm on this computer.",
-        "removeNotice": "Office stops loading WorkSwarm, and the local certificate is deleted once no other add-in remains installed.",
+        "removeNotice": "Office stops loading WorkSwarm and the task panes in open documents disconnect; the ribbon button goes away when you restart Office. The local certificate is deleted once no other add-in remains installed.",
         "steps": {
           "restart": "Restart Office",
           "openPane": "Open WorkSwarm from Home → Add-ins",
@@ -389,7 +389,7 @@
         "requirement": "WPS Office for Mac or Windows, international or China edition.",
         "data": "WorkSwarm for WPS connects only to WorkSwarm on this computer. WorkSwarm sends the document content to the model service you configured in WorkSwarm.",
         "installNotice": "WorkSwarm joins the WPS add-in list; your other add-ins stay as they are. It takes effect after you restart WPS.",
-        "removeNotice": "WPS stops loading WorkSwarm; your other add-ins stay as they are.",
+        "removeNotice": "WPS stops loading WorkSwarm; your other add-ins stay as they are. Until you restart WPS, the WorkSwarm tab and WorkSwarm in documents already open keep working.",
         "steps": {
           "restart": "Restart WPS",
           "trust": "Trust WorkSwarm when WPS asks; it asks only the first time",
@@ -2426,12 +2426,25 @@
       "unsafePath": "The package contains symlinks or unsafe paths and was rejected",
       "credentialDetected": "Plaintext credentials detected in package files; remove them and retry",
       "limitExceeded": "File count, single file, or archive size exceeds the limit",
-      "alreadyExists": "An asset with the same id already exists; overwriting is not supported",
+      "alreadyExists": "An asset with the same id already exists. Delete or rename it first",
+      "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
+      "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
+      "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
       "saveFailed": "Failed to save the file, please try again",
       "requestFailed": "Request failed, please try again"
+    },
+    "actions": {
+      "export": "Export",
+      "exporting": "Exporting…"
+    },
+    "messages": {
+      "exportSavedDesktop": "Saved to your computer",
+      "exportSavedBrowser": "Saved to the selected location",
+      "exportStartedBrowser": "Download started; check your browser downloads",
+      "exportCancelled": "Save cancelled"
     }
   },
   "artifacts": {
@@ -2691,6 +2704,12 @@
     },
     "configLockedHistory": "Session has messages — create a new session to change config",
     "modeSwitchDisabledProcessing": "This conversation is running. Start a new conversation to choose another mode",
+    "sessionModeSwitch": {
+      "busy": "This conversation is still running. Stop it, then switch modes again.",
+      "conflict": "Mode not switched: this conversation's mode was changed elsewhere.",
+      "uncertain": "Couldn't confirm the mode switch. Check the connection and try again.",
+      "failed": "Failed to switch mode: {{error}}"
+    },
     "teamSelect": {
       "unavailable": "Unavailable",
       "unavailableHint": "This Expert Team is unavailable. Reinstall its package to continue; history is preserved.",
@@ -4488,6 +4507,7 @@
         "saving": "Saving…",
         "saveFailed": "Failed to save the skill orchestration setting. Please try again.",
         "toggleLabel": "Enable skill orchestration",
+        "disabledEmptyGraph": "Enable skill orchestration to build the graph.",
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
@@ -4794,7 +4814,7 @@
       "skillNetInstallFailedHint": "SkillNet install failed. Check the skill URL or dependencies.",
       "importFailed": "Import failed",
       "importFailedHint": "Import failed. Check the path or permissions.",
-      "localSkillUploadDisabled": "Local Skill upload is not enabled for this Agent template.",
+      "localSkillUploadDisabled": "\"Allow local Skill upload\" is not enabled for this Agent template.",
       "localSkillUploadUnavailable": "Could not verify the current Agent configuration. Please try again later.",
       "knowledgeSkillExists": "Skill \"{{name}}\" already exists. Use another name or uninstall it first.",
       "knowledgeSkillExistsGeneric": "A skill with this name already exists. Use another name or uninstall it first.",
@@ -5101,10 +5121,11 @@
       "personaLabel": "Persona",
       "personaPlaceholder": "Keep Markdown and line breaks in the persona",
       "personaPreview": "Persona Markdown preview",
-      "uploadHint": "Supports .zip and .tar files; once extracted, the folder must include manifest.json, persona files, and README.md, and the .json file must declare package_type.",
+      "uploadHint": "Supports .zip files; once extracted, the folder must include manifest.json and persona files, and the .json file must declare package_type. A missing README.md is synthesized from the manifest.",
       "uploadPlaceholder": "Click or drag a file here",
-      "webUploadPlaceholder": "Click to upload a file",
-      "uploadInvalidType": "Only .zip and .tar files are supported",
+      "webUploadPlaceholder": "Click to choose or drag a .zip file here",
+      "webUploadInvalidType": "Browser upload only supports .zip asset packages",
+      "uploadInvalidType": "Only .zip files are supported",
       "uploadDirectoryUnsupported": "Folders cannot be dragged here. Compress the folder into a .zip or .tar file before uploading.",
       "uploadVirtualFileUnsupported": "Files cannot be dragged directly from WinRAR or another archive app. Extract or copy the file to a local folder before uploading.",
       "uploadPickerUnsupported": "Local file selection is not supported in this environment",
@@ -5235,8 +5256,8 @@
         "uploadKindLabel": "Category",
         "uploadGroupTab": "Expert Team",
         "uploadAgentTab": "Expert",
-        "uploadHint": "Supports uploading .zip and .tar Expert Team packages. The extracted package root must contain manifest.json, declare package_type: \"agent_group\", and configure the Expert Team name, Leader, and expert members. The package must include the member definitions, personas, and other files referenced by the configuration; README.md documentation is recommended.",
-        "uploadInvalidType": "Only .zip, .tar and .tar.gz Expert Team packages are supported",
+        "uploadHint": "Supports uploading .zip Expert Team packages. The extracted package root must contain manifest.json, declare package_type: \"agent_group\", and configure the Expert Team name, Leader, and expert members. The package must include the member definitions, personas, and other files referenced by the configuration; README.md documentation is recommended.",
+        "uploadInvalidType": "Only .zip Expert Team packages are supported",
         "errors": {
           "nameRequired": "Enter an Expert Team name",
           "descriptionRequired": "Enter an Expert Team capability description",
@@ -6966,6 +6987,7 @@
     "enhancedGroup": "Enhanced capabilities",
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
+    "installComplete": "All applicable enhanced capabilities are installed",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",

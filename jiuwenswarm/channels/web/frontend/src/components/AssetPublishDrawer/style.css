@@ -82,6 +82,17 @@
   line-height: 18px;
 }
 
+/* The app version is registered locally; make the locked field self-evident. */
+.asset-publish-drawer .ui-input:read-only {
+  color: var(--color-text-tertiary);
+  background: var(--color-surface-muted);
+  cursor: default;
+}
+
+.asset-publish-drawer .ui-input:read-only:hover {
+  border-color: var(--color-border-input-strong);
+}
+
 .asset-publish-checkbox {
   display: flex;
   gap: 8px;
