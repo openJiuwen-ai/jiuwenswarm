@@ -18679,13 +18679,7 @@ class JiuWenSwarmDeepAdapter:
                     except Exception:  # noqa: BLE001 - skip an unrenderable card
                         logger.debug("[InputGuard] to_tool_info failed", exc_info=True)
                 if hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(
-                        ToolInfo(
-                            name=card.name,
-                            description=card.description or "",
-                            parameters=getattr(card, "input_params", {}),
-                        )
-                    )
+                    tools.append(self._tool_info_from_ability_card(card))
         try:
             tokens = int(token_counter.count_tools(tools)) if tools else 0
         except Exception:  # noqa: BLE001
@@ -25117,7 +25111,11 @@ class JiuWenSwarmDeepAdapter:
         try:
             raw_total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
         except Exception:
-            logger.warning("Failed to measure context before manual compaction: session_id=%s", session_id, exc_info=True)
+            logger.warning(
+                "Failed to measure context before manual compaction: session_id=%s",
+                session_id,
+                exc_info=True,
+            )
 
         # Native compaction: Retain the future manual bridge; execute the original compression path.
         # compact_service = self._bind_extension_compaction(session_id)
@@ -25194,7 +25192,9 @@ class JiuWenSwarmDeepAdapter:
                         }
                     except Exception:
                         logger.warning(
-                            "Failed to measure context after manual compaction: session_id=%s", session_id, exc_info=True,
+                            "Failed to measure context after manual compaction: session_id=%s",
+                            session_id,
+                            exc_info=True,
                         )
             if summary:
                 response["summary"] = summary
@@ -25279,11 +25279,7 @@ class JiuWenSwarmDeepAdapter:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
                 elif hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(ToolInfo(
-                        name=card.name,
-                        description=card.description or "",
-                        parameters=getattr(card, "input_params", None) or {},
-                    ))
+                    tools.append(self._tool_info_from_ability_card(card))
         if tools and token_counter:
             tools_tokens = token_counter.count_tools(tools) or 0
         elif tools:
@@ -25932,6 +25928,15 @@ class JiuWenSwarmDeepAdapter:
 
         return messages
 
+    @staticmethod
+    def _tool_info_from_ability_card(card: Any) -> ToolInfo:
+        """Project an ability card without a dedicated converter for token counting."""
+        return ToolInfo(
+            name=card.name,
+            description=card.description or "",
+            parameters=getattr(card, "input_params", None) or {},
+        )
+
     async def _count_full_context_tokens(
         self,
         context: Any,
@@ -25978,11 +25983,7 @@ class JiuWenSwarmDeepAdapter:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
                 elif hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(ToolInfo(
-                        name=card.name,
-                        description=card.description or "",
-                        parameters=getattr(card, "input_params", None) or {},
-                    ))
+                    tools.append(self._tool_info_from_ability_card(card))
 
         if tools:
             total_tokens += token_counter.count_tools(tools)
