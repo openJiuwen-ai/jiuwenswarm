@@ -89,6 +89,8 @@ def merge_selected_mcp_servers(
     default-enabled flag. Name lookup retains the existing connected/stale
     filtering in get_mcp_server_config. Unselected local entries stay out.
     """
+    # The returned snapshot is mutable; isolate all sections from the caller,
+    # including when no additional connectors are selected.
     merged = copy.deepcopy(config_base)
     section = merged.get("mcp")
     if not isinstance(section, dict):
@@ -100,7 +102,8 @@ def merge_selected_mcp_servers(
         for item in servers if isinstance(item, dict)
     }
     for name in selected_names:
-        if name in seen:
+        name = str(name or "").strip()
+        if not name or name in seen:
             continue
         seen.add(name)
         try:

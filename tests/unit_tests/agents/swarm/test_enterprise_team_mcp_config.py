@@ -129,16 +129,83 @@ def test_team_manager_passes_request_snapshot_to_enrichment(monkeypatch, has_sna
 
 def test_selected_connectors_merge_without_overriding_policy_or_mutating_inputs(monkeypatch):
     local = {"selected": entry("selected", enabled=False), "policy": entry("policy", url="http://local.invalid")}
-    lookup = Mock(side_effect=local.get)
+    lookup = Mock(side_effect=lambda name: local.get(str(name or "").strip()))
     monkeypatch.setattr(mcp_config, "get_mcp_server_config", lookup)
     policy = {"mcp": {"servers": [entry("policy"), entry("off", enabled=False)]}}
     before = copy.deepcopy((policy, local))
-    merged = mcp_config.merge_selected_mcp_servers(policy, ["selected", "selected", "policy", "off", "missing"])
+    merged = mcp_config.merge_selected_mcp_servers(
+        policy, [" selected ", "selected", " policy ", " off ", "missing", " missing ", "", "  "],
+    )
     configs = mcp_config.build_enabled_mcp_server_configs(merged, use_config_snapshot=True)
     assert [c.server_name for c in configs] == ["policy", "selected"]
     assert merged["mcp"]["servers"][0]["url"] == "http://example.invalid/mcp"
     assert (policy, local) == before
     assert [call.args[0] for call in lookup.call_args_list] == ["selected", "missing"]
+
+
+@pytest.mark.parametrize("selected", [[], ["policy"], ["picked"]])
+def test_merged_team_config_isolated_from_policy_and_local_entries(monkeypatch, selected):
+    policy = {"models": {"defaults": [{"name": "model"}]}, "mcp": {"servers": [entry("policy")]}}
+    local = entry("picked", headers={"Authorization": "test-value"})
+    before = copy.deepcopy((policy, local))
+    monkeypatch.setattr(mcp_config, "get_mcp_server_config", lambda name: local)
+    merged = mcp_config.merge_selected_mcp_servers(policy, selected)
+    merged["models"]["defaults"][0]["name"] = "changed"
+    merged["mcp"]["servers"][0]["url"] = "http://changed.invalid"
+    if selected == ["picked"]:
+        merged["mcp"]["servers"][-1]["headers"]["Authorization"] = "changed"
+    assert (policy, local) == before
+
+
+@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("source", ["request", "empty-request", "local"])
+@pytest.mark.parametrize("persisted", [True, False])
+def test_session_team_entity_uses_request_config_and_preserves_saved_template(
+    monkeypatch, tmp_path, bound, source, persisted,
+):
+    from jiuwenswarm.agents.harness.team import team_manager
+    from jiuwenswarm.server.runtime import team_binding_store, team_entity_store
+
+    local_template = {"team_name": "local-template", "leader": {"member_name": "local"}}
+    request_template = {"team_name": "request-template", "leader": {"member_name": "routed"}}
+    local_config = {"modes": {"team": {"shared": local_template}}}
+    request_config = {"modes": {"team": {"shared": request_template}}}
+    snapshot = request_config if source == "request" else ({} if source == "empty-request" else None)
+    metadata = {"team_name": "saved-team", "team_template_id": "shared"}
+    binding = SimpleNamespace(team_name="saved-team", template_id="shared", template_snapshot=None)
+    store = team_entity_store.TeamEntityStore(tmp_path / "teams")
+    if persisted:
+        store.write(team_name="saved-team", template_id="shared", template_snapshot={"team_name": "persisted"})
+    monkeypatch.setattr(team_entity_store, "get_team_entity_store", lambda: store)
+    monkeypatch.setattr(team_binding_store, "get_team_binding_store", lambda: SimpleNamespace(get=lambda name: binding if bound else None))
+    monkeypatch.setattr(team_manager, "get_session_metadata", lambda *args, **kwargs: metadata)
+    local_read = Mock(return_value=local_config)
+    monkeypatch.setattr(team_manager, "get_config", local_read)
+    manager = team_manager.TeamManager()
+    load = Mock(return_value=SimpleNamespace(team_name="initial"))
+    monkeypatch.setattr(manager, "_load_team_spec", load)
+
+    spec, has_binding = manager._load_session_team_spec(
+        "s", config_base=snapshot, model_selection={"type": "model", "id": "chosen"},
+    )
+
+    assert has_binding and spec.team_name == "saved-team"
+    kwargs = load.call_args.kwargs
+    assert kwargs["template_id"] == "shared"
+    if source != "local":
+        assert kwargs["config_base"] is snapshot
+    entity = store.get("saved-team")
+    if persisted:
+        assert kwargs["template_snapshot"] == {"team_name": "persisted"}
+    elif source == "empty-request":
+        assert entity is None
+        assert "template_snapshot" not in kwargs and kwargs["strict_template"]
+    else:
+        expected = request_template if source == "request" else local_template
+        assert kwargs["template_snapshot"] == expected
+        assert entity.template_snapshot == expected
+    if source != "local":
+        local_read.assert_not_called()
 
 
 def test_failed_selected_connector_does_not_drop_policy_or_other_connectors(monkeypatch):
