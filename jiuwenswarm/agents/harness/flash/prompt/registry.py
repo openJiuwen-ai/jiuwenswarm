@@ -379,6 +379,8 @@ FLASH_PROMPT_REGISTRY: tuple[FlashPromptBlock, ...] = (
         supersedes=("request_system_prompt",),
         render=_render_relay,
     ),
+    # persona 不可接管：render 只产 020/210；200/220/400 由 FlashPersonaRail 装配，
+    # 加入 TAKEOVERABLE_DOMAINS 会 remove identity 只补两段、人格正文消失。
     FlashPromptBlock(
         key="persona",
         supersedes=("identity",),

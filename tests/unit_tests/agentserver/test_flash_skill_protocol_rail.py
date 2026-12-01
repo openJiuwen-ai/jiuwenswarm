@@ -25,8 +25,13 @@ from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
     _build_skill_protocol_section_text,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _BATCH_UPDATE_LINE,
     _fix_todo_status_discipline,
     _rewrite_todo_names,
+)
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_skill_protocol,
 )
 from jiuwenswarm.agents.harness.flash.rails.flash_skill_protocol_rail import (
     FlashSkillProtocolRail,
@@ -236,3 +241,16 @@ def test_fix_discipline_best_effort_on_missing_anchors() -> None:
     fixed, complete = _fix_todo_status_discipline(text, "cn")
     assert fixed == text
     assert complete is False
+
+
+# ── 5. CR-11000-02：改写守卫未命中时保留消歧结果 ─────────────────────────
+def test_render_skill_protocol_keeps_disambiguation_on_rewrite_guard_miss() -> None:
+    """改写守卫未命中（消歧后无旧 todo 名）时仍保留消歧结果（elif fixed_text != source）。"""
+    source = _BATCH_UPDATE_LINE["cn"] + "其它执行纪律不涉及 todo 工具名。\n"
+    ctx = PromptRenderContext(lang="cn", todo_disabled=False, source_texts={"skill_protocol": source})
+    sections = _render_skill_protocol(ctx)
+    assert sections, "消歧有改动时应保留结果，不应整体回退"
+    text = next(iter(sections[0].content.values()))
+    assert "统一批量更新" not in text
+    assert "todo_modify" not in text
+    assert "其它执行纪律不涉及 todo 工具名" in text

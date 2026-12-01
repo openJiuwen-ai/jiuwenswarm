@@ -41,8 +41,9 @@ _GATED_VERIFY_SECTIONS: frozenset[str] = frozenset({"todo", "task_tool", "browse
 # (2) 注册表 ``FLASH_PROMPT_REGISTRY`` 内有 block + render，且与 rail 路径逐字节等价已证明。
 # 当前仅 safety/response 满足。tools 尚未完整提取 310/320/工具目录/task_tool 子块——
 # 直接接管会 remove 整个 tools/execution_principles 母段再只补 300/330/340，静默丢失
-# 工具目录（P1 隐患）；persona 无注册表 block；todo/subagent/memory 归各自独立 rail、
-# 不在 composer 的 ``_domain_rails`` 内，无法由 composer 接管。列入越界域一律告警并回退 rail 路径。
+# 工具目录（P1 隐患）；persona 虽有 block 但 render 只产 020/210、接管会丢人格正文；
+# todo/subagent/memory 归各自独立 rail、不在 composer 的 ``_domain_rails`` 内，无法由
+# composer 接管。列入越界域一律告警并回退 rail 路径。
 TAKEOVERABLE_DOMAINS: frozenset[str] = frozenset({"safety", "response"})
 
 
@@ -85,7 +86,7 @@ class FlashPromptComposerRail(DeepAgentRail):
     ``takeover_domains``（Step 4）：列出的域不再跑对应 Rail，改由声明式注册表
     :data:`~flash.prompt.registry.FLASH_PROMPT_REGISTRY` 直接 supersede Deep 旧段
     （仅 :data:`TAKEOVERABLE_DOMAINS` = safety/response 可接管；tools 因未完整提取
-    310/320/工具目录而暂禁，persona 无 block，todo/subagent/memory 归独立 rail）。
+    310/320/工具目录而暂禁，persona render 不完整、不可接管，todo/subagent/memory 归独立 rail）。
 
     ``verify_only``：额外按注册表重建并与 builder 现状比对，漂移告警不裁决。默认关。
     """
