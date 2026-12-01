@@ -5,6 +5,7 @@
  */
 
 import { isConversationModelGroupBlocked } from '../multi-session/state/conversationModelSelection';
+import { deleteSessionViewport } from '../features/chatTimeline/sessionViewportCache';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
 import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/sessionMode/modeSwitchGate';
@@ -5074,6 +5075,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           resetHostPanelSignals(deletedSessionId);
           clearPanelNavigationSession(deletedSessionId);
           clearConversationPluginPanelTabs(deletedSessionId);
+          deleteSessionViewport(deletedSessionId);
         }
         scheduleArchiveWorkspaceRefresh(false);
       }),
