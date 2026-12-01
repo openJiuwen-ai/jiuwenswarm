@@ -10,7 +10,7 @@ from jiuwenswarm.extensions.video_duplex.backend.settings import settings_payloa
 
 
 async def check_saved_connection():
-    """Check Qwen session initialization or a minimal JoyAI completion."""
+    """Check Qwen session initialization."""
     values = settings_payload(enabled=True)["values"]
     async with asyncio.timeout(15):
         if values["video_live_provider"] == "qwen_omni":

@@ -77,8 +77,7 @@ sequenceDiagram
 
 | 文件 | 内容 |
 |---|---|
-| `joyai-video.jsonl` | 帧请求、原始结果、延迟和限流 |
-| `asr-results.jsonl` | 转写、空结果、噪音过滤和延迟 |
+| `speech.jsonl` | 普通语音请求结果、长度与延迟，不记录转写正文 |
 | `video-task-routing.jsonl` | 搜索、TTS 和工具调用 |
 | `realtime-interrupt.jsonl` | Realtime 状态与打断 |
 
@@ -100,13 +99,13 @@ flowchart LR
 - 已提交任务继续接收推送并定期查询状态，完整结果独立显示并写入原对话历史；重复推送不会重复插入结果。
 - 旧连接的 Qwen `call_id` 不会交给新连接。停止期间完成的结果只显示文字，不会在重连后自动补播。
 
-这一步不恢复 Qwen/JoyAI 的模型对话历史，也不包含浏览器刷新、页面卸载或后端重启后的未完成任务恢复；任务追踪目前保存在任务页运行时中。
+这一步不恢复 Qwen 的模型对话历史，也不包含浏览器刷新、页面卸载或后端重启后的未完成任务恢复；任务追踪目前保存在任务页运行时中。
 
 验证：在前端目录执行 `npm run test:task-full-duplex` 和 `npm run test:qwen-barge-in`。人工验证可提交一个耗时任务，停止全双工，确认任务仍完成并显示结果；再启动后提交关联请求，确认沿用同一工具上下文。
 
 ## 手动调整委托任务
 
-任务页右侧的「进度」中，Qwen 与 JoyAI 共用任务控制：等待任务可拖到另一项前面，也可使用「设为下一项」或菜单中的上移、下移；点击停止按钮可取消等待任务或停止执行中的任务。菜单的「停止当前任务并执行此项」会先请求 Jiuwen Core Agent 停止当前任务，确认后再执行所选任务，不会关闭音视频连接。
+任务页右侧的「进度」中，全双工使用任务控制：等待任务可拖到另一项前面，也可使用「设为下一项」或菜单中的上移、下移；点击停止按钮可取消等待任务或停止执行中的任务。菜单的「停止当前任务并执行此项」会先请求 Jiuwen Core Agent 停止当前任务，确认后再执行所选任务，不会关闭音视频连接。
 
 「正在停止」表示尚未确认终止；失败时显示错误并保留实际状态。停止记录、已有回答和文件产物仍保留，已经完成的外部操作不会回滚。队列顺序由后端确认，过期的调整请求会被拒绝并刷新。取消结果会结束 Qwen 对应的工具调用，但不会触发新的语音播报。
 
@@ -128,8 +127,7 @@ flowchart LR
 | 页面 | `frontend/VideoLivePanel/index.tsx` |
 | 任务归属与结果去重 | `frontend/taskDuplexJobs.ts` |
 | 任务页结果订阅、恢复与持久化 | `frontend/TaskFullDuplexRuntime.tsx` |
-| JoyAI 调度 | `frontend/VideoLivePanel/joyaiProvider.ts` |
 | Qwen 会话 | `frontend/VideoLivePanel/qwenOmniSession.ts` |
 | 后端编排 | `backend/video_live.py` |
-| ASR/TTS | `backend/video_voice.py` |
+| ASR/TTS | `jiuwenswarm/common/speech.py`、`jiuwenswarm/gateway/channel_manager/web/speech_handlers.py` |
 | 搜索 | `backend/video_search.py` |

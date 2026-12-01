@@ -1017,7 +1017,7 @@ class VideoSearchManager:
         args = call.arguments
         if call.name == "jiuwen_form_answer":
             if approvals_only:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
+                raise ValueError("Voice form answers are disabled for this operation; complete the on-screen form")
             with self.service.store.transaction() as db:
                 tasks = self.service.store.rows(db, owner, scope)
                 replay, pending = [], []
@@ -1148,7 +1148,7 @@ class VideoSearchManager:
                 )
             interaction = self.service.get(owner, scope, args["job_id"]).get("interaction")
             if approvals_only and approval_cards(interaction) is None:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
+                raise ValueError("Voice form answers are disabled for this operation; complete the on-screen form")
             try:
                 result = await self.service.answer(
                     owner,

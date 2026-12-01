@@ -101,10 +101,10 @@ def test_unconfigured_duplex_settings_do_not_prefill_models_or_endpoints(monkeyp
 
     values = settings.settings_payload(enabled=True)["values"]
     assert values["video_live_provider"] == "qwen_omni"
-    assert values["voice_protocol"] == "openai_http"
+    assert not any(key.startswith("voice_") for key in values)
     assert values["reply_language"] == "match"
     for key in settings.SETTING_ENV_KEYS:
-        if key not in {"voice_protocol", "reply_language"}:
+        if key != "reply_language":
             assert values[key] == ""
 
 

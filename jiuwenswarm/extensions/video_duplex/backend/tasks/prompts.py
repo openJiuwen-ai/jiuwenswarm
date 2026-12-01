@@ -44,7 +44,6 @@ VOICE_APPROVAL_INSTRUCTIONS = (
 
 
 
-# JoyAI has no native function calls; this is the answer call in its delegation JSON format.
 
 EMPTY_QUERY_INSTRUCTIONS = (
     TASK_RESOURCE_SCOPE_INSTRUCTIONS + " "
