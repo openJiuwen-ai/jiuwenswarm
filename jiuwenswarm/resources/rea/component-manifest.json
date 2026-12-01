@@ -1201,7 +1201,7 @@
       "display_name": "GDB",
       "group": "specialized_tool",
       "install_mode": "system",
-      "platforms": ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64"],
+      "platforms": ["linux-x64", "linux-arm64"],
       "install_hint": "Workswarm 不自动管理系统 GDB；请按系统包管理器安装后配置 REA_GDB_COMMAND",
       "env_key": "REA_GDB_COMMAND",
       "default_selected": false,
@@ -1224,11 +1224,10 @@
             "content": "sudo apt update && sudo apt install gdb"
           },
           {
-            "label": "macOS · Homebrew",
+            "label": "REA GDB live session 平台限制",
             "platforms": ["macos-x64", "macos-arm64"],
-            "language": "shell",
-            "content": "brew install gdb",
-            "note": "macOS 可能还需要按系统要求为 GDB 授权。"
+            "language": "text",
+            "content": "REA persistent GDB sessions require Linux /proc inferior descriptor verification; macOS is unsupported."
           }
         ],
         "inputs": [

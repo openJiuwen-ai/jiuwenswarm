@@ -6,24 +6,100 @@ import asyncio
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from pathlib import Path
 from typing import Any
 
 
 PROTOCOL_VERSION = "2025-11-25"
 FUNCTIONAL_PROBE_TIMEOUT_SECONDS = 10.0
+HOPPER_PROBE_PLATFORMS = {"darwin", "linux"}
+GDB_TOOL_NAMES = (
+    "start_gdb_session",
+    "gdb_console",
+    "gdb_session_status",
+    "close_gdb_session",
+)
+TARGET_REQUIRED_PROBES = {
+    "list_browser_targets",
+    "list_cutter_sessions",
+    "list_electron_targets",
+    "list_javascript_runtime_targets",
+}
 FUNCTIONAL_TOOL_PROBES: dict[str, dict[str, Any]] = {
     "list_frida_devices": {},
     "list_cutter_sessions": {},
     "inspect_adb_client": {},
     "inspect_apktool_client": {},
-    "inspect_with_objdump": {"operation": "architectures"},
+    "inspect_with_objdump": {"operation": "section_headers"},
     "execute_rizin_command": {},
+    "list_browser_targets": {"cdp_endpoint": "http://127.0.0.1:9222"},
+    "list_electron_targets": {"cdp_endpoint": "http://127.0.0.1:9222"},
+    "list_javascript_runtime_targets": {
+        "inspector_endpoint": "http://127.0.0.1:9229",
+    },
+    "inspect_pcap_capture": {"detail": "summary"},
+    "inspect_pcap_client": {},
+    "inspect_wasm_artifact": {},
+    "capture_process_scenario": {
+        "working_directory": tempfile.gettempdir(),
+        "terminal": {"columns": 20, "rows": 5, "scrollback": 0},
+        "timeout_ms": 10000,
+        "idle_timeout_ms": 10000,
+        "settle_ms": 50,
+    },
 }
+
+
+def _hopper_application_running() -> bool | None:
+    """Return whether the user-facing Hopper application is running."""
+
+    if sys.platform not in HOPPER_PROBE_PLATFORMS:
+        return None
+    ps_path = shutil.which("ps")
+    if ps_path is None:
+        return None
+    try:
+        result = subprocess.run(
+            [ps_path, "-axo", "comm="],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    process_names = {
+        Path(line.strip()).name.casefold()
+        for line in result.stdout.splitlines()
+        if line.strip()
+    }
+    return bool(process_names & {"hopper", "hopper disassembler"})
+
+
+def _process_probe_command() -> tuple[str, list[str]]:
+    """Return a bounded no-op command for both source and frozen runtimes."""
+
+    if getattr(sys, "frozen", False):
+        if sys.platform.startswith("win"):
+            return os.environ.get("COMSPEC", "C:\\Windows\\System32\\cmd.exe"), [
+                "/d",
+                "/c",
+                "exit 0",
+            ]
+        for executable in ("/usr/bin/true", "/bin/true"):
+            if Path(executable).is_file():
+                return executable, []
+        return "/bin/sh", ["-c", "exit 0"]
+    return sys.executable, ["-c", "raise SystemExit(0)"]
 
 
 def _reader(stdout, messages: queue.Queue[dict[str, Any] | BaseException]) -> None:
@@ -69,7 +145,12 @@ def _receive(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"Timed out waiting for REA MCP response {request_id}")
-        item = messages.get(timeout=remaining)
+        try:
+            item = messages.get(timeout=remaining)
+        except queue.Empty as exc:
+            raise TimeoutError(
+                f"Timed out waiting for REA MCP response {request_id}"
+            ) from exc
         if isinstance(item, BaseException):
             raise RuntimeError(str(item)) from item
         if item.get("id") == request_id:
@@ -143,6 +224,54 @@ def _tool_names(tools: Iterable[dict[str, Any]]) -> set[str]:
     }
 
 
+def _functional_probe_arguments(
+    name: str,
+    arguments: dict[str, Any],
+    probe_root: Path,
+) -> dict[str, Any]:
+    call_arguments = dict(arguments)
+    if name == "execute_rizin_command":
+        call_arguments = {
+            "path": sys.executable,
+            "command": "iI",
+            **call_arguments,
+        }
+    elif name == "inspect_with_objdump":
+        call_arguments.setdefault("path", sys.executable)
+    elif name == "inspect_wasm_artifact":
+        wasm_path = probe_root / "empty-module.wasm"
+        if not wasm_path.is_file():
+            wasm_path.write_bytes(b"\0asm\x01\0\0\0")
+        call_arguments.update(
+            {
+                "path": str(wasm_path),
+                "glue_paths": [],
+                "candidate_paths": [],
+                "command_timeout_ms": 5000,
+            }
+        )
+    elif name == "inspect_pcap_capture":
+        pcap_path = probe_root / "empty.pcap"
+        if not pcap_path.is_file():
+            pcap_path.write_bytes(
+                bytes.fromhex(
+                    "d4c3b2a102000400"
+                    "0000000000000000"
+                    "ffff000001000000"
+                )
+            )
+        call_arguments.update({"path": str(pcap_path)})
+    elif name == "capture_process_scenario":
+        executable, arguments = _process_probe_command()
+        call_arguments.update(
+            {
+                "executable": executable,
+                "arguments": arguments,
+            }
+        )
+    return call_arguments
+
+
 def _probe_error_text(call_result: dict[str, Any]) -> str:
     content = call_result.get("content")
     if isinstance(content, list):
@@ -186,6 +315,15 @@ def _semantic_probe_failure(
     name: str,
     payload: dict[str, Any],
 ) -> str | None:
+    error = payload.get("error")
+    if error:
+        if isinstance(error, dict):
+            return str(
+                error.get("message")
+                or error.get("reason")
+                or json.dumps(error, ensure_ascii=False)
+            )
+        return str(error)
     if name == "list_frida_devices":
         devices = payload.get("devices")
         if isinstance(devices, list) and not devices:
@@ -195,6 +333,16 @@ def _semantic_probe_failure(
         if isinstance(sessions, list) and not sessions:
             discovery = str(payload.get("discovery_status") or "no_live_bridge_found")
             return f"Cutter has no live bridge session ({discovery})"
+    if name == "inspect_with_objdump":
+        raw = payload.get("raw_result")
+        if not isinstance(raw, dict):
+            return "objdump returned no execution evidence"
+        exit_code = raw.get("exit_code")
+        if exit_code not in {0, "0", None}:
+            stderr = str(raw.get("stderr") or "").strip()
+            return f"objdump exited with {exit_code}: {stderr[-1000:]}"
+        if not str(raw.get("stdout") or "").strip():
+            return "objdump completed without producing output"
     return None
 
 
@@ -206,26 +354,106 @@ def normalize_functional_probe_result(
 ) -> dict[str, Any]:
     """Normalize a safe tools/call probe into capability evidence."""
 
+    failure_reason = (
+        "target_required"
+        if name in TARGET_REQUIRED_PROBES
+        else "functional_probe_failed"
+    )
     if error:
         return {
             "ok": False,
-            "reason": "functional_probe_failed",
+            "reason": failure_reason,
             "error": error,
         }
     result = call_result if isinstance(call_result, dict) else {}
     if bool(result.get("isError")):
         return {
             "ok": False,
-            "reason": "functional_probe_failed",
+            "reason": failure_reason,
             "error": _probe_error_text(result),
         }
     semantic_failure = _semantic_probe_failure(name, _probe_payload(result))
     if semantic_failure:
         return {
             "ok": False,
-            "reason": "functional_probe_failed",
+            "reason": failure_reason,
             "error": semantic_failure,
         }
+    return {
+        "ok": True,
+        "reason": "available",
+        "error": None,
+    }
+
+
+def combine_hopper_probe_results(
+    open_result: dict[str, Any],
+    overview_result: dict[str, Any] | None,
+    close_result: dict[str, Any] | None,
+    *,
+    application_running: bool | None = None,
+) -> dict[str, Any]:
+    """Require open, real analysis and cleanup before Hopper is ready."""
+
+    errors = []
+    if open_result.get("ok") is not True:
+        errors.append(f"open_binary: {open_result.get('error') or 'failed'}")
+    if overview_result is None:
+        errors.append("binary_overview: not run because open_binary failed")
+    elif overview_result.get("ok") is not True:
+        errors.append(f"binary_overview: {overview_result.get('error') or 'failed'}")
+    if close_result is None:
+        errors.append("close_binary: not observed")
+    elif close_result.get("ok") is not True:
+        errors.append(f"close_binary: {close_result.get('error') or 'failed'}")
+    if errors:
+        return {
+            "ok": False,
+            "reason": "functional_probe_failed",
+            "error": "; ".join(errors)[-2000:],
+            "application_running": application_running,
+        }
+    return {
+        "ok": True,
+        "reason": "available",
+        "error": None,
+        "application_running": application_running,
+    }
+
+
+async def _run_gdb_probe(
+    call_tool: Callable[[str, dict[str, Any]], Awaitable[Any]],
+    *,
+    timeout: float,
+) -> dict[str, Any]:
+    """Start and close one empty owned GDB session."""
+
+    try:
+        started = await asyncio.wait_for(
+            call_tool("start_gdb_session", {}),
+            timeout=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return normalize_functional_probe_result("start_gdb_session", error=str(exc))
+    start_probe = normalize_functional_probe_result("start_gdb_session", started)
+    if start_probe.get("ok") is not True:
+        return start_probe
+    session_id = str(_probe_payload(started).get("session_id") or "").strip()
+    if not session_id:
+        return normalize_functional_probe_result(
+            "start_gdb_session",
+            error="GDB session response omitted session_id",
+        )
+    try:
+        closed = await asyncio.wait_for(
+            call_tool("close_gdb_session", {"session_id": session_id}),
+            timeout=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return normalize_functional_probe_result("close_gdb_session", error=str(exc))
+    close_probe = normalize_functional_probe_result("close_gdb_session", closed)
+    if close_probe.get("ok") is not True:
+        return close_probe
     return {
         "ok": True,
         "reason": "available",
@@ -271,21 +499,35 @@ async def run_functional_tool_probes(
             )
         return name, normalize_functional_probe_result(name, call_result)
 
-    probes = [
-        (name, arguments)
-        for name, arguments in FUNCTIONAL_TOOL_PROBES.items()
-        if name in available
-    ]
-    completed = await asyncio.gather(
-        *(run_probe(name, arguments) for name, arguments in probes)
-    )
-    return dict(completed)
+    with tempfile.TemporaryDirectory(prefix="workswarm-rea-probe-") as probe_dir:
+        probe_root = Path(probe_dir)
+        probes = [
+            (name, arguments)
+            for name, arguments in FUNCTIONAL_TOOL_PROBES.items()
+            if name in available
+        ]
+        completed = await asyncio.gather(
+            *(
+                run_probe(
+                    name,
+                    _functional_probe_arguments(name, arguments, probe_root),
+                )
+                for name, arguments in probes
+            )
+        )
+    results = dict(completed)
+    if sys.platform.startswith("linux") and "start_gdb_session" in available:
+        gdb_probe = await _run_gdb_probe(call_tool, timeout=timeout)
+        for name in GDB_TOOL_NAMES:
+            if name in available:
+                results[name] = dict(gdb_probe)
+    return results
 
 
 def probe_rea_mcp_inventory(
     record: dict[str, Any],
     *,
-    timeout: float = 120.0,
+    timeout: float = 360.0,
     probe_hopper: bool = False,
 ) -> dict[str, Any]:
     """Return ``tools/list`` and ``binary_session`` from a temporary REA MCP."""
@@ -316,6 +558,8 @@ def probe_rea_mcp_inventory(
     )
     reader.start()
     deadline = time.monotonic() + timeout
+    probe_temp = tempfile.TemporaryDirectory(prefix="workswarm-rea-probe-")
+    probe_root = Path(probe_temp.name)
     try:
         _send(
             process,
@@ -376,13 +620,7 @@ def probe_rea_mcp_inventory(
         for name, arguments in FUNCTIONAL_TOOL_PROBES.items():
             if name not in available_tools:
                 continue
-            call_arguments = dict(arguments)
-            if name == "execute_rizin_command":
-                call_arguments = {
-                    "path": sys.executable,
-                    "command": "iI",
-                    **call_arguments,
-                }
+            call_arguments = _functional_probe_arguments(name, arguments, probe_root)
             request_id = next_request_id
             next_request_id += 1
             _send(
@@ -417,14 +655,85 @@ def probe_rea_mcp_inventory(
                     name,
                     probed.get("result"),
                 )
+        if sys.platform.startswith("linux") and "start_gdb_session" in available_tools:
+            request_id = next_request_id
+            next_request_id += 1
+            _send(
+                process,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {"name": "start_gdb_session", "arguments": {}},
+                },
+            )
+            try:
+                started = _receive(
+                    messages,
+                    min(deadline, time.monotonic() + FUNCTIONAL_PROBE_TIMEOUT_SECONDS),
+                    request_id,
+                )
+                start_error = started.get("error")
+                gdb_probe = normalize_functional_probe_result(
+                    "start_gdb_session",
+                    error=str(start_error) if start_error else None,
+                    call_result=None if start_error else started.get("result"),
+                )
+                session_id = (
+                    str(_probe_payload(started.get("result") or {}).get("session_id") or "").strip()
+                    if gdb_probe.get("ok") is True
+                    else ""
+                )
+                if gdb_probe.get("ok") is True and not session_id:
+                    gdb_probe = normalize_functional_probe_result(
+                        "start_gdb_session",
+                        error="GDB session response omitted session_id",
+                    )
+                if session_id:
+                    request_id = next_request_id
+                    next_request_id += 1
+                    _send(
+                        process,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "close_gdb_session",
+                                "arguments": {"session_id": session_id},
+                            },
+                        },
+                    )
+                    closed = _receive(
+                        messages,
+                        min(deadline, time.monotonic() + FUNCTIONAL_PROBE_TIMEOUT_SECONDS),
+                        request_id,
+                    )
+                    close_error = closed.get("error")
+                    gdb_probe = normalize_functional_probe_result(
+                        "close_gdb_session",
+                        error=str(close_error) if close_error else None,
+                        call_result=None if close_error else closed.get("result"),
+                    )
+            except TimeoutError as exc:
+                gdb_probe = normalize_functional_probe_result(
+                    "start_gdb_session",
+                    error=str(exc),
+                )
+            for name in GDB_TOOL_NAMES:
+                if name in available_tools:
+                    functional_probes[name] = dict(gdb_probe)
         hopper_ready: bool | None = None
         hopper_probe_error: str | None = None
         if (
             probe_hopper
-            and sys.platform == "darwin"
+            and sys.platform in HOPPER_PROBE_PLATFORMS
             and {"open_binary", "close_binary"} <= available_tools
         ):
-            probe_path = "/usr/bin/true" if os.path.isfile("/usr/bin/true") else sys.executable
+            hopper_application_running = _hopper_application_running()
+            # Use a thin executable so the probe exercises the same provider
+            # analysis path as a real target instead of only validating launch.
+            probe_path = sys.executable
             request_id = next_request_id
             next_request_id += 1
             _send(
@@ -439,28 +748,57 @@ def probe_rea_mcp_inventory(
                     },
                 },
             )
-            probe_deadline = min(deadline, time.monotonic() + 30)
+            # Match REA's default Hopper startup budget. A shorter client
+            # deadline reports a healthy but cold provider as unavailable.
+            probe_deadline = min(deadline, time.monotonic() + 150)
             try:
                 probed = _receive(messages, probe_deadline, request_id)
                 error = probed.get("error")
                 if error:
-                    hopper_probe = normalize_functional_probe_result(
+                    hopper_open_probe = normalize_functional_probe_result(
                         "open_binary",
                         error=str(error),
                     )
                 else:
-                    hopper_probe = normalize_functional_probe_result(
+                    hopper_open_probe = normalize_functional_probe_result(
                         "open_binary",
                         probed.get("result"),
                     )
             except TimeoutError as exc:
-                hopper_probe = normalize_functional_probe_result(
+                hopper_open_probe = normalize_functional_probe_result(
                     "open_binary",
                     error=str(exc),
                 )
-            functional_probes["open_binary"] = hopper_probe
-            hopper_ready = hopper_probe.get("ok") is True
-            hopper_probe_error = str(hopper_probe.get("error") or "") or None
+            hopper_overview_probe: dict[str, Any] | None = None
+            if hopper_open_probe.get("ok") is True:
+                request_id = next_request_id
+                next_request_id += 1
+                _send(
+                    process,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "tools/call",
+                        "params": {"name": "binary_overview", "arguments": {}},
+                    },
+                )
+                try:
+                    probed = _receive(
+                        messages,
+                        min(deadline, time.monotonic() + 120),
+                        request_id,
+                    )
+                    error = probed.get("error")
+                    hopper_overview_probe = normalize_functional_probe_result(
+                        "binary_overview",
+                        error=str(error) if error else None,
+                        call_result=None if error else probed.get("result"),
+                    )
+                except TimeoutError as exc:
+                    hopper_overview_probe = normalize_functional_probe_result(
+                        "binary_overview",
+                        error=str(exc),
+                    )
 
             request_id = next_request_id
             next_request_id += 1
@@ -473,10 +811,33 @@ def probe_rea_mcp_inventory(
                     "params": {"name": "close_binary", "arguments": {}},
                 },
             )
+            hopper_close_probe: dict[str, Any] | None = None
             try:
-                _receive(messages, min(deadline, time.monotonic() + 15), request_id)
-            except TimeoutError:
-                pass
+                closed = _receive(
+                    messages,
+                    min(deadline, time.monotonic() + 15),
+                    request_id,
+                )
+                error = closed.get("error")
+                hopper_close_probe = normalize_functional_probe_result(
+                    "close_binary",
+                    error=str(error) if error else None,
+                    call_result=None if error else closed.get("result"),
+                )
+            except TimeoutError as exc:
+                hopper_close_probe = normalize_functional_probe_result(
+                    "close_binary",
+                    error=str(exc),
+                )
+            hopper_probe = combine_hopper_probe_results(
+                hopper_open_probe,
+                hopper_overview_probe,
+                hopper_close_probe,
+                application_running=hopper_application_running,
+            )
+            functional_probes["hopper"] = hopper_probe
+            hopper_ready = hopper_probe.get("ok") is True
+            hopper_probe_error = str(hopper_probe.get("error") or "") or None
         if functional_probes:
             binary_session["functional_probes"] = functional_probes
         validation = validate_tool_inventory(tools, binary_session)
@@ -490,6 +851,7 @@ def probe_rea_mcp_inventory(
             **validation,
         }
     finally:
+        probe_temp.cleanup()
         if process.poll() is None:
             process.terminate()
             try:
