@@ -9,14 +9,15 @@
 import type { AttachmentState, ClientAttachment, SessionId, TookOver } from './clientAttachment';
 import {
   addNotice, addUserMessage, applyEvent, clearPrompt, emptyConversation, endTurn, promptAnswers, replayHistory,
-  startTurn, withoutEntry, type Conversation, type PromptChoice,
+  startTurn, withEarlierHistory, withoutEntry, type Conversation, type PromptChoice,
 } from './conversationModel';
 import { copy, reasonOf } from './copy';
 import type { DocumentId } from './documentIdentity';
-import type { ConnectionState, GatewayClient, GatewayEvent } from './gatewayClient';
+import { type ConnectionState, type GatewayClient, type GatewayEvent, GatewayRequestError } from './gatewayClient';
 import type { ToolContract } from './appContract';
 import {
-  attachmentBytes, imageDataUrl, isImage, type OpenDocument, type OutgoingAttachment, type ResourceConversation, type SessionFacade,
+  attachmentBytes, imageDataUrl, isImage, type EarlierTurns, type OpenDocument, type OutgoingAttachment,
+  type ResourceConversation, type SessionFacade,
 } from './sessionFacade';
 import type { SlideSnapshots } from './slideSnapshots';
 
@@ -40,6 +41,8 @@ export interface PaneState {
   documents: ReadonlyMap<string, OpenDocument>;
   /** The shown conversation's history is on its way; its live events wait for it. */
   loadingHistory: boolean;
+  /** The shown conversation has turns before the ones its history shows. */
+  earlier: boolean;
   connection: ConnectionState;
   /** What became of the user's last action when the transcript has no place for it, until dismissed. */
   alert?: { tone: 'info' | 'error'; text: string };
@@ -54,6 +57,8 @@ export interface PaneState {
 }
 
 const HISTORY_RETRY_MS = 1500;
+/** The refusals of a history cursor that no longer reads the history, as ``history.get`` gives them too. */
+const HISTORY_GONE = new Set(['INVALID_HISTORY_CURSOR', 'HISTORY_SNAPSHOT_CHANGED']);
 
 type Attachment = Pick<
   ClientAttachment, 'current' | 'sessionId' | 'start' | 'attach' | 'onEvent' | 'onStateChange' | 'cancelToolCalls'>;
@@ -71,6 +76,10 @@ export class TaskPaneController {
   private loads = 0;
   /** Live events of the shown conversation that arrived before its history. */
   private held: GatewayEvent[] = [];
+  /** Where the shown conversation's history goes on before the turns shown, while it does. */
+  private earlierTurns: EarlierTurns | undefined;
+  /** The turns before the shown ones are on their way; a second ask waits for none. */
+  private loadingEarlier = false;
   /** The line the next message starts with after an undo, as the agent's slide ids are stale. */
   private undoNote: string | undefined;
   /** An undo is under way; a second click waits for none. */
@@ -94,7 +103,8 @@ export class TaskPaneController {
     const { attachment } = options;
     this.value = {
       attachment: attachment.current(), conversation: emptyConversation, conversations: [], documents: new Map(),
-      loadingHistory: false, connection: { kind: 'open' }, models: [], undo: { offers: new Set() }, queue: [],
+      loadingHistory: false, earlier: false, connection: { kind: 'open' }, models: [], undo: { offers: new Set() },
+      queue: [],
     };
     attachment.onStateChange(state => this.attachmentChanged(state));
     attachment.onEvent(event => this.received(event));
@@ -342,6 +352,7 @@ export class TaskPaneController {
     this.loads += 1;
     this.held = [];
     this.lastMessage = undefined;
+    this.earlierTurns = undefined;
     this.update({
       attachment: state, conversation: same ? this.value.conversation : emptyConversation,
       loadingHistory: sessionId !== undefined, alert: undefined, queue: [],
@@ -364,12 +375,13 @@ export class TaskPaneController {
     const processing = this.options.sessions.processing(sessionId).catch(() => undefined);
     let conversation = this.value.conversation;
     try {
-      const messages = await this.options.sessions.history(sessionId).catch(async () => {
+      const page = await this.options.sessions.history(sessionId).catch(async () => {
         await new Promise(resolve => setTimeout(resolve, HISTORY_RETRY_MS));
         return this.options.sessions.history(sessionId);
       });
-      conversation = replayHistory(messages);
-      if (!messages.length && load === this.loads) this.unwritten = sessionId;
+      conversation = replayHistory(page.messages);
+      if (load === this.loads) this.earlierTurns = page.earlier;
+      if (!page.messages.length && load === this.loads) this.unwritten = sessionId;
     } catch (error) {
       if (load === this.loads) this.update({ alert: { tone: 'error', text: copy.historyFailed(reasonOf(error)) } });
     }
@@ -382,11 +394,37 @@ export class TaskPaneController {
     const held = this.held;
     this.held = [];
     this.update({
-      conversation: held.reduce((shown, event) => applyEvent(shown, event, this.options.contract), conversation),
+      conversation: held.reduce((shown, event) => applyEvent(shown, event, this.options.contract, Date.now()),
+        conversation),
       loadingHistory: false,
     });
     if (tookOver && (running || tookOver.paused)) await this.stop();
   }
+
+  /** Show the turns of the shown conversation's history before the ones shown, as the reader reached the top. */
+  async loadEarlier(): Promise<void> {
+    const { shown, earlierTurns } = this;
+    if (!shown || !earlierTurns || this.loadingEarlier || this.value.loadingHistory) return;
+    const load = this.loads;
+    this.loadingEarlier = true;
+    let change: Partial<PaneState>;
+    try {
+      const page = await this.options.sessions.history(shown, earlierTurns);
+      if (load !== this.loads) return;
+      this.earlierTurns = page.earlier;
+      change = { conversation: withEarlierHistory(this.value.conversation, page.messages) };
+    } catch (error) {
+      if (load !== this.loads) return;
+      // A refused cursor reads a history that is gone; after a timeout or a lost connection, asking again may succeed.
+      if (error instanceof GatewayRequestError && HISTORY_GONE.has(error.code ?? '')) this.earlierTurns = undefined;
+      change = { alert: { tone: 'error', text: copy.historyFailed(reasonOf(error)) } };
+    } finally {
+      this.loadingEarlier = false;
+    }
+    // Done loading before the transcript hears of it, so turns still too short to scroll ask for the page before.
+    this.update(change);
+  }
+
 
   private received(event: GatewayEvent): void {
     if (event.event === 'client.attachments_changed') {
@@ -402,7 +440,7 @@ export class TaskPaneController {
       return;
     }
     const before = this.value.conversation;
-    const conversation = applyEvent(before, event, this.options.contract);
+    const conversation = applyEvent(before, event, this.options.contract, Date.now());
     this.update({ conversation });
     if (before.turn !== 'running' || conversation.turn !== 'idle') return;
     // A turn that ended may have titled its conversation.
@@ -413,7 +451,7 @@ export class TaskPaneController {
   }
 
   /** The models a message can run on; the one picked stays while the server still offers it. */
-  private async loadModels(): Promise<void> {
+  async loadModels(): Promise<void> {
     try {
       const { names, active } = await this.options.sessions.models();
       const { model } = this.value;
@@ -448,6 +486,7 @@ export class TaskPaneController {
     this.value = { ...this.value, ...change };
     this.value.undo = { ...this.value.undo, offers: this.undoOffers() };
     this.value.retry = this.retryOffer();
+    this.value.earlier = this.earlierTurns !== undefined;
     this.listeners.forEach(listener => listener(this.value));
     // A changes entry closes its turn: the turn's undo records what the turn left, then the entry offers it.
     const { snapshots } = this.options;
