@@ -18,8 +18,11 @@ from jiuwenswarm.extensions_v2.management.catalog import (
 )
 from jiuwenswarm.server.runtime.extension_package_manager import preview_file_tree
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+    ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    bundle_copy_exists,
+    record_copy_exists,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
     HubAssetDetail,
@@ -51,16 +54,35 @@ def _localized_value(value: Any) -> dict[str, str]:
     return _localized(str(value or ""))
 
 
+def _live_container(
+    store: ExtensionInstallState | None,
+    package_name: str,
+    version: str,
+    install_dir: Path | None = None,
+) -> ExtensionBundleRecord | None:
+    """Return the bundle record only while its copied version still exists."""
+
+    if store is None or not package_name:
+        return None
+    container = (
+        store.get_bundle(package_name, version) if version else store.active_bundle(package_name)
+    )
+    if container is None and version:
+        container = store.active_bundle(package_name)
+    if container is None or not bundle_copy_exists(container, install_dir):
+        return None
+    return container
+
+
 def hub_card(
     item: HubAssetSummary,
     index: StateIndex,
     store: ExtensionInstallState | None = None,
+    install_dir: Path | None = None,
 ) -> dict[str, Any]:
     package_name = item.package_name or item.asset_id
-    record = _hub_record(store, item.asset_id, package_name)
-    container = None
-    if store is not None:
-        container = store.active_bundle(package_name)
+    record = _hub_record(store, item.asset_id, package_name, install_dir)
+    container = _live_container(store, package_name, "", install_dir)
     installed = bool(record) or package_name in index.installed or package_name in index.active or container is not None
     active = package_name in index.active or bool(
         container and container.active and container.status in {"active", "partial"}
@@ -124,7 +146,7 @@ async def list_hub_system_plugins(
     else:
         index = build_state_index(state)
         store = _install_state(index)
-    return [hub_card(item, index, store) for item in items], cache
+    return [hub_card(item, index, store, install_dir) for item in items], cache
 
 
 async def get_hub_system_plugin(asset_id: str, version: str = "") -> HubAssetDetail:
@@ -135,16 +157,15 @@ def hub_detail(
     detail: HubAssetDetail,
     state: Any,
     store: ExtensionInstallState | None = None,
+    install_dir: Path | None = None,
 ) -> dict[str, Any]:
     if store is None:
         store = _install_state(build_state_index(state))
     index = build_state_index(state, store)
     package_name = detail.package_name or detail.asset_id
-    record = _hub_record(store, detail.asset_id, package_name)
+    record = _hub_record(store, detail.asset_id, package_name, install_dir)
     profile = detail.package_profile or {}
-    container = None
-    if store is not None:
-        container = store.get_bundle(package_name, detail.version) or store.active_bundle(package_name)
+    container = _live_container(store, package_name, detail.version, install_dir)
     is_bundle = container is not None or _profile_is_bundle(profile)
     events: list[dict[str, Any]] = []
     raw_events = profile.get("events")
@@ -164,7 +185,7 @@ def hub_detail(
     bundle_versions = [
         record.version
         for record in (store.bundles() if store is not None else ())
-        if record.bundle_id == package_name
+        if record.bundle_id == package_name and bundle_copy_exists(record, install_dir)
     ]
     versions = merge_versions(
         list(detail.versions) or ([detail.version] if detail.version else []),
@@ -190,7 +211,7 @@ def hub_detail(
         # See hub_card: a disabled bundle must not inherit the record-less default.
         enabled = active and overall in {"enabled", "partial"}
     system_plugins = (
-        _profile_system_plugins(profile, store)
+        _profile_system_plugins(profile, store, install_dir)
         if is_bundle and container is None
         else _container_system_plugins(container, store)
         if is_bundle
@@ -265,6 +286,7 @@ def _profile_is_bundle(profile: dict[str, Any]) -> bool:
 def _profile_system_plugins(
     profile: dict[str, Any],
     store: ExtensionInstallState | None,
+    install_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     declared = profile.get("system-plugins")
     if not isinstance(declared, list):
@@ -277,6 +299,8 @@ def _profile_system_plugins(
         if not package_id:
             continue
         record = store.get(package_id) if store is not None else None
+        if record is not None and not record_copy_exists(record, install_dir):
+            record = None
         result.append(
             {
                 "packageId": package_id,
@@ -335,13 +359,14 @@ def _hub_record(
     store: ExtensionInstallState | None,
     asset_id: str,
     package_name: str,
+    install_dir: Path | None = None,
 ) -> ExtensionInstallRecord | None:
     if store is None:
         return None
     records = [
         record
         for record in (store.by_asset(asset_id), store.get(package_name))
-        if record is not None
+        if record is not None and record_copy_exists(record, install_dir)
     ]
     if not records:
         return None
