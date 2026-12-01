@@ -243,6 +243,52 @@ async def test_record_stores_artifact_count_only(memory_store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_delete_notifications_for_job(memory_store) -> None:
+    """任务删除联动：清光该任务通知，其他任务/会话轮通知不动。"""
+    for run in (1, 2, 3):
+        await _record(
+            user_id="u1",
+            source="cron_run",
+            result="completed",
+            title=f"定时任务「甲」已完成 {run}",
+            session_id=f"cron-sess-a{run}",
+            request_id=f"run-a{run}",
+            run_id=f"run-a{run}",
+            job_id="job-a",
+            job_name="甲",
+        )
+    await _record(
+        user_id="u1",
+        source="cron_run",
+        result="completed",
+        title="定时任务「乙」已完成",
+        session_id="cron-sess-b1",
+        request_id="run-b1",
+        run_id="run-b1",
+        job_id="job-b",
+        job_name="乙",
+    )
+    await _record(
+        user_id="u1",
+        source="session_turn",
+        result="completed",
+        title="会话任务已完成",
+        session_id="sess-1",
+        request_id="req-1",
+    )
+    removed = await notification_store.delete_notifications_for_job(job_id="job-a")
+    assert removed == 3
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    titles = {item["title"] for item in out["items"]}
+    assert titles == {"定时任务「乙」已完成", "会话任务已完成"}
+    # 重复清理幂等。
+    again = await notification_store.delete_notifications_for_job(job_id="job-a")
+    assert again == 0
+    # 空 job_id 直接返回。
+    assert await notification_store.delete_notifications_for_job(job_id="") == 0
+
+
+@pytest.mark.asyncio
 async def test_cleanup_removes_expired_rows(memory_store) -> None:
     backend = memory_store
     old = datetime.now(dt_timezone.utc) - timedelta(days=30)

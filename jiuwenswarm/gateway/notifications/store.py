@@ -331,6 +331,41 @@ async def delete_notifications(
     return removed
 
 
+# 任务删除联动的清理趟数上限（每趟 _CLEANUP_SCAN_LIMIT 行，防病态量级）。
+_JOB_CLEANUP_MAX_PASSES = 20
+
+
+async def delete_notifications_for_job(*, job_id: str) -> int:
+    """删除某定时任务的全部通知（任务删除时联动清理）。返回删除条数。
+
+    分页扫描逐行删除（协议 delete 按主键单行）；保留期约束总量，正常
+    一两趟清完。调用方应放后台任务执行，不阻塞任务删除返回。
+    """
+    jid = str(job_id or "").strip()
+    if not jid:
+        return 0
+    removed = 0
+    try:
+        store = await _get_store()
+        for _ in range(_JOB_CLEANUP_MAX_PASSES):
+            rows = await store.list(
+                _TABLE,
+                filters={"source": "cron_run", "job_id": jid},
+                order_by="id DESC",
+                limit=_CLEANUP_SCAN_LIMIT,
+            )
+            if not rows:
+                break
+            for row in rows:
+                await store.delete(_TABLE, {"nid": row.get("nid")})
+            removed += len(rows)
+            if len(rows) < _CLEANUP_SCAN_LIMIT:
+                break
+    except Exception:  # noqa: BLE001
+        logger.warning("[Notify] delete for job failed job=%s", jid, exc_info=True)
+    return removed
+
+
 async def cleanup_expired() -> int:
     """删除超过保留期的通知（节流由写入方触发）。返回删除条数。"""
     cutoff = _utc_now() - timedelta(days=_retention_days())
