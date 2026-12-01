@@ -270,10 +270,12 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     .reverse()
     .filter((version) => version !== uninstallTarget
       && versionStates.some((state) => state.version === version && state.status !== 'failed'));
-  // 已安装但没有任何生效实例（剩余副本处于 standby）时标记未生效，开关显示为关闭。
-  const notEffective = !isBundle && detail.installed && !detail.active
+  // 已安装但没有生效实例（被禁用，或切换版本后剩余的 standby 副本）时标记未生效。
+  const standbyOnly = !isBundle && detail.installed && !detail.active
     && versionStates.some((state) => state.status === 'standby');
-  const effectiveEnabled = isBundle ? detail.enabled : (notEffective ? false : detail.enabled);
+  const notEffective = detail.installed && !detail.active && (standbyOnly || !detail.enabled);
+  // standby 副本的台账可能仍记为启用，但它确实没有生效，开关显示为关闭。
+  const effectiveEnabled = isBundle ? detail.enabled : (standbyOnly ? false : detail.enabled);
   // 卸载弹窗按钮取决于本地实际安装的版本数：Hub 上架多个版本但工作区只装一个时仍走单版本确认。
   const installedVersionCount = versionStates.length > 0
     ? new Set(versionStates.map((state) => state.version)).size
@@ -506,7 +508,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                     : t('connectorMarket.systemPlugin.install')}
                 </button>
               )}
-              {installedVersion && (
+              {installedVersion && !notEffective && (
                 <span className="detail-action detail-action--installed" data-testid="connector-market-system-plugin-detail-installed">
                   {t('connectorMarket.systemPlugin.installedVersion', { version: installedVersion })}
                 </span>
