@@ -2629,7 +2629,7 @@
       "configured": "已配置模型",
       "free": "限时免费模型",
       "getFreeModels": "获取限时免费模型",
-      "addModel": "添加自定义模型/模型组",
+      "addModel": "添加自定义模型",
       "errors": {
         "CONVERSATION_BUSY": "会话正在运行，请结束当前操作后切换模型",
         "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
