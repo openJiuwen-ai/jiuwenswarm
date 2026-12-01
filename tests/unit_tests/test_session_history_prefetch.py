@@ -367,7 +367,10 @@ async def test_full_read_pool_skips_prefetch_and_queues_the_real_adapter_restore
                 stored.sid, history_before_request_id="current",
             ))
             try:
-                async with asyncio.timeout(3):
+                # This checks admission ordering, not cold-import latency. A
+                # loaded xdist worker may spend several seconds initializing
+                # the lazily loaded adapter modules before it reaches acquire.
+                async with asyncio.timeout(10):
                     while not budget._waiters:
                         await asyncio.sleep(0.01)
             except BaseException:
