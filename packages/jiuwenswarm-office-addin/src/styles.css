@@ -244,12 +244,12 @@ code {
 
 /* The agent works and nothing on screen moves yet. */
 .thinking { display: flex; align-items: center; gap: 5px; align-self: flex-start; padding: 8px 0; }
-.thinking span {
+.thinking > span {
   width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-tertiary);
   animation: pulse 1.2s ease-in-out infinite;
 }
-.thinking span:nth-child(2) { animation-delay: .2s; }
-.thinking span:nth-child(3) { animation-delay: .4s; }
+.thinking > span:nth-child(2) { animation-delay: .2s; }
+.thinking > span:nth-child(3) { animation-delay: .4s; }
 .thinking-hint { margin: 0 0 0 4px; color: var(--color-text-tertiary); font-size: var(--text-meta); }
 
 /* Tool activity: one timeline per run of steps. */
@@ -531,6 +531,6 @@ button.step-head:hover .step-title { text-decoration: underline; text-underline-
   .menu-item[aria-current="true"], .choice:has(input:checked) { outline: 2px solid Highlight; }
   .step-node { background: Canvas; }
   .edit-diff del, .edit-diff ins { background: Canvas; color: CanvasText; }
-  .is-streaming .reply > :last-child::after, .thinking span { background: CanvasText; }
+  .is-streaming .reply > :last-child::after, .thinking > span { background: CanvasText; }
   .icon-button:disabled, .send-button:disabled, .button:disabled { color: GrayText; opacity: 1; }
 }

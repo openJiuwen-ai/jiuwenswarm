@@ -30,17 +30,29 @@ function presentation(name: string, copyOf?: WpsObject): WpsObject {
     CustomDocumentProperties: Object.assign(collection(properties), { Add: add }) };
 }
 
-/** WPS with ``docs`` open and ``app``'s shell loaded; ``click`` presses the ribbon button on a document. */
+/**
+ * WPS with ``docs`` open and ``app``'s shell loaded; ``click`` presses the ribbon button on a document, ``activate``
+ * switches to its tab.
+ */
 function wps(app: App, ...docs: WpsObject[]) {
   const [, open, active] = APPS[app];
-  const panes: { ID: string; url: string; Visible: boolean; Width?: number }[] = [];
+  const panes: { ID: string; url: string; Visible: boolean; Width?: number; window: string }[] = [];
   const storage = new Map<string, string>();
+  const listeners = new Map<string, () => void>();
+  /** The WPS window each document's tab is in; all start in the first. */
+  const windowOf = new Map<WpsObject, string>();
+  const activeWindow = () => windowOf.get(application[active] as WpsObject) ?? 'window-1';
   const application: WpsObject = {
+    ApiEvent: { AddApiEventListener: (event: string, listener: () => void) => listeners.set(event, listener) },
+    get ActiveMainWindow() {
+      return { GetTaskPanes: () => panes.filter(pane => pane.window === activeWindow()).map(pane => pane.ID) };
+    },
     [open]: collection(docs),
     PluginStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => {
       storage.set(key, value);
     } },
-    CreateTaskPane: (url: string) => panes[panes.push({ ID: `pane-${panes.length}`, url, Visible: false }) - 1],
+    CreateTaskPane: (url: string) => panes[panes.push({
+      ID: `pane-${panes.length}`, url, Visible: false, window: activeWindow() }) - 1],
     GetTaskPane: (id: string) => panes.find(pane => pane.ID === id),
   };
   const window: Record<string, (...args: unknown[]) => unknown> = {};
@@ -49,9 +61,17 @@ function wps(app: App, ...docs: WpsObject[]) {
     .map(file => readFileSync(new URL(`../public/wps/${file}`, import.meta.url), 'utf8')).join('\n');
   new Function('Application', 'window', 'location', 'devicePixelRatio', 'alert', shell)(
     application, window, new URL(`../${app}/index.html`, SHELL_URL), 2, (message: string) => alerts.push(message));
+  window.OnAddinLoad({});
   return { application, panes, alerts, window, open: (doc: WpsObject) => docs.push(doc), click(doc: WpsObject) {
     application[active] = doc;
     window.OnAction({ Id: 'WorkSwarm.ShowTaskPane' });
+  }, activate(doc: WpsObject) {
+    application[active] = doc;
+    listeners.get('WindowActivate')?.();
+  }, moveToNewWindow(doc: WpsObject, window: string) {
+    windowOf.set(doc, window);
+    application[active] = doc;
+    listeners.get('WindowActivate')?.();
   } };
 }
 
@@ -71,6 +91,69 @@ describe('the WPS shell', () => {
     const [planPane, budgetPane] = urls.map(url => url.searchParams.get('doc') as DocumentId);
     expect(documentWithId(host.application, surface, planPane)).toBe(plan);
     expect(documentWithId(host.application, surface, budgetPane)).toBe(budget);
+  });
+
+  it.each(Object.keys(APPS) as App[])('shows the pane of the document whose tab the user switches to in %s, while '
+    + 'a pane shows', app => {
+    const [plan, budget, notes] = [presentation('Plan'), presentation('Budget'), presentation('Notes')];
+    const host = wps(app, plan, budget, notes);
+    host.activate(budget);
+    expect(host.panes).toEqual([]);
+
+    host.click(plan);
+    host.activate(budget);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([false]);
+    host.activate(plan);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([true]);
+    host.activate(budget);
+    host.click(budget);
+    const [planPane, budgetPane] = host.panes.map(pane => new URL(pane.url).searchParams.get('doc') as DocumentId);
+    const [surface] = APPS[app];
+    expect([planPane, budgetPane].map(id => documentWithId(host.application, surface, id))).toEqual([plan, budget]);
+    host.activate(plan);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([true, false]);
+    host.activate(budget);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([false, true]);
+
+    host.activate(notes);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([false, false]);
+    expect(notes.CustomDocumentProperties.Count).toBe(0);
+
+    host.activate(plan);
+    host.click(plan);
+    host.activate(budget);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([false, false]);
+  });
+
+  it.each(Object.keys(APPS) as App[])('opens a pane in the window a document\'s tab was moved to in %s, and leaves '
+    + 'the panes of the other window alone', app => {
+    const [plan, budget] = [presentation('Plan'), presentation('Budget')];
+    const host = wps(app, plan, budget);
+    host.click(plan);
+    host.click(budget);
+    host.moveToNewWindow(budget, 'window-2');
+    host.click(budget);
+
+    const shown = host.panes.filter(pane => pane.Visible);
+    expect(shown.map(pane => pane.window)).toEqual(['window-1', 'window-2']);
+    expect(new URL(shown[1].url).searchParams.get('doc')).toBe(new URL(host.panes[1].url).searchParams.get('doc'));
+    host.activate(plan);
+    expect(host.panes.filter(pane => pane.Visible).map(pane => pane.ID)).toEqual(['pane-0', 'pane-2']);
+  });
+
+  it.each(Object.keys(APPS) as App[])('hides the pane on a switch to a document in protected view in %s, and opens '
+    + 'panes beside it', app => {
+    const [plan, budget] = [presentation('Plan'), presentation('Budget')];
+    const download: WpsObject = { Name: 'Download', FullName: '/downloads/Download',
+      get CustomDocumentProperties(): never { throw new Error('protected view'); } };
+    const host = wps(app, plan, download, budget);
+    host.click(plan);
+    host.activate(download);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([false]);
+
+    host.click(budget);
+    expect(host.alerts).toEqual([]);
+    expect(host.panes.map(pane => pane.Visible)).toEqual([false, true]);
   });
 
   it('gives a copy opened beside its presentation a GUID of its own; a pane refuses a GUID two decks share', () => {
