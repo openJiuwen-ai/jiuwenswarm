@@ -8,6 +8,9 @@ modules:
   - jiuwenswarm/agents/harness/common/prompt
   - jiuwenswarm/agents/harness/common/rails
   - jiuwenswarm/server/runtime/agent_adapter
+  - jiuwenswarm/common/config_panel
+  - jiuwenswarm/server/runtime/gateway_adapter
+  - scripts
 files:
   - jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py
   - jiuwenswarm/agents/harness/common/rails/multimodal_image_rail.py
@@ -18,6 +21,11 @@ files:
   - tests/unit_tests/agentserver/test_evolve_command_edges.py
   - tests/unit_tests/agentserver/test_control_input_execution.py
   - tests/unit_tests/agentserver/test_runtime_prompt_model_identity.py
+  - jiuwenswarm/common/config_panel/model_resource_handlers.py
+  - jiuwenswarm/common/config_panel/models_handlers.py
+  - jiuwenswarm/server/runtime/gateway_adapter/config_adapter.py
+  - scripts/check_layering.py
+  - tests/unit_tests/test_model_resource_fixes.py
 designs: []
 design_note: 恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。
 ---
@@ -121,3 +129,13 @@ Windows、Python 3.12，分别固定候选基线及依赖：
 收尾整合到 develop `5dea077c97723fc39fed37dc483f2dca5e07c36c`、release `7bfe782a31daffc9f80d0d2c7bb22e38be5c059f`。Office 历史分页改动在两个分支分别加测 33 项通过。develop 后续模型选择改动涉及 ModelFactory 实际调用方，已重新运行同一 410 项主回归、追加 81 项模型选择/分派检查，并在最终调用方代码上再次运行真实 Gateway/Front/Worker/Qwen 验收；81 项中 15 项为重复复验。按用例去重后最终为 **develop 973 passed / 7 skipped、release 884 passed / 7 skipped，均 0 failed**。
 
 develop 最后一次真实验收主模型入图数为 `[1, 1, 1, 1]`，release 保持 `[1, 1, 1]`；首次请求均有同一原 PNG，最终同时识别图片独有编码和 PDF 正文，正常收流结束。首次模型请求的文本不含独有编码，也不含与图片矛盾的“本轮没有附带画面”提示；工具仍没有另行寻找或读取 PNG。记录同时包含最终 ModelFactory 源码指纹，实际验收数据与最终候选运行代码再次核对一致，服务退出后的进程、端口及 IPC 均已释放。此次之后仅同步验收记录与 PR 信息，不再改变运行逻辑；新 HEAD 的 CI 结果仍独立确认。
+
+## 2026-12-01 新 HEAD 分层 UT 修复
+
+附件 `99fd8057-2e6e-49a2-b3ab-ed378b0272f6.zip` 的流水线对应 develop PR !11352：source `de6382f4cd22b169362853b82d3af28dc16355fa`、target `748ad715499c5038958c2abf84b88e9fddfed3dc`、CI 合并提交 `b97df6aa5f3825b2a8be046676d139e58e1519d1`。实际结果为 **1 failed / 31428 passed / 282 skipped**，另有 30 个 subtest 通过。唯一失败是 `test_root_regressions.py::test_no_new_layering_violations`；不是图片 SDK 回归失败。
+
+根因是已集成上游 `5dea077c9` 的企业模型选择校验从 common 直接引用 enterprise。将企业生效配置解析与版本判定移回 AgentServer 的 ConfigAdapter，通过当前请求的注册参数注入异步校验函数；common 保留通用选择校验、计划任务限制和落盘职责。企业模板选择继续使用与对话一致的有效 catalog，未知模型与缺失有效配置均在落盘前拒绝，原请求对象传入企业配置解析。个人版与没有宿主回调的共享入口保持本地 catalog 校验。未增加进程全局注册表或放宽分层白名单。
+
+同时移除 `common.schema.message -> enterprise.edition` 已消除依赖的旧白名单；该条在日志中属于清理提示，并非本次新增违规。0.2.10 没有上述企业校验反向依赖，修复前该 UT 已通过，本分支只同步白名单清理和验证记录。
+
+本地 Windows / Python 3.12、分支锁定依赖与隔离数据目录：develop 失败 UT 先复现相同两条新增违规；修复后包含该 UT、模型资源/空配置和原生图片 SDK 的主回归 **222 passed**，配置面板注册链、企业模型、模型选择存储及 Gateway 共享消费方 **443 passed**（两组有重叠，不相加）。新增四个用例通过真实 ConfigAdapter 注册链分别覆盖个人版、合法企业模板、企业环境误选本地模型、有效配置缺失，并核对校验发生在持久化之前和原请求身份。0.2.10 同类定向回归 **110 passed**。原生图片快照和 Rail 运行代码没有变化；本轮没有重新调用真实外部模型。新提交的远端全量 CI 仍独立确认。
