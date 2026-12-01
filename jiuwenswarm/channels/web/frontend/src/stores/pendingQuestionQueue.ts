@@ -140,3 +140,22 @@ export function bindPendingPermissionCard(
   delete answer.card_id;
   return [{ ...answer, card_id: cardId }];
 }
+
+const SWARMFLOW_HUMAN_SOURCE = 'swarmflow_human';
+
+/**
+ * Detect the raw Team code returned when a swarmflow human reply arrives after
+ * the session's team runtime is gone. `handle_swarmflow_reply` is the only
+ * path that forwards an untranslated interact reason, so `not_active` here
+ * always means the card being answered is dead.
+ */
+export function isStaleSwarmflowHumanReply(payload: { error?: unknown }): boolean {
+  return payload.error === 'not_active';
+}
+
+/** Swarmflow human prompts that a stale reply invalidates for the session. */
+export function swarmflowHumanQuestions(
+  queue: readonly AskUserQuestionPayload[],
+): AskUserQuestionPayload[] {
+  return queue.filter((item) => item.source === SWARMFLOW_HUMAN_SOURCE);
+}
