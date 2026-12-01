@@ -19940,11 +19940,18 @@ class JiuWenSwarmDeepAdapter:
             corr,
             None if ok else (reason or "failed"),
         )
+        # The receipt names the question this answer retires so the Runtime and
+        # the history writer can settle it: this route bypasses control delivery.
+        payload = (
+            {"ok": True, "interaction_id": target}
+            if ok
+            else {"ok": False, "error": reason or "failed"}
+        )
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=bool(ok),
-            payload={"ok": True} if ok else {"ok": False, "error": reason or "failed"},
+            payload=payload,
             metadata=request.metadata,
         )
 
