@@ -379,3 +379,56 @@ def test_partial_failure_append_is_rolled_back_and_retry_keeps_history(sessions,
     )
     assert records(sessions)[-1] == result
     assert len(records(sessions)) == 2
+
+
+def test_stale_worker_snapshot_cannot_erase_or_resurrect_front_failure_summary(sessions):
+    stale = metadata.get_session_metadata("failed-session", cache_bust=True).copy()
+    failure = {"request_id": "turn", "error": "worker closed", "code": "WORKER_CLOSED", "timestamp": 101.0}
+    metadata.record_session_turn_error("failed-session", failure)
+    stale["message_count"] = 2
+    metadata._write_metadata_sync("failed-session", stale)
+    saved = metadata.get_session_metadata("failed-session", cache_bust=True)
+    assert saved["last_turn_error"] == failure
+    assert saved["message_count"] == 2
+    # A later explicit clear must also survive an older Worker snapshot.
+    metadata.patch_session_metadata("failed-session", {"last_turn_error": None})
+    metadata._write_metadata_sync("failed-session", saved)
+    assert metadata.get_session_metadata("failed-session", cache_bust=True)["last_turn_error"] is None
+
+
+def test_failure_projection_keeps_lock_order_when_project_binding_changes(sessions, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    path = sessions / "failed-session/metadata.json"
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["project_id"] = "old-project"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    original_read, original_lock = lc.raw_metadata, lc.resource_lock
+    reads = 0
+    held = []
+
+    def rebind_after_initial_read(session_id):
+        nonlocal reads
+        value = original_read(session_id)
+        reads += 1
+        if reads == 1:
+            path.write_text(json.dumps({**value, "project_id": "new-project"}), encoding="utf-8")
+        return value
+
+    @contextmanager
+    def ordered_lock(kind, resource_id, **kwargs):
+        if kind == "project" and (kind, resource_id) not in held:
+            assert not any(key[0] == "session" for key in held), "project lock acquired while session is held"
+        with original_lock(kind, resource_id, **kwargs):
+            held.append((kind, resource_id))
+            try:
+                yield
+            finally:
+                held.pop()
+
+    monkeypatch.setattr(lc, "raw_metadata", rebind_after_initial_read)
+    monkeypatch.setattr(lc, "resource_lock", ordered_lock)
+    metadata.record_session_turn_error("failed-session", {"error": "worker closed", "timestamp": 101.0})
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["project_id"] == "new-project"
+    assert saved["last_turn_error"]["error"] == "worker closed"
