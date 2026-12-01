@@ -6,9 +6,9 @@
  */
 
 import type { ReplayCurrentActivity, ReplayFrame } from './replayFrame';
-import type { ReplayLane, ReplayTimeline } from './replayTimeline';
+import type { ReplayInteractionKind, ReplayLane, ReplayTimeline } from './replayTimeline';
 
-export type ReplayMilestoneKind = 'spawn' | 'task' | 'error' | 'parallel';
+export type ReplayMilestoneKind = 'spawn' | 'task' | 'error' | 'parallel' | 'interaction' | 'review' | 'review_reject';
 
 export interface ReplayMilestone {
   id: string;
@@ -64,6 +64,34 @@ export function deriveReplayMilestones(timeline: ReplayTimeline): ReplayMileston
           subject: task.taskId,
         });
       }
+    }
+  }
+
+  const labelById = new Map<string, string>();
+  for (const lane of timeline.lanes) labelById.set(lane.subjectId, lane.label);
+
+  // Add key inter-agent milestones (review passes/rejections, handoffs, and peer messages).
+  const leaderId = timeline.lanes.find(lane => lane.kind === 'team_leader' || lane.kind === 'main_agent')?.subjectId ?? null;
+  for (const interaction of timeline.interactions ?? []) {
+    const fromLabel = labelById.get(interaction.fromSubjectId) ?? interaction.fromSubjectId;
+    const toLabel = labelById.get(interaction.toSubjectId) ?? interaction.toSubjectId;
+    if (interaction.kind === 'review_reject' || interaction.kind === 'review_pass') {
+      raw.push({
+        id: `review:${interaction.id}`,
+        timeMs: Math.min(interaction.timeMs, timeline.totalMs),
+        kind: interaction.kind === 'review_reject' ? 'review_reject' : 'review',
+        subject: `${fromLabel} → ${toLabel}`,
+      });
+    } else if (
+      interaction.kind === 'handoff' ||
+      (interaction.kind === 'message' && interaction.fromSubjectId !== leaderId && interaction.toSubjectId !== leaderId)
+    ) {
+      raw.push({
+        id: `interaction:${interaction.id}`,
+        timeMs: Math.min(interaction.timeMs, timeline.totalMs),
+        kind: 'interaction',
+        subject: `${fromLabel} → ${toLabel}`,
+      });
     }
   }
 
@@ -191,9 +219,11 @@ export function activityProgress(current: ReplayCurrentActivity | null, playhead
 }
 
 export interface ReplayNarrativeSummary {
-  kind: 'idle' | 'parallel' | 'tool' | 'thinking' | 'completed' | 'error';
+  kind: 'idle' | 'parallel' | 'tool' | 'thinking' | 'completed' | 'error' | 'interaction';
   activeCount: number;
   primaryLabel?: string;
+  secondaryLabel?: string;
+  interactionKind?: ReplayInteractionKind;
   toolName?: string;
   errorCount: number;
 }
@@ -203,6 +233,30 @@ export function summarizeReplayFrame(frame: ReplayFrame): ReplayNarrativeSummary
   const running = frame.lanes.filter(lane => lane.state === 'running');
   const errored = frame.lanes.filter(lane => lane.state === 'error');
   const activeTool = running.find(lane => lane.current?.kind === 'tool');
+
+  // Prioritize active inter-agent review decisions or peer messages right when they fire.
+  const activeInt = frame.activeInteraction;
+  if (activeInt !== null) {
+    const labelById = new Map(frame.lanes.map(lane => [lane.subjectId, lane.label]));
+    const fromLabel = labelById.get(activeInt.fromSubjectId) ?? activeInt.fromSubjectId;
+    const toLabel = labelById.get(activeInt.toSubjectId) ?? activeInt.toSubjectId;
+    const freshPulse = frame.playheadMs - activeInt.timeMs < 2400;
+    if (
+      activeInt.kind === 'review_reject' ||
+      activeInt.kind === 'review_pass' ||
+      activeInt.kind === 'handoff' ||
+      (freshPulse && (activeInt.kind === 'message' || activeInt.kind === 'broadcast'))
+    ) {
+      return {
+        kind: 'interaction',
+        activeCount: running.length,
+        primaryLabel: fromLabel,
+        secondaryLabel: toLabel,
+        interactionKind: activeInt.kind,
+        errorCount: errored.length,
+      };
+    }
+  }
 
   if (running.length >= 2) {
     return {

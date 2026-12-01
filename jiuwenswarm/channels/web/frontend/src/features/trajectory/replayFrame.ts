@@ -10,6 +10,8 @@ import type {
   ReplayActivity,
   ReplayActivityKind,
   ReplayActivityStatus,
+  ReplayInteraction,
+  ReplayInteractionKind,
   ReplayLane,
   ReplayTaskStatus,
   ReplayTaskTrack,
@@ -21,6 +23,8 @@ export type ReplayLaneState = 'idle' | 'running' | 'completed' | 'error';
 export const REPLAY_FEED_LIMIT = 12;
 /** Window after creation or handoff during which the topology node shows an arrival pulse. */
 export const REPLAY_PULSE_WINDOW_MS = 2500;
+/** Window after a peer message or review event during which the directed arc pulses vividly. */
+export const REPLAY_INTERACTION_PULSE_MS = 4500;
 
 export interface ReplayCurrentActivity {
   /** Identity only; the host may use it to look up an opt-in excerpt. */
@@ -75,12 +79,31 @@ export interface ReplayFeedItem {
   endMs: number | null;
 }
 
+export interface ReplayInteractionEdgeFrame {
+  fromSubjectId: string;
+  toSubjectId: string;
+  /** Number of interactions along this directed pair up to `playheadMs`. */
+  count: number;
+  latestKind: ReplayInteractionKind;
+  latestTimeMs: number;
+  latestTaskId?: string;
+  latestRecordId?: string;
+  /** True when at least one non-broadcast direct interaction (DM/handoff/review) occurred on this pair. */
+  hasDirectInteraction: boolean;
+  /** True while this edge is actively pulsing at `playheadMs`. */
+  active: boolean;
+}
+
 export interface ReplayFrame {
   playheadMs: number;
   totalMs: number;
   lanes: ReplayLaneFrame[];
   /** Task board states as of the playhead (only tasks already created at `playheadMs`). */
   tasks: ReplayTaskFrame[];
+  /** Aggregated directed inter-agent edges observed at or before the playhead. */
+  interactions: ReplayInteractionEdgeFrame[];
+  /** Most recent pulsing interaction at `playheadMs`, used by the live narrative headline. */
+  activeInteraction: ReplayInteraction | null;
   /** Most recently started activities across lanes, newest first. Names and categories only. */
   feed: ReplayFeedItem[];
   totalTokens: number;
@@ -266,6 +289,101 @@ function deriveTasks(tracks: readonly ReplayTaskTrack[], playheadMs: number): Re
   return result;
 }
 
+const INTERACTION_PRIORITY: Record<ReplayInteractionKind, number> = {
+  review_reject: 5,
+  review_pass: 4,
+  handoff: 3,
+  message: 2,
+  broadcast: 1,
+};
+
+const REPLAY_NARRATIVE_FRESH_MS = 2400;
+
+function isNarrativeEligible(item: ReplayInteraction, playheadMs: number): boolean {
+  if (item.kind === 'review_reject' || item.kind === 'review_pass' || item.kind === 'handoff') return true;
+  return playheadMs - item.timeMs < REPLAY_NARRATIVE_FRESH_MS;
+}
+
+function outranksActiveInteraction(
+  candidate: ReplayInteraction,
+  current: ReplayInteraction | null,
+  playheadMs: number,
+): boolean {
+  if (current === null) return true;
+  const candEligible = isNarrativeEligible(candidate, playheadMs);
+  const curEligible = isNarrativeEligible(current, playheadMs);
+  if (candEligible !== curEligible) return candEligible;
+  const candPrio = INTERACTION_PRIORITY[candidate.kind];
+  const curPrio = INTERACTION_PRIORITY[current.kind];
+  if (candPrio !== curPrio) return candPrio > curPrio;
+  return candidate.timeMs >= current.timeMs;
+}
+
+function deriveInteractions(
+  all: readonly ReplayInteraction[],
+  playheadMs: number,
+): { edges: ReplayInteractionEdgeFrame[]; activeInteraction: ReplayInteraction | null } {
+  if (all.length === 0) return { edges: [], activeInteraction: null };
+  const byPair = new Map<string, ReplayInteractionEdgeFrame>();
+  const activePrioByPair = new Map<string, number>();
+  let activeInteraction: ReplayInteraction | null = null;
+
+  for (const item of all) {
+    if (item.timeMs > playheadMs) break;
+    const endWindow = item.endMs !== null
+      ? Math.max(item.endMs, item.timeMs + REPLAY_INTERACTION_PULSE_MS)
+      : item.timeMs + REPLAY_INTERACTION_PULSE_MS;
+    const isActive = playheadMs >= item.timeMs && playheadMs < endWindow;
+    if (isActive && outranksActiveInteraction(item, activeInteraction, playheadMs)) {
+      activeInteraction = item;
+    }
+
+    const key = `${item.fromSubjectId}\u0000${item.toSubjectId}`;
+    const existing = byPair.get(key);
+    const isDirect = item.kind !== 'broadcast';
+    const itemPrio = INTERACTION_PRIORITY[item.kind];
+    const prevActivePrio = activePrioByPair.get(key) ?? 0;
+
+    if (existing === undefined) {
+      byPair.set(key, {
+        fromSubjectId: item.fromSubjectId,
+        toSubjectId: item.toSubjectId,
+        count: 1,
+        latestKind: item.kind,
+        latestTimeMs: item.timeMs,
+        ...(item.taskId === undefined ? {} : { latestTaskId: item.taskId }),
+        ...(item.recordId === undefined ? {} : { latestRecordId: item.recordId }),
+        hasDirectInteraction: isDirect,
+        active: isActive,
+      });
+      if (isActive) activePrioByPair.set(key, itemPrio);
+    } else {
+      existing.count += 1;
+      if (isDirect) existing.hasDirectInteraction = true;
+      if (isActive) {
+        existing.active = true;
+        if (itemPrio >= prevActivePrio) activePrioByPair.set(key, itemPrio);
+      }
+      // Preserve higher-signal direct/review edges: an expired direct interaction never clobbers a
+      // still-active span on the same pair, a fan-out broadcast never overrides a still-active
+      // higher-priority interaction, and consecutive active broadcasts advance latestTimeMs/recordId.
+      const shouldReplaceLatest = isDirect
+        ? (isActive || !existing.active)
+        : !existing.hasDirectInteraction || (isActive && prevActivePrio <= itemPrio);
+      if (shouldReplaceLatest) {
+        existing.latestKind = item.kind;
+        existing.latestTimeMs = item.timeMs;
+        if (item.taskId !== undefined) existing.latestTaskId = item.taskId;
+        else delete existing.latestTaskId;
+        if (item.recordId !== undefined) existing.latestRecordId = item.recordId;
+        else delete existing.latestRecordId;
+      }
+    }
+  }
+
+  return { edges: Array.from(byPair.values()), activeInteraction };
+}
+
 /** Derive what every lane is doing at `playheadMs`. An empty timeline gives an empty frame. */
 export function deriveReplayFrame(timeline: ReplayTimeline, playheadMs: number): ReplayFrame {
   const at = clampPlayhead(playheadMs, timeline.totalMs);
@@ -333,11 +451,14 @@ export function deriveReplayFrame(timeline: ReplayTimeline, playheadMs: number):
     return left.recordId < right.recordId ? -1 : left.recordId > right.recordId ? 1 : 0;
   });
 
+  const { edges: interactions, activeInteraction } = deriveInteractions(timeline.interactions ?? [], at);
   return {
     playheadMs: at,
     totalMs: timeline.totalMs,
     lanes,
     tasks: deriveTasks(timeline.tasks ?? [], at),
+    interactions,
+    activeInteraction,
     feed: feed.slice(0, REPLAY_FEED_LIMIT),
     totalTokens,
     tokensKnown,

@@ -1,9 +1,12 @@
 /**
  * Modern Apple / Claude editorial Graph renderer for the Swarm Replay Stage.
  *
- * Renders an architectural left-to-right orchestrator-to-specialists topology over a subtle
- * light dot-grid canvas with smooth Bézier connectors, bento member cards, embedded mini
- * timelines, and a synchronized bottom scrubber. Styled strictly with host `--color-*` tokens.
+ * Adapts automatically between two clean architectural topologies on a light dot-grid canvas:
+ *  - Orchestrator Hub (left-to-right Leader -> Specialists) for hub-and-spoke fan-outs.
+ *  - Peer Mesh (orbital ring / diamond / 2x2 grid with open central atrium) when direct
+ *    peer-to-peer messages, task-dependency handoffs, or verify_task review loops are present.
+ *
+ * Styled strictly with host `--color-*` / `--effect-*` semantic tokens (Chrome 107 baseline).
  */
 
 import {
@@ -16,9 +19,14 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Clock, Layers } from 'lucide-react';
+import { Clock, GitBranch, Layers, Share2 } from 'lucide-react';
 import { replayDetailText } from './replayDetail';
-import { deriveReplayFrame, type ReplayLaneFrame, type ReplayTaskFrame } from './replayFrame';
+import {
+  deriveReplayFrame,
+  type ReplayInteractionEdgeFrame,
+  type ReplayLaneFrame,
+  type ReplayTaskFrame,
+} from './replayFrame';
 import { skippableIdleGaps } from './replayClock';
 import {
   activityProgress,
@@ -27,20 +35,38 @@ import {
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph } from './replayIcons';
 import type { ReplayStageRendererProps } from './ReplaySwimlaneTheater';
-import type { ReplayLane } from './replayTimeline';
+import type { ReplayInteractionKind, ReplayLane } from './replayTimeline';
+
+const INTERACTION_ARROW_KINDS: readonly ReplayInteractionKind[] = [
+  'message',
+  'broadcast',
+  'handoff',
+  'review_pass',
+  'review_reject',
+];
 import { formatTokenCount } from './trajectory/record';
 import css from './ReplayStage.module.css';
 
-interface MeasuredEdge {
-  subjectId: string;
+interface NodeBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+}
+
+interface CurvedGeometry {
   x1: number;
   y1: number;
   x2: number;
   y2: number;
-  mx: number;
-  my: number;
+  lx: number;
+  ly: number;
   d: string;
 }
+
+type GraphTopologyMode = 'hub' | 'mesh';
 
 const SCRUBBER_TICKS = 6;
 
@@ -60,14 +86,156 @@ function formatDurationShort(ms: number): string {
   return `${Math.floor(totalSec / 60)}m${totalSec % 60}s`;
 }
 
-function edgesEqual(left: readonly MeasuredEdge[], right: readonly MeasuredEdge[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    const a = left[index] as MeasuredEdge;
-    const b = right[index] as MeasuredEdge;
-    if (a.subjectId !== b.subjectId || a.d !== b.d) return false;
+function boxesEqual(left: ReadonlyMap<string, NodeBox>, right: ReadonlyMap<string, NodeBox>): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, a] of left) {
+    const b = right.get(key);
+    if (
+      b === undefined ||
+      a.left !== b.left ||
+      a.top !== b.top ||
+      a.right !== b.right ||
+      a.bottom !== b.bottom
+    ) {
+      return false;
+    }
   }
   return true;
+}
+
+/** Intersect the ray from `box` center toward `(tx, ty)` with the rectangle border. */
+function borderPort(box: NodeBox, tx: number, ty: number, inset = 0): { x: number; y: number } {
+  const dx = tx - box.cx;
+  const dy = ty - box.cy;
+  const hw = Math.max(1, (box.right - box.left) / 2);
+  const hh = Math.max(1, (box.bottom - box.top) / 2);
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return { x: box.cx, y: box.cy };
+  const scaleX = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Number.POSITIVE_INFINITY;
+  const scaleY = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Number.POSITIVE_INFINITY;
+  const t = Math.min(scaleX, scaleY);
+  let px = box.cx + dx * t;
+  let py = box.cy + dy * t;
+  if (inset > 0) {
+    const len = Math.hypot(dx, dy);
+    if (len > inset) {
+      px += (dx / len) * inset;
+      py += (dy / len) * inset;
+    }
+  }
+  return { x: px, y: py };
+}
+
+function evalQuad(
+  p1: { x: number; y: number },
+  q: { x: number; y: number },
+  p2: { x: number; y: number },
+  t: number,
+): { x: number; y: number } {
+  const u = 1 - t;
+  return {
+    x: u * u * p1.x + 2 * u * t * q.x + t * t * p2.x,
+    y: u * u * p1.y + 2 * u * t * q.y + t * t * p2.y,
+  };
+}
+
+/** Build a smooth quadratic Bézier curve with perpendicular right-hand bow so A->B and B->A never overlap. */
+function buildCurvedInteraction(fromBox: NodeBox, toBox: NodeBox, bowPx: number, pillT = 0.5): CurvedGeometry {
+  const p1 = borderPort(fromBox, toBox.cx, toBox.cy, 2);
+  const p2 = borderPort(toBox, fromBox.cx, fromBox.cy, 8);
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const nx = -dy / len;
+  const ny = dx / len;
+  const mx = (p1.x + p2.x) / 2;
+  const my = (p1.y + p2.y) / 2;
+  const qx = mx + nx * bowPx;
+  const qy = my + ny * bowPx;
+  const labelPt = evalQuad(p1, { x: qx, y: qy }, p2, pillT);
+  return {
+    x1: p1.x,
+    y1: p1.y,
+    x2: p2.x,
+    y2: p2.y,
+    lx: labelPt.x,
+    ly: labelPt.y,
+    d: `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`,
+  };
+}
+
+/** Route same-column specialist peer edges cleanly along the right gutter in Hub mode so they never cover middle cards. */
+function buildHubGutterArc(fromBox: NodeBox, toBox: NodeBox, hasReverse: boolean): CurvedGeometry {
+  const goingDown = toBox.cy >= fromBox.cy;
+  const p1 = { x: fromBox.right + 2, y: fromBox.cy + (goingDown ? 10 : -10) };
+  const p2 = { x: toBox.right + 8, y: toBox.cy + (goingDown ? -10 : 10) };
+  const span = Math.abs(p2.y - p1.y);
+  const reach = Math.min(104, Math.max(66, 46 + span * 0.14)) + (hasReverse && !goingDown ? 22 : 0);
+  const qx = Math.max(p1.x, p2.x) + reach;
+  const qy = (p1.y + p2.y) / 2;
+  // Same asymmetric t for both directions places downward pill at 36% from top and upward pill at 36% from bottom (=64% from top).
+  const pillT = hasReverse ? 0.36 : 0.5;
+  const labelPt = evalQuad(p1, { x: qx, y: qy }, p2, pillT);
+  return {
+    x1: p1.x,
+    y1: p1.y,
+    x2: p2.x,
+    y2: p2.y,
+    lx: labelPt.x,
+    ly: labelPt.y,
+    d: `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`,
+  };
+}
+
+/** Route non-adjacent same-column edges in Mesh (e.g. 6+ node 2-column ring) through the open central atrium instead of across middle cards. */
+function buildAtriumGutterArc(
+  fromBox: NodeBox,
+  toBox: NodeBox,
+  boardCenterX: number,
+  hasReverse: boolean,
+): CurvedGeometry {
+  const goingDown = toBox.cy >= fromBox.cy;
+  const onLeftHalf = fromBox.cx < boardCenterX;
+  const p1 = {
+    x: onLeftHalf ? fromBox.right + 2 : fromBox.left - 2,
+    y: fromBox.cy + (goingDown ? 10 : -10),
+  };
+  const p2 = {
+    x: onLeftHalf ? toBox.right + 8 : toBox.left - 8,
+    y: toBox.cy + (goingDown ? -10 : 10),
+  };
+  const span = Math.abs(p2.y - p1.y);
+  const reach = Math.min(82, Math.max(48, 36 + span * 0.1)) + (hasReverse && !goingDown ? 18 : 0);
+  const qx = onLeftHalf ? Math.max(p1.x, p2.x) + reach : Math.min(p1.x, p2.x) - reach;
+  const qy = (p1.y + p2.y) / 2;
+  const pillT = hasReverse ? 0.36 : 0.5;
+  const labelPt = evalQuad(p1, { x: qx, y: qy }, p2, pillT);
+  return {
+    x1: p1.x,
+    y1: p1.y,
+    x2: p2.x,
+    y2: p2.y,
+    lx: labelPt.x,
+    ly: labelPt.y,
+    d: `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`,
+  };
+}
+
+/** Smooth horizontal cubic Bézier for Hub-and-Spoke left->right connections. */
+function buildHubBackbone(leaderBox: NodeBox, memberBox: NodeBox): CurvedGeometry {
+  const x1 = leaderBox.right;
+  const y1 = leaderBox.cy;
+  const x2 = memberBox.left;
+  const y2 = memberBox.cy;
+  const dx = Math.max(36, (x2 - x1) * 0.52);
+  return {
+    x1,
+    y1,
+    x2,
+    y2,
+    lx: (x1 + x2) / 2,
+    ly: (y1 + y2) / 2,
+    d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+  };
 }
 
 export const ReplayGraphTheater = memo(function ReplayGraphTheater({
@@ -79,6 +247,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
   showDetails,
   selectedSubjectId,
   onSelectSubject,
+  onInspectInteraction,
   onSeek,
   formatClock,
   activityText,
@@ -86,14 +255,25 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
 }: ReplayStageRendererProps) {
   const dotPatternId = useId();
   const sparkGradId = useId();
+  const arrowId = useId();
   const boardRef = useRef<HTMLDivElement | null>(null);
-  const leaderRef = useRef<HTMLDivElement | null>(null);
-  const memberRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const nodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const scrubberRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
-  const [edges, setEdges] = useState<MeasuredEdge[]>([]);
+
+  const [layoutOverride, setLayoutOverride] = useState<'auto' | GraphTopologyMode>('auto');
+  const [nodeBoxes, setNodeBoxes] = useState<Map<string, NodeBox>>(() => new Map());
   const [boardSize, setBoardSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [hoverState, setHoverState] = useState<{ pct: number; ms: number } | null>(null);
+
+  const canUseMesh = timeline.lanes.length >= 3;
+  const autoLayout: GraphTopologyMode =
+    timeline.hasPeerInteractions && timeline.lanes.length >= 3 && timeline.lanes.length <= 5 ? 'mesh' : 'hub';
+  const effectiveLayout: GraphTopologyMode = !canUseMesh
+    ? 'hub'
+    : layoutOverride === 'auto'
+      ? autoLayout
+      : layoutOverride;
 
   const total = Math.max(1, timeline.totalMs);
   const progressPct = Math.min(100, Math.max(0, (frame.playheadMs / total) * 100));
@@ -119,7 +299,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
 
   // Derive structural topology IDs from `timeline.lanes` (stable across 60fps playback frames).
   const leaderSubjectId = useMemo(
-    () => (timeline.lanes.find(lane => lane.kind === 'team_leader') ?? timeline.lanes[0])?.subjectId ?? null,
+    () => (timeline.lanes.find(lane => lane.kind === 'team_leader' || lane.kind === 'main_agent') ?? timeline.lanes[0])?.subjectId ?? null,
     [timeline.lanes],
   );
   const specialistSubjectIds = useMemo(
@@ -127,6 +307,10 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
       ? []
       : timeline.lanes.filter(lane => lane.subjectId !== leaderSubjectId).map(lane => lane.subjectId)),
     [leaderSubjectId, timeline.lanes],
+  );
+  const orderedSubjectIds = useMemo(
+    () => (leaderSubjectId === null ? [] : [leaderSubjectId, ...specialistSubjectIds]),
+    [leaderSubjectId, specialistSubjectIds],
   );
 
   const laneById = useMemo(() => {
@@ -143,62 +327,152 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
     [laneById, specialistSubjectIds],
   );
 
-  // Recompute pixel-exact Bézier curves only when topology or measured geometry changes.
-  const measureEdges = useCallback(() => {
+  // Measure every node card's relative bounding box only when topology, layout, or sizes change.
+  const measureNodes = useCallback(() => {
     const board = boardRef.current;
-    const leaderEl = leaderRef.current;
-    if (board === null || leaderEl === null) {
-      setEdges(prev => (prev.length === 0 ? prev : []));
+    if (board === null) {
+      setNodeBoxes(prev => (prev.size === 0 ? prev : new Map()));
       return;
     }
     const boardRect = board.getBoundingClientRect();
     if (boardRect.width <= 0 || boardRect.height <= 0) return;
-    const nextW = Math.round(boardRect.width * 10) / 10;
-    const nextH = Math.round(boardRect.height * 10) / 10;
+    const nextW = Math.round(Math.max(boardRect.width, board.scrollWidth) * 10) / 10;
+    const nextH = Math.round(Math.max(boardRect.height, board.scrollHeight) * 10) / 10;
     setBoardSize(prev => (prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }));
 
-    const leaderRect = leaderEl.getBoundingClientRect();
-    const x1 = leaderRect.right - boardRect.left;
-    const y1 = leaderRect.top + leaderRect.height / 2 - boardRect.top;
-
-    const next: MeasuredEdge[] = [];
-    for (const subjectId of specialistSubjectIds) {
-      const el = memberRefs.current.get(subjectId);
+    const next = new Map<string, NodeBox>();
+    for (const subjectId of orderedSubjectIds) {
+      const el = nodeRefs.current.get(subjectId);
       if (el === undefined) continue;
       const rect = el.getBoundingClientRect();
-      const x2 = rect.left - boardRect.left;
-      const y2 = rect.top + rect.height / 2 - boardRect.top;
-      const dx = Math.max(36, (x2 - x1) * 0.52);
-      const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-      next.push({
-        subjectId,
-        x1,
-        y1,
-        x2,
-        y2,
-        mx: (x1 + x2) / 2,
-        my: (y1 + y2) / 2,
-        d,
+      const left = Math.round((rect.left - boardRect.left) * 10) / 10;
+      const top = Math.round((rect.top - boardRect.top) * 10) / 10;
+      const right = Math.round((rect.right - boardRect.left) * 10) / 10;
+      const bottom = Math.round((rect.bottom - boardRect.top) * 10) / 10;
+      next.set(subjectId, {
+        left,
+        top,
+        right,
+        bottom,
+        cx: (left + right) / 2,
+        cy: (top + bottom) / 2,
       });
     }
-    setEdges(prev => (edgesEqual(prev, next) ? prev : next));
-  }, [leaderSubjectId, specialistSubjectIds]);
+    setNodeBoxes(prev => (boxesEqual(prev, next) ? prev : next));
+  }, [orderedSubjectIds]);
+
+  // Reserve right gutter in Hub mode stably (timeline-level) whenever specialist-to-specialist edges exist.
+  const hasHubPeerGutter = useMemo(() => {
+    if (effectiveLayout !== 'hub' || leaderSubjectId === null) return false;
+    return (timeline.interactions ?? []).some(
+      item => item.fromSubjectId !== leaderSubjectId && item.toSubjectId !== leaderSubjectId,
+    );
+  }, [effectiveLayout, leaderSubjectId, timeline.interactions]);
 
   useLayoutEffect(() => {
-    measureEdges();
+    measureNodes();
     const board = boardRef.current;
     if (board === null || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => measureEdges());
+    const observer = new ResizeObserver(() => measureNodes());
     observer.observe(board);
-    if (leaderRef.current !== null) observer.observe(leaderRef.current);
-    for (const el of memberRefs.current.values()) observer.observe(el);
+    for (const el of nodeRefs.current.values()) observer.observe(el);
     return () => observer.disconnect();
-  }, [measureEdges, showDetails]);
+  }, [effectiveLayout, hasHubPeerGutter, measureNodes, showDetails]);
 
-  const setMemberNodeRef = useCallback((subjectId: string, node: HTMLDivElement | null) => {
-    if (node === null) memberRefs.current.delete(subjectId);
-    else memberRefs.current.set(subjectId, node);
+  const setNodeRef = useCallback((subjectId: string, node: HTMLDivElement | null) => {
+    if (node === null) nodeRefs.current.delete(subjectId);
+    else nodeRefs.current.set(subjectId, node);
   }, []);
+
+  // True geometric horizontal midpoint of laid-out node cards (resilient to container scroll/flex width differences).
+  const boxesCenterX = useMemo(() => {
+    if (nodeBoxes.size === 0) return boardSize.w / 2;
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    for (const box of nodeBoxes.values()) {
+      if (box.left < minLeft) minLeft = box.left;
+      if (box.right > maxRight) maxRight = box.right;
+    }
+    return Number.isFinite(minLeft) && Number.isFinite(maxRight) ? (minLeft + maxRight) / 2 : boardSize.w / 2;
+  }, [boardSize.w, nodeBoxes]);
+
+  // Compute structural backbone edges (Leader -> Specialists) in Hub mode or subtle in Mesh mode.
+  const backboneEdges = useMemo(() => {
+    if (leaderSubjectId === null) return [];
+    const leaderBox = nodeBoxes.get(leaderSubjectId);
+    if (leaderBox === undefined) return [];
+    const result: Array<{ subjectId: string; geom: CurvedGeometry }> = [];
+    for (const subjectId of specialistSubjectIds) {
+      const memberBox = nodeBoxes.get(subjectId);
+      if (memberBox === undefined) continue;
+      let geom: CurvedGeometry;
+      if (effectiveLayout === 'hub') {
+        geom = buildHubBackbone(leaderBox, memberBox);
+      } else if (Math.abs(leaderBox.cx - memberBox.cx) < 40 && Math.abs(leaderBox.cx - boxesCenterX) > 40) {
+        geom = buildAtriumGutterArc(leaderBox, memberBox, boxesCenterX, false);
+      } else {
+        geom = buildCurvedInteraction(leaderBox, memberBox, 0);
+      }
+      result.push({ subjectId, geom });
+    }
+    return result;
+  }, [boxesCenterX, effectiveLayout, leaderSubjectId, nodeBoxes, specialistSubjectIds]);
+
+  // Compute directed peer-to-peer / handoff / review interaction arcs from measured node boxes.
+  const interactionArcs = useMemo(() => {
+    if (frame.interactions.length === 0 || nodeBoxes.size === 0) return [];
+    const pairSet = new Set(frame.interactions.map(edge => `${edge.fromSubjectId}\u0000${edge.toSubjectId}`));
+    const allBoxes = Array.from(nodeBoxes.entries());
+    const result: Array<{ edge: ReplayInteractionEdgeFrame; geom: CurvedGeometry }> = [];
+    for (const edge of frame.interactions) {
+      const fromBox = nodeBoxes.get(edge.fromSubjectId);
+      const toBox = nodeBoxes.get(edge.toSubjectId);
+      if (fromBox === undefined || toBox === undefined) continue;
+      const hasReverse = pairSet.has(`${edge.toSubjectId}\u0000${edge.fromSubjectId}`);
+      const sameColVert = Math.abs(fromBox.cx - toBox.cx) < 40;
+      let geom: CurvedGeometry;
+      if (effectiveLayout === 'hub' && sameColVert) {
+        geom = buildHubGutterArc(fromBox, toBox, hasReverse);
+      } else {
+        const minY = Math.min(fromBox.cy, toBox.cy);
+        const maxY = Math.max(fromBox.cy, toBox.cy);
+        const blockedByMiddleCard =
+          effectiveLayout === 'mesh' &&
+          sameColVert &&
+          allBoxes.some(
+            ([id, box]) =>
+              id !== edge.fromSubjectId &&
+              id !== edge.toSubjectId &&
+              Math.abs(box.cx - fromBox.cx) < 60 &&
+              box.cy > minY + 20 &&
+              box.cy < maxY - 20,
+          );
+        const outerColVert = effectiveLayout === 'mesh' && sameColVert && Math.abs(fromBox.cx - boxesCenterX) > 40;
+        if (blockedByMiddleCard || outerColVert) {
+          geom = buildAtriumGutterArc(fromBox, toBox, boxesCenterX, hasReverse);
+        } else {
+          // Near-vertical bidirectional edges use the same asymmetric t=0.34 from each origin (34% vs 66% along the span).
+          const nearVertical = Math.abs(toBox.cx - fromBox.cx) < Math.abs(toBox.cy - fromBox.cy) * 0.65;
+          const pillT = hasReverse && nearVertical ? 0.34 : 0.5;
+          geom = buildCurvedInteraction(fromBox, toBox, hasReverse ? 34 : 18, pillT);
+        }
+      }
+      result.push({ edge, geom });
+    }
+    return result;
+  }, [boxesCenterX, effectiveLayout, frame.interactions, nodeBoxes]);
+
+  // Suppress redundant Hub backbone pills on Leader <-> Specialist links that already carry a visible interaction pill.
+  const leaderInteractionSpecialists = useMemo(() => {
+    const set = new Set<string>();
+    if (leaderSubjectId === null) return set;
+    for (const { edge } of interactionArcs) {
+      if (!edge.hasDirectInteraction && !edge.active) continue;
+      if (edge.fromSubjectId === leaderSubjectId) set.add(edge.toSubjectId);
+      else if (edge.toSubjectId === leaderSubjectId) set.add(edge.fromSubjectId);
+    }
+    return set;
+  }, [interactionArcs, leaderSubjectId]);
 
   // Synchronized bottom scrubber calculations.
   const idleGaps = useMemo(() => skippableIdleGaps(timeline), [timeline]);
@@ -275,6 +549,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
 
   const handleScrubLostCapture = useCallback(() => {
     draggingRef.current = false;
+    setHoverState(null);
   }, []);
 
   const handleScrubLeave = useCallback(() => {
@@ -330,7 +605,7 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
     return t(`trajectory.replay.state.${lane.state}`);
   };
 
-  const renderCard = (lane: ReplayLaneFrame, index: number, inLeaderCol: boolean) => {
+  const renderCard = (lane: ReplayLaneFrame, index: number, isLeaderSlot: boolean, meshSlot?: number) => {
     const tone = laneTone(lane);
     const isLeaderRole = lane.kind === 'team_leader' || lane.kind === 'main_agent';
     const selected = selectedSubjectId === lane.subjectId;
@@ -349,14 +624,16 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
     return (
       <div
         key={lane.subjectId}
-        ref={node => {
-          if (inLeaderCol) leaderRef.current = node;
-          else setMemberNodeRef(lane.subjectId, node);
-        }}
+        ref={node => setNodeRef(lane.subjectId, node)}
         role="button"
         tabIndex={0}
         aria-pressed={selected}
-        className={inLeaderCol ? `${css.graphCard} ${css.graphLeaderCard}` : css.graphCard}
+        className={
+          effectiveLayout === 'mesh'
+            ? `${css.graphCard} ${css.graphMeshCard}`
+            : isLeaderSlot ? `${css.graphCard} ${css.graphLeaderCard}` : css.graphCard
+        }
+        data-mesh-slot={meshSlot === undefined ? undefined : String(meshSlot)}
         data-state={lane.state}
         data-tone={tone}
         data-spawned={lane.spawned ? 'true' : 'false'}
@@ -456,10 +733,8 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
           ) : null}
         </div>
 
-        {/* Personal interactive mini-timeline */}
         {renderMiniTimeline(lane)}
 
-        {/* Opt-in detail strip (rendered ONLY when Show Details is checked) */}
         {detail === null ? null : (
           <div className={css.graphDetailStrip} data-testid="trajectory-replay-detail">
             <p className={css.laneDetailText}>{detail}</p>
@@ -469,10 +744,49 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
     );
   };
 
+  const meshCountAttr =
+    orderedSubjectIds.length <= 3
+      ? '3'
+      : orderedSubjectIds.length === 4
+        ? '4'
+        : orderedSubjectIds.length === 5
+          ? '5'
+          : 'many';
+
+  const quietBackbone = effectiveLayout === 'mesh' && timeline.hasPeerInteractions;
+
   return (
-    <div className={css.graphTheater} data-testid="trajectory-replay-graph">
+    <div className={css.graphTheater} data-testid="trajectory-replay-graph" data-layout={effectiveLayout}>
+      {/* Subtle floating topology layout switcher in top-right corner of dot-grid canvas */}
+      {orderedSubjectIds.length >= 3 ? (
+        <div className={css.topologySwitchDock} role="group" aria-label={t('trajectory.replay.layoutSwitch')}>
+          <button
+            type="button"
+            className={css.topologySwitchBtn}
+            aria-pressed={effectiveLayout === 'hub'}
+            data-active={effectiveLayout === 'hub' ? 'true' : 'false'}
+            onClick={() => setLayoutOverride('hub')}
+            data-testid="trajectory-replay-layout-hub"
+          >
+            <GitBranch size={12} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t('trajectory.replay.layoutHub')}</span>
+          </button>
+          <button
+            type="button"
+            className={css.topologySwitchBtn}
+            aria-pressed={effectiveLayout === 'mesh'}
+            data-active={effectiveLayout === 'mesh' ? 'true' : 'false'}
+            onClick={() => setLayoutOverride('mesh')}
+            data-testid="trajectory-replay-layout-mesh"
+          >
+            <Share2 size={12} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t('trajectory.replay.layoutMesh')}</span>
+          </button>
+        </div>
+      ) : null}
+
       {/* Light editorial dot-grid canvas */}
-      <div className={css.graphViewport}>
+      <div className={css.graphViewport} data-has-switch={canUseMesh ? 'true' : undefined}>
         <svg className={css.graphDotGrid} aria-hidden="true">
           <defs>
             <pattern id={dotPatternId} width="22" height="22" patternUnits="userSpaceOnUse">
@@ -482,35 +796,93 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
           <rect width="100%" height="100%" fill={`url(#${dotPatternId})`} />
         </svg>
 
-        <div className={css.graphBoard} ref={boardRef}>
-          {/* Smooth Bézier connector overlay */}
-          {boardSize.w > 0 && boardSize.h > 0 && edges.length > 0 ? (
+        <div
+          className={effectiveLayout === 'mesh' ? css.graphMeshBoard : css.graphBoard}
+          data-mesh-count={effectiveLayout === 'mesh' ? meshCountAttr : undefined}
+          data-hub-gutter={hasHubPeerGutter ? 'true' : undefined}
+          ref={boardRef}
+        >
+          {/* Unified SVG edge overlay: structural backbone + directed peer/handoff/review interaction arcs */}
+          {boardSize.w > 0 && boardSize.h > 0 ? (
             <svg
               className={css.graphEdgeLayer}
               viewBox={`0 0 ${boardSize.w} ${boardSize.h}`}
               aria-hidden="true"
             >
-              {edges.map(edge => {
-                const member = laneById.get(edge.subjectId);
+              <defs>
+                {INTERACTION_ARROW_KINDS.map(kind => (
+                  <marker
+                    key={kind}
+                    id={`${arrowId}-${kind}`}
+                    className={css.interactionArrowMarker}
+                    data-kind={kind}
+                    viewBox="0 0 10 10"
+                    refX="8.5"
+                    refY="5"
+                    markerWidth="6.5"
+                    markerHeight="6.5"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 1 1.5 L 8.8 5 L 1 8.5 z" fill="currentColor" />
+                  </marker>
+                ))}
+              </defs>
+
+              {/* Layer 1: Structural Leader -> Specialist backbone */}
+              {backboneEdges.map(({ subjectId, geom }) => {
+                const member = laneById.get(subjectId);
                 if (member === undefined) return null;
                 const tone = laneTone(member);
-                const active = member.linkActive;
-                const selected = selectedSubjectId === member.subjectId;
+                const active = !quietBackbone && member.linkActive;
+                const selected = selectedSubjectId === subjectId;
                 return (
                   <g
-                    key={edge.subjectId}
+                    key={`backbone-${subjectId}`}
                     className={css.graphEdgeGroup}
+                    data-quiet={quietBackbone ? 'true' : 'false'}
                     data-active={active ? 'true' : 'false'}
                     data-spawned={member.spawned ? 'true' : 'false'}
                     data-selected={selected ? 'true' : 'false'}
                     data-tone={tone}
                   >
-                    <path d={edge.d} className={css.graphEdgePath} />
-                    <circle cx={edge.x1} cy={edge.y1} r="3.2" className={css.graphPortDot} />
-                    <circle cx={edge.x2} cy={edge.y2} r="3.2" className={css.graphPortDot} />
+                    <path d={geom.d} className={css.graphEdgePath} />
+                    {quietBackbone ? null : (
+                      <>
+                        <circle cx={geom.x1} cy={geom.y1} r="3.2" className={css.graphPortDot} />
+                        <circle cx={geom.x2} cy={geom.y2} r="3.2" className={css.graphPortDot} />
+                      </>
+                    )}
                     {active ? (
-                      <circle r="3.6" className={css.graphFlowBead}>
-                        <animateMotion dur="1.75s" repeatCount="indefinite" path={edge.d} />
+                      <circle key={geom.d} r="3.6" className={css.graphFlowBead}>
+                        <animateMotion dur="1.75s" repeatCount="indefinite" path={geom.d} />
+                      </circle>
+                    ) : null}
+                  </g>
+                );
+              })}
+
+              {/* Layer 2: Directed Peer-to-Peer Messages, Task Handoffs & Review Pass/Reject Loops */}
+              {interactionArcs.map(({ edge, geom }) => {
+                const key = `${edge.fromSubjectId}->${edge.toSubjectId}`;
+                const selected =
+                  selectedSubjectId === edge.fromSubjectId || selectedSubjectId === edge.toSubjectId;
+                return (
+                  <g
+                    key={`int-${key}`}
+                    className={css.interactionEdgeGroup}
+                    data-kind={edge.latestKind}
+                    data-active={edge.active ? 'true' : 'false'}
+                    data-selected={selected ? 'true' : 'false'}
+                  >
+                    <path
+                      d={geom.d}
+                      className={css.interactionEdgePath}
+                      markerEnd={`url(#${arrowId}-${edge.latestKind})`}
+                    />
+                    <circle cx={geom.x1} cy={geom.y1} r="3" className={css.graphPortDot} />
+                    {edge.active ? (
+                      <circle key={geom.d} r="4" className={css.graphFlowBead}>
+                        <animateMotion dur="1.45s" repeatCount="indefinite" path={geom.d} />
                       </circle>
                     ) : null}
                   </g>
@@ -519,9 +891,10 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
             </svg>
           ) : null}
 
-          {/* Floating midpoint badges on active or just-spawned edges */}
-          {edges.map(edge => {
-            const member = laneById.get(edge.subjectId);
+          {/* Floating midpoint pills for Hub structural links (suppressed in Mesh mode or when an interaction pill occupies the link) */}
+          {quietBackbone || effectiveLayout === 'mesh' ? null : backboneEdges.map(({ subjectId, geom }) => {
+            if (leaderInteractionSpecialists.has(subjectId)) return null;
+            const member = laneById.get(subjectId);
             if (member === undefined || (!member.justSpawned && !member.linkActive)) return null;
             const ownedTask = taskByMemberKey.get(member.memberKey);
             const badgeText = member.justSpawned
@@ -531,10 +904,10 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
                 : t('trajectory.replay.edgeActive');
             return (
               <span
-                key={`pill-${edge.subjectId}`}
+                key={`pill-${subjectId}`}
                 className={css.graphEdgePill}
                 data-tone={laneTone(member)}
-                style={{ left: `${edge.mx}px`, top: `${edge.my}px` }}
+                style={{ left: `${geom.lx}px`, top: `${geom.ly}px` }}
                 aria-hidden="true"
               >
                 {badgeText}
@@ -542,19 +915,61 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
             );
           })}
 
-          {/* Left Orchestrator Column */}
-          {leaderLane === null ? null : (
-            <div className={css.graphLeaderCol}>
-              {renderCard(leaderLane, 0, true)}
-            </div>
-          )}
+          {/* Clickable floating midpoint pills for Peer Messages / Handoffs / Review Loops */}
+          {interactionArcs.map(({ edge, geom }) => {
+            if (!edge.hasDirectInteraction && !edge.active) return null;
+            const kindLabel = t(`trajectory.replay.interaction.${edge.latestKind}`);
+            const text = edge.count > 1 ? `${kindLabel} ×${edge.count}` : kindLabel;
+            const fromLabel = laneById.get(edge.fromSubjectId)?.label ?? edge.fromSubjectId;
+            const toLabel = laneById.get(edge.toSubjectId)?.label ?? edge.toSubjectId;
+            const accessibleLabel = `${fromLabel} → ${toLabel} · ${text} (${formatClock(edge.latestTimeMs)})`;
+            return (
+              <button
+                key={`ipill-${edge.fromSubjectId}->${edge.toSubjectId}`}
+                type="button"
+                className={css.interactionPill}
+                data-kind={edge.latestKind}
+                data-active={edge.active ? 'true' : 'false'}
+                style={{ left: `${geom.lx}px`, top: `${geom.ly}px` }}
+                aria-label={accessibleLabel}
+                title={accessibleLabel}
+                data-testid="trajectory-replay-interaction-pill"
+                onClick={event => {
+                  event.stopPropagation();
+                  if (onInspectInteraction !== undefined) {
+                    onInspectInteraction(edge.fromSubjectId, edge.latestTimeMs, edge.latestRecordId);
+                  } else {
+                    onSelectSubject(edge.fromSubjectId);
+                    onSeek(edge.latestTimeMs);
+                  }
+                }}
+              >
+                <span>{text}</span>
+              </button>
+            );
+          })}
 
-          {/* Right Specialist Column */}
-          {specialistLanes.length > 0 ? (
-            <div className={css.graphMembersCol}>
-              {specialistLanes.map((member, idx) => renderCard(member, idx + 1, false))}
-            </div>
-          ) : null}
+          {/* Render Agent Bento Cards in either Mesh Ring or Hub 2-column layout */}
+          {effectiveLayout === 'mesh' ? (
+            orderedSubjectIds.map((subjectId, idx) => {
+              const lane = laneById.get(subjectId);
+              if (lane === undefined) return null;
+              return renderCard(lane, idx, idx === 0, idx);
+            })
+          ) : (
+            <>
+              {leaderLane === null ? null : (
+                <div className={css.graphLeaderCol}>
+                  {renderCard(leaderLane, 0, true)}
+                </div>
+              )}
+              {specialistLanes.length > 0 ? (
+                <div className={css.graphMembersCol}>
+                  {specialistLanes.map((member, idx) => renderCard(member, idx + 1, false))}
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
       </div>
 
@@ -575,7 +990,6 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
           onLostPointerCapture={handleScrubLostCapture}
           onPointerLeave={handleScrubLeave}
         >
-          {/* Idle gap bands */}
           {idleGaps.map(gap => {
             const left = (gap.startMs / total) * 100;
             const width = Math.max(0.4, ((gap.endMs - gap.startMs) / total) * 100);
@@ -673,7 +1087,6 @@ export const ReplayGraphTheater = memo(function ReplayGraphTheater({
         );
       })() : null}
 
-      {/* Accessible synchronized range input */}
       <input
         type="range"
         className={css.srSlider}

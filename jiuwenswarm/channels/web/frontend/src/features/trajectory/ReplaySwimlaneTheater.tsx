@@ -49,6 +49,7 @@ export interface ReplayStageRendererProps {
   showDetails: boolean;
   selectedSubjectId: string | null;
   onSelectSubject: (subjectId: string | null) => void;
+  onInspectInteraction?: (subjectId: string, timeMs: number, recordId?: string) => void;
   onSeek: (targetMs: number) => void;
   formatClock: (ms: number) => string;
   activityText: (kind: ReplayActivityKind, toolName: string | undefined) => string;

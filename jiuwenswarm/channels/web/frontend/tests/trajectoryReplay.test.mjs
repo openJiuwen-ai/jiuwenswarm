@@ -702,3 +702,327 @@ test('R3 regressions: empty-string fallbacks, O(log A) telemetry activeDuration 
   assert.equal(lateTel?.activeDurationMs, 6500);
   assert.deepEqual(lateTel?.recentTools, ['read_file', 'bash']);
 });
+
+test('peer-to-peer interactions: DM, multicast, broadcast, task handoff, verify pass/reject, zero body leak', () => {
+  const groups = [
+    group('team:leader', '团队领导', 'team_leader'),
+    group('team:arch', '架构师'),
+    group('team:sec', '安全专家'),
+    group('team:rev', '评审专家'),
+  ];
+  const snapshots = new Map([
+    ['team:leader', snapshot(
+      [request('rl', 0, 2000, 100)],
+      [
+        toolCell(1, 500, 0.5, 'create_task \u00b7 {"task_id":"t-design","assignee":"arch"}'),
+        toolCell(2, 800, 0.5, 'create_task \u00b7 {"task_id":"t-audit","assignee":"sec","depends_on":["t-design"]}'),
+      ],
+    )],
+    ['team:arch', snapshot(
+      [request('ra', 2000, 6000, 80)],
+      [
+        toolCell(1, 2500, 0.5, 'send_message \u00b7 {"to":"安全专家","content":"TOP_SECRET_DM_BODY"}'),
+        toolCell(2, 4000, 0.5, 'send_message \u00b7 {"targets":["sec","rev"],"content":"TOP_SECRET_MULTI"}'),
+      ],
+    )],
+    ['team:sec', snapshot(
+      [request('rs', 5000, 9000, 60)],
+      [
+        toolCell(1, 6500, 0.5, 'send_message \u00b7 {"to":"*","content":"TOP_SECRET_BROADCAST"}'),
+      ],
+    )],
+    ['team:rev', snapshot(
+      [request('rr', 9000, 15_000, 60)],
+      [
+        toolCell(1, 10_000, 0.5, 'verify_task \u00b7 {"task_id":"t-design","decision":"fail","feedback":"TOP_SECRET_FEEDBACK"}'),
+        toolCell(2, 14_000, 0.5, 'verify_task \u00b7 {"task_id":"t-design","decision":"pass","feedback":"LGTM"}'),
+      ],
+    )],
+  ]);
+  const events = [
+    spanRecord('task.t-design.completed', BASE + 5500, {
+      'agentteam.event_type': 'task_completed',
+      'agentteam.task.id': 't-design',
+      'agentteam.task.assignee': 'arch',
+    }),
+  ];
+
+  const tl = buildReplayTimeline(groups, snapshots, { eventRecords: events });
+  assert.equal(tl.hasPeerInteractions, true);
+  // Privacy invariant D-05: no message/feedback text may ever leak into timeline or frame.
+  const serializedTl = JSON.stringify(tl);
+  assert.ok(!serializedTl.includes('TOP_SECRET_'));
+
+  // Expect: DM arch->sec (2500), multicast arch->sec & arch->rev (4000), handoff arch->sec (5500),
+  // broadcast sec->leader/arch/rev (6500), review_reject rev->arch (10000), review_pass rev->arch (14000).
+  const archToSecAt5600 = deriveReplayFrame(tl, 5600).interactions.find(
+    e => e.fromSubjectId === 'team:arch' && e.toSubjectId === 'team:sec',
+  );
+  assert.equal(archToSecAt5600?.count, 3);
+  assert.equal(archToSecAt5600?.latestKind, 'handoff');
+  assert.equal(archToSecAt5600?.latestRecordId, undefined);
+  assert.equal(archToSecAt5600?.hasDirectInteraction, true);
+  assert.equal(archToSecAt5600?.active, true);
+
+  // At t=10500ms, review_reject rev->arch is pulsing and drives narrative headline.
+  const rejectFrame = deriveReplayFrame(tl, 10_500);
+  assert.equal(rejectFrame.activeInteraction?.kind, 'review_reject');
+  assert.equal(rejectFrame.activeInteraction?.fromSubjectId, 'team:rev');
+  assert.equal(rejectFrame.activeInteraction?.toSubjectId, 'team:arch');
+  const rejectNarrative = summarizeReplayFrame(rejectFrame);
+  assert.equal(rejectNarrative.kind, 'interaction');
+  assert.equal(rejectNarrative.interactionKind, 'review_reject');
+
+  // At t=14500ms, review_pass supersedes review_reject on rev->arch edge.
+  const passFrame = deriveReplayFrame(tl, 14_500);
+  const revToArch = passFrame.interactions.find(
+    e => e.fromSubjectId === 'team:rev' && e.toSubjectId === 'team:arch',
+  );
+  assert.equal(revToArch?.count, 2);
+  assert.equal(revToArch?.latestKind, 'review_pass');
+
+  // Milestones include peer interactions, review pass, and dedicated review_reject (not error).
+  const ms = deriveReplayMilestones(tl);
+  assert.ok(ms.some(m => m.kind === 'interaction'));
+  assert.ok(ms.some(m => m.kind === 'review'));
+  assert.ok(ms.some(m => m.kind === 'review_reject'));
+  assert.ok(!ms.some(m => m.kind === 'error'));
+});
+
+test('Mesh R1 regressions: failed tools ignored, chronological task attribution, inline member, broadcast preserves direct edge & priority, ambiguous label rejected', () => {
+  const groups = [
+    group('main:root', '主代理', 'main_agent'),
+    group('team:dev-fe', 'Dev · Frontend', 'team_member'),
+    group('team:dev-be', 'Dev · Backend', 'team_member'),
+  ];
+  const toolCell = (idx, startOffsetMs, sec, text, extra = {}) => ({
+    index: idx,
+    recordId: `r1-tool-${idx}`,
+    kind: 'tool',
+    text,
+    startedAt: BASE + startOffsetMs,
+    timeSeconds: sec,
+    ...extra,
+  });
+
+  // Note: dev-fe precedes dev-be in lanes, yet dev-be claims t-api LATER (t=5000 vs t=2000).
+  const snapshots = new Map([
+    ['main:root', snapshot(
+      [request('m1', 0, 20_000, 100)],
+      [
+        // Scheduled create_task using inline member object + depends_on
+        toolCell(1, 500, 0.2, 'create_task_scheduled \u00b7 {"tasks":[{"task_id":"t-spec","member":{"member_name":"dev-fe"}},{"task_id":"t-api","member":{"member_name":"dev-be"},"depends_on":["t-spec"]}]}'),
+        // Ambiguous target "Dev" matches both "Dev · Frontend" and "Dev · Backend" -> must NOT resolve!
+        toolCell(2, 1000, 0.2, 'send_message \u00b7 {"to":"Dev","content":"ambiguous"}'),
+      ],
+    )],
+    ['team:dev-fe', snapshot(
+      [request('f1', 1500, 18_000, 80)],
+      [
+        // Failed send_message must NOT emit an arc or flip hasPeerInteractions
+        toolCell(3, 1800, 0.2, 'send_message \u00b7 {"to":"dev-be","content":"rejected"}', { isError: true, status: 'error' }),
+        // Earlier claim on t-api at 2000ms (later reassigned to dev-be at 5000ms)
+        toolCell(4, 2000, 0.2, 'claim_task \u00b7 {"task_id":"t-api","status":"claimed"}'),
+        // Complete t-spec at 4000ms via claim_task(status=completed) -> handoff dev-fe -> dev-be
+        toolCell(5, 4000, 0.2, 'claim_task \u00b7 {"task_id":"t-spec","status":"completed"}'),
+        // Send to "leader" resolves to main_agent when no team_leader exists
+        toolCell(6, 6000, 0.2, 'send_message \u00b7 {"to":"leader","content":"status"}'),
+        // Review reject on t-api (owned by dev-be, NOT dev-fe!) at 10000ms
+        toolCell(7, 10_000, 0.3, 'verify_task \u00b7 {"task_id":"t-api","decision":"fail"}'),
+        // Followed by team broadcast at 10300ms
+        toolCell(8, 10_300, 0.3, 'send_message \u00b7 {"to":"*","content":"sync"}'),
+      ],
+    )],
+    ['team:dev-be', snapshot(
+      [request('b1', 4500, 19_000, 80)],
+      [
+        // Later claim on t-api at 5000ms must win over dev-fe's 2000ms claim regardless of lane order
+        toolCell(9, 5000, 0.2, 'claim_task \u00b7 {"task_id":"t-api","status":"claimed"}'),
+        // Failed claim_task on t-spec must NOT overwrite dev-fe's ownership
+        toolCell(10, 5200, 0.2, 'claim_task \u00b7 {"task_id":"t-spec","status":"claimed"}', { isError: true }),
+      ],
+    )],
+  ]);
+
+  const tl = buildReplayTimeline(groups, snapshots);
+  // Ambiguous "Dev" and errored send_message must produce zero edges for those calls.
+  assert.ok(!tl.interactions.some(i => i.recordId === 'r1-tool-2'));
+  assert.ok(!tl.interactions.some(i => i.recordId === 'r1-tool-3'));
+  // "leader" resolves to main_agent
+  assert.ok(tl.interactions.some(i => i.recordId === 'r1-tool-6' && i.toSubjectId === 'main:root'));
+  // Handoff t-spec (dev-fe) -> t-api (dev-be) fires at 4000ms
+  assert.ok(tl.interactions.some(i => i.kind === 'handoff' && i.fromSubjectId === 'team:dev-fe' && i.toSubjectId === 'team:dev-be' && i.timeMs === 4000));
+  // Verify reject routes dev-fe -> dev-be (proving dev-be's later claim won over dev-fe's earlier claim)
+  assert.ok(tl.interactions.some(i => i.kind === 'review_reject' && i.fromSubjectId === 'team:dev-fe' && i.toSubjectId === 'team:dev-be'));
+
+  // At t=13000ms (broadcast at 10300ms is past 2400ms freshPulse, while review_reject at 10000ms is still within 4500ms pulse):
+  // activeInteraction AND the dev-fe -> dev-be edge MUST both remain review_reject (never clobbered by lower-prio broadcast)!
+  const midFrame = deriveReplayFrame(tl, 13_000);
+  assert.equal(midFrame.activeInteraction?.kind, 'review_reject');
+  const midEdge = midFrame.interactions.find(
+    e => e.fromSubjectId === 'team:dev-fe' && e.toSubjectId === 'team:dev-be',
+  );
+  assert.equal(midEdge?.latestKind, 'review_reject');
+  assert.equal(midEdge?.latestTaskId, 't-api');
+  assert.equal(midEdge?.latestRecordId, 'r1-tool-7');
+  assert.equal(summarizeReplayFrame(midFrame).kind, 'interaction');
+  assert.equal(summarizeReplayFrame(midFrame).interactionKind, 'review_reject');
+
+  // At t=16000ms (after broadcast settles), dev-fe -> dev-be MUST preserve direct review_reject styling & hasDirectInteraction!
+  const settledEdge = deriveReplayFrame(tl, 16_000).interactions.find(
+    e => e.fromSubjectId === 'team:dev-fe' && e.toSubjectId === 'team:dev-be',
+  );
+  assert.equal(settledEdge?.hasDirectInteraction, true);
+  assert.equal(settledEdge?.latestKind, 'review_reject');
+  assert.equal(settledEdge?.latestRecordId, 'r1-tool-7');
+  assert.equal(settledEdge?.latestTaskId, 't-api');
+
+  // Unknown lane fallback in summarizeReplayFrame never omits labels
+  const orphanNarrative = summarizeReplayFrame({
+    ...midFrame,
+    lanes: [],
+  });
+  assert.equal(orphanNarrative.primaryLabel, 'team:dev-fe');
+  assert.equal(orphanNarrative.secondaryLabel, 'team:dev-be');
+});
+
+test('Mesh R2 regressions: as-of task ownership across reassignment/takeover, reopened handoff causality, callId focus lookup, numeric seq ordering', () => {
+  const groups = [
+    group('team:lead', '团队领导', 'team_leader'),
+    group('team:dev-a', 'Dev A', 'team_member'),
+    group('team:rev', 'Reviewer', 'team_member'),
+  ];
+  const toolCell = (idx, startOffsetMs, sec, text, extra = {}) => ({
+    index: idx,
+    recordId: `r2-tool-${idx}`,
+    kind: 'tool',
+    text,
+    startedAt: BASE + startOffsetMs,
+    timeSeconds: sec,
+    ...extra,
+  });
+
+  const snapshots = new Map([
+    ['team:lead', snapshot(
+      [request('l1', 0, 12_000, 100)],
+      [
+        toolCell(1, 500, 0.2, 'create_task \u00b7 {"tasks":[{"task_id":"t-up","assignee":"dev-a"},{"task_id":"t-down","assignee":"rev","depends_on":["t-up"]}]}'),
+      ],
+    )],
+    ['team:dev-a', snapshot(
+      [request('a1', 1000, 12_000, 80)],
+      [
+        toolCell(2, 2000, 0.2, 'claim_task \u00b7 {"task_id":"t-up","status":"claimed"}'),
+        toolCell(3, 4000, 0.2, 'claim_task \u00b7 {"task_id":"t-up","status":"completed"}'),
+        // Tool cell without recordId (uses callId only) -> must match replayMemberIO focusedRecordId!
+        {
+          index: 4,
+          callId: 'call-dm-42',
+          kind: 'tool',
+          text: 'send_message \u00b7 {"to":"rev","content":"check t-up"}',
+          inputDetail: '{"to":"rev","content":"check t-up"}',
+          outputDetail: 'delivered',
+          startedAt: BASE + 4500,
+          timeSeconds: 0.2,
+        },
+        // Reopened and re-completed much later at 9000ms
+        toolCell(5, 9000, 0.2, 'claim_task \u00b7 {"task_id":"t-up","status":"completed"}'),
+      ],
+    )],
+    ['team:rev', snapshot(
+      [request('r1', 3500, 12_000, 80)],
+      [
+        toolCell(6, 4100, 0.2, 'claim_task \u00b7 {"task_id":"t-down","status":"claimed"}'),
+        // Reviewer rejects t-up at 5000ms while dev-a owns it
+        toolCell(7, 5000, 0.2, 'verify_task \u00b7 {"task_id":"t-up","decision":"fail"}'),
+        // Reviewer then takes over t-up at 6000ms -> must NOT drop or erase the 5000ms review_reject!
+        toolCell(8, 6000, 0.2, 'claim_task \u00b7 {"task_id":"t-up","status":"claimed"}'),
+      ],
+    )],
+  ]);
+
+  const tl = buildReplayTimeline(groups, snapshots);
+
+  // 1. Historical verify_task at 5000ms MUST route rev -> dev-a despite rev taking over t-up at 6000ms.
+  const reject = tl.interactions.find(i => i.kind === 'review_reject');
+  assert.ok(reject !== undefined);
+  assert.equal(reject.fromSubjectId, 'team:rev');
+  assert.equal(reject.toSubjectId, 'team:dev-a');
+
+  // 2. Handoff t-up -> t-down MUST fire at 4000ms (before t-down claimed at 4100ms), NOT shifted to reopened 9000ms.
+  const handoff = tl.interactions.find(i => i.kind === 'handoff');
+  assert.ok(handoff !== undefined);
+  assert.equal(handoff.timeMs, 4000);
+  assert.equal(handoff.fromSubjectId, 'team:dev-a');
+  assert.equal(handoff.toSubjectId, 'team:rev');
+
+  // 3. callId-only tool cell matches consistently between interaction recordId, lane activity, and replayMemberIO.
+  const dm = tl.interactions.find(i => i.kind === 'message' && i.fromSubjectId === 'team:dev-a');
+  assert.equal(dm?.recordId, 'tool\u0000call\u0000call-dm-42');
+  const devALane = tl.lanes.find(l => l.subjectId === 'team:dev-a');
+  const io = replayMemberIO(snapshots.get('team:dev-a'), devALane, 4500, dm?.recordId);
+  assert.equal(io.latestStep?.recordId, 'tool\u0000call\u0000call-dm-42');
+  assert.ok(io.latestStep?.input?.includes('check t-up'));
+
+  // 4. Interaction IDs use zero-padded sequence prefixes so seq >= 10 never sorts before seq < 10.
+  assert.ok(tl.interactions.every(i => /^int:\d{6}:/.test(i.id)));
+});
+
+test('Mesh R3 regressions: group_send_message works with truncated/missing args, consecutive active broadcasts advance latestRecordId, expired DM never clobbers longer active review', () => {
+  const groups = [
+    group('team:lead', '团队领导', 'team_leader'),
+    group('team:a', 'Agent A', 'team_member'),
+    group('team:b', 'Agent B', 'team_member'),
+  ];
+  const toolCell = (idx, startOffsetMs, sec, text, extra = {}) => ({
+    index: idx,
+    recordId: `r3-tool-${idx}`,
+    kind: 'tool',
+    text,
+    startedAt: BASE + startOffsetMs,
+    timeSeconds: sec,
+    ...extra,
+  });
+
+  const snapshots = new Map([
+    ['team:lead', snapshot(
+      [request('l1', 0, 20_000, 100)],
+      [toolCell(1, 200, 0.2, 'create_task \u00b7 {"task_id":"t-1","assignee":"b"}')],
+    )],
+    ['team:a', snapshot(
+      [request('a1', 500, 20_000, 80)],
+      [
+        // 1. Truncated/unparseable JSON args on group_send_message MUST still emit broadcast edges
+        toolCell(2, 1000, 0.2, 'group_send_message \u00b7 {"content":"very long truncated broadcast...'),
+        // 2. Settled direct DM at 2000ms (sets hasDirectInteraction=true on a->b)
+        toolCell(3, 2000, 0.2, 'send_message \u00b7 {"to":"b","content":"hi"}'),
+        // 3. Consecutive broadcasts at 8000ms and 10000ms -> at 11000ms latestRecordId must advance to #2!
+        toolCell(4, 8000, 0.2, 'group_send_message'),
+        toolCell(5, 10_000, 0.2, 'group_send_message'),
+        // 4. Long-running verify_task (6s: 12000..18000) overlapping short DM (12500..12700, pulse ends 17000)
+        toolCell(6, 12_000, 6.0, 'verify_task \u00b7 {"task_id":"t-1","decision":"fail"}'),
+        toolCell(7, 12_500, 0.2, 'send_message \u00b7 {"to":"b","content":"quick note"}'),
+      ],
+    )],
+    ['team:b', snapshot([request('b1', 500, 20_000, 80)], [])],
+  ]);
+
+  const tl = buildReplayTimeline(groups, snapshots);
+  assert.ok(tl.interactions.some(i => i.recordId === 'r3-tool-2' && i.kind === 'broadcast' && i.toSubjectId === 'team:b'));
+
+  // At 11000ms, consecutive active broadcast r3-tool-5 must advance latestRecordId past r3-tool-4.
+  const at11 = deriveReplayFrame(tl, 11_000).interactions.find(
+    e => e.fromSubjectId === 'team:a' && e.toSubjectId === 'team:b',
+  );
+  assert.equal(at11?.latestKind, 'broadcast');
+  assert.equal(at11?.latestRecordId, 'r3-tool-5');
+
+  // At 17500ms, r3-tool-6 (verify_task 12000..18000) is STILL active while r3-tool-7 (12500..17000) has expired:
+  // edge must stay review_reject rather than flipping to expired message!
+  const at175 = deriveReplayFrame(tl, 17_500).interactions.find(
+    e => e.fromSubjectId === 'team:a' && e.toSubjectId === 'team:b',
+  );
+  assert.equal(at175?.active, true);
+  assert.equal(at175?.latestKind, 'review_reject');
+  assert.equal(at175?.latestRecordId, 'r3-tool-6');
+});

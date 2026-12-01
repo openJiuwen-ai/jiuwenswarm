@@ -167,6 +167,12 @@ function activityLabel(t: ReplayTranslate, kind: ReplayActivityKind, toolName: s
 }
 
 function narrativeText(t: ReplayTranslate, summary: ReplayNarrativeSummary): string {
+  if (summary.kind === 'interaction' && summary.interactionKind !== undefined) {
+    return t(`trajectory.replay.narrative.interaction.${summary.interactionKind}`, {
+      from: summary.primaryLabel ?? '',
+      to: summary.secondaryLabel ?? '',
+    });
+  }
   if (summary.kind === 'parallel') {
     return t('trajectory.replay.narrative.parallel', { count: summary.activeCount });
   }
@@ -324,6 +330,12 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     setFocusedRecordId(null);
   }, []);
 
+  const inspectInteraction = useCallback((subjectId: string, timeMs: number, recordId?: string) => {
+    setSelectedSubjectId(subjectId);
+    setClock(current => pauseReplay(seekPlayhead(current, timeMs, timelineRef.current.totalMs)));
+    setFocusedRecordId(recordId ?? null);
+  }, []);
+
   useEffect(() => {
     if (!clock.playing) return undefined;
     let rafId = 0;
@@ -433,6 +445,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     showDetails,
     selectedSubjectId,
     onSelectSubject: selectSubject,
+    onInspectInteraction: inspectInteraction,
     onSeek: seekTo,
     formatClock,
     activityText,

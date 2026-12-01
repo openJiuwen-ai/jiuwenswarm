@@ -8,7 +8,7 @@
 
 import type { ReplayActivity, ReplayActivityKind, ReplayLane } from './replayTimeline';
 import type { TrajectorySnapshot } from './trajectory/model';
-import type { TrajectoryCell } from './trajectory/record';
+import { trajectoryRecordId, type TrajectoryCell } from './trajectory/record';
 
 export const REPLAY_DETAIL_LIMIT = 240;
 export const REPLAY_IO_LIMIT = 1200;
@@ -49,6 +49,8 @@ function cellIndexOf(snapshot: TrajectorySnapshot): Map<string, TrajectoryCell> 
         if (cell.recordId !== undefined && !index.has(cell.recordId)) {
           index.set(cell.recordId, cell);
         }
+        const canonicalId = trajectoryRecordId(cell);
+        if (!index.has(canonicalId)) index.set(canonicalId, cell);
         const fallbackKey = `${cell.kind}\u0000index\u0000${cell.index}`;
         if (!index.has(fallbackKey)) index.set(fallbackKey, cell);
       }

@@ -2101,6 +2101,16 @@
       "viewSwitch": "Switch view",
       "viewGraph": "Graph",
       "viewSwimlanes": "Timeline",
+      "layoutSwitch": "Switch topology layout",
+      "layoutHub": "Orchestrator",
+      "layoutMesh": "Peer mesh",
+      "interaction": {
+        "message": "Message",
+        "broadcast": "Broadcast",
+        "handoff": "Handoff",
+        "review_pass": "Approved",
+        "review_reject": "Rework"
+      },
       "lanesColumn": "Members",
       "concurrencyLabel": "Concurrency",
       "timelineScrubber": "Timeline",
@@ -2161,13 +2171,23 @@
         "thinking": "{{agent}} reasoning and planning",
         "error": "{{agent}} encountered an error",
         "completed": "Collaboration completed",
-        "idle": "Waiting for agents to start"
+        "idle": "Waiting for agents to start",
+        "interaction": {
+          "message": "{{from}} messaged {{to}}",
+          "broadcast": "{{from}} broadcast an update to the team",
+          "handoff": "{{from}} handed off work to {{to}}",
+          "review_pass": "{{from}} approved {{to}}'s work",
+          "review_reject": "{{from}} requested rework from {{to}}"
+        }
       },
       "milestone": {
         "spawn": "Spawned {{subject}}",
         "task": "Task update: {{subject}}",
         "error": "Error in {{subject}}",
-        "parallel": "Peak parallelism ({{subject}} agents)"
+        "parallel": "Peak parallelism ({{subject}} agents)",
+        "interaction": "Peer interaction {{subject}}",
+        "review": "Task review {{subject}}",
+        "review_reject": "Changes requested {{subject}}"
       },
       "shortcuts": "Space Play/Pause · ←/→ 5s · [/] Milestones · Esc Exit",
       "standby": "Standby",

@@ -2101,6 +2101,16 @@
       "viewSwitch": "切换视图",
       "viewGraph": "协作图谱",
       "viewSwimlanes": "时间泳道",
+      "layoutSwitch": "切换拓扑布局",
+      "layoutHub": "星型编排",
+      "layoutMesh": "网状协作",
+      "interaction": {
+        "message": "消息",
+        "broadcast": "广播",
+        "handoff": "交接",
+        "review_pass": "验收通过",
+        "review_reject": "打回返工"
+      },
       "lanesColumn": "成员",
       "concurrencyLabel": "并发度",
       "timelineScrubber": "时间轴",
@@ -2161,13 +2171,23 @@
         "thinking": "{{agent}} 正在推理与规划",
         "error": "{{agent}} 触发异常并保持错误态",
         "completed": "本轮协作已全部完成",
-        "idle": "等待智能体启动协作"
+        "idle": "等待智能体启动协作",
+        "interaction": {
+          "message": "{{from}} 向 {{to}} 发送消息",
+          "broadcast": "{{from}} 向团队广播同步信息",
+          "handoff": "{{from}} 向 {{to}} 交接上游产出",
+          "review_pass": "{{from}} 验收通过了 {{to}} 的产出",
+          "review_reject": "{{from}} 打回了 {{to}} 的产出（需返工）"
+        }
       },
       "milestone": {
         "spawn": "创建成员 {{subject}}",
         "task": "任务状态变更 {{subject}}",
         "error": "发生异常 {{subject}}",
-        "parallel": "并发峰值（{{subject}} 成员同时工作）"
+        "parallel": "并发峰值（{{subject}} 成员同时工作）",
+        "interaction": "成员协作 {{subject}}",
+        "review": "任务验收 {{subject}}",
+        "review_reject": "验收打回 {{subject}}"
       },
       "shortcuts": "Space 播放/暂停 · ←/→ 5秒 · [/] 关键事件 · Esc 退出",
       "standby": "等待下一轮",

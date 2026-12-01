@@ -7,7 +7,7 @@
 
 import { stringAttribute, type OtlpExportTraceServiceRequest } from './shared/otlp';
 import type { TrajectorySnapshot } from './trajectory/model';
-import type { TrajectoryCell } from './trajectory/record';
+import { trajectoryRecordId, type TrajectoryCell } from './trajectory/record';
 import type { TrajectorySubjectGroup } from './trajectorySubjects';
 
 export type ReplayActivityKind = 'thinking' | 'tool' | 'message' | 'other';
@@ -56,6 +56,28 @@ export interface ReplayTaskTrack {
   transitions: ReplayTaskTransition[];
 }
 
+export type ReplayInteractionKind =
+  | 'message'
+  | 'broadcast'
+  | 'handoff'
+  | 'review_pass'
+  | 'review_reject';
+
+export interface ReplayInteraction {
+  id: string;
+  /** Milliseconds since replay origin when the interaction occurred. */
+  timeMs: number;
+  /** End time of the underlying tool span, or `null` for instantaneous handoffs. */
+  endMs: number | null;
+  fromSubjectId: string;
+  toSubjectId: string;
+  kind: ReplayInteractionKind;
+  /** Optional task ID for handoffs and verification decisions (no body text). */
+  taskId?: string;
+  /** Source tool record ID so opt-in I/O inspection can jump straight to this call. */
+  recordId?: string;
+}
+
 export interface ReplayBusyRange {
   startMs: number;
   endMs: number;
@@ -71,6 +93,10 @@ export interface ReplayTimeline {
   lanes: ReplayLane[];
   /** Task board lifecycle extracted from Team task spans; empty when no task spans exist. */
   tasks: ReplayTaskTrack[];
+  /** Directed inter-agent interactions (messages, broadcasts, handoffs, review passes/rejections). */
+  interactions: ReplayInteraction[];
+  /** True when peer-to-peer messages, DAG handoffs, or review loops exist (triggers Mesh graph mode). */
+  hasPeerInteractions: boolean;
   /** Merged ranges in which at least one lane is working; the rest is idle time. */
   busyRanges: ReplayBusyRange[];
 }
@@ -81,6 +107,8 @@ export const EMPTY_REPLAY_TIMELINE: ReplayTimeline = {
   hasTiming: false,
   lanes: [],
   tasks: [],
+  interactions: [],
+  hasPeerInteractions: false,
   busyRanges: [],
 };
 
@@ -180,7 +208,7 @@ function activitiesOf(snapshot: TrajectorySnapshot | undefined): RawActivity[] {
     for (const group of turn.groups) {
       for (const cell of group.cells) {
         if (!isFiniteNumber(cell.startedAt)) continue;
-        const recordId = cell.recordId ?? `${cell.kind}\u0000index\u0000${cell.index}`;
+        const recordId = trajectoryRecordId(cell);
         if (cell.kind === 'tool') {
           const duration = isFiniteNumber(cell.timeSeconds) ? Math.max(0, cell.timeSeconds) * 1000 : null;
           const status = cell.isError === true || cell.status === 'error'
@@ -368,6 +396,416 @@ export function hasReplayTiming(
   return false;
 }
 
+function parseToolJsonArgs(cell: TrajectoryCell): Record<string, unknown> | null {
+  const candidates: string[] = [];
+  if (cell.inputDetail !== undefined && cell.inputDetail.trim().length > 0) {
+    candidates.push(cell.inputDetail.trim());
+  }
+  const sepIdx = cell.text.indexOf(' \u00b7 ');
+  if (sepIdx >= 0) {
+    const tail = cell.text.slice(sepIdx + 3).trim();
+    if (tail.startsWith('{')) candidates.push(tail);
+  }
+  for (const raw of candidates) {
+    if (!raw.startsWith('{')) continue;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore truncated or non-JSON tool input snippets.
+    }
+  }
+  return null;
+}
+
+function readStringField(obj: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+  }
+  return undefined;
+}
+
+function readStringArrayField(obj: Record<string, unknown>, ...keys: string[]): string[] {
+  for (const key of keys) {
+    const value = obj[key];
+    if (Array.isArray(value)) {
+      return value
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map(item => item.trim());
+    }
+  }
+  return [];
+}
+
+const AMBIGUOUS_MEMBER = '\u0000AMBIGUOUS';
+
+function createMemberResolver(lanes: readonly ReplayLane[]): (rawTarget: string) => string | null {
+  const exactKey = new Map<string, string>();
+  const exactLabel = new Map<string, string>();
+  const partMap = new Map<string, string>();
+  let leaderId: string | null = null;
+
+  for (const lane of lanes) {
+    if (lane.kind === 'team_leader') {
+      if (leaderId === null) leaderId = lane.subjectId;
+    } else if (lane.kind === 'main_agent' && leaderId === null) {
+      leaderId = lane.subjectId;
+    }
+    exactKey.set(lane.memberKey.toLowerCase(), lane.subjectId);
+    exactLabel.set(lane.label.toLowerCase(), lane.subjectId);
+    for (const part of lane.label.split(/\s*[\u00b7|\-\/]\s*/)) {
+      const norm = part.trim().toLowerCase();
+      if (norm.length < 2) continue;
+      const existing = partMap.get(norm);
+      if (existing === undefined) {
+        partMap.set(norm, lane.subjectId);
+      } else if (existing !== lane.subjectId) {
+        partMap.set(norm, AMBIGUOUS_MEMBER);
+      }
+    }
+  }
+
+  return (rawTarget: string): string | null => {
+    const cleaned = rawTarget.trim().replace(/^@+/, '').toLowerCase();
+    if (cleaned.length === 0 || cleaned === 'user') return null;
+    if (exactKey.has(cleaned)) return exactKey.get(cleaned) ?? null;
+    if (exactLabel.has(cleaned)) return exactLabel.get(cleaned) ?? null;
+    if (
+      leaderId !== null &&
+      (cleaned === 'leader' || cleaned === 'team_leader' || cleaned === 'team-leader' || cleaned === '团队领导')
+    ) {
+      return leaderId;
+    }
+    const partMatch = partMap.get(cleaned);
+    if (partMatch === undefined || partMatch === AMBIGUOUS_MEMBER) return null;
+    return partMatch;
+  };
+}
+
+/**
+ * Extract privacy-safe directed interactions (DM, multicast, broadcast, review decisions, and
+ * task-dependency handoffs) strictly from structural routing fields—never message or review text.
+ */
+function extractInteractions(
+  lanes: readonly ReplayLane[],
+  snapshots: ReadonlyMap<string, TrajectorySnapshot>,
+  tasks: readonly ReplayTaskTrack[],
+  origin: number,
+  totalMs: number,
+): { interactions: ReplayInteraction[]; hasPeerInteractions: boolean } {
+  if (lanes.length < 2) return { interactions: [], hasPeerInteractions: false };
+
+  const resolveMember = createMemberResolver(lanes);
+  // As-of chronological owner history per task so reassignments never rewrite historical reviews/handoffs.
+  // rank: 0 = create_task initial assignee, 1 = claim_task tool, 2 = OTLP lifecycle span.
+  interface TaskOwnerEntry {
+    subjectId: string;
+    timeMs: number;
+    rank: number;
+  }
+  const taskOwnerHistory = new Map<string, TaskOwnerEntry[]>();
+  const addTaskOwner = (taskId: string, subjectId: string, timeMs: number, rank: number): void => {
+    const list = taskOwnerHistory.get(taskId);
+    const entry: TaskOwnerEntry = { subjectId, timeMs, rank };
+    if (list === undefined) taskOwnerHistory.set(taskId, [entry]);
+    else list.push(entry);
+  };
+  const taskCompletionTimes = new Map<string, number[]>();
+  const addTaskCompletion = (taskId: string, timeMs: number): void => {
+    const list = taskCompletionTimes.get(taskId);
+    if (list === undefined) taskCompletionTimes.set(taskId, [timeMs]);
+    else list.push(timeMs);
+  };
+  const taskClaimTimes = new Map<string, number[]>();
+  const addTaskClaim = (taskId: string, timeMs: number): void => {
+    const list = taskClaimTimes.get(taskId);
+    if (list === undefined) taskClaimTimes.set(taskId, [timeMs]);
+    else list.push(timeMs);
+  };
+  const depEdges: Array<{ upstreamTaskId: string; downstreamTaskId: string }> = [];
+
+  for (const task of tasks) {
+    for (const tr of task.transitions) {
+      if (tr.assignee !== undefined) {
+        const sid = resolveMember(tr.assignee);
+        if (sid !== null) {
+          const rank = tr.status === 'created' ? 0 : 2;
+          addTaskOwner(task.taskId, sid, tr.timeMs, rank);
+        }
+      }
+      if (tr.status === 'completed') addTaskCompletion(task.taskId, tr.timeMs);
+      if (tr.status === 'claimed') addTaskClaim(task.taskId, tr.timeMs);
+    }
+  }
+
+  interface PendingVerify {
+    reviewerSubjectId: string;
+    taskId: string;
+    kind: 'review_pass' | 'review_reject';
+    timeMs: number;
+    endMs: number | null;
+    recordId: string;
+  }
+
+  const interactions: ReplayInteraction[] = [];
+  const pendingVerifies: PendingVerify[] = [];
+  let seq = 0;
+  const nextIdPrefix = (): string => {
+    seq += 1;
+    return `int:${String(seq).padStart(6, '0')}`;
+  };
+
+  for (const lane of lanes) {
+    const snapshot = snapshots.get(lane.subjectId);
+    if (snapshot === undefined) continue;
+    for (const turn of snapshot.turns) {
+      for (const grp of turn.groups) {
+        for (const cell of grp.cells) {
+          if (
+            cell.kind !== 'tool' ||
+            !isFiniteNumber(cell.startedAt) ||
+            cell.isError === true ||
+            cell.status === 'error'
+          ) {
+            continue;
+          }
+          const toolName = toolNameOf(cell).toLowerCase();
+          const startMs = Math.max(0, Math.min(totalMs, cell.startedAt - origin));
+          const duration = isFiniteNumber(cell.timeSeconds) ? Math.max(0, cell.timeSeconds) * 1000 : null;
+          const endMs = duration === null ? null : Math.min(totalMs, startMs + duration);
+          const recordId = trajectoryRecordId(cell);
+
+          if (toolName === 'group_send_message') {
+            for (const other of lanes) {
+              if (other.subjectId === lane.subjectId) continue;
+              interactions.push({
+                id: `${nextIdPrefix()}:${recordId}:${other.subjectId}`,
+                timeMs: startMs,
+                endMs,
+                fromSubjectId: lane.subjectId,
+                toSubjectId: other.subjectId,
+                kind: 'broadcast',
+                recordId,
+              });
+            }
+            continue;
+          }
+
+          const args = parseToolJsonArgs(cell);
+          if (args === null) continue;
+
+          if (toolName === 'send_message' || toolName === 'send_message_scheduled' || toolName === 'send_message_scheduled_peers') {
+            const to = readStringField(args, 'to', 'recipient', 'target', 'member_name', 'member_id');
+            const targets = readStringArrayField(args, 'targets', 'recipients');
+            if (to === '*') {
+              for (const other of lanes) {
+                if (other.subjectId === lane.subjectId) continue;
+                interactions.push({
+                  id: `${nextIdPrefix()}:${recordId}:${other.subjectId}`,
+                  timeMs: startMs,
+                  endMs,
+                  fromSubjectId: lane.subjectId,
+                  toSubjectId: other.subjectId,
+                  kind: 'broadcast',
+                  recordId,
+                });
+              }
+            } else if (targets.length > 0) {
+              const seen = new Set<string>();
+              for (const rawTarget of targets) {
+                const targetId = resolveMember(rawTarget);
+                if (targetId === null || targetId === lane.subjectId || seen.has(targetId)) continue;
+                seen.add(targetId);
+                interactions.push({
+                  id: `${nextIdPrefix()}:${recordId}:${targetId}`,
+                  timeMs: startMs,
+                  endMs,
+                  fromSubjectId: lane.subjectId,
+                  toSubjectId: targetId,
+                  kind: 'message',
+                  recordId,
+                });
+              }
+            } else if (to !== undefined) {
+              const targetId = resolveMember(to);
+              if (targetId !== null && targetId !== lane.subjectId) {
+                interactions.push({
+                  id: `${nextIdPrefix()}:${recordId}:${targetId}`,
+                  timeMs: startMs,
+                  endMs,
+                  fromSubjectId: lane.subjectId,
+                  toSubjectId: targetId,
+                  kind: 'message',
+                  recordId,
+                });
+              }
+            }
+          } else if (toolName === 'claim_task') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            const claimStatus = readStringField(args, 'status')?.toLowerCase();
+            if (taskId !== undefined) {
+              addTaskOwner(taskId, lane.subjectId, startMs, 1);
+              if (claimStatus === 'completed') {
+                addTaskCompletion(taskId, startMs);
+              } else {
+                addTaskClaim(taskId, startMs);
+              }
+            }
+          } else if (toolName === 'create_task' || toolName === 'create_task_scheduled' || toolName === 'create_task_subtask') {
+            const items: Record<string, unknown>[] = Array.isArray(args.tasks)
+              ? args.tasks.filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x))
+              : [args];
+            for (const item of items) {
+              const taskId = readStringField(item, 'task_id', 'taskId', 'id');
+              if (taskId === undefined) continue;
+              let assignee = readStringField(item, 'assignee', 'member_name', 'member_id');
+              if (
+                assignee === undefined &&
+                item.member !== null &&
+                typeof item.member === 'object' &&
+                !Array.isArray(item.member)
+              ) {
+                assignee = readStringField(item.member as Record<string, unknown>, 'member_name', 'member_id', 'name');
+              }
+              if (assignee !== undefined) {
+                const sid = resolveMember(assignee);
+                if (sid !== null) addTaskOwner(taskId, sid, startMs, 0);
+              }
+              for (const up of readStringArrayField(item, 'depends_on', 'dependsOn', 'blocked_by', 'upstream_task_ids')) {
+                depEdges.push({ upstreamTaskId: up, downstreamTaskId: taskId });
+              }
+              for (const down of readStringArrayField(item, 'depended_by', 'dependedBy')) {
+                depEdges.push({ upstreamTaskId: taskId, downstreamTaskId: down });
+              }
+            }
+          } else if (toolName === 'verify_task' || toolName === 'verify_task_scheduled') {
+            const taskId = readStringField(args, 'task_id', 'taskId', 'id');
+            const decisionRaw = readStringField(args, 'decision', 'status', 'verdict')?.toLowerCase();
+            const approved = typeof args.approved === 'boolean' ? args.approved : undefined;
+            const kind: 'review_pass' | 'review_reject' | null =
+              decisionRaw === 'pass' || decisionRaw === 'approved' || decisionRaw === 'accept' || approved === true
+                ? 'review_pass'
+                : decisionRaw === 'fail' || decisionRaw === 'reject' || decisionRaw === 'rejected' || decisionRaw === 'changes_requested' || approved === false
+                  ? 'review_reject'
+                  : null;
+            if (taskId !== undefined && kind !== null) {
+              pendingVerifies.push({
+                reviewerSubjectId: lane.subjectId,
+                taskId,
+                kind,
+                timeMs: startMs,
+                endMs,
+                recordId,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const entries of taskOwnerHistory.values()) {
+    entries.sort((left, right) => {
+      if (left.timeMs !== right.timeMs) return left.timeMs - right.timeMs;
+      if (left.rank !== right.rank) return left.rank - right.rank;
+      return left.subjectId < right.subjectId ? -1 : left.subjectId > right.subjectId ? 1 : 0;
+    });
+  }
+  const assigneeAt = (taskId: string, atMs: number): string | undefined => {
+    const entries = taskOwnerHistory.get(taskId);
+    if (entries === undefined || entries.length === 0) return undefined;
+    let chosen: TaskOwnerEntry | undefined;
+    for (const entry of entries) {
+      if (entry.timeMs <= atMs) chosen = entry;
+      else break;
+    }
+    return (chosen ?? entries[0])?.subjectId;
+  };
+  for (const times of taskCompletionTimes.values()) {
+    times.sort((a, b) => a - b);
+  }
+  for (const times of taskClaimTimes.values()) {
+    times.sort((a, b) => a - b);
+  }
+
+  for (const verify of pendingVerifies) {
+    const authorId = assigneeAt(verify.taskId, verify.timeMs);
+    if (authorId === undefined || authorId === verify.reviewerSubjectId) continue;
+    interactions.push({
+      id: `${nextIdPrefix()}:${verify.recordId}:${authorId}`,
+      timeMs: verify.timeMs,
+      endMs: verify.endMs,
+      fromSubjectId: verify.reviewerSubjectId,
+      toSubjectId: authorId,
+      kind: verify.kind,
+      taskId: verify.taskId,
+      recordId: verify.recordId,
+    });
+  }
+
+  const seenHandoffs = new Set<string>();
+  for (const dep of depEdges) {
+    const dedupeKey = `${dep.upstreamTaskId}\u0000${dep.downstreamTaskId}`;
+    if (seenHandoffs.has(dedupeKey)) continue;
+
+    const downClaims = taskClaimTimes.get(dep.downstreamTaskId);
+    const upCompletions = taskCompletionTimes.get(dep.upstreamTaskId);
+    let handoffMs: number | undefined;
+    let downstreamAtMs: number | undefined;
+    if (upCompletions !== undefined && upCompletions.length > 0) {
+      const firstUpDone = upCompletions[0] as number;
+      const postClaim = downClaims?.find(t => t >= firstUpDone);
+      if (postClaim !== undefined) {
+        downstreamAtMs = postClaim;
+        for (const t of upCompletions) {
+          if (t <= postClaim) handoffMs = t;
+          else break;
+        }
+      }
+      handoffMs ??= firstUpDone;
+    } else if (downClaims !== undefined && downClaims.length > 0) {
+      handoffMs = downClaims[0];
+      downstreamAtMs = downClaims[0];
+    }
+    if (handoffMs === undefined) continue;
+
+    const clampedMs = Math.max(0, Math.min(totalMs, handoffMs));
+    const fromId = assigneeAt(dep.upstreamTaskId, clampedMs);
+    const toId = assigneeAt(dep.downstreamTaskId, downstreamAtMs ?? clampedMs);
+    if (fromId === undefined || toId === undefined || fromId === toId) continue;
+    seenHandoffs.add(dedupeKey);
+
+    interactions.push({
+      id: `${nextIdPrefix()}:handoff:${dep.upstreamTaskId}:${dep.downstreamTaskId}`,
+      timeMs: clampedMs,
+      endMs: null,
+      fromSubjectId: fromId,
+      toSubjectId: toId,
+      kind: 'handoff',
+      taskId: dep.downstreamTaskId,
+    });
+  }
+
+  interactions.sort((left, right) => {
+    if (left.timeMs !== right.timeMs) return left.timeMs - right.timeMs;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+
+  const leaderId = lanes.find(lane => lane.kind === 'team_leader' || lane.kind === 'main_agent')?.subjectId ?? null;
+  const hasPeerInteractions = interactions.some(edge => (
+    edge.kind === 'review_reject' ||
+    edge.kind === 'review_pass' ||
+    edge.kind === 'handoff' ||
+    (leaderId !== null && edge.fromSubjectId !== leaderId && edge.toSubjectId !== leaderId) ||
+    (leaderId === null && edge.fromSubjectId !== edge.toSubjectId)
+  ));
+
+  return { interactions, hasPeerInteractions };
+}
+
 export interface BuildReplayTimelineOptions {
   /**
    * Records to scan for Team lifecycle spans. Those spans are not part of any member group, so a
@@ -445,7 +883,17 @@ export function buildReplayTimeline(
     });
   }
   const tasks = buildTaskTracks(taskEvents, origin);
-  return { totalMs, originMs: origin, hasTiming: true, lanes, tasks, busyRanges: mergeBusyRanges(lanes, totalMs) };
+  const { interactions, hasPeerInteractions } = extractInteractions(lanes, snapshots, tasks, origin, totalMs);
+  return {
+    totalMs,
+    originMs: origin,
+    hasTiming: true,
+    lanes,
+    tasks,
+    interactions,
+    hasPeerInteractions,
+    busyRanges: mergeBusyRanges(lanes, totalMs),
+  };
 }
 
 function emptyLane(group: TrajectorySubjectGroup): ReplayLane {

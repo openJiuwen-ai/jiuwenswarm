@@ -36,7 +36,7 @@ author_email: zhuxiangjv@gmail.com
 |---|---|
 | 关联设计 | `D-20261130-1146-swarm-replay-stage`（`origin/docs/swarm-replay-stage` 提交 `ca1fce1ea`） |
 | 实施范围 | 前端轨迹查看器 `src/features/trajectory/` 新增只读「协作播放」舞台（M1）；纯前端，不改动后端接口、WebSocket 协议与归档格式 v3 |
-| 验证基线 | `npm run test:trajectory-replay` 20/20 通过；`tests/i18nLocales.test.mjs` 7/7 通过（中英文键严格对称）；既有 15 个 `test:trajectory-*` 套件中 13 个全绿，`test:trajectory-host`（20/2）与 `test:trajectory-window`（55/5）在 `upstream/develop`（`7837dd232`）基线上存在完全相同的存量失败；`npm run build` 通过；真实 Team 会话现代编辑风双视图（协作图谱 + 时间泳道与聚焦协作期缩放、成员洞察遥测、默认折叠 I/O 检查器、任务点击跳转、详情抽屉展开、里程碑步进与 Esc/切会话重置）端到端验证通过；并完成 5 轮独立无状态「审查-修复」循环至 0 实质性 Bug 收口 |
+| 验证基线 | `npm run test:trajectory-replay` 24/24 通过；`tests/i18nLocales.test.mjs` 7/7 通过（中英文键严格对称）；既有 15 个 `test:trajectory-*` 套件中 13 个全绿，`test:trajectory-host`（20/2）与 `test:trajectory-window`（55/5）在 `upstream/develop`（`7837dd232`）基线上存在完全相同的存量失败；`npm run build` 通过；真实星型会话（`web_1a22ac4a105_197fd23c47bb`）与真实多轮点对点互审集群会话（`web_1a22f4480da_dda8bd991125`，4 成员、3 依赖任务、45 次 `send_message` 互审 + 广播、214 动作）端到端实测与录屏验证通过；基线与本次点对点 Mesh 增量均已完成 5 轮独立无状态「审查-修复」循环至 0 实质性 Bug 收口 |
 
 ## I-00 假设核实结论
 
@@ -46,7 +46,7 @@ author_email: zhuxiangjv@gmail.com
 |---|---|---|
 | A1 起止时间 | 成立 | 真实 Team 会话中 `team-leader`（137s，8 req）、`member-a`（35s，3 req）、`member-b`（19s，2 req）、`member-c`（13s，1 req）均具毫秒级 `startedAt` / `completedAt` 及工具 `timeSeconds`；3 名成员在 +127s 左右并行起步，整体跨度 162s；无结束时间的 `user` 等记录按瞬时事件处理；不触发 R-01 |
 | A2 token 用量 | 成立（保留降级） | 真实会话 14/14 次模型请求均带 `usage`（`total` / `output`）；`agent-loop` 与 `behavior-edge` fixture 中 `usage` 为空，因此保留 `tokensKnown=false` 时显示「无 Token 数据」的降级 |
-| A3 成员间消息 | 成立（预期） | 111 条真实 span 中仅含 `member.*.spawned` / `status_changed` / `execution_changed` 与 `task.*.created` / `claimed`，无成员间消息投递 span，M1 不绘制消息箭头 |
+| A3 成员间消息 | 已升级（从工具调用路由提取） | 原始 OTLP 轨迹不含独立消息投递 span，但成员调用 `send_message`（`to` / `targets` / `to="*"`）、`group_send_message`、`verify_task`（`decision`）与 `create_task`（`depends_on` / `depended_by`）的原始工具入参中带有完整路由关系；已在 `replayTimeline.ts` 零正文拷贝提取 5 类有向交互边并在真实 4 成员点对点互审会话 `web_1a22f4480da_dda8bd991125` 中实测渲染出 10 条双向独立曲线与胶囊 |
 | A4 实时窗口只读消费 | 成立（需修正传参） | `TrajectoryPanel.tsx` 已通过 `subjectViewCacheRef` 产带 checkpoint 与 v2 reducer 状态的 `subjectSnapshots`，舞台直接只读消费即可，不触碰传输逻辑 |
 
 ## 实施要点与设计偏差
@@ -62,6 +62,7 @@ author_email: zhuxiangjv@gmail.com
 | 最小侵入接入 | 仅在 `TeamTrajectoryWorkspace.tsx` 新增可选 `replayStage` prop（+5 行），并在 `TrajectoryPanel.tsx` 用 `useMemo` 传入只读 `{ sessionKey, snapshots, eventRecords }`；舞台打开时通过 `createPortal(..., document.body)` 以全屏影院剧场浮层渲染，不改 `TrajectoryPanel` 传输逻辑与静态归档复现 |
 | 现代编辑风双视图舞台与可插拔渲染器 | 对标 Apple / Claude 现代浅色编辑风设计，完全遵循 `frontend/AGENTS.md` 约束，100% 复用宿主 `var(--color-*)` / `var(--effect-*)` 语义 token（0 硬编码色值、无 `--dsw-*` 暗黑霓虹覆盖、Chrome 107 兼容）。顶栏采用 3 区排版（左侧标题与实时态势旁白、居中 macOS 风格分段切换器「协作图谱 \| 时间泳道」、右侧带极简细线图标的 4 项 KPI）：1）默认**协作图谱**（`ReplayGraphTheater`）：浅灰微点阵画布、Leader→Specialist 像素对齐平滑贝塞尔流光曲线与浮动任务徽章、Bento 成员卡片（全名无截断、角色与加入时间、活动进度条、Token 占比/步数/活跃时长与内嵌 6px 个人微时间轴），底部附同步时间标尺与并发度 Sparkline；2）**时间泳道**（`ReplaySwimlaneTheater`）：支持一键「聚焦协作期」缩放消除前置单 Leader 空白段，全览模式以「待编排 · +时间 加入」柔化轨替代死白；3）`replayIcons.tsx` 按工具类别映射极简细线图标（终端、任务清单、文档、检索、星芒等）；4）右侧边栏新增**成员洞察遥测卡**（活跃耗时、Token 占比、推理/工具次数、已调用工具胶囊），任务卡片支持点击直接跳转到最新状态流转时刻，活动流支持按选中成员过滤 |
 | 多轮无状态审查收口（5 轮，共修复 28 项实质性 Bug） | 经历 5 轮全新无状态只读子代理审查与修复（R1: 14 → R2: 7 → R3: 6 → R4: 1 → R5: 0 实质性 Bug）：修复入口按钮 CSS 类名失配、图谱 60fps 布局回流抖动、事件流聚焦状态竞态、运行中/聚焦步/带推理无输出步 I/O 错配与空串短路、任务完成时间超出 `totalMs` 与同毫秒状态倒退、合成 `failedTurnCells` 缺失错误活动、书签针被父轨道指针捕获吞掉、Esc 穿透宿主诊断选区与 `Tab` 焦点陷阱、矮视口右侧边栏溢出裁切、窄屏图谱卡片挤压、末端瞬时标记右缘裁切、实时流 `totalMs` 缩小时播放头未同步 clamp，以及 `summarizeLaneTelemetry` `WeakMap` O(log A) 索引优化与关闭态轻量短路检测 |
+| 点对点交互边与自适应 Mesh / Hub 拓扑（增量增强 + 5 轮无状态审查修复 27 项 Bug） | 在不改变后端协议与归档 v3 的前提下，通过纯函数 `extractInteractions` 从 `send_message`、`group_send_message`（含参数截断/缺省兜底）、`verify_task`、`create_task(depends_on)`（含内联 `member` 对象）的路由字段提取 `message` / `broadcast` / `handoff` / `review_pass` / `review_reject` 5 类有向交互边（严守 D-05 隐私边界，过滤失败工具调用，维护按时刻回溯的任务所有权历史 `assigneeAt`、首轮完成交接因果与歧义名称哨兵）。`ReplayGraphTheater` 升级为自适应双拓扑：3–5 节点且存在点对点/交接/评审交互时自动切换为**网状协作（Mesh）**环形/菱形布局，6+ 节点默认星型并支持 2 列外环中庭 Mesh 切换，右上角提供一键切换；双向边采用右手垂直偏移二次贝塞尔曲线（Hub 右通道、Mesh 纵轴与外列中庭通道均做非对称 `t` 防胶囊碰撞与 `min-width: min-content` 防窄屏塌缩）、Chrome 107 兼容的每类型 `currentColor` SVG `<marker>` 箭头、`key={geom.d}` 流光粒子，以及带 `aria-label` 与 `:focus-visible` 的可点击中点胶囊。本增量历经 5 轮全新无状态审查收口（R1: 12 → R2: 9 → R3: 5 → R4: 1 → R5: 0 实质性 Bug） |
 | 文案与主题 | 复现/回放与本功能在文案上区分，UI 使用「播放 / 协作播放」（`trajectory.replay.*` 中英文键一一对应，`i18nLocales.test.mjs` 通过）；`ReplayStage.module.css` 100% 使用宿主 `--color-*` / `--effect-*` 语义主题变量，0 处硬编码色值与 `color-mix()`，本目录新增文件无 Huawei copyright 头 |
 
 ## 验证记录
@@ -80,6 +81,5 @@ author_email: zhuxiangjv@gmail.com
 ## 遗留与边界
 
 - **M2 暂缓**：单文件 HTML 导出按设计 D-04 留待后续独立设计，本次不包含。
-- **成员间消息箭头**：A3 核实轨迹中无成员间消息 span，M1 不画箭头。
 - **大规模会话压测**：已对每泳道建立预排序与二分索引，尚未在接近 `MAX_TRAJECTORY_ARCHIVE_RECORDS = 200_000` 上限的合成归档上实测单帧耗时。
 - **中英文用户文档**：待上游 RFC issue 确认入口命名与实验开关策略后按需补充。

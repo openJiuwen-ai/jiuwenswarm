@@ -44,7 +44,13 @@
 .laneIdentity:focus-visible,
 .milestonePin:focus-visible,
 .taskRow:focus-visible,
-.feedRow:focus-visible {
+.feedRow:focus-visible,
+.interactionPill:focus-visible,
+.topologySwitchBtn:focus-visible,
+.viewSegmentBtn:focus-visible,
+.ioToggleBar:focus-visible,
+.focusZoomBtn:focus-visible,
+.sectionActionBtn:focus-visible {
   outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
 }
@@ -361,6 +367,18 @@
 }
 
 .milestonePin[data-kind='error'] {
+  background: var(--color-feedback-danger);
+}
+
+.milestonePin[data-kind='interaction'] {
+  background: var(--color-tag-team-text);
+}
+
+.milestonePin[data-kind='review'] {
+  background: var(--color-feedback-success);
+}
+
+.milestonePin[data-kind='review_reject'] {
   background: var(--color-feedback-danger);
 }
 
@@ -1769,6 +1787,10 @@
   padding: 28px 36px;
 }
 
+.graphViewport[data-has-switch='true'] {
+  padding-top: 52px;
+}
+
 .graphDotGrid {
   position: absolute;
   inset: 0;
@@ -1782,12 +1804,19 @@
   position: relative;
   z-index: 2;
   display: flex;
+  flex: none;
   width: 100%;
+  min-width: min-content;
   max-width: 1020px;
   align-items: center;
   justify-content: space-between;
   gap: 112px;
   margin: auto;
+  box-sizing: border-box;
+}
+
+.graphBoard[data-hub-gutter='true'] {
+  padding-right: 156px;
 }
 
 .graphEdgeLayer {
@@ -2161,6 +2190,281 @@
 /* Synchronized Bottom Scrubber Dock for Graph View */
 .graphTheater .hoverPreviewDock {
   bottom: 72px;
+}
+
+/* Floating Topology Layout Switcher (Orchestrator Hub vs Peer Mesh) */
+.topologySwitchDock {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 9px;
+  padding: 2px;
+  background: var(--color-surface-card);
+  box-shadow: var(--effect-shadow-sm);
+}
+
+.topologySwitchBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 7px;
+  padding: 4px 9px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.topologySwitchBtn:hover {
+  color: var(--color-text-strong);
+}
+
+.topologySwitchBtn[data-active='true'] {
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-weight: 600;
+}
+
+/* Peer-to-Peer Mesh / Orbital Ring Board with Open Central Interaction Atrium */
+.graphMeshBoard {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  flex: none;
+  width: 100%;
+  min-width: min-content;
+  max-width: 1080px;
+  margin: auto;
+  align-items: center;
+  justify-items: center;
+  gap: 56px 64px;
+  grid-template-columns: repeat(3, minmax(240px, 1fr));
+}
+
+.graphMeshCard {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 340px;
+}
+
+.graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='0'] {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='1'] {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='2'] {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.graphMeshBoard[data-mesh-count='4'] {
+  gap: 44px 52px;
+}
+
+.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='0'] {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='1'] {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='2'] {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='3'] {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+.graphMeshBoard[data-mesh-count='5'] {
+  gap: 42px 56px;
+}
+
+.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='0'] {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='1'] {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='2'] {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='3'] {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='4'] {
+  grid-column: 3;
+  grid-row: 3;
+}
+
+/* 6+ nodes: 2-column perimeter ring preserving an open central atrium with zero middle-column cards */
+.graphMeshBoard[data-mesh-count='many'] {
+  grid-template-columns: minmax(240px, 340px) minmax(240px, 340px);
+  justify-content: space-between;
+  gap: 36px 140px;
+}
+
+.graphEdgeGroup[data-quiet='true'] .graphEdgePath {
+  opacity: 0.2;
+  stroke-width: 1.25;
+}
+
+/* Chrome-107-safe per-kind SVG arrowheads using currentColor (no SVG2 context-stroke) */
+.interactionArrowMarker {
+  color: var(--color-action-primary);
+}
+
+.interactionArrowMarker[data-kind='handoff'] {
+  color: var(--color-tag-team-text);
+}
+
+.interactionArrowMarker[data-kind='review_pass'] {
+  color: var(--color-feedback-success);
+}
+
+.interactionArrowMarker[data-kind='review_reject'] {
+  color: var(--color-feedback-danger);
+}
+
+/* Directed Peer-to-Peer Interaction Arcs (Messages, Handoffs, Review Pass/Reject) */
+.interactionEdgeGroup {
+  color: var(--color-action-primary);
+}
+
+.interactionEdgeGroup[data-kind='handoff'] {
+  color: var(--color-tag-team-text);
+}
+
+.interactionEdgeGroup[data-kind='review_pass'] {
+  color: var(--color-feedback-success);
+}
+
+.interactionEdgeGroup[data-kind='review_reject'] {
+  color: var(--color-feedback-danger);
+}
+
+.interactionEdgePath {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  opacity: 0.42;
+  transition: stroke-width 180ms ease, opacity 180ms ease;
+}
+
+.interactionEdgeGroup[data-kind='review_reject'] .interactionEdgePath {
+  stroke-dasharray: 5 4;
+}
+
+.interactionEdgeGroup[data-selected='true'] .interactionEdgePath {
+  opacity: 0.72;
+}
+
+.interactionEdgeGroup[data-active='true'] .interactionEdgePath {
+  stroke-width: 2.35;
+  opacity: 0.96;
+}
+
+/* Clickable Floating Interaction Pill on Curve Midpoint */
+.interactionPill {
+  position: absolute;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--color-border-accent);
+  border-radius: 999px;
+  padding: 2px 9px;
+  background: var(--color-surface-card);
+  color: var(--color-tag-info-text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  box-shadow: var(--effect-shadow-sm);
+  transition: transform 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.interactionPill:hover {
+  transform: translate(-50%, -50%) scale(1.06);
+  box-shadow: var(--effect-shadow-md);
+}
+
+.interactionPill[data-active='true'] {
+  background: var(--color-tag-info-surface);
+  font-weight: 600;
+}
+
+.interactionPill[data-kind='handoff'] {
+  border-color: var(--color-border-strong);
+  color: var(--color-tag-team-text);
+}
+
+.interactionPill[data-kind='handoff'][data-active='true'] {
+  background: var(--color-tag-team-surface);
+}
+
+.interactionPill[data-kind='review_pass'] {
+  border-color: var(--color-feedback-success);
+  color: var(--color-connector-toast-success-text);
+}
+
+.interactionPill[data-kind='review_pass'][data-active='true'] {
+  background: var(--color-connector-toast-success-surface);
+}
+
+.interactionPill[data-kind='review_reject'] {
+  border-color: var(--color-border-danger);
+  color: var(--color-connector-toast-error-text);
+}
+
+.interactionPill[data-kind='review_reject'][data-active='true'] {
+  background: var(--color-connector-toast-error-surface);
+}
+
+@media (max-width: 1200px) {
+  .graphBoard[data-hub-gutter='true'] {
+    padding-right: 128px;
+  }
+
+  .graphMeshBoard,
+  .graphMeshBoard[data-mesh-count='4'],
+  .graphMeshBoard[data-mesh-count='5'] {
+    gap: 32px 28px;
+    grid-template-columns: repeat(3, minmax(210px, 1fr));
+  }
+
+  .graphMeshBoard[data-mesh-count='many'] {
+    grid-template-columns: minmax(210px, 300px) minmax(210px, 300px);
+    gap: 28px 72px;
+  }
 }
 
 .graphScrubberDock {
