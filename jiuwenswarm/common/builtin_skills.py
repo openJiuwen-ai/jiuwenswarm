@@ -27,14 +27,22 @@ def builtin_catalog_name_conflict(skills_dir: Path, name: str) -> str | None:
         catalog_root = catalog.resolve()
         if catalog_root.parent != skills_dir.resolve():
             return None
-        if (skills_dir / name).resolve() == catalog_root:
+        folded_name = name.casefold()
+        if folded_name == BUILTIN_CATALOG_NAME.casefold():
             return f"技能 {name} 是内置总目录，不可覆盖"
-        capability = catalog / "references" / "capabilities" / name
-        if not (capability / "SKILL.md").is_file() or not capability.resolve().is_relative_to(catalog_root):
-            return None
+        capabilities = catalog / "references" / "capabilities"
+        if capabilities.is_dir():
+            for capability in capabilities.iterdir():
+                if capability.name.casefold() != folded_name:
+                    continue
+                if (
+                    (capability / "SKILL.md").is_file()
+                    and capability.resolve().is_relative_to(catalog_root)
+                ):
+                    return f"技能 {name} 与内置子技能重名，请更换名称后安装"
     except (OSError, RuntimeError):
         return None
-    return f"技能 {name} 与内置子技能重名，请更换名称后安装"
+    return None
 
 
 def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:

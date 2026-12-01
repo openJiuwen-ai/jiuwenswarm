@@ -9,6 +9,7 @@ export { useSessionStore } from '../../src/stores/sessionStore';
 export {
   createComposerSkillRange,
   materializeComposerSkills,
+  normalizeComposerSkillOrder,
   readComposerSkillPositions,
   readComposerText,
 } from '../../src/components/ChatPanel/composerDraftHydrate';

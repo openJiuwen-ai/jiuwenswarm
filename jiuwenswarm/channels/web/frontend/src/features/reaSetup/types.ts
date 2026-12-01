@@ -168,6 +168,7 @@ export interface ReaCapabilityCard {
     label: string;
     kind: 'component' | 'tool_group';
     state: string;
+    reason?: string;
     tool_names?: string[];
   }>;
   tools: Array<{
