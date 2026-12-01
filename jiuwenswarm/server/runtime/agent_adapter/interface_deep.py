@@ -1299,12 +1299,14 @@ def _reset_context_variable(variable: ContextVar[Any], token: Token[Any]) -> Non
         logger.debug("[AgentServer] request context closed from another task")
 
 
-def _model_name_names_selection(model_name: str, selection: ModelSelection) -> bool:
+def _model_name_names_selection(
+    model_name: str, selection: ModelSelection, *, allow_ambiguous_name: bool = False,
+) -> bool:
     """Whether an ordinary model name and a stable model selection pick the same catalog model.
 
     ``name#index`` addresses one entry of the global model list, as
     ``_resolve_model_by_name`` does; a bare name that several catalog models
-    share matches nothing.
+    share matches nothing unless the saved ID already disambiguates it.
     """
     if not model_name or selection.type != "model":
         return False
@@ -1330,7 +1332,9 @@ def _model_name_names_selection(model_name: str, selection: ModelSelection) -> b
         for model in ModelCatalog().list_public_models()
         if model_name in {model["model_name"], model["alias"]}
     ]
-    return len(matches) == 1 and matches[0]["model_id"] == selection.id
+    if not allow_ambiguous_name and len(matches) != 1:
+        return False
+    return any(model["model_id"] == selection.id for model in matches)
 
 
 def _diag_auth_headers(cfg: Any) -> str:
@@ -5084,13 +5088,11 @@ class JiuWenSwarmDeepAdapter:
                     and not is_team_mode(mode)
                     and not self._is_cron_execution_session(sid)
                 )
-                # Gateway credentials distinguish a login model from an ordinary legacy name.
                 switches_to_login_model = (
                     legacy_switch
                     and previous_type == "model"
-                    and execution_request is not None
                     and not retain_moa_snapshot
-                    and self._scoped_login_auth(execution_request) is not None
+                    and self._switches_to_login_model(execution_request, model_name, previous_selection)
                 )
                 moa_snapshot = None
                 moa_fingerprint = None
@@ -5200,13 +5202,11 @@ class JiuWenSwarmDeepAdapter:
                     elif legacy_switch and selection is None and (
                         previous_type == "model_group" or switches_to_login_model
                     ):
-                        # Login models use a name instead of a stable resource ID.
-                        # Persist both together so a later turn or reload sees the new choice.
-                        from jiuwenswarm.server.runtime.session.session_metadata import patch_session_metadata
+                        from jiuwenswarm.server.runtime.session.session_metadata import (
+                            switch_session_to_legacy_model,
+                        )
 
-                        changes = {"model_selection": None, "model": model_name, "moa_enabled": False}
-                        patch_session_metadata(sid, changes)
-                        metadata.update(changes)
+                        metadata = switch_session_to_legacy_model(sid, model_name)
                 if existing is not None and not busy:
                     if (
                         effective_moa != getattr(existing, "_moa_enabled", False)
@@ -10266,6 +10266,25 @@ class JiuWenSwarmDeepAdapter:
 
         return login_auth_from_params(request.params)
 
+    def _switches_to_login_model(
+        self,
+        request: AgentRequest | None,
+        model_name: str,
+        previous: dict[str, Any],
+    ) -> bool:
+        """Use Gateway credentials only for a switch away from the saved model."""
+        if request is None or self._scoped_login_auth(request) is None:
+            return False
+
+        from agent_gateway.common.model_selection import ModelSelection
+
+        try:
+            saved = ModelSelection.model_validate(previous)
+        except ValidationError:
+            # An explicit login-model request can replace malformed saved metadata.
+            return True
+        return not _model_name_names_selection(model_name, saved, allow_ambiguous_name=True)
+
     @staticmethod
     def _note_session_model(request: AgentRequest, *, uses_login_model: bool) -> None:
         from jiuwenswarm.common.auth.login_credentials import note_session_model
@@ -10421,9 +10440,12 @@ class JiuWenSwarmDeepAdapter:
         if cron_deleted_model is not None:
             return cron_deleted_model
         requested = self._requested_model_name(request)
-        scoped = self._scoped_login_auth(request)
-        self._note_session_model(request, uses_login_model=scoped is not None)
-        if scoped is not None:
+        uses_login_model = (
+            not requested.startswith(("model:", "model_group:"))
+            and self._scoped_login_auth(request) is not None
+        )
+        self._note_session_model(request, uses_login_model=uses_login_model)
+        if uses_login_model:
             return None
         if self._is_uncredentialed_login_model(request, requested):
             return "login_required", self._login_required_message(request)
@@ -10446,6 +10468,9 @@ class JiuWenSwarmDeepAdapter:
         ``login_credentials``）。所以 ``_last_resolved_model`` 被中断恢复等不带模型名的
         请求复用时，用的也总是最新登记的 token。
         """
+        if requested.startswith(("model:", "model_group:")):
+            return None
+
         from jiuwenswarm.common.auth.login_credentials import build_login_model_entry
 
         entry = build_login_model_entry(request.params, requested)
