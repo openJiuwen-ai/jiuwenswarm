@@ -19,6 +19,7 @@ harness 目录下辖 claw / code / common / flash / team / work 七个子树（�
 | DeepResearch SDK 与 runner 日志（服务日志根、完整 stderr、调用关联与降级） | [[S_24]] | 日志诊断 |
 | 运行时技能目录（内部存储与加载目录语义、实时目录回调、宿主安装职责） | [[S_25]] | 技能目录提示 |
 | 主 Agent 深度研究报告登记（Markdown 版本与改写） | [[S_26]] | 报告交付 |
+| 个人版 Work / Code 的 Agent Memory 插件 | [[S_27]] | 记忆接管 |
 
 ## 目录用途
 
