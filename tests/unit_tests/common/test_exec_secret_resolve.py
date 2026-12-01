@@ -108,6 +108,23 @@ class TestExecCommandLine:
             "op", "read", "op://My Vault/x",
         ]
 
+    def test_windows_keeps_apostrophe_inside_a_path(self, monkeypatch):
+        """Windows only treats ``"`` as a quote; ``O'Neil`` is a plain name."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command(r"op read C:\Users\O'Neil\key.txt") == [
+            "op", "read", r"C:\Users\O'Neil\key.txt",
+        ]
+
+    def test_windows_rejects_an_unterminated_quote(self, monkeypatch):
+        """The baseline shlex.split raised; a silent argv hides the mistake."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        with pytest.raises(ValueError):
+            resolver._split_windows_command('op read "unclosed')
+        assert resolver._exec_secret_command('exec:op read "unclosed') == (
+            None,
+            "unparsable command (ValueError)",
+        )
+
     def test_posix_splits_argv_without_a_shell(self, monkeypatch):
         monkeypatch.setattr(resolver, "_IS_WINDOWS", False)
         assert resolver._build_exec_command("op read op://Vault/Item") == [

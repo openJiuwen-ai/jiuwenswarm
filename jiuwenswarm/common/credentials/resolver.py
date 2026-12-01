@@ -153,9 +153,12 @@ def _split_windows_command(command: str) -> list[str]:
     """Split a Windows command line without treating backslashes as escapes.
 
     ``shlex`` escapes ``\\t`` and ``\\P``, so ``C:\\tools\\op.exe`` became
-    ``C:toolsop.exe``. Quotes group a token (single quotes are kept for
-    compatibility with command lines written in POSIX form) and their
-    content is passed through verbatim.
+    ``C:toolsop.exe``. Double quotes group a token and their content is passed
+    through verbatim. Single quotes group a token only where the token starts,
+    so command lines written in POSIX form (``op read 'op://My Vault/x'``)
+    keep working while a real apostrophe inside a path (``O'Neil``) is not
+    mistaken for a quote. An unterminated quote raises ``ValueError`` instead
+    of silently producing a garbled argv.
     """
     tokens: list[str] = []
     current: list[str] = []
@@ -166,7 +169,7 @@ def _split_windows_command(command: str) -> list[str]:
                 quote = ""
             else:
                 current.append(char)
-        elif char in "\"'":
+        elif char == '"' or (char == "'" and not current):
             quote = char
         elif char.isspace():
             if current:
@@ -174,6 +177,8 @@ def _split_windows_command(command: str) -> list[str]:
                 current = []
         else:
             current.append(char)
+    if quote:
+        raise ValueError("unterminated quote in command")
     if current:
         tokens.append("".join(current))
     return tokens
