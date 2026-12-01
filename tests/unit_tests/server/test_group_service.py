@@ -155,6 +155,33 @@ async def test_create_list_update_and_owner_isolation(service):
         )
 
 
+async def test_swarmchat_discovers_group_after_slow_creation_without_parent_mtime_change(
+    service, tmp_path, monkeypatch,
+):
+    from jiuwenswarm.server.jiuwenmate.swarmchat import bridge as module
+
+    sessions = gs.get_agent_sessions_dir()
+    group_id = "group-slow"
+    (sessions / group_id).mkdir(parents=True)
+    parent_mtime = sessions.stat().st_mtime_ns
+    monkeypatch.setattr(module, "get_agent_sessions_dir", gs.get_agent_sessions_dir)
+    read = Mock(wraps=gs.read_group)
+    monkeypatch.setattr(module, "read_group", read)
+    manager = SimpleNamespace(db_path=tmp_path / "agents.sqlite3", reconcile_swarmchat_requests=AsyncMock())
+    bridge = module.ColleagueGroupBridge(manager)
+    try:
+        for _ in range(5):
+            await bridge.catch_up()
+        read.assert_not_called()
+
+        assert (await create(service, token="slow"))["group_id"] == group_id
+        assert sessions.stat().st_mtime_ns == parent_mtime
+        await bridge.catch_up()
+        read.assert_called_once_with(group_id)
+    finally:
+        await bridge.aclose()
+
+
 @pytest.mark.asyncio
 async def test_create_retry_conflict_and_invalid_definition(service):
     first = await create(service)
