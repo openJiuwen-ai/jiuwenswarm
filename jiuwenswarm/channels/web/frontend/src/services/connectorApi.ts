@@ -180,6 +180,7 @@ interface RawConnectResponse {
   code?: string;
   runtime?: string;
   install_cmd?: string;
+  status?: string;
   installed_skills?: string[];
   server_id_scope?: string;
   credentials_required?: boolean;
@@ -212,6 +213,7 @@ function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
     code: raw.code,
     runtime: raw.runtime,
     installCmd: raw.install_cmd,
+    status: raw.status,
     installedSkills: raw.installed_skills,
     serverIdScope: raw.server_id_scope,
     credentialsRequired: raw.credentials_required,
