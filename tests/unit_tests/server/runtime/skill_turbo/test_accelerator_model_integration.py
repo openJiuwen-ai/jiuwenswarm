@@ -26,6 +26,20 @@ from jiuwenswarm.server.runtime.skill_turbo import skill_turbo_tools as tools
 from test_accelerator_manifest import declaration
 
 
+@pytest.mark.parametrize('language', ['cn', 'en'])
+def test_mixed_mode_guide_distinguishes_outline_goal_from_outline_acceleration(language):
+    from jiuwenswarm.server.runtime.skill_turbo.accelerator_renderer import render_guide
+    text = render_guide(language)
+    assert 'execution_scope_violation' in text
+    assert 'prep_state_path' in text
+    assert '"accelerator":"outline"' in text
+    assert '"auto_batch":false' in text
+    if language == 'cn':
+        assert '仅大纲加速' in text and '标准准备' in text
+    else:
+        assert 'only outline accelerated' in text and 'standard preparation' in text
+
+
 @pytest.fixture
 def disclosure(monkeypatch):
     spec = AcceleratorSpec.model_validate(declaration())
@@ -114,8 +128,13 @@ async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosu
 
     for carrier in (guide, description, loaded.inputs.tool_msg.content):
         examples = [json.loads(line) for line in carrier.splitlines() if line.startswith('{"query":')]
-        assert [item['accelerator'] for item in examples] == ['prep']
-        assert all(item['skill'] == 'pptx-craft' and item['auto_batch'] is True for item in examples)
+        assert [item['accelerator'] for item in examples] == ['prep', 'outline']
+        assert all(item['skill'] == 'pptx-craft' for item in examples)
+        assert examples[0]['auto_batch'] is True and examples[0]['params'] == {}
+        assert examples[1]['auto_batch'] is False
+        assert set(examples[1]['params']) == {'prep_state_path'}
+        assert 'execution_scope_violation' in carrier
+        assert ('标准准备' if language == 'cn' else 'standard preparation') in carrier
         assert ('一次调用连续prep→outline→generate→export' if language == 'cn' else 'one call running prep→outline→generate→export') in carrier
         assert ('只有用户明确要求人工审阅' if language == 'cn' else 'ONLY when the user explicitly asks') in carrier
         assert ('检查内容准确性' if language == 'cn' else 'Routine content checks') in carrier
