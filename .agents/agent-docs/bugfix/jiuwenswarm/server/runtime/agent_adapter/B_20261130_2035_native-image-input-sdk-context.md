@@ -114,3 +114,9 @@ Windows、Python 3.12，分别固定候选基线及依赖：
 两个 PR 的首次 provider 请求均携带原 PNG，SHA256 为 `9ce4eeccfd6945e3d27ca2b17a69f6354f06e96b9fa9e2609ba27613c1c866f1`；三次主模型请求的图片数均为 `[1, 1, 1]`，最终答复同时包含图片独有校验码和 `上传文档测试专用pdf文档`。实际工具仅搜索并读取 PDF，没有列目录寻找 PNG 或再次读取 PNG。两个会话都收到 `is_processing=false / is_complete=true`，验收时三处图片相关运行源码指纹已记录，并与最终候选核对。
 
 停止 CLI 在基线与两个 PR 的这组 Windows 服务运行中均曾返回 1；未将其返回码记为成功，也未修改生产关闭逻辑。服务退出后独立等待并核对本次拥有的 PID/创建时间、监听端口与 Worker IPC，最终全部释放。验证平台仍为 Windows Python 3.12；原 Linux 日安装包和原始附件没有取得，跨 Worker 重启后的图片自动保留仍属于上述已说明的支持边界。
+
+### 最终目标整合补充
+
+收尾整合到 develop `5dea077c97723fc39fed37dc483f2dca5e07c36c`、release `7bfe782a31daffc9f80d0d2c7bb22e38be5c059f`。Office 历史分页改动在两个分支分别加测 33 项通过。develop 后续模型选择改动涉及 ModelFactory 实际调用方，已重新运行同一 410 项主回归、追加 81 项模型选择/分派检查，并在最终调用方代码上再次运行真实 Gateway/Front/Worker/Qwen 验收；81 项中 15 项为重复复验。按用例去重后最终为 **develop 973 passed / 7 skipped、release 884 passed / 7 skipped，均 0 failed**。
+
+develop 最后一次真实验收主模型入图数为 `[1, 1, 1, 1]`，release 保持 `[1, 1, 1]`；首次请求均有同一原 PNG，最终同时识别图片独有编码和 PDF 正文，正常收流结束。首次模型请求的文本不含独有编码，也不含与图片矛盾的“本轮没有附带画面”提示；工具仍没有另行寻找或读取 PNG。记录同时包含最终 ModelFactory 源码指纹，实际验收数据与最终候选运行代码再次核对一致，服务退出后的进程、端口及 IPC 均已释放。此次之后仅同步验收记录与 PR 信息，不再改变运行逻辑；新 HEAD 的 CI 结果仍独立确认。
