@@ -139,3 +139,11 @@ develop 最后一次真实验收主模型入图数为 `[1, 1, 1, 1]`，release �
 同时移除 `common.schema.message -> enterprise.edition` 已消除依赖的旧白名单；该条在日志中属于清理提示，并非本次新增违规。0.2.10 没有上述企业校验反向依赖，修复前该 UT 已通过，本分支只同步白名单清理和验证记录。
 
 本地 Windows / Python 3.12、分支锁定依赖与隔离数据目录：develop 失败 UT 先复现相同两条新增违规；修复后包含该 UT、模型资源/空配置和原生图片 SDK 的主回归 **222 passed**，配置面板注册链、企业模型、模型选择存储及 Gateway 共享消费方 **443 passed**（两组有重叠，不相加）。新增四个用例通过真实 ConfigAdapter 注册链分别覆盖个人版、合法企业模板、企业环境误选本地模型、有效配置缺失，并核对校验发生在持久化之前和原请求身份。0.2.10 同类定向回归 **110 passed**。原生图片快照和 Rail 运行代码没有变化；本轮没有重新调用真实外部模型。新提交的远端全量 CI 仍独立确认。
+
+### 当前目标与新依赖复验
+
+修复提交为 develop `bab1fb70229d7e24933d4ad02f398fcdadbad8a3`、release `aee2f287f7bfffaf5ba03709bb13a7312b791b9d`。推送前整合目标 develop `7b849744cdd135e57ccff2bbfa299450e7bfb253` 与 release `7ee09bdefbd8697d8f262454bc9db1affa5469ef`，合并无冲突。develop 上游同时更新 Core 为 `5eba664c40daed81a1304c2ab6bebbb4d961b153`、E2A 为 `15146004031aa4b8328b944491d6c3b8473bcfea`；在独立 SDK 安装目录按新 pin 复验，Gateway 仍为 `47ffa704cce079b5fa20899bb84e5907ba1e052f`。release 保持原锁定依赖。
+
+develop 整合后运行图片输入主回归、配置面板消费方和本次上游 Todo/权限/中断相关用例，结果 **1054 passed / 1 failed / 0 skipped**。附件中的分层 UT、四项 ConfigAdapter 校验链和原生图片 SDK 用例均通过。额外失败 `test_read_pdf_requires_matching_invocation_path_facts` 为 Windows 原生反斜线与测试 `as_posix()` 断言不一致，在未修改的 develop 目标 `7b849744c`、相同新 SDK 上单独复现；对应权限实现和测试与目标相同，不归因于本次修复。
+
+release 整合后目标 UT 与 SDK 检查 **199 passed / 2 skipped**。额外检查 `tests/agents/swarm/test_swarm_assembly.py` 得到 **210 passed / 16 failed**；在未修改的 release 目标 `7ee09bdef`、相同 SDK 上得到同样 210/16，逐项失败集合一致，相关源码和测试与目标相同。两项跳过为 Windows 平台条件。上述基线问题单列，不把整组测试写成全绿。本轮没有重新调用真实外部模型，更新后的远端全量 CI 仍需按新 HEAD 独立确认。
