@@ -2129,6 +2129,22 @@ def commit_history_record(
     return record, False
 
 
+def _iter_worker_failure_history(path: Path, session_id: str, request_id: str) -> Iterator[dict[str, Any]]:
+    if not path.exists():
+        return
+    if path.suffix == ".jsonl":
+        yield from _iter_error_records(path, include_completions=True)
+        return
+    from jiuwenswarm.server.runtime.session.history_stream import iter_history_rows
+
+    # Decode only this request's errors; skip large unrelated legacy payloads.
+    for row in iter_history_rows(
+        path, session_id=session_id,
+        include_record=lambda value: value.get("request_id") == request_id and _is_error_record(value),
+    ):
+        yield row.record
+
+
 def persist_worker_failure(
     *, session_id: str, request_id: str, channel_id: str, error: str, code: str, timestamp: float,
 ) -> dict[str, Any] | None:
@@ -2141,6 +2157,9 @@ def persist_worker_failure(
     from jiuwenswarm.server.runtime.session.session_metadata import record_session_turn_error
 
     lc.validate_id(session_id)
+    request_id = str(request_id or "").strip()
+    if not request_id:
+        return None
     prepared = prepare_history_record(
         session_id=session_id, request_id=request_id, channel_id=channel_id,
         role="assistant", content=error, timestamp=timestamp, event_type="chat.error",
@@ -2150,6 +2169,7 @@ def persist_worker_failure(
     if prepared is None:
         return None
     record = prepared.record
+    _precheck_workspace_quota_for_history_append(record)
     # Front has no normal Runtime history queue to drain. Use the cross-process
     # session fence without blocking other sessions on this process's FILE_LOCK.
     with lc.resource_lock("session", session_id):
@@ -2162,11 +2182,7 @@ def persist_worker_failure(
             if use_legacy_history_json()
             else _ensure_jsonl_bootstrap(session_id)
         )
-        previous_records = (
-            _iter_error_records(path, include_completions=True)
-            if path.suffix == ".jsonl" else _iter_committed_history(path)
-        )
-        for previous in previous_records:
+        for previous in _iter_worker_failure_history(path, session_id, request_id):
             if previous.get("request_id") != request_id:
                 continue
             if previous.get("supervisor_failure_record"):

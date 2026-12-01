@@ -1854,7 +1854,8 @@ class RuntimeSupervisor:
             return False
         if request.req_method != ReqMethod.CHAT_SEND:
             return False
-        if not request.session_id or not request.request_id:
+        has_request_id = bool(str(request.request_id or "").strip())
+        if not request.session_id or not has_request_id:
             return False
         return not (request.params or {}).get("attach_only", False)
 
@@ -1928,7 +1929,9 @@ class RuntimeSupervisor:
             key = (extract_tenant_key(request), request.session_id)
             failure_task = asyncio.create_task(self._persist_failure_history(request, error, code, timestamp, key))
             self._failure_history.setdefault(key, set()).add(failure_task)
-            failure_identity = {"message_id": f"{request.request_id}:worker-error", "timestamp": timestamp}
+            failure_identity = {
+                "message_id": f"{str(request.request_id).strip()}:worker-error", "timestamp": timestamp,
+            }
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

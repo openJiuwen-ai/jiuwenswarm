@@ -3,8 +3,10 @@
 """Front-observed Worker failures survive reconnect and fresh history queries."""
 
 import asyncio
+import importlib
 import json
 import threading
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -72,13 +74,14 @@ def records(root):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disconnected", [False, True])
-async def test_worker_failure_survives_new_supervisor_and_history_query(sessions, disconnected):
+@pytest.mark.parametrize("request_id", ["turn", " turn "])
+async def test_worker_failure_survives_new_supervisor_and_history_query(sessions, disconnected, request_id):
     gateway = Gateway(disconnected=disconnected)
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    await supervisor._emit_error(gateway, request(), asyncio.Lock(), "runtime worker closed")
+    await supervisor._emit_error(gateway, request(request_id=request_id), asyncio.Lock(), "runtime worker closed")
     # Repeated delivery, including from a fresh Front, has one durable identity.
     fresh = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
-    await fresh._emit_error(gateway, request(), asyncio.Lock(), "runtime worker closed")
+    await fresh._emit_error(gateway, request(request_id=request_id), asyncio.Lock(), "runtime worker closed")
     failures = [row for row in records(sessions) if row.get("event_type") == "chat.error"]
     assert len(failures) == 1
     assert failures[0]["content"] == "runtime worker closed"
@@ -102,6 +105,7 @@ async def test_worker_failure_survives_new_supervisor_and_history_query(sessions
     ({}, "RUNTIME_WARMING"),
     ({}, "RUNTIME_DRAINING"),
     ({"session_id": "never-created"}, "WORKER_CLOSED"),
+    ({"request_id": "   "}, "WORKER_CLOSED"),
 ])
 async def test_nonbusiness_or_missing_session_errors_do_not_create_failure_history(sessions, overrides, code):
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
@@ -432,3 +436,109 @@ def test_failure_projection_keeps_lock_order_when_project_binding_changes(sessio
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["project_id"] == "new-project"
     assert saved["last_turn_error"]["error"] == "worker closed"
+
+
+@pytest.fixture
+def full_workspace_quota(monkeypatch):
+    from jiuwenswarm.enterprise.capabilities.workspace import quota
+
+    def deny_write(*, additional_bytes):
+        assert additional_bytes >= 64
+        raise quota.WorkspaceQuotaExceeded()
+
+    monkeypatch.setattr(quota, "is_workspace_quota_enabled", lambda: True)
+    monkeypatch.setattr(quota, "check_workspace_write", deny_write)
+    return quota.WorkspaceQuotaExceeded
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_full_quota_rejects_failure_history_without_changing_files(
+    sessions, monkeypatch, full_workspace_quota, legacy,
+):
+    path = sessions / "failed-session/history.jsonl"
+    if legacy:
+        rows = records(sessions)
+        path.unlink()
+        path = path.with_suffix(".json")
+        path.write_text(json.dumps(rows), encoding="utf-8")
+    monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1" if legacy else "0")
+    before = path.read_bytes()
+    with pytest.raises(full_workspace_quota):
+        history.persist_worker_failure(
+            session_id="failed-session", request_id="turn", channel_id="web",
+            error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+        )
+    assert path.read_bytes() == before
+    assert "last_turn_error" not in metadata.get_session_metadata("failed-session", cache_bust=True)
+
+
+@pytest.mark.asyncio
+async def test_full_quota_still_delivers_live_worker_failure(sessions, full_workspace_quota):
+    gateway = Gateway()
+    await RuntimeSupervisor(Readiness(), forwarder=EventForwarder())._emit_error(
+        gateway, request(), asyncio.Lock(), "worker closed",
+    )
+    assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "WORKER_CLOSED"
+    assert len(records(sessions)) == 1
+
+
+def test_legacy_failure_scan_has_bounded_memory(sessions, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1")
+    path = sessions / "failed-session/history.jsonl"
+    path.unlink()
+    path = path.with_suffix(".json")
+    with path.open("wb") as stream:
+        stream.write(b'[{"role":"tool","event_type":"chat.tool_result","request_id":"old","content":"')
+        for _ in range(256):
+            stream.write(b"x" * 65536)
+        stream.write(b'"}]')
+    # Measure scanning and writing, excluding one-time parser imports.
+    importlib.import_module("jiuwenswarm.server.runtime.session.history_stream")
+    metadata.get_session_metadata("failed-session", cache_bust=True)
+    tracemalloc.start()
+    try:
+        result = history.persist_worker_failure(
+            session_id="failed-session", request_id="turn", channel_id="web",
+            error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert result["id"] == "turn:worker-error"
+    assert peak < 8 * 1024 * 1024, f"failure scan retained {peak} bytes for a 16 MiB legacy row"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_new_session_without_history_accepts_failure(sessions, monkeypatch, legacy):
+    (sessions / "failed-session/history.jsonl").unlink()
+    monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1" if legacy else "0")
+    result = history.persist_worker_failure(
+        session_id="failed-session", request_id="turn", channel_id="web",
+        error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+    )
+    assert result["id"] == "turn:worker-error"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("completed", [False, True])
+def test_worker_failure_uses_canonical_history_request_identity(sessions, monkeypatch, legacy, completed):
+    rows = records(sessions)
+    if completed:
+        rows.append({
+            "request_id": "turn", "role": "assistant", "content": "",
+            "event_type": SESSION_REQUEST_COMPLETED_EVENT, "status": "success",
+        })
+    path = sessions / "failed-session/history.jsonl"
+    if legacy:
+        path.unlink()
+        path.with_suffix(".json").write_text(json.dumps(rows), encoding="utf-8")
+    else:
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1" if legacy else "0")
+    for _ in range(2):
+        result = history.persist_worker_failure(
+            session_id="failed-session", request_id=" turn ", channel_id="web",
+            error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+        )
+        assert (result is None) == completed
+    assert len(history.load_history_records("failed-session")) == 2
