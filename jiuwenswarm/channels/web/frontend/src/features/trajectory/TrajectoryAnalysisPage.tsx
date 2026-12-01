@@ -49,6 +49,12 @@ export interface TrajectoryAnalysisPageProps {
   onComposerPolicyChange?: (policy: TrajectoryComposerPolicy) => void;
   /** Return to the conversation after a suggestion is written into the composer. */
   onComposerFilled?: () => void;
+  pluginGenerationSelection?: { requestId: string; packageId: string; sessionId: string } | null;
+  onPluginGenerationSelectionComplete?: (result: {
+    requestId: string;
+    ranges?: Array<{ subject_id: string; start_unix_nano: string; end_unix_nano: string }>;
+    cancelled?: boolean;
+  }) => void;
 }
 
 interface FocusedCause {
@@ -63,6 +69,8 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
   onBack,
   onComposerPolicyChange,
   onComposerFilled,
+  pluginGenerationSelection = null,
+  onPluginGenerationSelectionComplete,
 }: TrajectoryAnalysisPageProps) {
   const { t } = useTranslation();
   const [subpage, setSubpage] = useState<TrajectoryAnalysisSubpage>('trajectory');
@@ -73,6 +81,7 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
   const [focused, setFocused] = useState<FocusedCause | null>(null);
   // Selection mode: the trajectory turns into a picker and a bar asks how to run.
   const [selecting, setSelecting] = useState(false);
+  const [selectionPurpose, setSelectionPurpose] = useState<'diagnosis' | 'plugin-generation'>('diagnosis');
   const [selectionState, setSelectionState] = useState<DiagnosisSelectionState>(EMPTY_DIAGNOSIS_SELECTION);
   const [fullScope, setFullScope] = useState(false);
   const [note, setNote] = useState('');
@@ -120,31 +129,56 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
 
   const exitSelection = useCallback(() => {
     setSelecting(false);
+    setSelectionPurpose('diagnosis');
     setSelectionState(EMPTY_DIAGNOSIS_SELECTION);
     setFullScope(false);
     setNote('');
     setEmptyNodesHint(false);
   }, []);
+  const cancelPluginSelection = useCallback(() => {
+    if (selectionPurpose === 'plugin-generation' && pluginGenerationSelection !== null) {
+      onPluginGenerationSelectionComplete?.({ requestId: pluginGenerationSelection.requestId, cancelled: true });
+    }
+    exitSelection();
+  }, [exitSelection, onPluginGenerationSelectionComplete, pluginGenerationSelection, selectionPurpose]);
   const replayActive = archiveActions?.replayActive === true;
   // A hidden page is not a place to keep an unsent pick.
   useEffect(() => {
-    if (!active) exitSelection();
-  }, [active, exitSelection]);
+    if (!active) {
+      if (selectionPurpose === 'plugin-generation') cancelPluginSelection();
+      else exitSelection();
+    }
+  }, [active, cancelPluginSelection, exitSelection, selectionPurpose]);
+  useEffect(() => {
+    if (!active || pluginGenerationSelection === null) return;
+    dismissNotice();
+    setFocused(null);
+    setSelectionState(EMPTY_DIAGNOSIS_SELECTION);
+    setFullScope(false);
+    setNote('');
+    setScale('time');
+    setSubpage('trajectory');
+    setSelecting(true);
+    setSelectionPurpose('plugin-generation');
+  }, [active, dismissNotice, pluginGenerationSelection?.requestId]);
   // Imported archives are read-only replays; leave selection mode as soon as one opens.
   useEffect(() => {
-    if (replayActive) exitSelection();
-  }, [exitSelection, replayActive]);
+    if (!replayActive) return;
+    if (selectionPurpose === 'plugin-generation') cancelPluginSelection();
+    else exitSelection();
+  }, [cancelPluginSelection, exitSelection, replayActive, selectionPurpose]);
   useEffect(() => {
     if (!selecting) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       // A lane uses Esc to clear its own window first; a text field keeps Esc for itself.
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (event.target instanceof HTMLInputElement && event.target.type === 'text') return;
-      exitSelection();
+      if (selectionPurpose === 'plugin-generation') cancelPluginSelection();
+      else exitSelection();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exitSelection, selecting]);
+  }, [cancelPluginSelection, exitSelection, selecting, selectionPurpose]);
 
   useLayoutEffect(() => {
     onComposerPolicyChange?.(active ? trajectoryComposerPolicy(subpage, selecting) : 'available');
@@ -163,6 +197,7 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
     setScale('time');
     setSubpage('trajectory');
     setSelecting(true);
+    setSelectionPurpose('diagnosis');
   }, [dismissNotice]);
   const registerArchiveActions = useCallback((actions: TrajectoryArchiveActions) => {
     setArchiveActions(actions);
@@ -226,6 +261,13 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
       setSubpage('diagnosis');
     });
   }, [exitSelection, fullScope, nodeLimitExceeded, note, selectedNodes, selectionState, start, subjectChoices]);
+  const finishPluginSelection = useCallback(() => {
+    if (nodeLimitExceeded || selectedNodes === 0 || pluginGenerationSelection === null) return;
+    const scope = buildDiagnosisScope(selectionState, subjectChoices, false);
+    if (scope === null || scope.kind !== 'selection') return;
+    onPluginGenerationSelectionComplete?.({ requestId: pluginGenerationSelection.requestId, ranges: scope.ranges });
+    exitSelection();
+  }, [exitSelection, nodeLimitExceeded, onPluginGenerationSelectionComplete, pluginGenerationSelection, selectedNodes, selectionState, subjectChoices]);
 
   const focusCause = useCallback((findingId: string | null) => {
     if (findingId === null) {
@@ -261,7 +303,7 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
           className={css.back}
           aria-label={t('trajectory.analysis.back')}
           title={t('trajectory.analysis.back')}
-          onClick={onBack}
+          onClick={selecting && selectionPurpose === 'plugin-generation' ? cancelPluginSelection : onBack}
           data-testid="trajectory-analysis-back"
         >
           <ChevronLeft size={16} strokeWidth={2} aria-hidden />
@@ -389,7 +431,19 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
           nodeCount={diagnosedNodeCount}
         />
       </div>
-      {selecting ? (
+      {selecting && selectionPurpose === 'plugin-generation' ? (
+        <div className={css.pluginSelectionBar} data-testid="trajectory-plugin-generation-selection-bar">
+          <span role="status">
+            {t('trajectory.analysis.selection.summary', { count: pickedAgents, spans: selectedNodes })}
+          </span>
+          <div className={css.pluginSelectionActions}>
+            <button type="button" onClick={cancelPluginSelection}>{t('trajectory.analysis.selection.cancel')}</button>
+            <button type="button" disabled={busy || selectedNodes === 0 || nodeLimitExceeded} onClick={finishPluginSelection} data-testid="trajectory-plugin-generation-selection-confirm">
+              {t('trajectory.analysis.selection.confirmPluginGeneration')}
+            </button>
+          </div>
+        </div>
+      ) : selecting ? (
         <DiagnosisSelectionBar
           fullScope={fullScope}
           fullScopeBlocked={busy}

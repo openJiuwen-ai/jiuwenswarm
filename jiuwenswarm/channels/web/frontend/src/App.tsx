@@ -287,6 +287,7 @@ import {
   SingleAgentSurface,
   type ChatSurfaceView,
 } from './features/trajectory/SingleAgentSurface';
+import { sendWebUIIframeMessage, WEBUI_IFRAME_MESSAGE_EVENT, type WebUIIframeMessageDetail } from './features/webui/iframeMessageBridge';
 import {
   shouldInsetTrajectoryForFloatingTasks,
   trajectoryComposerClearance,
@@ -699,6 +700,7 @@ function AppContent({
     return 'new';
   });
   const [chatSurfaceViews, setChatSurfaceViews] = useState<Record<string, ChatSurfaceView>>({});
+  const [pluginTrajectorySelection, setPluginTrajectorySelection] = useState<{ requestId: string; packageId: string; sessionId: string } | null>(null);
   // Whether the composer kept available on the trajectory view is collapsed to
   // watch-only, per session, alongside which view that session last showed.
   const [trajectoryComposerCollapsed, setTrajectoryComposerCollapsed] = useState<Record<string, boolean>>({});
@@ -1190,6 +1192,42 @@ function AppContent({
   const leaveDiagnosisView = useCallback(() => {
     selectChatSurfaceView('chat');
   }, [selectChatSurfaceView]);
+  useEffect(() => {
+    const onPluginMessage = (event: Event) => {
+      const detail = (event as CustomEvent<WebUIIframeMessageDetail>).detail;
+      if (detail?.packageId !== 'jiuwenswarm.trajectory-swarmskill' || detail.sessionId !== sessionId) return;
+      const message = detail.message;
+      if (message === null || typeof message !== 'object' || Array.isArray(message)) return;
+      const payload = message as Record<string, unknown>;
+      if (payload.source !== 'trajectory-swarmskill' || payload.type !== 'select_ranges') return;
+      if (typeof payload.request_id !== 'string' || !payload.request_id) return;
+      setPluginTrajectorySelection({ requestId: payload.request_id, packageId: detail.packageId, sessionId: detail.sessionId });
+      selectChatSurfaceView('diagnosis');
+    };
+    window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, onPluginMessage);
+    return () => window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, onPluginMessage);
+  }, [selectChatSurfaceView, sessionId]);
+  const completePluginTrajectorySelection = useCallback((result: {
+    requestId: string;
+    ranges?: Array<{ subject_id: string; start_unix_nano: string; end_unix_nano: string }>;
+    cancelled?: boolean;
+  }) => {
+    const request = pluginTrajectorySelection;
+    if (request === null || result.requestId !== request.requestId) return;
+    sendWebUIIframeMessage({
+      packageId: request.packageId,
+      sessionId: request.sessionId,
+      message: {
+        source: 'trajectory-swarmskill',
+        type: 'selection_result',
+        request_id: request.requestId,
+        ranges: result.ranges ?? [],
+        cancelled: result.cancelled === true,
+      },
+    });
+    setPluginTrajectorySelection(null);
+    selectChatSurfaceView('chat');
+  }, [pluginTrajectorySelection, selectChatSurfaceView]);
   const returnToChatAfterFill = useCallback(() => {
     selectChatSurfaceView('chat');
     setComposerFocusNonce((nonce) => nonce + 1);
@@ -5823,6 +5861,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                           onBack={leaveDiagnosisView}
                           onComposerPolicyChange={setDiagnosisComposerPolicy}
                           onComposerFilled={returnToChatAfterFill}
+                          pluginGenerationSelection={pluginTrajectorySelection}
+                          onPluginGenerationSelectionComplete={completePluginTrajectorySelection}
                         />
                       </Suspense>
                     )}

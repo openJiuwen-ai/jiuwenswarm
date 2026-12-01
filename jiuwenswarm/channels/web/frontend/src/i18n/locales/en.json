@@ -1854,6 +1854,7 @@
         "notePlaceholder": "Describe issues in the selected range (optional). e.g. answer missed the point; tool failure not retried; expected file missing",
         "cancel": "Cancel",
         "start": "Start",
+        "confirmPluginGeneration": "Confirm range and generate SwarmSkill",
         "starting": "Starting…",
         "summary": "{{count}} Agent(s) selected · {{spans}} node(s)",
         "emptyNodes": "The selection has no complete trajectory record to diagnose. Records that are not fully covered (start and end) were left out.",
