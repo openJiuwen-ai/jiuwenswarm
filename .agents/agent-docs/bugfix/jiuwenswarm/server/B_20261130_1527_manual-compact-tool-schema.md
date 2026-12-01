@@ -7,12 +7,16 @@ author_email: linxiangda@huawei.com
 modules:
   - jiuwenswarm/server/runtime/agent_adapter
 files:
+  - jiuwenswarm/server/agent_ws_server.py
   - jiuwenswarm/server/handlers/commands.py
+  - jiuwenswarm/server/management/commands.py
   - jiuwenswarm/server/runtime/agent_adapter/interface.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
   - jiuwenswarm/server/utils/stream_utils.py
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/slashCommands/registry.ts
   - jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/compact.ts
+  - jiuwenswarm/channels/tui/frontend/tests/compact-command.test.mjs
+  - tests/unit_tests/agentserver/test_input_guard.py
   - tests/unit_tests/agentserver/test_context_usage.py
   - tests/unit_tests/agentserver/test_agentserver_cli_commands.py
 designs: []
@@ -37,3 +41,11 @@ Core 的 `AgentCard.input_params` 默认是 `None`，`ToolInfo.parameters` 接�
 - 在独立会话中使用真实适配器和 Core 压缩器，注册无参数定义的 `AgentCard`，用替身模型返回摘要。手动压缩返回 `compressed`，含提示词和工具定义的总 token 统计从 120086 降到 229。
 - 本地测试实例重启后保留原测试会话，Web 页面和 WebSocket 握手成功。修复后的验证使用替身模型。
 - 独立向压缩前、压缩后统计注入异常，两种场景都通过真实适配器和 Core 压缩器完成压缩并在磁盘生成快照，返回 `compressed` 与 `stats: null`。后端 16 项定向测试、Web 的 25 项斜杠命令测试和 TUI 无统计成功提示验证通过。
+
+## 检视修订
+
+InputGuard 在 `list_tool_info()` 不可用或抛错时回退到能力卡片。回退转换与 `/context`、`/compact` 共用同一处缺省参数归一化。两个统计失败日志按 120 字符行宽拆分。
+
+普通命令和管理宿主入口均在压缩成功且有摘要时写入历史并发出完成事件。回归从真实历史文件读回压缩边界和摘要。可用的 Core 事件统计保留。TUI 只在压缩前后两个 token 数都可用时显示变化。
+
+本分支后端定向测试通过 135 项，Web 斜杠命令通过 25 项，TUI 压缩命令通过 3 项。

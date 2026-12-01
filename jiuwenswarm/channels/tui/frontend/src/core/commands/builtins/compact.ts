@@ -47,11 +47,13 @@ export function createCompactCommand(): SlashCommand {
         } else if (result === "compressed" && !compactSummary) {
           // A compact summary is rendered by the follow-up context_compression_state push.
           let message = "✓ Context compacted";
-          if (stats) {
-            const beforeK = (stats.raw_total_tokens / 1000).toFixed(1);
-            const afterK = (stats.total_tokens / 1000).toFixed(1);
-            const rate = stats.raw_total_tokens > 0
-              ? ((stats.raw_total_tokens - stats.total_tokens) / stats.raw_total_tokens * 100).toFixed(1)
+          const before = stats?.raw_total_tokens;
+          const after = stats?.total_tokens;
+          if (typeof before === "number" && typeof after === "number") {
+            const beforeK = (before / 1000).toFixed(1);
+            const afterK = (after / 1000).toFixed(1);
+            const rate = before > 0
+              ? ((before - after) / before * 100).toFixed(1)
               : "0";
             message = `✓ Context compacted: ${afterK}K/${beforeK}K tokens (${rate}% saved)`;
           }
