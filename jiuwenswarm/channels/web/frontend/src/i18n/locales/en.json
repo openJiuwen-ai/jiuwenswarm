@@ -2840,6 +2840,7 @@
       "compactBusy": "Compaction is already running. Please wait.",
       "compactNoop": "The context is already optimal — no compaction needed.",
       "compactDone": "✓ Context compacted: {{after}}K / {{before}}K tokens ({{rate}}% saved)",
+      "compactDoneWithoutStats": "✓ Context compacted",
       "compactIncomplete": "Compaction did not finish. Try again later.",
       "compactFailed": "Compaction failed: network error or request timeout.",
       "planTeamUnsupported": "Plan mode is only available for single agents, not team sessions.",

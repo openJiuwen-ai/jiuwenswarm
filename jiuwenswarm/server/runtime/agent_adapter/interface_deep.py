@@ -18687,13 +18687,7 @@ class JiuWenSwarmDeepAdapter:
                     except Exception:  # noqa: BLE001 - skip an unrenderable card
                         logger.debug("[InputGuard] to_tool_info failed", exc_info=True)
                 if hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(
-                        ToolInfo(
-                            name=card.name,
-                            description=card.description or "",
-                            parameters=getattr(card, "input_params", {}),
-                        )
-                    )
+                    tools.append(self._tool_info_from_ability_card(card))
         try:
             tokens = int(token_counter.count_tools(tools)) if tools else 0
         except Exception:  # noqa: BLE001
@@ -25095,7 +25089,7 @@ class JiuWenSwarmDeepAdapter:
         Returns:
             包含压缩结果的字典:
             - result: "busy" | "compressed" | "noop"
-            - stats: 压缩统计信息（仅当 result == "compressed" 时）
+            - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         if not self._is_session_scoped_adapter:
             session_adapter = await self._get_or_create_session_adapter(session_id)
@@ -25122,9 +25116,15 @@ class JiuWenSwarmDeepAdapter:
         if context is None:
             return {"result": "noop", "stats": None}
 
-        raw_total_tokens = await self._count_full_context_tokens(
-            context, react_agent, session_id
-        )
+        raw_total_tokens = None
+        try:
+            raw_total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+        except Exception:
+            logger.warning(
+                "Failed to measure context before manual compaction: session_id=%s",
+                session_id,
+                exc_info=True,
+            )
 
         # Native compaction: Retain the future manual bridge; execute the original compression path.
         # compact_service = self._bind_extension_compaction(session_id)
@@ -25179,6 +25179,7 @@ class JiuWenSwarmDeepAdapter:
                 response["compact_summary"] = compact_summary.strip()
 
         if result == "compressed":
+            response["stats"] = None
             context = context_engine.get_context(session_id=session_id)
             if context:
                 from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
@@ -25190,19 +25191,23 @@ class JiuWenSwarmDeepAdapter:
                 if effective_session is None:
                     raise RuntimeError("The compacted context has no persistent session")
                 await save_context_snapshot(context_engine=context_engine, session=effective_session)
-                total_tokens = await self._count_full_context_tokens(
-                    context, react_agent, session_id
-                )
-
-                stats = context.statistic()
-                response["stats"] = {
-                    "total_messages": stats.total_messages,
-                    "total_tokens": total_tokens,
-                    "raw_total_tokens": raw_total_tokens,
-                }
-                if summary:
-                    response["summary"] = summary
-                    response.setdefault("compact_summary", summary)
+                if raw_total_tokens is not None:
+                    try:
+                        total_tokens = await self._count_full_context_tokens(context, react_agent, session_id)
+                        response["stats"] = {
+                            "total_messages": context.statistic().total_messages,
+                            "total_tokens": total_tokens,
+                            "raw_total_tokens": raw_total_tokens,
+                        }
+                    except Exception:
+                        logger.warning(
+                            "Failed to measure context after manual compaction: session_id=%s",
+                            session_id,
+                            exc_info=True,
+                        )
+            if summary:
+                response["summary"] = summary
+                response.setdefault("compact_summary", summary)
 
         return response
 
@@ -25283,11 +25288,7 @@ class JiuWenSwarmDeepAdapter:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
                 elif hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(ToolInfo(
-                        name=card.name,
-                        description=card.description or "",
-                        parameters=getattr(card, "input_params", {}),
-                    ))
+                    tools.append(self._tool_info_from_ability_card(card))
         if tools and token_counter:
             tools_tokens = token_counter.count_tools(tools) or 0
         elif tools:
@@ -25936,6 +25937,15 @@ class JiuWenSwarmDeepAdapter:
 
         return messages
 
+    @staticmethod
+    def _tool_info_from_ability_card(card: Any) -> ToolInfo:
+        """Project an ability card without a dedicated converter for token counting."""
+        return ToolInfo(
+            name=card.name,
+            description=card.description or "",
+            parameters=getattr(card, "input_params", None) or {},
+        )
+
     async def _count_full_context_tokens(
         self,
         context: Any,
@@ -25982,11 +25992,7 @@ class JiuWenSwarmDeepAdapter:
                 if hasattr(card, "to_tool_info"):
                     tools.append(card.to_tool_info())
                 elif hasattr(card, "name") and hasattr(card, "description"):
-                    tools.append(ToolInfo(
-                        name=card.name,
-                        description=card.description or "",
-                        parameters=getattr(card, "input_params", {}),
-                    ))
+                    tools.append(self._tool_info_from_ability_card(card))
 
         if tools:
             total_tokens += token_counter.count_tools(tools)
