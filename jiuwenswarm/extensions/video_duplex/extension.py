@@ -22,7 +22,6 @@ def _load_backend() -> Any:
     required = {
         f"{backend}.realtime_context": ("RealtimeContextRestorer", "ContextRestoreExpired"),
         f"{backend}.error_details": ("duplex_failure",),
-        f"{backend}.joyai_action_helper": ("select_model",),
         "agent_gateway.extensions.video_duplex.backend.tasks.bridge": ("GatewayTaskEndpoint",),
     }
     for name, attributes in required.items():

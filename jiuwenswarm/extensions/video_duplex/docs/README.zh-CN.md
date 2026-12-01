@@ -8,7 +8,6 @@
 flowchart LR
     Browser[浏览器媒体与对话] --> Host[Application Plugin Host]
     Host --> Plugin[extensions/video_duplex]
-    Plugin --> JoyAI[JoyAI Chat Completions]
     Plugin --> Qwen[Qwen Omni Realtime]
     Plugin --> Voice[ASR / TTS]
     Plugin --> Core[Jiuwen Core Agent 搜索]
@@ -28,34 +27,6 @@ flowchart LR
 在设置页保存后，新请求会直接使用最新配置。手动修改 `.env` 时需要重启 Gateway。
 `VIDEO_DUPLEX_ENABLED=false` 会禁用插件并隐藏全双工侧栏入口。
 
-### JoyAI + OpenAI 兼容 ASR/TTS
-
-```dotenv
-VIDEO_DUPLEX_ENABLED=true
-VIDEO_LIVE_MODE=joyai
-JOYAI_API_BASE=https://modelservice.jdcloud.com/v1
-JOYAI_API_KEY=pk-your-key
-JOYAI_MODEL_NAME=jdopensource/JoyAI-VL-Interaction
-
-VOICE_PROTOCOL=openai_http
-VOICE_ASR_ENDPOINT=https://api.siliconflow.cn/v1/audio/transcriptions
-VOICE_TTS_ENDPOINT=https://api.siliconflow.cn/v1/audio/speech
-VOICE_API_KEY=sk-your-key
-VOICE_ASR_MODEL=FunAudioLLM/SenseVoiceSmall
-VOICE_TTS_MODEL=FunAudioLLM/CosyVoice2-0.5B
-VOICE_TTS_VOICE=FunAudioLLM/CosyVoice2-0.5B:anna
-```
-
-`JOYAI_API_BASE` 填到 `/v1`，不要填到 `/chat/completions`。JoyAI 视觉模型不直接
-处理麦克风或生成语音，因此必须配置独立 ASR/TTS。
-
-如使用 JoyAI 原生语音 WebSocket：
-
-```dotenv
-VOICE_PROTOCOL=native_ws
-VOICE_ASR_ENDPOINT=ws://127.0.0.1:8994/ws/asr
-VOICE_TTS_ENDPOINT=ws://127.0.0.1:8992/ws/tts
-```
 
 ### Qwen Omni Realtime
 

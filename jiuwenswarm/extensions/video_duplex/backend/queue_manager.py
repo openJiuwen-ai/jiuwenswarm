@@ -12,7 +12,6 @@ from .cron_control import (
     cron_tools,
     parse_cron_arguments,
 )
-from .joyai_action_helper import select_model
 from .qwen_omni_tools import parse_qwen_omni_tool_call, task_management_tools
 
 logger = logging.getLogger(__name__)
@@ -81,6 +80,21 @@ def parse_manager_json(raw: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError("Queue manager returned a non-object")
     return value
+
+
+def select_model(entries, requested):
+    """Choose one configured text connection without mixing its credentials."""
+    usable = [entry for entry in entries if (entry.get("model_client_config") or {}).get("model_name")]
+    if requested:
+        matches = [entry for entry in usable if requested in {
+            entry.get("model_id"), entry.get("alias"), entry["model_client_config"].get("model_name"),
+        }]
+        if len(matches) != 1:
+            raise ValueError("Select one configured DUPLEX_QUEUE_MANAGER_MODEL")
+        return matches[0]
+    if usable:
+        return usable[0]
+    raise ValueError("Configure a text model for the duplex queue manager")
 
 
 async def request_step(messages):

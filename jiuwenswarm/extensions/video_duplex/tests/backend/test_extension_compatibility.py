@@ -17,7 +17,6 @@ def compatible_modules(monkeypatch, caplog):
             RealtimeContextRestorer=Mock(), ContextRestoreExpired=RuntimeError,
         ),
         f"{backend}.error_details": SimpleNamespace(duplex_failure=Mock()),
-        f"{backend}.joyai_action_helper": SimpleNamespace(select_model=Mock()),
         "agent_gateway.extensions.video_duplex.backend.tasks.bridge": SimpleNamespace(GatewayTaskEndpoint=Mock()),
         f"{backend}.qwen_omni_tools": SimpleNamespace(qwen_omni_tools=lambda queue_manager=False: []),
         f"{backend}.video_live": SimpleNamespace(video_duplex_enabled=lambda: True),
@@ -35,7 +34,6 @@ def compatible_modules(monkeypatch, caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing", [
     "jiuwenswarm.extensions.video_duplex.backend.realtime_context",
-    "jiuwenswarm.extensions.video_duplex.backend.joyai_action_helper",
     "agent_gateway.extensions.video_duplex.backend.tasks.bridge",
 ])
 async def test_missing_dependency_skips_registration(compatible_modules, missing, caplog):

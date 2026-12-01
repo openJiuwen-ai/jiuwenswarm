@@ -20,9 +20,10 @@ def full_answer_language_rule() -> str:
 
 
 def core_agent_brief_protocol(nonce: str = "") -> str:
-    from . import settings, joyai_provider
+    from . import settings
     begin, end = "[[JIUWEN_BRIEF_BEGIN]]", "[[JIUWEN_BRIEF_END]]"
-    language_rule = joyai_provider.response_language_instruction(settings.tool_language())
+    language_rule = ("Speak to the user in English." if settings.tool_language() == "en"
+                     else "Speak to the user in Simplified Chinese.")
     return (
         f"\n\n{full_answer_language_rule()}\n{language_rule}"
         + build_brief_prompt(begin, end, language_rule)

@@ -14,7 +14,6 @@ import httpx
 
 from jiuwenswarm.common import asr_client
 from jiuwenswarm.common.asr_client import AUDIO_SUFFIXES, AsrClient, decrypt_api_key
-from jiuwenswarm.extensions.video_duplex.backend import joyai_provider
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure, safe_error_detail
 
 
@@ -113,18 +112,8 @@ def _decode_audio_data_url(data_url: str, index: int) -> tuple[str, bytes, str]:
 async def transcribe_audio(
     audio_inputs: list[tuple[str, str]],
     *,
-    use_joyai_voice: bool,
     log_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
-    if use_joyai_voice:
-        if not audio_inputs:
-            return ""
-        transcripts = [
-            await joyai_provider.transcribe_channel(data_url, log_event=log_event)
-            for data_url, _ in audio_inputs
-        ]
-        return "。".join(text for text in transcripts if text)
-
     endpoint, api_key, model = asr_model_config()
     if not audio_inputs or not all((endpoint, api_key, model)):
         return ""
@@ -142,10 +131,7 @@ async def transcribe_audio(
     return "。".join(transcripts)
 
 
-async def synthesize_speech(text: str, *, use_joyai_voice: bool) -> tuple[bytes, str, str]:
-    if use_joyai_voice:
-        return await joyai_provider.synthesize_channel(text)
-
+async def synthesize_speech(text: str) -> tuple[bytes, str, str]:
     endpoint, api_key, model, voice = tts_model_config()
     if not endpoint or not model:
         raise RuntimeError("请配置 VOICE_TTS_ENDPOINT 和 VOICE_TTS_MODEL")
@@ -190,12 +176,10 @@ async def synthesize_speech(text: str, *, use_joyai_voice: bool) -> tuple[bytes,
 def create_voice_handlers(
     channel: Any,
     *,
-    use_joyai_voice: Callable[[], bool],
     log_event: Callable[[dict[str, Any]], None],
     log_asr: Callable[[dict[str, Any]], None],
 ) -> dict[str, Callable[..., Any]]:
     """Build the video plugin's ASR/TTS RPC handlers."""
-    stream_tasks: dict[tuple[int, str], asyncio.Task[None]] = {}
 
     async def tts_synthesize(ws, req_id, params, session_id):
         started_at = time.perf_counter()
@@ -225,7 +209,7 @@ def create_voice_handlers(
             return
         try:
             audio, mime, model = await synthesize_speech(
-                text, use_joyai_voice=use_joyai_voice()
+                text
             )
         except Exception as exc:  # noqa: BLE001
             error = duplex_failure(exc, stage="TTS 合成", request_id=req_id)
@@ -264,178 +248,6 @@ def create_voice_handlers(
             },
         )
 
-    async def run_tts_stream(
-        ws,
-        *,
-        stream_id: str,
-        text: str,
-        request_id: str,
-        session_id: str,
-    ) -> None:
-        started_at = time.perf_counter()
-        first_chunk_ms: float | None = None
-        sequence = 0
-        stream_key = (id(ws), stream_id)
-
-        async def emit_chunk(chunk: bytes) -> None:
-            nonlocal first_chunk_ms, sequence
-            sequence += 1
-            elapsed_ms = round((time.perf_counter() - started_at) * 1_000, 1)
-            if first_chunk_ms is None:
-                first_chunk_ms = elapsed_ms
-                await asyncio.to_thread(log_event, {
-                    "stage": "tts_stream_first_chunk",
-                    "request_id": request_id,
-                    "session_id": session_id,
-                    "stream_id": stream_id,
-                    "text_chars": len(text),
-                    "first_chunk_ms": first_chunk_ms,
-                    "chunk_bytes": len(chunk),
-                })
-            await channel.send_event(ws, "video.tts.chunk", {
-                "stream_id": stream_id,
-                "sequence": sequence,
-                "sample_rate": 24_000,
-                "audio_base64": base64.b64encode(chunk).decode("ascii"),
-            })
-
-        try:
-            audio_bytes, chunk_count = await joyai_provider.stream_channel_pcm(
-                text, emit_chunk
-            )
-            latency_ms = round((time.perf_counter() - started_at) * 1_000, 1)
-            await asyncio.to_thread(log_event, {
-                "stage": "tts_stream_completed",
-                "request_id": request_id,
-                "session_id": session_id,
-                "stream_id": stream_id,
-                "text_chars": len(text),
-                "latency_ms": latency_ms,
-                "first_chunk_ms": first_chunk_ms,
-                "audio_bytes": audio_bytes,
-                "chunk_count": chunk_count,
-                "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-            })
-            await channel.send_event(ws, "video.tts.done", {
-                "stream_id": stream_id,
-                "audio_bytes": audio_bytes,
-                "chunk_count": chunk_count,
-                "latency_ms": latency_ms,
-                "first_chunk_ms": first_chunk_ms,
-            })
-        except asyncio.CancelledError:
-            await asyncio.to_thread(log_event, {
-                "stage": "tts_stream_cancelled",
-                "request_id": request_id,
-                "session_id": session_id,
-                "stream_id": stream_id,
-                "text_chars": len(text),
-                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-                "first_chunk_ms": first_chunk_ms,
-            })
-            await channel.send_event(ws, "video.tts.cancelled", {"stream_id": stream_id})
-        except Exception as exc:  # noqa: BLE001
-            error = (
-                duplex_failure(exc, stage="TTS 流式合成", request_id=request_id)
-                + f" [stream_id={stream_id}, chunks={sequence}]"
-            )
-            await asyncio.to_thread(log_event, {
-                "stage": "tts_stream_failed",
-                "request_id": request_id,
-                "session_id": session_id,
-                "stream_id": stream_id,
-                "text_chars": len(text),
-                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-                "first_chunk_ms": first_chunk_ms,
-                "error": error,
-                "error_type": type(exc).__name__,
-            })
-            await channel.send_event(ws, "video.tts.error", {
-                "stream_id": stream_id,
-                "error": error,
-                "error_type": type(exc).__name__,
-            })
-        finally:
-            current = asyncio.current_task()
-            if stream_tasks.get(stream_key) is current:
-                stream_tasks.pop(stream_key, None)
-
-    async def tts_stream_start(ws, req_id, params, session_id):
-        params = params if isinstance(params, dict) else {}
-        text = str(params.get("text") or "").strip()
-        stream_id = str(params.get("stream_id") or "").strip()
-        if not text or len(text) > MAX_TTS_TEXT_CHARS:
-            await channel.send_response(
-                ws,
-                req_id,
-                ok=False,
-                error=f"text must contain 1-{MAX_TTS_TEXT_CHARS} characters",
-                code="BAD_REQUEST",
-            )
-            return
-        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", stream_id):
-            await channel.send_response(
-                ws, req_id, ok=False, error="stream_id is invalid", code="BAD_REQUEST"
-            )
-            return
-        if not use_joyai_voice():
-            await channel.send_response(
-                ws,
-                req_id,
-                ok=False,
-                error="streaming TTS is unavailable for the configured voice provider",
-                code="TTS_STREAM_UNAVAILABLE",
-            )
-            return
-        stream_key = (id(ws), stream_id)
-        existing = stream_tasks.get(stream_key)
-        if existing is not None and not existing.done():
-            await channel.send_response(
-                ws, req_id, ok=False, error="stream_id is already active", code="CONFLICT"
-            )
-            return
-        request_log = {
-            "stage": "tts_stream_requested",
-            "request_id": str(req_id),
-            "session_id": str(session_id or ""),
-            "stream_id": stream_id,
-            "text_chars": len(text),
-            "text_preview": text[:300],
-        }
-        await asyncio.to_thread(log_event, request_log)
-        task = asyncio.create_task(run_tts_stream(
-            ws,
-            stream_id=stream_id,
-            text=text,
-            request_id=str(req_id),
-            session_id=str(session_id or ""),
-        ))
-        stream_tasks[stream_key] = task
-        await channel.send_response(
-            ws,
-            req_id,
-            ok=True,
-            payload={"started": True, "stream_id": stream_id, "sample_rate": 24_000},
-        )
-
-    async def tts_stream_cancel(ws, req_id, params, session_id):
-        del session_id
-        stream_id = (
-            str(params.get("stream_id") or "").strip()
-            if isinstance(params, dict)
-            else ""
-        )
-        task = stream_tasks.get((id(ws), stream_id))
-        cancelled = bool(task is not None and not task.done())
-        if cancelled and task is not None:
-            task.cancel()
-        await channel.send_response(
-            ws,
-            req_id,
-            ok=True,
-            payload={"stream_id": stream_id, "cancelled": cancelled},
-        )
-
     async def video_transcribe(ws, req_id, params, session_id):
         started_at = time.perf_counter()
         data_url = params.get("audio_data_url") if isinstance(params, dict) else None
@@ -469,7 +281,6 @@ def create_voice_handlers(
         try:
             transcript = await transcribe_audio(
                 [(data_url, "用户麦克风")],
-                use_joyai_voice=use_joyai_voice(),
                 log_event=log_asr,
             )
         except Exception as exc:  # noqa: BLE001
@@ -521,6 +332,4 @@ def create_voice_handlers(
     return {
         "video.transcribe": video_transcribe,
         "tts.synthesize": tts_synthesize,
-        "tts.stream.start": tts_stream_start,
-        "tts.stream.cancel": tts_stream_cancel,
     }

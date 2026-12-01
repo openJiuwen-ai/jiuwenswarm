@@ -12,9 +12,6 @@ from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
 
 SETTING_ENV_KEYS = {
-    "joyai_api_base": "JOYAI_API_BASE",
-    "joyai_api_key": "JOYAI_API_KEY",
-    "joyai_model": "JOYAI_MODEL_NAME",
     "qwen_omni_realtime_url": "QWEN_OMNI_REALTIME_URL",
     "qwen_omni_api_key": "QWEN_OMNI_API_KEY",
     "qwen_omni_model": "QWEN_OMNI_MODEL_NAME",
@@ -28,12 +25,9 @@ SETTING_ENV_KEYS = {
     "voice_tts_model": "VOICE_TTS_MODEL",
     "voice_tts_voice": "VOICE_TTS_VOICE",
 }
-SECRET_SETTINGS = {"joyai_api_key", "qwen_omni_api_key", "voice_api_key"}
+SECRET_SETTINGS = {"qwen_omni_api_key", "voice_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
-    "joyai_api_base": "",
-    "joyai_api_key": "",
-    "joyai_model": "",
     "qwen_omni_realtime_url": "",
     "qwen_omni_api_key": "",
     "qwen_omni_model": "",
@@ -84,9 +78,7 @@ def _persist_env_updates(updates: Mapping[str, str]) -> None:
 
 
 def _provider() -> str:
-    mode = (os.getenv("VIDEO_LIVE_MODE") or "realtime").strip().casefold()
-    realtime_provider = (os.getenv("VIDEO_REALTIME_PROVIDER") or "").strip().casefold()
-    return "qwen_omni" if mode == "realtime" and realtime_provider in {"", "qwen_omni"} else "joyai"
+    return "qwen_omni"
 
 
 def settings_payload(*, enabled: bool) -> dict[str, Any]:
@@ -125,14 +117,14 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
         normalized[key] = value.strip()
 
     provider = normalized.get("video_live_provider", _provider())
-    if provider not in {"joyai", "qwen_omni"}:
-        raise ValueError("video_live_provider must be joyai or qwen_omni")
+    if provider not in {"qwen_omni"}:
+        raise ValueError("video_live_provider must be qwen_omni")
     protocol = normalized.get(
         "voice_protocol",
         (os.getenv("VOICE_PROTOCOL") or "openai_http").strip().casefold(),
     )
-    if protocol not in {"native_ws", "openai_http"}:
-        raise ValueError("voice_protocol must be native_ws or openai_http")
+    if protocol not in {"openai_http"}:
+        raise ValueError("voice_protocol must be openai_http")
     if "reply_language" in normalized:
         if not normalized["reply_language"]:
             normalized["reply_language"] = DEFAULTS["reply_language"]
@@ -148,8 +140,8 @@ def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -
     normalized = _validated_values(values)
     provider = normalized.pop("video_live_provider", _provider())
     updates = {
-        "VIDEO_LIVE_MODE": "realtime" if provider == "qwen_omni" else "joyai",
-        "VIDEO_REALTIME_PROVIDER": "qwen_omni" if provider == "qwen_omni" else "",
+        "VIDEO_LIVE_MODE": "realtime",
+        "VIDEO_REALTIME_PROVIDER": provider,
     }
     for key, value in normalized.items():
         if key in SECRET_SETTINGS and not value and not clear_secrets:
