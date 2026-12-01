@@ -52,6 +52,7 @@ class MultimodalImageRail(DeepAgentRail):
                 )
             return
 
+        ensure_multimodal_image_window_mutator(ctx.context, [])
         removed = strip_image_content_from_model_context(ctx.context)
         if removed:
             logger.info(

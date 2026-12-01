@@ -15,6 +15,7 @@ files:
   - tests/unit_tests/agents/harness/test_native_image_run_context.py
   - tests/unit_tests/agentserver/test_image_input_status.py
   - tests/unit_tests/agentserver/test_evolve_command_edges.py
+  - tests/unit_tests/agentserver/test_runtime_prompt_model_identity.py
 designs: []
 design_note: 恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。
 ---
@@ -73,3 +74,19 @@ Windows、Python 3.12，分别固定候选基线及依赖：
 本次最终同步目标基线为 develop `bd4d455a30f1dff89cdd18048112dfb6d8aaede5`、releases/0.2.10 `a584e8edc7ae601af29479b3b4c1c4fee3af901b`。采用各自锁定 Core/Gateway，Windows Python 3.12：定向 develop 113 项、release 88 项通过；图片降级、媒体热更新、会话消息、完成回执和 steer 图片等相关回归分别通过 276 / 271 项，合计 389 / 359 项。合入最终基线后再次运行相同测试集合。SDK 回归使用记录最终模型消息的测试模型；此前真实 Qwen 验收仍是 2026-11-30 的对应候选证据，不冒充本次重新调用真实模型。
 
 当前 develop 上游迁移在 Windows 空数据目录也需要符号链接权限，本次本地验证使用现有 `JIUWENSWARM_DATA_LAYOUT=legacy` 诊断开关及全新隔离目录；release 使用默认 profile 布局。未修改机器权限或迁移代码。上述结果不代表 Linux 全量 3 万项 UT 已重跑，新 PR HEAD 的远端流水线应独立确认。
+
+## 2026-12-01 中断恢复图片补齐
+
+本节续写同一故障的恢复边界，完善“无图清空”规则：普通无图新任务传 `[]`；原生图片路由下，没有新图片的 `InteractiveInput` 传内部 `None` 继承标记。Core 加载中断状态、恢复原查询后，图片读取器才从该模型上下文已经安装的图片适配器读取原快照。新上传图片优先替换；非原生路由仍显式传空。没有恢复上下文或原图片时返回空，不回退其他请求的 ContextVar。
+
+复用已有窗口适配器保存的文件清单，不新建全局或会话图片缓存。显式空快照仍优先于原适配器，任务结束或取消后开始的新无图任务不会再次入图。RuntimePromptRail 与图片 Rail 使用同一读取器，恢复时移除“本轮没有附带画面”提示，新无图任务重新添加该提示。
+
+证据修正：此前本地恢复探针的测试模型 `stream()` 只输出文本，没有传递 `tool_calls`，不能作为实际 ask_user 暂停证据。本次补齐流式工具调用，并断言 Core Session 确实持有相应 `ToolInterruptionState` 和 pending tool call，恢复完成后状态消失。以此替代旧恢复探针的中断证明；2026-11-30 的单轮真实模型入图验收不受该探针问题影响。
+
+使用相同的新测试、仅换回本轮修改前的生产 helper，两个分支均有四个 SDK 用例因恢复后缺图失败，暂停状态断言全部先通过。补丁后验证连续两次 ask_user 恢复、恢复时上传新图、并发会话各自恢复、恢复执行中取消后新无图任务，模型请求中的 PNG 完整字节均符合预期；同时覆盖非原生路由、不成立的恢复上下文、无原图及旧 ContextVar 隔离，中英文当前媒体提示恢复/清空。
+
+关闭原生图片能力时，原 Rail 只清理消息中的图片块，没有移除之前安装的窗口适配器，后续构建请求仍会再次注入旧图。本次同时在非原生分支移除该适配器；两个分支的开启→关闭→重新开启 SDK 用例在修改前均因关闭后仍携带旧图失败，修复后三次模型入图数量为 `[1, 0, 0]`。该清理只移除本模块标记的适配器。
+
+本次主回归 develop **405 passed**、release **375 passed**。新基线相关的中断输出交接、历史读取、记忆装配和结构化问题测试分别 **449 passed / 7 skipped**、**448 passed / 7 skipped**，合计 **854 / 823 项通过**。跳过项为 Windows 符号链接权限限制一项及已有 init.prompts.ts 路径缺失六项，没有把跳过项计为通过。
+
+测试使用分支锁定 SDK 和可记录最终消息的脚本模型，没有重跑真实 Qwen、原始 Linux 安装包或远端全量 UT。本地证据目录为 `artifacts/issue7295-resume-fix-20261201/`，包含 `real-resume-before`、`final`、`target-integration` 的日志/XML、对照源码指纹及候选提交证明；验证前已合入各自目标分支的最新可见基线。
