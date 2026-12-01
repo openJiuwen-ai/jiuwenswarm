@@ -1102,18 +1102,29 @@ function AppContent({
   }, [sessionId]);
 
   // 企业版 cron 结果不走长连接，改订 /sessions/{id}/live。
-  // 当前打开的会话要盯（含带 cron_id 的统一会话）；切走后也要后台盯到结束，
-  // 否则 isProcessing 停不掉（一直转圈）、也收不到终稿标蓝点。
+  // 任务还在跑时要盯（含切走后的后台会话 / 带 cron_id 的统一会话），
+  // 否则转圈停不掉、蓝点也标不上。
+  // 整趟结束后关掉，人还在这个页面上也关。接着聊天不走这条连接。
+  // 同一会话再次进入 processing 时抬 epoch，重建订阅（终态停订后否则收不到新帧）。
   const activeCronId = useSessionStore((state) =>
     state.currentSession?.session_id === sessionId
       ? state.currentSession.cron_id
       : state.sessions.find((session) => session.session_id === sessionId)?.cron_id,
   );
   const cronLastRunSessionId = useCronStore((s) => s.lastRunSessionId);
+  const cronLiveIsProcessing = useChatStore((s) => s.runtimes[sessionId]?.isProcessing ?? false);
+  const [cronLiveEpoch, setCronLiveEpoch] = useState(0);
+  const prevCronLiveProcessingRef = useRef(false);
+  useEffect(() => {
+    if (cronLiveIsProcessing && !prevCronLiveProcessingRef.current) {
+      setCronLiveEpoch((n) => n + 1);
+    }
+    prevCronLiveProcessingRef.current = cronLiveIsProcessing;
+  }, [sessionId, cronLiveIsProcessing]);
   useEffect(() => {
     const ids = [sessionId, ...Object.values(cronLastRunSessionId)];
     return watchCronExecutionSessions(ids, sessionId, Boolean(activeCronId));
-  }, [sessionId, cronLastRunSessionId, activeCronId]);
+  }, [sessionId, cronLastRunSessionId, activeCronId, cronLiveEpoch]);
 
   const {
     setCurrentSession,
