@@ -70,6 +70,7 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_from": "{who} from {image_word}",
         "cast_name": "{who}",
         "cast_wearing": "wearing {wardrobe}",
+        "cast_now_wearing": "now wearing {wardrobe}",
         "turnaround_refs": (
             "{images}: each is one person shown from the front, side, and back, with a head close-up; "
             "draw that person once in the shot."
@@ -112,6 +113,7 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_from": "{who}（{image_word}）",
         "cast_name": "{who}",
         "cast_wearing": "身穿{wardrobe}",
+        "cast_now_wearing": "此时身穿{wardrobe}",
         "turnaround_refs": "{images} 各是一个人的正面、侧面、背面三视图加头部特写，镜头里每人只出现一次。",
         "group_variation": "组内每个人的手势、节奏与注意力各不相同，没有两个人是同一姿势。",
         "cast_seat": "{seat}，{in_scene}",
@@ -499,12 +501,78 @@ def _tod_covered_in_text(text: str, cfg: dict[str, Any], lang: str = "en") -> bo
     return False
 
 
+def resolve_clip_prompt_budget() -> int:
+    """The one character budget a clip prompt is held to.
+
+    The vendor limit is the only real cap; every clipping path uses this same
+    number so a prompt is never cut twice at two different lengths.
+    """
+    try:
+        from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+            resolve_prompt_limit,
+        )
+
+        limit = resolve_prompt_limit("video")
+        if limit.max_chars and limit.max_chars > 0:
+            return int(limit.max_chars)
+    except Exception:  # noqa: BLE001
+        pass
+    return 2200
+
+
+_SENTENCE_END = "。！？；.!?;"
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split at sentence terminators, keeping each terminator with its sentence."""
+    parts: list[str] = []
+    buf: list[str] = []
+    for ch in str(text or ""):
+        buf.append(ch)
+        if ch in _SENTENCE_END:
+            parts.append("".join(buf))
+            buf = []
+    if buf:
+        parts.append("".join(buf))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def fit_prompt_to_budget(text: str, budget: int | None = None) -> tuple[str, list[str]]:
+    """Trim a prompt at sentence boundaries, never mid-word, and say what was lost.
+
+    Sentences keep their order. The first sentence that does not fit ends the
+    prompt: everything from there on is dropped, so a later short sentence can
+    never jump back in after an action or camera line was lost.
+    Returns (prompt, dropped_sentences).
+    """
+    limit = int(budget or resolve_clip_prompt_budget())
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text, []
+    parts = split_sentences(text)
+    kept: list[str] = []
+    size = 0
+    cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text[:200])
+    joiner = "" if cjk else " "
+    dropped: list[str] = []
+    for index, part in enumerate(parts):
+        piece = part if not kept else joiner + part
+        if size + len(piece) > limit:
+            dropped = [tail.strip() for tail in parts[index:]]
+            break
+        kept.append(part)
+        size += len(piece)
+    if not kept:
+        return text[:limit], [text[limit:]]
+    return joiner.join(kept).strip(), dropped
+
+
 def ensure_story_lock_coverage(
     prompt: str,
     cfg: dict[str, Any] | None,
     *,
     graph: dict[str, Any] | None = None,
-    max_chars: int = 2200,
+    max_chars: int | None = None,
 ) -> tuple[str, list[str]]:
     """Append missing film-lock *content* as positive story sentences (clip-safe).
 
@@ -538,7 +606,10 @@ def ensure_story_lock_coverage(
             notes.append("story_cover_language")
 
     tod_sent = _time_of_day_sentence(cfg, content_lang)
-    if tod_sent and not _tod_covered_in_text(text, cfg, content_lang):
+    tod_lock = cfg.get("time_of_day_lock") if isinstance(cfg.get("time_of_day_lock"), dict) else {}
+    tod_locked = str((tod_lock or {}).get("time_of_day") or "").strip()
+    plate = bool(str(cfg.get("scene_node_id") or cfg.get("master_scene_node_id") or "").strip())
+    if tod_sent and (tod_locked or not plate) and not _tod_covered_in_text(text, cfg, content_lang):
         additions.append(tod_sent)
         notes.append("story_cover_time_of_day")
 
@@ -573,9 +644,13 @@ def ensure_story_lock_coverage(
             break
 
     if not additions:
-        return text[:max_chars], notes
+        fitted, dropped = fit_prompt_to_budget(text, max_chars)
+        return fitted, [*notes, *([f"dropped_tail:{len(dropped)}"] if dropped else [])]
     merged = join_sentences([text.rstrip(), join_sentences(additions, content_lang)], content_lang).strip()
-    return merged[:max_chars], notes
+    fitted, dropped = fit_prompt_to_budget(merged, max_chars)
+    if dropped:
+        notes.append(f"dropped_tail:{len(dropped)}")
+    return fitted, notes
 
 
 def _scrub_lock_phrase(text: str) -> str:
@@ -924,6 +999,28 @@ def _turnaround_cast(graph: dict[str, Any] | None) -> set[str]:
     return found
 
 
+_DELTA_LEADS = (
+    "now wearing ",
+    "now wears ",
+    "now in ",
+    "wearing ",
+    "身穿",
+    "穿着",
+    "现在穿着",
+    "此时身穿",
+)
+
+
+def garment_clause(text: str) -> str:
+    """The garment part of a wardrobe delta: "now wearing a shawl" -> "a shawl"."""
+    value = " ".join(str(text or "").split())
+    folded = value.casefold()
+    for lead in _DELTA_LEADS:
+        if folded.startswith(lead.casefold()):
+            return value[len(lead) :].strip(" ,，;；")
+    return value.strip(" ,，;；")
+
+
 def _story_cast_sentence(
     *,
     who: str,
@@ -935,6 +1032,7 @@ def _story_cast_sentence(
     visibility: str = "full",
     lang: str = "en",
     group: bool = False,
+    wardrobe_now: bool = False,
 ) -> str:
     """One cast member in positive story form (no negatives, no genre examples).
 
@@ -947,7 +1045,8 @@ def _story_cast_sentence(
     else:
         bits = [phrase(_PHRASES, lang, "cast_name", who=who)]
     if wardrobe:
-        bits.append(phrase(_PHRASES, lang, "cast_wearing", wardrobe=wardrobe))
+        key = "cast_now_wearing" if wardrobe_now else "cast_wearing"
+        bits.append(phrase(_PHRASES, lang, key, wardrobe=wardrobe))
     if visibility == "full":
         if seat:
             bits.append(phrase(_PHRASES, lang, "cast_seat", seat=seat, in_scene=in_scene))
@@ -1037,10 +1136,16 @@ def compose_practice_prompt(
         if str(x).strip() and not _BAD_DIRECTIVE.search(str(x))
     ]
     props = [p for p in props if p]
+    tod_lock = cfg.get("time_of_day_lock") if isinstance(cfg.get("time_of_day_lock"), dict) else {}
+    tod_locked = str((tod_lock or {}).get("time_of_day") or "").strip()
     tod_sent = _time_of_day_sentence(cfg, lang)
-    if tod_sent:
+    room_in_plate = bool(scene_word)
+    # A scene sheet already shows the room; only a locked time of day still
+    # needs to be stated, because the hour is not always readable from the plate.
+    keep_tod = bool(tod_sent) and (tod_locked or not room_in_plate)
+    if keep_tod:
         sentences.append(tod_sent)
-    else:
+    elif not room_in_plate:
         lighting = _scrub_lock_phrase(str(bible.get("lighting") or ""))
         lighting = strip_phrase(localized_lighting(lighting, lang))
         desc_bits = [b for b in (lighting, list_separator(lang).join(props) if props else "") if b]
@@ -1048,7 +1153,7 @@ def compose_practice_prompt(
             sentences.append(
                 phrase(_PHRASES, lang, "scene_description", desc=("；" if zh else "; ").join(desc_bits))
             )
-    if props and tod_sent:
+    if props and keep_tod and not room_in_plate:
         sentences.append(phrase(_PHRASES, lang, "props_in_view", props=list_separator(lang).join(props)))
 
     for line in _continuity_story_lines(cfg, lang):
@@ -1066,6 +1171,19 @@ def compose_practice_prompt(
             sentences.append(action_sentence)
 
     turnaround = _turnaround_cast(graph)
+    wardrobe_delta = (
+        cfg.get("wardrobe_delta") if isinstance(cfg.get("wardrobe_delta"), dict) else {}
+    )
+    delta_by_name: dict[str, str] = {}
+    for key, value in wardrobe_delta.items():
+        text_value = garment_clause(str(value or ""))
+        if not text_value:
+            continue
+        token_key = str(key or "").strip()
+        delta_by_name[token_key.casefold()] = text_value
+        mapped = _name_for_id(token_key, graph)
+        if mapped:
+            delta_by_name[mapped.casefold()] = text_value
     turnaround_words: list[str] = []
     for index, token in enumerate(tokens, start=1):
         who = _name_for_id(token, graph) or str(token)
@@ -1074,11 +1192,21 @@ def compose_practice_prompt(
         image_word = cast_word(index, who)
         if image_word and (token.casefold() in turnaround or who.casefold() in turnaround):
             turnaround_words.append(image_word)
+        booked = (
+            delta_by_name.get(str(token).casefold())
+            or delta_by_name.get(who.casefold())
+            or ""
+        )
+        # A character sheet already shows the wardrobe, so words are only for a
+        # person whose own sheet is not attached to this call.
+        has_sheet = bool(image_word) and slots is not None
+        wardrobe = booked or ("" if has_sheet else _wardrobe_for(token, cfg, graph, lang))
         sentences.append(
             _story_cast_sentence(
                 who=who,
                 image_word=image_word,
-                wardrobe=_wardrobe_for(token, cfg, graph, lang),
+                wardrobe=wardrobe,
+                wardrobe_now=bool(booked),
                 seat=_seat_for(token, cfg, graph, lang),
                 doing=_action_for(token, cfg, graph, action),
                 in_scene=in_scene,
