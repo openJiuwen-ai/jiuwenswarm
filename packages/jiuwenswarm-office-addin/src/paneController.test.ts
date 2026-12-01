@@ -652,6 +652,33 @@ describe('another window', () => {
     expect(transcript(controller).at(-1)).toEqual({ kind: 'notice', tone: 'info', text: '已停止任务。' });
   });
 
+  it('answers the calls of the conversation switched to while the stop of the one it took over was unanswered', async () => {
+    let answerStop: (value: JsonObject) => void = () => undefined;
+    gateway.answer('client.attach', { attachment_id: 'a1', renew_every_seconds: 30, took_over: true, pending: [] },
+      { attachment_id: 'a1', renew_every_seconds: 30, pending: [] });
+    gateway.answer('session.get_metadata', { session_id: 's1', is_processing: true, runtime: {} });
+    gateway.answer('chat.interrupt', () => new Promise<JsonObject>(resolve => { answerStop = resolve; }), {});
+    const controller = pane();
+    await controller.open();
+    await settle();
+    await controller.switchTo('s0' as SessionId);
+    await settle();
+    emit('chat.processing_status', { is_processing: true }, 's0');
+    emit('chat.client_tool_request', { request_id: 'c0', interrupt_id: 'i0', source: 'client_tool_interrupt',
+      tool_name: 'read_presentation_context', arguments: {} }, 's0');
+    await settle();
+    answerStop({});
+    await settle();
+    emit('chat.processing_status', { is_processing: false }, 's0');
+    await settle();
+
+    expect(gateway.sent('chat.interrupt')).toEqual([
+      { session_id: 's1', intent: 'cancel' }, { session_id: 's1', intent: 'cancel' }]);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(gateway.sent('chat.send').map(send => [send.session_id, (send.answers as JsonObject[])
+      .map(answer => answer.request_id)])).toEqual([['s0', ['c0']]]);
+  });
+
   it('takes the document over on a first attach that only succeeds when tried again', async () => {
     gateway.answer('client.attach', new GatewayRequestError('busy', 'UNAVAILABLE'), { attachment_id: 'a1',
       renew_every_seconds: 30, took_over: true, pending: [{ event_type: 'chat.client_tool_request', request_id: 'c1',
