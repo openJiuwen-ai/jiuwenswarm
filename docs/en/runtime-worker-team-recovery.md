@@ -25,6 +25,8 @@ A resume acknowledgement restores running presentation only when `has_active_tas
 
 Tasks interrupted by Worker loss, a non-resumable cold stop, or a cold runtime replacement carry `progress_frozen_reason=runtime_unavailable`, separately from an ordinary pause. A new request, another task's activity, a repeated database status snapshot, or a content-only update carrying a copied database status cannot unfreeze them. Only a live state transition for that task restores its running presentation. Before the new leader starts, cold activation persists freeze events for historical running tasks. Reloading after a subsequent request therefore preserves the freeze even when a replacement Team monitor exists. Valid resumption of an ordinarily paused Team keeps its existing behavior. Lost-execution member hints likewise survive send acknowledgement and clear for the specific member when live member or task activity arrives. Roster snapshots, including rosters returned by a live monitor, preserve lost-execution member hints until activity from the corresponding member or task arrives. Ordinary connection-grace presentation still clears after roster reconciliation.
 
+The expanded Team member detail applies the current task's presentation freeze to process records, the member task footer, and its expanded list. Frozen running tasks show a static pause icon while historical event statuses remain unchanged. Actual task recovery restores running indicators, and freezing presentation does not change completed counts.
+
 ## Investigating a failure
 
 1. Inspect a bounded window from the last activity to the first missing observation for Supervisor warnings, worker PID/instance, exits and replacements. These events often have no session_id.
