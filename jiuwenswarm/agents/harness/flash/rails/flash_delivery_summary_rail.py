@@ -154,7 +154,8 @@ class FlashDeliverySummaryRail(SkillTurboDeliverySummaryRail):
             unfinished_keys = (
                 'already_done', 'next_steps', 'remaining_steps', 'resume_remaining', 'outer_work_remaining',
             )
-            state.can_finish = (result.get('delivery_confirmed') is True and result.get('status') == 'ok'
+            business_status = result.get('biz_status', result.get('status'))
+            state.can_finish = (result.get('delivery_confirmed') is True and business_status == 'ok'
                                 and not any(result.get(key) for key in unfinished_keys))
         result_failed = isinstance(result, dict) and result.get("success") is False
         if result_failed or getattr(result, "success", None) is False:

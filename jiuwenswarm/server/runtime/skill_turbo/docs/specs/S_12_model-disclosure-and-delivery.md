@@ -3,7 +3,7 @@
 | 项 | 值 |
 |---|---|
 | 类型 / 编号 | spec / S_12 |
-| 修订日期 | 2026-11-30 |
+| 修订日期 | 2026-12-01 |
 | 关联 feature | F_09_model-disclosure-and-delivery.md |
 
 ## 请求级披露
@@ -65,6 +65,9 @@ AbortError和取消透传。
 外层工具每次调用先清pending。只有ok、success=true、可信确认、没有remaining/next_steps、
 非already_done且owner给出new_delivery=true时排队总结。pending整体保留summary与
 任务/调用/owner/文件/回执归属；取出回填不得丢字段。rail再次核对本次结果与外层工具ID。
+交付总结和Flash收尾读取业务状态：优先biz_status，未归一化时回退status，必须为ok。
+ToolResultNormalizeRail(priority82)先于总结rail执行，归一化后的status=success仅表示工具调用成功，
+不得替代业务完成判断；partial等业务状态仍不得触发交付总结或自动收尾。
 
 内层事件可选turbo_context关联skill/task_key/accelerator/outer_tool_call_id；总结llm_output
 可选turbo_delivery携带完整pending。adapter解析保留这两个字段，不新增事件类型。

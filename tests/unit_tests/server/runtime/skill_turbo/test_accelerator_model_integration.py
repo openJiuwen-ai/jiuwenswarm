@@ -21,6 +21,7 @@ from jiuwenswarm.server.runtime.skill_turbo.rails.accelerator_rail import SkillA
 from jiuwenswarm.server.runtime.skill_turbo.rails.delivery_summary_rail import SkillTurboDeliverySummaryRail
 from jiuwenswarm.agents.harness.flash.rails.flash_turbo_prompt_rail import FlashTurboPromptRail
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import ToolResultNormalizeRail
 from jiuwenswarm.server.runtime.skill_turbo import skill_turbo_tools as tools
 from test_accelerator_manifest import declaration
 
@@ -192,6 +193,40 @@ async def test_installed_sdk_sends_tool_result_before_deep_summary(monkeypatch):
         tools.clear_pending_ppt_delivery_summary()
 
 
+@pytest.mark.parametrize('normalize', [False, True])
+@pytest.mark.parametrize('mode', ['segment', 'batch'])
+@pytest.mark.parametrize('status', ['ok', 'partial'])
+async def test_deep_summary_checks_business_status_after_normalization(normalize, mode, status):
+    manager = AgentCallbackManager('delivery-' + uuid4().hex)
+    session = SimpleNamespace(write_stream=AsyncMock())
+    agent = SimpleNamespace(agent_callback_manager=manager)
+    for rail in [SkillTurboDeliverySummaryRail(),
+                 ToolResultNormalizeRail(normalize_enabled=normalize, llm_render_enabled=True)]:
+        await manager.register_rail(rail, agent)
+    call = ToolCall(id='outer', type='function', name='skill_acceleration_exec', arguments='{}')
+    evidence = {'outer_tool_call_id': 'outer', 'task_key': 'A', 'receipt': {'status': 'sent'}}
+    result = {'mode': mode, 'status': status, 'success': True, 'delivery_confirmed': True,
+              'delivery_evidence': evidence}
+    ctx = AgentCallbackContext(agent=agent, session=session, inputs=ToolCallInputs(
+        tool_call=call, tool_name=call.name, tool_result=result))
+    tools.set_pending_ppt_delivery_summary({
+        'summary': 'summary A', 'delivery_confirmed': True, 'delivery_evidence': evidence})
+    try:
+        await ctx.fire(AgentCallbackEvent.AFTER_TOOL_CALL)
+        assert ctx.inputs.tool_result['status'] == ('success' if normalize else status)
+        if normalize:
+            assert ctx.inputs.tool_result['biz_status'] == status
+        assert session.write_stream.await_count == (1 if status == 'ok' else 0)
+        if status == 'ok':
+            payload = session.write_stream.call_args.args[0].payload
+            assert payload['content'] == 'summary A'
+            assert payload['turbo_delivery']['delivery_evidence'] == evidence
+        assert tools.take_pending_ppt_delivery_summary() == ''
+    finally:
+        await manager.clear()
+        tools.clear_pending_ppt_delivery_summary()
+
+
 @pytest.mark.parametrize('changes', [
     {'status': 'partial'}, {'status': 'failed', 'success': False}, {'already_done': True},
     {'next_steps': ['generate']}, {'resume_remaining': ['export']}, {'delivery_confirmed': False},
@@ -249,7 +284,12 @@ async def test_load_progress_uses_readonly_ledger_and_distinguishes_read_failure
 
 
 @pytest.mark.parametrize('remaining', [True, False])
-async def test_flash_structured_confirmation_keeps_pending_owner_and_respects_remaining_work(remaining):
+@pytest.mark.parametrize('normalize', [False, True])
+@pytest.mark.parametrize('mode', ['segment', 'batch'])
+@pytest.mark.parametrize('status', ['ok', 'partial'])
+async def test_flash_structured_confirmation_keeps_pending_owner_and_respects_remaining_work(
+    remaining, normalize, mode, status,
+):
     from openjiuwen.core.foundation.llm import AssistantMessage
     from jiuwenswarm.agents.harness.flash.rails.flash_delivery_summary_rail import FlashDeliverySummaryRail
     rail = FlashDeliverySummaryRail()
@@ -262,17 +302,23 @@ async def test_flash_structured_confirmation_keeps_pending_owner_and_respects_re
     await rail.before_invoke(ctx)
     await rail.after_model_call(ctx)
     evidence = {'outer_tool_call_id': 'outer', 'task_key': 'A', 'receipt': {'status': 'sent'}}
-    result = {'mode': 'segment', 'status': 'ok', 'success': True, 'delivery_confirmed': True,
+    result = {'mode': mode, 'status': status, 'success': True, 'delivery_confirmed': True,
               'delivery_evidence': evidence, 'outer_work_remaining': remaining}
     ctx.inputs = ToolCallInputs(tool_call=call, tool_name=call.name, tool_result=result)
     tools.set_pending_ppt_delivery_summary({'summary': 'summary A', 'delivery_confirmed': True, 'delivery_evidence': evidence})
     try:
+        await ToolResultNormalizeRail(normalize_enabled=normalize, llm_render_enabled=True).after_tool_call(ctx)
+        assert ctx.inputs.tool_result['status'] == ('success' if normalize else status)
+        if normalize:
+            assert ctx.inputs.tool_result['biz_status'] == status
         await rail.after_tool_call(ctx)
         await rail.after_react_iteration(ctx)
-        assert [m.content for m in history] == ['summary A']
-        assert ctx.has_force_finish_request is (not remaining)
-        payload = ctx.session.write_stream.call_args.args[0].payload
-        assert payload['turbo_delivery']['delivery_evidence'] == evidence
+        assert [m.content for m in history] == (['summary A'] if status == 'ok' else [])
+        assert ctx.has_force_finish_request is (status == 'ok' and not remaining)
+        assert ctx.session.write_stream.await_count == (1 if status == 'ok' else 0)
+        if status == 'ok':
+            payload = ctx.session.write_stream.call_args.args[0].payload
+            assert payload['turbo_delivery']['delivery_evidence'] == evidence
     finally:
         await rail.after_invoke(ctx)
 

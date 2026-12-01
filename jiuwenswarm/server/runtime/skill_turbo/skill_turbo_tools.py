@@ -646,8 +646,9 @@ def pending_summary_matches_result(pending, inputs):
     if not isinstance(pending, dict):
         return False
     evidence = pending.get('delivery_evidence', {})
+    business_status = result.get('biz_status', result.get('status'))
     return (result.get('delivery_confirmed') is True and result.get('success') is True
-            and result.get('status') == 'ok' and not result.get('already_done')
+            and business_status == 'ok' and not result.get('already_done')
             and not any(result.get(key) for key in ('next_steps', 'remaining_steps', 'resume_remaining'))
             and evidence == result.get('delivery_evidence')
             and evidence.get('outer_tool_call_id') == str(getattr(inputs.tool_call, 'id', '') or ''))
