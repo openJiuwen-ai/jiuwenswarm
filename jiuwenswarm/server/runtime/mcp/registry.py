@@ -80,10 +80,6 @@ CODE_NAME_CONFLICT = "MCP_NAME_CONFLICT"
 # token-schema env var; the CLI's auth status rejected the stored token at
 # connect time. Frontend maps this to a "token invalid, re-enter" hint.
 CODE_CREDENTIALS_INVALID = "MCP_CREDENTIALS_INVALID"
-# Probe failed but the stored credentials were NOT proven rejected (timeout /
-# unreachable / 5xx / local env). Frontend maps this to the "keep credentials,
-# retry later" hint (review P2 on PR !10905).
-CODE_UNREACHABLE = "MCP_UNREACHABLE"
 # CLI install script could not find PowerShell (npm postinstall spawn
 # powershell.exe ENOENT); frontend shows a friendly hint instead of the
 # misleading "version too low".
@@ -1073,17 +1069,10 @@ def rollback_failed_connect(name: str, *, wipe_credentials: bool = True) -> None
     Marketplace MCP (has package dir): remove record + uninstall skills.
     Custom MCP: flip state back to ``registered`` so the user can retry/edit.
 
-    ``wipe_credentials`` deletes the local CredentialStore token file. Only a
-    failure that proves the provisioned tokens did not authenticate (auth
-    rejected 401/403, or the CLI's own auth status rejecting the token)
-    should pass True: the tokens are known bad and keeping them would make the
-    next ``mcp.connect`` skip the ``credentials_required`` prompt and re-probe
-    with the same bad value forever. Network-class failures (timeout /
-    unreachable / 5xx) never validated the tokens, so they must pass False —
-    wiping there would delete a freshly provisioned (or OAuth-exchanged) token
-    because of a transient outage and force the user to re-enter it. Callers
-    classify with :func:`probe_failure_is_auth_rejected`; the default keeps
-    the legacy behavior for existing callers that don't classify yet.
+    ``wipe_credentials`` drops the stored tokens; pass it only when the server
+    rejected them (auth failure). A timeout or an unreachable server must not
+    destroy a correct token — wiping then forces connect_mcp's missing-token
+    check to re-prompt.
     """
     n = str(name or "").strip()
     if not n:
@@ -1105,13 +1094,6 @@ def rollback_failed_connect(name: str, *, wipe_credentials: bool = True) -> None
             set_mcp_state(n, state="registered")
         if wipe_credentials:
             _wipe_stored_credentials(n)
-        else:
-            # Diagnosability: a retried connect reuses the kept tokens, so the
-            # log must show why they were not treated as proven bad.
-            logger.info(
-                "[mcp.registry] rollback '%s' kept stored credentials "
-                "(probe failure not proven to be an auth rejection)", n,
-            )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] rollback '%s' failed: %s", n, exc)
 

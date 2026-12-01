@@ -659,7 +659,7 @@ async def preflight_mcp_server_reachable(
                         try:
                             await resp.aread()
                             snippet = resp.text or ""
-                        except Exception:  # noqa: BLE001
+                        except Exception:  # noqa: BLE001, S110
                             pass
                         return False, _auth_rejected_probe_reason(resp.status_code, snippet)
                     if resp.status_code >= 400:
@@ -687,7 +687,7 @@ async def preflight_mcp_server_reachable(
         snippet = ""
         try:
             snippet = resp.text or ""
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
         return False, _auth_rejected_probe_reason(resp.status_code, snippet)
     # Other 4xx/5xx (e.g. malformed-auth 400) is just as fatal at cold-start
@@ -911,56 +911,6 @@ def _auth_rejected_probe_reason(status_code: int, body_text: str) -> str:
         snippet = (body_text or "")[:120].replace("\n", " ")
         return f"http 403 from server{(': ' + snippet) if snippet else ''}"
     return f"auth rejected (HTTP {status_code})"
-
-
-# Probe reasons proven (not guessed) to mean the stored tokens were rejected
-# by the server's auth layer. Only these justify wiping stored credentials on
-# rollback; anything else (timeout / unreachable / 5xx / local env) never
-# validated the tokens and must keep them for the next connect.
-_AUTH_REJECTED_REASON_MARKERS = ("auth rejected (HTTP 401", "auth rejected (HTTP 403")
-
-
-def probe_failure_is_auth_rejected(reason: str) -> bool:
-    """Classify a failed probe reason: True only for proven credential denial.
-
-    ``preflight_mcp_server_reachable`` returns ``auth rejected (HTTP 401/403)``
-    only when the server itself answered and rejected the credentials — the one
-    failure class where the stored tokens are known bad. A 403 whose body is a
-    well-formed JSON-RPC result is a capability/quota answer with auth already
-    passed, so ``preflight`` reports it as a plain ``http 403 from server``
-    instead; it does not match here and the stored credentials are kept.
-    Network-layer failures (timeout, ConnectError/NetworkError, HTTP 5xx)
-    never reached the auth layer, so their reason strings do not match and the
-    caller must keep the stored credentials so a retry can reuse them.
-    """
-    text = str(reason or "")
-    return any(marker in text for marker in _AUTH_REJECTED_REASON_MARKERS)
-
-
-# Probe reasons that are safe to surface verbatim to the frontend: they are
-# constructed locally by ``probe_mcp_live_connection`` / ``preflight_mcp_server_
-# reachable`` from user-supplied config (command missing from PATH, invalid
-# URL) and cannot embed credential material. Runner connect-failure strings are
-# deliberately NOT whitelisted — they can embed the full server_config (with
-# env credentials) in their exception text.
-_LOCAL_ENV_REASON_MARKERS = (
-    "not found on PATH",
-    "invalid url:",
-    "invalid mcp server entry",
-)
-
-
-def probe_failure_is_local_env(reason: str) -> bool:
-    """Classify a failed probe reason as a local environment problem.
-
-    True only for reasons built locally from the user's own config (stdio
-    command missing from PATH, invalid URL, invalid entry) — these are safe
-    to show the user verbatim and must not be misreported as "service
-    unreachable". Everything else (network failures, runner connect errors
-    that may quote server_config) is excluded.
-    """
-    text = str(reason or "")
-    return any(marker in text for marker in _LOCAL_ENV_REASON_MARKERS)
 
 
 async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
@@ -1232,7 +1182,5 @@ __all__ = [
     "preflight_mcp_server_reachable",
     "prewarm_connected_mcps",
     "resolve_managed_mcp_url",
-    "probe_failure_is_auth_rejected",
-    "probe_failure_is_local_env",
     "resolve_node_package_runner",
 ]
