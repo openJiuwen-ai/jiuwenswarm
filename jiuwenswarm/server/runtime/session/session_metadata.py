@@ -166,6 +166,7 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     _refresh_written_cache(session_id, written, options)
     return written
 
+
 def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
     """Keep the newest durable failure without replacing Worker-owned fields."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc

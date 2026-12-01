@@ -75,9 +75,9 @@ If both IPC send and close fail, Front retains the original recovery waiters. A 
 
 ### Worker failure messages in conversations
 
-When a chat request in an existing conversation fails with `WORKER_CLOSED` or `WORKER_UNSTABLE`, the Front saves the error in conversation history and records an error summary for the sidebar. Switching conversations, refreshing the page, or automatic Worker recovery preserves the failure message and red session indicator. An unopened conversation can restore its indicator from the session list. Starting the next user turn clears the current indicator while retaining the failure message in history.
+When Front observes that a chat request in an existing conversation failed because the Worker closed or became unstable, it saves the error in conversation history and records an error summary for the sidebar. Live failure delivery does not wait for disk persistence; immediately following history and session-list queries wait for the relevant commit. Switching conversations, refreshing the page, or automatic Worker recovery preserves the failure message and red session indicator. An unopened conversation can restore its indicator from the session list. Starting the next user turn clears the current indicator while retaining the failure message in history.
 
-Repeated delivery of the same request failure does not append another error. Requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If persistence fails, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
+Repeated delivery of the same request failure does not append another error. Business refusals returned by a live Worker (such as another live AgentServer owning the session), requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If persistence fails, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
 
 ## Process identity
 

@@ -172,6 +172,16 @@ import { isDepartedTeamMemberStatus, reconcileSnapshotRoster } from '../features
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
 import { toTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import { getMcpAppContexts } from '../features/mcpApps/mcpAppContext';
+import {
+  clearPanelNavigationSession,
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  resetHostPanelSignals,
+} from '../features/webui';
+import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -1347,11 +1357,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
       void (async () => {
         const versionAtStart = userInputVersionRef.current;
-        const ttsSessionId = sessionId;
-        const response = await fetchTtsAudio(
-          sanitized,
-          ttsSessionId && ttsSessionId !== 'new' ? ttsSessionId : undefined
-        );
+        const response = await fetchTtsAudio(sanitized);
         if (!response?.success || !response.audio_base64) {
           return;
         }
@@ -4526,6 +4532,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (!sessionId) return;
         const files = (payload.files ?? []) as FileDownloadItem[];
         if (!files.length) return;
+        emitFileSignal(sessionId);
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
           const memberId = getTeamPayloadMemberName(payload);
@@ -4614,6 +4621,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           atMs: eventTimestampMs(payload),
         });
         const toolCall = normalizeToolCallPayload(payload);
+        if (toolCall.name) {
+          emitToolCallSignal(sessionId, toolCall.name);
+        }
+        if (toolCall.name === 'subagent_spawn') {
+          const spawnedSubagentType = typeof toolCall.arguments.subagent_type === 'string'
+            ? toolCall.arguments.subagent_type.trim()
+            : '';
+          if (spawnedSubagentType) {
+            emitSubagentSignal(sessionId, spawnedSubagentType);
+          }
+        }
         if (toolCall.name === 'subagent_send_input' || toolCall.name === 'subagent_spawn') {
           const subagentId = typeof toolCall.arguments.subagent_id === 'string'
             ? toolCall.arguments.subagent_id.trim()
@@ -4745,6 +4763,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 用户手动刷新页面。只对写操作、且 Tool 执行成功时触发；只读 Tool（list/get/preview）
         // 和失败结果不触发。必须放在下面 Team 隐藏成员分支的 return 之前，保证单 Agent 和
         // Team 场景都能命中（Team 模式下隐藏队友的 Tool result 会在下面提前 return）。
+        if (toolResult.success && toolResult.toolName) {
+          emitToolDoneSignal(sessionId, toolResult.toolName);
+        }
         if (toolResult.success && HEARTBEAT_MUTATION_TOOL_NAMES.has(toolResult.toolName)) {
           window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } }));
         }
@@ -4963,10 +4984,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const sessionId =
           typeof payload.session_id === 'string' ? payload.session_id : '';
         if (!sessionId) return;
+        const { currentSession, sessions } = useSessionStore.getState();
+        const previousMode = currentSession?.session_id === sessionId
+          ? currentSession.mode
+          : sessions.find((session) => session.session_id === sessionId)?.mode;
         updateSession(sessionId, payload as Partial<Session>);
         useWorkspaceStore.getState().patchSession(sessionId, payload as Partial<Session>);
         if (typeof payload.mode === 'string') {
-          useSessionStore.getState().setMode(sessionId, normalizeAgentMode(payload.mode));
+          const nextMode = normalizeAgentMode(payload.mode);
+          useSessionStore.getState().setMode(sessionId, nextMode);
+          emitModeSignal(sessionId, previousMode && normalizeAgentMode(previousMode), nextMode);
         }
       }),
       // 归档相关事件：集中在此分发，刷新活跃工作区数据（项目/会话/置顶）；
@@ -4991,7 +5018,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on<ArchiveResourceEventPayload>('session.unarchived', () => {
         scheduleArchiveWorkspaceRefresh(true);
       }),
-      webClient.on<ArchiveResourceEventPayload>('session.deleted', () => {
+      webClient.on<ArchiveResourceEventPayload>('session.deleted', ({ payload }) => {
+        const deletedSessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
+        if (deletedSessionId) {
+          resetHostPanelSignals(deletedSessionId);
+          clearPanelNavigationSession(deletedSessionId);
+          clearConversationPluginPanelTabs(deletedSessionId);
+        }
         scheduleArchiveWorkspaceRefresh(false);
       }),
       // 项目移除/恢复会连带改变其会话与定时任务的可见性:隐藏时任务被停用并
@@ -5719,6 +5752,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().receiveSessionTokenUsage((payload as { session_usage?: unknown }).session_usage);
         const event = normalizeSubagentStatusEvent(payload);
         if (!event) return;
+        const isFirstKnownSubagent = !useSubagentStore.getState().getRuntime(event.session_id)?.subagentsById[event.subagent.subagent_id];
+        if (isFirstKnownSubagent && event.subagent.subagent_type) {
+          emitSubagentSignal(event.session_id, event.subagent.subagent_type);
+        }
         let pendingAssignment = pendingSubagentAssignmentRef.current.get(event.subagent.subagent_id);
         if (pendingAssignment?.sessionId !== event.session_id) {
           if (pendingAssignment) pendingSubagentAssignmentRef.current.delete(event.subagent.subagent_id);

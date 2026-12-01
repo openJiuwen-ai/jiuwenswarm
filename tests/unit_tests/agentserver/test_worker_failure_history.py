@@ -5,7 +5,9 @@
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from e2a.wire_codec import parse_agent_server_wire_unary
@@ -15,6 +17,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod, SESSION_REQUEST_COMPLETED_EVENT
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.lifecycle import Readiness
+from jiuwenswarm.server.ipc.protocol import KIND_REQUEST_DONE
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session import session_metadata as metadata
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
@@ -193,3 +196,186 @@ def test_archived_session_is_not_recreated_by_late_failure(sessions):
         history.persist_worker_failure(session_id="failed-session", request_id="turn", channel_id="web",
                                        error="runtime worker closed", code="WORKER_CLOSED", timestamp=101.0)
     assert len(records(sessions)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["worker-refusal", "supervisor-closed", "supervisor-unstable"])
+async def test_only_front_observed_worker_failures_change_history(sessions, monkeypatch, origin):
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+
+    async def send(frame):
+        if origin == "worker-refusal":
+            supervisor._finish_request({
+                "kind": KIND_REQUEST_DONE, "dispatch_id": frame["dispatch_id"], "ok": False,
+                "error": "another live AgentServer owns the session runtime",
+            })
+        else:
+            code = "WORKER_UNSTABLE" if origin == "supervisor-unstable" else "WORKER_CLOSED"
+            await supervisor._fail_pending("runtime worker closed", code=code)
+
+    conn = SimpleNamespace(send=send)
+    monkeypatch.setattr(supervisor, "_published_ipc", lambda worker_id: conn)
+    gateway = Gateway()
+    await supervisor.dispatch_parsed_request(gateway, request(), asyncio.Lock())
+    assert parse_agent_server_wire_unary(gateway.frames[-1]).ok is False
+    saved = metadata.get_session_metadata("failed-session", cache_bust=True)
+    if origin == "worker-refusal":
+        assert len(records(sessions)) == 1
+        assert "last_turn_error" not in saved
+    else:
+        assert records(sessions)[-1]["id"] == "turn:worker-error"
+        assert saved["last_turn_error"]["request_id"] == "turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,stream", [
+    (ReqMethod.HISTORY_GET, False), (ReqMethod.HISTORY_GET, True),
+    (ReqMethod.SESSION_LIST, False), (ReqMethod.SESSION_GET_METADATA, False),
+])
+async def test_live_error_is_prompt_and_immediate_refresh_waits_for_commit(sessions, monkeypatch, method, stream):
+    from jiuwenswarm.server.front.admission import ExecutionAdmission
+    from jiuwenswarm.server.front.router import MethodRouter
+
+    entered, release = threading.Event(), threading.Event()
+    delivered = asyncio.Event()
+    original = history.persist_worker_failure
+
+    def blocked(**kwargs):
+        entered.set()
+        assert release.wait(3), "test did not release persistence"
+        return original(**kwargs)
+
+    class LiveGateway(Gateway):
+        async def send(self, raw):
+            await super().send(raw)
+            delivered.set()
+
+    monkeypatch.setattr(history, "persist_worker_failure", blocked)
+    readiness = Readiness()
+    supervisor = RuntimeSupervisor(readiness, forwarder=EventForwarder())
+    admission = ExecutionAdmission(readiness)
+    admission.attach_backend(supervisor)
+    router = MethodRouter(readiness, admission)
+    live = LiveGateway()
+    emit = asyncio.create_task(supervisor._emit_error(live, request(), asyncio.Lock(), "runtime worker closed"))
+    query_gateway = Gateway()
+    query = None
+    try:
+        await asyncio.wait_for(delivered.wait(), 1)
+        assert await asyncio.to_thread(entered.wait, 1)
+        assert not emit.done()
+        query = asyncio.create_task(router.dispatch(query_gateway, request(
+            request_id="refresh", req_method=method, is_stream=stream,
+            params={"session_id": "failed-session", "cursor": None},
+        ), asyncio.Lock()))
+        await asyncio.sleep(0.05)
+        assert not query.done()
+        assert query_gateway.frames == []
+    finally:
+        release.set()
+        await emit
+        if query is not None:
+            await query
+    wire = json.dumps(query_gateway.frames)
+    if method == ReqMethod.HISTORY_GET:
+        assert "turn:worker-error" in wire
+    else:
+        assert "last_turn_error" in wire
+    assert not supervisor._failure_history
+
+
+@pytest.mark.asyncio
+async def test_failure_read_wait_is_scoped_and_query_cancellation_does_not_cancel_write(sessions, monkeypatch):
+    from jiuwenswarm.enterprise.tenant import tenant_identity
+
+    entered, release = threading.Event(), threading.Event()
+    original = history.persist_worker_failure
+
+    def blocked(**kwargs):
+        entered.set()
+        assert release.wait(3), "test did not release persistence"
+        return original(**kwargs)
+
+    monkeypatch.setattr(history, "persist_worker_failure", blocked)
+    monkeypatch.setattr(tenant_identity, "extract_tenant_key", lambda req: req.user_id or "default")
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    emit = asyncio.create_task(supervisor._emit_error(Gateway(), request(), asyncio.Lock(), "worker closed"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        for overrides in [
+            {"req_method": ReqMethod.HEALTH_CHECK_GET_CONF},
+            {"req_method": ReqMethod.HISTORY_GET, "session_id": "other-session", "params": {}},
+            {"req_method": ReqMethod.SESSION_LIST, "user_id": "other-tenant"},
+        ]:
+            await asyncio.wait_for(supervisor.wait_for_failure_history(request(**overrides)), 0.5)
+        query = asyncio.create_task(supervisor.wait_for_failure_history(request(req_method=ReqMethod.HISTORY_GET)))
+        await asyncio.sleep(0)
+        query.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await query
+        assert not emit.done()
+    finally:
+        release.set()
+        await emit
+    assert records(sessions)[-1]["id"] == "turn:worker-error"
+    assert not supervisor._failure_history
+
+
+def test_slow_failure_write_does_not_lock_other_sessions(sessions, monkeypatch):
+    import shutil
+
+    shutil.copytree(sessions / "failed-session", sessions / "other-session")
+    entered, release = threading.Event(), threading.Event()
+    original = history._append_record_unfenced
+
+    def blocked(path, record):
+        if path.parent.name == "failed-session":
+            entered.set()
+            assert release.wait(3), "test did not release persistence"
+        original(path, record)
+
+    monkeypatch.setattr(history, "_append_record_unfenced", blocked)
+
+    def persist(session_id):
+        return history.persist_worker_failure(
+            session_id=session_id, request_id="turn", channel_id="web",
+            error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(persist, "failed-session")
+        try:
+            assert entered.wait(1)
+            other = pool.submit(persist, "other-session")
+            assert other.result(timeout=1)["id"] == "turn:worker-error"
+            assert not slow.done()
+        finally:
+            release.set()
+        assert slow.result(timeout=2)["id"] == "turn:worker-error"
+
+
+def test_partial_failure_append_is_rolled_back_and_retry_keeps_history(sessions, monkeypatch):
+    path = sessions / "failed-session/history.jsonl"
+    before = path.read_bytes()
+    original = history._append_record_unfenced
+
+    def partial_write(path, record):
+        with path.open("ab") as stream:
+            stream.write(b'{"partial":')
+        raise OSError("disk full during write")
+
+    monkeypatch.setattr(history, "_append_record_unfenced", partial_write)
+    with pytest.raises(OSError, match="disk full"):
+        history.persist_worker_failure(
+            session_id="failed-session", request_id="turn", channel_id="web",
+            error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+        )
+    assert path.read_bytes() == before
+    assert "last_turn_error" not in metadata.get_session_metadata("failed-session", cache_bust=True)
+    monkeypatch.setattr(history, "_append_record_unfenced", original)
+    result = history.persist_worker_failure(
+        session_id="failed-session", request_id="turn", channel_id="web",
+        error="worker closed", code="WORKER_CLOSED", timestamp=101.0,
+    )
+    assert records(sessions)[-1] == result
+    assert len(records(sessions)) == 2

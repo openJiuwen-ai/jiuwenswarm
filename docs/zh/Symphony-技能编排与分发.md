@@ -138,6 +138,8 @@ Discovery 提供 `capability_search`。技能检索开关控制分类树的构�
 
 ---
 
+普通浏览器任务不需要先建专家计划。浏览器子代理已挂载时，主智能体可以直接调用 `task_tool(subagent_type="browser_agent", task_description=...)`。如果一次调用只传了 `plan_id` 和 `node_id`，执行的是计划节点；该节点成功并不能证明调用了浏览器子代理。
+
 ## 操作指导
 
 ### 1. 准备已安装技能
@@ -331,6 +333,7 @@ Symphony 只会使用已安装技能。请先在左侧导航栏 **技能** 页�
 
 | 配置 | 缺省/模板 | 作用 |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | 能力目录扫描深度。显式设为 `null` 时，扫描仅受预算约束。 |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | 缺省 `1/1`，模板 `4/2` | 指纹提取；实际并发还受构图并发上限限制 |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | 缺省 `1/12`，模板 `4/16` | 关系匹配并发和批量 |
 | `orchestration.min_edge_confidence` | `0.5` | 构图和规划共用的关系阈值 |

@@ -53,6 +53,11 @@ test('catalog contains the supported components', () => {
     assert.equal(componentCatalog.getSlot(slotId).rerender, 'keep-mounted', slotId);
   }
   assert.equal(componentCatalog.getSlot('conversation.input.above').rerender, undefined);
+  assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
+    id: 'conversation.input.below',
+    display: 'list',
+    maxVisible: 2,
+  });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
   assert.equal(componentCatalog.getSlot('conversation.header.actions').maxVisible, 3);
   assert.deepEqual(componentCatalog.getSlot('application.splash'), {

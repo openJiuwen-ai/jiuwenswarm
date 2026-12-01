@@ -223,7 +223,13 @@ class WebUIRuntime:
         previous_instance, revision, previous_automatic = action.delivery
         if previous_instance is not instance or revision != instance.revision or automatic == previous_automatic:
             return False
-        delivered = replace(frame, root=instance.root, mode=instance.mode, visible_when=instance.visible_when)
+        delivered = replace(
+            frame,
+            root=instance.root,
+            mode=instance.mode,
+            visible_when=instance.visible_when,
+            open_when=instance.open_when,
+        )
         if not _same_json(frame.to_payload(), delivered.to_payload()):
             return False
         action.delivery = None
@@ -351,6 +357,7 @@ class WebUIRuntime:
                 root=source.base_root,
                 mode=instance.mode,
                 visible_when=instance.visible_when,
+                open_when=instance.open_when,
             )
             self._state_refresh_active[target_key] = action
             try:
