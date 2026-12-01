@@ -254,6 +254,7 @@ class SessionAssembler:
                     and not is_team_mode(mode)
                     and not owner._is_cron_execution_session(sid)
                 )
+                switches_from_group = legacy_switch and previous_type == "model_group"
                 switches_to_login_model = (
                     legacy_switch
                     and previous_type == "model"
@@ -365,9 +366,7 @@ class SessionAssembler:
                     if model_selection is not None and selection is not None:
                         from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
                         update_session_model_selection(sid, selection.model_dump())
-                    elif legacy_switch and selection is None and (
-                        previous_type == "model_group" or switches_to_login_model
-                    ):
+                    elif selection is None and (switches_from_group or switches_to_login_model):
                         from jiuwenswarm.server.runtime.session.session_metadata import (
                             switch_session_to_legacy_model,
                         )
