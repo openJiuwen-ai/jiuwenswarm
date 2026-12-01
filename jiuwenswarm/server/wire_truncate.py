@@ -110,10 +110,8 @@ def history_assistant_event_is_restorable(record: dict) -> bool:
         questions = record.get("questions")
         # The CUA approval rail emits one question with this persisted header.
         # Keep the original approval in storage without replaying it as a clarification.
-        if (
-            isinstance(questions, list) and len(questions) == 1
-            and isinstance(questions[0], dict) and questions[0].get("header") == "操作确认: cua_agent"
-        ):
+        question = questions[0] if isinstance(questions, list) and len(questions) == 1 else None
+        if isinstance(question, dict) and question.get("header") == "操作确认: cua_agent":
             return False
     if event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES:
         return True

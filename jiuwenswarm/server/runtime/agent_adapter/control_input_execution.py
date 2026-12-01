@@ -110,7 +110,10 @@ class ControlInputExecutionService:
                                 content=answer.result.model_dump_json(), timestamp=time.time(),
                                 extra={"tool_call_id": answer.request_id, "interrupt_id": answer.interrupt_id},
                             )
-                    if payload.get("event_type") == "chat.subtask_update" and payload.get("_cua_cancel_history_persisted"):
+                    if (
+                        payload.get("event_type") == "chat.subtask_update"
+                        and payload.get("_cua_cancel_history_persisted")
+                    ):
                         payload = dict(payload)
                         payload.pop("_cua_cancel_history_persisted")
                         chunk = replace(chunk, payload=payload)
