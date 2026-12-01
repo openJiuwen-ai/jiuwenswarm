@@ -107,8 +107,11 @@ class Observation:
                             os.close(fd)
                             continue
                         if pid in self.handles:
-                            assert select.select([self.handles[pid]], [], [], 0)[0], "live PID identity changed"
-                            self.record("reused-pid", {"pid": pid, "old_start": self.identities[pid], "new_start": start})
+                            if not select.select([self.handles[pid]], [], [], 0)[0]:
+                                raise AssertionError("live PID identity changed")
+                            self.record("reused-pid", {
+                                "pid": pid, "old_start": self.identities[pid], "new_start": start,
+                            })
                             os.close(self.handles[pid])
                         self.identities[pid] = start
                         self.handles[pid] = fd
@@ -119,7 +122,10 @@ class Observation:
                         if re.search(r"/jiuwenbox/lite-[a-f0-9]+$", path):
                             root = Path("/sys/fs/cgroup")
                             roots = [root / name for name in controllers.split(",")] if controllers else [root]
-                            self.leaves |= {base / path.lstrip("/") for base in roots if (base / path.lstrip("/")).is_dir()}
+                            for base in roots:
+                                leaf = base / path.lstrip("/")
+                                if leaf.is_dir():
+                                    self.leaves.add(leaf)
                 except (FileNotFoundError, ProcessLookupError):
                     continue
                 except PermissionError:
@@ -135,7 +141,8 @@ class Observation:
             return {pid for pid, fd in self.handles.items() if not select.select([fd], [], [], 0)[0]}
 
     def check_error(self):
-        assert self.error is None, f"external observation failed: {self.error!r}"
+        if self.error is not None:
+            raise AssertionError(f"external observation failed: {self.error!r}")
 
     def exited(self, pid):
         fd = self.handles.get(pid)
@@ -155,7 +162,8 @@ class Observation:
             for pid in self.live_pids():
                 try:
                     view = namespaces(pid)
-                    status = dict(row.split(":", 1) for row in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in row)
+                    status_lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+                    status = dict(row.split(":", 1) for row in status_lines if ":" in row)
                     inside = int(status["NSpid"].split()[-1])
                     for index, row in enumerate(manifests):
                         if view["pid"] == row["namespace"] and inside == row["pid"]:
@@ -175,9 +183,11 @@ class Observation:
             return len(matched) == 4 and (not workers or bool(proxy_pids))
 
         await wait_until(complete)
-        assert len(self.namespace_ids) >= 2, self.namespace_ids
+        if len(self.namespace_ids) < 2:
+            raise AssertionError(self.namespace_ids)
         if workers:
-            assert self.sockets, "network topology was never observed"
+            if not self.sockets:
+                raise AssertionError("network topology was never observed")
         self.record("gated-topology", {"tools": manifests, "expected_workers": workers})
 
     def record(self, label, values):
@@ -232,7 +242,8 @@ class Observation:
             return
         self.stop.set()
         self.thread.join(3)
-        assert not self.thread.is_alive()
+        if self.thread.is_alive():
+            raise AssertionError("observation thread did not stop")
         self.evidence.parent.mkdir(parents=True, exist_ok=True)
         self.evidence.write_text(json.dumps({
             "root": self.root, "identities": self.identities,

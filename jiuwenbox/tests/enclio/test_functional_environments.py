@@ -18,12 +18,12 @@ from pathlib import Path
 
 import pytest
 
+from test_functional_boundaries import command, successful
+from test_functional_lifecycle import ready
+
 from jiuwenbox.enclio import CommandRequest, Endpoint, LiteSandboxEngine, Mount, Network
 from jiuwenbox.models.policy import CgroupPolicy
 from jiuwenbox.supervisor import cgroup
-
-from test_functional_boundaries import command, successful
-from test_functional_lifecycle import ready
 
 
 pytestmark = pytest.mark.special
@@ -67,11 +67,16 @@ def events(url, token):
 
 
 @pytest.mark.asyncio
-async def test_container_host_network_environment_and_readonly_boundary(vm_deployment, vm_policy, tmp_path, monkeypatch):
+async def test_container_host_network_environment_and_readonly_boundary(
+    vm_deployment, vm_policy, tmp_path, monkeypatch,
+):
     if os.environ.get("JIUWENBOX_LITE_DOCKER") != "1":
         pytest.skip("BLOCKED: requires the Docker validation deployment")
     assert Path("/.dockerenv").exists(), "Docker deployment flag does not match actual environment"
-    for key in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"):
+    for key in (
+        "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY",
+        "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY",
+    ):
         monkeypatch.setenv(key, "service-only-marker")
     (tmp_path / "rule").write_text("original")
     with socket.socket() as listener:
@@ -114,7 +119,10 @@ print('verified')
 async def test_foreign_abi_is_killed_after_working_unfiltered_control(vm_deployment, vm_policy):
     configured = os.environ.get("JIUWENBOX_LITE_FOREIGN_ELF")
     if configured is None:
-        pytest.skip("BLOCKED: requires a native-compat static probe in JIUWENBOX_LITE_FOREIGN_ELF (no QEMU/binfmt emulation)")
+        pytest.skip(
+            "BLOCKED: requires a native-compat static probe in "
+            "JIUWENBOX_LITE_FOREIGN_ELF (no QEMU/binfmt emulation)"
+        )
     probe = Path(configured).resolve(strict=True)
     header = probe.read_bytes()[:20]
     assert header[:4] == b"\x7fELF" and header[5] in (1, 2)
@@ -163,7 +171,9 @@ else:
 
 
 @pytest.mark.asyncio
-async def test_upload_activity_survives_real_idle_window_but_not_command_deadline(vm_deployment, vm_policy, tmp_path, request):
+async def test_upload_activity_survives_real_idle_window_but_not_command_deadline(
+    vm_deployment, vm_policy, tmp_path, request,
+):
     config = origin_config("upload")
     observe = request.getfixturevalue("external_observer")
     token = uuid.uuid4().hex
@@ -261,19 +271,29 @@ for child in children: os.waitpid(child,0)
             for name, path in paths.items():
                 leaf, = set(path.glob("lite-*")) - baseline[name]
                 leaves[name] = leaf
-            assert int((leaves["memory"] / "memory.limit_in_bytes").read_text()) == limits.memory_max
-            assert int((leaves["pids"] / "pids.max").read_text()) == limits.pids_max
-            assert int((leaves["cpu"] / "cpu.cfs_quota_us").read_text()) == limits.cpu_max[0]
-            assert int((leaves["cpu"] / "cpu.cfs_period_us").read_text()) == limits.cpu_max[1]
-            def snapshot():
+            memory_leaf, pids_leaf, cpu_leaf = (leaves.get(name) for name in ("memory", "pids", "cpu"))
+            assert memory_leaf is not None and pids_leaf is not None and cpu_leaf is not None
+            assert int((memory_leaf / "memory.limit_in_bytes").read_text()) == limits.memory_max
+            assert int((pids_leaf / "pids.max").read_text()) == limits.pids_max
+            assert int((cpu_leaf / "cpu.cfs_quota_us").read_text()) == limits.cpu_max[0]
+            assert int((cpu_leaf / "cpu.cfs_period_us").read_text()) == limits.cpu_max[1]
+
+            def snapshot(controller_leaves):
                 from quality_observation import counters
 
-                return {name: counters(leaves[name] / filename) for name, filename in (
-                    ("cpu", "cpu.stat"), ("pids", "pids.events"), ("memory", "memory.oom_control"))}
-            before = snapshot()
+                readings = {}
+                for controller, filename in (
+                    ("cpu", "cpu.stat"), ("pids", "pids.events"), ("memory", "memory.oom_control"),
+                ):
+                    leaf = controller_leaves.get(controller)
+                    assert leaf is not None
+                    readings[controller] = counters(leaf / filename)
+                return readings
+
+            before = snapshot(leaves)
             (work / "go").touch()
             await ready(work / "done")
-            after = snapshot()
+            after = snapshot(leaves)
             facts = json.loads((work / "done").read_text())
             observer.record("v1", {"mode": mode, "limited": limited, "before": before, "after": after, "facts": facts})
             if mode in ("memory", "combined"):

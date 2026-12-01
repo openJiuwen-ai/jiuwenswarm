@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from jiuwenbox.enclio import CommandRequest, Deployment, LiteSandboxEngine, Mount, SandboxPolicy
+from jiuwenbox.enclio._engine import create_bpf_compiler
 from jiuwenbox.enclio._mounts import build_mounts
 from jiuwenbox.enclio._policy import compile_plan
 from jiuwenbox.models.policy import FilesystemPolicy, SyscallPolicy
@@ -30,20 +31,20 @@ def deployment():
     ({"directories": ["relative"]}, False),
     ({"files": ["/data/x"], "bind_mounts": [{"host_path": "/usr", "sandbox_path": "/data/x"}]}, False),
 ])
-def test_filesystem_policy_validation(deployment, filesystem, valid):
+def test_filesystem_policy_validation(deployment, deployment_snapshot, filesystem, valid):
     fs = FilesystemPolicy.model_validate(filesystem)
     policy = SandboxPolicy(filesystem_policy=fs)
     if fs.directories or fs.files:
         deployment = replace(deployment, backing_root="/tmp/lite-contract-backing")
-    engine = LiteSandboxEngine(deployment)
+    config = deployment_snapshot(deployment)
     if valid:
-        compile_plan(policy, engine._deployment)
+        compile_plan(policy, config)
     else:
         with pytest.raises(ValueError):
-            compile_plan(policy, engine._deployment)
+            compile_plan(policy, config)
 
 
-def test_mount_arguments_use_shared_rules(deployment, tmp_path):
+def test_mount_arguments_use_shared_rules(deployment, deployment_snapshot, tmp_path):
     fs = FilesystemPolicy.model_validate({
         "bind_mounts": [
             {"host_path": str(tmp_path), "sandbox_path": "/data", "mode": "ro"},
@@ -52,9 +53,9 @@ def test_mount_arguments_use_shared_rules(deployment, tmp_path):
         ],
         "read_only": ["/data/output"], "read_write": ["/tmp"],
     })
-    engine = LiteSandboxEngine(deployment)
-    plan = compile_plan(SandboxPolicy(filesystem_policy=fs), engine._deployment)
-    config = {**engine._deployment, "runtime": [asdict(row) for row in deployment.runtime_mounts]}
+    config = deployment_snapshot(deployment)
+    plan = compile_plan(SandboxPolicy(filesystem_policy=fs), config)
+    config = {**config, "runtime": [asdict(row) for row in deployment.runtime_mounts]}
     cfg = build_mounts(config, asdict(plan))
     args = cfg.to_args()
     assert (str(tmp_path), "/data/output") in cfg.rw_binds
@@ -63,15 +64,15 @@ def test_mount_arguments_use_shared_rules(deployment, tmp_path):
     assert args.index("--ro-bind") < args.index("--remount-ro")
 
 
-def test_daemon_guard_default_and_cache_are_distinct(deployment):
+def test_daemon_guard_default_and_cache_are_distinct():
     policy = SyscallPolicy()
     assert build_seccomp_filter(policy) == build_seccomp_filter(policy, protect_daemon_signals=True)
     assert build_seccomp_filter(policy) != build_seccomp_filter(policy, protect_daemon_signals=False)
-    engine = LiteSandboxEngine(deployment)
-    protected = engine._compile("test-abi", policy.model_dump_json(), True)
-    unprotected = engine._compile("test-abi", policy.model_dump_json(), False)
+    compiler = create_bpf_compiler()
+    protected = compiler("test-abi", policy.model_dump_json(), True)
+    unprotected = compiler("test-abi", policy.model_dump_json(), False)
     assert protected != unprotected
-    assert engine._compile.cache_info().currsize == 2
+    assert compiler.cache_info().currsize == 2
 
 
 linux = pytest.mark.skipif(os.environ.get("JIUWENBOX_LITE_E2E") != "1", reason="Linux deployment")

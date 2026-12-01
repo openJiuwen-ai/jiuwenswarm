@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from jiuwenbox.enclio import Deployment, LiteSandboxEngine, Mount, SandboxPolicy
+from jiuwenbox.enclio._policy import snapshot_deployment
 
 
 @pytest.fixture
@@ -44,7 +45,10 @@ def resource_policy(vm_policy):
 @pytest.fixture
 def external_observer(vm_deployment, tmp_path, request):
     if os.geteuid() != 0:
-        pytest.skip("BLOCKED: independent /proc inspection of non-dumpable namespaces requires the scoped root observer phase")
+        pytest.skip(
+            "BLOCKED: independent /proc inspection of non-dumpable namespaces "
+            "requires the scoped root observer phase"
+        )
     from quality_observation import Observation
 
     observations = []
@@ -60,3 +64,13 @@ def external_observer(vm_deployment, tmp_path, request):
     for observer in observations:
         observer.emergency_kill()
         observer.close()
+
+
+@pytest.fixture
+def deployment_snapshot():
+    package_root = str(Path(__file__).resolve().parents[2] / "src")
+
+    def snapshot(deployment):
+        return snapshot_deployment(deployment, package_root)
+
+    return snapshot

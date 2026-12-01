@@ -6,6 +6,7 @@ import socket
 import sys
 from contextlib import ExitStack
 from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,33 +20,38 @@ from jiuwenbox.server.runtime.errors import PolicyValidationError
 
 
 @pytest.fixture
-def engine():
-    return LiteSandboxEngine(Deployment(
-        runtime_mounts=(Mount("/usr", "/usr", mode="ro"),), python=sys.executable,
-    ))
+def deployment():
+    return Deployment(runtime_mounts=(Mount("/usr", "/usr", mode="ro"),), python=sys.executable)
+
+
+@pytest.fixture
+def engine(deployment):
+    return LiteSandboxEngine(deployment)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target", [
     "/jiuwenbox", "/jiuwenbox/enclio", "/tmp/../jiuwenbox/enclio", "//jiuwenbox/enclio",
 ])
-async def test_bulk_reserved_target_is_invalid_policy(engine, tmp_path, target):
+async def test_bulk_reserved_target_is_invalid_policy(engine, deployment, deployment_snapshot, tmp_path, target):
+    config = deployment_snapshot(deployment)
     filesystem = FilesystemPolicy(bind_root_entries=[{
         "host_root": str(tmp_path), "sandbox_path": target, "mode": "rw",
     }])
     with pytest.raises(ValueError):
-        compile_plan(SandboxPolicy(filesystem_policy=filesystem), engine._deployment)
+        compile_plan(SandboxPolicy(filesystem_policy=filesystem), config)
     result = await engine.run(SandboxPolicy(filesystem_policy=filesystem), CommandRequest(("/bin/true",)))
     assert (result.status, result.command_started) == ("invalid_policy", False)
 
 
 @pytest.mark.parametrize("mode", ["ro", "rw"])
-def test_bulk_children_cannot_overlay_trusted_init(engine, tmp_path, mode):
+def test_bulk_children_cannot_overlay_trusted_init(deployment, deployment_snapshot, tmp_path, mode):
+    config = deployment_snapshot(deployment)
     policy = SandboxPolicy(filesystem_policy=FilesystemPolicy(bind_root_entries=[{
         "host_root": str(tmp_path), "sandbox_path": "/", "mode": mode,
     }]))
-    plan = compile_plan(policy, engine._deployment)
-    config = {**engine._deployment, "runtime": [asdict(row) for row in engine._deployment["runtime"]]}
+    plan = compile_plan(policy, config)
+    config = {**config, "runtime": [asdict(row) for row in deployment.runtime_mounts]}
     # The source can change after policy compilation; inspect the actual expansion.
     (tmp_path / "jiuwenbox" / "enclio").mkdir(parents=True)
     (tmp_path / "jiuwenbox" / "enclio" / "_init.py").write_text("raise RuntimeError('replacement')")
@@ -53,15 +59,18 @@ def test_bulk_children_cannot_overlay_trusted_init(engine, tmp_path, mode):
         build_mounts(config, asdict(plan))
 
 
-def test_bulk_normal_target_still_builds(engine, tmp_path):
+def test_bulk_normal_target_still_builds(deployment, deployment_snapshot, tmp_path):
+    config = deployment_snapshot(deployment)
     (tmp_path / "file").write_text("visible")
     plan = compile_plan(SandboxPolicy(filesystem_policy=FilesystemPolicy(bind_root_entries=[{
         "host_root": str(tmp_path), "sandbox_path": "/bulk", "mode": "rw",
-    }])), engine._deployment)
-    config = {**engine._deployment, "runtime": [asdict(row) for row in engine._deployment["runtime"]]}
+    }])), config)
+    config = {**config, "runtime": [asdict(row) for row in deployment.runtime_mounts]}
     mounts = build_mounts(config, asdict(plan))
     assert (str(tmp_path / "file"), "/bulk/file") in mounts.rw_binds
-    assert (config["package_root"] + "/jiuwenbox", "/jiuwenbox") in mounts.ro_binds
+    package_root = config.get("package_root")
+    assert package_root is not None
+    assert (str(Path(package_root) / "jiuwenbox"), "/jiuwenbox") in mounts.ro_binds
 
 
 @pytest.fixture

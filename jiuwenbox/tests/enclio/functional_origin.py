@@ -102,7 +102,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not data:
                     self.server.record(token, "upload-incomplete", missing=remaining)
                     return
-                assert set(data) == {ord("x")}, "unexpected controlled upload body"
+                if set(data) != {ord("x")}:
+                    raise ValueError("unexpected controlled upload body")
                 remaining -= len(data)
                 self.server.record(token, "upload-chunk", size=len(data), missing=remaining)
             self.server.record(token, "response")

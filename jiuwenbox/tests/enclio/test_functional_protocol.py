@@ -11,6 +11,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from ip_fixtures import (
+    LOOPBACK_IPV4_SAMPLE,
+    METADATA_SERVICE_IPV4,
+    PRIVATE_10_IPV4_SAMPLE,
+    PRIVATE_172_IPV4_SAMPLE,
+    PRIVATE_192_IPV4_SAMPLE,
+    PUBLIC_IPV4_SAMPLE,
+    PUBLIC_IPV6_SAMPLE,
+    SCOPED_LINK_LOCAL_IPV6_SAMPLE,
+)
+
 from jiuwenbox.enclio import CommandRequest, Deployment, Endpoint, LiteSandboxEngine, Mount, Network, SandboxPolicy
 from jiuwenbox.enclio._address import endpoint
 from jiuwenbox.enclio._policy import compile_plan, snapshot_command
@@ -44,29 +55,29 @@ def test_deployment_accepts_exact_limits(deployment, changes):
 
 
 @pytest.mark.parametrize("field,maximum", [("mounts", 128), ("endpoints", 256), ("runtime", 64)])
-def test_policy_collection_limits(deployment, tmp_path, field, maximum):
+def test_policy_collection_limits(deployment, deployment_snapshot, tmp_path, field, maximum):
     for count in (maximum, maximum + 1):
         effective = deployment
         policy = SandboxPolicy()
         if field == "mounts":
             policy = replace(policy, mounts=tuple(Mount(str(tmp_path), f"/data/{i}") for i in range(count)))
         elif field == "endpoints":
-            policy = replace(policy, network=Network("isolated", tuple(Endpoint("dns", f"a{i}.example.com", 443) for i in range(count))))
+            endpoints = tuple(Endpoint("dns", f"a{i}.example.com", 443) for i in range(count))
+            policy = replace(policy, network=Network("isolated", endpoints))
         else:
-            effective = replace(deployment, runtime_mounts=tuple(Mount("/usr", "/usr", mode="ro") for _ in range(count)))
+            runtime = tuple(Mount("/usr", "/usr", mode="ro") for _ in range(count))
+            effective = replace(deployment, runtime_mounts=runtime)
         if count > maximum:
             with pytest.raises(ValueError):
-                engine = LiteSandboxEngine(effective)
-                compile_plan(policy, engine._deployment)
+                compile_plan(policy, deployment_snapshot(effective))
         else:
-            engine = LiteSandboxEngine(effective)
-            compile_plan(policy, engine._deployment)
+            compile_plan(policy, deployment_snapshot(effective))
 
 
 @pytest.mark.parametrize("field", ["argv_count", "env_count", "argument_bytes"])
-def test_request_exact_size_limits(deployment, field):
-    engine = LiteSandboxEngine(deployment)
-    plan = compile_plan(SandboxPolicy(), engine._deployment)
+def test_request_exact_size_limits(deployment, deployment_snapshot, field):
+    config = deployment_snapshot(deployment)
+    plan = compile_plan(SandboxPolicy(), config)
     for overflow in (False, True):
         if field == "argv_count":
             request = CommandRequest(("/bin/true",) + ("x",) * (4095 + overflow))
@@ -76,17 +87,20 @@ def test_request_exact_size_limits(deployment, field):
             request = CommandRequest(("/bin/true", "x" * (128 * 1024 - 1 + overflow)))
         if overflow:
             with pytest.raises(ValueError):
-                snapshot_command(request, plan, engine._deployment["max_input"])
+                snapshot_command(request, plan, config["max_input"])
         else:
-            snapshot_command(request, plan, engine._deployment["max_input"])
+            snapshot_command(request, plan, config["max_input"])
 
 
 @pytest.mark.parametrize("kind,address,port,valid", [
-    ("dns", "EXAMPLE.COM.", 443, True), ("ip", "1.1.1.1", 443, True),
-    ("ip", "2606:4700::1111", 443, True), ("dns", "*.example.com", 443, False),
-    ("ip", "10.0.0.1", 443, False), ("ip", "172.16.0.1", 443, False),
-    ("ip", "192.168.0.1", 443, False), ("ip", "169.254.169.254", 443, False),
-    ("ip", "127.0.0.1", 443, False), ("ip", "fe80::1%eth0", 443, False),
+    ("dns", "EXAMPLE.COM.", 443, True),
+    ("ip", PUBLIC_IPV4_SAMPLE, 443, True),
+    ("ip", PUBLIC_IPV6_SAMPLE, 443, True), ("dns", "*.example.com", 443, False),
+    ("ip", PRIVATE_10_IPV4_SAMPLE, 443, False), ("ip", PRIVATE_172_IPV4_SAMPLE, 443, False),
+    ("ip", PRIVATE_192_IPV4_SAMPLE, 443, False),
+    ("ip", METADATA_SERVICE_IPV4, 443, False),
+    ("ip", LOOPBACK_IPV4_SAMPLE, 443, False),
+    ("ip", SCOPED_LINK_LOCAL_IPV6_SAMPLE, 443, False),
     ("dns", "example.com", 0, False), ("dns", "example.com", 65536, False),
     ("dns", "example.com", True, False),
 ])
@@ -115,7 +129,9 @@ def test_malformed_http_never_reaches_connect(packet):
         _parse_http(packet)
 
 
-@pytest.mark.parametrize("body_header", [b"Content-Length: 0", b"Content-Length: 67108864", b"Transfer-Encoding: chunked", b"Expect: 100-continue"])
+@pytest.mark.parametrize("body_header", [
+    b"Content-Length: 0", b"Content-Length: 67108864", b"Transfer-Encoding: chunked", b"Expect: 100-continue",
+])
 def test_supported_http_body_headers(body_header):
     request = _parse_http(b"POST http://EXAMPLE.com/upload?q=1 HTTP/1.1\r\nHost: example.com\r\n" + body_header)
     assert request.destination == ("dns", "example.com", 80)
@@ -130,8 +146,8 @@ def test_content_length_over_budget(length):
 
 @pytest.mark.parametrize("typ,payload,expected", [
     (3, bytes([11]) + b"example.com", ("dns", "example.com", 443)),
-    (1, socket.inet_pton(socket.AF_INET, "1.1.1.1"), ("ip", "1.1.1.1", 443)),
-    (4, socket.inet_pton(socket.AF_INET6, "2606:4700::1111"), ("ip", "2606:4700::1111", 443)),
+    (1, socket.inet_pton(socket.AF_INET, PUBLIC_IPV4_SAMPLE), ("ip", PUBLIC_IPV4_SAMPLE, 443)),
+    (4, socket.inet_pton(socket.AF_INET6, PUBLIC_IPV6_SAMPLE), ("ip", PUBLIC_IPV6_SAMPLE, 443)),
 ])
 def test_socks_address_forms(typ, payload, expected):
     left, right = socket.socketpair()
@@ -151,12 +167,15 @@ def test_socks_unsupported_commands(cmd, typ):
             _socks(_Input(right, ProxyFlow(time.monotonic() + 2)), b"\x05", time.monotonic() + 2)
 
 
-@pytest.mark.parametrize("addresses", [[], ["1.1.1.1", "10.0.0.1"], ["1.1.1.1"] * 129])
+@pytest.mark.parametrize("addresses", [
+    [], [PUBLIC_IPV4_SAMPLE, PRIVATE_10_IPV4_SAMPLE], [PUBLIC_IPV4_SAMPLE] * 129,
+])
 def test_dns_rejects_entire_invalid_set_before_socket(monkeypatch, addresses):
     import jiuwenbox.enclio._proxy as proxy
 
     rule = ("dns", "example.com", 443)
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_: [(socket.AF_INET, 1, 6, "", (address, 443)) for address in addresses])
+    answers = [(socket.AF_INET, 1, 6, "", (address, 443)) for address in addresses]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_: answers)
 
     def unexpected_socket(*args, **kwargs):
         pytest.fail("unsafe DNS answer attempted to dial")
