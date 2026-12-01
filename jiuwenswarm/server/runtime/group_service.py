@@ -162,7 +162,7 @@ def read_group(group_id: str) -> dict | None:
     state.setdefault("configs", {})
     state.setdefault("avatar", "")
     # Groups saved before auto reply existed judge with the session model.
-    state.setdefault("auto_reply", {"enabled": True, "model_selection": None})
+    state.setdefault("auto_reply", {"enabled": False, "model_selection": None})
     state["members"] = [normalize_group_member(member) for member in state["members"]]
     state["receipts"] = {
         key: normalize_group_member(member) for key, member in state["receipts"].items()
@@ -420,9 +420,11 @@ def _public(state: dict) -> dict:
     result = {}
     for key in keys:
         result[key] = copy.deepcopy(state[key])
+    from jiuwenswarm.server.runtime.group_auto_reply import AUTO_REPLY_FEATURE_ENABLED
+
     settings = state.get("auto_reply") or {}
     result["auto_reply"] = {
-        "enabled": settings.get("enabled", True) is not False,
+        "enabled": AUTO_REPLY_FEATURE_ENABLED and (settings.get("enabled") is True),
         "model_selection": copy.deepcopy(settings.get("model_selection")),
     }
     for member in result.get("members", []):
