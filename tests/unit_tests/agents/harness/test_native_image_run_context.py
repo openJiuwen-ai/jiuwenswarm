@@ -1,8 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Per-turn image resources survive SDK work-item isolation without leaking."""
 
-from types import SimpleNamespace
+from collections import UserDict
 from dataclasses import dataclass
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -87,3 +88,43 @@ def test_non_image_run_context_values_keep_their_types():
     context = normalize_run_context(result["run"]["context"])
     assert isinstance(context.extra["existing"], ExistingMetadata)
     assert context.extra["existing"].value == "unchanged"
+
+
+@pytest.mark.parametrize("pending", [None, 17, "not-a-list", {"path": "/ignored.png"}])
+def test_non_list_native_image_inputs_produce_an_empty_snapshot(pending):
+    original = {"query": "describe", "_multimodal_image_files": pending}
+    result = prompts.prepare_image_tool_inputs(
+        {}, original, enable_read_image_multimodal=True, vision_tool_available=False,
+    )
+    context = SimpleNamespace(inputs=SimpleNamespace(run_context=result["run"]["context"]))
+    assert prompts.multimodal_image_files_for_context(context) == []
+    assert result["query"] == "describe"
+    assert original == {"query": "describe", "_multimodal_image_files": pending}
+
+
+@pytest.mark.parametrize("run", [None, 17, "not-a-mapping", ["invalid"]])
+def test_non_mapping_run_inputs_do_not_break_native_images(run):
+    original = {"query": "describe", "run": run, "_multimodal_image_files": [_image()]}
+    result = prompts.prepare_image_tool_inputs(
+        {}, original, enable_read_image_multimodal=True, vision_tool_available=False,
+    )
+    context = SimpleNamespace(inputs=SimpleNamespace(run_context=result["run"]["context"]))
+    assert prompts.multimodal_image_files_for_context(context) == [_image()]
+    assert original["run"] is run
+
+
+@pytest.mark.parametrize("mapping", [dict, UserDict, MappingProxyType])
+@pytest.mark.parametrize("bridged", [False, True])
+@pytest.mark.parametrize("has_image", [False, True])
+def test_mapping_callback_context_uses_current_snapshot(mapping, bridged, has_image):
+    images = [_image()] if has_image else []
+    run_context = mapping({"extra": mapping({"jiuwenswarm_multimodal_image_files": images})})
+    callback = SimpleNamespace(
+        inputs=mapping({}) if bridged else mapping({"run_context": run_context}),
+        extra=mapping({"run_context": run_context}) if bridged else mapping({}),
+    )
+    token = prompts.set_current_multimodal_image_files([_image("/old-turn.png")])
+    try:
+        assert prompts.multimodal_image_files_for_context(callback) == images
+    finally:
+        prompts.reset_current_multimodal_image_files(token)
