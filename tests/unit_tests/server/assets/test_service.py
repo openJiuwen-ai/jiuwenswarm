@@ -830,8 +830,7 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
     }
 
 
-@pytest.mark.asyncio
-async def test_runtime_asset_export_does_not_create_session(
+def test_runtime_asset_transfer_does_not_create_session(
     workspace, isolated_registry, agent_source, monkeypatch,
 ):
     from unittest.mock import AsyncMock
@@ -846,7 +845,10 @@ async def test_runtime_asset_export_does_not_create_session(
         service, "build_file_download_info",
         lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
     )
-    isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
+    adapter = _FakeAdapter(source_dir=agent_source)
+    isolated_registry.register_asset_adapter(adapter)
+    sessions_dir = workspace / "sessions"
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions_dir)
     runtime = AgentRuntime(initializer=AsyncMock())
 
     async def get_agent_for_request(request, *, mode, sub_mode, admit_request):
@@ -854,30 +856,44 @@ async def test_runtime_asset_export_does_not_create_session(
         return JiuWenSwarm()
 
     monkeypatch.setattr(runtime.agent_manager, "get_agent_for_request", get_agent_for_request)
-    sessions_dir = session_metadata.get_agent_sessions_dir()
-    sessions_before = set(sessions_dir.glob("*/metadata.json"))
-    try:
+
+    async def invoke(method, params):
         events = await runtime.invoke(
             AgentRequest(
-                request_id="export-request",
+                request_id=method.value,
                 channel_id="web",
-                session_id="sess_1a000000000_abcdef",
-                req_method=ReqMethod.ASSETS_EXPORT,
-                params={"kind": "agent_template", "local_id": "my-expert"},
+                session_id=f"sess_{method.name.lower()}",
+                req_method=method,
+                params=params,
             ),
             trigger_hook=False,
         )
-    finally:
-        await runtime.close()
+        response = events[-1]
+        assert response.ok, response.payload
+        assert session_metadata.flush_pending_writes()
+        assert not list(sessions_dir.glob("*/metadata.json")), method
+        return response.payload
 
-    response = events[-1]
-    assert response.ok, response.payload
-    assert response.payload["filename"] == "my-expert.zip"
-    (archive_path,) = assets_export_root().glob("*/my-expert.zip")
-    with zipfile.ZipFile(archive_path) as archive:
-        assert archive.read("my-expert/expert.json") == (agent_source / "expert.json").read_bytes()
-    assert session_metadata.flush_pending_writes()
-    assert set(sessions_dir.glob("*/metadata.json")) == sessions_before
+    async def roundtrip():
+        try:
+            exported = await invoke(
+                ReqMethod.ASSETS_EXPORT, {"kind": "agent_template", "local_id": "my-expert"},
+            )
+            assert exported["filename"] == "my-expert.zip"
+            (archive_path,) = assets_export_root().glob("*/my-expert.zip")
+            with zipfile.ZipFile(archive_path) as archive:
+                assert archive.read("my-expert/expert.json") == (agent_source / "expert.json").read_bytes()
+
+            staged = await invoke(ReqMethod.ASSETS_STAGE_LOCAL, {"path": str(archive_path)})
+            staged_path = staged["path"]
+            assert Path(staged_path).read_bytes() == archive_path.read_bytes()
+            imported = await invoke(ReqMethod.ASSETS_IMPORT, {"path": staged_path})
+            assert imported == {"kind": "agent_template", "id": "my-expert", "pending_connectors": ["crm"]}
+            assert adapter.imported_files["expert.json"] == (agent_source / "expert.json").read_bytes()
+        finally:
+            await runtime.close()
+
+    _run(roundtrip())
 
 
 def test_ws_adapter_error_convergence_and_passthrough(workspace, isolated_registry):
