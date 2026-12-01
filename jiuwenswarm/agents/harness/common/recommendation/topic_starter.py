@@ -38,6 +38,11 @@ _MIN_DRIFT_EVIDENCE = 3
 _TOPIC_FETCH_MAX_CHARS = 1_000
 _POLICY_ID = "topic-starter-mvp-v3"
 _V4_SNAPSHOT_SCHEMA = "topic-starter-v4"
+# The v4 history state stores this token under ``schema_version``. The
+# profile_snapshot column mirrors it so snapshot lookups stay an indexed read.
+_V4_STATE_SCHEMA_VERSION = _V4_SNAPSHOT_SCHEMA
+# The projection only needs the two event types it binds; never dump the ledger.
+_PROJECTION_EVENT_QUERY_LIMIT = 1_000
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+")
 _EVENT_PAYLOAD_QUERY_FIELDS = frozenset(
     {
@@ -193,6 +198,46 @@ def compute_interest_drift(
         score=round(score, 12),
         should_update=score > _DRIFT_THRESHOLD,
     )
+
+
+def _state_schema_version(snapshot: dict[str, Any]) -> str | None:
+    """The kind marker persisted beside a snapshot; profile rows have none."""
+
+    value = snapshot.get("schema_version")
+    return value if isinstance(value, str) else None
+
+
+def prune_profile_snapshots(connection: sqlite3.Connection) -> int:
+    """Keep the newest profile snapshots and the newest v4 states, drop the rest.
+
+    Runs after every snapshot insert, so the table stays bounded even when no
+    read ever calls the hourly store prune. Legacy rows (schema_version NULL)
+    are treated as profile snapshots; the newest v4 row is backfilled at
+    migration, so the current state is always classified.
+    """
+
+    removed = 0
+    for where, params in (
+        ("schema_version = ?", (_V4_STATE_SCHEMA_VERSION,)),
+        ("schema_version IS NULL", ()),
+    ):
+        rows = connection.execute(
+            f"SELECT version FROM profile_snapshot WHERE {where} "
+            "ORDER BY version DESC",
+            params,
+        ).fetchall()
+        doomed = [
+            (int(row["version"]),)
+            for index, row in enumerate(rows)
+            if index >= _PROFILE_SNAPSHOT_KEEP
+        ]
+        if doomed:
+            connection.executemany(
+                "DELETE FROM profile_snapshot WHERE version = ?",
+                doomed,
+            )
+            removed += len(doomed)
+    return removed
 
 
 class TopicStarterStore:
@@ -383,20 +428,7 @@ class TopicStarterStore:
 
     @staticmethod
     def _prune_profile_snapshots(connection: sqlite3.Connection) -> int:
-        rows = connection.execute(
-            "SELECT version FROM profile_snapshot ORDER BY version DESC"
-        ).fetchall()
-        doomed = [
-            (int(row["version"]),)
-            for index, row in enumerate(rows)
-            if index >= _PROFILE_SNAPSHOT_KEEP
-        ]
-        if doomed:
-            connection.executemany(
-                "DELETE FROM profile_snapshot WHERE version = ?",
-                doomed,
-            )
-        return len(doomed)
+        return prune_profile_snapshots(connection)
 
     @staticmethod
     def _prune_short_intent(connection: sqlite3.Connection) -> int:
@@ -435,6 +467,34 @@ class TopicStarterStore:
                     evidence_until REAL NOT NULL,
                     snapshot_json TEXT NOT NULL
                 )
+                """
+            )
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(profile_snapshot)")
+            }
+            if "schema_version" not in columns:
+                # v4 history rows and profile snapshots share this table. The
+                # column lets a lookup filter by kind without decoding every
+                # document; legacy rows stay NULL and are resolved on first read.
+                connection.execute(
+                    "ALTER TABLE profile_snapshot ADD COLUMN schema_version TEXT"
+                )
+                row = connection.execute(
+                    "SELECT version FROM profile_snapshot "
+                    "WHERE json_extract(snapshot_json, '$.schema_version') = ? "
+                    "ORDER BY version DESC LIMIT 1",
+                    (_V4_STATE_SCHEMA_VERSION,),
+                ).fetchone()
+                if row is not None:
+                    connection.execute(
+                        "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
+                        (_V4_STATE_SCHEMA_VERSION, int(row["version"])),
+                    )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_profile_snapshot_schema
+                ON profile_snapshot(schema_version, version DESC)
                 """
             )
             connection.execute(
@@ -521,16 +581,20 @@ class TopicStarterStore:
             }
             connection.execute(
                 """
-                INSERT INTO profile_snapshot(version, created_at, evidence_until, snapshot_json)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO profile_snapshot(
+                    version, created_at, evidence_until, snapshot_json, schema_version
+                )
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     version,
                     created_at,
                     float(evidence_until),
                     json.dumps(stored, ensure_ascii=False),
+                    _state_schema_version(stored),
                 ),
             )
+            prune_profile_snapshots(connection)
         return stored
 
     def load_latest_snapshot(self) -> dict[str, Any] | None:
@@ -538,13 +602,19 @@ class TopicStarterStore:
 
         with self._connect() as connection:
             for row in connection.execute(
-                "SELECT snapshot_json FROM profile_snapshot ORDER BY version DESC"
+                "SELECT version, snapshot_json FROM profile_snapshot "
+                "WHERE schema_version IS NULL ORDER BY version DESC"
             ):
                 value = json.loads(row["snapshot_json"])
                 if (
                     isinstance(value, dict)
-                    and value.get("schema_version") == _V4_SNAPSHOT_SCHEMA
+                    and value.get("schema_version") == _V4_STATE_SCHEMA_VERSION
                 ):
+                    # Legacy v4 rows predate the column; classify on first read.
+                    connection.execute(
+                        "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
+                        (_V4_STATE_SCHEMA_VERSION, int(row["version"])),
+                    )
                     continue
                 return value if isinstance(value, dict) else None
         return None
@@ -738,16 +808,20 @@ class TopicStarterStore:
         return result
 
     def intervened_prompts(self) -> set[tuple[str, str]]:
-        events = self.list_events()
         bound_sessions = {
             str(event.get("slate_id") or ""): str(event.get("session_id") or "")
-            for event in events
-            if event.get("event_type") == "session_bound"
+            for event in self.query_events(
+                event_type="session_bound",
+                limit=_PROJECTION_EVENT_QUERY_LIMIT,
+                newest_first=True,
+            )
         }
         result: set[tuple[str, str]] = set()
-        for event in events:
-            if event.get("event_type") != "topic_click":
-                continue
+        for event in self.query_events(
+            event_type="topic_click",
+            limit=_PROJECTION_EVENT_QUERY_LIMIT,
+            newest_first=True,
+        ):
             slate_id = str(event.get("slate_id") or "")
             payload = event.get("payload")
             prompt = str(payload.get("prompt") or "").strip() if isinstance(payload, dict) else ""
@@ -1594,7 +1668,7 @@ class TopicStarterService:
         all_evidence: list[dict[str, Any]],
         user_memory: str,
     ) -> dict[str, Any] | None:
-        snapshot = self.store.load_latest_snapshot()
+        snapshot = await asyncio.to_thread(self.store.load_latest_snapshot)
         evidence_until = float((snapshot or {}).get("evidence_until") or 0.0)
         delta = [
             item
@@ -1774,7 +1848,9 @@ class TopicStarterService:
             curated["drift_reference_evidence_ids"] = list(
                 (snapshot or {}).get("drift_reference_evidence_ids") or []
             )
-        return self.store.save_snapshot(curated, evidence_until=next_until)
+        return await asyncio.to_thread(
+            self.store.save_snapshot, curated, evidence_until=next_until
+        )
 
     def record_event(self, event: dict[str, Any]) -> bool:
         return self.store.record_event(event)

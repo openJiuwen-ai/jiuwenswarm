@@ -31,8 +31,10 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_starter import (
     TopicStarterStore,
     _is_grounding_term,
     _keyword_matches,
+    _PROJECTION_EVENT_QUERY_LIMIT,
     _read_user_memory,
     compute_interest_drift,
+    prune_profile_snapshots,
 )
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import (
@@ -114,6 +116,15 @@ _SESSION_RECORDS_CACHE: dict[
     tuple[str, int], tuple[float, dict[str, list[dict[str, Any]]]]
 ] = {}
 _SESSION_RECORDS_LOCK = threading.Lock()
+# A history.jsonl only grows between compactions. Keying the parsed projection
+# on (path, mtime, size) skips the parse for every unchanged session in a
+# repeated 128 MiB scan; changed sessions are still read whole, and the session
+# window and byte budget still bound what enters memory.
+_SESSION_FILE_CACHE: dict[
+    tuple[str, int, int, int], list[dict[str, Any]]
+] = {}
+_SESSION_FILE_CACHE_LIMIT = 64
+_SESSION_FILE_LOCK = threading.Lock()
 # A clear must not wait for an in-flight scan. The epoch lets a scan that
 # started before the clear finish without repopulating the just-cleared cache.
 _SESSION_CACHE_EPOCH = 0
@@ -512,6 +523,8 @@ def clear_session_window_cache() -> None:
         _SESSION_CACHE_EPOCH += 1
     with _SESSION_RECORDS_LOCK:
         _SESSION_RECORDS_CACHE.clear()
+    with _SESSION_FILE_LOCK:
+        _SESSION_FILE_CACHE.clear()
     with _SESSION_WINDOW_LOCK:
         _SESSION_WINDOW_CACHE.clear()
 
@@ -585,8 +598,16 @@ def load_all_session_records(
     result: dict[str, list[dict[str, Any]]] = {}
     scanned_bytes = 0
     for session_id in _newest_session_ids(cap):
+        path = get_read_history_path(session_id)
+        file_key: tuple[str, int, int, int] | None = None
         try:
-            size = get_read_history_path(session_id).stat().st_size
+            file_stat = path.stat()
+            size = file_stat.st_size
+            # The epoch belongs to the key: a completion's clear must make the
+            # next scan re-read even when the file itself is unchanged.
+            file_key = (
+                str(path), int(file_stat.st_mtime_ns), int(size), epoch,
+            )
         except OSError:
             size = 0
         if size > _MAX_SESSION_FILE_BYTES:
@@ -605,7 +626,18 @@ def load_all_session_records(
             )
             break
         scanned_bytes += size
-        result[session_id] = load_session_records(session_id)
+        cached_rows = None
+        if file_key is not None:
+            with _SESSION_FILE_LOCK:
+                cached_rows = _SESSION_FILE_CACHE.get(file_key)
+        if cached_rows is None:
+            cached_rows = load_session_records(session_id)
+            if file_key is not None:
+                with _SESSION_FILE_LOCK:
+                    if len(_SESSION_FILE_CACHE) >= _SESSION_FILE_CACHE_LIMIT:
+                        _SESSION_FILE_CACHE.pop(next(iter(_SESSION_FILE_CACHE)))
+                    _SESSION_FILE_CACHE[file_key] = cached_rows
+        result[session_id] = list(cached_rows)
     with _SESSION_RECORDS_LOCK:
         cached = _SESSION_RECORDS_CACHE.get(key)
         if (
@@ -3065,18 +3097,52 @@ def evaluate_v5_memory_update_gate(
 # ---------------------------------------------------------------------------
 
 
-def _latest_v4_row(connection: sqlite3.Connection) -> dict[str, Any] | None:
-    # Legacy snapshots share this table; older ones are large and are never the
-    # answer, so the schema version is matched inside the store and only the one
-    # chosen document is decoded here.
+def _backfill_latest_v4_row(
+    connection: sqlite3.Connection,
+    at: float | None = None,
+) -> sqlite3.Row | None:
+    """Classify the newest legacy v4 row once, then serve it from the column.
+
+    Databases written before the column existed keep every snapshot NULL. This
+    query is the only full-table fallback; it runs at most once per database.
+    """
+
+    conditions = [
+        "schema_version IS NULL",
+        "json_extract(snapshot_json, '$.schema_version') = ?",
+    ]
+    params: list[Any] = [_V4_SCHEMA_VERSION]
+    if at is not None:
+        conditions.append("created_at <= ?")
+        params.append(float(at))
     row = connection.execute(
-        "SELECT snapshot_json FROM profile_snapshot "
-        "WHERE json_extract(snapshot_json, '$.schema_version') = ? "
+        "SELECT version, created_at, snapshot_json FROM profile_snapshot "
+        f"WHERE {' AND '.join(conditions)} "
+        "ORDER BY version DESC LIMIT 1",
+        params,
+    ).fetchone()
+    if row is None:
+        return None
+    connection.execute(
+        "UPDATE profile_snapshot SET schema_version = ? WHERE version = ?",
+        (_V4_SCHEMA_VERSION, int(row["version"])),
+    )
+    return row
+
+
+def _latest_v4_row(connection: sqlite3.Connection) -> dict[str, Any] | None:
+    # The kind column keeps this an indexed read; legacy rows are classified
+    # once by the fallback instead of matching every document on each refresh.
+    row = connection.execute(
+        "SELECT version, created_at, snapshot_json FROM profile_snapshot "
+        "WHERE schema_version = ? "
         "ORDER BY version DESC LIMIT 1",
         (_V4_SCHEMA_VERSION,),
     ).fetchone()
     if row is None:
-        return None
+        row = _backfill_latest_v4_row(connection)
+        if row is None:
+            return None
     value = json.loads(row["snapshot_json"])
     return value if isinstance(value, dict) else None
 
@@ -3093,14 +3159,15 @@ def load_history_state_at(store: TopicStarterStore, at: float) -> dict[str, Any]
     with sqlite3.connect(store.path) as connection:
         connection.row_factory = sqlite3.Row
         row = connection.execute(
-            "SELECT snapshot_json FROM profile_snapshot "
-            "WHERE created_at <= ? "
-            "AND json_extract(snapshot_json, '$.schema_version') = ? "
+            "SELECT version, snapshot_json FROM profile_snapshot "
+            "WHERE created_at <= ? AND schema_version = ? "
             "ORDER BY version DESC LIMIT 1",
             (float(at), _V4_SCHEMA_VERSION),
         ).fetchone()
         if row is None:
-            return None
+            row = _backfill_latest_v4_row(connection, at)
+            if row is None:
+                return None
         value = json.loads(row["snapshot_json"])
         return value if isinstance(value, dict) else None
 
@@ -3202,24 +3269,38 @@ def save_history_state(
         }
         connection.execute(
             """
-            INSERT INTO profile_snapshot(version, created_at, evidence_until, snapshot_json)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO profile_snapshot(
+                version, created_at, evidence_until, snapshot_json, schema_version
+            )
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (version, created_at, 0.0, json.dumps(stored, ensure_ascii=False)),
+            (
+                version,
+                created_at,
+                0.0,
+                json.dumps(stored, ensure_ascii=False),
+                _V4_SCHEMA_VERSION,
+            ),
         )
         if previous is not None:
+            stripped = False
             for session_state in (
                 (previous.get("history_ledger") or {}).get("sessions", {}).values()
             ):
                 for entry in session_state.get("entries") or []:
-                    entry.pop("witness", None)
-            connection.execute(
-                "UPDATE profile_snapshot SET snapshot_json = ? WHERE version = ?",
-                (
-                    json.dumps(previous, ensure_ascii=False),
-                    int(previous.get("version") or 0),
-                ),
-            )
+                    if "witness" in entry:
+                        entry.pop("witness", None)
+                        stripped = True
+            # Digests need no rewrite: legacy text witnesses were the only
+            # reason to re-encode and write the superseded snapshot.
+            if stripped:
+                connection.execute(
+                    "UPDATE profile_snapshot SET snapshot_json = ? WHERE version = ?",
+                    (
+                        json.dumps(previous, ensure_ascii=False),
+                        int(previous.get("version") or 0),
+                    ),
+                )
         for event in events:
             connection.execute(
                 """
@@ -3245,6 +3326,9 @@ def save_history_state(
                     float(event.get("created_at") or created_at),
                 ),
             )
+        # Bound the table on every write: the hourly store prune is not
+        # guaranteed to run when no page reads the pool.
+        prune_profile_snapshots(connection)
     return stored
 
 
@@ -3554,7 +3638,7 @@ class TopicHistoryEngine:
     def _past_deadline(self) -> bool:
         return self.deadline_at is not None and self.now() >= self.deadline_at
 
-    def _deadline_outcome(
+    async def _deadline_outcome(
         self,
         outcome: HistoryRefreshOutcome,
         stage: str,
@@ -3567,7 +3651,7 @@ class TopicHistoryEngine:
         outcome.status = "blocked"
         outcome.reason = "generation_deadline"
         outcome.deadline_stage = stage
-        self._record_stage_event(
+        await self._record_stage_event(
             "v4_generation_deadline",
             {"deadline_stage": stage, "stage_persisted": persisted},
         )
@@ -3591,9 +3675,11 @@ class TopicHistoryEngine:
             "created_at": self.now(),
         }
 
-    def _record_stage_event(self, event_type: str, payload: dict[str, Any]) -> None:
+    async def _record_stage_event(self, event_type: str, payload: dict[str, Any]) -> None:
         try:
-            self.store.record_event(self._stage_event(event_type, payload))
+            await asyncio.to_thread(
+                self.store.record_event, self._stage_event(event_type, payload)
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[TopicHistory] failure event write failed: %s", exc)
 
@@ -3608,17 +3694,23 @@ class TopicHistoryEngine:
         (a rid-less click cannot bind a single record).
         """
 
-        events = self.store.list_events()
+        # Only these two types bind a click to the injected record; reading the
+        # whole ledger decoded every manifest and provider receipt for nothing.
         bound_sessions = {
             str(event.get("slate_id") or ""): str(event.get("session_id") or "")
-            for event in events
-            if event.get("event_type") == "session_bound"
+            for event in self.store.query_events(
+                event_type="session_bound",
+                limit=_PROJECTION_EVENT_QUERY_LIMIT,
+                newest_first=True,
+            )
         }
         injected: dict[str, set[str]] = {}
         legacy: set[tuple[str, str]] = set()
-        for event in events:
-            if event.get("event_type") != "topic_click":
-                continue
+        for event in self.store.query_events(
+            event_type="topic_click",
+            limit=_PROJECTION_EVENT_QUERY_LIMIT,
+            newest_first=True,
+        ):
             payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
             request_id = str(payload.get("request_id") or "")
             prompt = str(payload.get("prompt") or "").strip()
@@ -4054,7 +4146,9 @@ class TopicHistoryEngine:
             },
         )
         try:
-            stored = save_history_state(self.store, state, events=[success_event], now=now)
+            stored = await asyncio.to_thread(
+                save_history_state, self.store, state, events=[success_event], now=now
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[TopicHistory] memory commit failed: %s", exc)
             return "persist_failed", "memory_persist_failed"
@@ -4104,7 +4198,7 @@ class TopicHistoryEngine:
             _PLANNER_RESERVED_OUTPUT_TOKENS,
         )
         if preflight.status != "fit":
-            self._record_stage_event(
+            await self._record_stage_event(
                 "v4_topic_plan",
                 {"execution_status": "not_executed", "reason": preflight.status},
             )
@@ -4118,10 +4212,10 @@ class TopicHistoryEngine:
             response = None
         personas, reason = validate_planner_output(response, anchors)
         if reason:
-            self._record_stage_event("v4_topic_plan", {"outcome": reason})
+            await self._record_stage_event("v4_topic_plan", {"outcome": reason})
             return reason
         outcome.personas = personas
-        self._record_stage_event(
+        await self._record_stage_event(
             "v4_topic_plan",
             {
                 "outcome": "success",
@@ -4156,7 +4250,7 @@ class TopicHistoryEngine:
             _EXPERT_RESERVED_OUTPUT_TOKENS,
         )
         if preflight.status != "fit":
-            self._record_stage_event(
+            await self._record_stage_event(
                 "v4_expert_batch",
                 {"execution_status": "not_executed", "reason": preflight.status},
             )
@@ -4175,7 +4269,7 @@ class TopicHistoryEngine:
             cold_start=cold_start,
         )
         if reason:
-            self._record_stage_event("v4_expert_batch", {"outcome": reason})
+            await self._record_stage_event("v4_expert_batch", {"outcome": reason})
             return reason
 
         survivors, rejected = apply_negative_preferences(
@@ -4183,7 +4277,7 @@ class TopicHistoryEngine:
         )
         outcome.candidates = survivors
         outcome.negative_rejections = [str(item["candidate_id"]) for item in rejected]
-        self._record_stage_event(
+        await self._record_stage_event(
             "v4_expert_batch",
             {
                 "outcome": "success",
@@ -4193,6 +4287,23 @@ class TopicHistoryEngine:
             },
         )
         return ""
+
+    def _load_state_copy(self) -> dict[str, Any]:
+        """Load and deep-copy the latest state away from the worker loop."""
+
+        previous = load_latest_history_state(self.store)
+        return json.loads(json.dumps(previous)) if previous else empty_history_state()
+
+    async def _prune_off_loop(self) -> None:
+        """Apply the hour-throttled store prune without holding the loop."""
+
+        prune = getattr(self.store, "prune", None)
+        if prune is None:
+            return
+        try:
+            await asyncio.to_thread(prune, now=self.now())
+        except Exception as exc:  # noqa: BLE001 - serving must not fail on maintenance
+            logger.warning("[TopicHistory] store prune failed: %s", exc)
 
     async def refresh(
         self,
@@ -4206,13 +4317,15 @@ class TopicHistoryEngine:
         v5 gate and stops before the legacy Planner/Expert stages; the default
         call remains the frozen v4 path.
         """
-        previous = load_latest_history_state(self.store)
-        state = json.loads(json.dumps(previous)) if previous else empty_history_state()
+        await self._prune_off_loop()
+        state = await asyncio.to_thread(self._load_state_copy)
         state["schema_version"] = _V4_SCHEMA_VERSION
         state["policy_id"] = _V4_POLICY_ID
 
         records_by_session = await asyncio.to_thread(self.records_loader)
-        injected_request_ids, legacy_prompts = self._intervention_projection()
+        injected_request_ids, legacy_prompts = await asyncio.to_thread(
+            self._intervention_projection
+        )
         rescan = rescan_history(
             state.get("history_ledger"),
             records_by_session,
@@ -4251,7 +4364,7 @@ class TopicHistoryEngine:
             }
 
         if self._past_deadline():
-            return self._deadline_outcome(outcome, "behavior_mapping", False)
+            return await self._deadline_outcome(outcome, "behavior_mapping", False)
 
         attempted_batches, planned_batches, mapping_failure = await self._run_mapping(
             state, rescan.new_behaviors
@@ -4274,7 +4387,7 @@ class TopicHistoryEngine:
                 payload["history_revision"] = int(
                     rescan.ledger.get("history_revision") or 0
                 )
-            self._record_stage_event("v4_behavior_mapping", payload)
+            await self._record_stage_event("v4_behavior_mapping", payload)
             return outcome
         if attempted_batches > 0 or rescan.retracted_indices:
             mapping_events = []
@@ -4305,8 +4418,12 @@ class TopicHistoryEngine:
                     )
                 )
             try:
-                state = save_history_state(
-                    self.store, state, events=mapping_events, now=self.now()
+                state = await asyncio.to_thread(
+                    save_history_state,
+                    self.store,
+                    state,
+                    events=mapping_events,
+                    now=self.now(),
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[TopicHistory] mapping commit failed: %s", exc)
@@ -4316,7 +4433,7 @@ class TopicHistoryEngine:
 
         if self._past_deadline():
             outcome.state = state
-            return self._deadline_outcome(
+            return await self._deadline_outcome(
                 outcome,
                 "behavior_mapping",
                 attempted_batches > 0 or bool(rescan.retracted_indices),
@@ -4344,7 +4461,7 @@ class TopicHistoryEngine:
             if state_only_for_v5:
                 return outcome
             if self._past_deadline():
-                return self._deadline_outcome(outcome, "topic_plan", False)
+                return await self._deadline_outcome(outcome, "topic_plan", False)
             reason = await self._run_planning_stages(state, active, delta, outcome)
             if reason:
                 outcome.status = "blocked"
@@ -4357,7 +4474,7 @@ class TopicHistoryEngine:
             # computed; the post-mapping check above only bounds mapping
             # commit, this one bounds the Memory stage start (D30/D44).
             outcome.state = state
-            return self._deadline_outcome(outcome, gate.mode, False)
+            return await self._deadline_outcome(outcome, gate.mode, False)
         memory_outcome, memory_reason = await self._run_memory_stage(
             state, gate, delta, active
         )
@@ -4368,7 +4485,7 @@ class TopicHistoryEngine:
             if state_only_for_v5:
                 return outcome
             if self._past_deadline():
-                return self._deadline_outcome(outcome, gate.mode, True)
+                return await self._deadline_outcome(outcome, gate.mode, True)
             reason = await self._run_planning_stages(state, active, delta, outcome)
             if reason:
                 outcome.status = "blocked"
@@ -4394,7 +4511,7 @@ class TopicHistoryEngine:
                 payload["contract_failure_detail"] = memory_reason
             if memory_outcome == "not_executed":
                 payload["execution_status"] = "not_executed"
-            self._record_stage_event("v4_memory_curation", payload)
+            await self._record_stage_event("v4_memory_curation", payload)
         return outcome
 
 
