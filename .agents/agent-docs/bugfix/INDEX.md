@@ -40,6 +40,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ChatPanel](#module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket](#module-jiuwenswarm-channels-web-frontend-src-components-ConnectorMarket) |
+| [jiuwenswarm/channels/web/frontend/src/components/CronPanel](#module-jiuwenswarm-channels-web-frontend-src-components-CronPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/SkillPanel](#module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ui/EntityHeader](#module-jiuwenswarm-channels-web-frontend-src-components-ui-EntityHeader) |
 | [jiuwenswarm/channels/web/frontend/src/features/groupChat](#module-jiuwenswarm-channels-web-frontend-src-features-groupChat) |
@@ -363,6 +364,14 @@ generated: true
 | [B_20261126_1055_file-size-unit-rounding](jiuwenswarm/channels/web/B_20261126_1055_file-size-unit-rounding.md) | B | 文件大小在单位边界显示为 1024K/1024M | openjiuwen_ai | 无独立 D：前端展示层单位进位缺陷，无独立设计方案，按 Issue |
 | [B_20261130_1129_plugin-uninstall-confirm-busy](jiuwenswarm/channels/web/frontend/B_20261130_1129_plugin-uninstall-confirm-busy.md) | B | 插件卸载确认弹窗飞行中可重复提交 | gunner_beat | 无独立 D：对既有确认弹窗契约的局部补齐（busy 透传对齐 MCP 详情页同款），无跨模块契约变化，无独立设计。 |
 | [B_20261125_1157_chat-session-viewport-restore](jiuwenswarm/channels/web/frontend/B_20261125_1157_chat-session-viewport-restore.md) | B | 跨主导航返回会话时恢复阅读位置 | taozhenyu | 无独立 D：局部体验缺陷修复，沿用现有虚拟时间线和会话滚动恢复契约，无独立设计文档。 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-components-CronPanel"></a>
+
+## jiuwenswarm/channels/web/frontend/src/components/CronPanel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261201_1753_cron-expression-tab-draft](jiuwenswarm/channels/web/frontend/B_20261201_1753_cron-expression-tab-draft.md) | B | 定时任务切换执行计划标签时恢复手写 Cron 表达式 | taozhenyu | 无独立 D：补齐执行计划编辑器的标签页草稿行为，沿用已有表单和调度协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 
