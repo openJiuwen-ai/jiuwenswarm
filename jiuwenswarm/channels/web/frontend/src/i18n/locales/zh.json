@@ -1512,7 +1512,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "技能自动检索",
-        "description": "基于已安装技能数量，动态选择智能体的技能发现策略"
+        "description": "基于已安装技能数量，动态选择智能体的技能发现策略。开启后请新建会话。"
       },
       "topic_recommendation_enabled": {
         "title": "话题推荐",

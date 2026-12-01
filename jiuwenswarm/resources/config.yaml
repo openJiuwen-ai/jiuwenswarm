@@ -1814,6 +1814,7 @@ modes:
 
     # 动态 Tools — 列表中出现的 = 启用
     # send_file_to_user 由运行时 _update_session_tools 注册，不在此配置
+    # 能力检索由 symphony.retrieval.enabled 控制。
     # 原生 coding_memory_read/write/edit 或 jiuwen 的 agent_memory_coding_memory_*
     # （read/write/edit/search）由所选编码 Rail 注册，不在此配置。
     tools:
@@ -1822,7 +1823,6 @@ modes:
       - web_paid_search
       - user_todos
       - skill_toolkit
-      - skill_retrieval
 
     embedding_config:
       model_name: null
