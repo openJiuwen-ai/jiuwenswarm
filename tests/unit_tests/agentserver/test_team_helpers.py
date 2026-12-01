@@ -1834,7 +1834,8 @@ async def test_ensure_team_evolution_watcher_requires_host_visible_events(
 
 
 @pytest.mark.anyio
-async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(monkeypatch):
+@pytest.mark.parametrize("activation_kind", ["resume", "create", "cold_recover", "new_team_in_session"])
+async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(monkeypatch, activation_kind):
     calls: list[str] = []
 
     class _FakeManager(_InactiveTeamRuntimeManagerMixin):
@@ -1887,7 +1888,7 @@ async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(mo
         lambda chunk: {
             "event_type": "team.runtime_ready",
             "team_name": "ready-team",
-            "activation_kind": "resume",
+            "activation_kind": activation_kind,
         },
     )
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: _FakeManager())
@@ -1907,6 +1908,11 @@ async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(mo
         calls.append(f"monitor:{session_id}:{team_name}")
 
     monkeypatch.setattr(team_helpers, "ensure_monitor_handlers_for_active_runtime", _fake_monitor)
+
+    async def _freeze(channel_id, session_id, team_name):
+        calls.append(f"freeze:{session_id}:{team_name}")
+
+    monkeypatch.setattr(team_helpers, "_broadcast_cold_recovered_task_freeze", _freeze)
     monkeypatch.setattr(
         team_helpers,
         "ensure_team_evolution_watcher",
@@ -1922,18 +1928,57 @@ async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(mo
         "hello",
     )
 
-    assert calls[:5] == [
+    expected = [
         "sync:sess-runtime:ready-team",
         "commit:sess-runtime:ready-team",
         "hooks:sess-runtime:ready-team:web",
         "monitor:sess-runtime:ready-team",
-        "watcher:sess-runtime:runtime_ready",
     ]
+    if activation_kind in {"cold_recover", "new_team_in_session"}:
+        expected.append("freeze:sess-runtime:ready-team")
+    expected.append("watcher:sess-runtime:runtime_ready")
+    assert calls[:len(expected)] == expected
+    assert ("freeze:sess-runtime:ready-team" in calls) == (activation_kind in {"cold_recover", "new_team_in_session"})
     assert calls[-3:] == [
         "clear:sess-runtime",
         "clear_active:sess-runtime",
         "pop:sess-runtime",
     ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("monitor_team", ["old-team", "other-team", None])
+async def test_cold_recovered_task_freeze_persists_only_scoped_running_tasks(monkeypatch, monitor_team):
+    tasks = [
+        {"task_id": status, "status": status, "title": status}
+        for status in ("planning", "in_progress", "in_review", "pending", "completed", "cancelled")
+    ]
+    persisted = []
+    broadcasted = []
+
+    async def _snapshot():
+        return {"tasks": tasks, "team_id": monitor_team}
+
+    monitor = SimpleNamespace(team_id=monitor_team, get_team_snapshot=_snapshot) if monitor_team else None
+    manager = SimpleNamespace(get_monitor_handler=lambda sid: monitor)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_history_event", lambda channel, sid, event: persisted.append((channel, sid, event)))
+
+    async def _broadcast(channel, sid, event):
+        assert persisted[-1] == (channel, sid, event)
+        broadcasted.append(event)
+
+    monkeypatch.setattr(team_helpers, "_broadcast_event", _broadcast)
+    await team_helpers._broadcast_cold_recovered_task_freeze("web", "session-old", "old-team")
+    expected = ["planning", "in_progress", "in_review"] if monitor_team == "old-team" else []
+    assert [event["event"]["task_id"] for event in broadcasted] == expected
+    assert len(persisted) == len(expected)
+    for event in broadcasted:
+        assert event["session_id"] == "session-old"
+        assert event["event"]["type"] == "team.task.interrupted"
+        assert event["event"]["progress_frozen"] is True
+        assert event["event"]["progress_frozen_reason"] == "runtime_unavailable"
+    assert all("progress_frozen" not in task for task in tasks)
 
 
 @pytest.mark.anyio

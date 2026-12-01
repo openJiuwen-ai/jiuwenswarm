@@ -3739,6 +3739,29 @@ async def test_unary_control_event_is_delivered_before_agent_execution() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["pause", "cancel", "resume"])
+@pytest.mark.parametrize("mode", ["agent", "team"])
+async def test_cold_interrupt_returns_complete_idle_contract(intent, mode) -> None:
+    """A replacement Worker has no old agent or resumable in-memory task."""
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = AgentRequest(
+        request_id="cold-interrupt",
+        channel_id="web",
+        session_id="cold-session",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": mode, "intent": intent},
+    )
+    response = await runtime.cancel_request(request)
+    assert response.ok is True
+    assert response.payload["intent"] == intent
+    assert response.payload["success"] is True
+    assert response.payload["has_active_task"] is False
+    assert response.payload["work_stopped"] is True
+    assert response.payload["resumable"] is False
+    assert response.payload["outcome"] == "already_idle"
+
+
+@pytest.mark.asyncio
 async def test_cancel_does_not_wait_for_first_runtime_start() -> None:
     manager = FakeAgentManager()
     initialize_started = asyncio.Event()

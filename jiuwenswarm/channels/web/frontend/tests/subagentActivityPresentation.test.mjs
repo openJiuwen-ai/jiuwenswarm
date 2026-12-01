@@ -239,3 +239,16 @@ test('keeps thinking collapsed preview bounded and empty for empty summaries', (
     activity('thinking-empty', 2, { summary: '' }),
   ])[0]), '');
 });
+
+test('uses the authoritative todo_write snapshot for conflicts and clearing', () => {
+  const result = (sequence, todos, conflict = false) => activity(String(sequence), sequence, {
+    kind: 'tool_result',
+    tool_name: 'todo_write',
+    summary: JSON.stringify({ revision: 'current', conflict }).slice(0, 20),
+    todo_snapshot: todos,
+  });
+  const first = result(1, [{ id: 'one', content: 'First', status: 'in_progress' }]);
+  const conflict = result(2, [{ id: 'one', content: 'First', status: 'completed' }], true);
+  assert.equal(extractSubagentTasks([first, conflict])[0].status, 'completed');
+  assert.deepEqual(extractSubagentTasks([first, conflict, result(3, [])]), []);
+});

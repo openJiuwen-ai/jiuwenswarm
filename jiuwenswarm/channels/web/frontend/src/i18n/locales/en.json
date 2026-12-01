@@ -2886,6 +2886,7 @@
       "compactBusy": "Compaction is already running. Please wait.",
       "compactNoop": "The context is already optimal — no compaction needed.",
       "compactDone": "✓ Context compacted: {{after}}K / {{before}}K tokens ({{rate}}% saved)",
+      "compactDoneWithoutStats": "✓ Context compacted",
       "compactIncomplete": "Compaction did not finish. Try again later.",
       "compactFailed": "Compaction failed: network error or request timeout.",
       "planTeamUnsupported": "Plan mode is only available for single agents, not team sessions.",
@@ -5006,6 +5007,8 @@
     "confirm": {
       "deleteTitle": "Delete Expert “{{name}}”?",
       "deleteMessage": "Are you sure you want to delete Expert “{{name}}”? This cannot be undone.",
+      "uninstallTitle": "Uninstall the Expert “{{name}}”?",
+      "uninstallMessage": "Are you sure you want to uninstall Expert “{{name}}”? You can reinstall it later.",
       "uninstallGroupTitle": "Uninstall the Expert Team “{{name}}”?",
       "uninstallGroupMessage": "Uninstall the Expert Team “{{name}}”?"
     },

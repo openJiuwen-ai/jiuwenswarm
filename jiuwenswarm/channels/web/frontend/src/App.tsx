@@ -123,6 +123,7 @@ import {
   canApplyHistoryCursorBatch,
   prefetchHistoryBatches,
 } from './features/historyPagination';
+import { deleteSessionViewport } from './features/chatTimeline/sessionViewportCache';
 import { isPlanWireMode, resolvePlanWireMode, stripPlanSuffix } from './features/planMode/wireMode';
 import { commitSessionMode, type SessionModeCommitOutcome } from './features/sessionMode/commitSessionMode';
 import { canSwitchSessionModeInPlace } from './features/sessionMode/inPlaceModeSwitch';
@@ -4781,6 +4782,13 @@ function AppContent({
       const previousMode =
         useSessionStore.getState().getRuntime(previousSessionId)?.mode ?? mode;
       const resolvedMode = targetMode ?? targetSession?.mode ?? previousMode;
+      // Enterprise live subscriptions only cover the viewed session. Its local
+      // runtime can miss output and completion events while another is viewed.
+      // Reconcile persisted history even for sessions created on this page.
+      if (isEnterprise() && isTeamAgentMode(resolvedMode) && previousSessionId !== targetSessionId) {
+        forcedHistoryRefreshRef.current.add(targetSessionId);
+        metadataDowngradeAllowedRef.current.add(targetSessionId);
+      }
       const targetHistory = useChatStore.getState().runtimes[targetSessionId]?.historyPagerMeta;
       if (!targetHistory) {
         disposeInFlightHistoryHandles(targetSessionId);
@@ -5107,6 +5115,7 @@ function AppContent({
       useHarnessStore.getState().removeRuntime(id);
       useGoalStore.getState().removeRuntime(id);
       usePlanStore.getState().removeRuntime(id);
+      deleteSessionViewport(id);
     }
     useWorkspaceStore.getState().removeSessions([...deleted]);
     if (routeSessionId && deleted.has(routeSessionId)) {

@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionId } from '../clientAttachment';
-import { addUserMessage, applyEvent, emptyConversation, startTurn, type Conversation } from '../conversationModel';
+import {
+  addUserMessage, applyEvent, emptyConversation, replayHistory, startTurn, type Conversation,
+} from '../conversationModel';
 import { documentCopy } from '../copy';
 import type { GatewayEvent, JsonObject } from '../gatewayClient';
 import type { PaneState } from '../paneController';
@@ -29,7 +31,8 @@ const PERMISSION: JsonObject = {
 
 function conversationOf(...events: [string, JsonObject][]): Conversation {
   return events.map(([event, payload]): GatewayEvent => ({ event, payload }))
-    .reduce((conversation, event) => applyEvent(conversation, event, POWERPOINT.contract), emptyConversation);
+    .reduce((conversation, event) => applyEvent(conversation, event, POWERPOINT.contract, Date.now()),
+      emptyConversation);
 }
 
 let ticks: (() => void)[];
@@ -51,7 +54,8 @@ afterEach(() => {
 function mounted(initial: Partial<PaneState> = {}, lines: { waiting?: HostLine; selection?: HostLine } = {}) {
   let state: PaneState = {
     attachment: ATTACHED, conversation: emptyConversation, conversations: [], documents: new Map([['s9', { name: '市场分析.pptx', kind: 'presentation', current: false }]]),
-    loadingHistory: false, connection: { kind: 'open' }, models: [], undo: { offers: new Set() }, queue: [], ...initial,
+    loadingHistory: false, earlier: false, connection: { kind: 'open' }, models: [], undo: { offers: new Set() },
+    queue: [], ...initial,
   };
   const listeners = new Set<(state: PaneState) => void>();
   const controller = {
@@ -73,6 +77,8 @@ function mounted(initial: Partial<PaneState> = {}, lines: { waiting?: HostLine; 
     retry: vi.fn(async () => undefined),
     sendNow: vi.fn(async (_id: string) => undefined),
     unqueue: vi.fn((id: string) => state.queue.find(item => item.id === id)),
+    loadModels: vi.fn(async () => undefined),
+    loadEarlier: vi.fn(async () => undefined),
   };
   const root = document.createElement('div');
   document.body.replaceChildren(root);
@@ -494,11 +500,47 @@ describe('the tool timeline', () => {
     expect(text('.step:last-child .step-time')).toBe('2 秒');
 
     set({ conversation: applyEvent(running, { event: 'chat.tool_result', payload: { tool_result: {
-      tool_call_id: 'c2', status: 'success' } } }, POWERPOINT.contract) });
+      tool_call_id: 'c2', status: 'success' } } }, POWERPOINT.contract, Date.now()) });
     expect(text('.activity-summary')).toBe('查看过程');
     expect(root.querySelector('.activity-steps')!.hasAttribute('hidden')).toBe(false);
     root.querySelector<HTMLButtonElement>('.activity-head')!.click();
     expect(root.querySelector('.activity-steps')!.hasAttribute('hidden')).toBe(true);
+  });
+
+  it('sums its steps\' seconds in the run\'s line, not the time the model took between them', () => {
+    let conversation = conversationOf(['chat.processing_status', { is_processing: true }]);
+    const { set, text, second } = mounted({ conversation });
+    const next = ([event, payload]: [string, JsonObject]): void => {
+      conversation = applyEvent(conversation, { event, payload }, POWERPOINT.contract, Date.now());
+      set({ conversation });
+    };
+    next(call('c1', 'read_presentation_context'));
+    second();
+    next(result('c1'));
+    for (let at = 0; at < 10; at += 1) second();
+    next(call('c2', 'list_slide_shapes'));
+    second();
+    second();
+    next(result('c2'));
+    expect(text('.activity-time')).toBe('3 秒');
+  });
+
+  it('times the steps of a reopened conversation as they ran', () => {
+    // As the history stores them: a tool call's time in milliseconds, the others in seconds.
+    const { root, text } = mounted({ conversation: replayHistory([
+      { role: 'user', content: '看看第 2 页', timestamp: 1796009500 },
+      { role: 'assistant', event_type: 'chat.tool_call', timestamp: 1796009530000,
+        tool_call: { id: 'c1', name: 'read_presentation_context' } },
+      { role: 'assistant', event_type: 'chat.tool_result', timestamp: 1796009531.2,
+        tool_result: { tool_call_id: 'c1', status: 'success' } },
+      { role: 'assistant', event_type: 'chat.tool_call', timestamp: 1796009560000,
+        tool_call: { id: 'c2', name: 'list_slide_shapes' } },
+      { role: 'assistant', event_type: 'chat.tool_result', timestamp: 1796009565,
+        tool_result: { tool_call_id: 'c2', status: 'success' } },
+      { role: 'assistant', event_type: 'chat.final', timestamp: 1796009570, content: '第 2 页有 3 个形状。' },
+    ]) });
+    expect([...root.querySelectorAll('.step-time')].map(node => node.textContent)).toEqual(['1 秒', '5 秒']);
+    expect(text('.activity-time')).toBe('6 秒');
   });
 
   it('keeps arguments hidden and opens one step\'s details at a time', () => {
@@ -526,7 +568,7 @@ describe('the tool timeline', () => {
       call('c2', 'presentation_apply_patch'), result('c2', { status: 'error' }),
       call('c3', 'verify_slide_visual', { slide_id: '258' }),
       result('c3', { result: '<verifier-result verdict="needs_work" slide_id="258">…</verifier-result>' })) });
-    expect(text('.activity-head')).toBe('查看过程');
+    expect(text('.activity-head')).toBe('查看过程0 秒');
     expect(root.querySelector('.activity.has-failed, .activity .chip')).toBeNull();
     root.querySelector<HTMLButtonElement>('.activity-head')!.click();
     expect([...root.querySelectorAll('.step-title')].map(node => node.textContent)).toEqual(['读取演示文稿', '更新页面', '视觉复核']);
@@ -637,7 +679,7 @@ describe('the end of a turn', () => {
     for (let at = 0; at < 14; at += 1) second();
     expect(text('.thinking')).toBe('');
     second();
-    expect(text('.thinking')).toBe('仍在处理，网络可能较慢');
+    expect(text('.thinking')).toBe('仍在处理，请稍候');
 
     events.push(['context.compression_state', { status: 'started', phase: 'active_compress' }]);
     set({ conversation: conversationOf(...events) });
@@ -645,6 +687,20 @@ describe('the end of a turn', () => {
     events.push(['context.compression_state', { status: 'completed', phase: 'active_compress' }]);
     set({ conversation: conversationOf(...events) });
     expect(text('.thinking')).toBe('');
+  });
+
+  it('counts the time the model reasons, rather than call the turn slow', () => {
+    let conversation = conversationOf(['chat.processing_status', { is_processing: true }]);
+    const { set, second, text } = mounted({ conversation });
+    for (let at = 1; at <= 40; at += 1) {
+      second();
+      if (at % 10 === 0) {
+        conversation = applyEvent(conversation, { event: 'chat.reasoning', payload: { content: '先看版式' } },
+          POWERPOINT.contract, Date.now());
+        set({ conversation });
+      }
+    }
+    expect(text('.thinking')).toBe('正在思考 30 秒');
   });
 
   it('asks in one short line before it overwrites slides changed since', () => {
@@ -759,9 +815,52 @@ describe('the model picker', () => {
     expect(root.querySelector<HTMLElement>('#model-menu')!.hidden).toBe(true);
   });
 
+  it('reads the models again each time it opens, so one added meanwhile is there to pick', () => {
+    const { button, controller } = mounted({ models: ['jiuwen-pro'], model: 'jiuwen-pro' });
+    button('模型：jiuwen-pro').click();
+    button('模型：jiuwen-pro').click();
+    button('模型：jiuwen-pro').click();
+    expect(controller.loadModels).toHaveBeenCalledTimes(2);
+  });
+
   it('is not there while the server offers no model', () => {
     const { root } = mounted();
     expect(root.querySelector<HTMLElement>('.composer-foot')!.hidden).toBe(true);
+  });
+});
+
+describe('a long conversation', () => {
+  it('asks for the turns before the shown ones when the reader scrolls to the top', () => {
+    const { root, controller, set } = mounted({ conversation: conversationOf(['chat.final', { content: '好了。' }]),
+      earlier: true });
+    const transcript = root.querySelector<HTMLElement>('.transcript')!;
+    transcript.dispatchEvent(new Event('scroll'));
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+    set({ earlier: false });
+    transcript.dispatchEvent(new Event('scroll'));
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for earlier turns when the shown ones are too short to scroll', () => {
+    const { root, controller, set } = mounted({ conversation: conversationOf(['chat.final', { content: '好了。' }]) });
+    const transcript = root.querySelector<HTMLElement>('.transcript')!;
+    Object.defineProperty(transcript, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 200 });
+    set({ earlier: true });
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the turns before short ones once for each earliest turn, not again for a page that failed', () => {
+    const { root, controller, set } = mounted({ conversation: conversationOf(['chat.final', { content: '好了。' }]) });
+    const transcript = root.querySelector<HTMLElement>('.transcript')!;
+    Object.defineProperty(transcript, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 200 });
+    set({ earlier: true });
+    set({ alert: { tone: 'error', text: '历史消息暂时无法加载：Gateway request timed out' } });
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+
+    set({ conversation: conversationOf(['chat.final', { content: '早先的回复。' }], ['chat.final', { content: '好了。' }]) });
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -2,7 +2,7 @@ import type { Entry, Failure } from '../conversationModel';
 import { copy, type DocumentCopy } from '../copy';
 import type { UndoState } from '../paneController';
 import type { OpenDocument } from '../sessionFacade';
-import { activityGroup, running, StepClock, tickSeconds, type Step } from './activity';
+import { activityGroup, running, tickSeconds, type Step } from './activity';
 import { h, syncChildren } from './dom';
 import type { ToolCards } from './editCards';
 import { writeClipboard } from './clipboard';
@@ -84,7 +84,11 @@ export interface TranscriptState {
   working: boolean;
   /** What the dots say while the agent works unseen: it compacts the conversation, or nothing has come for a while. */
   hint?: string;
+  /** Since when (ms) the model reasons unseen, which the dots count up when there is no hint. */
+  reasoningSince?: number;
   loadingHistory: boolean;
+  /** The conversation has turns before the shown ones, which the reader gets at the top. */
+  earlier: boolean;
   /** Whether a suggestion of the empty conversation can go to the composer. */
   canSuggest: boolean;
   undo: UndoState;
@@ -98,6 +102,7 @@ export interface TranscriptActions {
   cancelUndo: () => void;
   retry: () => void;
   newConversation: () => void;
+  loadEarlier: () => void;
 }
 
 /**
@@ -108,7 +113,6 @@ export interface TranscriptActions {
  */
 export class Transcript {
   readonly element = h('div', { class: 'transcript', role: 'region', 'aria-label': copy.transcript, tabindex: '0' });
-  private readonly clock = new StepClock();
   private rendered = new Map<string, { signature: unknown[]; node: HTMLElement }>();
   /** Groups the user opened; the others stay one line. */
   private readonly groupOverride = new Map<string, boolean>();
@@ -117,6 +121,8 @@ export class Transcript {
   private copied: string | undefined;
   private copiedTimer: ReturnType<typeof setTimeout> | undefined;
   private last: TranscriptState | undefined;
+  /** The earliest entry shown when the transcript last asked for the turns before it. */
+  private filledFrom: unknown;
   private readonly loading = h('p', { class: 'transcript-loading' }, copy.loadingHistory);
   private readonly suggestions: HTMLButtonElement[];
   private readonly welcomeNode: HTMLElement;
@@ -133,14 +139,18 @@ export class Transcript {
       h('h2', { class: 'welcome-title' }, copy.welcomeTitle),
       h('p', { class: 'welcome-body' }, words.welcomeBody),
       h('div', { class: 'suggestions' }, ...this.suggestions));
+    this.element.addEventListener('scroll', () => {
+      if (this.element.scrollTop === 0 && this.last?.earlier) actions.loadEarlier();
+    });
   }
 
   update(state: TranscriptState): void {
+    const [firstBefore] = this.last?.entries ?? [];
     this.last = state;
     const { element } = this;
     const following = element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_THRESHOLD_PX;
+    const fromBottom = element.scrollHeight - element.scrollTop;
     const focusKey = document.activeElement?.closest('[data-key]')?.getAttribute('data-key');
-    this.clock.note(state.entries.filter(isStep), Date.now());
     const next = new Map<string, { signature: unknown[]; node: HTMLElement }>();
     const nodes = items(state.entries, state.working, state.openReply, this.cards).map(item => {
       const signature = this.signature(item, state);
@@ -156,6 +166,17 @@ export class Transcript {
       element.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"]`)?.focus();
     }
     if (following) element.scrollTop = element.scrollHeight;
+    // Earlier turns came in above the reader, who stays where they were.
+    else if (firstBefore && state.entries[0] !== firstBefore && state.entries.includes(firstBefore)) {
+      element.scrollTop = element.scrollHeight - fromBottom;
+    }
+    // Turns too short to scroll give the reader no top to reach. Asked once for each earliest turn: a page that failed
+    // is asked for again once the turns change, not at once.
+    if (state.earlier && element.clientHeight > 0 && element.scrollHeight <= element.clientHeight
+      && state.entries[0] !== this.filledFrom) {
+      this.filledFrom = state.entries[0];
+      this.actions.loadEarlier();
+    }
   }
 
   /** The running steps' seconds move on. */
@@ -171,7 +192,7 @@ export class Transcript {
     if ('entry' in item) {
       return [item.entry, state.openReply === item.id, state.retry === item.id, this.copied === item.id];
     }
-    if ('thinking' in item) return [state.hint];
+    if ('thinking' in item) return [state.hint, state.reasoningSince];
     if ('cards' in item) return [item.cards.args, this.cards?.version()];
     if ('end' in item) {
       const { reply, changes } = item.end;
@@ -187,7 +208,6 @@ export class Transcript {
     if ('steps' in item) {
       return activityGroup(item.id, item.steps, {
         documents: state.documents,
-        clock: this.clock,
         expanded: this.groupOverride.get(item.id) ?? false,
         openStep: this.openStep,
         toggleGroup: () => {
@@ -203,7 +223,7 @@ export class Transcript {
     if ('cards' in item) return this.cards?.render(item.cards.id, item.cards.args ?? {}) ?? h('div', { hidden: true });
     if ('thinking' in item) {
       return h('div', { class: 'entry thinking', role: 'img', 'aria-label': state.hint ?? copy.thinking },
-        h('span'), h('span'), h('span'), state.hint ? h('p', { class: 'thinking-hint' }, state.hint) : null);
+        h('span'), h('span'), h('span'), thinkingHint(state));
     }
     if ('end' in item) {
       return turnActions(item.id, item.end, state.undo, this.copied === item.id, {
@@ -248,6 +268,14 @@ export class Transcript {
     });
     return this.welcomeNode;
   }
+}
+
+function thinkingHint({ hint, reasoningSince }: TranscriptState): HTMLElement | null {
+  if (hint) return h('p', { class: 'thinking-hint' }, hint);
+  if (reasoningSince === undefined) return null;
+  const counter = h('span', {}, copy.seconds(Math.max(0, Math.round((Date.now() - reasoningSince) / 1000))));
+  counter.dataset.start = String(reasoningSince);
+  return h('p', { class: 'thinking-hint' }, `${copy.thinking} `, counter);
 }
 
 function sameSignature(a: unknown[], b: unknown[]): boolean {

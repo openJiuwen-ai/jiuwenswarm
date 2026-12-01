@@ -125,8 +125,11 @@ class SDKExecutionDriver:
             # remain live owners and must keep their existing injection path.
             previous = getattr(owner, "_interaction_output_handoff", None)
             if previous is not None and previous.owner is owner._instance:
+                needs_new_reader = not send_without_output and not previous.drained.is_set() and (
+                    getattr(owner._instance, "active_round", None) is None
+                )
                 if (
-                    owner._is_interrupt_resume_dispatch(request.params)
+                    (owner._is_interrupt_resume_dispatch(request.params) or needs_new_reader)
                     and not owner._goal_record_is_active()
                 ):
                     await previous.wait()
@@ -136,6 +139,7 @@ class SDKExecutionDriver:
                     raise RootPermissionQueueError(
                         "permission_queue_output_unavailable"
                     )
+                owner._permission_dispatch.release(inputs)
                 return None, False
             if (
                 stream is not None

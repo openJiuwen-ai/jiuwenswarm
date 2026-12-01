@@ -962,12 +962,15 @@ def test_production_uses_only_stable_openjiuwen_symphony_imports():
         "openjiuwen.symphony.flow.distill",
         "openjiuwen.symphony.flow.narrative",
     }
+    legacy_migration = package_root / "common/legacy_graph_migration.py"
     offenders = []
     for path in package_root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
             if (
-                path == package_root / "common/legacy_graph_migration.py"
+                path == legacy_migration
                 and isinstance(node, ast.ImportFrom)
                 and node.module == "openjiuwen.symphony.inventory"
                 and {alias.name for alias in node.names} == {"RuntimeStorage"}
