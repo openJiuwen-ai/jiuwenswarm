@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.subagent import SubagentRail
-from openjiuwen.harness.tools.subagent import TaskTool, create_task_tool
+from openjiuwen.harness.tools.subagent import TaskTool, build_subagent_tools, create_task_tool
 
 from jiuwenswarm.agents.harness.common.cua_defaults import cua_model_rejects_images
 from jiuwenswarm.agents.harness.common.prompt.browser_task_prompt import (
@@ -104,43 +104,78 @@ class BrowserTaskPromptRail(SubagentRail):
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         await super().before_invoke(ctx)
         if self._deep_agent is not None and self._deep_agent is ctx.agent:
-            self._sync_symphony_task_tool(self._deep_agent)
+            if self._sync_symphony_task_tool(self._deep_agent):
+                self._refresh_dispatch_descriptions(self._deep_agent)
 
     def refresh_available_agents(self, agent: DeepAgent) -> None:
+        # The SDK event binder calls refresh (not init) after the first child binds.
+        # Add only the missing family; reinitializing the rail would replace live tools.
+        self._ensure_runtime_tools(agent)
+        self._sync_symphony_task_tool(agent)
+        self._refresh_dispatch_descriptions(agent)
+
+    def _ensure_runtime_tools(self, agent: DeepAgent) -> None:
+        if not self.enable_subagent_runtime or agent.ability_manager.get("subagent_spawn") is not None:
+            return
+        delegates, _ = self._partition_runtime_subagents(agent.deep_config.subagents or [])
+        if not delegates:
+            return
+        self.tools = list(self.tools or ())
+        for tool in build_subagent_tools(
+            parent_agent=agent,
+            language=agent.system_prompt_builder.language,
+            available_agents=self._build_available_agents_description(delegates),
+            agent_id=agent.card.id,
+            allowed_subagent_types=self._subagent_names(delegates),
+        ):
+            if agent.ability_manager.get(tool.card.name) is None:
+                agent.ability_manager.add_ability(tool.card, tool)
+                self.tools.append(tool)
+
+    def _refresh_dispatch_descriptions(self, agent: DeepAgent) -> None:
         super().refresh_available_agents(agent)
         graph_tool = self._symphony_task_tool
         if graph_tool is not None and not graph_tool.plan_only:
             graph_tool.describe(graph_tool.card.description)
 
-    def _sync_symphony_task_tool(self, agent: DeepAgent) -> None:
+    def _sync_symphony_task_tool(self, agent: DeepAgent) -> bool:
         enabled = bool(
             self._symphony_tasks_enabled
             and self._symphony_tasks_enabled()
             and agent.ability_manager.get("symphony_compose_graph") is not None
             and general_purpose_recipe(agent) is not None
         )
-        if enabled == (self._symphony_task_tool is not None):
-            return
+        delegates = agent.deep_config.subagents or []
+        if self.enable_subagent_runtime:
+            _, delegates = self._partition_runtime_subagents(delegates)
+        elif self._ordinary_task_tool is None:
+            # Outside persistent runtime mode the SDK owns ordinary/session registration.
+            delegates = []
+        graph_unchanged = enabled == (self._symphony_task_tool is not None)
+        ordinary_unchanged = bool(delegates) == (self._ordinary_task_tool is not None)
+        if graph_unchanged and ordinary_unchanged:
+            return False
 
         previous = self._symphony_task_tool or self._ordinary_task_tool
         registered = agent.ability_manager.get("task_tool")
         if registered is not None and (previous is None or registered is not previous.card):
-            return
-        if enabled:
-            base = self._ordinary_task_tool or create_task_tool(
+            return False
+
+        base = self._ordinary_task_tool if delegates else None
+        if base is None and (delegates or enabled):
+            base = create_task_tool(
                 parent_agent=agent,
-                available_agents="",
+                available_agents=self._build_available_agents_description(delegates),
                 language=agent.system_prompt_builder.language,
                 agent_id=agent.card.id,
-                allowed_subagent_types=(),
+                allowed_subagent_types=self._subagent_names(delegates),
             )[0]
-            self._symphony_task_tool = SymphonyTaskTool(base, plan_only=self._ordinary_task_tool is None)
-            replacement = self._symphony_task_tool
-        else:
-            self._symphony_task_tool = None
-            replacement = self._ordinary_task_tool
-
-        if previous is not None:
+        self._ordinary_task_tool = base if delegates else None
+        self._symphony_task_tool = (
+            SymphonyTaskTool(base, plan_only=not delegates) if enabled and base is not None else None
+        )
+        replacement = self._symphony_task_tool or self._ordinary_task_tool
+        if registered is not None:
             agent.ability_manager.remove_ability("task_tool")
         self.tools = [tool for tool in self.tools or () if tool is not previous]
         if replacement is not None:
@@ -148,8 +183,7 @@ class BrowserTaskPromptRail(SubagentRail):
             # Leave the usual runtime subagent guidance in place for a graph-only tool.
             if self._ordinary_task_tool is not None:
                 self.tools.append(replacement)
-        if not enabled:
-            self.refresh_available_agents(agent)
+        return True
 
     def set_channel(self, channel: str | None) -> None:
         """Store the active runtime channel for this prompt rail."""

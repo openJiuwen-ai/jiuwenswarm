@@ -27,8 +27,10 @@ from openjiuwen.core.foundation.llm import (
 )
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.rails import AskUserRail, SkillUseRail
+from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.symphony import OrchestrationConfig, OrchestrationService, SymphonyGraphEngine
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
@@ -179,7 +181,7 @@ def _install_experts(tmp_path: Path, monkeypatch) -> dict[str, Path]:
     return receipts
 
 
-def _chat_agent(tmp_path, monkeypatch, plan, reply, *, extra_rails=(), persistent=True, service=None):
+def _chat_agent(tmp_path, monkeypatch, plan, reply, *, extra_rails=(), persistent=True, service=None, subagents=None):
     async def compose(query, **kwargs):
         assert query and kwargs["capability_type"] == "expert"
         return plan(query) if callable(plan) else plan
@@ -203,7 +205,8 @@ def _chat_agent(tmp_path, monkeypatch, plan, reply, *, extra_rails=(), persisten
                skill_rail, *extra_rails],
         workspace=str(tmp_path),
         enable_subagent_runtime=persistent,
-        add_general_purpose_agent=True,
+        subagents=subagents,
+        add_general_purpose_agent=subagents is None,
         enable_read_image_multimodal=False,
         auto_create_workspace=False,
         max_iterations=12,
@@ -737,3 +740,85 @@ async def test_task_tool_preserves_ordinary_synchronous_delegation(tmp_path, mon
 
     agent = _chat_agent(tmp_path, monkeypatch, None, reply, persistent=False)
     assert (await agent.invoke(_chat_input("Delegate a task")))["output"] == "Delivered"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plans_enabled", [False, True])
+async def test_late_browser_registration_reaches_child_and_preserves_runtime(tmp_path, monkeypatch, plans_enabled):
+    monkeypatch.setattr(SymphonyToolkit, "is_enabled", staticmethod(lambda config=None: plans_enabled))
+    visits = []
+
+    async def reply(messages, tools):
+        user_input = next(msg.content for msg in reversed(messages) if isinstance(msg, UserMessage))
+        if user_input == "Inspect the fixture":
+            assert "Browser fixture identity" in str(messages[0].content)
+            visits.append("browser")
+            return _reply('{"browser_result":{"status":"completed"},"output":"fixture inspected"}')
+        if user_input.startswith("Complete the assigned task"):
+            visits.append("expert")
+            return _reply('{"outputs":{"note":"done"}}')
+        by_name = {tool.name: tool for tool in tools}
+        props = set(by_name["task_tool"].parameters["properties"])
+        assert {"subagent_type", "task_description"} <= props
+        assert ({"plan_id", "node_id"} <= props) == plans_enabled
+        assert "subagent_spawn" in by_name
+        results = _tool_results(messages)
+        if "browser" not in results:
+            return _reply("", ("browser", "task_tool", {
+                "subagent_type": "browser_agent", "task_description": "Inspect the fixture",
+            }))
+        receipt = json.loads(results["browser"])["browser_orchestration"]
+        assert "_sub_browser_agent_" in receipt["resume_task_id"]
+        assert receipt["browser_result"]["status"] == "completed"
+        if plans_enabled:
+            if "compose" not in results:
+                return _reply("", ("compose", "symphony_compose_graph", {"query": "Write a note", "type": "expert"}))
+            if "dispatch-note" not in results:
+                return _reply("", _task_call("note"))
+            assert json.loads(results["dispatch-note"])["status"] == "completed"
+        return _reply("Delivered")
+
+    agent = _chat_agent(tmp_path, monkeypatch, _plan({"note": _node("note", "note")}), reply)
+    await agent.ensure_initialized()
+    manager = agent.ability_manager
+    spawn_card = manager.get("subagent_spawn")
+    assert spawn_card is not None
+    if plans_enabled:
+        assert set(manager.get("task_tool").input_params["properties"]) == {"plan_id", "node_id"}
+    else:
+        assert manager.get("task_tool") is None
+    record = await agent.load_subagent_config(SubAgentConfig(
+        agent_card=AgentCard(name="browser_agent"), system_prompt="Browser fixture identity",
+    ))
+    task_card = manager.get("task_tool")
+    assert task_card is not None and "subagent_type" in task_card.input_params["properties"]
+    assert (await agent.invoke(_chat_input("Run the browser fixture")))["output"] == "Delivered"
+    assert visits == (["browser", "expert"] if plans_enabled else ["browser"])
+    await agent.unload_extension(record)
+    assert manager.get("subagent_spawn") is spawn_card
+    if plans_enabled:
+        assert set(manager.get("task_tool").input_params["properties"]) == {"plan_id", "node_id"}
+    else:
+        assert manager.get("task_tool") is None
+
+
+@pytest.mark.asyncio
+async def test_late_runtime_agent_keeps_browser_and_adds_spawn_tools(tmp_path, monkeypatch):
+    browser = SubAgentConfig(agent_card=AgentCard(name="browser_agent"), system_prompt="Browser fixture")
+    agent = _chat_agent(tmp_path, monkeypatch, None, None, subagents=[browser])
+    await agent.ensure_initialized()
+    manager = agent.ability_manager
+    assert manager.get("subagent_spawn") is None
+    assert "subagent_type" in manager.get("task_tool").input_params["properties"]
+    await agent.load_subagent_config(SubAgentConfig(
+        agent_card=AgentCard(name="general-purpose"), system_prompt="Expert",
+    ))
+    mixed = manager.get("task_tool")
+    assert {"subagent_type", "plan_id", "node_id"} <= set(mixed.input_params["properties"])
+    spawn = manager.get("subagent_spawn")
+    assert spawn is not None and manager.get("subagent_wait") is not None
+    other = await agent.load_subagent_config(SubAgentConfig(
+        agent_card=AgentCard(name="cua_agent"), system_prompt="CUA",
+    ))
+    await agent.unload_extension(other)
+    assert manager.get("subagent_spawn") is spawn and manager.get("task_tool") is mixed
