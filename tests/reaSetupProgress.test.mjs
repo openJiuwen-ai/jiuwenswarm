@@ -3,19 +3,31 @@ import test from 'node:test';
 
 import {
   ACTIVE_INSTALL_JOB_STORAGE_KEY,
+  SCAN_CACHE_STORAGE_KEY,
   aggregateCapabilityVisualState,
+  canConfigureReaCapability,
   cancelReaSetupJob,
+  clearCachedReaSetupScan,
+  classifyCompletedReaSetupJob,
   classifyReaSetupRequestError,
   estimatePaceRemainingSeconds,
   estimateRemainingSeconds,
   formatProgressDuration,
+  hasPendingReaCapabilityInstall,
+  isReaSetupCardsComplete,
+  isReaSetupGroupComplete,
   messageWithoutEta,
+  mergeReaSetupScan,
   persistActiveJob,
   pollReaSetupJob,
+  readCachedReaSetupScan,
   readPersistedActiveJob,
+  resolveActiveComponentVisualState,
+  resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
-  shouldDeferEnhancedDetection,
   stabilizeRemainingSeconds,
+  summarizeReaSetupVisualStates,
+  writeCachedReaSetupScan,
 } from '../jiuwenswarm/channels/web/frontend/node_modules/.cache/rea-setup-progress/reaSetupProgress.mjs';
 
 function createStorage() {
@@ -47,6 +59,150 @@ function createJob(overrides = {}) {
     ...overrides,
   };
 }
+
+function createScan(overrides = {}) {
+  return {
+    ready: true,
+    platform_id: 'windows-x64',
+    platform: 'windows amd64',
+    rea_version: '6.8.0',
+    base: [],
+    enhanced: [],
+    enhanced_plan: [],
+    enhanced_blocked_by_base: false,
+    rea_skill: {},
+    generated_at: 100,
+    ...overrides,
+  };
+}
+
+test('cached scan is a validated first-paint snapshot', () => {
+  const storage = createStorage();
+  const scan = createScan({ capability_cards: [{ id: 'ghidra', state: 'available' }] });
+  writeCachedReaSetupScan(storage, scan);
+  assert.deepEqual(readCachedReaSetupScan(storage), scan);
+  assert.deepEqual(JSON.parse(storage.getItem(SCAN_CACHE_STORAGE_KEY)), scan);
+});
+
+test('invalid cached scan is discarded instead of rendered', () => {
+  const storage = createStorage();
+  storage.setItem(SCAN_CACHE_STORAGE_KEY, JSON.stringify({ ready: true, platform_id: 'windows-x64' }));
+  assert.equal(readCachedReaSetupScan(storage), null);
+  assert.equal(storage.getItem(SCAN_CACHE_STORAGE_KEY), null);
+});
+
+test('clearCachedReaSetupScan removes a stale recovery snapshot', () => {
+  const storage = createStorage();
+  writeCachedReaSetupScan(storage, createScan());
+  clearCachedReaSetupScan(storage);
+  assert.equal(storage.getItem(SCAN_CACHE_STORAGE_KEY), null);
+});
+
+test('unsupported capabilities do not keep an otherwise installed group incomplete', () => {
+  const stats = summarizeReaSetupVisualStates(
+    ['available', 'partial', 'unsupported', 'unsupported'],
+    true,
+  );
+  assert.equal(stats.installed, 2);
+  assert.equal(stats.unsupported, 2);
+  assert.equal(stats.notInstalled, 0);
+  assert.equal(isReaSetupGroupComplete(stats), true);
+});
+
+test('manual or failed remaining capabilities still keep the group incomplete', () => {
+  const pending = summarizeReaSetupVisualStates(['available', 'needsAction'], true);
+  const failed = summarizeReaSetupVisualStates(['available', 'failed'], true);
+  assert.equal(isReaSetupGroupComplete(pending), false);
+  assert.equal(isReaSetupGroupComplete(failed), false);
+});
+
+test('enhanced completion only ignores unsupported members, not failed automation', () => {
+  assert.equal(
+    isReaSetupCardsComplete([
+      { visualState: 'available', members: [{ visualState: 'available' }] },
+      {
+        visualState: 'partial',
+        members: [{ visualState: 'available' }, { visualState: 'unsupported' }],
+      },
+    ]),
+    true,
+  );
+  assert.equal(
+    isReaSetupCardsComplete([
+      { visualState: 'available', members: [{ visualState: 'available' }] },
+      {
+        visualState: 'partial',
+        members: [{ visualState: 'available' }, { visualState: 'failed' }],
+      },
+    ]),
+    false,
+  );
+  assert.equal(isReaSetupCardsComplete([{ visualState: 'unsupported', members: [] }]), false);
+});
+
+test('continue install is hidden when only unsupported or manual work remains', () => {
+  assert.equal(
+    hasPendingReaCapabilityInstall([
+      { visualState: 'needsAction', members: [{ visualState: 'needsAction' }] },
+      { visualState: 'unsupported', members: [{ visualState: 'unsupported' }] },
+    ]),
+    false,
+  );
+  assert.equal(
+    hasPendingReaCapabilityInstall([
+      {
+        visualState: 'partial',
+        members: [{ visualState: 'available' }, { visualState: 'notInstalled' }],
+      },
+    ]),
+    true,
+  );
+});
+
+test('manual components remain editable after they become available', () => {
+  for (const state of ['needsAction', 'available', 'failed']) {
+    assert.equal(
+      canConfigureReaCapability({ state, memberCount: 1, hasAssistedSetup: true }),
+      true,
+      state,
+    );
+  }
+  assert.equal(
+    canConfigureReaCapability({ state: 'available', memberCount: 1, hasAssistedSetup: false }),
+    false,
+  );
+  assert.equal(
+    canConfigureReaCapability({ state: 'installing', memberCount: 1, hasAssistedSetup: true }),
+    false,
+  );
+  assert.equal(
+    canConfigureReaCapability({ state: 'verifying', memberCount: 1, hasAssistedSetup: true }),
+    false,
+  );
+  assert.equal(
+    canConfigureReaCapability({ state: 'available', memberCount: 2, hasAssistedSetup: true }),
+    false,
+  );
+});
+
+test('classifies cancellation separately from installation failure', () => {
+  assert.equal(
+    classifyCompletedReaSetupJob({ status: 'cancelled', error: 'ignored cancellation detail' }),
+    'cancelled',
+  );
+  assert.equal(
+    classifyCompletedReaSetupJob({ status: 'failed', error: 'install failed' }),
+    'error',
+  );
+  assert.equal(
+    classifyCompletedReaSetupJob({ status: 'failed', error: '' }),
+    null,
+  );
+  assert.equal(
+    classifyCompletedReaSetupJob({ status: 'succeeded', error: null }),
+    null,
+  );
+});
 
 test('uses aggregate download bytes for a coherent remaining estimate', () => {
   const job = createJob({
@@ -91,13 +247,90 @@ test('never reports zero while an install is running', () => {
   assert.equal(stabilizeRemainingSeconds(createJob({ status: 'succeeded' }), 0, 300), null);
 });
 
-test('defers enhanced capability status until base detection is available', () => {
-  assert.equal(shouldDeferEnhancedDetection(createJob({ kind: 'base' }), 0), true);
-  assert.equal(shouldDeferEnhancedDetection(createJob({ kind: 'base' }), 10), false);
-  assert.equal(shouldDeferEnhancedDetection(createJob({ kind: 'enhanced' }), 0), false);
+test('base detection keeps the cached enhanced capability snapshot', () => {
+  const previous = {
+    ready: true,
+    base: [{ id: 'rea_mcp', ok: true }],
+    enhanced: [{ id: 'ghidra', state: 'installed' }],
+    enhanced_plan: [{ id: 'ghidra', state: 'planned' }],
+    capability_cards: [{ id: 'ghidra', state: 'available' }],
+    rea_inventory_diagnostics: { mcp_verified: true },
+  };
+  const next = {
+    ready: false,
+    base: [{ id: 'rea_mcp', ok: false }],
+    enhanced: [],
+    enhanced_plan: [],
+    capability_cards: [],
+    rea_inventory_diagnostics: {},
+  };
+
+  const merged = mergeReaSetupScan(previous, next, 'base');
+
+  assert.equal(merged.ready, false);
+  assert.deepEqual(merged.base, next.base);
+  assert.deepEqual(merged.enhanced, previous.enhanced);
+  assert.deepEqual(merged.enhanced_plan, previous.enhanced_plan);
+  assert.deepEqual(merged.capability_cards, previous.capability_cards);
+  assert.deepEqual(merged.rea_inventory_diagnostics, previous.rea_inventory_diagnostics);
+});
+
+test('full and enhanced detection replace the cached enhanced snapshot', () => {
+  const previous = {
+    ready: true,
+    base: [],
+    enhanced: [{ id: 'ghidra', state: 'not_installed' }],
+    enhanced_plan: [],
+    capability_cards: [],
+    rea_inventory_diagnostics: {},
+  };
+  const next = {
+    ready: true,
+    base: [],
+    enhanced: [{ id: 'ghidra', state: 'installed' }],
+    enhanced_plan: [{ id: 'ghidra', state: 'ready' }],
+    capability_cards: [{ id: 'ghidra', state: 'available' }],
+    rea_inventory_diagnostics: { mcp_verified: true },
+  };
+
+  assert.deepEqual(mergeReaSetupScan(previous, next, 'all'), next);
+  assert.deepEqual(mergeReaSetupScan(previous, next, 'enhanced'), next);
+});
+
+test('base detection without a previous snapshot does not import enhanced evidence', () => {
+  const next = {
+    ready: false,
+    base: [{ id: 'rea_mcp', ok: false }],
+    enhanced: [{ id: 'ghidra', state: 'discovered' }],
+    enhanced_plan: [{ id: 'ghidra', state: 'planned' }],
+    capability_cards: [{ id: 'ghidra', state: 'not_installed' }],
+    rea_inventory_diagnostics: { mcp_verified: false },
+  };
+
+  const merged = mergeReaSetupScan(null, next, 'base');
+
+  assert.deepEqual(merged.base, next.base);
+  assert.deepEqual(merged.enhanced, []);
+  assert.deepEqual(merged.enhanced_plan, []);
+  assert.deepEqual(merged.capability_cards, []);
+  assert.deepEqual(merged.rea_inventory_diagnostics, {});
+});
+
+test('enhanced state requires direct availability while preserving manifest states', () => {
+  assert.equal(resolveEnhancedVisualState({ available: true, planState: 'planned' }), 'available');
+  assert.equal(resolveEnhancedVisualState({ available: null, planState: 'needs_action' }), 'needsAction');
+  assert.equal(resolveEnhancedVisualState({ available: null, planState: 'unsupported' }), 'unsupported');
   assert.equal(
-    shouldDeferEnhancedDetection(createJob({ kind: 'base', status: 'succeeded' }), 0),
-    false,
+    resolveEnhancedVisualState({ available: false, planState: 'planned', inventoryState: 'configured' }),
+    'notInstalled',
+  );
+  assert.equal(
+    resolveEnhancedVisualState({ available: null, planState: 'planned', inventoryState: 'discovered' }),
+    'notInstalled',
+  );
+  assert.equal(
+    resolveEnhancedVisualState({ available: null, planState: 'planned', inventoryState: 'partial' }),
+    'partial',
   );
 });
 
@@ -124,6 +357,48 @@ test('uses partial state when any capability member is available alongside failu
   );
   assert.equal(
     aggregateCapabilityVisualState(['available', 'available']),
+    'available',
+  );
+});
+
+test('uses verifying while a completed component awaits live MCP validation', () => {
+  assert.equal(
+    aggregateCapabilityVisualState(['installing', 'verifying']),
+    'installing',
+  );
+  assert.equal(
+    aggregateCapabilityVisualState(['available', 'verifying']),
+    'verifying',
+  );
+});
+
+test('component installation state follows only that component steps', () => {
+  assert.equal(
+    resolveActiveComponentVisualState({
+      stepStates: ['pending', 'pending'],
+      resultState: undefined,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveActiveComponentVisualState({
+      stepStates: ['succeeded', 'running'],
+    }),
+    'installing',
+  );
+  assert.equal(
+    resolveActiveComponentVisualState({
+      stepStates: ['succeeded', 'succeeded'],
+      resultState: 'installed',
+    }),
+    'verifying',
+  );
+  assert.equal(
+    resolveActiveComponentVisualState({
+      stepStates: [],
+      resultState: 'reused',
+      resultSource: 'live-mcp',
+    }),
     'available',
   );
 });

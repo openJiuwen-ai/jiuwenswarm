@@ -57,6 +57,15 @@ Each model type supports the following parameters:
 
 ![Model Configuration Tab](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
 
+#### Non-streaming model responses
+
+For a directly selected model in native single-agent chat, set `provider_streaming: false`
+under the existing `models.defaults[].model_client_config` entry in `config.yaml`.
+This option requires an OpenAI-compatible Chat Completions endpoint that accepts
+non-streaming requests. Each model response arrives in full before the agent emits
+its text. The agent still sends tool progress and completion events through the
+normal chat stream. The default is `true`.
+
 #### Configuration Examples
 
 **OpenAI-compatible API**
@@ -450,6 +459,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |

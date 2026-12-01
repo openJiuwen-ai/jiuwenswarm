@@ -67,6 +67,21 @@ class DispatchRecord:
         )
 
     @property
+    def terminal_settles_turn(self) -> bool:
+        """Whether the recorded terminal already proves this turn is no longer running.
+
+        ``chat.final`` is only a segment boundary inside a Team round, so it must
+        keep the turn busy. ``chat.error`` and ``runtime.completed`` are true
+        terminals: the failure handler may still be writing the last frame, but
+        the conversation must not be reported as processing again.
+        """
+        terminal = self.terminal
+        if not isinstance(terminal, dict):
+            return False
+        event = str(terminal.get("event_type") or "")
+        return "chat.error" in event or "runtime.completed" in event
+
+    @property
     def has_pending_execution(self) -> bool:
         """Retain queued work without treating inspection RPC delivery as execution."""
         if not self.active or self.is_passive_subscription:
@@ -260,7 +275,8 @@ class WorkerEventStore:
             # work. A busy snapshot here can strand the first UI input in its
             # task queue before chat.send is ever submitted.
             "is_processing": any(
-                record.has_pending_execution or record.is_processing
+                (record.has_pending_execution and not record.terminal_settles_turn)
+                or record.is_processing
                 for record in records if not record.is_passive_subscription
             ),
             "dispatches": [{

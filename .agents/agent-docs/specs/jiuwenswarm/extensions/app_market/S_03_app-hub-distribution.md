@@ -37,7 +37,7 @@ files:
 
 # Hub 应用分发与本地安装契约
 
-最近修订日期为 2026-11-26。
+最近修订日期为 2026-11-30。
 
 本契约以本地单用户部署为验收范围：安装、启动、编辑、更新、卸载均在同一台机器、同一所有者下完成。个人版未登录连接采用空所有者标识，企业版安装需要已认证身份；共享部署的权限配额与远程页面访问不在本期范围。
 
@@ -47,7 +47,7 @@ files:
 - 制品身份为 `hub_url + asset_id + version + checksum_sha256`，SHA-256 始终针对 Hub 保存的原始市场包装 zip。app 永不请求或生成 `raw.zip`。
 - `plugin.yaml` 的 `version` 为字符串，使用 1 至 4 段数字，可加 `-` 或 `+` 引导的后缀。后缀由 1 至 16 个英文字母、数字、点号或连字符组成，版本总长最多 32 字符。Hub 网页校验并原样提交包内版本。
 - Hub 发布 HTTP 请求体上限 512 MiB（含 multipart 开销）。Swarm 制品下载上限 600 MiB，zip 内非目录条目声明大小之和（源文件）上限 512 MiB。单文件 64 MiB、1000 条目、压缩比 50:1 沿用现有检查。
-- 内层 `index.html` 若声明 `application-version`，必须等于包版本；Hub 发布和 Swarm 安装、更新均核对该版本。超过 64 KiB 的入口文件须在前 64 KiB 内结束 head 或开始 body。
+- Swarm 发布时仅在私有快照中对齐各校验实际读取的 `application-version`，即首个 `<head>` 段内最后一条声明（Swarm 安装和更新）及首个 `<body>` 之前最后一条声明（Hub 发布）。只有生效且非空的声明与本地登记版本不一致时才改写。对齐后的入口超过 64 KiB 时，仍须在前 64 KiB 内结束 head 或开始 body。对齐后超出该范围会在预检时提示缩短 head。
 
 - 已安装卡片和详情使用本地图标。安装和更新优先读取外层 `icon.png`，其次读取入口 HTML 的本地图标声明（未声明时尝试内层 `icon.png`）。可用图标大小上限为 256 KiB，以图片数据写入清单。旧安装清单未嵌入图片时，列表从已有安装目录解析图片，无需重新安装。缺少可用图片时显示占位图标。Hub 的签名图标 URL 用于应用广场。
 
@@ -61,8 +61,8 @@ files:
 ## 从 Swarm 发布本地应用
 
 - 工作目录可用的本地应用卡片提供「发布到 Hub」。发布抽屉复用 `assets.publish.*`、GitHub/GitCode 登录、制品预览和发布记录。服务端按 `app_id` 读取注册清单，校验当前 Web 连接所有者与 `source=local`。企业部署需要非空所有者。浏览器只提交资产标识和发布信息，应用入口、工作目录和权限从清单读取。
-- 应用名、简介和版本预填，可设置可见范围；发布页不提供运行项目开关，包统一声明 `requires_project: true`。应用包名须以小写英文字母开头，其余字符可为小写英文字母、数字或连字符，最长 64 字符，避开系统保留名称。入口 HTML 已声明 `application-version` 时，显式本地登记版本和 Hub 提交版本均须与其一致。Hub 版本、续发和覆盖规则沿用其它资产的公共实现。
-- 打包在独立快照完成，生成 `runtime.type=app` 的 `plugin.yaml`。根目录下旧的 HTML 入口在快照内提供 `index.html`，若与已有入口冲突则提示报错。工作目录中的 `data/`、Git 元数据、真实环境变量文件、已知凭据、日志文件和市场生成的启停脚本会从待上传制品排除。发布确认页展示包内文件及排除项。
+- 应用名、简介和版本预填，可设置可见范围；发布页不提供运行项目开关，包统一声明 `requires_project: true`。应用包名须以小写英文字母开头，其余字符可为小写英文字母、数字或连字符，最长 64 字符，避开系统保留名称。应用版本以本地登记为准，发布页只读；入口 HTML 的 `application-version` 在打包时规范化为登记版本。Hub 版本、续发和覆盖规则沿用其它资产的公共实现。
+- 打包在独立快照完成，生成 `runtime.type=app` 的 `plugin.yaml`。根目录下旧的 HTML 入口在快照内提供 `index.html`，若与已有入口冲突则提示报错；入口声明的 `application-version` 同步为登记版本。工作目录中的 `data/`、Git 元数据、真实环境变量文件、已知凭据、日志文件和市场生成的启停脚本会从待上传制品排除。发布确认页展示包内文件及排除项。
 - 提交使用预览对应的快照和 SHA-256，上传沿用 `POST /api/v1/plugins`。App 的完整 multipart 请求体校验 512 MiB 上限，包使用 ZIP 存储模式以符合 Hub 压缩比限制。
 
 ## Hub 客户端与下载
@@ -75,7 +75,9 @@ files:
 ## 安装与本地注册
 
 - 安装根解析顺序：RPC `install_dir`（必须是服务端绝对路径）→ 环境变量 `APP_MARKET_INSTALL_ROOT` → `get_user_workspace_dir()/apps`。最终目录为 `<install_root>/<package_name>`；Windows 下安装路径长度超过 240 字符时预检失败。
-- `app_id = hub-<asset_id 安全化>-<sha256(hub_url, asset_id, owner)[:24]>`；同一 Hub 资产与所有者只允许一份安装。同版本摘要发生变化时可更新。更新前校验当前 Hub 与安装凭据的来源一致。
+- 同一 Hub、资产和所有者最多有一份 Hub 安装。基础 ID 为 `hub-<asset_id 安全化>-<sha256(hub_url, asset_id, owner)[:24]>`。转为本地后可重新下载，基础 ID 已被占用时，新副本在基础 ID 后追加由目标目录派生的后缀。安装任务按基础 ID 合并重复请求。从确定新副本 ID 起，安装任务只阻止该副本的并发转换、删除、启动和编辑，原本地应用仍可操作。安装任务快照的 `app_id` 是基础 ID，实际副本 ID 见 `resolved_app_id`。安装完成后的实际副本 ID 以 `result.app_id` 为准。同版本摘要发生变化时可更新。更新前校验当前 Hub 与安装凭据的来源一致。
+- 安装预检和提交目录前均检查目标冲突。目标必须不存在，且不得与任何已登记的应用工作目录相同或互为祖先，即使已登记目录在磁盘上缺失。冲突返回 `install_path_conflict`。
+- 新副本在项目绑定完成前已登记。`app_market.list` 对该登记返回 `installing: true`。前端隐藏这些卡片并重新查询列表，直到任务结束后该字段恢复为 `false`，届时显示卡片。
 - 安装先下载并解压到暂存目录，再提交目标目录、注册清单并写入安装凭据，提交前的失败回滚本次目录和登记。注册清单不继承旧副本的 `project_id`、项目目录、来源会话和编辑会话绑定；随后市场尽力通过 Core 按当前应用目录创建或复用项目并把归属写回清单；项目解析失败不丢弃已完成的安装，应用保持已安装未绑定，由启动前补齐绑定。暂存目录和新发布目录使用同一随机发布标记。包不得携带这个标记。
 - 市场应用通过 `app_market.convert_to_local` 原地转为本地应用。转换按所有者校验，与安装、更新、删除、启动和打开编辑会话按应用互斥。转换保留原目录、`app_id` 和应用权限，清除 Hub 安装关联。项目目录与当前应用目录一致时，保留项目、来源会话及编辑会话绑定。跨目录绑定一并解除，尝试为应用目录创建或复用独立项目。项目上下文变化时，先停止旧实例，再保存转换后的登记。编辑及再发布使用同一登记，Swarm 停止对该登记提供 Hub 更新和卸载；此时 `app_market.update` 与 `app_market.uninstall` 返回 `app_not_hub_installed`，本地维护走编辑和 `app_market.delete`。对于历史本地登记与安装目录重叠的情况，市场更新和卸载清理仍会保护该目录。
 - 安装和更新在数据根的 `app_market/install_ops/<job_id>.json` 记录事务。只有目录归属、清单和凭据的版本及摘要相符时才确认完成。部分写入回滚，更新回滚同时恢复原目录、原清单和原凭据。恢复失败保留事务记录。无发布归属的旧记录、用户目录和备份保留。
@@ -98,7 +100,7 @@ files:
 ## 生命周期 RPC
 
 - 新增 `app_market.market_list/market_detail/install_dir_default/install/install_status/install_cancel/update/uninstall`；安装与更新共用 `job_id`、`state`（`queued/running/done/failed/cancelled`）与 `phase`（`resolving/downloading/verifying/extracting/committing/registering/done`）。`app_market.pin` 按所有者切换应用的 `pinned` 状态并持久化到清单。
-- 同一应用存在进行中的安装/更新任务时，重复 `install/update` 返回现有 `job_id`；启动返回 `app_operation_conflict`。
+- 同一 Hub 副本存在进行中的安装或更新任务时，重复 `install/update` 返回现有 `job_id`。`install` 按基础 ID 查找安装任务，并按已安装副本的实际 ID 查找更新任务。启动安装或更新中的副本返回 `app_operation_conflict`。
 - 所有写操作按连接所有者校验；任务查询、取消、更新、卸载均拒绝跨所有者访问。提交点之后不再接受安装取消请求。安装任务在后续项目绑定期间被取消时，状态仍为 `done`，结果保留已提交的安装信息。
 - `app_market.list` 为每个应用返回 `work_dir_missing` 和 `pinned`；列表先展示置顶应用，再按 `created_at` 从新到旧排列。目录缺失时前端禁用启动/编辑，并为 Hub 来源提供“重新安装”（删除失效登记后回到市场）。本地应用保留登记，恢复原目录后可继续使用。
 - 更新与启动、编辑入口和卸载按应用互斥。更新只替换程序文件和版本、名称、简介、图标等描述字段，保留 `app_id`、市场登记、`pinned`、创建时间、项目绑定和编辑会话绑定。更新检查应用绑定的全部编辑会话，任一会话忙碌时拒绝替换目录。更新会停止实例并复制 `data/` 和 `.git` 到新目录。原工作树（含未提交编辑）完整保存在安装根的 `.app-archive/`，成功响应返回 `backup_dir`。

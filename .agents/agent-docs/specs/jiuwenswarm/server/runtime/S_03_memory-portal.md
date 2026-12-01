@@ -10,7 +10,7 @@ files: [jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/agents/harness/
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-11-27
+最近一次修订日期：2026-12-01
 
 ## 边界与请求
 
@@ -72,7 +72,9 @@ Portal 独立于 Settings 上下文，首次进入或重连调用 `memory.portal
 JiuwenMate 的记忆菜单复用同一 MemoryPage 和页面开关，不回退到设置页面。
 SDK 不传 `allowed_frame_origins`，HTTP 不要求 `http.portal_frame_origins`；
 嵌入不再需要来源白名单，但仍通过 Memory 签发的链接建立浏览器授权会话。
-保留 iframe sandbox 和 no-referrer。它们不等价于服务端的抗点击劫持保护，授权链接也不得复制分享。
+保留 iframe sandbox 和 no-referrer。仅为 Portal iframe 授予 `clipboard-write`，并在 sandbox 中允许 `allow-downloads`，
+支持复制内容及导出 Markdown/JSON；不授予剪贴板读取、弹窗或顶层导航权限。
+这些设置不等价于服务端的抗点击劫持保护，授权链接也不得复制分享。
 需要限制嵌入来源的 HTTP 部署，应由 Memory 服务端或反向代理配置 CSP `frame-ancestors`，仅允许可信 Swarm 来源；
 Swarm 不重新透传已取消的来源白名单参数，也不承诺替代服务端的嵌入控制。
 HTTP 部署仍由配置文件指定，Swarm 不启动远程服务。
@@ -84,3 +86,20 @@ Portal 的模型配置属于 Memory，Swarm 不另存一套。只读状态、应
 Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integration/test_memory_portal.py、
 前端 tests/memoryPortal.test.mjs。Gateway 复用协议登记与 Web handler 测试夹具。
 设计取舍与边界见 [特性设计](../../../../features/F_20261125_1245_memory-portal-team-migration.md)。
+
+
+## 内置服务的默认模型继承
+
+默认值更新异步排队，不占用 Agent 配置重载的等待链路；同一监听器串行发布，合并尚未执行的连续更新。
+发布成功才缓存同步状态，失败后保留原服务供后续重试。监听器停止后丢弃属于该实例的待处理更新。
+
+个人版内置记忆 HTTP 服务未显式配置模型时，继承 `models.defaults` 中第一条
+`is_default=true` 的配置；没有标记时取第一条。选择名称、地址、凭据与提供方作为一组。
+显式 `sdk.llm`、`sdk.globals.llm_*` 连接配置或 `JIUWEN_MEMORY_*` 连接环境变量优先。
+
+全局模型配置保存后，在 Runtime 的配置重载链路更新运行中的 Memory 默认值，不要求
+重启或先创建会话；会话内选择模型不改变记忆默认值。调用在工作线程执行，保留服务
+生命周期保护，失败只记录异常类型，不阻塞聊天模型配置更新。
+
+Portal 保存的模型覆盖优先于宿主默认值；恢复整组连接后使用最新默认模型。保存覆盖、
+凭据保护及客户端切换由 Memory 负责。独立远端服务仍使用自身的配置，不推送宿主密钥。

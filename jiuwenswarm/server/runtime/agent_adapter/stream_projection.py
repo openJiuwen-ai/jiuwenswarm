@@ -54,10 +54,7 @@ class StreamResponsePipeline:
         self.is_team_mode = is_team_mode
         self.ports = ports
         self.hooks = hooks
-        self.driver = ExecutionDriver(
-            lambda: self.adapter.process_message_stream_impl(self.request, self.inputs),
-            capacity=queue_capacity,
-        )
+        self.driver = ExecutionDriver(self._owned_adapter_stream, capacity=queue_capacity)
         self.stream_queue = self.driver.queue
         self.stream_done = self.driver.done
         from jiuwenswarm.server.runtime.agent_adapter.history_committer import (
@@ -207,12 +204,35 @@ class StreamResponsePipeline:
             self._finalize_team_a2ui_block(payload, decision)
         )
 
+    async def _owned_adapter_stream(self) -> AsyncIterator[Any]:
+        """The adapter's stream; each accepted input is owned before it is queued."""
+
+        async with aclosing(self.adapter.process_message_stream_impl(self.request, self.inputs)) as stream:
+            async for chunk in stream:
+                self.history_committer.own_input(getattr(chunk, "payload", None))
+                yield chunk
+
+    async def _persist_undelivered_inputs(self) -> None:
+        from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+            take_undelivered_input_boundaries,
+        )
+
+        await self.history_committer.persist_undelivered_inputs(
+            take_undelivered_input_boundaries(self.adapter, self.rid)
+        )
+
     async def run(self) -> AsyncIterator[AgentResponseChunk]:
         self.driver.start()
+        application_terminal = None
         try:
             async with aclosing(self._consume()) as stream:
                 async for chunk in stream:
                     self.completion.observe(chunk)
+                    payload = chunk.payload or {}
+                    if (self.cid == "ag-ui" and payload.get("event_type") == "execution.status"
+                            and payload.get("state") != "accepted"):
+                        application_terminal = chunk
+                        continue
                     yield chunk
         finally:
             try:
@@ -253,10 +273,14 @@ class StreamResponsePipeline:
                     task.cancel()
                 if unfinished_a2ui_tasks:
                     await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
-                await self.driver.close()
+                try:
+                    await self.driver.close()
+                finally:
+                    # Once the producer has stopped, nothing more is accepted.
+                    await self._persist_undelivered_inputs()
 
         self.driver.raise_if_cancelled()
-        async with aclosing(self._finish()) as stream:
+        async with aclosing(self._finish(application_terminal)) as stream:
             async for chunk in stream:
                 yield chunk
 
@@ -391,6 +415,11 @@ class StreamResponsePipeline:
     async def _project_chunk(
         self, data: AgentResponseChunk
     ) -> AsyncIterator[AgentResponseChunk]:
+        # The facade owns transport completion, including producer cleanup
+        # and post-processing after a nested stream's terminal marker.
+        data = self.ports.normalize_nested_stream_chunk(data)
+        if data is None:
+            return
         phase_payload = data.payload if isinstance(data.payload, dict) else {}
         phase_event = phase_payload.get("event_type")
         if phase_event == "chat.input_received":
@@ -424,10 +453,6 @@ class StreamResponsePipeline:
                 for key in ("output_phase_id", "output_suppressed")
                 if key in phase_payload
             }
-        if self.projector.suppress_a2ui_stream:
-            data = self.ports.normalize_nested_stream_chunk(data)
-            if data is None:
-                return
         if isinstance(data.payload, dict):
             payload_event_type = data.payload.get("event_type")
             enriched_payload = self.ports.with_web_agent_template_payload(
@@ -645,6 +670,8 @@ class StreamResponsePipeline:
                     for k, v in payload_dict.items()
                     if k not in ("event_type", "content")
                 }
+                if et == "chat.client_tool_request":
+                    extra_fields["tool_call_id"] = extra_fields.pop("request_id", "")
                 if payload_dict.get("output_phase_id"):
                     # The stream clock is milliseconds. History owns its
                     # seconds timestamp and first-delta position below.
@@ -909,6 +936,8 @@ class StreamResponsePipeline:
             extra_fields = {
                 k: v for k, v in data.items() if k not in ("event_type", "content")
             }
+            if et == "chat.client_tool_request":
+                extra_fields["tool_call_id"] = extra_fields.pop("request_id", "")
             if et == EventType.TEAM_MESSAGE.value and "event" in data:
                 event_data = data.get("event", {})
                 if isinstance(event_data, dict):
@@ -981,7 +1010,9 @@ class StreamResponsePipeline:
             is_complete=False,
         )
 
-    async def _finish(self) -> AsyncIterator[AgentResponseChunk]:
+    async def _finish(
+        self, application_terminal: AgentResponseChunk | None = None,
+    ) -> AsyncIterator[AgentResponseChunk]:
         assistant_message = self.projector.assistant_message
         finalized_assistant_message = (
             await self.ports.finalize_assistant_response_if_a2ui(
@@ -1071,6 +1102,9 @@ class StreamResponsePipeline:
             )
 
         await self.completion.wait()
+        if application_terminal is not None:
+            yield application_terminal
+            return
         yield AgentResponseChunk(
             request_id=self.rid,
             channel_id=self.cid,

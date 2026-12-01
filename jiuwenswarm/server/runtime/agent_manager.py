@@ -226,6 +226,7 @@ class AgentManager:
         self._latest_env_overrides: dict[str, Any] = {}
         # reload 串行锁: 防止并发 reload 叠加导致内存爆炸
         self._reload_lock: asyncio.Lock = asyncio.Lock()
+        self._mcp_change_locks: dict[str, asyncio.Lock] = {}
         self._last_reload_fingerprint: str | None = None
         self._latest_effective_config: dict[str, Any] | None = None
         # A cached root may be returned before its first session processor or
@@ -1091,6 +1092,25 @@ class AgentManager:
             return agent
         return None
 
+    @asynccontextmanager
+    async def mcp_change_guard(self, name: str):
+        """Serialize lifecycle changes for one MCP connector."""
+
+        key = str(name or "").strip().casefold()
+        if not key:
+            yield
+            return
+        locks = getattr(self, "_mcp_change_locks", None)
+        if locks is None:
+            locks = {}
+            self._mcp_change_locks = locks
+        lock = locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[key] = lock
+        async with lock:
+            yield
+
     async def apply_mcp_change(
         self, name: str, action: str, *, enabled: bool = True,
         target_channel_id: str | None = None,
@@ -1894,6 +1914,15 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            if not scope_set or "model" in scope_set:
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    managed_memory_http,
+                )
+
+                try:
+                    managed_memory_http.schedule_default_model(effective_config or {})
+                except Exception as exc:
+                    logger.warning("Memory default model update failed (%s)", type(exc).__name__)
             fingerprint = self._reload_fingerprint(
                 effective_config,
                 self._latest_env_overrides,

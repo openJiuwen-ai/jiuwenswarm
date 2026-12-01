@@ -565,7 +565,7 @@ export function ClawHubSearchModal({
                     : "bg-control-emphasis text-control-emphasis-foreground hover:bg-control-emphasis-hover"
                 }`}
               >
-                {loading ? t("common.saving") : "确定"}
+                {loading ? t("common.saving") : t("common.ok")}
               </button>
             </div>
           </div>

@@ -162,6 +162,13 @@ const ROUTES: Record<string, RouteRow> = {
     kind: 'unary',
   },
   'session.switch': { verb: 'POST', path: '/sessions/{session_id}/actions/switch', kind: 'unary' },
+  // 企业 HTTP 传输：缺此行会在客户端直接 METHOD_NOT_FOUND（兜底「请求失败」），
+  // 请求到不了网关；模型下拉可乐观切换，但持久化失败红字一直挂着。
+  'session.selection.set': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/actions/selection',
+    kind: 'unary',
+  },
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },
@@ -305,6 +312,17 @@ const ROUTES: Record<string, RouteRow> = {
   // 统一资产导入导出：包体经 /file-api/assets/upload-temp 上传、
   // /file-api/download 短效链接下载，此处只登记控制面 RPC，
   // 路径与服务端 pod_rest_map 的声明一致。
+  // assets.stage_local 有意不登记，依据链：唯一调用方是上传对话框的桌面
+  // 通道，其前置 desktopReady 要求桌面壳 pywebview 桥（hooks/
+  // useDesktopLocalFilePickerReady → localFilePicker.isDesktopShell），
+  // 纯浏览器部署（含企业版默认 HTTP 传输）不存在该桥，触达不到此 RPC；
+  // 桌面壳页面的传输方式由 app_web._runtime_web_transport 注入，个人版
+  // 默认 websocket。该前提不止是注释断言：features/assetTransfer 的
+  // stageLocalAssetPackage 在发请求前做运行时校验，http 传输直接抛
+  // ASSET_UPLOAD_FAILED 契约码，不会落到路由装配层的晦涩失败。若未来
+  // 出现 WEB_TRANSPORT=http 显式覆盖的桌面形态，须先在服务端
+  // pod_rest_map 声明 REST 路由并过安全评审（HTTP 北向不得获得「按服务端
+  // 任意路径复制 .zip」能力），再移除该校验，只补本映射会 404。
   'assets.export': { verb: 'POST', path: '/assets/export', kind: 'unary' },
   'assets.import': { verb: 'POST', path: '/assets/import', kind: 'unary' },
 };
@@ -766,6 +784,11 @@ export class WebHttpClient {
 
   suspendSessionEvents(sessionId: string): () => void {
     return this.sessionEventGate.suspend(sessionId);
+  }
+
+  /** 丢弃已缓冲的会话事件，不再回放（用于账号切换后清理上一个账号的数据）。 */
+  discardSessionEvents(sessionId: string): void {
+    this.sessionEventGate.discard(sessionId);
   }
 
   disconnect(_reason = 'User disconnect'): Promise<void> {

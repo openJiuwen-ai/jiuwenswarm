@@ -42,19 +42,24 @@ export function mapWebClientState(state: string): WebUIConnectionState {
 }
 
 const PACKAGE_NOTICE_DEDUPE_MS = 1000;
-const recentPackageNotices = new Map<string, number>();
 
-function uniquePackageIds(ids: string[]): string[] {
+function uniquePackageIds(
+  ids: string[],
+  sessionId: string | undefined,
+  recentPackageNotices: Map<string, number>,
+): string[] {
   const now = Date.now();
+  const scopeKey = sessionId ?? null;
   return ids.filter((id) => {
-    const previous = recentPackageNotices.get(id) ?? 0;
-    if (now - previous < PACKAGE_NOTICE_DEDUPE_MS) return false;
-    recentPackageNotices.set(id, now);
+    const key = JSON.stringify([scopeKey, id]);
+    const previous = recentPackageNotices.get(key);
+    if (previous !== undefined && now - previous < PACKAGE_NOTICE_DEDUPE_MS) return false;
+    recentPackageNotices.set(key, now);
     return true;
   });
 }
 
-function prunePackageNotices(): void {
+function prunePackageNotices(recentPackageNotices: Map<string, number>): void {
   while (recentPackageNotices.size > 256) {
     const oldest = recentPackageNotices.keys().next().value;
     if (oldest === undefined) return;
@@ -65,6 +70,7 @@ function prunePackageNotices(): void {
 export function createWebClientTransport(client: WebUIClientLike, capabilities?: ClientCapabilityHost): WebUITransport {
   return {
     subscribe(handlers: WebUITransportHandlers) {
+      const recentPackageNotices = new Map<string, number>();
       const accepted = (payload: unknown) => !capabilities || capabilities.acceptsFrame(payload);
       const offRender = client.on(WEBUI_RENDER_EVENT, (event) => { if (accepted(event.payload)) handlers.onRenderFrame(event.payload); });
       const offClear = client.on(WEBUI_CLEAR_EVENT, (event) => { if (accepted(event.payload)) handlers.onClearFrame(event.payload); });
@@ -78,11 +84,11 @@ export function createWebClientTransport(client: WebUIClientLike, capabilities?:
       const offPackagesChanged = client.on('extensions.v2.installed', (event) => {
         const ids = event.payload.package_ids;
         if (Array.isArray(ids) && ids.length <= 128 && ids.every((id) => typeof id === 'string' && id.length <= 128)) {
-          const sessionId = event.payload.session_id;
-          const unique = uniquePackageIds(ids);
-          prunePackageNotices();
+          const sessionId = typeof event.payload.session_id === 'string' ? event.payload.session_id : undefined;
+          const unique = uniquePackageIds(ids, sessionId, recentPackageNotices);
+          prunePackageNotices(recentPackageNotices);
           if (unique.length > 0) {
-            handlers.onPackagesChanged?.(unique, typeof sessionId === 'string' ? sessionId : undefined);
+            handlers.onPackagesChanged?.(unique, sessionId);
           }
         }
       });

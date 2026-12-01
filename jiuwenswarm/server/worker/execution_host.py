@@ -9,6 +9,7 @@ from typing import Optional
 import asyncio
 import sys
 import time
+from weakref import WeakValueDictionary
 
 from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
@@ -173,6 +174,8 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # 当前 Gateway 连接，用于 send_push 主动推送
         self._current_ws: Any = None
         self._current_send_lock: asyncio.Lock | None = None
+        # A mode.get must wait for earlier mode.set requests, including runtime startup.
+        self._mode_request_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # send_push 无连接告警限流：首条立即告警，之后按窗口汇总
         self._push_no_gateway_suppressed = 0
         self._push_no_gateway_warned_at: float | None = None
@@ -849,11 +852,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             endpoint = get_sandbox_endpoint()
             url = endpoint.get("url") or "http://127.0.0.1:8321"
             sandbox_type = endpoint.get("type") or "jiuwenbox"
-            # yuanrong 不需要本机 jiuwenbox 进程; 仅通过 config 启用 SysOperation。
-            if str(sandbox_type).strip().lower() == "yuanrong":
+            # ADX 不需要本机 jiuwenbox 进程; 仅通过 config 启用 SysOperation。
+            if str(sandbox_type).strip().lower() == "adx-environment":
                 logger.info(
-                    "[AgentWebSocketServer] sandbox.type=yuanrong, skipping "
-                    "jiuwenbox auto-start (YuanRong uses YR_* env + yr.init)"
+                    "[AgentWebSocketServer] sandbox.type=adx-environment, skipping "
+                    "jiuwenbox auto-start (tool lifecycle is managed through ADX)"
                 )
                 return
             raw_policy = endpoint.get("policy_file") or ""

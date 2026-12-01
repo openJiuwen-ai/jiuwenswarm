@@ -244,7 +244,7 @@ def _person_drove_turn(request: AgentRequest, *, is_team_mode: bool) -> bool:
     Background recommendation, team members, Heartbeat, cron and another Session's Agent start
     turns the person did not ask for (topic spec D4).
     """
-    if is_team_mode or _session_message_owns_completion(request):
+    if request.channel_id == "ag-ui" or is_team_mode or _session_message_owns_completion(request):
         return False
     if is_interrupt_resume_payload(request.params):
         return True
@@ -1172,11 +1172,12 @@ def _normalize_nested_stream_chunk(
     payload = chunk.payload
     if payload is None:
         return None
-    if isinstance(payload, dict):
-        is_complete = payload.get("is_complete") is True
-        has_event_type = bool(payload.get("event_type"))
-        if is_complete and not has_event_type:
-            return None
+    if (
+        isinstance(payload, dict)
+        and payload.get("is_complete") is True
+        and set(payload) == {"is_complete"}
+    ):
+        return None
     return replace(chunk, is_complete=False)
 
 
@@ -1469,6 +1470,15 @@ def build_user_prompt(content: str | dict, files: dict, channel: str, language: 
         metadata=metadata,
         origin_kind=origin_kind,
     ).render()
+
+
+def _validate_application_channel(request: AgentRequest) -> None:
+    from jiuwenswarm.runtime.client_tools import validate_application_request
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    if request.session_id:
+        metadata = get_session_metadata(request.session_id, enable_writeback=False)
+        validate_application_request(request, metadata)
 
 
 class JiuWenSwarm:
@@ -2028,7 +2038,7 @@ class JiuWenSwarm:
         }
         if _request_debug:
             inputs["_request_debug"] = True
-        skip_a2ui = bool(
+        skip_a2ui = request_channel == "ag-ui" or bool(
             request.metadata and request.metadata.get("skip_a2ui") is True
         )
         if skip_a2ui:
@@ -2204,60 +2214,14 @@ class JiuWenSwarm:
             return interactive_input
 
         if source == "ask_user_interrupt":
-            if not interrupt_id:
-                from jiuwenswarm.agents.harness.common.rails.ask_user_contract import build_ask_user_interactive_input
+            from jiuwenswarm.agents.harness.common.rails.ask_user_contract import (
+                build_ask_user_answers_dict,
+                build_ask_user_interactive_input,
+            )
 
+            if not interrupt_id:
                 return build_ask_user_interactive_input(request_id, answers)
-            answers_dict = {}
-            free_text_answer: str | None = None
-            for answer in answers:
-                if isinstance(answer, dict):
-                    question_text = str(answer.get("question", "") or "").strip()
-                    selected_options = answer.get("selected_options", [])
-                    custom_input = str(answer.get("custom_input", "") or "").strip()
-                    if selected_options and isinstance(selected_options, list):
-                        # Normalize each option to a stripped string, drop empties.
-                        cleaned_options = [
-                            str(raw_option or "").strip()
-                            for raw_option in selected_options
-                            if str(raw_option or "").strip()
-                        ]
-                        if custom_input:
-                            # "Other" is only a UI placeholder. Preserve normal
-                            # multi-select choices and append the user's text.
-                            normal_options = [
-                                option for option in cleaned_options if option != "Other"
-                            ]
-                            if normal_options:
-                                answer_value: Any = [*normal_options, custom_input]
-                            else:
-                                answer_value = custom_input
-                        elif len(cleaned_options) == 1:
-                            # Bare "Other" without custom text is incomplete (#2330).
-                            sole = cleaned_options[0]
-                            answer_value = "" if sole == "Other" else sole
-                        elif cleaned_options:
-                            # Multi-select: preserve real choices; drop placeholder-only Other.
-                            normal_options = [
-                                option for option in cleaned_options if option != "Other"
-                            ]
-                            answer_value = normal_options if normal_options else ""
-                        else:
-                            answer_value = ""
-                    elif custom_input:
-                        answer_value = custom_input
-                    else:
-                        answer_value = ""
-                    if question_text and answer_value:
-                        answers_dict[question_text] = answer_value
-                    elif answer_value:
-                        free_text_answer = (
-                            answer_value
-                            if isinstance(answer_value, str)
-                            else ", ".join(answer_value)
-                        )
-            if not answers_dict and free_text_answer:
-                answers_dict["__free_text__"] = free_text_answer
+            answers_dict = build_ask_user_answers_dict(answers)
             address({"answers": answers_dict})
             logger.info(
                 "[JiuWenSwarm] AskUserRail InteractiveInput.update: request_id=%s "
@@ -2482,7 +2446,11 @@ class JiuWenSwarm:
         )
 
     async def _handle_assets_package_request(self, request: AgentRequest) -> AgentResponse | None:
-        if request.req_method not in (ReqMethod.ASSETS_EXPORT, ReqMethod.ASSETS_IMPORT):
+        if request.req_method not in (
+            ReqMethod.ASSETS_EXPORT,
+            ReqMethod.ASSETS_IMPORT,
+            ReqMethod.ASSETS_STAGE_LOCAL,
+        ):
             return None
         return await self._get_management_requests().handle_assets_package_request(request)
 
@@ -2938,6 +2906,16 @@ class JiuWenSwarm:
 
         支持多 session 并发执行，同 session 内任务按先进后出顺序执行.
         """
+        _validate_application_channel(request)
+        if request.channel_id == "ag-ui" and request.req_method == ReqMethod.CHAT_SEND:
+            payload = {}
+            async with aclosing(self._process_message_stream(request)) as stream:
+                async for chunk in stream:
+                    payload = chunk.payload or payload
+            return AgentResponse(
+                request_id=request.request_id, channel_id=request.channel_id,
+                ok=payload.get("state") in {"completed", "waiting_client_tools"}, payload=payload,
+            )
         if request.req_method == ReqMethod.CHAT_CANCEL:
             return await self._process_interrupt(request)
 
@@ -3478,6 +3456,7 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Dispatch execution through request-owned projection/history services."""
+        _validate_application_channel(request)
         from jiuwenswarm.server.runtime.agent_adapter.stream_execution import (
             StreamExecutionPorts, StreamExecutionService,
         )
@@ -3778,7 +3757,7 @@ class JiuWenSwarm:
         Returns:
             包含压缩结果的字典:
             - result: "busy" | "compressed" | "noop"
-            - stats: 压缩统计信息（仅当 result == "compressed" 时）
+            - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         adapter = self._adapter
         if adapter is None:
@@ -4041,6 +4020,7 @@ class JiuWenSwarm:
         self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """Delegate continuation execution and persistence to its owned service."""
+        _validate_application_channel(request)
         from jiuwenswarm.server.runtime.agent_adapter.control_input_execution import (
             ControlInputExecutionService, ControlInputPorts,
         )

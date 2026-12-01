@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
-import { requestSettingsModule } from '../../features/settings/settingsNavigation';
+import { isEnterprise } from '../../edition';
 import { requestLogin } from '../../stores/authStore';
 import { useFreeModelsCampaign } from '../../features/free-models/campaign';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -169,7 +169,9 @@ export default function ModelPicker({
       alwaysShow: false,
     },
   ];
-  const showFreeModelsCta = !excludeFreeModels && campaign.state !== 'off' && freeModels.length === 0;
+  // 企业版隐藏「获取限时免费模型」；个人版仅在活动 active 时展示。
+  const showFreeModelsCta =
+    !isEnterprise() && !excludeFreeModels && campaign.state === 'active' && freeModels.length === 0;
 
   useEffect(() => {
     if (disabled) {
@@ -313,8 +315,7 @@ export default function ModelPicker({
                 data-testid={`${testIdPrefix}-free-cta`}
                 onClick={() => {
                   setOpen(false);
-                  if (campaign.state === 'active') requestLogin();
-                  else requestSettingsModule('models');
+                  requestLogin();
                 }}
               >
                 <span className="model-select__free-cta-main">

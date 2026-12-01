@@ -909,6 +909,7 @@ export function nodeRuntimeLabel(kind: NodeRuntimeKind): string {
 export interface NodeScoreLine {
   value: string;
   label: string;
+  labelKey?: string;
 }
 
 export function nodeScoreLines(
@@ -918,23 +919,54 @@ export function nodeScoreLines(
 ): NodeScoreLine[] {
   const lines: NodeScoreLine[] = [];
   const score = scoreForNode(node);
-  if (score != null) lines.push({ value: formatArtifactScore(score, artifactType, scenario), label: '分数' });
+  if (score != null)
+    lines.push({
+      value: formatArtifactScore(score, artifactType, scenario),
+      label: '分数',
+      labelKey: 'rsi.detail.score',
+    });
   if (scenario === 'HARNESS') return lines;
   const extra = node.extra;
   if (extra && typeof extra === 'object') {
     const potential = extra['potential_score'];
     if (typeof potential === 'number')
-      lines.push({ value: formatArtifactScore(potential, artifactType), label: '潜力分' });
+      lines.push({
+        value: formatArtifactScore(potential, artifactType),
+        label: '潜力分',
+        labelKey: 'rsi.detail.scoreLabel.potential',
+      });
     const other = extra['other_score'];
-    if (typeof other === 'number') lines.push({ value: formatArtifactScore(other, artifactType), label: '其他分' });
+    if (typeof other === 'number')
+      lines.push({
+        value: formatArtifactScore(other, artifactType),
+        label: '其他分',
+        labelKey: 'rsi.detail.scoreLabel.other',
+      });
     for (const [k, v] of Object.entries(extra)) {
       if (k === 'potential_score' || k === 'other_score') continue;
       if (k.endsWith('_score') && typeof v === 'number') {
-        lines.push({ value: formatArtifactScore(v, artifactType), label: scoreLabel(k.replace(/_score$/, '')) });
+        const metric = k.replace(/_score$/, '');
+        lines.push({
+          value: formatArtifactScore(v, artifactType),
+          label: scoreLabel(metric),
+          labelKey: scoreLabelKey(metric),
+        });
       }
     }
   }
   return lines;
+}
+
+function scoreLabelKey(value: string): string | undefined {
+  const keys: Record<string, string> = {
+    overall: 'rsi.detail.scoreLabel.overall',
+    quality: 'rsi.detail.scoreLabel.quality',
+    correctness: 'rsi.detail.scoreLabel.correctness',
+    gate: 'rsi.detail.scoreLabel.gate',
+    reward: 'rsi.detail.scoreLabel.reward',
+    rollout: 'rsi.detail.scoreLabel.rollout',
+  };
+  return keys[value.toLowerCase()];
 }
 
 function scoreLabel(value: string): string {

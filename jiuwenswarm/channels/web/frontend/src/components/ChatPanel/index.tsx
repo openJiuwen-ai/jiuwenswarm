@@ -30,7 +30,14 @@ import {
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { isEnterprise } from '../../edition';
-import { useChatStore, useHarnessStore, useSessionStore, useTodoStore, useWorkspaceStore } from '../../stores';
+import {
+  useChatStore,
+  useHarnessStore,
+  useSessionStore,
+  useTeamSelectorStore,
+  useTodoStore,
+  useWorkspaceStore,
+} from '../../stores';
 import {
   AgentMode,
   MediaItem,
@@ -46,6 +53,14 @@ import type { HumanShareCommand } from '../../stores/sessionStore';
 import type { AgentGroupIdentity } from '../../features/agentManagement';
 import { useAgentGroupVisualIdentity } from '../../features/agentManagement/useAgentGroupAvatars';
 import { MessageList } from './MessageList';
+import {
+  acquireSessionViewportToken,
+  getSessionScrollRestore,
+  isScrollAtBottom,
+  releaseSessionViewportToken,
+  saveSessionScrollTop,
+  type SessionViewportToken,
+} from '../../features/chatTimeline/sessionViewportCache';
 import { ContextCompressionLines } from './MessageItem';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
@@ -94,6 +109,7 @@ import {
 } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady, useWelcomeBubblePosition } from '../../hooks';
 import { flushApplicationConversationHistory } from '../../applicationPlugins/ApplicationPluginOutlet';
+import { beginPromptSubmit, endPromptSubmit, queueDrainsInMode } from '../../features/sessionMode/modeSwitchGate';
 import { toast } from '../ui/Toast/toastStore';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
@@ -168,7 +184,8 @@ interface ChatPanelProps {
   onDiscardMedia?: (sessionId: string, path: string) => Promise<unknown>;
   onInterrupt: (newInput?: string) => void;
   onCancel: () => void;
-  onSwitchMode: (mode: AgentMode) => void;
+  /** Resolves true only when the current Session itself switched to `mode`. */
+  onSwitchMode: (mode: AgentMode) => Promise<boolean>;
   isProcessing: boolean;
   isConnected: boolean;
   onUserAnswer: (
@@ -192,6 +209,7 @@ interface ChatPanelProps {
   isHistoryRestoring?: boolean;
   /** Show an already-created empty conversation with the regular bottom composer. */
   conversationCreated?: boolean;
+  startingFirstConversation?: boolean;
   npcSession?: boolean;
   headerActions?: React.ReactNode;
   /** 右侧面板展开状态：展开时隐藏对话框上方的活跃成员，null 表示面板隐藏 */
@@ -439,7 +457,7 @@ function ActiveTeamGroupEntry({
   );
 }
 
-/** 单 Agent 模式的消息队列卡片，展示在输入框上方 */
+/** 单 Agent 与 Team 模式的消息队列卡片，展示在输入框上方 */
 export function AgentActivityCard({
   isProcessing: _isProcessing,
   onSendTask,
@@ -467,7 +485,9 @@ export function AgentActivityCard({
   const setInputValue = useChatStore((s) => s.setInputValue);
 
   const isAgentMode = mode === 'agent';
-  const visibleTaskQueue = isAgentMode ? taskQueue : [];
+  // Team mode also shows the queue: prompts wait there for a pending mode switch,
+  // and items queued in Agent mode stay visible after switching.
+  const visibleTaskQueue = queueDrainsInMode(mode) ? taskQueue : [];
 
   // 有等待任务时自动展开
   useEffect(() => {
@@ -545,6 +565,8 @@ export function AgentActivityCard({
     e.stopPropagation();
     const sid = useChatStore.getState().activeSessionId;
     if (!sid) return;
+    // Steering waits for a pending mode switch like every other queued prompt.
+    if (useChatStore.getState().getRuntime(sid)?.modeSwitchPending) return;
     onSendTask?.(content, mediaItems, { queuedTaskId: taskId });
   };
 
@@ -780,15 +802,18 @@ export function AgentActivityCard({
                   )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    className="chat-input-task-action chat-input-task-action--send"
-                    data-testid="chat-panel-task-queue-item-send"
-                    title={t('chat.sendTask')}
-                    onClick={(e) => handleSendTask(e, task.id, task.content, task.mediaItems)}
-                  >
-                    <img src={loadSendIcon} alt="" className="w-3.5 h-3.5" />
-                  </button>
+                  {/* Steering a queued prompt into the running turn is an Agent-mode feature. */}
+                  {isAgentMode && (
+                    <button
+                      type="button"
+                      className="chat-input-task-action chat-input-task-action--send"
+                      data-testid="chat-panel-task-queue-item-send"
+                      title={t('chat.sendTask')}
+                      onClick={(e) => handleSendTask(e, task.id, task.content, task.mediaItems)}
+                    >
+                      <img src={loadSendIcon} alt="" className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="chat-input-task-action chat-input-task-action--edit"
@@ -1132,13 +1157,8 @@ function HumanShareCard({ commands, onShare }: { commands: HumanShareCommand[]; 
 
 // The dismissal notice stays long enough to use its buttons, fades out over its last second
 // (ChatPanel.css) and then leaves the page.
-const SCROLL_BOTTOM_THRESHOLD_PX = 40;
 const LOAD_OLDER_THRESHOLD_PX = 8;
 const VISIBILITY_RESTORE_SCROLL_SUPPRESS_MS = 300;
-
-function isScrollAtBottom(el: HTMLDivElement): boolean {
-  return el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_BOTTOM_THRESHOLD_PX;
-}
 
 function scrollToBottom(el: HTMLDivElement): void {
   el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -1181,6 +1201,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   historyPager = null,
   isHistoryRestoring = false,
   conversationCreated = false,
+  startingFirstConversation = false,
   npcSession = false,
   headerActions,
   teamAreaExpanded = false,
@@ -1249,6 +1270,28 @@ export const ChatPanel = React.memo(function ChatPanel({
   useEffect(() => {
     setAgentGroupDeletedNoticeOpen(agentGroupUnavailable);
   }, [agentGroupUnavailable, activeSessionId]);
+  // Reinstalling the AgentGroup must re-enable the conversations the uninstall
+  // blocked. The chat.error handler only latches the flag; the install happens
+  // on the management page, so it announces availability through this event.
+  useEffect(() => {
+    const onAvailabilityChanged = (event: Event) => {
+      const changedId = (event as CustomEvent<{ id?: unknown }>).detail?.id;
+      const changed = typeof changedId === 'string' ? changedId.trim() : '';
+      if (!changed) return;
+      const chatStore = useChatStore.getState();
+      if (activeSessionId && (!boundGroupId || boundGroupId === changed)) {
+        chatStore.setAgentGroupUnavailable(activeSessionId, false);
+        void useTeamSelectorStore.getState().fetchTeams(activeSessionId);
+      }
+      for (const [sessionId, runtime] of Object.entries(useSessionStore.getState().runtimes)) {
+        if (runtime?.agentGroupBinding === changed) {
+          chatStore.setAgentGroupUnavailable(sessionId, false);
+        }
+      }
+    };
+    window.addEventListener('agent-group-availability-changed', onAvailabilityChanged);
+    return () => window.removeEventListener('agent-group-availability-changed', onAvailabilityChanged);
+  }, [activeSessionId, boundGroupId]);
   const hasHarnessProgress = useHarnessStore(
     (s) => mode === 'auto_harness' && (s.runtimes[activeSessionId ?? '']?.stageResults.length ?? 0) > 0,
   );
@@ -1566,17 +1609,14 @@ export const ChatPanel = React.memo(function ChatPanel({
 
   // 跟踪用户是否正在查看历史消息（不在底部）
   const userScrolledUpRef = useRef(false);
-  // 跟踪上一个 sessionId，切换 session 时需要恢复或重置滚动状态
-  const lastSessionIdRef = useRef<string>(activeSessionId ?? '');
-  // 记忆每个访问过的 session 的滚动位置
-  const sessionScrollTopMapRef = useRef<Map<string, number>>(new Map());
+  // Track the previous session only after the viewport has been initialized.
+  const lastSessionIdRef = useRef<string | null>(null);
+  const sessionViewportTokenRef = useRef<SessionViewportToken | null>(null);
   // 记录 tab 从隐藏恢复为可见的时间，用于抑制恢复后的自动滚底
   const visibilityRestoredAtRef = useRef<number>(0);
 
-  const rememberSessionScrollTop = useCallback((sessionId: string, el: HTMLDivElement) => {
-    if (sessionId) {
-      sessionScrollTopMapRef.current.set(sessionId, el.scrollTop);
-    }
+  const rememberSessionScrollTop = useCallback((token: SessionViewportToken | null, el: HTMLDivElement) => {
+    saveSessionScrollTop(token, el.scrollTop, isScrollAtBottom(el));
   }, []);
 
   const updateHistoryLayoutSnapshot = useCallback(
@@ -1591,14 +1631,16 @@ export const ChatPanel = React.memo(function ChatPanel({
   );
 
   const restoreSessionScrollTop = useCallback(
-    (sessionId: string, el: HTMLDivElement): boolean => {
-      const savedScrollTop = sessionScrollTopMapRef.current.get(sessionId);
-      if (savedScrollTop === undefined) {
+    (sessionId: string, el: HTMLDivElement, preferTimelineAnchor = false): boolean => {
+      const savedViewport = getSessionScrollRestore(sessionId, el.scrollHeight, el.clientHeight);
+      if (savedViewport === undefined) {
         return false;
       }
 
-      el.scrollTop = savedScrollTop;
-      const atBottom = isScrollAtBottom(el);
+      const deferToTimelineAnchor =
+        preferTimelineAnchor && savedViewport.hasTimelineAnchor && !savedViewport.wasAtBottom;
+      if (!deferToTimelineAnchor) el.scrollTop = savedViewport.scrollTop;
+      const atBottom = savedViewport.wasAtBottom || (!deferToTimelineAnchor && isScrollAtBottom(el));
       userScrolledUpRef.current = !atBottom;
       stickToBottomUntilStableRef.current = atBottom;
       updateHistoryLayoutSnapshot(sessionId, el);
@@ -1606,6 +1648,16 @@ export const ChatPanel = React.memo(function ChatPanel({
     },
     [updateHistoryLayoutSnapshot],
   );
+
+  useLayoutEffect(() => {
+    const token = acquireSessionViewportToken(activeSessionId ?? '');
+    sessionViewportTokenRef.current = token;
+    return () => {
+      // The timeline saves the old viewport before this shared DOM is replaced.
+      releaseSessionViewportToken(token);
+      if (sessionViewportTokenRef.current === token) sessionViewportTokenRef.current = null;
+    };
+  }, [activeSessionId]);
 
   // 检测用户滚动位置
   const handleScroll = useCallback(() => {
@@ -1619,7 +1671,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     }
 
     const currentSessionId = activeSessionId ?? '';
-    rememberSessionScrollTop(currentSessionId, el);
+    rememberSessionScrollTop(sessionViewportTokenRef.current, el);
     updateHistoryLayoutSnapshot(currentSessionId, el);
 
     // 当滚动到顶部且有更多历史消息时，加载更多
@@ -1690,7 +1742,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       const currentSessionId = activeSessionId ?? '';
       if (document.hidden) {
         if (el) {
-          rememberSessionScrollTop(currentSessionId, el);
+          rememberSessionScrollTop(sessionViewportTokenRef.current, el);
         }
       } else {
         visibilityRestoredAtRef.current = Date.now();
@@ -1757,7 +1809,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     // 切换 session 时恢复记忆位置；第一次访问则默认滚到底部
     if (lastSessionIdRef.current !== currentSessionId) {
       // 位置已经在 handleScroll / render 阶段记录，这里只恢复目标 session 的位置
-      const restoredScrollTop = restoreSessionScrollTop(currentSessionId, el);
+      const restoredScrollTop = restoreSessionScrollTop(currentSessionId, el, true);
       if (!restoredScrollTop) {
         // 第一次访问该 session，从底部开始
         userScrolledUpRef.current = false;
@@ -2040,16 +2092,26 @@ export const ChatPanel = React.memo(function ChatPanel({
       const queued = options && 'queuedTaskId' in options;
       // Capture submission provenance before awaiting the history flush.
       const nextInput = queued ? null : takeNextInputSubmission(content);
+      // From here the prompt counts as sent: a mode switch must not overtake it
+      // while the flush below is awaited. The send path sets the processing
+      // flag synchronously, which takes over once the marker ends.
+      const submittingSessionId = activeSessionId;
+      beginPromptSubmit(submittingSessionId);
       try {
         if (activeSessionId) await flushApplicationConversationHistory(activeSessionId);
       } catch (error) {
+        endPromptSubmit(submittingSessionId);
         nextInput?.settle(false);
         toast.open({ content: error instanceof Error ? error.message : t('network.requestFailed'), variant: 'error' });
         return;
       }
       if (queued || !nextInput) {
         setIsSending(true);
-        onSendMessage(content, mediaItems, options);
+        try {
+          onSendMessage(content, mediaItems, options);
+        } finally {
+          endPromptSubmit(submittingSessionId);
+        }
         return;
       }
       const slate = visibleTopicSlateRef.current;
@@ -2059,7 +2121,13 @@ export const ChatPanel = React.memo(function ChatPanel({
           ? ensureTopicStarterExposureAcknowledged(slate).then(() => sendTopicStarterEvent(buildDirectInputEvent(slate)))
           : Promise.resolve();
       setIsSending(true);
-      const sent = Promise.resolve(onSendMessage(content, mediaItems, nextInput.provenance)).then(
+      let sending: ReturnType<typeof onSendMessage>;
+      try {
+        sending = onSendMessage(content, mediaItems, nextInput.provenance);
+      } finally {
+        endPromptSubmit(submittingSessionId);
+      }
+      const sent = Promise.resolve(sending).then(
         sessionId => nextInput.settle(Boolean(sessionId)),
         error => {
           nextInput.settle(false);
@@ -2607,6 +2675,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onCancel={onCancel}
                   onSwitchMode={onSwitchMode}
                   isProcessing={isProcessing}
+                  startingFirstConversation={startingFirstConversation}
                   autoFocusKey={autoFocusKey}
                   onNavigateToSkills={onNavigateToSkills}
                   onNavigateToAgents={onNavigateToAgents}
@@ -2730,6 +2799,7 @@ export const ChatPanel = React.memo(function ChatPanel({
             onCancel={onCancel}
             onSwitchMode={onSwitchMode}
             isProcessing={isProcessing}
+            startingFirstConversation={startingFirstConversation}
             autoFocusKey={autoFocusKey}
             onNavigateToSkills={onNavigateToSkills}
             onNavigateToAgents={onNavigateToAgents}

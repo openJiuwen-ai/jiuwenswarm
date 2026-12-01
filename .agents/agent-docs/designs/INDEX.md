@@ -339,3 +339,6 @@ generated: true
 <a id="module-server-runtime-session"></a>
 
 ## server/runtime/session
+## ⚠ 无法解析（已跳过，请运行 validate 修复）
+
+- `active/D-20261116-1201-colleague-swarmchat-membership/design.md` — 文件夹缺少 design.md

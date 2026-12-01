@@ -1,2 +1,3 @@
 /* global wpsShell */
-wpsShell({ documents: 'Workbooks', active: 'ActiveWorkbook', page: 'taskpane.wps-spreadsheet.html', noun: '工作簿' });
+wpsShell({ documents: 'Workbooks', active: 'ActiveWorkbook', activated: ['WindowActivate'],
+  page: 'taskpane.wps-spreadsheet.html', noun: '工作簿' });
