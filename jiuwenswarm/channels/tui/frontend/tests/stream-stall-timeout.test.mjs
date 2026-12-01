@@ -218,6 +218,79 @@ async function test9_snapshotExposesHardStalled() {
   console.log("  ✓ test9_snapshotExposesHardStalled: 快照暴露硬降级状态且不影响 isProcessing");
 }
 
+// ── SF-11303-01 回归：断-连抖动下硬超时仍走表 ──
+async function test10_reconnectFlappingDoesNotResetHardTimeout() {
+  const state = setupActiveStream();
+  const before = Date.now();
+  state.lastRealStreamEventAt = before;
+
+  // 模拟 5 轮快速断-连抖动：reconnecting → connected（每轮间隔 200ms）
+  for (let i = 0; i < 5; i++) {
+    state.handleConnectionStatusChanged("reconnecting"); // pause：保留真实时间戳
+    state.handleConnectionStatusChanged("connected"); // liveness：只续期 watchdog
+    await new Promise((r) => setTimeout(r, 200));
+  }
+
+  const afterFlap = state.lastRealStreamEventAt;
+  assert.equal(
+    afterFlap,
+    before,
+    "断-连抖动不应刷新 lastRealStreamEventAt（否则硬超时被无限重置，SF-11303-01）",
+  );
+
+  // 抖动 5×200ms=1s 后，真实时间戳仍走表：回拨 11min 即触发硬降级
+  state.lastRealStreamEventAt = Date.now() - 11 * 60_000;
+  await state.handleStreamStallNotice();
+  assert.equal(state.streamHardStalled, true, "抖动后硬超时仍应正常触发硬降级");
+
+  console.log("  ✓ test10_reconnectFlappingDoesNotResetHardTimeout: 断-连抖动 5 轮不重置硬超时");
+}
+
+async function test11_livenessInitializesNullBaseline() {
+  const state = setupActiveStream();
+  // TUI 启动即进入 Responding、尚未收到任何帧：lastRealStreamEventAt 为 null
+  state.lastRealStreamEventAt = null;
+  state.handleConnectionStatusChanged("connected");
+  assert.ok(
+    state.lastRealStreamEventAt !== null,
+    "liveness 应在 null 时初始化基点（从现在起算），避免 null 永不触发硬超时",
+  );
+  const initializedAt = state.lastRealStreamEventAt;
+  // 基点初始化后重连不再移动它
+  state.handleConnectionStatusChanged("reconnecting");
+  state.handleConnectionStatusChanged("connected");
+  assert.equal(
+    state.lastRealStreamEventAt,
+    initializedAt,
+    "基点初始化后重连不应再刷新 lastRealStreamEventAt",
+  );
+
+  console.log("  ✓ test11_livenessInitializesNullBaseline: null 基点初始化一次，重连不再移动");
+}
+
+async function test12_reconnectDoesNotClearHardStall() {
+  const state = setupActiveStream();
+  // 已硬降级后连接抖动重连：重连不是恢复证据，降级保持直到真实帧到达
+  state.lastRealStreamEventAt = Date.now() - 11 * 60_000;
+  await state.handleStreamStallNotice();
+  assert.equal(state.streamHardStalled, true, "前置：已硬降级");
+
+  state.handleConnectionStatusChanged("reconnecting");
+  state.handleConnectionStatusChanged("connected");
+  assert.equal(
+    state.streamHardStalled,
+    true,
+    "重连不应清除 streamHardStalled（无真实帧不算恢复）",
+  );
+  assert.equal(state.streamingState, StreamingState.Responding, "状态保持 Responding");
+
+  // 真实帧到达后才解除
+  state.noteStreamActivity();
+  assert.equal(state.streamHardStalled, false, "真实帧到达后降级解除");
+
+  console.log("  ✓ test12_reconnectDoesNotClearHardStall: 重连不清除降级，真实帧到达才解除");
+}
+
 // ═══════════════════════════════════════════════════════
 // 运行
 // ═══════════════════════════════════════════════════════
@@ -232,6 +305,9 @@ const tests = [
   test7_nonProgressFrameDoesNotUpdate,
   test8_hardStallRecoveryOnRealEvent,
   test9_snapshotExposesHardStalled,
+  test10_reconnectFlappingDoesNotResetHardTimeout,
+  test11_livenessInitializesNullBaseline,
+  test12_reconnectDoesNotClearHardStall,
 ];
 
 let passed = 0;

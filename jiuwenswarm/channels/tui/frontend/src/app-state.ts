@@ -914,7 +914,7 @@ export class CliPiAppState {
   private handleStreamingStateChanged(wasActiveResponseStream: boolean): void {
     const isActiveResponseStream = this.hasActiveResponseStream();
     if (isActiveResponseStream && !wasActiveResponseStream) {
-      this.noteStreamActivity();
+      this.noteStreamLiveness();
       return;
     }
     if (!isActiveResponseStream) {
@@ -938,6 +938,11 @@ export class CliPiAppState {
     }
   }
 
+  /**
+   * 真实事件帧到达（handleFrame → progress 帧）。这是硬超时计时器
+   * （lastRealStreamEventAt）的唯一刷新入口，重连/状态迁移一律不得调用
+   * （否则断-连抖动会无限重置硬超时，SF-11303-01）。
+   */
   private noteStreamActivity(): void {
     if (!this.hasActiveResponseStream()) {
       return;
@@ -950,6 +955,26 @@ export class CliPiAppState {
       this.streamHardStalled = false;
     }
     this.streamStalled = false;
+    this.scheduleStreamStallWatchdog();
+  }
+
+  /**
+   * 连接/状态活动（非真实帧）：Responding 进入、重连成功等。
+   * 只续期 watchdog 计时，绝不刷新 lastRealStreamEventAt——重连成功不代表
+   * 后端会恢复吐帧，硬超时计时必须持续走表。lastRealStreamEventAt 为 null
+   * （如 TUI 启动即进入 Responding、尚未收到任何帧）时仅初始化基点，
+   * 让硬超时从现在起算，避免 null 永不触发。
+   * 不清除 streamHardStalled：若上一流已硬降级，重连本身不构成恢复证据，
+   * 动画保持停止直到真实帧到达。
+   */
+  private noteStreamLiveness(): void {
+    if (!this.hasActiveResponseStream()) {
+      return;
+    }
+    if (this.lastRealStreamEventAt === null) {
+      this.lastRealStreamEventAt = Date.now();
+    }
+    this.lastStreamActivityAt = Date.now();
     this.scheduleStreamStallWatchdog();
   }
 
@@ -978,6 +1003,16 @@ export class CliPiAppState {
     this.lastRealStreamEventAt = null;
     this.streamStalled = false;
     this.streamHardStalled = false;
+  }
+
+  /**
+   * 暂停 watchdog（重连中）：停定时器但保留 lastRealStreamEventAt 与
+   * streamHardStalled。快速断-连抖动下若在 reconnecting 时清掉真实时间戳，
+   * connected 后又重新初始化，硬超时会被无限重置永不触发（SF-11303-01）。
+   */
+  private pauseStreamStallWatchdog(): void {
+    this.clearStreamStallTimers();
+    this.lastStreamActivityAt = null;
   }
 
   private async handleStreamStallNotice(): Promise<void> {
@@ -1029,7 +1064,8 @@ export class CliPiAppState {
 
   private handleConnectionStatusChanged(status: ConnectionStatus): void {
     if (status === "reconnecting") {
-      this.clearStreamStallWatchdog();
+      // 暂停而非清空：保留真实帧时间戳与降级标志，重连成功后硬超时继续走表。
+      this.pauseStreamStallWatchdog();
       this.startActiveTurnReconnectWatchdog();
       return;
     }
@@ -1048,7 +1084,8 @@ export class CliPiAppState {
         );
       }
       if (this.streamingState === StreamingState.Responding) {
-        this.noteStreamActivity();
+        // 重连成功 ≠ 后端恢复吐帧：只续期 watchdog，不刷新真实帧时间戳（SF-11303-01）。
+        this.noteStreamLiveness();
       }
       return;
     }
