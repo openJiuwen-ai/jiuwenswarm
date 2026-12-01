@@ -143,8 +143,70 @@ async function scenario_hardStallE2E() {
   console.log("  ✓ E2E 全链路: 动画启动 → 硬降级停止 → 真实帧恢复 → 状态栏 waiting for data");
 }
 
-const tests = [scenario_hardStallE2E];
-const names = ["scenario_hardStallE2E"];
+// ── CR-11303-02 回归：硬降级后有 running 工具，动画仍必须停 ──
+// 旧行为：hasRunningTools 豁免使 shouldAnimate=true，工具 running 时硬降级失效
+// （服务重启 mid-tool 下 tool.done 帧停止到达，正是"流已死"的常见形态）。
+async function scenario_runningToolDoesNotExemptHardStall() {
+  const mockWs = makeMockWsClient();
+  const state = new CliPiAppState(mockWs, "e2e-session-tool");
+  createdStates.push(state);
+  state.connectionStatus = "connected";
+
+  const tui = makeMockTui();
+  const commands = new CommandService();
+  new AppScreen(tui, state, commands, () => {}); // eslint-disable-line no-new
+
+  // 进入活跃流 + 注入一个 running 工具（绕过私有方法，直接填 Map + 顺序数组，
+  // 快照经 toolExecutionOrder 映射暴露，AppScreen 据此算 hasRunningTools）
+  state.setStreamingStateInternal(StreamingState.Responding);
+  state.noteStreamActivity();
+  const ts = new Date().toISOString();
+  state.toolExecutions.set("call-running-1", {
+    toolCallId: "call-running-1",
+    sessionId: "e2e-session-tool",
+    tool: { callId: "call-running-1", name: "bash", status: "running" },
+    startedAt: ts,
+    updatedAt: ts,
+    timeoutAt: ts,
+  });
+  state.toolExecutionOrder.push("call-running-1");
+  state.emitChange();
+  assert.ok(
+    state.getSnapshot().toolExecutions.some((ex) => ex.tool.status === "running"),
+    "前置：快照应含 running 工具",
+  );
+
+  // 硬降级
+  state.lastRealStreamEventAt = Date.now() - 11 * 60_000;
+  await state.handleStreamStallNotice();
+  assert.equal(state.streamHardStalled, true, "前置：应已硬降级");
+
+  state.emitChange();
+  await sleep(700);
+  const rendersAfterStall = tui.requestRenderCount;
+  await sleep(500);
+  assert.equal(
+    tui.requestRenderCount,
+    rendersAfterStall,
+    `running 工具不豁免硬降级：动画应停止（${rendersAfterStall} → ${tui.requestRenderCount} 不应增长）`,
+  );
+
+  // 真实帧到达（如 tool.done 后的输出帧）→ 降级解除，动画恢复
+  state.noteStreamActivity();
+  state.emitChange();
+  await sleep(300);
+  const beforeRecovery = tui.requestRenderCount;
+  await sleep(500);
+  assert.ok(
+    tui.requestRenderCount > beforeRecovery,
+    `真实帧到达后动画应恢复（${beforeRecovery} → ${tui.requestRenderCount}）`,
+  );
+
+  console.log("  ✓ CR-02 回归: running 工具 + 硬降级 → 动画仍停，真实帧到达后恢复");
+}
+
+const tests = [scenario_hardStallE2E, scenario_runningToolDoesNotExemptHardStall];
+const names = ["scenario_hardStallE2E", "scenario_runningToolDoesNotExemptHardStall"];
 
 for (let i = 0; i < tests.length; i++) {
   try {
