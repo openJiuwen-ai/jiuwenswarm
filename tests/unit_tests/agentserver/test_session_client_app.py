@@ -20,6 +20,7 @@ from jiuwenswarm.runtime.session_provisioner import (
     SessionCreateInput,
     SessionProvisionError,
 )
+from jiuwenswarm.server import client_attachments
 from jiuwenswarm.server.runtime.session import session_metadata
 from jiuwenswarm.server.runtime.session.session_message_service import (
     SessionMessageExecutionResult,
@@ -93,9 +94,12 @@ async def test_a_client_app_conversation_is_listed_neither_in_the_session_list_n
 
 
 async def test_the_agent_s_session_list_leaves_them_out_and_a_message_sent_by_id_reaches_them(
-        sessions, tmp_path) -> None:
+        sessions, tmp_path, monkeypatch) -> None:
     for session_id, client_app in (("web-a", ""), ("web-b", ""), ("deck-a", CLIENT_APP)):
         _create(session_id, client_app)
+    # deck-a's document is open: a document's conversation takes messages only then.
+    monkeypatch.setattr(client_attachments, "get_attachment_directory", lambda: SimpleNamespace(
+        connection_for_session=lambda session_id: object() if session_id == "deck-a" else None))
 
     async def execute(_record):
         return SessionMessageExecutionResult(status="succeeded")
