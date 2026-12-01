@@ -85,9 +85,13 @@ def select_model(entries, requested):
     """Choose one configured text connection without mixing its credentials."""
     usable = [entry for entry in entries if (entry.get("model_client_config") or {}).get("model_name")]
     if requested:
-        matches = [entry for entry in usable if requested in {
-            entry.get("model_id"), entry.get("alias"), entry["model_client_config"].get("model_name"),
-        }]
+        matches = []
+        for entry in usable:
+            identifiers = {
+                entry.get("model_id"), entry.get("alias"), entry["model_client_config"].get("model_name"),
+            }
+            if requested in identifiers:
+                matches.append(entry)
         if len(matches) != 1:
             raise ValueError("Select one configured DUPLEX_QUEUE_MANAGER_MODEL")
         return matches[0]

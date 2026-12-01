@@ -1066,12 +1066,14 @@ async def test_pending_management_is_cancellable_and_does_not_repeat_operations(
 
 
 @pytest.mark.asyncio
-async def test_model_request_preserves_configured_network_timeout(monkeypatch):
+@pytest.mark.parametrize("requested", ["", "test-id", "test-alias", "test-model"])
+async def test_model_request_preserves_configured_network_timeout(monkeypatch, requested):
     from jiuwenswarm.common import config
     from openjiuwen.core.foundation import llm
 
-    monkeypatch.delenv("DUPLEX_QUEUE_MANAGER_MODEL", raising=False)
+    monkeypatch.setenv("DUPLEX_QUEUE_MANAGER_MODEL", requested)
     monkeypatch.setattr(config, "get_default_models", lambda: [{
+        "model_id": "test-id", "alias": "test-alias",
         "model_client_config": {
             "model_name": "test-model", "client_provider": "OpenAI",
             "api_key": "test-only", "api_base": "https://example.invalid", "timeout": 77,
