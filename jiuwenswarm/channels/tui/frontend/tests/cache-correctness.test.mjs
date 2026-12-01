@@ -4,11 +4,26 @@
  *
  * 测试策略：构造最小 snapshot，对每个场景连续调用 buildTranscriptLines 两次：
  *   第 1 次=miss→写入缓存；第 2 次=应命中或正确 miss。
- * 以"两次输出是否相同"判定等价性。
+ * 「两次输出相同」对错误命中陈旧数据恒真，因此关键用例再追加对照断言：
+ *   清空缓存（clearEntryRenderCache）强制重渲染，断言与缓存路径输出一致。
+ * 另覆盖缓存 key 输入集合的两个维度：主题切换（SF-02）与 style 指纹（SF-01）。
  */
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { buildTranscriptLines } from "../dist/ui/transcript-renderer.js";
+// 隔离 TUI 配置：theme.ts 的 setCurrentThemeName/setCurrentAccentColor 会持久化到
+// ~/.jiuwenswarm-tui/config.json（os.homedir() 读 $HOME），测试进程把 HOME 指到
+// 临时目录，避免污染真实用户配置。必须在动态 import dist 产物之前设置。
+process.env.HOME = mkdtempSync(join(tmpdir(), "tui-cache-test-"));
+
+const { buildTranscriptLines, clearEntryRenderCache } = await import(
+  "../dist/ui/transcript-renderer.js"
+);
+const { getCurrentAccentColor, getCurrentThemeName, palette, setCurrentAccentColor, setCurrentThemeName } =
+  await import("../dist/ui/theme.js");
+const { renderStyledMarkdownLines } = await import("../dist/ui/rendering/text.js");
 
 // ── 最小 snapshot 工厂（字段与 AppSnapshot 接口对齐） ──
 function makeSnapshot(entries, overrides = {}) {
@@ -98,6 +113,11 @@ function test1_stableEntryCacheHit() {
   const first = buildTranscriptLines(snap, WIDTH, false, false, 0);
   const second = buildTranscriptLines(snap, WIDTH, false, false, 0);
   assert.deepEqual(first, second, "同一 snapshot 二次调用输出应完全一致（缓存命中）");
+  // 对照断言：清缓存强制 miss 重渲染，命中版与重渲染版必须逐行一致——
+  // 「两次输出相同」对错误命中陈旧数据恒真，此断言才能捕获缓存返回脏数据。
+  clearEntryRenderCache();
+  const forcedMiss = buildTranscriptLines(snap, WIDTH, false, false, 0);
+  assert.deepEqual(second, forcedMiss, "缓存命中输出应与强制 miss 重渲染输出一致");
   console.log("  ✓ test1_stableEntryCacheHit: 缓存命中，输出等价");
 }
 
@@ -216,6 +236,48 @@ function test10_showFullThinkingToggle() {
   console.log("  ✓ test10_showFullThinkingToggle: thinking 展开/折叠切换正确");
 }
 
+function test11_themeSwitchInvalidatesCache() {
+  // SF-02：渲染输出是已上色 ANSI 行，主题是隐式输入——切主题后缓存必须失效。
+  const entry = assistantEntry("Theme switch should recolor history");
+  const snap = makeSnapshot([entry]);
+  // 用显式主题名（"default" 会走 detectSystemTheme，结果不确定）
+  const originalTheme = getCurrentThemeName();
+  const originalAccent = getCurrentAccentColor();
+  setCurrentThemeName("dark");
+  setCurrentAccentColor("blue");
+  const dark = buildTranscriptLines(snap, WIDTH, false, false, 0);
+  const darkAgain = buildTranscriptLines(snap, WIDTH, false, false, 0);
+  assert.deepEqual(dark, darkAgain, "同主题下缓存命中输出应一致");
+
+  setCurrentThemeName("light");
+  const light = buildTranscriptLines(snap, WIDTH, false, false, 0);
+  assert.notDeepEqual(
+    dark,
+    light,
+    "切主题后历史条目应重渲染（新配色），不能命中旧主题缓存",
+  );
+
+  // 切回 dark 应恢复原输出（旧 dark 缓存已被主题失效逻辑排除，重新渲染）
+  setCurrentThemeName("dark");
+  const darkRestored = buildTranscriptLines(snap, WIDTH, false, false, 0);
+  assert.deepEqual(dark, darkRestored, "切回原主题应恢复原输出");
+
+  setCurrentThemeName(originalTheme);
+  setCurrentAccentColor(originalAccent);
+  console.log("  ✓ test11_themeSwitchInvalidatesCache: 主题切换正确失效缓存");
+}
+
+function test12_styleDistinguishedInMarkdownCache() {
+  // SF-01：Markdown 实例缓存 key 必须区分不同 style 的 color 函数——
+  // 同文本先后以 dim/assistant 两种样式渲染，第二次不得命中第一次的实例串色。
+  const text = "same text styled twice";
+  const dim = renderStyledMarkdownLines(WIDTH, text, { color: palette.text.dim }, 0, 0);
+  const assistant = renderStyledMarkdownLines(WIDTH, text, { color: palette.text.assistant }, 0, 0);
+  assert.notDeepEqual(dim, assistant, "同文本不同 style 应产出不同颜色输出（不串色）");
+  // 对照：清掉条目缓存不影响此断言（markdownCache 无导出清空接口，靠 key 区分）
+  console.log("  ✓ test12_styleDistinguishedInMarkdownCache: style 指纹区分颜色不串色");
+}
+
 // ═══════════════════════════════════════════════════════
 // 运行
 // ═══════════════════════════════════════════════════════
@@ -231,6 +293,8 @@ const tests = [
   test8_appendedEntry,
   test9_emptyEntries,
   test10_showFullThinkingToggle,
+  test11_themeSwitchInvalidatesCache,
+  test12_styleDistinguishedInMarkdownCache,
 ];
 
 let passed = 0;

@@ -5,7 +5,7 @@ import {
   wrapTextWithAnsi,
   type DefaultTextStyle,
 } from "@mariozechner/pi-tui";
-import { markdownTheme } from "../theme.js";
+import { getCurrentAccentColor, getCurrentThemeName, markdownTheme } from "../theme.js";
 
 export function emptyLine(width: number): string {
   return " ".repeat(Math.max(0, width));
@@ -75,10 +75,45 @@ export function renderWrappedText(
 
 // Reuse a single Markdown instance: Markdown.render has an internal cache
 // keyed by (text, width), but constructing a new instance each call defeats it.
+// Key must cover every rendering input: padding, style (color functions are
+// closures so JSON.stringify drops them — use a WeakMap id instead), theme
+// (Markdown instance caches already-colored lines) and text. Very long texts
+// bypass the cache to bound memory per instance, mirroring padToWidth.
 const markdownCache = new Map<string, Markdown>();
 
+// Stable id per style function reference. Callers pass fresh style object
+// literals each call, but the functions inside (palette.text.*) are module-level
+// stable references, so keying on the function identity distinguishes styles.
+const styleFnIds = new WeakMap<object, number>();
+let nextStyleFnId = 0;
+
+function styleKeyPart(style?: DefaultTextStyle): string {
+  if (style === undefined) return "";
+  const colorId = style.color === undefined ? "-" : getStyleFnId(style.color);
+  const bgColorId = style.bgColor === undefined ? "-" : getStyleFnId(style.bgColor);
+  const flags = `${style.bold ? 1 : 0}${style.italic ? 1 : 0}${style.strikethrough ? 1 : 0}${style.underline ? 1 : 0}`;
+  return `${colorId}:${bgColorId}:${flags}`;
+}
+
+function getStyleFnId(fn: (text: string) => string): number {
+  let id = styleFnIds.get(fn);
+  if (id === undefined) {
+    id = nextStyleFnId++;
+    styleFnIds.set(fn, id);
+  }
+  return id;
+}
+
+const MARKDOWN_CACHE_MAX_TEXT = 4096;
+
 function getMarkdown(text: string, paddingX: number, paddingY: number, style?: DefaultTextStyle): Markdown {
-  const key = `${paddingX}\u0001${paddingY}\u0001${style === undefined ? "" : JSON.stringify(style)}\u0001${text}`;
+  if (text.length > MARKDOWN_CACHE_MAX_TEXT) {
+    return style === undefined
+      ? new Markdown(text, paddingX, paddingY, markdownTheme)
+      : new Markdown(text, paddingX, paddingY, markdownTheme, style);
+  }
+  const themeKey = `${getCurrentThemeName()}@${getCurrentAccentColor()}`;
+  const key = `${paddingX}\u0001${paddingY}\u0001${styleKeyPart(style)}\u0001${themeKey}\u0001${text}`;
   let cached = markdownCache.get(key);
   if (!cached) {
     cached = style === undefined
