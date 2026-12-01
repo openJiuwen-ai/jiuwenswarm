@@ -291,6 +291,7 @@ async def test_full_duplex_conversation_events_append_visible_session_history(mo
     )
 
     assert channel.responses[-1][1]["payload"] == {
+        "accepted": True,
         "persisted": True,
         "event_id": "event-1",
     }
@@ -302,6 +303,7 @@ async def test_full_duplex_conversation_events_append_visible_session_history(mo
         "timestamp": 1_700_000_000.25,
         "event_type": "chat.final",
         "extra": None,
+        "wait_for_persistence": False,
     }]
 
 

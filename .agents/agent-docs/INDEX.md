@@ -1102,6 +1102,7 @@ generated: true
 | [F_20261124_1556_app-market-ai-roles](features/F_20261124_1556_app-market-ai-roles.md) | F | 应用市场 AI 角色清单与接入指引 | kdgmpw | 无独立 D：依据对话中确认的 Skill 优化、角色清单及已安装应用详情范围实施，沿用现有发布和应用会话契约。 |
 | [B_20261116_2059_hub-package-root](bugfix/jiuwenswarm/server/runtime/B_20261116_2059_hub-package-root.md) | B | Hub 安装把包内子资产 manifest 误判为多个包根 | openjiuwen_ai | 无独立 D：仅修正包根识别的深度判定，不改变 Hub 包格式、安装状态机与 marketplace 契约；无独立设计。 |
 | [B_20261130_1519_app-publish-version-authority](bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
+| [B_20261201_1050_hub-install-state-lock](bugfix/jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
 | [S_03_app-hub-distribution](specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
