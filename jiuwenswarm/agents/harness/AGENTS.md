@@ -80,7 +80,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | 双同步顺序 | 迭代末"先 super() plan→disk、再 disk→plan"的固定顺序，反序 = 历史 bug [[S_09]] |
 | squash 恰一匹配 | 路径空白修复只对 args 中**恰好一个**可修复匹配就地改写，零匹配与多匹配歧义同判放弃 [[S_10]] |
 | 二进制启发式双轨 | 读侧二进制判定 = 词表 11 marker（仅 ≤500 字符）+ 控制字符占比（前 4096 字符 >5%），双轨各有命中面 [[S_10]] |
-| `_skip_tool` 协作 | before 钩子间的跨 rail 停摆信号：quota(95) 拒绝先置位，stream(80) 据此跳过 in_progress 事件；after 侧只改写结果**不**置位 [[S_10]] |
+| `skip_tool` 协作 | before 钩子间的跨 rail 停摆信号：quota(95) 拒绝先调 `mark_skipped(ctx)` 置位，stream(80) 据此跳过 in_progress 事件；after 侧只改写结果**不**置位。标记经 `common/skip_tool_compat` 兼容新旧 agent-core（新 core 落 per-call marker，旧 core 回落 `extra["_skip_tool"]`），见 [B_14](docs/bugfix/B_14_skip-tool-per-call-marker.md) [[S_10]] |
 | 汇聚点 | `DeepAgent.create_subagent`（四参数签名）——TaskTool / SessionSpawnExecutor 创建侧的唯一入口（AgentTool 创建侧偏离汇聚点，见 [[S_14]] N7）；观测埋点 / 授权 wiring / perf patch 都 patch 它 [[S_11]] |
 | 三模式互斥 | SubagentRail 按 runtime（subagent_spawn / wait / list）> async session（sessions_spawn / list / cancel）> sync task_tool 选一；`synchronous_subagent_types` 在 runtime 模式下保留指定类型走同步 [[S_14]] |
 | 委托边界 | `run_subagent_with_timeout` 的五道闸 + 结果三态 + 实例级永久退役；三条通道的挂载差异（SessionSpawnExecutor 裸 invoke 无边界）见 [[S_14]] 通道表 |
@@ -227,8 +227,10 @@ agents/harness/
     先想清楚属于哪类。
 13. **per-call 重试预算挂在请求 ctx**：重试计数存 `ctx.extra["_llm_retry_counts"]`，
     rail 实例跨请求复用不带状态；peek 与 consume 分离，改预算口径必须保持这一归属 [[S_07]]。
-14. **溢出恢复无论 compact 成败一律 request_retry(0)**：禁止"compact 失败就不重试"；
-    同名键识别 processor 用非 isinstance 判定，连续溢出计数在实例级 [[S_07]]。
+14. **溢出恢复首次盲重试保留，之后未变小即熔断**：首个 413/溢出仍 `request_retry(0)`
+    并把 compact 标志置上；重试 payload 与上次相同（压缩没产生替换）直接熔断，
+    不再耗完 `max_recovery_attempts`。同名键识别 processor 用非 isinstance 判定，
+    连续溢出计数在实例级 [[S_07]]。
 15. **断路器默认关且只断不恢复**：`execution_guard.circuit_breaker` 默认 false，
     与 agent_ras 双挂互斥；命中即 force-finish 会话，无 OPEN/HALF_CLOSED 恢复态——
     别把它当恢复型熔断器用 [[S_08]]。
@@ -244,8 +246,10 @@ agents/harness/
     判等不可改 `==`，注册前必查 `Runner.resource_mgr.get_tool` [[S_09]]。
 19. **squash 恰一匹配与修参不可变**：路径修复只在恰好一个匹配时就地改写（零匹配与
     歧义同判放弃），且不改变参数的不可变类型（tuple 不变 list）[[S_10]]。
-20. **`_skip_tool` 是 before 钩子间的停摆契约**：quota(95) 先于 stream(80) 执行，
-    拒绝时先置 `_skip_tool`，后续 rail 据此跳过事件；after 侧归一只改写结果**不**置位 [[S_10]]。
+20. **skip 标记是 before 钩子间的停摆契约**：quota(95) 先于 stream(80) 执行，
+    拒绝时先调 `mark_skipped(ctx)` 置位，后续 rail 用 `was_skipped(ctx)` 据此跳过事件；
+    after 侧归一只改写结果**不**置位。标记不再直接写共享 `extra`——新 core 落在
+    per-call `AgentCallbackContext`，跨版本兼容见 `common/skip_tool_compat` [B_14](docs/bugfix/B_14_skip-tool-per-call-marker.md) [[S_10]]。
 21. **`create_subagent` 是创建侧唯一汇聚点**：TaskTool / SessionSpawnExecutor 经它创建
     （观测埋点 / 授权 wiring / perf patch 都 patch 它）；AgentTool 创建侧直接
     `create_deep_agent` 的偏离以执行侧走 `invoke_subagent_with_trace` 补偿；新增通道禁止
@@ -371,9 +375,13 @@ builder 拒挂返回 None）、`WORKSPACE_QUOTA_ENABLED`（env，默认关）、
 无配置节（装配硬编码阈值），加配置 = 改契约 [[S_07]]。subagent 域的开关按优先级互斥取一：
 `enable_subagent_runtime`（runtime 模式）> `enable_async_subagent`（async session 模式）>
 同步 task_tool [[S_14]]；compat patch 装配失败时 `enable_subagent_runtime` 强制 False
-（降级链）[[S_12]]。中断交互域无独立实例级开关——权限 rail 由 permissions 配置的
-`enabled` 门控（agent 模板 body 与 `get_effective_permissions_config()` 双源二分，假即
-不装，见 [[S_17]] N1）；ask_user / confirm rail 装配即启用。事件流域的开关：
+（降级链）[[S_12]]。中断交互域无独立实例级开关——权限 rail 一律装配，
+`enabled` 不门控装配：总开关裁决下沉 agent_shield 引擎，disabled 时仅
+`always_on_components`（yaml 模板默认 `["host_guard"]`）白名单组件继续判定
+（agent 模板 body 与 `get_effective_permissions_config()` 双源二分不变，见
+[[S_17]] N1 / N23）；team 成员/leader 的权限 rail 同语义恒装配（`swarm/config_specs.py`
+chat / code.team 两 builder + `member_rails.py`，team 级 `enable_permissions` 只折算进
+引擎 enabled，见 [[S_17]] N1 / F_03）；ask_user / confirm rail 装配即启用。事件流域的开关：
 `JIUWENCLAW_EARLY_CHECKPOINT`（env，默认开，0/false/no/off 关早 checkpoint）与
 `TOOL_RESULT_DISPLAY_MAX_CHARS`（env，默认 60000、上限 100000、0 不截断）归 [[S_21]]/
 [[S_20]]；发射本体装配即启用、无独立开关。

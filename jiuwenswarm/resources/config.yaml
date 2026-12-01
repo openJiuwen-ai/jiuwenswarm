@@ -441,7 +441,7 @@ acp_agents:
 #   workspace:              # 默认 {"stable_base": true}
 #     stable_base: true
 #   max_iterations: 200     # 默认 200
-#   completion_timeout: 600.0  # 默认 600.0
+#   completion_timeout: 600.0  # 团队成员默认 600 秒。Code / Deep 主智能体使用 react.completion_timeout。
 #
 # 示例：给不同 agent 配置不同模型和技能
 #   agent_coder:
@@ -651,6 +651,8 @@ debug_trace:
 react:
   agent_name: main_agent
   enable_task_loop: true
+  # 主智能体单轮任务循环的总时限（秒），默认 6 小时，null 表示不限时。
+  completion_timeout: 21600.0
   # TaskExecutionRail: 发送 task.start/task.complete/task.update 生命周期事件。
   enable_task_execution_rail: true
   max_iterations: 100
@@ -733,6 +735,74 @@ react:
       - enter_plan_mode             # plan 模式两件套必须常驻（BUG20261105402443）：plan 态下
       - exit_plan_mode              # reminder 指示模型调 enter_plan_mode，但懒加载把它滤进
                                     # deferred，模型反复探测无进展触发 agent_ras 熔断 OA.05000060
+    # 注册即可见保护名单（BUG20261117410859）：request-scoped MCP（pptx-mcp 等）
+    # 与交付/委派/计划模式工具由通道按会话状态注册，注册即代表该会话需要；
+    # 懒加载白名单模型（enable_for_models）下被裁剪后，模型意图与 schema 脱节，
+    # 退化为无进展空转直到 agent_ras 熔断（OA.05000060）。名单中未注册的名字
+    # 天然是 no-op，对非 PPT 会话零影响。缺省此键时代码内置同一份默认名单；
+    # 显式置空 [] 表示整体关闭保护。
+    # 过滤优先级、declared（required_skill）互斥语义、主 / subagent / team
+    # 共用等完整表述以 ProgressiveToolRail 类 docstring 为权威
+    # （progressive_tool_rail.py），此处不重复，避免两处漂移。
+    # 升级兼容：引入保护前，白名单模型下这些工具须经 tools_search→
+    # invoke_tool 代理调用；升级/热更后注册即在 schema 直接可见，反查会
+    # 收到"请直接调用"指引（预期行为变更）。如需保持旧分类行为，置空 []。
+    protected_eager_tools:
+      # —— pptx-mcp 套件 ——
+      - open_pptx
+      - switch_file
+      - ping
+      - get_deck_outline
+      - read_slide
+      - suggest_font_size
+      - render_slide
+      - snapshot_slide
+      - check_layout
+      - execute_slide_script
+      - get_native_capabilities
+      - check_native_contract
+      - read_template_structure
+      - create_template_family
+      - install_template
+      - register_media
+      - register_asset
+      - describe_ops
+      - apply_ops
+      - prepare_slide_shell
+      - compose_deck
+      - batch_add_label
+      - replace_text
+      - batch_replace_text
+      - replace_text_with_reflow
+      - find_replace_display_text
+      - organize_deck_sections
+      - apply_semantic_theme
+      - normalize_title_style
+      - light_cleanup_slides
+      - reflow_cards
+      - refresh_executive_style
+      - append_slide
+      - compose_slide
+      - duplicate_slide
+      - move_slide
+      - delete_slide
+      - add_chart_to_slide
+      - add_table_to_slide
+      - begin_ai_run
+      - commit_ai_run
+      - list_ai_snapshots
+      - restore_ai_snapshot
+      - cancel_ai_run
+      - undo
+      - redo
+      - save_pptx
+      - insert_web_image
+      - replace_image
+      # —— 交付 / 委派 / 计划模式 ——
+      - send_file_to_user
+      - task_tool
+      - enter_plan_mode
+      - exit_plan_mode
     # 模型白名单（空=全部启用），对模型名做子串匹配，大小写不敏感；未命中的模型全部工具直接可见。
     # 懒加载依赖模型读懂 tools_search → invoke_tool；收窄为白名单时需逐个模型验证该链路。
     enable_for_models: []
@@ -788,7 +858,7 @@ react:
     enable_openrouter_model_context_window_tokens: false # 从 OpenRouter 拉取模型的上下文窗口大小；false 时按内置模型表解析
     # 显式覆盖上下文窗口 token 上限（正整数）；注释掉或留空则按模型自动解析
     # context_window_tokens: 131072
-    enable_reload: true    # 卸载重载：开启后模型可通过 [[HANDLE:xxx]] 标记把已卸载的大消息原文拉回上下文
+    enable_reload: true    # 卸载重载：开启后注入重载提示，模型可按 [[OFFLOAD: handle=…, type=…, path=…]] 标记的 path 用 read_file 读回已卸载的大消息原文
 
     enable_context_debug: false     # 上下文压缩 debug 模式：开启后各处理器在阈值判断、片段切分、压缩重试、 前后对比等每个阶段落盘 JSONL 记录，便于排查压缩问题。关闭时零开销。默认关闭
     # 精确 token 计数（tiktoken BPE）：文本走 BPE、图片仍按像素计价；false 则用字符估算，
@@ -1365,6 +1435,12 @@ permissions:
   enabled: false
   schema: tiered_policy
   permission_mode: normal
+  # 总开关关闭时仍参与判定的组件白名单（引擎顶层键，仅 host_guard / file_guard /
+  # deletion_guard / high_risk_command 四个名字有效）。enabled=false 时权限 rail
+  # 照常构建并发布本键，由 agent_shield 引擎裁决：白名单内组件继续拦截，其余放行。
+  # 必须出现在模板里，否则用户 override 的列表会在 merge 后被丢掉。
+  always_on_components:
+    - host_guard
   # 包内命令 builtin 规则开关；缺键时引擎默认开启。必须出现在模板里，
   # 用户 override 的 false 才会在 merge 后保留（模板无键会丢掉用户独有键）。
   package_builtin_rules: true

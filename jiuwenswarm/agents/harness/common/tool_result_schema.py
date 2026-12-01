@@ -19,12 +19,20 @@
 - S3 success 别名由归一点统一产出，覆盖工具自带的"说谎 success"。
 - S4 多模态/图片载荷必须平铺保留在顶层（openjiuwen react_agent 提取依赖）。
 - S5 兼容键 error 与 error_message 双写同值；ok/error_code 等既有键原样保留。
+- 多模态像素不进 LLM 文本视图：渲染文本把 base64 data URL 换成占位符，
+  结构化 ``data.multimodal`` 保持完整——像素由 image 块通道送达，文本副本是
+  纯冗余（否则同一张图按文字计价会成倍膨胀 prompt）。
 
-注意：``has_failure_signal`` / ``error_text_from_payload`` 是全仓失败信号判定
-的**唯一实现**——消费方（``server/runtime/skill_turbo/runtime/tool_utils.py``
+注意：``has_failure_signal`` / ``error_text_from_payload`` / ``business_failure_signal``
+是全仓失败信号判定的**唯一实现**——消费方（``server/runtime/skill_turbo/runtime/tool_utils.py``
 经委托、circuit_breaker / stream_event rail 经同语义增量识别）一律不得私有
 复制判定逻辑；语义演进只改本模块，契约由 test_tool_utils_bash_parsing 与
 test_tool_result_normalize_rail 共同钉住。
+
+``business_failure_signal`` 与 ``has_failure_signal`` 职责不重叠：后者判通用错误标记
+（与熔断器 ``_dict_has_error`` 逐字同源，不可扩展），前者判"成功的 RPC + 失败的业务态"
+（``applied:false`` / ``status=rejected`` / ``failures`` 非空）。业务态不写进工具级
+``status``（S1），只供 ``invoke_tool`` 结论与 ``tool_result`` 帧的 ``is_error`` 使用。
 """
 
 from __future__ import annotations
@@ -159,6 +167,125 @@ def _is_failure_payload(payload: dict) -> bool:
     ``success=false`` 只在归一判定里按失败处理。
     """
     return has_failure_signal(payload) or boolish_false(payload.get("success"))
+
+
+# 业务态失败：部分 MCP 服务把"操作被拒绝"表达为一次**成功**的 RPC——
+# ``{"applied": false, "status": "rejected", "failures": [...]}``。这种载荷没有
+# 通用错误键（error / success / is_error），而 ``has_failure_signal`` 的
+# status 白名单刻意只收 error/failed/failure（合法业务态不进），因此归一判定
+# 会把它当成功。但"成功的 RPC + 失败的业务态"绝不能上报为 tool success：
+# 模型据此误以为改动已生效，前端也不会提示。
+# 这里只认三种高置信信号，且 dry-run 显式排除（dryRun 下 applied=false 是正常的）：
+#   1. status ∈ {rejected, denied, blocked}
+#   2. failures / errors 列表非空
+#   3. applied=false（非 dry-run）
+_BUSINESS_FAILURE_STATUSES = frozenset({"rejected", "denied", "blocked"})
+_DRY_RUN_KEYS = ("dry_run", "dryRun")
+_FAILURE_LIST_KEYS = ("failures", "errors")
+_BUSINESS_FAILURE_TEXT_KEYS = ("error", "error_message", "message", "reason", "detail", "content")
+
+
+def _business_error_text(payload: dict) -> str:
+    """从业务态失败载荷里抽取人读原因（优先 failures[0].error 一族）。"""
+    text = error_text_from_payload(payload)
+    if text:
+        return text
+    for key in _FAILURE_LIST_KEYS:
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for text_key in _BUSINESS_FAILURE_TEXT_KEYS:
+                value = item.get(text_key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        for item in items:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    for key in ("message", "content"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def business_failure_signal(value: Any, *, _depth: int = 0) -> tuple[bool, str]:
+    """识别"成功的 RPC + 失败的业务态"载荷，返回 ``(failed, error_text)``。
+
+    与 ``has_failure_signal`` 互补、不重叠：后者判通用错误标记（且与熔断器逐字
+    同源，不可扩展），本函数只判业务拒绝态。判定口径（三选一即失败）：
+    ``status ∈ {rejected, denied, blocked}`` / ``failures`` 非空 /
+    ``applied=false 且非 dry-run``。同一层显式 ``success=true`` 优先（与
+    ``has_failure_signal`` 的 success 优先序一致）；包装器的 success 不掩盖内层失败，
+    由调用方逐层下探。
+
+    ``value`` 可以是 dict / list / str；str 会先尝试 JSON 解析，解析不成再走
+    ``normalize_tool_result``（覆盖 ``[ERROR]`` / ``MCP error`` / Exit code 等
+    失败独有文本前缀）。深度上限 4 层，防递归载荷打爆栈。
+
+    **list 分支与 ``normalize_tool_result`` 同口径**：只有全部单项失败才算失败。
+    部分成功是真实业务语义（见 ``normalize_tool_result`` 的 list 分支）；混合
+    批量结果（如 3 项成功 1 项被拒）若在此判失败，会经 ``_unwrap_tool_failure``
+    把 ``invoke_tool`` 标成失败并计入 ``tool_failure_loop``，与既有契约相反。
+    """
+    if _depth > 4:
+        return False, ""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return False, ""
+        if stripped[0] in "{[":
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                return business_failure_signal(parsed, _depth=_depth + 1)
+        normalized = normalize_tool_result(stripped)
+        if normalized.get("status") != STATUS_SUCCESS:
+            return True, str(normalized.get("error_message") or stripped)
+        return False, ""
+    if isinstance(value, (list, tuple)):
+        # 全部单项失败才算失败；部分成功是真实业务语义。与
+        # ``normalize_tool_result`` 的 list 分支同口径，避免混合批量结果被
+        # ``_unwrap_tool_failure`` 判成整体失败（进而触发连续失败熔断）。
+        if not value:
+            return False, ""
+        first_text = ""
+        for item in value:
+            failed, text = business_failure_signal(item, _depth=_depth + 1)
+            if not failed:
+                return False, ""
+            if not first_text:
+                first_text = text
+        return True, first_text
+    if not isinstance(value, dict):
+        return False, ""
+
+    # 显式 success=true 在本层优先：与 has_failure_signal / _dict_has_error 的
+    # success 优先序一致（S3 别名压过其它字段）。包装器自己的 success 不掩盖
+    # 内层失败——调用方会逐层下探 result / data。
+    if boolish_true(value.get("success")):
+        return False, ""
+
+    status = value.get("status")
+    if isinstance(status, str) and status.strip().lower() in _BUSINESS_FAILURE_STATUSES:
+        stripped_status = status.strip()
+        return True, _business_error_text(value) or f"tool reported status={stripped_status}"
+
+    for key in _FAILURE_LIST_KEYS:
+        items = value.get(key)
+        if isinstance(items, list) and items:
+            return True, _business_error_text(value) or f"tool reported {len(items)} failed operation(s)"
+
+    if boolish_false(value.get("applied")) and not any(
+        boolish_true(value.get(key)) for key in _DRY_RUN_KEYS
+    ):
+        return True, _business_error_text(value) or "tool reported applied=false"
+
+    return False, ""
 
 
 def _failure_detail_text(payload: dict, *, allow_text_fallback: bool = False) -> str:
@@ -347,6 +474,15 @@ def _normalize_text(text: str) -> dict[str, Any]:
             error_code="tool_not_available",
             error_message=stripped,
         )
+    if stripped.startswith("MCP error"):
+        # MCP 传输/参数层错误文本（``MCP error -32602: ...``）没有结构化包装。
+        # 成功载荷不会以该前缀开头，属"失败独有"前缀，统一按工具失败处理。
+        return _finalize(
+            {"display": stripped, "data": {"content": text}},
+            status=STATUS_ERROR,
+            error_code="mcp_tool_error",
+            error_message=stripped,
+        )
     # 裸 "Error:" 只认「首行短文本」：成功工具正文（文件内容/日志/README）可能
     # 恰好以 Error: 开头，全量前缀会把成功判成失败（与熔断器只登记 [ERROR]: 对齐）。
     error_prefix = stripped.startswith("[ERROR]") or (
@@ -400,7 +536,9 @@ def normalize_tool_result(result: Any) -> dict[str, Any]:
     if isinstance(result, list):
         items = result
         item_failures = [item for item in items if _list_item_failed(item)]
-        # 全部单项失败才算失败；部分成功是真实业务语义
+        # 全部单项失败才算失败；部分成功是真实业务语义。
+        # 与 ``business_failure_signal`` 的 list 分支同口径（那边同样要求全部
+        # 单项失败），避免 invoke_tool 结论与工具级 status 对混合批量结果分叉。
         all_failed = bool(items) and len(item_failures) == len(items)
         normalized: dict[str, Any] = {"results": items, "data": {"results": items}}
         if all_failed:
@@ -426,6 +564,15 @@ def render_tool_result_for_llm(normalized: dict[str, Any]) -> str:
     write_file 的 original_file 等大载荷在 LLM 上下文中出现两份。这里保持
     框架 ``_build_tool_message_content`` 的 content 提取语义（data["content"]
     优先），其余情况只 dump data 或（无 data 的 dict 输入）normalized。
+
+    ``data["content"]`` 不存在时走 JSON 视图，多模态像素此时只能靠占位符保留
+    在文本之外：像素有正规通道（``data.multimodal`` → react_agent 提升出的
+    image 块），文本里的 base64 属于冗余副本。flash 多文件 ``read_file`` 的
+    ``{"files": [{"multimodal": [...]}], "multimodal": [...]}`` 两层都带副本，
+    按文本 token 计量可达百万级并触发端点 input token limit 拒收
+    （2026-11-25 事故：3 张 1.3MB 扫描页 → 5MB 文本 → 超 1,048,576）。
+    与 agent-core ``_build_tool_message_content`` 的占位符同一语义：仅对携带
+    ``multimodal`` 通道的结果生效，普通工具输出里的 data URL 是数据本身，不动。
     """
     display = normalized.get("display")
     if isinstance(display, str) and display.strip():
@@ -447,10 +594,47 @@ def render_tool_result_for_llm(normalized: dict[str, Any]) -> str:
             if key in _RENDER_SCHEMA_KEYS or key in merged:
                 continue
             merged[key] = value
-        return _json_text(merged)
+        return _json_text_redacting_multimodal(merged)
     if data is not None:
         return _json_text(data)
     return _json_text(normalized)
+
+
+#: 多模态载荷的传输编码形态（``data:<mime>;base64,<payload>``）。裸 base64 文本
+#: （无 data: 前缀）不匹配，不受影响。
+_MULTIMODAL_DATA_URL_RE = re.compile(r"data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+_MULTIMODAL_PAYLOAD_PLACEHOLDER = "<multimodal payload omitted>"
+
+
+def _has_multimodal_channel(data: Any) -> bool:
+    """结果是否带 ``multimodal`` 通道（顶层，或列表元素 ``files[*]`` 里）。"""
+    if not isinstance(data, dict):
+        return False
+    multimodal = data.get("multimodal")
+    if isinstance(multimodal, list) and multimodal:
+        return True
+    files = data.get("files")
+    if isinstance(files, list):
+        return any(_has_multimodal_channel(item) for item in files)
+    return False
+
+
+def _json_text_redacting_multimodal(value: Any) -> str:
+    """紧凑 JSON 序列化；带 ``multimodal`` 通道时把数据 URL 的 base64 换成占位符。
+
+    输出仍是同结构的 JSON，只是 ``data:<mime>;base64,<payload>`` 的 payload 段被
+    换成占位符——模型看到的键、层级、元数据（路径 / 尺寸 / mime）都不变。像素有
+    正规通道（``data.multimodal`` → react_agent 提升出的 image 块），文本里的
+    base64 是按文本 token 计量的冗余副本。无 multimodal 通道的结果原样序列化：
+    普通工具（bash 等）输出里的 data URL 是数据本身，清掉即丢数据。
+    """
+    text = _json_text(value)
+    if _has_multimodal_channel(value) and "base64," in text:
+        return _MULTIMODAL_DATA_URL_RE.sub(
+            lambda match: match.group(0).split(",", 1)[0] + "," + _MULTIMODAL_PAYLOAD_PLACEHOLDER,
+            text,
+        )
+    return text
 
 
 def _json_text(value: Any) -> str:
@@ -470,6 +654,7 @@ __all__ = [
     "VALID_STATUSES",
     "boolish_false",
     "boolish_true",
+    "business_failure_signal",
     "error_text_from_payload",
     "has_failure_signal",
     "normalize_tool_result",

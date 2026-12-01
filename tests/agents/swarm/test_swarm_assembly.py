@@ -210,6 +210,7 @@ _TEAM_SHARED_RAIL_NAMES: frozenset[str] = frozenset(
         registry.CONTEXT_OVERFLOW_RECOVERY,
         registry.TEAM_ADMISSION,
         registry.PERSONAL_CONTEXT,
+        registry.OFFICE_ACE_USER_PROFILE,
         registry.PLUGIN_RAILS,
         registry.SKILL_RETRIEVAL_PROMPT,
         registry.SYMPHONY_ORCHESTRATION_PROMPT,
@@ -526,12 +527,16 @@ def test_unknown_swarm_rail_type_raises() -> None:
                 registry.STRUCTURED_ASK_USER,
                 registry.TEAM_SKILL_EVOLUTION,
                 registry.TEAM_SKILL_CREATE,
+                # F_03：开关不门控装配——权限 rails 恒挂载（disabled 时仅底线判定）。
+                registry.TEAM_PERMISSION_POLICY,
+                registry.PERMISSION_INTERRUPT,
             },
         ),
         (
             "teammate",
             {
                 registry.MEMBER_SKILL_EVOLUTION,
+                registry.TEAM_PERMISSION,
             },
         ),
     ],
@@ -558,7 +563,7 @@ def test_build_member_capability_specs_rail_names(
 
     assert _TEAM_SHARED_RAIL_NAMES <= rail_names
     assert extra_rails <= rail_names
-    assert len(_TEAM_SHARED_RAIL_NAMES) == 25
+    assert len(_TEAM_SHARED_RAIL_NAMES) == 26
     # core.team.skill_use is always appended for Leader+Teammate same track (M2).
     assert TEAM_SKILL_USE in rail_names
     assert rail_names == expected | {TEAM_SKILL_USE}

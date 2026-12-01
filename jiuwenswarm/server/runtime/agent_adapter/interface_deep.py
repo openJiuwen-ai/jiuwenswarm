@@ -830,6 +830,8 @@ from jiuwenswarm.server.runtime.agent_adapter.deepagent_task_plan_binding_patch 
     apply_deepagent_task_plan_binding_patch,
 )
 from jiuwenswarm.common.mcp_call_timeout_patch import apply_mcp_call_timeout_patch
+from jiuwenswarm.common.task_loop_config import resolve_task_loop_completion_timeout
+from jiuwenswarm.server.runtime.mcp.apps import apply_mcp_apps_patch
 from jiuwenswarm.common.mcp_http_hook import apply_mcp_http_auth_patch
 from jiuwenswarm.common.mcp_tool_list_refresh_patch import (
     apply_mcp_tool_list_refresh_patch,
@@ -1172,6 +1174,9 @@ class JiuWenSwarmDeepAdapter:
         # (TC_MCP_CALL_014). AbilityManager __init_subclass__ hook is a
         # classmethod. Honors config ``timeout_s``. Idempotent (_PATCHED).
         apply_mcp_call_timeout_patch()
+        # MCP Apps: tag UI-linked MCP tool results with an ``mcp_app`` block
+        # (resourceUri + raw CallToolResult) for the web renderer. Idempotent.
+        apply_mcp_apps_patch()
         # 企业 MCP 模板：远端 list_tools 结果可按 TTL 刷新进 ResourceMgr，
         # 避免会话中途新加工具一直看不到。幂等。
         apply_mcp_tool_list_refresh_patch()
@@ -7217,8 +7222,9 @@ class JiuWenSwarmDeepAdapter:
                 else SkillActiveStateRail.DEFAULT_STALE_INVOKE_LIMIT
             )
             logger.info(
-                "[JiuWenSwarmDeepAdapter] SkillActiveStateRail create success "
+                "[%s] SkillActiveStateRail create success "
                 "(session_id=%s stale_invoke_limit=%s)",
+                type(self).__name__,
                 self._skill_rail_session_id() or "-",
                 display_limit,
             )
@@ -7503,8 +7509,9 @@ class JiuWenSwarmDeepAdapter:
                 preset_session_id=self._skill_rail_session_id(),
             )
             logger.info(
-                "[JiuWenSwarmDeepAdapter] SkillCredentialInjectionRail create success "
+                "[%s] SkillCredentialInjectionRail create success "
                 "(skills=[%s], session_id=%s)",
+                type(self).__name__,
                 ", ".join(skill_envs.keys()) if skill_envs else "",
                 self._skill_rail_session_id() or "-",
             )
@@ -7789,6 +7796,31 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] TTSERail unregister failed: %s", exc)
 
+    def _active_evolution_rail_needs_rebuild(
+        self,
+        *,
+        resolved_language: str,
+        evolution_triggers: dict[str, bool],
+    ) -> bool:
+        """True when the cached rail cannot be reused for the requested config.
+
+        openjiuwen's ``configure_skill_evolution_runtime`` rejects in-place
+        trigger/language changes (``Evolution rail config mismatch``). Rebuild
+        before configure whenever the cached rail disagrees, so session.prepare
+        vs first-chat config drift (OA.05000090 field cases) recovers instead of
+        failing every request.
+        """
+        rail = self._skill_evolution_rail
+        if rail is None:
+            return False
+        if getattr(rail, "_language", None) != resolved_language:
+            return True
+        if getattr(rail, "signal_trigger", None) != evolution_triggers["signal_trigger"]:
+            return True
+        if getattr(rail, "review_trigger", None) != evolution_triggers["review_trigger"]:
+            return True
+        return False
+
     async def _ensure_active_evolution_rails_registered(self) -> None:
         """Configure, register, and cache single-agent skill evolution rails."""
         if self._instance is None:
@@ -7796,9 +7828,9 @@ class JiuWenSwarmDeepAdapter:
 
         resolved_language = self._resolve_runtime_language()
         evolution_triggers = get_passive_skill_evolution_triggers(self._config_cache)
-        if (
-            self._skill_evolution_rail is not None
-            and getattr(self._skill_evolution_rail, "_language", None) != resolved_language
+        if self._active_evolution_rail_needs_rebuild(
+            resolved_language=resolved_language,
+            evolution_triggers=evolution_triggers,
         ):
             await self._unconfigure_active_evolution_rails()
 
@@ -7811,19 +7843,33 @@ class JiuWenSwarmDeepAdapter:
             get_trajectory_span_processor,
         )
 
-        await configure_skill_evolution_runtime(
-            self._instance,
-            skills_dir=self._resolve_skill_dirs(),
-            llm=self._model,
-            model=self._default_model_name
+        configure_kwargs = {
+            "skills_dir": self._resolve_skill_dirs(),
+            "llm": self._model,
+            "model": self._default_model_name
             or self._config_cache.get("model_name", "gpt-4"),
-            review_trigger=evolution_triggers["review_trigger"],
-            signal_trigger=evolution_triggers["signal_trigger"],
-            auto_save=True,
-            disabled_skills=disabled_skills,
-            language=resolved_language,
-            trajectory_span_processor=get_trajectory_span_processor(),
-        )
+            "review_trigger": evolution_triggers["review_trigger"],
+            "signal_trigger": evolution_triggers["signal_trigger"],
+            "auto_save": True,
+            "disabled_skills": disabled_skills,
+            "language": resolved_language,
+            "trajectory_span_processor": get_trajectory_span_processor(),
+        }
+        try:
+            await configure_skill_evolution_runtime(self._instance, **configure_kwargs)
+        except RuntimeError as exc:
+            # Safety net when cached refs are stale but the agent still holds a
+            # rail with a different trigger/language (mismatch text from
+            # openjiuwen.harness.rails.evolution.configuration).
+            if "Evolution rail config mismatch" not in str(exc):
+                raise
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] evolution rail config mismatch; "
+                "unconfiguring and retrying once: %s",
+                exc,
+            )
+            await self._unconfigure_active_evolution_rails()
+            await configure_skill_evolution_runtime(self._instance, **configure_kwargs)
         self._refresh_active_evolution_rail_refs()
         if self._skill_evolution_rail is not None:
             sync_evolution_disabled_skills(self._skill_evolution_rail, disabled_skills)
@@ -7838,6 +7884,32 @@ class JiuWenSwarmDeepAdapter:
                 evolution_triggers["review_trigger"],
                 evolution_triggers["signal_trigger"],
             )
+
+    async def _ensure_active_evolution_rails_registered_best_effort(self) -> None:
+        """Mount evolution rails without letting a failure abort the chat turn.
+
+        Skill evolution is auxiliary to answering the user. A rail that cannot
+        be mounted is degraded (no evolution this turn) rather than fatal. Any
+        partially mounted rail is torn down so the next reconcile starts clean
+        instead of hitting a half-registered stack. Explicit requests such as
+        the ``/evolve`` slash command keep calling the raising variant.
+        """
+        try:
+            await self._ensure_active_evolution_rails_registered()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] skill evolution rail register failed; "
+                "continuing this turn without it: %s",
+                exc,
+            )
+            try:
+                await self._unconfigure_active_evolution_rails()
+            except Exception as cleanup_exc:  # noqa: BLE001
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] skill evolution rail cleanup after "
+                    "register failure failed: %s",
+                    cleanup_exc,
+                )
 
     async def refresh_enabled_skills_from_db(self) -> bool:
         """workspace Skill 状态变更后刷新启用集并热替换 ``SkillUseRail``。
@@ -8530,11 +8602,29 @@ class JiuWenSwarmDeepAdapter:
             active_skill_provider=self._get_progressive_active_skill,
         )
         if rail is not None:
+            # CR-13：装配/热更同步先于卡片注册（缓存空窗），declared 过滤彼时
+            # 无从判定；缓存填充后由 rail 回调补一次 ContextAssemble 同步，
+            # 避免未过滤名单长期驻留。
+            rail.add_prompt_allowlist_listener(
+                self._sync_context_assemble_allowlist_from_progressive
+            )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] ProgressiveToolRail mounted mode=%s",
                 "progressive" if rail.enabled else "skill-gate-only",
             )
         return rail
+
+    def _sync_context_assemble_allowlist_from_progressive(self) -> None:
+        """Re-sync ContextAssemble allowlist once the progressive cache fills (CR-13).
+
+        Invoked by ProgressiveToolRail when ``prompt_tool_allowlist()`` changes
+        after a deferred-cache refresh. Reads the CURRENT rail instances so a
+        mid-session rebuild stays correct.
+        """
+        _sync_context_assemble_tool_allowlist(
+            getattr(self, "_context_assemble_rail", None),
+            getattr(self, "_progressive_tool_rail", None),
+        )
 
     def _get_progressive_active_skill(self) -> str | None:
         """Return active-skill state for this adapter's current session."""
@@ -9142,7 +9232,7 @@ class JiuWenSwarmDeepAdapter:
             vision_model_config=self._vision_model_config,
             audio_model_config=self._audio_model_config,
             enable_read_image_multimodal=_resolve_enable_read_image_multimodal(config, model),
-            completion_timeout=config.get("completion_timeout", 21600.0),
+            completion_timeout=resolve_task_loop_completion_timeout(config),
             **_optional_enable_subagent_runtime(
                 self._resolve_enable_subagent_runtime(config_base),
             ),
@@ -9249,8 +9339,12 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] _permission_rail config hot-updated key=%s",
                 wanted_key,
             )
-        elif permission_config.get("enabled", False):
-            # 建轨失败 → None（与迁仓前一致）；有 stale 时保留旧轨，不抬异常。
+        else:
+            # 【设计契约，勿改回 elif enabled】enabled=false 也必须建轨（S_17 N1）：
+            # 总开关裁决下沉 agent_shield 引擎，disabled 配置仅保留
+            # always_on_components 白名单判定。若此处跳过建轨，security 将完全不
+            # 参与判定、hostguard 随总开关失效（历史缺陷，见 F_02）。建轨失败 →
+            # None（与迁仓前一致）；有 stale 时保留旧轨，不抬异常。
             new_rail = self._build_permission_rail_for_agent(
                 config=config_base or {},
                 llm=self._model,
@@ -9288,7 +9382,8 @@ class JiuWenSwarmDeepAdapter:
                 self._permission_rail = stale_rail
                 stale_rail = None
         if stale_rail is not None and self._permission_rail is not stale_rail:
-            # 重建成功或权限被显式关闭后才注销旧 key。
+            # 重建成功后注销旧 key（enabled=false 现在也会建新轨接管服务，
+            # 不再有"权限被显式关闭后旧轨空转"的分支）。
             release = getattr(stale_rail, "_release_registration", None)
             if callable(release):
                 release()
@@ -10028,6 +10123,12 @@ class JiuWenSwarmDeepAdapter:
             )
             return self._instance
 
+    async def _prepare_instance_config_and_checkpoint(
+        self, config_base: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        await self.set_checkpoint()
+        return config_base
+
     async def create_instance(
         self,
         config: dict[str, Any] | None = None,
@@ -10057,7 +10158,7 @@ class JiuWenSwarmDeepAdapter:
             bootstrap_request = config.get("request")
         _rid = getattr(bootstrap_request, "request_id", None) or _LLM_TRACE_REQUEST_ID.get() or "?"
 
-        await self.set_checkpoint()
+        config_base = await self._prepare_instance_config_and_checkpoint(config_base)
         await asyncio.sleep(0)
 
         self._dreaming_mode = mode if mode and mode.startswith("agent") else "agent"
@@ -10094,9 +10195,10 @@ class JiuWenSwarmDeepAdapter:
             # 与模型槽位一致：Agent 级 permissions 模板在构建 rail 前绑定到 Task
             token_perm_agent = self._bind_agent_permissions_base()
             try:
+                config = config_base.get("react", {}).copy()
+                completion_timeout = resolve_task_loop_completion_timeout(config)
                 self._config_base_cache = config_base.copy()
                 self._startup_config_base = config_base.copy()
-                config = config_base.get("react", {}).copy()
                 self._config_cache = config.copy()
                 self._agent_name = self._instance_overrides.get(
                     "agent_name", config.get("agent_name", "main_agent")
@@ -10230,7 +10332,7 @@ class JiuWenSwarmDeepAdapter:
                     enable_llm_retry_rail=((config_base.get("execution_guard") or {}).get("llm_retry_rail") or {}).get(
                         "enabled", False
                     ),
-                    completion_timeout=config.get("completion_timeout", 21600.0),
+                    completion_timeout=completion_timeout,
                 )
                 self._bind_subagent_model_resolver()
                 self._bind_subagent_authorization_wiring()
@@ -10465,6 +10567,9 @@ class JiuWenSwarmDeepAdapter:
             logger.warning("config reload failed; retaining cached policy", exc_info=True)
             result = await self._load_enterprise_config(None, base=config_base)
         config_base = result.config
+        # A lazy root also publishes this snapshot to future session adapters.
+        # Reject invalid deadlines before replacing their last valid config.
+        resolve_task_loop_completion_timeout(config_base.get("react", {}))
         self._config_base_cache = config_base.copy()
         self._startup_config_base = config_base.copy()
         self._refresh_multimodal_configs(config_base)
@@ -11026,7 +11131,7 @@ class JiuWenSwarmDeepAdapter:
     async def _reconcile_evolution_rails(self) -> None:
         """Apply evolution rail configuration through its runtime owner."""
         if get_evolution_enabled(self._config_cache):
-            await self._ensure_active_evolution_rails_registered()
+            await self._ensure_active_evolution_rails_registered_best_effort()
         elif (
             self._skill_evolution_rail is not None
             or self._evolution_interrupt_rail is not None
@@ -11130,7 +11235,7 @@ class JiuWenSwarmDeepAdapter:
             self._context_assemble_rail = _build_context_assemble_rail(
                 disabled_tools=disabled_list or None,
                 tool_name_allowlist=(
-                    list(self._progressive_tool_rail.eager_tools)
+                    list(self._progressive_tool_rail.prompt_tool_allowlist())
                     if self._progressive_tool_rail is not None
                     else None
                 ),
@@ -11142,7 +11247,7 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] ContextAssembleRail registered for agent mode "
                     "(disabled_tools=%s allowlist=%s)",
                     disabled_list,
-                    list(self._progressive_tool_rail.eager_tools)
+                    list(self._progressive_tool_rail.prompt_tool_allowlist())
                     if self._progressive_tool_rail is not None
                     else None,
                 )
@@ -11691,6 +11796,10 @@ class JiuWenSwarmDeepAdapter:
             )
         if self._response_prompt_rail:
             self._response_prompt_rail.set_channel(resolved_channel)
+            metadata = runtime_config.request_metadata if bind_request else None
+            self._response_prompt_rail.set_skip_a2ui(
+                isinstance(metadata, dict) and metadata.get("skip_a2ui") is True
+            )
         # PermissionInterruptRail: per-request trusted_dirs 注入，使 external_directory
         # 检查将这些子树视为 internal 而跳过 ask/deny（与 RuntimePromptRail 对齐）。
         # 用 getattr 兼容绕过 __init__ 的测试构造（_permission_rail 仅在 rail 构建流程赋值）。

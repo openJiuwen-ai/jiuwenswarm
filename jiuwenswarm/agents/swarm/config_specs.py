@@ -19,6 +19,7 @@ so openjiuwen builds the member from the merged spec. Two modes are supported:
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from typing import (
@@ -132,6 +133,9 @@ _COMMON_RAIL_NAMES: tuple[str, ...] = (
     registry.CONTEXT_OVERFLOW_RECOVERY,
     registry.TEAM_ADMISSION,
     registry.PERSONAL_CONTEXT,
+    # Session-level OfficeAce user profile (same family as PERSONAL_CONTEXT).
+    # Provider returns None when credentials/provider gate is off.
+    registry.OFFICE_ACE_USER_PROFILE,
     registry.PLUGIN_RAILS,
     registry.SKILL_RETRIEVAL_PROMPT,
     registry.SYMPHONY_ORCHESTRATION_PROMPT,
@@ -188,6 +192,7 @@ _CODE_RAIL_NAMES: tuple[str, ...] = (
     registry.CONTEXT_OVERFLOW_RECOVERY,
     registry.TEAM_ADMISSION,
     registry.PERSONAL_CONTEXT,
+    registry.OFFICE_ACE_USER_PROFILE,
     registry.CODE_TASK_PLANNING,
     registry.CODE_AGENT_RAIL,
     registry.USER_HOOKS,
@@ -490,6 +495,22 @@ def _permission_params(config: dict[str, Any]) -> dict[str, Any]:
         "permissions_config": _config_section(config, "permissions"),
         "model_name": _permission_model_name(config),
     }
+
+
+def _team_permissions_config(config: dict[str, Any], enable_permissions: bool) -> dict[str, Any]:
+    """Team 权限 rail 的入参 permissions 配置（F_03：开关不门控装配）。
+
+    team 级 ``enable_permissions`` 只决定审批流是否生效——false 时把
+    ``permissions.enabled`` 折算为 False（引擎仅对 always_on_components 白名单
+    内组件判定，host_guard 兜底总开关关闭场景），rail 装配本身恒发生，配置
+    原样传给 agent_shield 引擎裁决（S_17 N1）。返回 deepcopy，不改缓存共享
+    引用；调用方以 ``{**config, "permissions": <本函数返回值>}`` 覆盖后交给
+    ``_rail_params``，保证各权限 rail 的 params 工厂取到折算后的配置。
+    """
+    section = copy.deepcopy(_config_section(config, "permissions"))
+    if not enable_permissions:
+        section["enabled"] = False
+    return section
 
 
 def _team_evolution_rail_params(config: dict[str, Any]) -> dict[str, Any]:
@@ -832,10 +853,13 @@ def _team_common_rail_names(role: str) -> tuple[str, ...]:
 def _code_base_rail_names(role: str) -> tuple[str, ...]:
     """Code-profile rails minus permission interrupt; leaders omit code todo planning.
 
-    ``PERMISSION_INTERRUPT`` remains excluded from code.team/team.plan for all
-    members: teammates are headless, and these profiles retain their historical
-    Leader-mediated approval path.  Ordinary chat-team Leaders are assembled by
+    ``PERMISSION_INTERRUPT`` is excluded from this base list for all members
+    (teammates are headless); chat-team Leaders are assembled by
     ``_build_team_capability_specs`` and do receive the user-facing interrupt.
+    Since F_03, code.team/team.plan Leaders get PERMISSION_INTERRUPT re-added
+    by ``_build_code_capability_specs`` (always-mounted floor), so "excluded
+    for all members" no longer holds at the final spec level — teammates still
+    get no PERMISSION_INTERRUPT (their floor rides ``swarm.team_permission``).
     """
     names = tuple(
         name for name in _CODE_RAIL_NAMES
@@ -1009,32 +1033,41 @@ def _build_team_capability_specs(
         )
     )
 
-    if enable_permissions and role == "teammate":
+    # F_03：开关不门控装配——team 级开关只折算进传入配置的 enabled（审批流），
+    # 权限 rail 恒挂载，总开关关闭时由引擎按 always_on_components 兜底判定。
+    _perm_override = {
+        **config,
+        "permissions": _team_permissions_config(config, enable_permissions),
+    }
+
+    if role == "teammate":
         # Teammates are headless in a Team run.  TeamPermissionRail forwards
         # ASK decisions to the Leader's approve_tool flow instead of creating
         # a frontend interrupt for the teammate itself.
         rails_specs.append(
             RailSpec(
                 type=registry.TEAM_PERMISSION,
-                params=_rail_params(registry.TEAM_PERMISSION, config),
+                params=_rail_params(registry.TEAM_PERMISSION, _perm_override),
             ),
         )
 
-    if enable_permissions and role == "leader":
+    if role == "leader":
         # These Rails serve different consumers: the policy Rail teaches the
         # Leader how to approve teammate requests, while PermissionInterruptRail
         # exposes the Leader's own ASK decisions through the user-facing Team
         # stream.  Keeping both mounted avoids silently auto-approving Leader
         # tool calls and does not change teammate approval semantics.
+        # Policy rail 在 enabled=False（无审批流）时内部返回 None，仅
+        # PERMISSION_INTERRUPT 保留 always_on 底线判定。
         rails_specs.extend(
             [
                 RailSpec(
                     type=registry.TEAM_PERMISSION_POLICY,
-                    params=_rail_params(registry.TEAM_PERMISSION_POLICY, config),
+                    params=_rail_params(registry.TEAM_PERMISSION_POLICY, _perm_override),
                 ),
                 RailSpec(
                     type=registry.PERMISSION_INTERRUPT,
-                    params=_rail_params(registry.PERMISSION_INTERRUPT, config),
+                    params=_rail_params(registry.PERMISSION_INTERRUPT, _perm_override),
                 ),
             ]
         )
@@ -1060,14 +1093,13 @@ def _build_code_capability_specs(
 ) -> tuple[list[RailSpec], list[BuiltinToolSpec]]:
     """Build the code profile (code.team / team.plan) rail/tool specs for a member.
 
-    PermissionInterruptRail (``swarm.permission_interrupt``) cannot resolve ASK
-    interrupts on headless team members: the user-facing confirmation path
-    requires a frontend connection that team members lack.  When
-    ``enable_permissions`` is true the team permission rails replace it —
-    ``TeamPermissionRail`` for teammates (leader-mediated ASK resolution) and
-    ``TeamPermissionPolicyRail`` for the leader (prompt section injection).
-    When ``enable_permissions`` is false the permission interrupt rail is
-    removed entirely: it would deadlock a teammate on any ASK-level tool call.
+    Team 权限 rail 的装配不再门控在 ``enable_permissions`` 上（F_03：开关不门控
+    装配，总开关裁决下沉 agent_shield 引擎）——teammate 恒挂
+    ``TeamPermissionRail``（leader-mediated ASK，headless 无死锁），leader 恒挂
+    ``TeamPermissionPolicyRail`` + ``PermissionInterruptRail``（对齐普通 code
+    profile 的自工具判定）。team 级开关只折算进传入配置的 ``enabled``：true →
+    完整审批流；false → 引擎仅对 always_on_components（host_guard 底线）判定，
+    其余放行。
     """
     is_team_plan_leader = mode == "team.plan" and role == "leader"
 
@@ -1086,19 +1118,33 @@ def _build_code_capability_specs(
     if is_team_plan_leader:
         rails_specs.append(RailSpec(type=registry.TEAM_PLAN_APPROVAL))
 
-    if enable_permissions and role == "teammate":
+    # F_03：开关不门控装配——同 chat builder，team 级开关只折算 enabled。
+    _perm_override = {
+        **config,
+        "permissions": _team_permissions_config(config, enable_permissions),
+    }
+
+    if role == "teammate":
         rails_specs.append(
             RailSpec(
                 type=registry.TEAM_PERMISSION,
-                params=_rail_params(registry.TEAM_PERMISSION, config),
+                params=_rail_params(registry.TEAM_PERMISSION, _perm_override),
             ),
         )
 
-    if enable_permissions and role == "leader":
+    if role == "leader":
+        # Policy rail 在 enabled=False（无审批流）时内部返回 None，仅
+        # PERMISSION_INTERRUPT 保留 always_on 底线判定（对齐 chat leader）。
         rails_specs.append(
             RailSpec(
                 type=registry.TEAM_PERMISSION_POLICY,
-                params=_rail_params(registry.TEAM_PERMISSION_POLICY, config),
+                params=_rail_params(registry.TEAM_PERMISSION_POLICY, _perm_override),
+            ),
+        )
+        rails_specs.append(
+            RailSpec(
+                type=registry.PERMISSION_INTERRUPT,
+                params=_rail_params(registry.PERMISSION_INTERRUPT, _perm_override),
             ),
         )
 

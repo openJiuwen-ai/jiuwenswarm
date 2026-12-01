@@ -25,9 +25,14 @@ from jiuwenswarm.agents.harness.common.rails.skill_active_state import (
     SkillActiveStateRail,
     clear_session_skill_state,
 )
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.agents.harness.common.tools.deepresearch.execution import (
     deepresearch_execute,
 )
+from jiuwenswarm.agents.harness.common.tools.deepresearch.rewrite_tools import (
+    deepresearch_register_report,
+)
+from jiuwenswarm.agents.harness.common.tools.deepresearch.tools import _get_route
 from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import (
     InvokeToolInput,
 )
@@ -111,6 +116,48 @@ def test_main_progressive_builder_does_not_force_skill_gated_tool_eager() -> Non
 
 def test_deepresearch_tool_declares_its_required_skill() -> None:
     assert deepresearch_execute.card.properties["required_skill"] == "deepresearch"
+
+
+@pytest.mark.asyncio
+async def test_report_registration_tool_requires_skill_and_binds_request_workspace(tmp_path):
+    active_skill = {"name": None}
+    card = deepresearch_register_report.card
+    agent = _agent([card])
+    report = tmp_path / "report.md"
+    report.write_bytes(b"Research report")
+    rail = ProgressiveToolRail(
+        eager_tools=[],
+        active_skill_provider=lambda: active_skill["name"],
+        deepresearch_context_provider=lambda: {
+            "request_id": "report-registration-request",
+            "session_id": "report-registration-session",
+            "output_dir": str(tmp_path),
+        },
+    )
+    rail.init(agent)
+    hidden = _model_ctx(agent, [card])
+    await rail.before_model_call(hidden)
+    assert card not in hidden.inputs.tools
+    denied = _tool_call_ctx(agent, card.name)
+    await rail.before_tool_call(denied)
+    assert was_skipped(denied) is True
+
+    active_skill["name"] = "deepresearch"
+    visible = _model_ctx(agent, [card])
+    await rail.before_model_call(visible)
+    assert [tool.name for tool in visible.inputs.tools] == [card.name]
+
+    previous_route = _get_route()
+    allowed = _tool_call_ctx(agent, card.name)
+    await rail.before_tool_call(allowed)
+    try:
+        assert not was_skipped(allowed)
+        assert _get_route()["session_id"] == "report-registration-session"
+        await deepresearch_register_report.invoke({"report_path": str(report)})
+        assert report.with_suffix(".provenance.json").is_file()
+    finally:
+        await rail.after_tool_call(allowed)
+    assert _get_route() == previous_route
 
 
 @pytest.mark.asyncio
@@ -560,7 +607,7 @@ async def test_registered_card_list_failure_does_not_bypass_direct_gate() -> Non
 
     await rail.before_tool_call(ctx)
 
-    assert ctx.extra["_skip_tool"] is True
+    assert was_skipped(ctx) is True
     _assert_tool_not_available_result(ctx.inputs.tool_result)
 
 
@@ -579,7 +626,7 @@ async def test_registered_card_lookup_failure_fails_closed() -> None:
 
     await rail.before_tool_call(ctx)
 
-    assert ctx.extra["_skip_tool"] is True
+    assert was_skipped(ctx) is True
     _assert_tool_not_available_result(ctx.inputs.tool_result)
 
 
@@ -599,7 +646,7 @@ async def test_removed_registered_gated_tool_is_rejected_on_replay() -> None:
 
     await rail.before_tool_call(ctx)
 
-    assert ctx.extra["_skip_tool"] is True
+    assert was_skipped(ctx) is True
     _assert_tool_not_available_result(ctx.inputs.tool_result)
 
 
@@ -616,7 +663,7 @@ async def test_matching_active_skill_allows_registered_direct_call() -> None:
 
     await rail.before_tool_call(ctx)
 
-    assert "_skip_tool" not in ctx.extra
+    assert not was_skipped(ctx)
 
 
 @pytest.mark.asyncio

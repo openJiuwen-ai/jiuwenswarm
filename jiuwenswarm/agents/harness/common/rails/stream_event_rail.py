@@ -37,8 +37,13 @@ from openjiuwen.harness.workspace.workspace import WorkspaceNode
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     convert_interactions_to_ask_user_question,
 )
-from jiuwenswarm.agents.harness.common.rails.symphony import (
-    SymphonyToolStreamHandler,
+from jiuwenswarm.agents.harness.common.rails.multimodal_image_state import (
+    PROVIDED_IMAGE_PATHS_KEY,
+    mark_native_images_sent,
+    mark_provided_image_paths,
+    native_images_sent,
+    provided_image_paths,
+    unsafe_image_paths,
 )
 from jiuwenswarm.agents.harness.common.rails.path_whitespace_fix import (
     WHITESPACE_FIX_TOOL_NAMES,
@@ -61,13 +66,8 @@ from jiuwenswarm.agents.harness.common.rails.read_file_validation import (
     reject_vision_tool_for_native_image,
     vision_tool_targets_all_provided,
 )
-from jiuwenswarm.agents.harness.common.rails.multimodal_image_state import (
-    PROVIDED_IMAGE_PATHS_KEY,
-    mark_native_images_sent,
-    mark_provided_image_paths,
-    native_images_sent,
-    provided_image_paths,
-    unsafe_image_paths,
+from jiuwenswarm.agents.harness.common.rails.symphony import (
+    SymphonyToolStreamHandler,
 )
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     SKILL_TURBO_OUTER_TODO_ACTIVE_EXTRA_KEY,
@@ -78,21 +78,26 @@ from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
 from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
 )
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    business_failure_signal,
+)
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
     filter_todos_for_execution,
     get_todo_generation_token,
+    has_active_todo_items,
     has_pending_step_resume,
+    is_resume_user_query,
     snapshot_includes_persistent_todos,
 )
-from jiuwenswarm.common.todo_snapshot import versioned_todo_output
+from jiuwenswarm.common.todo_snapshot import (
+    format_todos_for_frontend,
+    versioned_todo_output,
+)
 from jiuwenswarm.common.tool_display import (
     build_tool_display_name,
     extract_call_goal,
     inject_call_goal_schema,
-)
-from jiuwenswarm.common.todo_snapshot import (
-    format_todos_for_frontend,
 )
 from jiuwenswarm.common.utils import fix_json_arguments, logger
 
@@ -349,13 +354,32 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
+_NESTED_TEXT_SCAN_MAX_CHARS = 500
+_NESTED_FAILURE_PREFIXES = ("MCP error", "[ERROR]", "[TOOL_NOT_AVAILABLE]")
+
+
+def _nested_text_may_signal_error(text: str) -> bool:
+    """嵌套字符串值是否值得做失败扫描。
+
+    ``invoke_tool`` 的 ``result`` 里常是目标工具的完整正文（文件内容、日志、
+    代码片段）。对任意长正文套 ``exit code`` / ``success: False`` 正则，会把
+    "正文里恰好提到失败字样"误判成失败，因此只扫 JSON 文本、失败独有前缀和
+    短文本（与 ``tool_result_schema._normalize_text`` 的短文本阈值一致）。
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if stripped[0] in "{[":
+        return True
+    if stripped.startswith(_NESTED_FAILURE_PREFIXES):
+        return True
+    return len(stripped) <= _NESTED_TEXT_SCAN_MAX_CHARS
+
+
 def _infer_tool_result_error(value: Any) -> bool | None:
     if isinstance(value, dict):
-        if "success" in value:
-            if _boolish_false(value.get("success")):
-                return True
-            if _boolish_true(value.get("success")):
-                return False
+        if _boolish_false(value.get("success")):
+            return True
         if _boolish_true(value.get("is_error")) or _boolish_true(value.get("isError")):
             return True
         if _boolish_false(value.get("ok")):
@@ -373,20 +397,47 @@ def _infer_tool_result_error(value: Any) -> bool | None:
             exit_failed = _nonzero_exit(value.get(key))
             if exit_failed is not None:
                 return exit_failed
-        for key in ("data", "raw_output", "rawOutput", "result"):
+        # 业务拒绝态（applied=false / status=rejected / failures 非空）：RPC 成功
+        # 不等于业务成功，见 tool_result_schema.business_failure_signal。
+        business_failed, _ = business_failure_signal(value)
+        if business_failed:
+            return True
+        # 嵌套信封：外层 success=True 只说明"包装调用"成功，内层失败仍然优先。
+        # 这段递归此前永远走不到——success 为真时在上方提前 return False，
+        # 导致 invoke_tool / MCP 包装里的真实失败被上报为成功。
+        # 键集合与顺序对齐 ``_unwrap_tool_failure``，且**任一键失败即失败**：
+        # 多键载荷可能同时带一个干净的 result 与一个被拒的 data，不能由首个
+        # 非 None 结论决定。
+        nested_results: list[bool | None] = []
+        for key in ("result", "data", "raw_output", "rawOutput"):
             nested = value.get(key)
             if isinstance(nested, (dict, list)):
                 nested_error = _infer_tool_result_error(nested)
-                if nested_error is not None:
-                    return nested_error
+            elif isinstance(nested, str) and _nested_text_may_signal_error(nested):
+                nested_error = _infer_tool_result_error(nested)
+            else:
+                continue
+            if nested_error is True:
+                return True
+            nested_results.append(nested_error)
+        if any(nested_error is False for nested_error in nested_results):
+            return False
+        if _boolish_true(value.get("success")):
+            return False
         return None
 
     if isinstance(value, list):
-        for item in value:
-            item_error = _infer_tool_result_error(item)
-            if item_error:
-                return True
-        return None
+        # 与 ``normalize_tool_result`` / ``business_failure_signal`` 的 list
+        # 分支同口径：全部单项失败才算失败。部分成功是真实业务语义，混合批量
+        # 结果不能在帧上标红而模型侧判成功。
+        if not value:
+            return None
+        item_results = [_infer_tool_result_error(item) for item in value]
+        if all(item_error is True for item_error in item_results):
+            return True
+        if all(item_error is None for item_error in item_results):
+            return None
+        return False
 
     if isinstance(value, str):
         text = value.strip()
@@ -397,9 +448,14 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         except Exception:
             parsed = None
         if isinstance(parsed, (dict, list)):
-            parsed_error = _infer_tool_result_error(parsed)
-            if parsed_error is not None:
-                return parsed_error
+            # JSON 解析成功即返回：dict / list 分支已覆盖 success / is_error / status /
+            # exit_code / 业务拒绝态与嵌套信封。落到下面会重复解析同一文本
+            # （business_failure_signal 会对原文再 loads 一次），还会把正文里恰好出现的
+            # "success: False" 当成失败。
+            return _infer_tool_result_error(parsed)
+        business_failed, _ = business_failure_signal(text)
+        if business_failed:
+            return True
         if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
             return True
         if text.startswith("[ERROR]"):
@@ -416,6 +472,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
 
 # skill_turbo 专用 ContextVar 的绑定/复位收口（8 个 token 单一进出）。
 # 详细机制与条件语义见 context_binding 模块；新增通道在该模块加一行即可。
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import (  # noqa: E402
     bind_skill_turbo_context,
     reset_skill_turbo_context,
@@ -930,13 +987,13 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         content: str,
         tool_name: str,
     ) -> bool:
+        from jiuwenswarm.agents.harness.common.rails.deepresearch_execution_rail import (
+            DEEPRESEARCH_INTERACTION_PLACEHOLDER,
+        )
         from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
             _SKILL_TURBO_HITL_PLACEHOLDER,
             _SKILL_TURBO_HITL_PLACEHOLDER_LEGACY,
             _SKILL_TURBO_HITL_PLACEHOLDER_LEGACY_V2,
-        )
-        from jiuwenswarm.agents.harness.common.rails.deepresearch_execution_rail import (
-            DEEPRESEARCH_INTERACTION_PLACEHOLDER,
         )
 
         legacy_templates = [
@@ -1172,17 +1229,20 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if raw_conv_id:
             self._conversation_ids[sid] = raw_conv_id
         self._main_sessions[sid] = ctx.session
-        if raw_conv_id and has_pending_step_resume(ctx.session):
-            # Platform relaunch with the original session never fetches history,
-            # so replay the todo list the resumed context carries. The inner
-            # invoke has not begun yet, which is what keeps the resume visible.
-            # S_20 N1: an emission failure must never block the invoke.
+        if raw_conv_id:
             try:
-                await self._emit_todo_updated(ctx.session, raw_conv_id)
+                if has_pending_step_resume(ctx.session):
+                    await self._emit_todo_updated(ctx.session, raw_conv_id)
+                elif isinstance(ctx.inputs.query, str):
+                    # Adapter prompts wrap the raw user message. Use the same
+                    # text that stale-todo cleanup uses to keep the generation.
+                    run_context = ctx.inputs.run_context
+                    run_extra = run_context.extra if run_context is not None else {}
+                    user_query = run_extra.get("raw_query", ctx.inputs.query)
+                    if isinstance(user_query, str) and is_resume_user_query(user_query):
+                        await self._emit_todo_updated(ctx.session, raw_conv_id, require_active=True)
             except Exception:
-                logger.debug(
-                    "[StreamEventRail] step-resume todo.updated emit failed", exc_info=True
-                )
+                logger.debug("[StreamEventRail] resume todo.updated emit failed", exc_info=True)
         # Carry session_id through ctx.extra so checkpoints (before_model_call,
         # before_tool_call) within this invoke can look up per-session state.
         # Sub-agents inherit this from the parent's invoke since they don't
@@ -1649,14 +1709,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             extra = getattr(ctx, "extra", None)
             if not isinstance(extra, dict):
                 extra = {}
-            from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
+            from openjiuwen.core.single_agent.interrupt.state import (
+                RESUME_USER_INPUT_KEY,
+            )
             skip_resume_tool_call = (
                 tool_name == "skill_acceleration_exec"
                 and extra.get(RESUME_USER_INPUT_KEY) is not None
             )
             if not skip_resume_tool_call and not is_todo_close_nudge(tc):
                 await self._emit_tool_call(session, tc, model_display_name=model_display)
-                if not ctx.extra.get("_skip_tool"):
+                if not was_skipped(ctx):
                     await self._emit_tool_update(session, tc, status="in_progress")
             self._symphony_stream_handler.bind_progress(ctx, session, tc)
             # Track in-flight tool call for cancellation
@@ -1677,7 +1739,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             _resume_answers = None
             extra = getattr(ctx, "extra", None)
             if isinstance(extra, dict):
-                from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
+                from openjiuwen.core.single_agent.interrupt.state import (
+                    RESUME_USER_INPUT_KEY,
+                )
 
                 _resume_answers = extra.get(RESUME_USER_INPUT_KEY)
             _outer_todo_active = None
@@ -2058,6 +2122,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         tool_name: str = "",
         arguments: Any = None,
         snapshot: dict | None = None,
+        require_active: bool = False,
     ) -> None:
         """Load the main agent's todo list and push a todo.updated event to the frontend."""
         # New tools return their committed snapshot; rereading here could pair
@@ -2084,6 +2149,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             generation_token = get_todo_generation_token(session)
         except Exception:
             generation_token = None
+        if require_active and not has_active_todo_items(filter_todos_for_execution(todos_data, generation_token)):
+            return
         if not versioned_todo_output() and (generation_token or tool_name):
             if snapshot_includes_persistent_todos(tool_name, arguments, todos_data):
                 todos_data = filter_todos_for_display(todos_data, generation_token)

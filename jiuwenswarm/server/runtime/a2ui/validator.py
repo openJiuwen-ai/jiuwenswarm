@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from itertools import chain
 from typing import Any
+
+from a2ui.schema.validator import extract_component_ref_fields, get_component_references
 
 from jiuwenswarm.server.runtime.a2ui.parser import (
     coerce_message_list,
@@ -272,12 +275,112 @@ def _validate_template_runtime_semantics(messages: list[dict[str, Any]]) -> None
                     )
 
 
+def _iter_mounted_child_refs(
+    component: dict[str, Any],
+    ref_fields_map: dict[str, tuple[set[str], set[str]]],
+) -> list[tuple[str, str]]:
+    """Return (child_id, field) pairs that mount a child directly under this component.
+
+    ``template.componentId`` is excluded on purpose: a template is instantiated per data
+    item with item-relative bindings, so sharing it does not render the same bound
+    instance twice. Only direct mounts (child / children.explicitList / tabItems[].child /
+    Modal children) can render one component id under two parents.
+    """
+    return [
+        (ref_id, field_name)
+        for ref_id, field_name in get_component_references(component, ref_fields_map)
+        if "template" not in field_name
+    ]
+
+
+def _validate_single_parent_tree(catalog: Any, messages: list[dict[str, Any]]) -> None:
+    """Reject a component id mounted more than once in one surfaceUpdate.
+
+    A2UI v0.8 renders one instance per reference. A component mounted under two parents
+    (or twice under one parent) is rendered twice, and both copies share the same data
+    binding, so they display and change in lockstep. The prompt already requires a
+    single-parent tree; the SDK topology check only rejects cycles and orphans.
+    """
+    ref_fields_map = None
+    for message in messages:
+        surface_update = message.get("surfaceUpdate") if isinstance(message, dict) else None
+        if not isinstance(surface_update, dict):
+            continue
+        components = surface_update.get("components")
+        if not isinstance(components, list):
+            continue
+        if ref_fields_map is None:
+            ref_fields_map = extract_component_ref_fields(catalog)
+        component_ids = {
+            component.get("id")
+            for component in components
+            if isinstance(component, dict) and isinstance(component.get("id"), str)
+        }
+        parents: dict[str, list[str]] = {}
+        for component in components:
+            if not isinstance(component, dict) or component.get("id") not in component_ids:
+                continue
+            for child_id, field_name in _iter_mounted_child_refs(component, ref_fields_map):
+                if child_id in component_ids:
+                    parents.setdefault(child_id, []).append(f"{component['id']}.{field_name}")
+        for child_id, mounts in parents.items():
+            if len(mounts) > 1:
+                raise ValueError(
+                    "A2UI component tree must be single-parent: component "
+                    f"{child_id!r} is mounted {len(mounts)} times ({', '.join(mounts)}). "
+                    "Each component id may be referenced by exactly one parent, once; "
+                    "keep it under one parent and remove the other references."
+                )
+
+
+def _validate_text_usage_hint_collisions(messages: Iterable[dict[str, Any]]) -> None:
+    """Check explicit Text hints against the IDs retained by the v0.8 renderer."""
+    surfaces: dict[str, dict[str, str | None]] = {}
+    for message in messages:
+        deleted = message.get("deleteSurface")
+        if isinstance(deleted, dict):
+            surface_id = deleted.get("surfaceId")
+            if isinstance(surface_id, str):
+                surfaces.pop(surface_id, None)
+            continue
+        update = message.get("surfaceUpdate")
+        if not isinstance(update, dict):
+            continue
+
+        surface_id = update.get("surfaceId")
+        components = update.get("components")
+        if not isinstance(surface_id, str) or not isinstance(components, list):
+            continue
+
+        # Web Core 0.8 upserts components by id until deleteSurface.
+        hints_by_id = surfaces.setdefault(surface_id, {})
+        for component in components:
+            if not isinstance(component, dict) or not isinstance(component.get("id"), str):
+                continue
+            definition = component.get("component")
+            text = definition.get("Text") if isinstance(definition, dict) else None
+            hint = text.get("usageHint") if isinstance(text, dict) else None
+            hints_by_id[component["id"]] = hint if isinstance(hint, str) else None
+
+        # An omitted usageHint has no string for Web Core to resolve as a reference.
+        for text_id, usage_hint in hints_by_id.items():
+            if usage_hint is not None and usage_hint in hints_by_id:
+                raise ValueError(
+                    f"Text {text_id!r} usageHint {usage_hint!r} matches a component id in "
+                    f"surface {surface_id!r}. To prevent a renderer reference collision, "
+                    f"rename component id {usage_hint!r} and update its references. "
+                    "Keep the Text usageHint unchanged."
+                )
+
+
 def validate_a2ui_messages(catalog: Any, messages: list[dict[str, Any]]) -> None:
     if not messages:
         raise ValueError("A2UI message list is empty")
     catalog.validator.validate(messages)
+    _validate_single_parent_tree(catalog, messages)
     _validate_template_runtime_semantics(messages)
     _validate_image_runtime_semantics(messages)
+    _validate_text_usage_hint_collisions(messages)
 
 
 def validate_a2ui_response(
@@ -288,6 +391,7 @@ def validate_a2ui_response(
 ) -> A2UIValidationResult:
     try:
         tagged_blocks = iter_tagged_block_bodies(content or "")
+        batches: list[list[dict[str, Any]]] = []
         if tagged_blocks:
             for block_index, body in tagged_blocks:
                 try:
@@ -316,11 +420,15 @@ def validate_a2ui_response(
                         valid=False,
                         error=f"A2UI block {block_index}: {exc}",
                     )
-            return A2UIValidationResult(valid=True)
-
-        for part in parse_response(content):
-            if part.kind == "a2ui":
-                validate_messages(part.messages or [])
+                batches.append(messages)
+        else:
+            for part in parse_response(content):
+                if part.kind == "a2ui":
+                    messages = part.messages or []
+                    validate_messages(messages)
+                    batches.append(messages)
+        if len(batches) > 1:
+            _validate_text_usage_hint_collisions(chain.from_iterable(batches))
         return A2UIValidationResult(valid=True)
     except Exception as exc:  # noqa: BLE001
         return A2UIValidationResult(valid=False, error=str(exc))

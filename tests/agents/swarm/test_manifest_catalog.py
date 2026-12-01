@@ -227,11 +227,14 @@ def test_config_specs_bakes_attribute_params() -> None:
         "permissions": {"enabled": True},
         "models": {"default": {"model_client_config": {"model_name": "gpt-4o"}}},
     }
-    # PERMISSION_INTERRUPT is excluded from code-profile rails;
-    # when enable_permissions=True the leader gets TEAM_PERMISSION_POLICY instead.
+    # F_03：开关不门控装配——enable_permissions 缺省 False 时 code leader 仍挂
+    # PERMISSION_INTERRUPT（enabled 折算为 False，仅 always_on 底线判定）。
     rails_no_perm, _ = build_member_capability_specs(config, "code.team", "leader")
     by_type_no_perm = {spec.type: spec.params for spec in rails_no_perm}
-    assert registry.PERMISSION_INTERRUPT not in by_type_no_perm
+    assert registry.PERMISSION_INTERRUPT in by_type_no_perm
+    assert by_type_no_perm[registry.PERMISSION_INTERRUPT]["permissions_config"] == {
+        "enabled": False
+    }
 
     rails, _ = build_member_capability_specs(config, "code.team", "leader", enable_permissions=True)
     by_type = {spec.type: spec.params for spec in rails}
@@ -242,7 +245,9 @@ def test_config_specs_bakes_attribute_params() -> None:
         by_type[TEAM_SKILL_USE]["skill_mode"]
         == SkillUseRail.SKILL_MODE_AUTO_LIST
     )
-    assert registry.PERMISSION_INTERRUPT not in by_type
+    assert by_type[registry.PERMISSION_INTERRUPT]["permissions_config"] == {
+        "enabled": True
+    }
     assert by_type[registry.TEAM_PERMISSION_POLICY]["permissions_config"] == {
         "enabled": True
     }
@@ -282,24 +287,96 @@ def test_chat_team_permissions_mount_user_interrupt_only_on_leader() -> None:
     assert registry.TEAM_PERMISSION_POLICY not in teammate_by_type
 
 
+def test_team_permission_rails_mount_with_disabled_floor() -> None:
+    """F_03：总开关关闭（enable_permissions=False 折算 enabled=False）时权限
+    rail 恒挂载且 always_on_components 保留——host_guard 兜底 team 模式。"""
+    from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
+
+    config = {
+        "permissions": {
+            "enabled": False,
+            "always_on_components": ["host_guard"],
+            "tools": {"bash": "ask"},
+        },
+        "models": {"default": {"model_client_config": {"model_name": "gpt-4o"}}},
+    }
+    for mode in ("team", "code.team"):
+        leader_rails, _ = build_member_capability_specs(
+            config, mode, "leader", enable_permissions=False
+        )
+        teammate_rails, _ = build_member_capability_specs(
+            config, mode, "teammate", enable_permissions=False
+        )
+        leader_by_type = {spec.type: spec.params for spec in leader_rails}
+        teammate_by_type = {spec.type: spec.params for spec in teammate_rails}
+
+        # 成员：TeamPermissionRail 恒挂载，enabled=False + always_on 透传。
+        assert registry.TEAM_PERMISSION in teammate_by_type
+        member_perm = teammate_by_type[registry.TEAM_PERMISSION]["permissions_config"]
+        assert member_perm["enabled"] is False
+        assert member_perm["always_on_components"] == ["host_guard"]
+        assert member_perm["tools"] == {"bash": "ask"}
+
+        # leader：PERMISSION_INTERRUPT 恒挂载（底线判定），policy spec 携带
+        # 折算后的 enabled=False（运行时 provider 对 disabled 返回 None）。
+        assert registry.PERMISSION_INTERRUPT in leader_by_type
+        leader_perm = leader_by_type[registry.PERMISSION_INTERRUPT]["permissions_config"]
+        assert leader_perm["enabled"] is False
+        assert leader_perm["always_on_components"] == ["host_guard"]
+        assert registry.TEAM_PERMISSION_POLICY in leader_by_type
+        assert leader_by_type[registry.TEAM_PERMISSION_POLICY]["permissions_config"][
+            "enabled"
+        ] is False
+
+
+def test_team_approval_flow_enabled_keeps_enabled_passthrough() -> None:
+    """team 级开关 ON：enabled 原样透传（true → 完整审批流），既有行为不变。"""
+    from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
+
+    config = {
+        "permissions": {
+            "enabled": True,
+            "always_on_components": ["host_guard"],
+        },
+    }
+    for mode in ("team", "code.team"):
+        teammate_rails, _ = build_member_capability_specs(
+            config, mode, "teammate", enable_permissions=True
+        )
+        teammate_by_type = {spec.type: spec.params for spec in teammate_rails}
+        member_perm = teammate_by_type[registry.TEAM_PERMISSION]["permissions_config"]
+        assert member_perm["enabled"] is True
+        assert member_perm["always_on_components"] == ["host_guard"]
+
+
 def test_config_specs_maps_review_trigger_for_leader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Leader uses review_trigger; teammate uses passive signal_trigger only."""
     from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
+    from jiuwenswarm.common.local_env_config import (
+        bind_task_env_overlay,
+        reset_task_env_overlay,
+    )
 
     monkeypatch.delenv("EVOLUTION_REVIEW_TRIGGER", raising=False)
     monkeypatch.delenv("EVOLUTION_SIGNAL_TRIGGER", raising=False)
-    config = {"evolution": {"review_trigger": True}}
-    leader_rails, _ = build_member_capability_specs(config, "team", "leader")
-    member_rails, _ = build_member_capability_specs(config, "team", "teammate")
-    leader_params = {spec.type: spec.params for spec in leader_rails}
-    member_params = {spec.type: spec.params for spec in member_rails}
+    # 隔离本机 .env 已加载进 Track-B tip 的 EVOLUTION 键（delenv 清不掉 tip）：
+    # 绑定密封 overlay 使 EVOLUTION 键按 unset 解析，断言纯 config 语义。
+    token = bind_task_env_overlay({"OFFICE_CLAW_TEST_SEAL_KEY": "1"})
+    try:
+        config = {"evolution": {"review_trigger": True}}
+        leader_rails, _ = build_member_capability_specs(config, "team", "leader")
+        member_rails, _ = build_member_capability_specs(config, "team", "teammate")
+        leader_params = {spec.type: spec.params for spec in leader_rails}
+        member_params = {spec.type: spec.params for spec in member_rails}
 
-    assert leader_params[registry.TEAM_SKILL_EVOLUTION]["review_trigger"] is True
-    assert leader_params[registry.TEAM_SKILL_EVOLUTION]["signal_trigger"] is True
-    assert member_params[registry.MEMBER_SKILL_EVOLUTION]["signal_trigger"] is True
-    assert member_params[registry.MEMBER_SKILL_EVOLUTION]["review_trigger"] is False
+        assert leader_params[registry.TEAM_SKILL_EVOLUTION]["review_trigger"] is True
+        assert leader_params[registry.TEAM_SKILL_EVOLUTION]["signal_trigger"] is True
+        assert member_params[registry.MEMBER_SKILL_EVOLUTION]["signal_trigger"] is True
+        assert member_params[registry.MEMBER_SKILL_EVOLUTION]["review_trigger"] is False
+    finally:
+        reset_task_env_overlay(token)
 
 
 def test_config_specs_keeps_explicit_review_trigger_override(
@@ -307,23 +384,32 @@ def test_config_specs_keeps_explicit_review_trigger_override(
 ) -> None:
     """Leader review_trigger is configurable; teammate review_trigger stays off."""
     from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
+    from jiuwenswarm.common.local_env_config import (
+        bind_task_env_overlay,
+        reset_task_env_overlay,
+    )
 
     monkeypatch.delenv("EVOLUTION_REVIEW_TRIGGER", raising=False)
     monkeypatch.delenv("EVOLUTION_SIGNAL_TRIGGER", raising=False)
-    config = {
-        "evolution": {
-            "review_trigger": False,
+    # 同上：密封 overlay 隔离本机 .env 泄入 tip 的 EVOLUTION 键。
+    token = bind_task_env_overlay({"OFFICE_CLAW_TEST_SEAL_KEY": "1"})
+    try:
+        config = {
+            "evolution": {
+                "review_trigger": False,
+            }
         }
-    }
-    leader_rails, _ = build_member_capability_specs(config, "team", "leader")
-    member_rails, _ = build_member_capability_specs(config, "team", "teammate")
-    leader_params = {spec.type: spec.params for spec in leader_rails}
-    member_params = {spec.type: spec.params for spec in member_rails}
+        leader_rails, _ = build_member_capability_specs(config, "team", "leader")
+        member_rails, _ = build_member_capability_specs(config, "team", "teammate")
+        leader_params = {spec.type: spec.params for spec in leader_rails}
+        member_params = {spec.type: spec.params for spec in member_rails}
 
-    assert leader_params[registry.TEAM_SKILL_EVOLUTION]["review_trigger"] is False
-    assert leader_params[registry.TEAM_SKILL_EVOLUTION]["signal_trigger"] is True
-    assert member_params[registry.MEMBER_SKILL_EVOLUTION]["signal_trigger"] is True
-    assert member_params[registry.MEMBER_SKILL_EVOLUTION]["review_trigger"] is False
+        assert leader_params[registry.TEAM_SKILL_EVOLUTION]["review_trigger"] is False
+        assert leader_params[registry.TEAM_SKILL_EVOLUTION]["signal_trigger"] is True
+        assert member_params[registry.MEMBER_SKILL_EVOLUTION]["signal_trigger"] is True
+        assert member_params[registry.MEMBER_SKILL_EVOLUTION]["review_trigger"] is False
+    finally:
+        reset_task_env_overlay(token)
 
 
 def test_descriptor_json_round_trip() -> None:

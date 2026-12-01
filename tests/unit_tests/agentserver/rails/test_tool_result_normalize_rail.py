@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
     ToolResultNormalizeRail,
 )
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     STATUS_ERROR,
     STATUS_SUCCESS,
@@ -18,8 +20,6 @@ from jiuwenswarm.agents.harness.common.tool_result_schema import (
     render_tool_result_for_llm,
 )
 from jiuwenswarm.server.utils.stream_utils import build_tool_result_payload
-
-
 
 
 def test_none_becomes_success_empty_data() -> None:
@@ -349,11 +349,11 @@ def test_normalize_error_none_sentinel_stays_success() -> None:
 
 def test_failure_signal_parity_with_circuit_breaker_detector() -> None:
     """哨兵/exit_code 规则契约：error 键与退出码判定必须与熔断器一致。"""
-    from jiuwenswarm.agents.harness.common.tool_result_schema import (
-        has_failure_signal,
-    )
     from jiuwenswarm.agents.harness.common.rails.execution_guard.circuit_breaker_rail import (
         ToolResultErrorDetector,
+    )
+    from jiuwenswarm.agents.harness.common.tool_result_schema import (
+        has_failure_signal,
     )
 
     cases = [
@@ -412,11 +412,11 @@ def test_normalize_boolish_success_strings() -> None:
 
 
 def test_boolish_success_parity_with_detector() -> None:
-    from jiuwenswarm.agents.harness.common.tool_result_schema import (
-        normalize_tool_result,
-    )
     from jiuwenswarm.agents.harness.common.rails.execution_guard.circuit_breaker_rail import (
         ToolResultErrorDetector,
+    )
+    from jiuwenswarm.agents.harness.common.tool_result_schema import (
+        normalize_tool_result,
     )
 
     for payload in ({"success": "false"}, {"success": "0"}, {"success": "no"}):
@@ -461,12 +461,137 @@ def test_render_success_uses_data_content_no_duplicate() -> None:
     assert "base64" not in rendered
 
 
+_B64 = "iVBORw0KGgoAAAANSUhEUg" * 40
+
+
+def _image_item(name: str) -> dict:
+    return {
+        "type": "image",
+        "source": "read_file",
+        "source_path": f"D:/ws/img/{name}",
+        "mime_type": "image/png",
+        "data_url": f"data:image/png;base64,{_B64}",
+    }
+
+
+def _multi_file_read_payload() -> SimpleNamespace:
+    """flash ``read_file(file_paths=[...])`` 的真实返回形状：副本在两层。
+
+    ``files[*].multimodal`` 与顶层 ``multimodal`` 各带一份像素；``data`` 无顶层
+    ``content`` 键，渲染走 JSON 视图。
+    """
+    names = ["chushe_p1.png", "chushe_p2.png", "kxing_p1.png"]
+    return SimpleNamespace(
+        success=True,
+        error=None,
+        data={
+            "files": [
+                {
+                    "file_path": f"D:/ws/img/{name}",
+                    "content": f"Image file read: D:/ws/img/{name}",
+                    "type": "image",
+                    "multimodal": [_image_item(name)],
+                }
+                for name in names
+            ],
+            "total": 3,
+            "succeeded": 3,
+            "failed": 0,
+            "parallel_read": True,
+            "multimodal": [_image_item(name) for name in names],
+        },
+    )
+
+
+def test_render_multi_file_read_redacts_base64_keeps_shape() -> None:
+    # 回归（2026-11-25 事故）：flash 多文件 read_file 的 data 无顶层 content 键，
+    # 渲染走 JSON 视图，两层 multimodal 的 base64 以纯文本进入上下文——3 张 1.3MB
+    # 扫描页约 5MB 文本，按文本 token 计量超端点 input token limit（1,048,576）。
+    rendered = render_tool_result_for_llm(normalize_tool_result(_multi_file_read_payload()))
+    assert _B64 not in rendered
+    # 结构与元数据不变：仍是同形状 JSON，模型据 file_path / content 知道读了什么。
+    parsed = json.loads(rendered)
+    assert list(parsed) == ["files", "total", "succeeded", "failed", "parallel_read", "multimodal"]
+    assert len(parsed["files"]) == 3
+    assert parsed["files"][0]["file_path"] == "D:/ws/img/chushe_p1.png"
+    assert parsed["files"][0]["type"] == "image"
+    first = parsed["files"][0]["multimodal"][0]
+    assert first["source"] == "read_file"
+    assert first["mime_type"] == "image/png"
+    assert first["data_url"] == "data:image/png;base64,<multimodal payload omitted>"
+    assert len(parsed["multimodal"]) == 3
+
+
+def test_render_keeps_data_url_without_multimodal_channel() -> None:
+    # 普通工具输出里的 data URL 是数据本身（如 bash 构造 data URI），无像素副本可依，
+    # 清掉即丢数据——必须逐字保留。
+    payload = SimpleNamespace(
+        success=True,
+        data={"output": f"data:text/plain;base64,{_B64}", "exit_code": 0},
+        error=None,
+    )
+    rendered = render_tool_result_for_llm(normalize_tool_result(payload))
+    assert _B64 in rendered
+    assert "<multimodal payload omitted>" not in rendered
+
+
 def test_render_keeps_sibling_keys() -> None:
     rendered = render_tool_result_for_llm(
         normalize_tool_result({"data": {"a": 1}, "summary": "ok", "warnings": ["w"]})
     )
     assert '"summary":"ok"' in rendered
     assert '"warnings":["w"]' in rendered
+
+
+_IMAGE_BASE64 = "A" * 4096
+_IMAGE_DATA_URL = f"data:image/png;base64,{_IMAGE_BASE64}"
+
+
+def _multi_file_image_result() -> SimpleNamespace:
+    """模拟 flash read_file 多文件：每文件挂一份 multimodal，顶层再聚合一份。"""
+    multimodal = [{"type": "image", "data_url": _IMAGE_DATA_URL}]
+    return SimpleNamespace(
+        success=True,
+        data={
+            "files": [
+                {
+                    "file_path": "/tmp/sample.png",
+                    "content": "Image bytes are attached as multimodal input and omitted.",
+                    "type": "image",
+                    "multimodal": multimodal,
+                    "line_count": 1,
+                    "error": None,
+                }
+            ],
+            "total": 1,
+            "succeeded": 1,
+            "failed": 0,
+            "parallel_read": True,
+            "multimodal": multimodal,
+        },
+        error=None,
+    )
+
+
+def test_render_strips_image_base64_copies_from_text() -> None:
+    # 同一份 base64 在 files[i] 与顶层各一份；文本视图必须两份都换成占位符
+    normalized = normalize_tool_result(_multi_file_image_result())
+    rendered = render_tool_result_for_llm(normalized)
+    assert _IMAGE_BASE64 not in rendered
+    assert rendered.count("data_url") == 2
+    # 结构化载荷一个字节都不动：像素靠 data.multimodal 送 image 块
+    assert normalized["data"]["multimodal"][0]["data_url"] == _IMAGE_DATA_URL
+    assert normalized["data"]["files"][0]["multimodal"][0]["data_url"] == _IMAGE_DATA_URL
+
+
+def test_render_keeps_text_data_uri_without_multimodal() -> None:
+    # bash / 内嵌 HTML 里的 data URI 是业务数据，不能当图片副本剥掉
+    normalized = normalize_tool_result(
+        {"success": True, "output": "echo data:image/png;base64,AAAA done"}
+    )
+    rendered = render_tool_result_for_llm(normalized)
+    assert "data:image/png;base64,AAAA" in rendered
+
 
 @pytest.mark.asyncio
 async def test_rail_skips_skill_turbo_resume_in_flight_placeholder() -> None:
@@ -549,6 +674,43 @@ async def test_rail_rewrites_tool_result_and_msg() -> None:
     assert ctx.inputs.tool_result["status"] == STATUS_ERROR
     assert ctx.inputs.tool_result["success"] is False
     assert ctx.inputs.tool_msg.content == "[ERROR]: boom"
+
+
+@pytest.mark.asyncio
+async def test_rail_strips_image_base64_from_msg_but_keeps_payload() -> None:
+    rail = ToolResultNormalizeRail(normalize_enabled=True, llm_render_enabled=True)
+    ctx = _make_ctx(_multi_file_image_result())
+    await rail.after_tool_call(ctx)
+    assert _IMAGE_BASE64 not in ctx.inputs.tool_msg.content
+    assert ctx.inputs.tool_msg.content.count("data:image/png;base64,<multimodal payload omitted>") == 2
+    # 结构化 data 不动，react_agent 仍能从中提升出 1 个 image 块
+    assert ctx.inputs.tool_result.data["multimodal"][0]["data_url"] == _IMAGE_DATA_URL
+
+
+@pytest.mark.asyncio
+async def test_mcp_app_block_excluded_from_model_face() -> None:
+    # MCP Apps：mcp_app 块只进 raw_output（original）供前端渲染，模型可见面
+    # （tool_result 与 tool_msg.content）必须剔除——完整 CallToolResult 含
+    # 宿主侧 _meta，与 result 重复进模型上下文会放大 token（PR !10997 评审）。
+    rail = ToolResultNormalizeRail(normalize_enabled=True, llm_render_enabled=True)
+    block = {
+        "server": "mcp-apps-debug",
+        "tool": "debug-tool",
+        "resourceUri": "ui://debug-tool/mcp-app.html",
+        "arguments": {},
+        "toolResult": {
+            "content": [{"type": "text", "text": "t"}],
+            "_meta": {"ui": {"resourceUri": "ui://debug-tool/mcp-app.html"}},
+        },
+    }
+    ctx = _make_ctx({"result": "grid shown", "mcp_app": dict(block)})
+    ctx.extra = {}
+    await rail.after_tool_call(ctx)
+    # 模型可见面剔除
+    assert "mcp_app" not in ctx.inputs.tool_result
+    assert "mcp_app" not in ctx.inputs.tool_msg.content
+    # raw_output 侧（original 经 PRE_NORMALIZE_RESULT_KEY 透传）保留给前端
+    assert ctx.extra[PRE_NORMALIZE_RESULT_KEY]["mcp_app"] == block
 
 
 @pytest.mark.asyncio
@@ -801,7 +963,7 @@ async def test_read_file_reject_path_produces_schema() -> None:
         ),
     )
     reject_read_file(ctx, "[READ_FILE_ERROR] 二进制文件无法按文本读取。")
-    assert ctx.extra["_skip_tool"] is True
+    assert was_skipped(ctx) is True
     final = ctx.inputs.tool_result
     assert isinstance(final, dict)
     assert final["status"] == STATUS_ERROR

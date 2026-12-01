@@ -2223,6 +2223,7 @@ dependencies = [
     { name = "httpx", extra = ["socks"] },
     { name = "jiuwenbox" },
     { name = "json-repair" },
+    { name = "jsonschema" },
     { name = "lark-oapi" },
     { name = "loguru" },
     { name = "lxml" },
@@ -2251,6 +2252,7 @@ dependencies = [
     { name = "python-socks" },
     { name = "python-telegram-bot" },
     { name = "pyyaml" },
+    { name = "referencing" },
     { name = "ruamel-yaml" },
     { name = "security-mask" },
     { name = "skillnet-ai" },
@@ -2290,6 +2292,7 @@ harmony = [
     { name = "httptools" },
     { name = "httpx", extra = ["socks"] },
     { name = "json-repair" },
+    { name = "jsonschema" },
     { name = "lark-oapi" },
     { name = "loguru" },
     { name = "lxml" },
@@ -2307,6 +2310,7 @@ harmony = [
     { name = "python-socks" },
     { name = "python-telegram-bot" },
     { name = "pyyaml" },
+    { name = "referencing" },
     { name = "ruamel-yaml" },
     { name = "skillnet-ai" },
     { name = "slack-bolt" },
@@ -2411,6 +2415,8 @@ requires-dist = [
     { name = "jiuwenswarm-tui", marker = "extra == 'tui'", directory = "packages/jiuwenswarm-tui" },
     { name = "json-repair", specifier = ">=0.58.0" },
     { name = "json-repair", marker = "extra == 'harmony'", specifier = ">=0.58.0" },
+    { name = "jsonschema", specifier = ">=4.26.0,<5" },
+    { name = "jsonschema", marker = "extra == 'harmony'", specifier = ">=4.26.0,<5" },
     { name = "lark-oapi", specifier = ">=1.5.3" },
     { name = "lark-oapi", marker = "extra == 'harmony'", specifier = ">=1.5.3" },
     { name = "loguru", specifier = ">=0.7.3" },
@@ -2467,6 +2473,8 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'harmony'", specifier = ">=6.0" },
     { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5.0.0" },
+    { name = "referencing", specifier = ">=0.37.0,<1" },
+    { name = "referencing", marker = "extra == 'harmony'", specifier = ">=0.37.0,<1" },
     { name = "ruamel-yaml", specifier = ">=0.18.0" },
     { name = "ruamel-yaml", marker = "extra == 'harmony'", specifier = ">=0.18.0" },
     { name = "security-mask", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
@@ -3568,7 +3576,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#41b8b05eb5866b3a97a43a46b31e627d1ea2b346" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#228bd7da239d3919a0598d1ac5fc49ae9c0fb7cb" }
 dependencies = [
     { name = "agent-shield" },
     { name = "agentdescent" },
