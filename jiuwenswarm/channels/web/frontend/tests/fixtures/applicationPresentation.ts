@@ -19,11 +19,17 @@ export { createPresentationOverlay, fitOverlayBounds } from '../../src/features/
 export { createPresentationStartHandler } from '../../src/features/webui/presentation/start.ts';
 export {
   clampLauncherPosition,
+  getLauncherAvoidBottom,
   getLauncherMenuPlacement,
   LAUNCHER_DRAG_THRESHOLD_PX,
   LAUNCHER_POSITION_STORAGE_KEY,
   LAUNCHER_VIEWPORT_MARGIN,
+  launcherRectsOverlap,
   readStoredLauncherPosition,
   reconcileDismissedKeys,
   writeStoredLauncherPosition,
 } from '../../src/features/webui/presentation/launcherState.ts';
+export {
+  PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
+  PRESENTATION_LAUNCHER_OBSTACLE_EVENT,
+} from '../../src/utils/presentationLauncherObstacle.ts';

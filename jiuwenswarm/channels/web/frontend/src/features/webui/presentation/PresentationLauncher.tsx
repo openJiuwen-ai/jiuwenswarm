@@ -22,14 +22,18 @@ import {
 import type { PresentationDeclaration } from './hostContext.ts';
 import {
   clampLauncherPosition,
+  getLauncherAvoidBottom,
   getLauncherMenuPlacement,
+  LAUNCHER_AVOID_SELECTOR,
   LAUNCHER_DRAG_THRESHOLD_PX,
   readStoredLauncherPosition,
   reconcileDismissedKeys,
   sameKeySet,
   writeStoredLauncherPosition,
   type LauncherPosition,
+  type LauncherRect,
 } from './launcherState.ts';
+import { subscribePresentationLauncherObstacles } from '../../../utils/presentationLauncherObstacle.ts';
 import './PresentationLauncher.css';
 
 export interface PresentationLauncherProps {
@@ -57,6 +61,8 @@ export function PresentationLauncher({
   });
   const [dragging, setDragging] = useState(false);
   const [alignStart, setAlignStart] = useState(false);
+  const [avoidBottom, setAvoidBottom] = useState<number | null>(null);
+  const defaultInsetsRef = useRef<{ right: number; bottom: number } | null>(null);
   const savedPositionRef = useRef<LauncherPosition | null>(readStoredLauncherPosition());
   const [position, setPosition] = useState<LauncherPosition | null>(() => {
     const stored = savedPositionRef.current;
@@ -120,6 +126,52 @@ export function PresentationLauncher({
     window.addEventListener('resize', syncClampedPosition);
     return () => window.removeEventListener('resize', syncClampedPosition);
   }, [hidden, candidates.length, syncClampedPosition]);
+
+  // Dragging pins the launcher, so only the untouched corner needs to dodge
+  // controls that opt in with data-presentation-launcher-avoid.
+  const syncAvoidance = useCallback(() => {
+    const container = containerRef.current;
+    if (hidden || position || !container) {
+      setAvoidBottom((previous) => (previous === null ? previous : null));
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    if (defaultInsetsRef.current === null) {
+      defaultInsetsRef.current = {
+        right: Math.max(0, viewport.width - rect.right),
+        bottom: Math.max(0, viewport.height - rect.bottom),
+      };
+    }
+    const insets = defaultInsetsRef.current;
+    const corner: LauncherRect = {
+      left: viewport.width - insets.right - rect.width,
+      top: viewport.height - insets.bottom - rect.height,
+      width: rect.width,
+      height: rect.height,
+    };
+    const obstacles: LauncherRect[] = [];
+    document.querySelectorAll<HTMLElement>(LAUNCHER_AVOID_SELECTOR).forEach((element) => {
+      const obstacle = element.getBoundingClientRect();
+      if (obstacle.width > 0 && obstacle.height > 0) {
+        obstacles.push({ left: obstacle.left, top: obstacle.top, width: obstacle.width, height: obstacle.height });
+      }
+    });
+    const next = getLauncherAvoidBottom(corner, obstacles, viewport);
+    setAvoidBottom((previous) => (previous === next ? previous : next));
+  }, [hidden, position]);
+
+  useLayoutEffect(() => {
+    syncAvoidance();
+    if (hidden) return undefined;
+    window.addEventListener('resize', syncAvoidance);
+    const unsubscribe = subscribePresentationLauncherObstacles(syncAvoidance);
+    return () => {
+      window.removeEventListener('resize', syncAvoidance);
+      unsubscribe();
+    };
+  }, [hidden, syncAvoidance]);
 
   const resolvePlacement = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -254,7 +306,9 @@ export function PresentationLauncher({
 
   const style: CSSProperties | undefined = position
     ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' }
-    : undefined;
+    : avoidBottom === null
+      ? undefined
+      : { bottom: avoidBottom };
 
   return (
     <div
