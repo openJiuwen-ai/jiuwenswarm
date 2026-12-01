@@ -633,24 +633,23 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- 当前渠道：`{channel}`"
             )
         else:
+            snapshot, separator, _ = shell_env_prompt.partition("\n\nShell selection rules:\n")
+            if separator:
+                shell_env_prompt = snapshot + (
+                    "\nPOSIX commands require verified Git Bash or non-WSL-stub PATH bash on Windows; "
+                    "otherwise use PowerShell/cmd. Invoke PowerShell cmdlets directly, not through bash. "
+                    if os_type.startswith("win") else
+                    "\nUse available bash/sh or another verified shell/dedicated tool. "
+                )
+                shell_env_prompt += "Match platform command/path syntax."
             env_content = (
-                "# Runtime Environment\n\n"
-                "## Platform and Shell\n\n"
-                f"- Current platform: `{os_type}`\n"
-                f"- OS version: {os_version}\n"
-                f"- Shell: {shell_name}\n\n"
-                f"{shell_env_prompt}\n\n"
-                "## Encoding Compatibility\n\n"
-                "- When code will run in a GBK console or a tool that supports only GBK, avoid Emoji and "
-                "special characters that GBK cannot encode.\n"
-                "- If those characters are required, use a tool that explicitly supports UTF-8 or "
-                "configure UTF-8 encoding.\n\n"
-                "## Time-sensitive Queries\n\n"
-                "- When the user asks for the latest, current, this year's, real-time, or recent information "
-                "and search is needed, prefer including the current year or date in the query.\n\n"
-                "## Current Channel\n\n"
-                f"- Current channel: `{channel}`"
+                f"# Runtime Environment\nPlatform: {os_type}; OS: {os_version}; shell: {shell_name}.\n"
+                f"{shell_env_prompt}\n"
+                "Avoid characters unsupported by GBK tools/consoles, or use UTF-8. "
+                "Include the current year/date in time-sensitive searches. "
+                + (f"Current channel: {channel}." if self.attachment_manager is None else "")
             )
+
 
         self.system_prompt_builder.add_section(PromptSection(
             name="env",
@@ -776,94 +775,6 @@ class RuntimePromptRail(DeepAgentRail):
                         f"- 用户任务中的相对路径必须相对于{operation_directory}路径去解析。\n"
                         f"- Bash 未显式传入 `workdir` 时，默认在{operation_directory}执行。\n"
                     )
-            else:
-                if has_projectless_task:
-                    active_directory_content = (
-                        "## Current Task Directories\n\n"
-                        + (
-                            "- The paths of the current task root, temporary working directory and final "
-                            "deliverables directory are under Current Directories in the runtime state.\n\n"
-                            if paths_elsewhere else
-                            f"- Current task root: `{task_workspace_root}`\n"
-                            f"- Temporary working directory: `{task_work_dir}`\n"
-                            f"- Final deliverables directory: `{task_outputs_dir}`\n\n"
-                        )
-                        +
-                        "- Resolve relative paths against the temporary working directory.\n"
-                        "- When Bash is called without an explicit `workdir`, "
-                        "run it in the temporary working directory.\n"
-                        "- Put intermediate files, caches, and temporary scripts in the temporary working directory.\n"
-                        "- Put reports, exports, images, data, and other final "
-                        "deliverables in the final deliverables directory.\n\n"
-                    )
-                    directory_content = (
-                        "# Directory and File-Operation Boundaries\n\n"
-                        f"{active_directory_content}"
-                        "## General Directory Rules\n\n"
-                    )
-                elif not has_project:
-                    active_directory_content = (
-                        "## Current Project Directory\n\n"
-                        + (
-                            "- The project directory is the current runtime workspace; its path is under "
-                            "Current Directories in the runtime state.\n\n"
-                            if paths_elsewhere else
-                            f"- The project directory is the current runtime workspace: `{prompt_project_dir}`\n\n"
-                        )
-                        +
-                        "- Resolve relative paths against the project directory.\n"
-                        "- When Bash is called without an explicit `workdir`, run it in the project directory.\n"
-                        "- When no save location is specified, put task artifacts in "
-                        "an appropriate location under the project directory.\n\n"
-                    )
-                    directory_content = (
-                        "# Directory and File-Operation Boundaries\n\n"
-                        f"{active_directory_content}"
-                        "## General Directory Rules\n\n"
-                    )
-                else:
-                    project_description = (
-                        "- The project directory is the project root and project-context boundary; "
-                        if has_distinct_cwd
-                        else "- The project directory is your current workspace; "
-                    )
-                    cwd_description = (
-                        (
-                            "- The current working directory (cwd, relative-path base, and Bash default) is "
-                            "under Current Directories in the runtime state.\n\n"
-                            if paths_elsewhere else
-                            f"- The current working directory (cwd, relative-path base, and Bash default) is: "
-                            f"`{runtime_cwd}`\n\n"
-                        )
-                        if has_distinct_cwd
-                        else "\n"
-                    )
-                    separation_rule = (
-                        "- The project directory and current working directory are independent concepts; do not "
-                        "substitute one for the other.\n"
-                        if has_distinct_cwd
-                        else ""
-                    )
-                    operation_directory = (
-                        "current working directory" if has_distinct_cwd else "current project directory"
-                    )
-                    directory_content = (
-                        "# Directory and File-Operation Boundaries\n\n"
-                        "## Project Directory\n\n"
-                        "### Project Directory Description\n\n"
-                        f"{project_description}"
-                        + (
-                            "the current project directory is under Current Directories in the runtime state.\n"
-                            if paths_elsewhere else f"the current project directory is: `{prompt_project_dir}`\n"
-                        )
-                        +
-                        f"{cwd_description}"
-                        "### Project Directory Rules\n\n"
-                        f"{separation_rule}"
-                        f"- Resolve relative paths in user tasks against the {operation_directory}.\n"
-                        f"- When Bash is called without an explicit `workdir`, run it in the {operation_directory}.\n"
-                    )
-            if not self._force_english and self._language == "cn":
                 directory_content += (
                     "- 用户已经提供明确路径时直接使用，不要重复询问。\n"
                     "- 只有任务确实需要操作某个项目、且现有上下文无法确定项目位置时，才询问项目路径。\n\n"
@@ -887,36 +798,51 @@ class RuntimePromptRail(DeepAgentRail):
                     "- 目录中存在某项资产，不代表当前会话可以直接调用；实际可用性以当前技能、工具和 MCP 注册状态为准。"
                 )
             else:
-                directory_content += (
-                    "- When the user has provided an explicit path, use it directly without asking again.\n"
-                    "- Ask for a project path only when the task truly requires a "
-                    "project and its location cannot be determined from the existing "
-                    "context.\n\n"
-                    "## JiuwenSwarm Internal Directories\n\n"
-                    "### Core Internal Data\n\n"
-                    f"- Agent internal data directory: `{agent_workspace_dir}`\n"
-                    f"- JiuwenSwarm startup configuration directory: `{config_dir}`\n"
-                    "- `IDENTITY.md`, `memory/`, `todo/`, and runtime state are Agent internal data.\n\n"
-                    "### Installed Extension Assets\n\n"
-                    f"- Installed Skill root: `{installed_skills_dir}`\n"
-                    f"- Installed Agent templates: `{installed_agent_templates_dir}`\n"
-                    f"- Installed Agent groups: `{installed_agent_groups_dir}`\n"
-                    f"- Installed plugin packages: `{installed_plugin_packages_dir}`\n"
-                    f"- Installed MCPs: `{installed_mcp_hub_dir}`\n\n"
-                    "### Directory Usage Rules\n\n"
-                    "- Do not write ordinary task artifacts to the Agent internal data "
-                    "directory or startup configuration directory.\n"
-                    "- Write to these directories only when the user explicitly asks to "
-                    "create, install, update, or manage JiuwenSwarm internal assets.\n"
-                    "- Before modifying or deleting an existing internal asset, confirm the "
-                    "target and operation scope to avoid affecting other Agents or sessions.\n"
-                    "- `config/`, `memory/`, `skills/`, `todo/`, `plugins/`, `mcp/`, or "
-                    "`workspace/` in a "
-                    "user task do not automatically refer to JiuwenSwarm internal "
-                    "directories.\n"
-                    "- An asset's presence in one of these directories does not make it "
-                    "directly callable in the current session; actual availability follows "
-                    "the current Skill, tool, and MCP registrations."
+                if has_projectless_task:
+                    active_directory = (
+                        "Task root, temporary workdir and final outputs: see runtime.setting. "
+                        if paths_elsewhere else
+                        f"Task root: `{task_workspace_root}`; temporary workdir: `{task_work_dir}`; "
+                        f"final outputs: `{task_outputs_dir}`. "
+                    )
+                    active_directory += (
+                        "Resolve relative paths and default bash workdir to the temporary workdir; "
+                        "keep intermediates there and finished user deliverables in final outputs.\n"
+                    )
+                else:
+                    active_directory = (
+                        "Project/workspace and cwd paths: see runtime.setting. "
+                        if paths_elsewhere else
+                        f"Project/workspace: `{prompt_project_dir}`; cwd: `{runtime_cwd}`. "
+                    )
+                    active_directory += (
+                        "Project is the context boundary, cwd is the relative-path base and default bash workdir; "
+                        "do not substitute one for the other.\n"
+                        if has_distinct_cwd else
+                        "Resolve relative paths and default bash workdir to this workspace.\n"
+                    )
+                if not has_projectless_task:
+                    active_directory += (
+                        "When no save location is specified, put task artifacts under the project directory.\n"
+                        if has_project else
+                        "When no save location is specified, put task artifacts under this workspace.\n"
+                    )
+                directory_content = (
+                    "# Directory and File-Operation Boundaries\n"
+                    f"{active_directory}"
+                    "Use explicit user paths without asking again; "
+                    "ask only when a necessary project location is unknown.\n"
+                    f"Internal data: `{agent_workspace_dir}`; startup config: `{config_dir}`. "
+                    "IDENTITY.md, memory/, todo/ and runtime state are internal.\n"
+                    f"Installed absolute roots: skills=`{installed_skills_dir}`; "
+                    f"agent templates=`{installed_agent_templates_dir}`; groups=`{installed_agent_groups_dir}`; "
+                    f"packages=`{installed_plugin_packages_dir}`; MCP=`{installed_mcp_hub_dir}`.\n"
+                    "Do not put ordinary task artifacts in internal/config roots. "
+                    "Write there only for explicitly requested "
+                    "internal asset management; confirm target/scope before changing or deleting existing assets. "
+                    "Generic config/memory/skills/todo/plugins/mcp/workspace names in tasks "
+                    "do not imply these internal roots. "
+                    "Installed assets are callable only if currently registered as Skills/tools/MCPs.\n"
                 )
             self.system_prompt_builder.add_section(PromptSection(
                 name="directory_boundaries",
@@ -1074,17 +1000,24 @@ class RuntimePromptRail(DeepAgentRail):
         if multimodal_image_files_for_context(ctx):
             await self._clear_prompt_attachment(ctx, section="runtime.current_media")
         else:
-            media_content = (
-                "本轮没有附带屏幕或摄像头画面。用户询问当前屏幕内容时，如实说明看不到，"
-                "建议开启屏幕共享或提供截图，不得编造。历史图片、聊天记录和用户文字不能"
-                "证明当前屏幕内容；只有工具实际获取的新截图才能作为当前画面的依据。"
-                if not self._force_english and self._language == "cn"
-                else
-                "No screen or camera image is attached to this turn. If asked about the current screen, "
-                "say you cannot see it and suggest enabling screen sharing or attaching a screenshot. "
-                "Do not invent its contents or treat old images, chat history, or user text as the current view. "
-                "A fresh screenshot actually obtained through a tool can ground your answer."
-            )
+            if self._force_english or self._language != "cn":
+                media_content = (
+                    "No current screen/camera image attached; say you cannot see it. "
+                    "Do not infer the current view from old images, "
+                    "chat or user text; request sharing/a screenshot or obtain a fresh tool screenshot."
+                )
+            else:
+                media_content = (
+                    "本轮没有附带屏幕或摄像头画面。用户询问当前屏幕内容时，如实说明看不到，"
+                    "建议开启屏幕共享或提供截图，不得编造。历史图片、聊天记录和用户文字不能"
+                    "证明当前屏幕内容；只有工具实际获取的新截图才能作为当前画面的依据。"
+                    if not self._force_english and self._language == "cn"
+                    else
+                    "No screen or camera image is attached to this turn. If asked about the current screen, "
+                    "say you cannot see it and suggest enabling screen sharing or attaching a screenshot. "
+                    "Do not invent its contents or treat old images, chat history, or user text as the current view. "
+                    "A fresh screenshot actually obtained through a tool can ground your answer."
+                )
             await self._upsert_prompt_attachment(
                 ctx,
                 section="runtime.current_media",

@@ -5437,7 +5437,41 @@ class JiuWenSwarmDeepAdapter:
             return channel
         return "web"
 
+    def _is_personal_work_mode(self) -> bool:
+        """Identify personal Work, including the legacy adapter mode names."""
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            return False
+        mode = deprecate_mode(getattr(self, "_session_instance_mode", "agent"))
+        sub_mode = getattr(self, "_session_instance_sub_mode", None)
+        return (
+            mode in {NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN}
+            and sub_mode != "auto_harness"
+            and not getattr(self, "_is_code_agent", False)
+        )
+
     def _resolve_prompt_language(self) -> str:
+        """Resolve Work independently of the UI locale."""
+        config = getattr(self, "_config_base_cache", None) or get_config()
+        if self._is_personal_work_mode():
+            language = str(config.get("work_runtime_language") or "").strip().lower()
+            return "cn" if language in {"zh", "cn"} else "en"
+        return self._resolve_configured_prompt_language()
+
+    def _resolve_user_facing_prompt_language(self) -> str:
+        """Keep reply-oriented side prompts on their existing language policy."""
+        if self._is_personal_work_mode():
+            return self._resolve_configured_prompt_language()
+        return self._resolve_prompt_language()
+
+    def _build_identity_prompt(self) -> str:
+        return build_agent_identity_prompt(
+            language=self._resolve_prompt_language(),
+            localize_progress=self._is_personal_work_mode(),
+        )
+
+    def _resolve_configured_prompt_language(self) -> str:
         """Resolve configured prompt language for builder input.
 
         企业态一律走 ``resolve_preferred_language``（已 bind → memo/DB，
@@ -5884,9 +5918,7 @@ class JiuWenSwarmDeepAdapter:
             builder_kwargs = {
                 "resolved_language": workspace.language,
                 "rails": list(self._general_purpose_rail_snapshot),
-                "system_prompt": build_agent_identity_prompt(
-                    language=self._resolve_prompt_language(),
-                ),
+                "system_prompt": self._build_identity_prompt(),
                 "tools": list(tools),
                 "mcps": None,
                 "model": model,
@@ -11973,9 +12005,7 @@ class JiuWenSwarmDeepAdapter:
             moa=self._moa_runtime.config if getattr(self, "_moa_runtime", None) is not None else None,
             card=agent_card,
             tool_owner_id=self._tool_owner_id(),
-            system_prompt=build_agent_identity_prompt(
-                language=self._resolve_prompt_language(),
-            ),
+            system_prompt=self._build_identity_prompt(),
             context_engine_config=context_engine_config,
             kv_cache_affinity_config=kv_cache_affinity_config,
             enable_task_loop=self._resolve_enable_task_loop(config, config_base),
@@ -13238,7 +13268,8 @@ class JiuWenSwarmDeepAdapter:
                 configuration=config_base),
             definition=agent_definition, language=self._resolve_prompt_language(),
             rail_config=config_base.get("react", {}),
-            prompt_factory=lambda language: build_agent_identity_prompt(language=language))
+            prompt_factory=lambda language: build_agent_identity_prompt(
+                language=language, localize_progress=self._is_personal_work_mode()))
         self._session_instance_agent_definition = self._agent_kernel.definition_snapshot()
         if self._skill_retrieval_session_enabled is None:
             restored_profile = self._restored_skill_retrieval_profile
@@ -14595,7 +14626,7 @@ class JiuWenSwarmDeepAdapter:
                     require_execution_authorization=require_send_authorization,
                     language=send_file_language,
                 )
-                for sf_tool in self._send_file_toolkit.get_tools():
+                for sf_tool in self._send_file_toolkit.get_tools(language=self._resolve_runtime_language()):
                     self._register_agent_owned_tool(sf_tool, self._tool_owner_id())
                     self._instance.ability_manager.add(sf_tool.card)
             else:
@@ -22728,7 +22759,7 @@ class JiuWenSwarmDeepAdapter:
 
         prompt = build_recap_prompt(
             memory=None,
-            language=self._resolve_prompt_language(),
+            language=self._resolve_user_facing_prompt_language(),
             current_mode=current_mode,
         )
         summary_text = await self._call_model_for_recap(messages, prompt, tools=tools or None)
@@ -23058,7 +23089,7 @@ class JiuWenSwarmDeepAdapter:
         # 3) 构建 btw prompt（system prompt 通过 SystemMessage 传递，不嵌入文本）
         prompt = _build_btw_prompt(
             question=question,
-            language=self._resolve_prompt_language(),
+            language=self._resolve_user_facing_prompt_language(),
         )
 
         # 4) 调用模型 — system_prompt 作为 SystemMessage 前置，prompt 作为 UserMessage
@@ -24667,7 +24698,9 @@ class JiuWenSwarmDeepAdapter:
 
 
     def _resolve_cua_card_language(self) -> str:
-        """Resolve the cua approval card language; read each time a card is raised."""
+        """Resolve user-facing approval language independently of Work runtime."""
+        if self._is_personal_work_mode():
+            return "en" if self._resolve_user_facing_prompt_language() == "en" else "cn"
         return self._resolve_runtime_language()
 
 
