@@ -1157,16 +1157,22 @@ def build_member_deep_agent_spec(
         # Remove any browser_agent from base_spec to prevent the shared
         # playwright_official_stdio entry from co-existing with our isolated one.
         if team_browser_spec or any(
-            getattr(s, "subagent_type", None) == "browser_agent" for s in subagent_specs
+            spec.agent_card.name == "browser_agent" for spec in subagent_specs
         ):
             merged_subagents = [
-                s
-                for s in merged_subagents
-                if getattr(s, "subagent_type", None) != "browser_agent"
+                spec
+                for spec in merged_subagents
+                if spec.agent_card.name != "browser_agent" and getattr(spec, "subagent_type", None) != "browser_agent"
             ]
         if team_browser_spec:
             merged_subagents.append(team_browser_spec)
-        merged_subagents.extend(subagent_specs)
+        # Core binds subagents by card name (or ID when unnamed), regardless of their factory settings.
+        subagent_keys = {spec.agent_card.name or spec.agent_card.id for spec in merged_subagents}
+        for spec in subagent_specs:
+            key = spec.agent_card.name or spec.agent_card.id
+            if key not in subagent_keys:
+                merged_subagents.append(spec)
+                subagent_keys.add(key)
         update["subagents"] = merged_subagents
 
     if _is_code_mode(mode):
