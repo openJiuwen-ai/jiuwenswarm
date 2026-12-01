@@ -2364,3 +2364,17 @@ for (const ending of ['response.done', 'error', 'response.cancelled', 'interrupt
     assert.equal(assistantTexts.some(item => item.text === 'old notice'), false);
   });
 }
+
+
+for (const [missing, remaining] of [['qwenOmniProtocol.ts', 'doubao'], ['doubaoRealtimeProtocol.ts', 'qwen_omni']]) {
+  test(`removing ${missing} preserves the other provider and shared session`, async () => {
+    const { RealtimeProtocol, RealtimeDuplexSession, availableRealtimeProviders } = await loadModules([
+      'VideoLivePanel/realtimeProtocol.ts', 'VideoLivePanel/qwenOmniSession.ts',
+    ], { omitProviders: [`./${missing}`] });
+    assert.deepEqual(availableRealtimeProviders, [remaining]);
+    const protocol = new RealtimeProtocol(remaining);
+    assert.equal(protocol.audio('pcm', false, null).events[0].type, 'input_audio_buffer.append');
+    assert.equal(typeof RealtimeDuplexSession, 'function');
+    assert.throws(() => new RealtimeProtocol(remaining === 'doubao' ? 'qwen_omni' : 'doubao'), /not installed/);
+  });
+}

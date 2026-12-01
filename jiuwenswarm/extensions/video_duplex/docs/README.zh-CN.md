@@ -103,6 +103,13 @@ classDiagram
 `directSpeech` 通知使用 `speech_text_buffer.commit` 播报指定文本，实时语音回复仍由模型产生。
 两者共用本地人声与服务商语音事件触发的打断路径，取消旧回复并清空播放缓冲。
 
+共享提示词、工具契约、媒体排序及 WebSocket 转发均独立于供应商适配。
+前端通过 `import.meta.glob` 发现现有协议模块，后端按可用模块注册路由。
+Qwen 适配由 `frontend/VideoLivePanel/qwenOmniProtocol.ts` 和 `backend/qwen_omni_gateway.py`
+组成；豆包适配由 `frontend/VideoLivePanel/doubaoRealtimeProtocol.ts` 和
+`backend/doubao_realtime.py` 组成。移除任一组后，另一组仍可加载；配置选中已移除的供应商时
+明确报告未安装，不自动切换模型。移除前端模块后需重新构建，后端模块变动后需重启 Gateway。
+
 | 协议入口 | 转换契约 |
 |---|---|
 | 豆包回复标识 | 优先 `question_id`，其次当前回复标识、`response_id`；无标识的工具回复使用本地 `doubao-call:<call_id>`，不向上游发送该合成标识 |

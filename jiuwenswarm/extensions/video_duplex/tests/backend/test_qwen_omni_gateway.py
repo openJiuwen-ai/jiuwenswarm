@@ -6,7 +6,7 @@ import json
 import pytest
 from starlette.websockets import WebSocketState
 
-from jiuwenswarm.extensions.video_duplex.backend import qwen_omni_gateway
+from jiuwenswarm.extensions.video_duplex.backend import qwen_omni_gateway, doubao_realtime, realtime_gateway
 
 
 def test_qwen_config_adds_model_query_and_preserves_existing_query(monkeypatch) -> None:
@@ -117,10 +117,10 @@ async def test_gateway_injects_authorization_and_relays_both_directions(monkeypa
         connect_call.update({"url": url, **kwargs})
         return _UpstreamContext(upstream)
 
-    monkeypatch.setattr(qwen_omni_gateway.websockets, "connect", fake_connect)
+    monkeypatch.setattr(realtime_gateway.websockets, "connect", fake_connect)
 
     if doubao:
-        await qwen_omni_gateway.serve_doubao_websocket(browser)
+        await doubao_realtime.serve_websocket(browser)
         assert connect_call["url"] == "wss://openspeech.bytedance.com/api/v3/realtime"
         assert connect_call["additional_headers"] == {"X-Api-Key": "private-seed-key"}
     else:
@@ -144,7 +144,7 @@ async def test_gateway_preserves_upstream_close_and_redacts_reason(monkeypatch, 
     upstream = _UpstreamSocket()
     upstream.close_code = code
     upstream.close_reason = "upstream private-key ended " + "关闭" * 100
-    monkeypatch.setattr(qwen_omni_gateway.websockets, "connect", lambda *_a, **_k: _UpstreamContext(upstream))
+    monkeypatch.setattr(realtime_gateway.websockets, "connect", lambda *_a, **_k: _UpstreamContext(upstream))
     await qwen_omni_gateway.serve_qwen_omni_websocket(browser)
     assert browser.closed[0] == expected
     assert "private-key" not in browser.closed[1]
@@ -174,7 +174,7 @@ async def test_gateway_preserves_remote_close_reason_without_credentials(monkeyp
             raise StopAsyncIteration
 
     browser = _BrowserSocket()
-    monkeypatch.setattr(qwen_omni_gateway.websockets, "connect",
+    monkeypatch.setattr(realtime_gateway.websockets, "connect",
                         lambda *args, **kwargs: _UpstreamContext(ClosingUpstream()))
     await qwen_omni_gateway.serve_qwen_omni_websocket(browser)
     message = browser.sent[-1]["error"]["message"]

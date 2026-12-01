@@ -896,7 +896,7 @@ async def test_realtime_tool_rpc_delegates_original_instruction_to_core_agent(
     job = response["payload"]["search_job"]
     assert response["payload"]["call_id"] == "call-weather"
     assert job["title"] == "查询香港天气与出行建议"
-    from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+    from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
     lookup = await channel.manager.operate("test-user", "qwen-search-session", parse_qwen_omni_tool_call({
         "name": "jiuwen_task_query", "call_id": "find-title", "arguments": {"query": "出行建议"},
     }))
@@ -3666,7 +3666,7 @@ async def test_wrong_resource_id_recovers_via_query_and_correct_core_followup(mo
 
 
 async def test_missing_task_recovery_never_discloses_or_changes_another_conversation():
-    from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+    from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
 
     channel = _video_channel()
     foreign = await channel.manager.start(

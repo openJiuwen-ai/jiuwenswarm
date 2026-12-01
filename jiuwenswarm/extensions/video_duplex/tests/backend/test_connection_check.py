@@ -119,3 +119,34 @@ async def test_qwen_created_does_not_hide_later_untyped_access_denied(monkeypatc
         await check.check_saved_connection()
     assert "test-key" not in str(error.value)
     assert connection.closed
+
+
+@pytest.mark.parametrize("missing,remaining", [("qwen_omni", "doubao"), ("doubao", "qwen_omni")])
+async def test_missing_provider_does_not_disable_other_provider(monkeypatch, missing, remaining):
+    from jiuwenswarm.extensions.video_duplex.backend import realtime_gateway, video_live, settings
+    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+
+    original_import = realtime_gateway.importlib.import_module
+    missing_module = realtime_gateway.__package__ + realtime_gateway.PROVIDER_MODULES[missing]
+
+    def without_provider(name, *args, **kwargs):
+        if name == missing_module:
+            raise ModuleNotFoundError(name, name=name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(realtime_gateway.importlib, "import_module", without_provider)
+    assert set(realtime_gateway.available_providers()) == {remaining}
+    plugin = VideoDuplexApplicationPlugin(video_live)
+    routes = plugin.websocket_routes()
+    assert len(routes) == 1
+    assert routes[0].path == realtime_gateway.get_provider(remaining).PROXY_PATH
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", remaining)
+    monkeypatch.setenv("QWEN_OMNI_API_KEY", "test-key")
+    monkeypatch.setenv("DOUBAO_REALTIME_API_KEY", "test-key")
+    socket = SimpleNamespace(send=AsyncMock(), recv=AsyncMock(return_value=(
+        '{"type":"session.created"}' if remaining == "doubao" else '{"type":"session.updated"}'
+    )))
+    monkeypatch.setattr(check.websockets, "connect", lambda *a, **k: AsyncContext(socket))
+    await check.check_saved_connection()
+    with pytest.raises(ValueError, match="not installed"):
+        realtime_gateway.get_provider(missing)

@@ -16,18 +16,14 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure
 from jiuwenswarm.extensions.video_duplex.backend import (
-    doubao_realtime,
     joyai_action_helper,
     joyai_provider,
     settings,
     video_search,
     video_voice,
 )
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
-    QWEN_OMNI_PROXY_PATH,
-    QwenOmniRealtimeConfig,
-)
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import qwen_omni_tools
+from .realtime_gateway import get_provider
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.tasks.prompts import task_receipt_followup
 from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
 from .task_adapter import task_agent_query
@@ -38,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 def _parse_joyai_task_operation(delegation: str, call_id: str):
     """Validate an explicit control before any operation is executed."""
-    from .qwen_omni_tools import parse_qwen_omni_tool_call
+    from .realtime_tools import parse_qwen_omni_tool_call
 
     value = json.loads(delegation)
     if not isinstance(value, dict) or set(value) != {"name", "arguments"}:
@@ -260,17 +256,9 @@ def register_video_live_handler(
             return
         provider = settings.realtime_provider()
         try:
-            if provider == "doubao":
-                doubao_realtime.api_key()
-                url, model, voice = (
-                    doubao_realtime.DOUBAO_PROXY_PATH,
-                    doubao_realtime.model(),
-                    doubao_realtime.voice(),
-                )
-            else:
-                config = QwenOmniRealtimeConfig.from_environment()
-                config.validate()
-                url, model, voice = QWEN_OMNI_PROXY_PATH, config.model, config.voice
+            adapter = get_provider(provider)
+            config = adapter.connection_settings()
+            url, model, voice = adapter.PROXY_PATH, config["model"], config["voice"]
         except ValueError as exc:
             await channel.send_response(
                 ws,

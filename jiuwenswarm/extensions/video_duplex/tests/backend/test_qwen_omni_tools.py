@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import (
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import (
     QWEN_OMNI_DELEGATE_TOOL_NAME,
     QWEN_OMNI_RESEARCH_TOOL_NAME,
     delegate_matches_input,

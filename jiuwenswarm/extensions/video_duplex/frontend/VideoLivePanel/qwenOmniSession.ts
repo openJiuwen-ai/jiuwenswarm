@@ -13,7 +13,7 @@ import {
   taskCancellationNotice,
   taskQuestionNotice,
 } from './taskPrompts.js';
-import { parseQwenOmniFunctionCall, type QwenOmniFunctionCall } from './qwenOmniProtocol.js';
+import { parseQwenOmniFunctionCall, type QwenOmniFunctionCall } from './realtimeTools.js';
 import { getWsBase } from '../../../../channels/web/frontend/src/utils/env.js';
 import { attachDuplexAudioMeter } from '../duplexAudioMeter';
 import type { RealtimeBrief } from './types.js';

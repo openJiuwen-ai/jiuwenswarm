@@ -1,11 +1,19 @@
 """Volcengine Seed-Realtime connection settings."""
 
 import os
+import sys
+
+from .settings import FIELD_DEFAULTS
+from .realtime_gateway import serve_realtime_websocket
 
 DOUBAO_PROXY_PATH = "/ws/video/doubao"
-DOUBAO_UPSTREAM_URL = "wss://openspeech.bytedance.com/api/v3/realtime"
-DOUBAO_MODEL = "1.3.0.0"  # NOSONAR: Seed model version identifier, not a network address.
-DOUBAO_VOICE = "zh_female_vv_jupiter_bigtts"
+DOUBAO_UPSTREAM_URL = FIELD_DEFAULTS["doubao_realtime_url"]
+DOUBAO_MODEL = FIELD_DEFAULTS["doubao_model"]
+DOUBAO_VOICE = FIELD_DEFAULTS["doubao_voice"]
+PROXY_PATH = DOUBAO_PROXY_PATH
+ERROR_PREFIX = "doubao"
+LABEL = "Doubao Seed-Realtime"
+
 
 
 def api_key() -> str:
@@ -39,3 +47,16 @@ def model() -> str:
 
 def voice() -> str:
     return os.environ.get("DOUBAO_REALTIME_VOICE", "").strip() or DOUBAO_VOICE
+
+
+def connection_settings():
+    key = api_key()
+    return {
+        "url": upstream_url(), "key": key, "headers": {"X-Api-Key": key},
+        "model": model(), "voice": voice(), "initialize": session_create(),
+        "ready_event": "session.created",
+    }
+
+
+async def serve_websocket(websocket):
+    await serve_realtime_websocket(websocket, sys.modules[__name__])

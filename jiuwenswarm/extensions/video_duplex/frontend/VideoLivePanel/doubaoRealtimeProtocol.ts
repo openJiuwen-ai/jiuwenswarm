@@ -1,6 +1,7 @@
-import { realtimeInstructions, type QwenOmniSessionOptions } from './qwenOmniProtocol.js';
+import { realtimeInstructions } from './realtimeInstructions.js';
+import type { OmniSessionOptions as QwenOmniSessionOptions } from './omniModelProtocol.js';
 import { DEFAULT_RESULT_SPEECH, OmniModelProtocol } from './omniModelProtocol.js';
-import type { QwenOmniToolResultContext } from './qwenOmniTools.js';
+import type { QwenOmniToolResultContext } from './realtimeTools.js';
 import { taskResultNotice } from './taskPrompts.js';
 import type { RealtimeBrief } from './types.js';
 
@@ -137,3 +138,6 @@ export class DoubaoOmniProtocol extends OmniModelProtocol {
     socket.send(JSON.stringify({type: 'session.close'}));
   }
 }
+
+export const providerId = 'doubao';
+export const createProtocol = () => new DoubaoOmniProtocol();

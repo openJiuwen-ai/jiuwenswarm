@@ -1,6 +1,6 @@
 export const DEFAULT_RESULT_SPEECH = '请查看任务卡片中的最新结果。';
 
-import type { QwenOmniToolResultContext } from './qwenOmniTools.js';
+import type { QwenOmniToolResultContext } from './realtimeTools.js';
 import type { RealtimeBrief } from './types.js';
 
 export interface OmniSessionOptions {

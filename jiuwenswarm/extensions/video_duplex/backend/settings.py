@@ -9,7 +9,6 @@ from typing import Any, Mapping
 
 from jiuwenswarm.common.utils import get_env_file
 from jiuwenswarm.dotenv_early import get_parsed_dotenv
-from jiuwenswarm.extensions.video_duplex.backend import doubao_realtime
 
 
 SETTING_ENV_KEYS = {
@@ -37,9 +36,9 @@ FIELD_DEFAULTS = {
     "qwen_omni_realtime_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
     "qwen_omni_model": "qwen3.5-omni-flash-realtime",
     "qwen_omni_voice": "Tina",
-    "doubao_realtime_url": doubao_realtime.DOUBAO_UPSTREAM_URL,
-    "doubao_model": doubao_realtime.DOUBAO_MODEL,
-    "doubao_voice": doubao_realtime.DOUBAO_VOICE,
+    "doubao_realtime_url": "wss://openspeech.bytedance.com/api/v3/realtime",
+    "doubao_model": "1.3.0.0",
+    "doubao_voice": "zh_female_vv_jupiter_bigtts",
 }
 SECRET_SETTINGS = {"joyai_api_key", "qwen_omni_api_key", "doubao_api_key", "voice_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})

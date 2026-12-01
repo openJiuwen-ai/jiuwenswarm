@@ -1,15 +1,28 @@
 export { DEFAULT_RESULT_SPEECH } from './omniModelProtocol.js';
-import { QwenOmniProtocol, QwenOmniMediaSequencer, type QwenOmniSessionOptions } from './qwenOmniProtocol.js';
-import { DoubaoOmniProtocol } from './doubaoRealtimeProtocol.js';
+import { OmniMediaSequencer } from './omniMediaSequencer.js';
+import type { OmniSessionOptions } from './omniModelProtocol.js';
 import type { OmniModelProtocol } from './omniModelProtocol.js';
-import type { QwenOmniToolResultContext } from './qwenOmniTools.js';
+import type { QwenOmniToolResultContext } from './realtimeTools.js';
 import type { RealtimeBrief } from './types.js';
 
 type RealtimeProvider = 'qwen_omni' | 'doubao';
 
+interface ProviderModule {
+  providerId: RealtimeProvider;
+  createProtocol: (media: OmniMediaSequencer) => OmniModelProtocol;
+}
+
+// Vite includes only installed adapters; neither model is a mandatory import.
+const adapters = import.meta.glob<ProviderModule>(
+  ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts'], { eager: true },
+);
+export const availableRealtimeProviders = Object.values(adapters).map(adapter => adapter.providerId);
+
 export function createOmniModelProtocol(provider: RealtimeProvider = 'qwen_omni',
-  media = new QwenOmniMediaSequencer()): OmniModelProtocol {
-  return provider === 'doubao' ? new DoubaoOmniProtocol() : new QwenOmniProtocol(media);
+  media = new OmniMediaSequencer()): OmniModelProtocol {
+  const adapter = Object.values(adapters).find(candidate => candidate.providerId === provider);
+  if (!adapter) throw new Error(`Realtime provider is not installed: ${provider}`);
+  return adapter.createProtocol(media);
 }
 
 function normalizeCardAnswers(call: Record<string, unknown>): Record<string, unknown> {
@@ -33,7 +46,7 @@ export class RealtimeProtocol {
   private readonly model: OmniModelProtocol;
   private imageAttempted = false;
   private imageRejected = false;
-  readonly media = new QwenOmniMediaSequencer();
+  readonly media = new OmniMediaSequencer();
 
   constructor(provider: RealtimeProvider = 'qwen_omni') {
     this.model = createOmniModelProtocol(provider, this.media);
@@ -66,7 +79,7 @@ export class RealtimeProtocol {
   }
   get name(): string { return this.model.name; }
 
-  session(options: QwenOmniSessionOptions, model: string | undefined, ready: boolean) {
+  session(options: OmniSessionOptions, model: string | undefined, ready: boolean) {
     return this.model.session(options, model, ready);
   }
   waitForReady(restore: boolean): boolean { return this.model.waitForReady(restore); }
