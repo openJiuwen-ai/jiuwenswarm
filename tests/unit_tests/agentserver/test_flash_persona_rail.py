@@ -18,7 +18,7 @@ import pytest
 from _flash_test_utils import FakeAgent as _FakeAgent
 from _flash_test_utils import FakeCtx as _FakeCtx
 
-from jiuwenswarm.agents.harness.flash.rails.flash_persona_rail import (
+from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     _DIRECTORY_MODEL_CN,
     _EXEC_PRINCIPLES_CN,
     _EXEC_PRINCIPLES_EN,
@@ -26,8 +26,10 @@ from jiuwenswarm.agents.harness.flash.rails.flash_persona_rail import (
     _IDENTITY_BLOCKS_CN,
     _PATH_PERMISSION_CN,
     _WRITE_LOCATION_CN,
-    FlashPersonaRail,
     _split_identity,
+)
+from jiuwenswarm.agents.harness.flash.rails.flash_persona_rail import (
+    FlashPersonaRail,
 )
 
 _INTRO = "你是 JiuwenSwarm 智能体。\n\n"

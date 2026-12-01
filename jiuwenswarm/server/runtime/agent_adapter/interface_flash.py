@@ -1243,6 +1243,7 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             return FlashSkillRail(
                 config_provider=lambda: self._flash_config("skill_catalog", {}),
                 fallback_skills_provider=self._read_fallback_skills,
+                disabled_tools_provider=self._read_disabled_tools,
                 **kwargs,
             )
         except Exception as exc:

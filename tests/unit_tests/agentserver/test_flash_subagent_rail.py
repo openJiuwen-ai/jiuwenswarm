@@ -249,7 +249,7 @@ class TestFlashSection:
 
 class TestFlashCopyConstants:
     def test_bilingual_copies_present(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_subagent_rail import (
+        from jiuwenswarm.agents.harness.flash.prompt.content.subagent import (
             FLASH_TASK_SECTION,
             FLASH_TASK_TOOL_DESCRIPTION,
         )

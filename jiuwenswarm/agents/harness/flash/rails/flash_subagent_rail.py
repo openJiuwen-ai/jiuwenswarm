@@ -33,20 +33,19 @@ from __future__ import annotations
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
-from openjiuwen.harness.prompts.builder import PromptSection
-from openjiuwen.harness.prompts.sections import SectionName
 from openjiuwen.harness.rails.subagent.subagent_rail import SubagentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import (
     FLASH_AVAILABLE_AGENTS,
     FLASH_AVAILABLE_AGENTS_CN,
     FLASH_AVAILABLE_AGENTS_EN,
-    FLASH_TASK_SECTION,
-    FLASH_TASK_SECTION_CN,
-    FLASH_TASK_SECTION_EN,
     FLASH_TASK_TOOL_DESCRIPTION,
     FLASH_TASK_TOOL_DESCRIPTION_CN,
     FLASH_TASK_TOOL_DESCRIPTION_EN,
+)
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_subagent,
 )
 
 _SUBAGENT_TOOL_NAMES = {"task_tool", "sessions_spawn"}
@@ -278,15 +277,11 @@ class FlashSubagentRail(SubagentRail):
             await super().before_model_call(ctx)
             return
         language = self._resolve_language()
-        content = FLASH_TASK_SECTION.get(language, FLASH_TASK_SECTION["cn"])
+        norm_lang = "cn" if language in ("cn", "zh") else "en"
+        render_ctx = PromptRenderContext(lang=norm_lang)
         try:
-            builder.add_section(
-                PromptSection(
-                    name=SectionName.TASK_TOOL,
-                    content={language: content},
-                    priority=440,
-                )
-            )
+            for section in _render_subagent(render_ctx):
+                builder.add_section(section)
         except Exception:
             logger.warning(
                 "[FlashSubagentRail] inject flash task section failed",

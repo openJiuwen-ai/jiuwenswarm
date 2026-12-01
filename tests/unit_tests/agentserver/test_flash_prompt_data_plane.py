@@ -43,10 +43,12 @@ from openjiuwen.harness.prompts.sections.safety import (  # noqa: E402
 )
 
 _EXPECTED_ORDER = [
+    (20, "execution_priority"),
     (30, "uncertainty_failure"),
     (100, "safety_general"),
     (110, "refusal_behavior"),
     (120, "deletion_protocol"),
+    (210, "path_permission"),
     (300, "tool_selection"),
     (330, "bash_discipline"),
     (340, "tool_result"),
@@ -83,7 +85,7 @@ def test_reconcile_outputs_registered_priorities() -> None:
 
 def test_reconcile_gates_tool_domains() -> None:
     empty = reconcile(PromptRenderContext(lang="cn", enabled_tools=frozenset()))
-    assert len(empty) == 12
+    assert len(empty) == 14
     names = {section.name for section in empty}
     assert "todo" not in names
     assert "task_tool" not in names

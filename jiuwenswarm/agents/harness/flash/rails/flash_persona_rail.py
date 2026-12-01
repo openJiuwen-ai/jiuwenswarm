@@ -10,29 +10,20 @@ from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
-    _DIRECTORY_MODEL_CN,
-    _DIRECTORY_MODEL_EN,
-    _EXEC_PRINCIPLES_CN,
-    _EXEC_PRINCIPLES_EN,
-    _EXEC_PRIORITY_CN,
-    _EXEC_PRIORITY_EN,
     _IDENTITY_BLOCKS_CN,
     _IDENTITY_BLOCKS_EN,
     _INTRO_NAME,
     _INTRO_TITLE_CN,
     _INTRO_TITLE_EN,
-    _NAME_EXEC_PRIORITY,
-    _NAME_PATH_PERMISSION,
-    _PATH_PERMISSION_CN,
-    _PATH_PERMISSION_EN,
     _PRIO_ENV_RESIDUAL,
-    _PRIO_EXEC_PRIORITY,
-    _PRIO_PATH_PERMISSION,
     _SECTION_IDENTITY,
-    _WRITE_LOCATION_CN,
-    _WRITE_LOCATION_EN,
     _build_env_residual_entity,
     _split_identity,
+)
+from jiuwenswarm.agents.harness.flash.prompt.registry import (
+    PromptRenderContext,
+    _render_persona,
+    _render_persona_rewrites,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,9 +129,15 @@ class FlashPersonaRail(DeepAgentRail):
                 content={language: text},
                 priority=priority,
             ))
-        self._rewrite_workspace(builder, language)
-        self._inject_execution_priority(builder, language)
-        self._inject_path_permission(builder, language)
+        # 静态段从 registry 拿：020/210 无条件注入；200/220/400 依赖 identity 拆分，
+        # 源段存在才 add（保留 _rewrite_workspace 的存在性守卫语义）。
+        ctx = PromptRenderContext(lang=language)
+        for section in _render_persona(ctx):
+            builder.add_section(section)
+        for section in _render_persona_rewrites(ctx):
+            if self._get_section(builder, section.name) is None:
+                continue
+            builder.add_section(section)
         self._split_builder_id = id(builder)
 
     def restore(self, builder: Any) -> None:
@@ -166,50 +163,6 @@ class FlashPersonaRail(DeepAgentRail):
         builder.add_section(PromptSection(name=name, content=content, priority=priority))
         self._split_builder_id = None
         self._original_identity = None
-
-    def _inject_execution_priority(self, builder: Any, language: str) -> None:
-        """020 执行优先级（新段）：六级裁决表，外部门禁清单由 1080 注入（此处仅引用）。"""
-        cn = language == "cn"
-        builder.add_section(PromptSection(
-            name=_NAME_EXEC_PRIORITY,
-            content={language: _EXEC_PRIORITY_CN if cn else _EXEC_PRIORITY_EN},
-            priority=_PRIO_EXEC_PRIORITY,
-        ))
-
-    def _inject_path_permission(self, builder: Any, language: str) -> None:
-        """210 路径与权限（新段，补写静态规则）：workdir/cd 语义、工作区外确认、权限拒停。
-
-        运行时「运行环境」事实（identity 拆分出的 runtime_environment）由
-        FlashSectionOrderRail 并入 env@1000（并集）后删除，此处不涉及。
-        """
-        cn = language == "cn"
-        builder.add_section(PromptSection(
-            name=_NAME_PATH_PERMISSION,
-            content={language: _PATH_PERMISSION_CN if cn else _PATH_PERMISSION_EN},
-            priority=_PRIO_PATH_PERMISSION,
-        ))
-
-    def _rewrite_workspace(self, builder: Any, language: str) -> None:
-        """2xx/400 内容改写（§七）：200 四术语表 / 220 优先级链 / 400 执行质量准则。
-
-        在 identity 拆分成功后立即执行（同一 ``_split_builder_id`` 幂等 guard 内），
-        故 workspace_model/output_placement/execution_principles 一定存在；仍带存在性守卫
-        以防未来拆分块改名。210（runtime_environment）不改——依赖 durable 800/810，本期延期。
-        """
-        cn = language == "cn"
-        replacements = (
-            ("workspace_model", 200, _DIRECTORY_MODEL_CN if cn else _DIRECTORY_MODEL_EN),
-            ("output_placement", 220, _WRITE_LOCATION_CN if cn else _WRITE_LOCATION_EN),
-            ("execution_principles", 400, _EXEC_PRINCIPLES_CN if cn else _EXEC_PRINCIPLES_EN),
-        )
-        for name, priority, text in replacements:
-            if self._get_section(builder, name) is None:
-                continue
-            builder.add_section(PromptSection(
-                name=name,
-                content={language: text},
-                priority=priority,
-            ))
 
     @staticmethod
     def _get_section(builder: Any, name: str) -> Any | None:

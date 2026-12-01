@@ -39,6 +39,11 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
     _build_skill_protocol_section_text,
 )
+from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _fix_todo_status_discipline,
+    _rewrite_todo_names,
+    _strip_todo_rules,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +290,7 @@ class FlashSkillRail(DeepAgentRail):
         catalog_max_entries: int = _DEFAULT_MAX_ENTRIES,
         fallback_skills_provider: Any = None,
         config_provider: Any = None,
+        disabled_tools_provider: Any = None,
     ) -> None:
         super().__init__()
         self._manifest_path = Path(manifest_path) if manifest_path else None
@@ -297,6 +303,7 @@ class FlashSkillRail(DeepAgentRail):
         self._max_entries = catalog_max_entries
         self._fallback_skills_provider = fallback_skills_provider
         self._config_provider = config_provider
+        self._disabled_tools_provider = disabled_tools_provider
 
         self._system_prompt_builder: Any = None
         # 缓存清单路径与解析结果；manifest 属于部署配置，会话内不变。解析结果按
@@ -305,6 +312,7 @@ class FlashSkillRail(DeepAgentRail):
         self._manifest_missing: bool = False
         self._enabled_cache: Optional[tuple[tuple[int, int], list[tuple[str, str]]]] = None
         self._warned_extract_miss = False
+        self._warned_discipline_miss = False
 
     def _enabled_by_config(self) -> bool:
         """每轮现读 flash.skill_catalog.enabled（热重载同步）。provider 缺省时默认启用。"""
@@ -316,6 +324,16 @@ class FlashSkillRail(DeepAgentRail):
         except Exception:
             return True
         return bool(config.get("enabled", True)) if isinstance(config, dict) else True
+
+    def _todo_disabled(self) -> bool:
+        """每轮现读禁用工具集，判断 todo 是否被禁（provider 缺省时 false，保持旧行为）。"""
+        provider = self._disabled_tools_provider
+        if provider is None:
+            return False
+        try:
+            return "todo" in set(provider() or ())
+        except Exception:
+            return False
 
     def init(self, agent: Any) -> None:
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
@@ -418,6 +436,25 @@ class FlashSkillRail(DeepAgentRail):
                 if language == "cn"
                 else "# Skill Execution Protocol (Mandatory)\n\n"
             )
+            # 730 收口：与 registry._render_skill_protocol（45 段）同构——先消歧（删批量更新句
+            # + 扩放弃例外，PR 11000），再按 todo 可用性中和/改写。45 在默认路径会被
+            # FlashSectionOrderRail 剥除，730 是主路径，必须在这里一并落地消歧与中和，
+            # 否则 PR 11000 的消歧在主路径静默失效（F1 检视意见）。
+            if self._todo_disabled():
+                neutralized = _strip_todo_rules(execution_rules, language)
+                if neutralized is not None:
+                    execution_rules = neutralized
+            else:
+                fixed_text, complete = _fix_todo_status_discipline(execution_rules, language)
+                execution_rules = fixed_text
+                if not complete and not self._warned_discipline_miss:
+                    self._warned_discipline_miss = True
+                    logger.warning(
+                        "[FlashSkillRail] todo 消歧锚点缺失（批量更新句/唯一例外），保留旧句"
+                    )
+                rewritten = _rewrite_todo_names(execution_rules)
+                if rewritten is not None:
+                    execution_rules = rewritten
             builder.add_section(PromptSection(
                 name=_SECTION_EXECUTION,
                 content={language: execution_header + execution_rules},
