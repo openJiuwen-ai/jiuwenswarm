@@ -145,8 +145,11 @@ def _aggregate(skill, state, plan, *, status, reason, cursor, stopped=None, ledg
         last = next((result for result in results + skipped if result.get('accelerator') == last_id), {})
         value['next_steps'] = copy.deepcopy(last.get('next_steps', []))
         value['continue_hint'] = last.get('continue_hint', '')
-    eligible = [result for result in results if result.get('delivery_confirmed') is True
-                and result.get('delivery_evidence', {}).get('new_delivery') is True]
+    eligible = []
+    for result in results:
+        if (result.get('delivery_confirmed') is True
+                and result.get('delivery_evidence', {}).get('new_delivery') is True):
+            eligible.append(result)
     value['fact_updated_by'] = {}
     for result in results:
         value['fact_updated_by'].update(copy.deepcopy(result.get('fact_updated_by', {})))

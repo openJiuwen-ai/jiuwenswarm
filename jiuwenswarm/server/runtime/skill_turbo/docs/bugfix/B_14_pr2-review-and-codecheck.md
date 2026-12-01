@@ -42,3 +42,14 @@ PPT 拦截：精确单段和显式批次曾跳过模板/选区兜底。恢复统
 
 测试使用临时技能和隔离存储，模型及外部发送使用替身。未进行真实模型、真实网络断连或产品 UI
 验收；本地条目核对不代表远端流水线已运行通过，远端结果应对应推送后的提交重新确认。
+
+## 后续 CodeCheck 复查（2026-12-01）
+
+09:06 导出报告另列 4 条 G.EXP.04：Flash 完成判断、段附录字段投影、批次可信交付筛选、
+工具结果剩余工作判断。字段元组先赋给局部变量，生成器/推导式保持单行；可信交付筛选改为普通循环。
+保持原字段、顺序、短路条件与返回结果，不增加新兜底或屏蔽规则。
+
+复用锁定 SDK 与原 venv，运行 test_flash_delivery_summary、test_ppt_delivery_summary、
+test_batch_execution、test_accelerator_model_integration、test_segment_tool_boundary，
+结果为 229 passed（19.48s）。修改行均不超过 120 字符，相关推导/生成器子句保持简单单行。
+日志为本机临时目录 pr11316-fixes-0c18d2bdfbd341b6b35229b1c4581ce4/followup-regression.log。

@@ -1135,9 +1135,10 @@ def _wrap_segment_result(result, holder):
     delivery_complete = (
         result.get('delivery_confirmed') is True and result.get('success') is True and result.get('status') == 'ok'
     )
-    remaining_work = any(result.get(key) for key in (
+    remaining_keys = (
         'already_done', 'resume_remaining', 'remaining_steps', 'next_steps',
-    ))
+    )
+    remaining_work = any(result.get(key) for key in remaining_keys)
     if not delivery_complete or remaining_work:
         return result
     owner = result.get('delivery_owner')

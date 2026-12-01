@@ -95,10 +95,11 @@ def render_appendix(skill, specs, progress, *, language='cn', batch_enabled=True
         START, f'{skill}: ' + ('阶段详情' if language == 'cn' else 'segment details'),
         render_guide(language, batch_enabled=batch_enabled, max_batch_steps=max_batch_steps),
     ]
+    detail_keys = (
+        'id', 'order', 'summary', 'when_to_use', 'when_not_to_use', 'input_schema', 'defaults',
+    )
     for spec in sorted(specs, key=lambda item: item.order):
-        details = {key: getattr(spec, key) for key in (
-            'id', 'order', 'summary', 'when_to_use', 'when_not_to_use', 'input_schema', 'defaults',
-        )}
+        details = {key: getattr(spec, key) for key in detail_keys}
         details.update(requires=[item.model_dump() for item in spec.requires], outputs=spec.outputs.model_dump(),
                        next_steps=spec.handoff.next_steps, continue_hint=spec.handoff.continue_hint,
                        covers=spec.covers.model_dump(), hitl=spec.hitl.model_dump())

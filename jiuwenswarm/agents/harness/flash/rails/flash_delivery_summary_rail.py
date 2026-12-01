@@ -151,11 +151,11 @@ class FlashDeliverySummaryRail(SkillTurboDeliverySummaryRail):
             return
         state = _delivery_state.get()
         if state is not None and isinstance(result, dict) and result.get('mode') in {'segment', 'batch'}:
+            unfinished_keys = (
+                'already_done', 'next_steps', 'remaining_steps', 'resume_remaining', 'outer_work_remaining',
+            )
             state.can_finish = (result.get('delivery_confirmed') is True and result.get('status') == 'ok'
-                                and not any(result.get(key) for key in (
-                                    'already_done', 'next_steps', 'remaining_steps',
-                                    'resume_remaining', 'outer_work_remaining',
-                                )))
+                                and not any(result.get(key) for key in unfinished_keys))
         result_failed = isinstance(result, dict) and result.get("success") is False
         if result_failed or getattr(result, "success", None) is False:
             clear_pending_ppt_delivery_summary()
