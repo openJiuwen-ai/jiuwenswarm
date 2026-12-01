@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -633,7 +634,9 @@ class TopicPreparePipeline:
                 else "state_refresh_failed"
             )
         if outcome.status == "ok":
-            state = outcome.state or history.load_latest_history_state(self.store) or {}
+            state = outcome.state or await asyncio.to_thread(
+                history.load_latest_history_state, self.store
+            ) or {}
             ledger = state.get("history_ledger")
             if isinstance(ledger, dict) and not history.active_ledger_behaviors(ledger):
                 return "no_eligible_history"
