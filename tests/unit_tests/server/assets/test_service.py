@@ -591,6 +591,56 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
     }
 
 
+@pytest.mark.asyncio
+async def test_runtime_asset_export_does_not_create_session(
+    workspace, isolated_registry, agent_source, monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime import AgentRuntime
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(
+        service, "build_file_download_info",
+        lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
+    )
+    isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
+    runtime = AgentRuntime(initializer=AsyncMock())
+
+    async def get_agent_for_request(request, *, mode, sub_mode, admit_request):
+        admit_request()
+        return JiuWenSwarm()
+
+    monkeypatch.setattr(runtime.agent_manager, "get_agent_for_request", get_agent_for_request)
+    sessions_dir = session_metadata.get_agent_sessions_dir()
+    sessions_before = set(sessions_dir.glob("*/metadata.json"))
+    try:
+        events = await runtime.invoke(
+            AgentRequest(
+                request_id="export-request",
+                channel_id="web",
+                session_id="sess_1a000000000_abcdef",
+                req_method=ReqMethod.ASSETS_EXPORT,
+                params={"kind": "agent_template", "local_id": "my-expert"},
+            ),
+            trigger_hook=False,
+        )
+    finally:
+        await runtime.close()
+
+    response = events[-1]
+    assert response.ok, response.payload
+    assert response.payload["filename"] == "my-expert.zip"
+    (archive_path,) = assets_export_root().glob("*/my-expert.zip")
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.read("my-expert/expert.json") == (agent_source / "expert.json").read_bytes()
+    assert session_metadata.flush_pending_writes()
+    assert set(sessions_dir.glob("*/metadata.json")) == sessions_before
+
+
 def test_ws_adapter_error_convergence_and_passthrough(workspace, isolated_registry):
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
