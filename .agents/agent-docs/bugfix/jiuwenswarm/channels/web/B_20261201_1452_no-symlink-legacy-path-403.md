@@ -114,7 +114,8 @@ legacy 开关下没有 profile 迁移，数据保持数据根平铺，`workspace
 
 ## 回归证据与适用范围
 
-候选环境为 Windows 11、Python 3.12，仓库 `.venv`；修复分支基于 develop `2a1299a1d`，合并提交 `057279f4c`。
+候选环境为 Windows 11、Python 3.12，仓库 `.venv`；代码验证基于合并 develop `2a1299a1d` 的提交 `057279f4c`，
+后续合并 `9d80dc50e` 未触及 `paths.py` / `app_web.py`。
 端到端脚本（归档 `repro_jw87_nosymlink_web_file_api_403.py`，未提交）使用真实迁移函数与真实
 `app_web._SpaStaticHandler`；A 组允许建链，B 组 monkeypatch `Path.symlink_to` 抛
 `PermissionError(1314)` 模拟无特权。修复前后关键结果：
