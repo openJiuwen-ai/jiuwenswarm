@@ -21,13 +21,6 @@ const DEFAULTS: SettingsValues = {
   qwen_omni_model: '',
   qwen_omni_voice: '',
   reply_language: 'match',
-  voice_protocol: 'openai_http',
-  voice_asr_endpoint: '',
-  voice_tts_endpoint: '',
-  voice_api_key: '',
-  voice_asr_model: '',
-  voice_tts_model: '',
-  voice_tts_voice: '',
 };
 
 const SECRET_KEYS = ['qwen_omni_api_key'] as const;

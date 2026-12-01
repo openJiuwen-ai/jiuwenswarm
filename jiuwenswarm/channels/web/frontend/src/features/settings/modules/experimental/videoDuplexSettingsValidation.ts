@@ -1,5 +1,4 @@
 export type Provider = 'qwen_omni';
-export type VoiceProtocol = 'native_ws' | 'openai_http';
 export type ReplyLanguage = 'match' | 'zh-CN' | 'en';
 
 export type SettingsValues = {
@@ -9,13 +8,6 @@ export type SettingsValues = {
   qwen_omni_model: string;
   qwen_omni_voice: string;
   reply_language: ReplyLanguage;
-  voice_protocol: VoiceProtocol;
-  voice_asr_endpoint: string;
-  voice_tts_endpoint: string;
-  voice_api_key: string;
-  voice_asr_model: string;
-  voice_tts_model: string;
-  voice_tts_voice: string;
 };
 
 export function isConfigured(values: SettingsValues, secretLengths: Record<string, number>): boolean {
