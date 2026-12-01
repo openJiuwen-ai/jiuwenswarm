@@ -1028,8 +1028,8 @@ def build_member_deep_agent_spec(
 ) -> DeepAgentSpec:
     """Fold the member capability specs onto *base_spec*.
 
-    Appends the rails/tools (and, for code modes, sub-agents + the code system
-    prompt) after the base spec's existing entries and returns a new
+    Appends missing rail/tool declarations (and, for code modes, sub-agents
+    + the code system prompt) and returns a new
     ``DeepAgentSpec`` (the input is left unmodified). Leaders never carry
     sub-agents: their spec's subagent list is pinned empty so agent-core
     mounts no SubagentRail and the leader has no ``task_tool`` surface —
@@ -1054,8 +1054,11 @@ def build_member_deep_agent_spec(
         enable_permissions=enable_permissions,
     )
 
+    # Private expert teams can inherit an already enriched group blueprint.
     merged_rails = list(base_spec.rails or [])
-    merged_rails.extend(rails_specs)
+    for rail in rails_specs:
+        if rail not in merged_rails:
+            merged_rails.append(rail)
     if disable_code_todo_reminder and _is_code_mode(mode):
         merged_rails = [
             rail.model_copy(update={"params": {**(rail.params or {}), "enable_task_reminders": False}})
@@ -1063,7 +1066,9 @@ def build_member_deep_agent_spec(
             for rail in merged_rails
         ]
     merged_tools = list(base_spec.tools or [])
-    merged_tools.extend(tool_specs)
+    for tool in tool_specs:
+        if tool not in merged_tools:
+            merged_tools.append(tool)
     merged_mcps = _merge_mcp_configs(base_spec.mcps, mcp_configs)
 
     retrieval_enabled = _retrieval_enabled(config)
@@ -1152,16 +1157,22 @@ def build_member_deep_agent_spec(
         # Remove any browser_agent from base_spec to prevent the shared
         # playwright_official_stdio entry from co-existing with our isolated one.
         if team_browser_spec or any(
-            getattr(s, "subagent_type", None) == "browser_agent" for s in subagent_specs
+            spec.agent_card.name == "browser_agent" for spec in subagent_specs
         ):
             merged_subagents = [
-                s
-                for s in merged_subagents
-                if getattr(s, "subagent_type", None) != "browser_agent"
+                spec
+                for spec in merged_subagents
+                if spec.agent_card.name != "browser_agent" and getattr(spec, "subagent_type", None) != "browser_agent"
             ]
         if team_browser_spec:
             merged_subagents.append(team_browser_spec)
-        merged_subagents.extend(subagent_specs)
+        # Core binds subagents by card name (or ID when unnamed), regardless of their factory settings.
+        subagent_keys = {spec.agent_card.name or spec.agent_card.id for spec in merged_subagents}
+        for spec in subagent_specs:
+            key = spec.agent_card.name or spec.agent_card.id
+            if key not in subagent_keys:
+                merged_subagents.append(spec)
+                subagent_keys.add(key)
         update["subagents"] = merged_subagents
 
     if _is_code_mode(mode):

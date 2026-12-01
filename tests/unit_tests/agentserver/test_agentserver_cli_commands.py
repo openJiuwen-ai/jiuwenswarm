@@ -580,6 +580,58 @@ async def test_handle_command_compact_pushes_current_compression_state_event(ser
     assert compression_state_pushes[0]["payload"]["compact_summary"] == "manual compact summary"
 
 
+@pytest.mark.parametrize("use_dispatch_handler", [True, False])
+@pytest.mark.parametrize("has_core_stats", [False, True])
+@pytest.mark.asyncio
+async def test_handle_command_compact_records_success_without_token_stats(
+    server, fake_ws, monkeypatch, use_dispatch_handler, has_core_stats,
+):
+    from jiuwenswarm.server.runtime.session import session_history
+
+    session_id = f"compact-no-stats-{use_dispatch_handler}-{has_core_stats}"
+    request = AgentRequest(
+        request_id="compact-without-stats", channel_id="web", session_id=session_id,
+        req_method=ReqMethod.COMMAND_COMPACT, params={"mode": "agent"},
+    )
+    core_stats = {"before": {"tokens": 1000}, "after": {"tokens": 300}, "saved": {"tokens": 700}}
+    agent = SimpleNamespace(
+        ensure_instance=AsyncMock(),
+        compress_context=AsyncMock(return_value={
+            "result": "compressed",
+            "stats": None,
+            "summary": "saved summary",
+            "state": core_stats if has_core_stats else {},
+        }),
+    )
+    monkeypatch.setattr(server.get_agent_manager_for_test(), "get_agent_for_session_nowait", lambda **_: agent)
+    pushed = AsyncMock()
+    monkeypatch.setattr(server, "send_push", pushed)
+    handler = server.handle_command_compact_for_test if use_dispatch_handler else server._handle_command_compact
+
+    await handler(fake_ws, request, asyncio.Lock())
+
+    assert fake_ws.sent[-1]["ok"] is True
+    assert fake_ws.sent[-1]["payload"] == {
+        "result": "compressed", "stats": None, "summary": "saved summary", "compact_summary": "saved summary",
+    }
+    session_history.flush_history_writes()
+    assert session_history.get_read_history_path(session_id).is_file()
+    records = session_history.read_session_history_records(session_id)
+    assert [record["event_type"] for record in records] == [
+        "context.compact_boundary", "context.compact_summary",
+    ]
+    assert records[1]["content"] == "saved summary"
+    assert records[1]["compact_metadata"] == {"trigger": "manual"}
+    pushed.assert_awaited_once()
+    payload = pushed.await_args.args[0]["payload"]
+    assert payload["status"] == "completed"
+    assert payload["compact_summary"] == "saved summary"
+    assert payload["summary"] == "✓ Context compacted"
+    assert {name: payload[name] for name in core_stats if name in payload} == (
+        core_stats if has_core_stats else {}
+    )
+
+
 @pytest.mark.asyncio
 async def test_handle_command_compact_pushes_and_persists_usage_event(server, fake_ws, monkeypatch):
     request = AgentRequest(

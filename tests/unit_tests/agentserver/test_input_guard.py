@@ -820,6 +820,28 @@ async def test_empty_list_tool_info_does_not_fall_back_to_cards():
     assert tokens == 0
 
 
+@pytest.mark.parametrize("has_failing_list_tool_info", [False, True])
+async def test_input_guard_card_fallback_accepts_agent_without_schema(has_failing_list_tool_info):
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    async def failing_list_tool_info():
+        raise RuntimeError("tool definitions unavailable")
+
+    def count_tools(tools):
+        assert [(tool.name, tool.parameters) for tool in tools] == [("helper", {})]
+        return 41
+
+    adapter = _adapter()
+    card = AgentCard(name="helper")
+    manager = SimpleNamespace(list=lambda: [card])
+    if has_failing_list_tool_info:
+        manager.list_tool_info = failing_list_tool_info
+    react_agent = adapter._instance.react_agent
+    react_agent.ability_manager = manager
+
+    assert await adapter._input_guard_tools_tokens(react_agent, SimpleNamespace(count_tools=count_tools)) == 41
+
+
 # ---------------------------------------------------------------------------
 # Facade wiring
 # ---------------------------------------------------------------------------

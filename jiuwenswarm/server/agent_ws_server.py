@@ -187,6 +187,7 @@ from jiuwenswarm.server.personal_context.ws_handler import (
 from jiuwenswarm.server.jiuwenmate.web_adapter import JiuwenMateWebAdapter
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.runtime.tokenizer_service import TokenizerService
+from jiuwenswarm.server.utils.stream_utils import build_manual_compact_state
 from jiuwenswarm.server.runtime.session.session_metadata import (
     build_server_push_message,
     get_all_sessions_metadata,
@@ -931,14 +932,6 @@ Key principles:
 Return ONLY a JSON object:
 {"whenToUse": "...", "systemPrompt": "..."}
 """
-
-
-def _extract_compact_summary_processor(summary: str) -> str:
-    for line in str(summary or "").splitlines():
-        key, sep, value = line.partition(":")
-        if sep and key.strip().lower() == "processor":
-            return value.strip()
-    return ""
 
 
 def _is_restorable_history_record(record: Any) -> bool:
@@ -8206,6 +8199,15 @@ class AgentWebSocketServer:
                     session_id=session_id,
                 )
                 runtime_available = scoped_monitor is not None
+                if scoped_monitor is None:
+                    snapshot_getter = getattr(team_manager, "get_runtime_team_snapshot", None)
+                    pending = snapshot_getter().get(session_id, {}) if callable(snapshot_getter) else {}
+                    if (
+                        str(pending.get("team_name") or "").strip() == snapshot_team_name.strip()
+                        and pending.get("state") == "pending"
+                    ):
+                        # An admitted Team is still preparing its monitor.
+                        runtime_available = None
                 if scoped_monitor is not None:
                     scoped_snapshot = await TeamMonitorHandler(
                         scoped_monitor, session_id
@@ -9791,49 +9793,22 @@ class AgentWebSocketServer:
                     or ""
                 ).strip()
 
-                if result == "compressed" and stats:
-                    before_tokens = stats.get("raw_total_tokens", 0)
-                    after_tokens = stats.get("total_tokens", 0)
-                    if before_tokens > 0:
-                        rate = round((before_tokens - after_tokens) / before_tokens * 100, 1)
-                    else:
-                        rate = 0
-                    stats_summary = (
-                        f"\u2713 Context compacted: {after_tokens / 1000:.1f}K/"
-                        f"{before_tokens / 1000:.1f}K tokens ({rate:.1f}% saved)"
+                if result == "compressed" and summary:
+                    append_compact_history_records(
+                        session_id=session_id,
+                        request_id=request.request_id,
+                        channel_id=channel_id,
+                        summary=summary,
+                        timestamp=_dt.datetime.now().timestamp(),
+                        trigger="manual",
+                        stats=stats,
+                        mode=params.get("mode", "agent"),
                     )
-
-                    if summary:
-                        append_compact_history_records(
-                            session_id=session_id,
-                            request_id=request.request_id,
-                            channel_id=channel_id,
-                            summary=summary,
-                            timestamp=_dt.datetime.now().timestamp(),
-                            trigger="manual",
-                            stats=stats,
-                            mode=params.get("mode", "agent"),
-                        )
-                        compression_state_payload: dict[str, Any] = {
-                            **state,
-                            "event_type": "context.compression_state",
-                            "status": state.get("status") or "completed",
-                            "phase": state.get("phase") or "active_compress",
-                            "processor": state.get("processor") or _extract_compact_summary_processor(summary),
-                            "before": state.get("before") or {"tokens": before_tokens},
-                            "after": state.get("after") or {"tokens": after_tokens},
-                            "saved": state.get("saved") or {
-                                "tokens": before_tokens - after_tokens,
-                                "percent": rate,
-                            },
-                            "summary": stats_summary,
-                            "compact_summary": summary,
-                        }
-                        await self.send_push({
-                            "channel_id": channel_id,
-                            "session_id": session_id,
-                            "payload": compression_state_payload,
-                        })
+                    await self.send_push({
+                        "channel_id": channel_id,
+                        "session_id": session_id,
+                        "payload": build_manual_compact_state(state, summary, stats),
+                    })
 
                 # /compact runs outside the normal model-call stream, so the
                 # Core usage rail has no provider response from which to emit
