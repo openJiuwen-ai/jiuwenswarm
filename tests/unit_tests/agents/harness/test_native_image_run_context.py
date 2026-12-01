@@ -8,6 +8,7 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 from openjiuwen.core.common.run_context import RunContext, normalize_run_context
+from openjiuwen.core.session import InteractiveInput
 
 from jiuwenswarm.agents.harness.common.prompt import user_prompt_builder as prompts
 
@@ -126,5 +127,51 @@ def test_mapping_callback_context_uses_current_snapshot(mapping, bridged, has_im
     token = prompts.set_current_multimodal_image_files([_image("/old-turn.png")])
     try:
         assert prompts.multimodal_image_files_for_context(callback) == images
+    finally:
+        prompts.reset_current_multimodal_image_files(token)
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("accepted_resume", [False, True])
+@pytest.mark.parametrize("replacement", [False, True])
+def test_resume_inherits_only_its_accepted_native_image_context(native, accepted_resume, replacement):
+    window = SimpleNamespace(_window_mutators=[])
+    previous = [_image("/pending-task.png")]
+    prompts.ensure_multimodal_image_window_mutator(window, previous)
+    uploaded = [_image("/replacement.png")] if replacement else []
+    result = prompts.prepare_image_tool_inputs(
+        {}, {"query": InteractiveInput(), "_multimodal_image_files": uploaded},
+        enable_read_image_multimodal=native, vision_tool_available=False,
+    )
+    extra = {"run_context": normalize_run_context(result["run"]["context"])}
+    if accepted_resume:
+        extra["_original_query"] = "Describe the pending task's image"
+    callback = SimpleNamespace(inputs=SimpleNamespace(), extra=extra, context=window)
+    token = prompts.set_current_multimodal_image_files([_image("/unrelated-task.png")])
+    try:
+        expected = uploaded if native and replacement else previous if native and accepted_resume else []
+        assert prompts.multimodal_image_files_for_context(callback) == expected
+        fresh = prompts.prepare_image_tool_inputs(
+            {}, {"query": "New task without images"},
+            enable_read_image_multimodal=True, vision_tool_available=False,
+        )
+        extra["run_context"] = normalize_run_context(fresh["run"]["context"])
+        assert prompts.multimodal_image_files_for_context(callback) == []
+    finally:
+        prompts.reset_current_multimodal_image_files(token)
+
+
+def test_resume_without_an_existing_image_context_stays_empty():
+    result = prompts.prepare_image_tool_inputs(
+        {}, {"query": InteractiveInput()},
+        enable_read_image_multimodal=True, vision_tool_available=False,
+    )
+    callback = SimpleNamespace(inputs=SimpleNamespace(), context=None, extra={
+        "_original_query": "An interrupted task without images",
+        "run_context": normalize_run_context(result["run"]["context"]),
+    })
+    token = prompts.set_current_multimodal_image_files([_image("/unrelated-task.png")])
+    try:
+        assert prompts.multimodal_image_files_for_context(callback) == []
     finally:
         prompts.reset_current_multimodal_image_files(token)

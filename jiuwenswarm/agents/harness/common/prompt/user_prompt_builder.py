@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from openjiuwen.core.session import InteractiveInput
 from openjiuwen.harness.prompts import resolve_language
 
 IMAGE_CONTENT_OMITTED = (
@@ -208,8 +209,14 @@ def prepare_image_tool_inputs(
     language = resolve_language(language)
     native = enable_read_image_multimodal and steer_image_tool is None
     pending = inputs.get("_multimodal_image_files")
+    image_files = pending if native and isinstance(pending, list) else []
+    # An answer continues the pending task. None requests inheritance from its
+    # existing model context; [] explicitly clears images for a new task.
+    snapshot = image_files
+    if native and not image_files and isinstance(inputs.get("query"), InteractiveInput):
+        snapshot = None
     inputs = _with_multimodal_image_run_context(
-        inputs, pending if native and isinstance(pending, list) else [],
+        inputs, snapshot,
     )
     if native:
         pending = inputs.get("_multimodal_image_files")
@@ -329,7 +336,7 @@ def prepare_image_tool_inputs(
 
 
 def _with_multimodal_image_run_context(
-    inputs: dict[str, Any], image_files: list[dict[str, Any]],
+    inputs: dict[str, Any], image_files: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
     """Carry a turn's image snapshot through the SDK's persistent task queue."""
     from dataclasses import fields
@@ -346,7 +353,9 @@ def _with_multimodal_image_run_context(
     extra = dict(context.get("extra") or {})
     # An explicit empty snapshot also prevents a later text-only turn from
     # inheriting images through a task's older ContextVar or window mutator.
-    extra[_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY] = _normalize_image_files(image_files)
+    extra[_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY] = (
+        _normalize_image_files(image_files) if image_files is not None else None
+    )
     context["extra"] = extra
     run["context"] = context
     return {**inputs, "run": run}
@@ -362,6 +371,15 @@ def multimodal_image_files_for_context(ctx: Any) -> list[dict[str, Any]]:
         extra = context.get("extra") if isinstance(context, Mapping) else getattr(context, "extra", None)
         if isinstance(extra, Mapping) and _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY in extra:
             images = extra[_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY]
+            if images is None and isinstance(callback_extra, Mapping) and "_original_query" in callback_extra:
+                # Core restores _original_query when loading an interruption.
+                # Reuse that context's adapter, never another task's ContextVar.
+                mutators = getattr(getattr(ctx, "context", None), "_window_mutators", None)
+                if isinstance(mutators, list):
+                    for mutator in reversed(mutators):
+                        if bool(getattr(mutator, _MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR, False)):
+                            images = getattr(mutator, _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY, [])
+                            break
             return _normalize_image_files(images if isinstance(images, list) else [])
     # In-process callers such as Team keep their existing context binding.
     return current_multimodal_image_files()
@@ -499,6 +517,7 @@ def ensure_multimodal_image_window_mutator(
         _MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR,
         True,
     )
+    setattr(multimodal_image_window_mutator, _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY, images)
     mutators.append(multimodal_image_window_mutator)
     return True
 
