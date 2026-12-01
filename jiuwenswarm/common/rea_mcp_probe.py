@@ -286,6 +286,7 @@ def probe_rea_mcp_inventory(
     record: dict[str, Any],
     *,
     timeout: float = 120.0,
+    probe_hopper: bool = False,
 ) -> dict[str, Any]:
     """Return ``tools/list`` and ``binary_session`` from a temporary REA MCP."""
 
@@ -416,6 +417,66 @@ def probe_rea_mcp_inventory(
                     name,
                     probed.get("result"),
                 )
+        hopper_ready: bool | None = None
+        hopper_probe_error: str | None = None
+        if (
+            probe_hopper
+            and sys.platform == "darwin"
+            and {"open_binary", "close_binary"} <= available_tools
+        ):
+            probe_path = "/usr/bin/true" if os.path.isfile("/usr/bin/true") else sys.executable
+            request_id = next_request_id
+            next_request_id += 1
+            _send(
+                process,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "open_binary",
+                        "arguments": {"path": probe_path, "provider_id": "hopper"},
+                    },
+                },
+            )
+            probe_deadline = min(deadline, time.monotonic() + 30)
+            try:
+                probed = _receive(messages, probe_deadline, request_id)
+                error = probed.get("error")
+                if error:
+                    hopper_probe = normalize_functional_probe_result(
+                        "open_binary",
+                        error=str(error),
+                    )
+                else:
+                    hopper_probe = normalize_functional_probe_result(
+                        "open_binary",
+                        probed.get("result"),
+                    )
+            except TimeoutError as exc:
+                hopper_probe = normalize_functional_probe_result(
+                    "open_binary",
+                    error=str(exc),
+                )
+            functional_probes["open_binary"] = hopper_probe
+            hopper_ready = hopper_probe.get("ok") is True
+            hopper_probe_error = str(hopper_probe.get("error") or "") or None
+
+            request_id = next_request_id
+            next_request_id += 1
+            _send(
+                process,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {"name": "close_binary", "arguments": {}},
+                },
+            )
+            try:
+                _receive(messages, min(deadline, time.monotonic() + 15), request_id)
+            except TimeoutError:
+                pass
         if functional_probes:
             binary_session["functional_probes"] = functional_probes
         validation = validate_tool_inventory(tools, binary_session)
@@ -424,6 +485,8 @@ def probe_rea_mcp_inventory(
             "binary_session": binary_session,
             "server_info": initialized.get("result", {}).get("serverInfo"),
             "functional_probe_results": functional_probes,
+            "hopper_ready": hopper_ready,
+            "hopper_probe_error": hopper_probe_error,
             **validation,
         }
     finally:

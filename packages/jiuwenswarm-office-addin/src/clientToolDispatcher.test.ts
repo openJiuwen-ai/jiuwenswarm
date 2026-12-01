@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ClientToolRequest, ClientToolResult } from './clientAttachment';
+import type { ClientToolRequest, ClientToolResult, SessionId } from './clientAttachment';
 import { CALL_DEADLINE_MS, ClientToolDispatcher, type ClientToolResponse, type ClientToolRuntime, type ToolTelemetry, png } from './clientToolDispatcher';
 import { HostWriteQueue } from './hostWriteQueue';
 import { POWERPOINT, PRESENTATION_TOOL_NAMES } from './powerPointApp';
+
+const S1 = 's1' as SessionId;
+const S2 = 's2' as SessionId;
 
 function request(toolName: string, overrides: Partial<ClientToolRequest> = {}): ClientToolRequest {
   return { requestId: 'call_1', interruptId: 'int_1', toolName, input: {}, downloads: {}, ...overrides };
@@ -105,18 +108,20 @@ describe('ClientToolDispatcher', () => {
     expect(text(await second)).toMatchObject({ success: true, mutation: { state: 'applied' } });
   });
 
-  it('does not run a write still queued when the calls are cancelled', async () => {
+  it('does not run a write still queued when its conversation\'s calls are cancelled, and runs the others\'', async () => {
     execute.mockImplementation(() => after(100, { ok: true }));
-    const running = dispatcher.execute(request('edit_slide_text'));
-    const queued = dispatcher.execute(request('edit_slide_xml'));
+    const running = dispatcher.execute(request('edit_slide_text', { sessionId: S1 }));
+    const queued = dispatcher.execute(request('edit_slide_xml', { sessionId: S1 }));
+    const other = dispatcher.execute(request('edit_slide_xml', { sessionId: S2 }));
     await vi.advanceTimersByTimeAsync(10);
-    dispatcher.cancelAll();
-    await vi.advanceTimersByTimeAsync(200);
+    dispatcher.cancel(S1);
+    await vi.advanceTimersByTimeAsync(300);
 
-    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledTimes(2);
     expect((await running).status).toBe('completed');
     expect(await queued).toMatchObject({ status: 'cancelled', is_error: true });
     expect(text(await queued)).toMatchObject({ code: 'CLIENT_TOOL_CANCELLED', mutation: { state: 'not_applied' } });
+    expect((await other).status).toBe('completed');
   });
 
   it('answers a call the host has not finished by the deadline as timed out', async () => {

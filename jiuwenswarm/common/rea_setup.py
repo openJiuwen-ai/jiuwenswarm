@@ -1146,7 +1146,17 @@ def _platform_id() -> str:
     return f"{system}-{machine_name}"
 
 
+def _macos_version_supported() -> bool:
+    if sys.platform != "darwin":
+        return True
+    version = platform.mac_ver()[0]
+    match = re.match(r"^(\d+)", version)
+    return bool(match and int(match.group(1)) >= 12)
+
+
 def _platform_supported(component: dict[str, Any]) -> bool:
+    if _platform_id().startswith("macos-") and not _macos_version_supported():
+        return False
     values = component.get("platforms")
     return not isinstance(values, list) or _platform_id() in {str(item) for item in values}
 
@@ -3653,11 +3663,10 @@ def _with_component_inventory(
     if inventory.get("detected"):
         enriched["detected"] = True
     if inventory.get("state") in {"discovered", "partial", "cached"}:
+        enriched["available"] = False
         enriched["detected"] = bool(inventory.get("state") == "discovered")
         if not enriched.get("reason"):
             enriched["reason"] = inventory.get("reason")
-        if enriched.get("available") is None:
-            enriched["available"] = False
         if inventory.get("state") == "discovered":
             enriched["status"] = "discovered"
             enriched["code"] = "not_configured"
@@ -3810,7 +3819,6 @@ def _install_macos_hopper(workspace: Path) -> dict[str, str]:
         if stage_root is not None:
             shutil.rmtree(stage_root, ignore_errors=True)
     launcher = destination / "Contents" / "MacOS" / "hopper"
-    _run(["open", str(destination)], timeout=30)
     return {"HOPPER_LAUNCHER_PATH": str(launcher)}
 
 
@@ -4468,6 +4476,23 @@ def _verify_component(
             "version": match.group(1) if match else None,
         }
 
+    if component_id == "hopper" and _platform_id() in {"macos-x64", "macos-arm64"}:
+        launcher = str(extra_env.get("HOPPER_LAUNCHER_PATH") or "").strip()
+        if launcher and Path(launcher).expanduser().is_file():
+            return {
+                "ok": True,
+                "code": None,
+                "detail": (
+                    "Hopper 已自动安装并配置；首次使用时请手动打开 Hopper "
+                    "选择 Demo 或激活商业许可证"
+                ),
+            }
+        return {
+            "ok": False,
+            "code": "hopper_launcher_missing",
+            "detail": "未找到自动配置的 Hopper 启动器",
+        }
+
     if runtime is None:
         return {
             "ok": False,
@@ -4827,6 +4852,42 @@ def _persist_rea_env(
         record["env"] = _record_env(record) | component_env
 
     _update_state(workspace_path, update)
+
+
+def persist_detected_component_env(
+    component_id: str,
+    workspace: str | Path | None = None,
+) -> dict[str, str]:
+    """Persist a discovered local component for the next MCP verification."""
+
+    component = _manifest_components().get(component_id)
+    if (
+        component is None
+        or not _platform_supported(component)
+        or not _auto_install_supported(component)
+    ):
+        return {}
+    record = rea_mcp_record(workspace)
+    if not record:
+        return {}
+    record_env = _record_env(record)
+    configured, configured_env, _configured_path = _configured_component(
+        component_id,
+        record_env,
+    )
+    if configured:
+        return configured_env
+    reused = _reuse_existing_component(component_id, record_env, workspace)
+    if reused is None:
+        return {}
+    component_env = {
+        str(key): str(value)
+        for key, value in reused[0].items()
+        if value is not None
+    }
+    if component_env:
+        _persist_rea_env(_workspace_path(workspace), component_env)
+    return component_env
 
 
 def install_enhanced_components(
@@ -5470,6 +5531,64 @@ def configure_component(
     return scan_rea_setup(workspace)
 
 
+def open_rea_component(
+    component_id: str,
+    workspace: str | Path | None = None,
+) -> dict[str, Any]:
+    """Open one configured, manifest-authorized desktop component."""
+
+    component = _manifest_components().get(component_id)
+    if component is None or component.get("open_supported") is not True:
+        raise ValueError(f"{component_id} 不支持从 Workswarm 打开")
+    if not _platform_supported(component):
+        raise ValueError(f"{component_id} 当前平台不可用")
+    record_env = _record_env(rea_mcp_record(workspace))
+    configured, values, path = _configured_component(component_id, record_env)
+    if not configured or not path:
+        reused = _reuse_existing_component(component_id, record_env, workspace)
+        if reused is not None:
+            reused_env, _version = reused
+            path = next(iter(reused_env.values()), None)
+    if not path:
+        raise RuntimeError(f"{component_id} 尚未安装或配置")
+    launcher = Path(path).expanduser().resolve()
+    if not launcher.is_file():
+        raise RuntimeError(f"{component_id} 启动器不存在: {launcher}")
+
+    if sys.platform == "darwin":
+        app_bundle = next(
+            (
+                parent
+                for parent in launcher.parents
+                if parent.suffix.casefold() == ".app"
+            ),
+            None,
+        )
+        target = app_bundle or launcher
+        result = _run(["open", str(target)], timeout=30)
+        if result.returncode != 0:
+            raise RuntimeError(
+                (result.stderr or result.stdout or f"{component_id} 启动失败").strip()
+            )
+    elif sys.platform.startswith("linux"):
+        target = launcher
+        subprocess.Popen(  # noqa: S603 - fixed manifest-configured executable
+            [str(target)],
+            cwd=str(target.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    else:
+        raise ValueError(f"{component_id} 当前平台不支持桌面启动")
+    return {
+        "opened": True,
+        "component_id": component_id,
+        "path": str(target),
+    }
+
+
 def install_rea_base(
     workspace: str | Path | None = None,
     progress_callback: ProgressCallback | None = None,
@@ -5478,6 +5597,8 @@ def install_rea_base(
     """Install/cache the fixed REA package and write the Workswarm MCP record."""
 
     _raise_if_cancelled(cancel_check)
+    if _platform_id().startswith("macos-") and not _macos_version_supported():
+        raise RuntimeError("REA 要求 macOS 12 或更高版本")
     _report_progress(progress_callback, "node_npx", 3, "检查或准备兼容的 Node.js")
     workspace_path = _workspace_path(workspace)
     record = rea_mcp_record(workspace_path)
@@ -5519,21 +5640,16 @@ def install_rea_base(
         f"{REA_PACKAGE_NAME}@{REA_PACKAGE_VERSION}",
         "--version",
     ]
-    if _platform_id() in _REA_FRIDA_PREBUILDS:
-        bootstrap = _npx_command(
-            runtime,
-            package_args,
-            timeout=300,
-            extra_env={"npm_config_ignore_scripts": "true"},
-        )
-        if bootstrap.returncode != 0:
-            detail = (bootstrap.stderr or bootstrap.stdout or "REA 依赖下载失败").strip()
-            raise RuntimeError(detail[-2000:])
-        _install_rea_macos_frida_prebuild(workspace_path)
+    install_env = (
+        {"npm_config_ignore_scripts": "true"}
+        if _platform_id() in _REA_FRIDA_PREBUILDS
+        else None
+    )
     result = _npx_command(
         runtime,
         package_args,
         timeout=300,
+        extra_env=install_env,
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "REA 下载失败").strip()
@@ -5599,6 +5715,8 @@ __all__ = [
     "install_managed_enhancements",
     "load_component_manifest",
     "mark_rea_mcp_state",
+    "open_rea_component",
+    "persist_detected_component_env",
     "rea_mcp_record",
     "reset_rea_setup",
     "resolve_node_runtime",

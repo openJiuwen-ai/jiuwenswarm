@@ -138,6 +138,8 @@ Discovery 提供 `capability_search`。技能检索开关控制分类树的构�
 
 ---
 
+普通浏览器任务不需要先建专家计划。浏览器子代理已挂载时，主智能体可以直接调用 `task_tool(subagent_type="browser_agent", task_description=...)`。如果一次调用只传了 `plan_id` 和 `node_id`，执行的是计划节点；该节点成功并不能证明调用了浏览器子代理。
+
 ## 操作指导
 
 ### 1. 准备已安装技能
@@ -181,6 +183,10 @@ Symphony 只会使用已安装技能。请先在左侧导航栏 **技能** 页�
 ```text
 左侧导航栏 → 技能 → 技能图谱
 ```
+
+从旧版升级后，应用会在启动时导入旧版最后发布的技能图谱。系统比较应用版本和构建日期，并确认源图谱与目标存储格式兼容。迁移保留技能节点、关系和图谱内的构建信息，无需调用模型。已经复制到 `runtime/graph` 的旧图会先备份到 Runtime 根目录旁，已有新版图谱时以新版为准。导入后，图谱仍可能按新版规则提示需要更新。
+
+图谱导入失败时，应用仍会保存升级后的配置。导入中断会在下次启动时重试。存储不兼容时会记录日志并跳过导入。
 
 #### 如何解读技能图谱
 
@@ -317,7 +323,7 @@ Symphony 只会使用已安装技能。请先在左侧导航栏 **技能** 页�
 
 省略 `capability.sources` 时，Swarm 使用工作区 `skills` 目录。显式列表整体替换默认值。`storage.artifact_root` 为空时使用工作区 `symphony/runtime`。模板允许通过 `SYMPHONY_ARTIFACT_ROOT` 设置产物根目录。多目录或含专家的集合在 `taxonomy_collections/<scope_id>` 下构建分类树。添加专家来源后刷新分类树和编排图，混合图从原图谱入口发布。
 
-旧的 `paths`、`fingerprint`、`build`、`skill_retrieval`、`evolution` 顶层配置以及旧模型后端节点不再接受。旧缓存签名和目录布局不能复用，需要按新配置重新构建；系统不会自动迁移或删除旧目录。刷新失败保留上一可用版本，取消后不发布。
+旧的 `paths`、`fingerprint`、`build`、`skill_retrieval`、`evolution` 顶层配置以及旧模型后端节点不再接受。旧检索索引和缓存需要按新配置重新构建。格式兼容的技能图谱按上述升级流程导入。刷新失败保留上一可用版本，取消后不发布。
 
 部署本次 Retrieval 配置时重新获取 YAML 模板。现行 Runtime 布局中的分类树和 v2 Discovery 会话快照可以继续使用。
 
@@ -327,6 +333,7 @@ Symphony 只会使用已安装技能。请先在左侧导航栏 **技能** 页�
 
 | 配置 | 缺省/模板 | 作用 |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | 能力目录扫描深度。显式设为 `null` 时，扫描仅受预算约束。 |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | 缺省 `1/1`，模板 `4/2` | 指纹提取；实际并发还受构图并发上限限制 |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | 缺省 `1/12`，模板 `4/16` | 关系匹配并发和批量 |
 | `orchestration.min_edge_confidence` | `0.5` | 构图和规划共用的关系阈值 |

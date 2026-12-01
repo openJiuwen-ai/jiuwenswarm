@@ -109,7 +109,7 @@ async def history_host(tmp_path: Path, monkeypatch):
         if hasattr(module, "get_agent_sessions_dir"):
             monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: sessions)
         if hasattr(module, "get_agent_root_dir"):
-            monkeypatch.setattr(module, "get_agent_root_dir", lambda: sessions.parent)
+            monkeypatch.setattr(module, "get_agent_root_dir", lambda _tenant_key=None: sessions.parent)
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE", {})
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE_GENERATIONS", {})
     monkeypatch.delenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", raising=False)

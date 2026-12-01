@@ -594,3 +594,37 @@ test('application notice cannot suppress immediate session ready after install o
     runtime.dispose();
   }
 });
+
+test('refreshPackage dispatches targeted ui.ready only for matching session and slot owners', async () => {
+  const { transport, runtime } = setup();
+  const s1a = runtime.mountSlot('sess-1', DEMO_SLOT);
+  const s1b = runtime.mountSlot('sess-1', DEMO_SLOT);
+  const s2 = runtime.mountSlot('sess-2', DEMO_SLOT);
+  const optOut = runtime.mountSlot('sess-1', DEMO_SLOT_SINGLE, { notifyReady: false });
+  await s1a.notifyReady();
+  await s2.notifyReady();
+  const before = transport.dispatches.length;
+
+  await runtime.refreshPackage('sess-1', DEMO_SLOT, 'pkg.files');
+  const sent = transport.dispatches.slice(before);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0], {
+    event: 'ui.ready',
+    target: {
+      sessionId: 'sess-1',
+      slotId: DEMO_SLOT,
+      packageId: 'pkg.files',
+      instanceKey: '',
+    },
+    payload: {},
+  });
+
+  await runtime.refreshPackage('sess-1', DEMO_SLOT_SINGLE, 'pkg.files');
+  assert.equal(transport.dispatches.length, before + 1, 'notifyReady: false owners stay silent');
+
+  s1a.release();
+  s1b.release();
+  s2.release();
+  optOut.release();
+  runtime.dispose();
+});

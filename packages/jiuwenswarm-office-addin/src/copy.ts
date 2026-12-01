@@ -25,6 +25,9 @@ export const documentCopy: Record<Surface, DocumentCopy> = {
   },
 };
 
+/** How the line a message starts with after an undo opens; the transcript shows the message without it. */
+const UNDO_NOTE_OPENING = '（已撤销你此前的修改';
+
 /** Every text the task pane shows, in one place. */
 export const copy = {
   history: '本文档的对话',
@@ -55,7 +58,7 @@ export const copy = {
   connecting: (noun: string) => `正在连接${noun}…`,
   connectionDown: (seconds: number, attempt: number) => `连接已中断，${seconds} 秒后重连（第 ${attempt} 次）`,
   reconnecting: '连接已中断，正在重连…',
-  displaced: (noun: string) => `这份${noun}已在另一个窗口中打开，那里会继续执行它的操作。`,
+  displaced: (noun: string) => `这份${noun}已在另一个窗口中打开，现在由那个窗口使用。`,
   continueHere: '在这里继续',
   failed: (noun: string, reason: string) => `无法连接${noun}：${reason}`,
   retry: '重试',
@@ -121,7 +124,7 @@ export const copy = {
   copyReply: '复制',
   copied: '已复制',
   thinking: '正在思考',
-  stalled: '仍在处理，网络可能较慢',
+  stalled: '仍在处理，请稍候',
   compacting: '正在压缩对话',
   undo: '撤销本轮修改',
   undoChanged: '后续修改会被覆盖',
@@ -130,7 +133,7 @@ export const copy = {
   undoGone: '已无法撤销',
   undoFailed: (reason: string) => `撤销失败：${reason}`,
   /** The line the next message starts with, so the agent rereads the slides the undo gave new ids. */
-  undoNote: (positions: readonly number[]) => `（已撤销你此前的修改${
+  undoNote: (positions: readonly number[]) => `${UNDO_NOTE_OPENING}${
     positions.length ? `，恢复了第 ${positions.join('、')} 页` : ''}；这些页的 id 已变化，请先重新读取演示文稿。）`,
 
   approvalTitle: '需要你的授权',
@@ -237,4 +240,9 @@ export function toolLabel(name: string): string {
 /** The text of an error for the user. */
 export function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether ``line`` is the line ``copy.undoNote`` puts before a message for the agent. */
+export function isUndoNote(line: string): boolean {
+  return line.startsWith(UNDO_NOTE_OPENING) && line.endsWith('）');
 }

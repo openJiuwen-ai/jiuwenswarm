@@ -591,6 +591,72 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
     }
 
 
+def test_runtime_asset_transfer_does_not_create_session(
+    workspace, isolated_registry, agent_source, monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime import AgentRuntime
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(
+        service, "build_file_download_info",
+        lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
+    )
+    adapter = _FakeAdapter(source_dir=agent_source)
+    isolated_registry.register_asset_adapter(adapter)
+    sessions_dir = workspace / "sessions"
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions_dir)
+    runtime = AgentRuntime(initializer=AsyncMock())
+
+    async def get_agent_for_request(request, *, mode, sub_mode, admit_request):
+        admit_request()
+        return JiuWenSwarm()
+
+    monkeypatch.setattr(runtime.agent_manager, "get_agent_for_request", get_agent_for_request)
+
+    async def invoke(method, params):
+        events = await runtime.invoke(
+            AgentRequest(
+                request_id=method.value,
+                channel_id="web",
+                session_id=f"sess_{method.name.lower()}",
+                req_method=method,
+                params=params,
+            ),
+            trigger_hook=False,
+        )
+        response = events[-1]
+        assert response.ok, response.payload
+        assert session_metadata.flush_pending_writes()
+        assert not list(sessions_dir.glob("*/metadata.json")), method
+        return response.payload
+
+    async def roundtrip():
+        try:
+            exported = await invoke(
+                ReqMethod.ASSETS_EXPORT, {"kind": "agent_template", "local_id": "my-expert"},
+            )
+            assert exported["filename"] == "my-expert.zip"
+            (archive_path,) = assets_export_root().glob("*/my-expert.zip")
+            with zipfile.ZipFile(archive_path) as archive:
+                assert archive.read("my-expert/expert.json") == (agent_source / "expert.json").read_bytes()
+
+            staged = assets_upload_root() / archive_path.name
+            staged.write_bytes(archive_path.read_bytes())
+            staged_path = staged.as_posix()
+            imported = await invoke(ReqMethod.ASSETS_IMPORT, {"path": staged_path})
+            assert imported == {"kind": "agent_template", "id": "my-expert", "pending_connectors": ["crm"]}
+            assert adapter.imported_files["expert.json"] == (agent_source / "expert.json").read_bytes()
+        finally:
+            await runtime.close()
+
+    _run(roundtrip())
+
+
 def test_ws_adapter_error_convergence_and_passthrough(workspace, isolated_registry):
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module

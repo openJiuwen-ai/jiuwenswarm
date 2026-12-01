@@ -579,6 +579,199 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
     return isinstance(answers, list) and bool(answers)
 
 
+_GOAL_STREAM_TERMINAL_STATUSES = frozenset({"paused", "completed", "blocked"})
+
+
+def _goal_stream_terminal_state(
+    event_type: str,
+    payload: dict[str, Any],
+) -> bool | None:
+    """Return the latest explicit Goal lifecycle state carried by an event.
+
+    ``None`` means the event is not a usable Goal lifecycle declaration.  A
+    missing Goal on a Goal event means it was cleared and therefore settled.
+    """
+    if event_type not in {"goal.snapshot", "goal.updated"}:
+        return None
+    if "goal" not in payload:
+        return None
+    goal = payload.get("goal")
+    if goal is None:
+        return True
+    if not isinstance(goal, dict):
+        return None
+    status = str(goal.get("status") or "").strip().lower()
+    if status == "active":
+        return False
+    if status in _GOAL_STREAM_TERMINAL_STATUSES:
+        return True
+    return None
+
+
+def _goal_stream_identity(payload: dict[str, Any]) -> tuple[str | None, int | None]:
+    """Return the logical Goal identity carried by a Goal lifecycle event."""
+    goal = payload.get("goal")
+    if not isinstance(goal, dict):
+        return None, None
+    goal_id = str(goal.get("goal_id") or "").strip() or None
+    revision = goal.get("revision")
+    if not isinstance(revision, int) or isinstance(revision, bool):
+        revision = None
+    return goal_id, revision
+
+
+def _goal_stream_session_adapter(adapter: Any, session_id: str) -> Any | None:
+    """Resolve the already-created session adapter without creating a new one."""
+    if getattr(adapter, "_is_session_scoped_adapter", False):
+        parent_session_id = getattr(adapter, "_parent_session_id", None)
+        normalize_session_id = getattr(adapter, "_session_adapter_key", None)
+        if parent_session_id is not None and callable(normalize_session_id):
+            if normalize_session_id(parent_session_id) != normalize_session_id(session_id):
+                return None
+        return adapter
+    get_cached_adapter = getattr(adapter, "_get_cached_session_adapter", None)
+    if not callable(get_cached_adapter):
+        return None
+    try:
+        return get_cached_adapter(session_id)
+    except Exception:
+        logger.debug(
+            "[Goal] failed to resolve session adapter before Web settlement",
+            exc_info=True,
+        )
+        return None
+
+
+def _current_goal_stream_terminal_snapshot(
+    adapter: Any,
+    session_id: str,
+) -> tuple[bool | None, str | None, int | None]:
+    """Read the current Goal state and identity without guessing on failures.
+
+    The stream-local terminal event is necessary but not sufficient: another
+    request may resume or replace the Goal while the old stream is unwinding.
+    Re-read the session adapter's lock-free Goal snapshot at the send boundary
+    so an old terminal can never close a currently ACTIVE Goal.
+    """
+    target_adapter = _goal_stream_session_adapter(adapter, session_id)
+    if target_adapter is None:
+        return None, None, None
+    instance = getattr(target_adapter, "_instance", None)
+    manager = getattr(instance, "goal_manager", None)
+    if manager is None:
+        return None, None, None
+    try:
+        peek = getattr(manager, "peek", None)
+        record = peek() if callable(peek) else manager.get_store().load()
+    except Exception:
+        logger.debug(
+            "[Goal] failed to verify current Goal state before Web settlement",
+            exc_info=True,
+        )
+        return None, None, None
+    if record is None:
+        return True, None, None
+    goal_id = str(getattr(record, "goal_id", None) or "").strip() or None
+    revision = getattr(record, "revision", None)
+    if not isinstance(revision, int) or isinstance(revision, bool):
+        revision = None
+    status = getattr(record, "status", None)
+    status_value = str(getattr(status, "value", status) or "").strip().lower()
+    if status_value == "active":
+        return False, goal_id, revision
+    if status_value in _GOAL_STREAM_TERMINAL_STATUSES:
+        return True, goal_id, revision
+    return None, goal_id, revision
+
+
+def _current_goal_stream_terminal_state(adapter: Any, session_id: str) -> bool | None:
+    """Compatibility wrapper returning only the live terminal state."""
+    terminal_state, _, _ = _current_goal_stream_terminal_snapshot(adapter, session_id)
+    return terminal_state
+
+
+def _goal_stream_terminal_identity_matches(
+    stream_goal_id: str | None,
+    stream_goal_revision: int | None,
+    current_goal_id: str | None,
+    current_goal_revision: int | None,
+) -> bool:
+    """Return whether a stream terminal still belongs to the live logical Goal."""
+    if not stream_goal_id:
+        return False
+    if current_goal_id is None:
+        # A cleared store has no identity; the last non-null stream identity is
+        # carried in the terminal marker so the Web client can verify the clear.
+        return True
+    return (
+        current_goal_id == stream_goal_id
+        and current_goal_revision == stream_goal_revision
+    )
+
+
+def _web_goal_stream_terminal_chunks(
+    request: AgentRequest,
+    session_id: str,
+    terminal_state: bool | None,
+    *,
+    goal: dict[str, Any] | None,
+    goal_id: str | None,
+    goal_revision: int | None,
+) -> tuple[AgentResponseChunk, ...]:
+    """Build Web Goal settlement plus the normal processing-status fallback.
+
+    ``goal.updated`` is the authoritative Goal-only terminal.  It is preserved
+    in full by the pinned Gateway and is not subject to the Gateway's sibling
+    ``processing=false`` suppression.  The status frame is still emitted so
+    the normal path also clears Gateway-side busy state when no sibling blocks
+    it.
+    """
+    params = request.params if isinstance(request.params, dict) else {}
+    action = str(params.get("action") or "get").strip().lower()
+    mode = str(params.get("mode") or "").strip().lower()
+    if (
+        request.req_method != ReqMethod.COMMAND_GOAL
+        or str(request.channel_id or "").strip().lower() != "web"
+    ):
+        return ()
+    if bool(params.get("team")) or is_team_runtime_mode(mode):
+        return ()
+    if action not in {"set", "resume"}:
+        return ()
+    if terminal_state is not True or not goal_id:
+        return ()
+    terminal_payload: dict[str, Any] = {
+        "event_type": "goal.updated",
+        "session_id": session_id,
+        "request_id": request.request_id,
+        "goal": goal,
+        "goal_id": goal_id,
+        "is_processing": False,
+        "is_complete": True,
+        "goal_stream_terminal": True,
+    }
+    if goal_revision is not None:
+        terminal_payload["goal_revision"] = goal_revision
+    status_payload = {
+        **terminal_payload,
+        "event_type": "chat.processing_status",
+    }
+    return (
+        AgentResponseChunk(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            payload=terminal_payload,
+            is_complete=False,
+        ),
+        AgentResponseChunk(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            payload=status_payload,
+            is_complete=False,
+        ),
+    )
+
+
 async def _team_preflight_failure_chunks(
     request_id: str,
     channel_id: str | None,
@@ -1731,7 +1924,7 @@ class JiuWenSwarm:
             dict[str, Any] | None,
             str,
             str | None,
-            dict[str, Any],
+            dict[str, Any] | None,
         ] | None = None
         # SkillDev 模式：懒初始化，首次 skilldev.* 请求时构造
         self._skilldev_service = None
@@ -1899,6 +2092,8 @@ class JiuWenSwarm:
         work_mode = read_request_work_mode(params)
         raw_mode = params.get("mode", "")
         mode = canonicalize_mode_text(raw_mode)
+        if mode == "minimal":
+            return "minimal"
         if work_mode is not None and is_web_composable_mode(mode or "agent"):
             return "code" if work_mode == "code" else "agent"
         if is_code_profile_mode(mode) or mode == "code":
@@ -1927,7 +2122,7 @@ class JiuWenSwarm:
                 sub_mode,
                 deepcopy(agent_definition),
             )
-            if agent_definition is not None
+            if agent_definition is not None or mode == "minimal"
             else None
         )
         adapter = self._ensure_adapter(mode=mode)
@@ -2385,6 +2580,11 @@ class JiuWenSwarm:
         # The turn carries both the user's own words (``turn.text``, needed by
         # the team path for directive / ``$member`` / slash parsing) and the
         # single renderer that produced ``inputs["query"]``.
+        if canonicalize_mode_text(params.get("mode")) == "minimal":
+            inputs["query"] = turn.text
+            inputs["enable_memory"] = False
+            inputs[TEAM_USER_TURN_KEY] = turn
+            memory_mode = "off"
         return inputs, memory_mode, turn
 
     def _make_retry_without_a2ui_call(
@@ -5061,6 +5261,19 @@ class JiuWenSwarm:
         # （见 interface_deep._should_emit_stream_end_chat_final），气泡里的正文
         # 就没人落盘；收尾时按这个标记补一次，只影响 Goal 流。
         saw_goal_stream_output = False
+        # Latest explicit Goal state observed on this stream. This is deliberately
+        # tri-state: absence/malformed state must never be guessed as terminal.
+        goal_stream_terminal_observed: bool | None = None
+        # The physical request id can outlive more than one logical Goal command:
+        # a later set/resume may reuse this stream's output lease. Track the
+        # logical identity from Goal events instead of equating it with ``rid``.
+        goal_stream_goal_id: str | None = None
+        goal_stream_goal_revision: int | None = None
+        goal_stream_terminal_goal: dict[str, Any] | None = None
+        # Keep the concrete child alive through façade settlement. The root
+        # DeepAdapter may evict a very long-running (> idle TTL) child as soon
+        # as its generator returns, before this outer stream emits its tail.
+        goal_stream_state_adapter: Any | None = None
 
         def _note_durable_reasoning_delta(payload: dict[str, Any]) -> None:
             nonlocal durable_pending_reasoning_started_at, durable_pending_reasoning_updated_at
@@ -5146,11 +5359,30 @@ class JiuWenSwarm:
             durable_pending_final_chunks.append(content)
 
         def _note_goal_stream_payload(event_type: str, payload: dict[str, Any]) -> None:
-            nonlocal saw_goal_stream_output
-            if saw_goal_stream_output:
-                return
+            nonlocal saw_goal_stream_output, goal_stream_terminal_observed
+            nonlocal goal_stream_state_adapter
+            nonlocal goal_stream_goal_id, goal_stream_goal_revision
+            nonlocal goal_stream_terminal_goal
             if event_type.startswith("goal.") or payload.get("goal_intermediate"):
                 saw_goal_stream_output = True
+            event_goal_id, event_goal_revision = _goal_stream_identity(payload)
+            if event_goal_id:
+                goal_stream_goal_id = event_goal_id
+                goal_stream_goal_revision = event_goal_revision
+            terminal_state = _goal_stream_terminal_state(event_type, payload)
+            if terminal_state is not None:
+                # A later declaration on this stream supersedes an older one.
+                # The live Goal record is checked again at the send boundary to
+                # cover a replacement/resume performed by another request.
+                goal_stream_terminal_observed = terminal_state
+                if terminal_state is True:
+                    goal_payload = payload.get("goal")
+                    goal_stream_terminal_goal = (
+                        dict(goal_payload) if isinstance(goal_payload, dict) else None
+                    )
+                current_adapter = _goal_stream_session_adapter(adapter, session_id)
+                if current_adapter is not None:
+                    goal_stream_state_adapter = current_adapter
 
         async def _persist_pending_final_text(*, completed_at: float | None = None) -> None:
             nonlocal durable_final_content
@@ -6358,6 +6590,49 @@ class JiuWenSwarm:
         if completion_receipt is not None:
             await _await_history_receipt(completion_receipt)
 
+        # Gateway does not synthesize processing=false for command.goal streams.
+        # Emit a Goal-specific terminal marker plus the normal status frame only
+        # after this physical stream observed the same logical Goal/revision that
+        # is terminal in the live store. The Goal marker survives Gateway sibling
+        # suppression; the status frame clears Gateway busy state when unblocked.
+        current_goal_adapter = _goal_stream_session_adapter(adapter, session_id)
+        current_goal_terminal_snapshot = (
+            _current_goal_stream_terminal_snapshot(
+                current_goal_adapter or goal_stream_state_adapter,
+                session_id,
+            )
+            if goal_stream_terminal_observed is True
+            and (current_goal_adapter is not None or goal_stream_state_adapter is not None)
+            else (None, None, None)
+        )
+        current_goal_terminal_state, current_goal_id, current_goal_revision = (
+            current_goal_terminal_snapshot
+        )
+        terminal_identity_matches = _goal_stream_terminal_identity_matches(
+            goal_stream_goal_id,
+            goal_stream_goal_revision,
+            current_goal_id,
+            current_goal_revision,
+        )
+        goal_terminal_chunks = _web_goal_stream_terminal_chunks(
+            request,
+            session_id,
+            True
+            if goal_stream_terminal_observed is True
+            and current_goal_terminal_state is True
+            and terminal_identity_matches
+            else None,
+            goal=(
+                None
+                if current_goal_id is None
+                else goal_stream_terminal_goal
+            ),
+            goal_id=goal_stream_goal_id,
+            goal_revision=goal_stream_goal_revision,
+        )
+        for goal_terminal_chunk in goal_terminal_chunks:
+            yield goal_terminal_chunk
+
         yield AgentResponseChunk(
             request_id=rid,
             channel_id=cid,
@@ -6647,7 +6922,7 @@ class JiuWenSwarm:
         Returns:
             包含压缩结果的字典:
             - result: "busy" | "compressed" | "noop"
-            - stats: 压缩统计信息（仅当 result == "compressed" 时）
+            - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         adapter = self._adapter
         if adapter is None:

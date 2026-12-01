@@ -1,4 +1,8 @@
-import type { ReaSetupJob, ReaSetupScan } from './types';
+import type {
+  ReaEnhancedInstallResult,
+  ReaSetupJob,
+  ReaSetupScan,
+} from './types';
 
 export const ACTIVE_INSTALL_JOB_STORAGE_KEY = 'reaSetup.activeJob.v2';
 export const SCAN_CACHE_STORAGE_KEY = 'reaSetup.scan.v5';
@@ -29,18 +33,18 @@ export type VisualState =
   | 'installing'
   | 'verifying'
   | 'needsAction'
-  | 'detected'
   | 'unsupported'
   | 'notInstalled'
-  | 'downloaded'
   | 'partial'
   | 'failed';
 
 export interface ReaSetupVisualStats {
   total: number;
   available: number;
+  partial: number;
   installed: number;
   installing: number;
+  needsAction: number;
   notInstalled: number;
   unsupported: number;
   failed: number;
@@ -53,18 +57,17 @@ export function summarizeReaSetupVisualStates(
   return {
     total: states.length,
     available: states.filter((state) => state === 'available').length,
+    partial: states.filter((state) => state === 'partial').length,
     installed: states.filter(
       (state) => state === 'available' || (includePartialAsInstalled && state === 'partial'),
     ).length,
     installing: states.filter(
       (state) => state === 'installing' || state === 'verifying',
     ).length,
+    needsAction: states.filter((state) => state === 'needsAction').length,
     notInstalled: states.filter(
       (state) => (
         state === 'notInstalled'
-        || state === 'needsAction'
-        || state === 'detected'
-        || state === 'downloaded'
         || (!includePartialAsInstalled && state === 'partial')
       ),
     ).length,
@@ -78,6 +81,7 @@ export function isReaSetupGroupComplete(stats: ReaSetupVisualStats): boolean {
   return applicable > 0
     && stats.installed === applicable
     && stats.installing === 0
+    && stats.needsAction === 0
     && stats.notInstalled === 0
     && stats.failed === 0;
 }
@@ -393,7 +397,10 @@ export function mergeReaSetupScan(
     enhanced: previous?.enhanced ?? [],
     enhanced_plan: previous?.enhanced_plan ?? [],
     capability_cards: previous?.capability_cards ?? [],
-    rea_inventory_diagnostics: previous?.rea_inventory_diagnostics ?? {},
+    rea_inventory_diagnostics: {
+      ...(previous?.rea_inventory_diagnostics ?? {}),
+      ...(next.rea_inventory_diagnostics ?? {}),
+    },
   };
 }
 
@@ -402,11 +409,29 @@ export function resolveEnhancedVisualState(evidence: {
   available?: boolean | null;
   inventoryState?: string | null;
 }): VisualState {
-  if (evidence.available === true) return 'available';
+  if (evidence.available === true && evidence.inventoryState === 'configured') {
+    return 'available';
+  }
   if (evidence.planState === 'unsupported') return 'unsupported';
   if (evidence.planState === 'needs_action') return 'needsAction';
   if (evidence.inventoryState === 'partial') return 'partial';
+  if (evidence.inventoryState === 'configured' && evidence.available === false) {
+    return 'failed';
+  }
   return 'notInstalled';
+}
+
+export function isEnhancedResultReady(
+  result: Pick<
+    ReaEnhancedInstallResult,
+    'ok' | 'verified' | 'source' | 'state'
+  >,
+): boolean {
+  return (
+    (result.state === 'installed' || result.state === 'reused')
+    && result.ok === true
+    && (result.verified === true || result.source === 'live-mcp')
+  );
 }
 
 export function resolveActiveComponentVisualState(evidence: {
