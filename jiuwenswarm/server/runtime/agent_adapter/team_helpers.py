@@ -2372,6 +2372,45 @@ def _approval_chunk_from_event(evt: Any) -> dict[str, Any] | None:
     return parsed
 
 
+async def _broadcast_cold_recovered_task_freeze(
+    channel_id: str | None,
+    session_id: str,
+    team_name: str,
+) -> None:
+    """Persist presentation for tasks whose former in-memory execution is gone.
+
+    Runtime-ready precedes the new leader's stream. A cold activation can read
+    the old board, but neither that board nor a new user message owns its tasks.
+    Real task transitions subsequently unfreeze individual rows.
+    """
+    try:
+        monitor = get_team_manager(channel_id).get_monitor_handler(session_id)
+        if monitor is None or monitor.team_id != team_name:
+            return
+        snapshot = await monitor.get_team_snapshot()
+        if not isinstance(snapshot, dict):
+            return
+        for task in snapshot.get("tasks", []):
+            if not isinstance(task, dict) or not task.get("task_id"):
+                continue
+            if task.get("status") not in {"planning", "in_progress", "in_review"}:
+                continue
+            event = _team_event_envelope("team.task", session_id, {
+                **task,
+                "type": "team.task.interrupted",
+                "team_id": team_name,
+                "progress_frozen": True,
+                "progress_frozen_reason": "runtime_unavailable",
+            })
+            await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            await _broadcast_event(channel_id, session_id, event)
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] cold recovered task freeze failed: session_id=%s team_name=%s",
+            session_id, team_name, exc_info=True,
+        )
+
+
 async def _broadcast_team_state_snapshot(
     channel_id: str | None,
     session_id: str,
@@ -6497,6 +6536,8 @@ async def _consume_stream_with_query(
                         hide_dm=hide_dm,
                         enable_swarmflow=bool(getattr(team_spec, "enable_swarmflow", False)),
                     )
+                    if activation_kind in {"cold_recover", "new_team_in_session"}:
+                        await _broadcast_cold_recovered_task_freeze(channel_id, session_id, ready_team_name)
                     ensure_team_evolution_watcher(
                         channel_id,
                         session_id,
