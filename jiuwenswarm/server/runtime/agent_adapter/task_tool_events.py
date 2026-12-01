@@ -279,7 +279,7 @@ async def _invoke_with_event_forwarding(
     subagent: Any,
     kwargs: dict[str, Any],
     *,
-    persist_roster_history: Callable[[dict[str, Any]], None] | None = None,
+    persist_roster_history: Callable[[dict[str, Any]], bool | None] | None = None,
 ) -> Any:
     """Run one synchronous delegation with roster, activity, and heartbeat frames."""
     from openjiuwen.harness.subagent_runtime.models import SubagentStatus
@@ -327,11 +327,13 @@ async def _invoke_with_event_forwarding(
         if persist_history and persist_roster_history is not None:
             # Stop can close the parent stream before it consumes this status.
             try:
-                await run_history_io(persist_roster_history, projection)
+                parent_saved = await run_history_io(persist_roster_history, projection)
             except Exception as exc:
                 _logger.warning("[task-tool-events] cancelled roster persistence failed: %s", exc)
             else:
                 projection = {**projection, "_history_persisted": True}
+                if parent_saved:
+                    projection["_cua_cancel_history_persisted"] = True
         await _emit_roster_event(parent_session, projection)
 
     await emit_status(SubagentStatus.pending_init(), include_avatar=True)
@@ -366,7 +368,7 @@ async def _invoke_with_event_forwarding(
     except BaseException as exc:
         unregister_cua_execution(cua_execution)
         await _stop_heartbeat(heartbeat)
-        if isinstance(exc, asyncio.CancelledError):
+        if normalized_type == "cua_agent" and isinstance(exc, asyncio.CancelledError):
             notification = asyncio.create_task(
                 emit_status(SubagentStatus.interrupted(), include_avatar=True, persist_history=True),
             )
@@ -385,7 +387,7 @@ async def _invoke_with_event_forwarding(
 
 
 def apply_task_tool_event_patch(
-    persist_roster_history: Callable[[dict[str, Any]], None],
+    persist_roster_history: Callable[[dict[str, Any]], bool | None],
 ) -> None:
     """Patch TaskTool so synchronous delegations emit observable events."""
     global _PATCH_APPLIED

@@ -1779,6 +1779,32 @@ def enqueue_ask_user_stop(
     return receipt
 
 
+def persist_cua_cancellation_in_parent_history(payload: dict[str, Any]) -> bool:
+    """Persist the CUA terminal roster even when the parent stream has closed."""
+    updated_at_ms = payload.get("updated_at_ms") or payload.get("updated_at")
+    prepared = prepare_history_record(
+        session_id=payload["parent_session_id"],
+        request_id=f"subagent-roster-{payload['subagent_id']}:{payload['revision']}",
+        channel_id="subagent",
+        role="assistant",
+        content=payload["description"],
+        timestamp=float(updated_at_ms) / 1000 if updated_at_ms else time.time(),
+        event_type="chat.subtask_update",
+        extra=payload,
+    )
+    if prepared is None:
+        return False
+    try:
+        _precheck_workspace_quota_for_history_append(prepared.record)
+        receipt: Future[None] = Future()
+        _enqueue_history_item(prepared.session_id, prepared.record, receipt=receipt)
+        receipt.result()
+    except Exception as exc:
+        logger.warning("CUA cancellation could not be written to parent history: %s", exc)
+        return False
+    return True
+
+
 def _precheck_workspace_quota_for_history_append(item: dict[str, Any]) -> None:
     """会话历史追加前的配额门禁（设计 §2.3）。
 

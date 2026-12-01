@@ -407,20 +407,30 @@ async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) ->
 
 async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None:
     session = _RecordingSession()
-    task_tool: Any = SimpleNamespace()
+    task_tool: Any = SimpleNamespace(started=asyncio.Event())
+    persisted: list[dict[str, Any]] = []
     binding = bind_managed_task_session("parent-sess-1", "managed-request-2")
     try:
-        await _invoke_with_event_forwarding(
-            task_tool,
-            _consuming_original,
-            _FakeSubagent(),
-            _kwargs(session, normalized_type="browser_agent"),
+        invocation = asyncio.create_task(
+            _invoke_with_event_forwarding(
+                task_tool,
+                _blocking_original,
+                _FakeSubagent(),
+                _kwargs(session, normalized_type="browser_agent"),
+                persist_roster_history=persisted.append,
+            )
         )
+        await task_tool.started.wait()
+        assert not has_active_cua("managed-request-2")
+        assert cancel_cua_execution("managed-request-2") is False
+        invocation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await invocation
     finally:
         unbind_managed_task_session(binding)
 
-    assert not has_active_cua("managed-request-2")
-    assert cancel_cua_execution("managed-request-2") is False
+    assert not persisted
+    assert _roster_payloads(session)[-1]["turn_outcome"] == "failed"
 
 
 async def test_managed_session_registers_cua_when_scheduler_drops_context() -> None:

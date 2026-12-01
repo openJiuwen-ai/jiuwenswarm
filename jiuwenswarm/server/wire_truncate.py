@@ -104,6 +104,15 @@ _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
 def history_assistant_event_is_restorable(record: dict) -> bool:
     """True when an assistant history row should survive a session refresh."""
     event_type = record.get("event_type")
+    if event_type == "chat.ask_user_question" and record.get("source") == "confirm_interrupt":
+        questions = record.get("questions")
+        # The CUA approval rail emits one question with this persisted header.
+        # Keep the original approval in storage without replaying it as a clarification.
+        if (
+            isinstance(questions, list) and len(questions) == 1
+            and isinstance(questions[0], dict) and questions[0].get("header") == "操作确认: cua_agent"
+        ):
+            return False
     if event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES:
         return True
     if event_type != "chat.notice":

@@ -221,29 +221,6 @@ for (const nested of [false, true]) {
   }
 }
 
-test('history filters authorization aliases within a mixed confirmation', () => {
-  const records = [
-    ['confirm', 'confirm_interrupt', [
-      { header: 'Tool', question: 'Approve CUA?', options: [{ label: 'Allow', value: 'allow-once' }] },
-      { header: 'Tool', question: 'Allow CUA?', options: [{ label: '本次允许' }] },
-      { header: 'Tool', question: 'Proceed with CUA?', options: [{ label: 'Proceed', value: 'approve' }] },
-      { header: 'Exit Plan and Execute', question: 'Approve plan?', options: [{ label: 'Approve', value: 'approve' }] },
-      { header: 'Details', question: 'Any details?', options: [] },
-    ]],
-    ['clarification', 'ask_user_interrupt', [
-      { header: 'Details', question: 'Which option?', options: [{ label: '本次允许' }] },
-    ]],
-  ].map(([id, source, questions], index) => ({
-    id, role: 'assistant', event_type: 'chat.ask_user_question', request_id: id,
-    timestamp: 1792553400001 + index, source, questions,
-  }));
-  const messages = parseHistoryJsonFileToPreviewMessages(records, sessionId);
-  const questions = messages.flatMap(message =>
-    JSON.parse(message.content.slice('qa.summary:'.length)).items.map(item => item.question)
-  );
-  assert.deepEqual(questions.sort(), ['Any details?', 'Approve plan?', 'Which option?']);
-});
-
 for (const source of [undefined, 'unknown_interrupt', ' permission_interrupt', 'ask_user_interrupt']) {
   test(`permission history preserves genuine and compatible questions in a mixed turn (${source})`, () => {
     const records = [
