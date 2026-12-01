@@ -1,0 +1,404 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "jiuwenswarm/agents/harness/code/rails/code_plan_approval_rail.py",
+      "function": "after_tool_call",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/auto_memory/extraction_runner.py",
+      "function": "_create_memory_extraction_context",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/auto_memory/extraction_runner.py",
+      "function": "_execute_auto_memory_extraction",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/memory/internal.py",
+      "function": "build_file_entry",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/memory/manager.py",
+      "function": "_index_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/memory/manager.py",
+      "function": "read_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/memory_rpc.py",
+      "function": "handle_memory_edit",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/memory_rpc.py",
+      "function": "handle_memory_status",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/rails/task_execution_rail.py",
+      "function": "_emit_task_update_event",
+      "call": "Path.read_bytes",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/audio_tools.py",
+      "function": "audio_metadata",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/deepresearch/tools.py",
+      "function": "_generate_report_html",
+      "call": "Path.read_bytes",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/deepresearch/tools.py",
+      "function": "_generate_report_html",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/deepresearch/tools.py",
+      "function": "_write_report_artifacts_stream",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/memory_tools.py",
+      "function": "edit_memory",
+      "call": "open",
+      "count": 2,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/memory_tools.py",
+      "function": "read_memory",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/memory_tools.py",
+      "function": "write_memory",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/wiki_tools.py",
+      "function": "_load",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/wiki_tools.py",
+      "function": "_save",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/wiki_tools.py",
+      "function": "ensure_initialized",
+      "call": "Path.write_text",
+      "count": 3,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/xiaoyi_phone_tools/file_tools.py",
+      "function": "_download_remote_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/agents/harness/common/tools/xiaoyi_phone_tools/file_upload_helpers.py",
+      "function": "upload_local_file_public_url",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/dingtalk/dingtalk_file_service.py",
+      "function": "download_audio",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/dingtalk/dingtalk_file_service.py",
+      "function": "download_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/dingtalk/dingtalk_file_service.py",
+      "function": "download_image",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/dingtalk/dingtalk_file_service.py",
+      "function": "download_video",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/dingtalk/dingtalk_file_service.py",
+      "function": "upload_media",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/feishu/feishu_file_service.py",
+      "function": "_download_audio_internal",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/feishu/feishu_file_service.py",
+      "function": "_download_file_internal",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/feishu/feishu_file_service.py",
+      "function": "_download_image_internal",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/feishu/feishu_file_service.py",
+      "function": "_download_media_internal",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/wechat/wechat_connect.py",
+      "function": "_load_or_login_credentials",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/wecom/wecom_file_service.py",
+      "function": "download_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/wecom/wecom_file_service.py",
+      "function": "upload_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/xiaoyi/xiaoyi_connect.py",
+      "function": "upload_file",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/im_platforms/xiaoyi/xiaoyi_utils/media.py",
+      "function": "download_and_save_media",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/web/app_web_handlers.py",
+      "function": "_harness_import_handler",
+      "call": "Path.write_bytes",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/channel_manager/web/web_rpc_host.py",
+      "function": "process_files",
+      "call": "Path.write_bytes",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/config/enterprise/link_binding_state.py",
+      "function": "sync_local_link_binding_state",
+      "call": "Path.read_text",
+      "count": 2,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/file_transfer_handler.py",
+      "function": "handle_download_complete",
+      "call": "Path.write_bytes",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/file_transfer_handler.py",
+      "function": "send_file_to_agent_server",
+      "call": "Path.read_bytes",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/gateway/message_handler/web_file_push.py",
+      "function": "push_file_to_web_and_get_token",
+      "call": "open",
+      "count": 1,
+      "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py",
+      "function": "_execute_merge_version_rewrite",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "agent_adapter 版本合并改写同步读写文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py",
+      "function": "_execute_merge_version_rewrite",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "agent_adapter 版本合并改写同步读写文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "_teamskills_hub_publish_request",
+      "call": "Path.read_bytes",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "handle_skills_evolution_get",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "handle_skills_evolution_save",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "handle_skills_evolution_save",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "handle_skills_team_skills_hub_init",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "handle_skills_team_skills_hub_publish",
+      "call": "Path.read_bytes",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/stages/evaluate_stage.py",
+      "function": "_grade_all_evals",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "skilldev 评估阶段同步写 benchmark/grading 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/stages/evaluate_stage.py",
+      "function": "execute",
+      "call": "Path.write_text",
+      "count": 2,
+      "reason": "skilldev 评估阶段同步写 benchmark/grading 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/stages/generate_stage.py",
+      "function": "_generate_all_files",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "skilldev 生成阶段同步写生成文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/stages/init_stage.py",
+      "function": "_extract_resources",
+      "call": "Path.write_bytes",
+      "count": 1,
+      "reason": "skilldev 初始化阶段同步写资源文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/stages/test_design_stage.py",
+      "function": "execute",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "skilldev 测试设计阶段同步写 eval 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/stages/test_run_stage.py",
+      "function": "_run_all_evals",
+      "call": "Path.write_text",
+      "count": 3,
+      "reason": "skilldev 测试运行阶段同步写 eval_metadata/result/timing 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/store.py",
+      "function": "load_state",
+      "call": "Path.read_text",
+      "count": 1,
+      "reason": "skilldev 状态存取同步读写 state 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skilldev/store.py",
+      "function": "save_state",
+      "call": "Path.write_text",
+      "count": 1,
+      "reason": "skilldev 状态存取同步读写 state 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    }
+  ]
+}
