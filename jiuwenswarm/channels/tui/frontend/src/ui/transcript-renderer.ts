@@ -5,7 +5,7 @@ import { shouldEmphasizeAssistantTransition } from "./components/messages/presen
 import { isToolRunning } from "./components/tools/tool-kind-utils.js";
 import { MAX_VISIBLE_TOOLS, TOOL_EXPAND_HINT, renderToolBranch } from "./components/tools/tool-render-shared.js";
 import { prefixedLines, renderStyledMarkdownLines } from "./rendering/text.js";
-import { palette } from "./theme.js";
+import { getCurrentAccentColor, getCurrentThemeName, palette } from "./theme.js";
 import { selectTranscriptEntries } from "./transcript-entry-selection.js";
 import { buildWelcomeLines } from "./welcome.js";
 
@@ -91,11 +91,20 @@ interface RenderedEntryCache {
   animateKey: number | null;
   /** 工具条目每帧被 buildTranscriptEntries 重建（引用恒变），靠此指纹判内容。 */
   fingerprint: string;
+  /** 渲染时的主题状态：palette/markdownTheme 是调用时读当前主题的动态函数，
+   *  渲染输出是已上色 ANSI 行，主题是隐式输入，切换后必须失效。 */
+  themeName: string;
+  accentColor: string;
   lines: string[];
   gapAfter: boolean;
 }
 
 const entryRenderCache = new Map<string, RenderedEntryCache>();
+
+/** 清空条目渲染缓存。测试用它做「缓存命中 vs 强制 miss 重渲染」对照断言。 */
+export function clearEntryRenderCache(): void {
+  entryRenderCache.clear();
+}
 
 function computeAnimateKey(
   entry: HistoryItem,
@@ -145,7 +154,9 @@ function cacheEntryMatches(
     cached.thinkingExpanded !== thinkingExpanded ||
     cached.toolDetailsExpanded !== toolDetailsExpanded ||
     cached.isActiveThinking !== isActiveThinking ||
-    cached.animateKey !== animateKey
+    cached.animateKey !== animateKey ||
+    cached.themeName !== getCurrentThemeName() ||
+    cached.accentColor !== getCurrentAccentColor()
   ) {
     return false;
   }
@@ -259,6 +270,8 @@ export function buildTranscriptLines(
         isActiveThinking,
         animateKey,
         fingerprint: toolFingerprint(entry),
+        themeName: getCurrentThemeName(),
+        accentColor: getCurrentAccentColor(),
         lines,
         gapAfter,
       });
