@@ -518,13 +518,13 @@ async def test_agent_mode_web_tools_use_english_schema_for_en(monkeypatch):
         assert not _CJK.search(schema), f"{name} schema is not English: {schema}"
 
 @pytest.mark.asyncio
-async def test_agent_mode_web_tools_keep_chinese_schema_for_zh(monkeypatch):
+async def test_agent_mode_web_tools_use_english_schema_for_zh_ui(monkeypatch):
     adapter, registered = _make_adapter(monkeypatch, "zh")
 
     await adapter._get_tool_cards("agent-1")
 
     for name in _WEB_TOOL_NAMES:
-        assert _CJK.search(registered[name].card.description), name
+        assert not _CJK.search(_schema_text(registered[name].card)), name
 
 # --- from test_enterprise_skill_http_route.py ---
 

@@ -787,11 +787,10 @@ permissions:
     read_memory: allow
     memory_search: allow
     memory_get: allow
-    todo_create: allow
+    todo_write: allow
     todo_insert: allow
     todo_complete: allow
     todo_remove: allow
-    todo_list: allow
     # Coding Memory 工具权限
     coding_memory_write: allow
     coding_memory_edit: allow

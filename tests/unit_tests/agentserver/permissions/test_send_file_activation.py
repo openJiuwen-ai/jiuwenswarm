@@ -113,15 +113,10 @@ async def test_ordinary_send_file_card_uses_runtime_language(language: str) -> N
 async def test_registered_send_tool_stays_without_auto_authorization() -> None:
     adapter = _adapter(registered_send_tool=True)
     adapter._send_file_toolkit = MagicMock()
-    configs = iter(
-        [
-            {"permissions": {"mode": "auto"}},
-            {"permissions": {"mode": "manual"}},
-        ]
-    )
-
-    with patch.object(adapter_module, "get_config", side_effect=configs):
+    config = {"permissions": {"mode": "auto"}}
+    with patch.object(adapter_module, "get_config", side_effect=lambda: config):
         await adapter._update_session_tools("session-a", "request-a", "web")
+        config = {"permissions": {"mode": "manual"}}
         await adapter._update_session_tools("session-b", "request-b", "web")
 
     assert adapter._send_file_toolkit.update_runtime_context.call_args_list == [
