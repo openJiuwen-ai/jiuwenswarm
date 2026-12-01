@@ -6645,7 +6645,7 @@ class JiuWenSwarm:
         Returns:
             包含压缩结果的字典:
             - result: "busy" | "compressed" | "noop"
-            - stats: 压缩统计信息（仅当 result == "compressed" 时）
+            - stats: 压缩成功且前后统计可用时返回压缩统计信息
         """
         adapter = self._adapter
         if adapter is None:

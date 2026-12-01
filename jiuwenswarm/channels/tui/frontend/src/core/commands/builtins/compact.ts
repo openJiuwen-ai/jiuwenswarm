@@ -7,7 +7,7 @@ interface CompactResponse {
     total_messages: number;
     total_tokens: number;
     raw_total_tokens: number;
-  };
+  } | null;
   summary?: string;
   compact_summary?: string;
 }
@@ -44,17 +44,18 @@ export function createCompactCommand(): SlashCommand {
               "i",
             ),
           );
-        } else if (result === "compressed" && stats) {
-          const beforeK = (stats.raw_total_tokens / 1000).toFixed(1);
-          const afterK = (stats.total_tokens / 1000).toFixed(1);
-          const rate = stats.raw_total_tokens > 0
-            ? ((stats.raw_total_tokens - stats.total_tokens) / stats.raw_total_tokens * 100).toFixed(1)
-            : "0";
-          const statsSummary = `✓ Context compacted: ${afterK}K/${beforeK}K tokens (${rate}% saved)`;
+        } else if (result === "compressed" && !compactSummary) {
           // A compact summary is rendered by the follow-up context_compression_state push.
-          if (!compactSummary) {
-            ctx.addItem(addInfo(ctx.sessionId, statsSummary, "i"));
+          let message = "✓ Context compacted";
+          if (stats) {
+            const beforeK = (stats.raw_total_tokens / 1000).toFixed(1);
+            const afterK = (stats.total_tokens / 1000).toFixed(1);
+            const rate = stats.raw_total_tokens > 0
+              ? ((stats.raw_total_tokens - stats.total_tokens) / stats.raw_total_tokens * 100).toFixed(1)
+              : "0";
+            message = `✓ Context compacted: ${afterK}K/${beforeK}K tokens (${rate}% saved)`;
           }
+          ctx.addItem(addInfo(ctx.sessionId, message, "i"));
         } else if (result === "noop") {
           ctx.addItem(
             addInfo(
