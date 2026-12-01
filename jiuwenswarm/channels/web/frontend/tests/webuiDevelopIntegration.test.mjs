@@ -118,6 +118,40 @@ test('a WS Gateway without V2 methods leaves ordinary pages usable after the spl
   } finally { await view.close(); }
 });
 
+test('the splash appearance ready receives an immediate frame after transport subscription', async (t) => {
+  const handlers = new Map();
+  let appearanceReady = false;
+  let runtime;
+  t.mock.method(ws.webClient, 'getState', () => 'ready');
+  t.mock.method(ws.webClient, 'retainConnection', () => () => {});
+  t.mock.method(ws.webClient, 'onStateChange', () => () => {});
+  t.mock.method(ws.webClient, 'on', (name, handler) => {
+    handlers.set(name, handler);
+    return () => handlers.delete(name);
+  });
+  t.mock.method(ws.webClient, 'request', async (method, params) => {
+    if (method === 'webui.dispatch' && params.target.slot_id === 'application.appearance') {
+      appearanceReady = true;
+      assert.ok(handlers.has('webui.appearance'));
+      handlers.get('webui.appearance')({ payload: { revision: 1, parts: {
+        identity: { package_id: 'pkg.brand', value: { name: 'Immediate brand' } },
+      } } });
+      return { accepted: true, status: 'ready' };
+    }
+    return { accepted: false, status: 'no_contribution', providers: [] };
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ candidates: false }));
+  function Probe() {
+    runtime = ws.useOptionalWebUIAppContext()?.runtime;
+    return null;
+  }
+  const view = await mount(createElement(ws.WebUIAppRoot, null, createElement(Probe)));
+  try {
+    assert.equal(appearanceReady, true);
+    assert.equal(runtime.getAppearance()?.parts.identity?.value.name, 'Immediate brand');
+  } finally { await view.close(); }
+});
+
 test('the recovery settings page keeps the chat URL and uses the same-origin recovery proxy', async (t) => {
   const fetches = [];
   t.mock.method(globalThis, 'fetch', async (path) => {

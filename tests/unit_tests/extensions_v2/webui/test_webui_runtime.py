@@ -354,7 +354,7 @@ async def test_eviction_happens_after_the_new_frame_is_delivered(tmp_path: Path)
         ("conversation.header.actions", 3),
     ],
 )
-async def test_header_slot_instance_limit_rejects_new_instances(
+async def test_slot_instance_limit_rejects_new_instances(
     tmp_path: Path,
     slot_id: str,
     limit: int,
@@ -385,6 +385,21 @@ async def test_header_slot_instance_limit_rejects_new_instances(
         UiRenderInput(target=targets[0], root=RenderNode("Text", {"value": "updated"}))
     )
     assert updated is not None and updated.status is RenderStatus.DELIVERED
+
+
+@pytest.mark.asyncio
+async def test_input_below_allows_more_instances_than_frontend_display_limit(tmp_path: Path) -> None:
+    transport = FakeTransport()
+    runtime, _manager = await _runtime(tmp_path, transport)
+    targets = [RenderTarget("s1", "conversation.input.below", f"pkg.{index}", "main") for index in range(3)]
+
+    for target in targets:
+        delivered = await runtime.render(
+            UiRenderInput(target=target, root=RenderNode("Text", {"value": target.package_id}))
+        )
+        assert delivered is not None and delivered.status is RenderStatus.DELIVERED
+
+    assert all(runtime.registry.get(target) is not None for target in targets)
 
 
 @pytest.mark.asyncio
