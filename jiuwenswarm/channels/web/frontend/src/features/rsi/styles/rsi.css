@@ -2966,19 +2966,22 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   flex: 1;
   min-height: 0;
   min-width: 0;
-  background: var(--color-rsi-page-bg);
+  background: var(--color-surface-page);
+  container: ppt-workbench / inline-size;
+  color: var(--color-text-primary);
 }
 
 .rsi-ppt-shell {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .rsi-ppt-steps {
-  border-right: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: var(--color-rsi-surface-43, #fff);
+  border-right: 1px solid var(--color-border-default);
+  background: var(--color-surface-card);
   padding: 18px 8px 12px;
 }
 
@@ -2997,7 +3000,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   align-items: center;
   gap: 6px;
   padding-bottom: 22px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-steps li:last-child {
@@ -3007,10 +3010,10 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 .rsi-ppt-steps li:not(:last-child)::after {
   content: "";
   position: absolute;
-  top: 34px;
-  bottom: 6px;
+  bottom: 5px;
   width: 1px;
-  background: var(--color-rsi-canvas-border, #e6e8ee);
+  background: var(--color-rsi-canvas-border);
+  height: 12px;
 }
 
 .rsi-ppt-steps__icon {
@@ -3019,8 +3022,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   border-radius: 10px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: #fff;
+  border: 1px solid var(--color-rsi-canvas-border);
+  background: var(--color-surface-card);
   z-index: 1;
 }
 
@@ -3041,21 +3044,21 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-steps li.is-done,
 .rsi-ppt-steps li.is-current .rsi-ppt-steps__icon {
-  color: #2f6fed;
+  color: var(--color-action-primary);
 }
 
 .rsi-ppt-steps li.is-done .rsi-ppt-steps__icon,
 .rsi-ppt-steps li.is-current .rsi-ppt-steps__icon {
-  border-color: #2f6fed;
-  background: #eaf1ff;
+  border-color: var(--color-action-primary);
+  background: var(--color-action-primary-subtle);
 }
 
 .rsi-ppt-steps li.is-done:not(:last-child)::after {
-  background: #b9d0fb;
+  background: var(--color-border-focus);
 }
 
 .rsi-ppt-steps li.is-current {
-  color: #191919;
+  color: var(--color-text-primary);
 }
 
 .rsi-ppt-steps li.is-current .rsi-ppt-steps__label {
@@ -3075,15 +3078,16 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   color: inherit;
   font: inherit;
   cursor: pointer;
+  border-radius: 8px;
 }
 
 .rsi-ppt-steps li.is-viewing .rsi-ppt-steps__icon {
-  box-shadow: 0 0 0 2px #2f6fed;
+  box-shadow: 0 0 0 2px var(--color-action-primary);
 }
 
 .rsi-brief-insight__readonly {
   font-size: 13px;
-  color: var(--color-rsi-text-muted, #5c6370);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-workbench__meta {
@@ -3091,26 +3095,30 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  padding: 8px 14px;
+  padding: 10px 16px;
   font-size: 12px;
-  color: var(--color-rsi-text-muted, #5c6370);
-  border-bottom: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: var(--color-rsi-surface-43, #fff);
+  color: var(--color-rsi-text-muted);
+  border-bottom: 1px solid var(--color-rsi-canvas-border);
+  background: var(--color-rsi-surface-43);
+  font-variant-numeric: tabular-nums;
 }
 
 .rsi-ppt-workbench__download {
   margin-left: auto;
-  color: var(--color-rsi-delta-up, #2f6fed);
+  color: var(--color-action-primary-text);
   text-decoration: none;
-  font-weight: 500;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--color-action-primary);
 }
 
 .rsi-ppt-workbench__error {
   margin: 8px 14px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #fdeced;
-  color: #c0353a;
+  background: var(--color-feedback-danger-subtle);
+  color: var(--color-feedback-danger);
   font-size: 12px;
 }
 
@@ -3118,12 +3126,15 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr) 280px;
+  grid-template-columns: 132px minmax(0, 1fr) clamp(216px, 24%, 280px);
   align-items: stretch;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
 }
 
 .rsi-ppt-body--real {
-  grid-template-columns: minmax(0, 1fr) 240px;
+  grid-template-columns: minmax(0, 1fr) clamp(216px, 24%, 280px);
 }
 
 .rsi-ppt-body--brief {
@@ -3136,10 +3147,10 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   flex: 1;
   min-height: 0;
   height: 100%;
-  background: var(--color-bg-elevated, #fff);
+  background: var(--color-surface-card);
   color: var(--color-text-primary);
   border-radius: 12px;
-  border: 1px solid var(--color-border-subtle, #e5e7eb);
+  border: 1px solid var(--color-border-default);
   overflow: hidden;
 }
 
@@ -3167,53 +3178,50 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-rail,
 .rsi-ppt-side {
-  background: var(--color-rsi-surface-43, #fff);
-  height: 0;
-  min-height: 100%;
+  background: var(--color-surface-card);
+  height: auto;
+  min-height: 0;
   overflow: auto;
-}
-
-.rsi-ppt-rail {
-  border-right: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-}
-
-.rsi-ppt-side {
-  border-left: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
+  min-width: 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
 }
 
 .rsi-ppt-rail__label {
   padding: 10px 12px 6px;
   font-size: 11px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-thumb {
-  display: flex;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
+  display: grid;
+  gap: 6px;
+  width: calc(100% - 12px);
+  padding: 6px;
   border: none;
   background: transparent;
   text-align: left;
   cursor: pointer;
   color: inherit;
   font-family: inherit;
+  margin: 2px 6px;
+  border-radius: 8px;
 }
 
 .rsi-ppt-thumb:hover {
-  background: var(--color-rsi-rail-selected, #f0f3f9);
+  background: var(--color-rsi-rail-selected);
 }
 
 .rsi-ppt-thumb.is-active {
-  background: var(--color-rsi-rail-selected, #eaf1ff);
+  background: var(--color-rsi-rail-selected);
 }
 
 .rsi-ppt-thumb__preview {
-  width: 72px;
+  width: 100%;
   aspect-ratio: 16 / 9;
   border-radius: 4px;
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: var(--color-rsi-surface-42, #f7f8fb);
+  border: 1px solid var(--color-rsi-canvas-border);
+  background: var(--color-rsi-surface-42);
   overflow: hidden;
   flex: 0 0 auto;
   display: grid;
@@ -3222,8 +3230,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 }
 
 .rsi-ppt-thumb.is-active .rsi-ppt-thumb__preview {
-  border-color: #2f6fed;
-  box-shadow: 0 0 0 1px #2f6fed;
+  border-color: var(--color-action-primary);
+  box-shadow: 0 0 0 1px var(--color-action-primary);
 }
 
 .rsi-ppt-thumb__preview img {
@@ -3234,7 +3242,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-thumb__preview span {
   font-size: 10px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
   padding: 4px;
   text-align: center;
   line-height: 1.2;
@@ -3255,7 +3263,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-thumb__name {
   font-size: 11px;
-  color: var(--color-rsi-text-muted, #5c6370);
+  color: var(--color-rsi-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3263,7 +3271,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-thumb__lock {
   font-size: 10px;
-  color: #1f8a4c;
+  color: var(--color-feedback-success);
 }
 
 .rsi-ppt-stage {
@@ -3271,12 +3279,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  height: 100%;
-  padding: 10px 14px 14px;
-}
-
-.rsi-ppt-body--real .rsi-ppt-stage {
-  padding: 6px 8px 8px;
+  height: auto;
+  padding: 0;
 }
 
 .rsi-ppt-versions {
@@ -3286,15 +3290,15 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   margin-bottom: 10px;
   flex-wrap: wrap;
   flex: 0 0 auto;
-}
-
-.rsi-ppt-body--real .rsi-ppt-versions {
-  margin-bottom: 4px;
+  padding: 8px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  background: var(--color-surface-card);
 }
 
 .rsi-ppt-versions__label {
   font-size: 12px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
   margin-right: 4px;
 }
 
@@ -3302,47 +3306,46 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: var(--color-rsi-surface-43, #fff);
+  border: 1px solid var(--color-rsi-canvas-border);
+  background: var(--color-rsi-surface-43);
   font-size: 12px;
   font-family: inherit;
-  color: var(--color-rsi-text-muted, #5c6370);
+  color: var(--color-rsi-text-muted);
   cursor: pointer;
 }
 
 .rsi-ppt-vtab.is-active {
-  background: #1a1d26;
-  border-color: #1a1d26;
-  color: #fff;
+  background: var(--color-action-primary);
+  border-color: var(--color-action-primary);
+  color: var(--color-action-primary-text);
   font-weight: 600;
 }
 
 .rsi-ppt-vtab--tree {
   margin-left: auto;
-  color: #2f6fed;
-  border-color: #c9dbff;
-  background: #eaf1ff;
+  color: var(--color-action-primary);
+  border-color: var(--color-border-default);
+  background: var(--color-action-primary-subtle);
 }
 
 .rsi-ppt-preview-wrap {
-  background: var(--color-rsi-surface-43, #fff);
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  border-radius: 10px;
+  background: var(--color-rsi-surface-43);
+  border: 1px solid var(--color-rsi-canvas-border);
+  border-radius: 12px;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   flex: 1;
   min-height: 0;
+  box-shadow: var(--effect-shadow-sm);
 }
-
-/* 真 PPTX：去掉套框；按 16:9 容纳，避免把画布拉得过高留下大块空白 */
 .rsi-ppt-preview-wrap--real {
-  border: none;
-  border-radius: 0;
-  padding: 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  padding: 8px;
   gap: 6px;
-  background: transparent;
+  background: var(--color-surface-card);
   justify-content: flex-start;
 }
 
@@ -3353,8 +3356,8 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   min-height: 220px;
   margin: 0 auto;
   border-radius: 8px;
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: linear-gradient(180deg, #ffffff 0%, #f6f8fc 100%);
+  border: 1px solid var(--color-rsi-canvas-border);
+  background: linear-gradient(180deg, var(--color-surface-card) 0%, var(--color-surface-page) 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3377,9 +3380,9 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: transparent;
+  background: var(--color-surface-page);
   border: none;
-  border-radius: 0;
+  border-radius: 8px;
   overflow: hidden;
   container-type: size;
 }
@@ -3419,7 +3422,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   top: 0;
   bottom: 0;
   width: 6px;
-  background: #2f6fed;
+  background: var(--color-action-primary);
 }
 
 .rsi-ppt-slide__badge {
@@ -3429,9 +3432,9 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   font-size: 11px;
   padding: 3px 8px;
   border-radius: 999px;
-  background: #e8f7ee;
-  color: #1f8a4c;
-  border: 1px solid #b7e4c7;
+  background: var(--color-surface-card);
+  color: var(--color-feedback-success);
+  border: 1px solid var(--color-border-default);
   display: none;
 }
 
@@ -3441,7 +3444,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-slide__kicker {
   font-size: 12px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-slide__title {
@@ -3454,7 +3457,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-slide__hint {
   font-size: 12px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
   text-align: center;
 }
 
@@ -3470,7 +3473,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   align-items: center;
   gap: 10px;
   font-size: 13px;
-  color: var(--color-rsi-text-muted, #5c6370);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-toolbar {
@@ -3495,9 +3498,9 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-toolbar__open {
   margin-right: auto;
-  color: #2f6fed;
-  border-color: #c9dbff;
-  background: #eaf1ff;
+  color: var(--color-action-primary);
+  border-color: var(--color-border-default);
+  background: var(--color-action-primary-subtle);
 }
 
 .rsi-ppt-fullscreen {
@@ -3506,7 +3509,7 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   z-index: 1200;
   display: flex;
   flex-direction: column;
-  background: var(--color-rsi-page-bg, #f3f4f7);
+  background: var(--color-rsi-page-bg);
 }
 
 .rsi-ppt-fullscreen--window {
@@ -3525,14 +3528,14 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   gap: 12px;
   height: 48px;
   padding: 0 16px;
-  border-bottom: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: var(--color-rsi-surface-43, #fff);
+  border-bottom: 1px solid var(--color-rsi-canvas-border);
+  background: var(--color-rsi-surface-43);
 }
 
 .rsi-ppt-fullscreen__title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-rsi-text-muted, #5c6370);
+  color: var(--color-rsi-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3550,17 +3553,17 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 
 .rsi-ppt-toolbar__page {
   font-size: 12px;
-  color: var(--color-rsi-text-muted, #5c6370);
+  color: var(--color-rsi-text-muted);
   margin-right: auto;
 }
 
 .rsi-ppt-side__section {
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
+  padding: 14px;
+  border-bottom: 1px solid var(--color-rsi-canvas-border);
 }
 
 .rsi-ppt-side__section.is-focus {
-  background: #f5f8ff;
+  background: var(--color-action-primary-subtle);
 }
 
 .rsi-ppt-side__h {
@@ -3568,33 +3571,33 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
 .rsi-ppt-side__h span {
   font-weight: 400;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
   font-size: 11px;
 }
 
 .rsi-ppt-side__empty {
   margin-top: 8px;
   font-size: 12px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-side__toast {
   margin-top: 8px;
   font-size: 11px;
-  color: #2f6fed;
+  color: var(--color-action-primary);
 }
 
 .rsi-ppt-feedback-label {
   display: block;
   margin-bottom: 6px;
   font-size: 11px;
-  color: var(--color-rsi-text-muted, #8b919c);
+  color: var(--color-rsi-text-muted);
 }
 
 .rsi-ppt-feedback-input {
@@ -3603,9 +3606,9 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   box-sizing: border-box;
   min-height: 72px;
   padding: 8px 10px;
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
+  border: 1px solid var(--color-rsi-canvas-border);
   border-radius: 8px;
-  background: var(--color-rsi-surface-43, #fff);
+  background: var(--color-rsi-surface-43);
   color: inherit;
   font: inherit;
   font-size: 12px;
@@ -3614,9 +3617,9 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 }
 
 .rsi-ppt-feedback-input:focus {
-  outline: 2px solid rgba(47, 111, 237, 0.35);
+  outline: 2px solid var(--color-border-focus);
   outline-offset: 1px;
-  border-color: #2f6fed;
+  border-color: var(--color-action-primary);
 }
 
 .rsi-ppt-feedback-submit {
@@ -3636,10 +3639,11 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
 .rsi-ppt-feedback-item {
   padding: 8px;
   border-radius: 8px;
-  border: 1px solid var(--color-rsi-canvas-border, #e6e8ee);
-  background: var(--color-rsi-surface-42, #f7f8fb);
-  font-size: 11px;
-  line-height: 1.4;
+  border: 1px solid var(--color-rsi-canvas-border);
+  background: var(--color-rsi-surface-42);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .rsi-ppt-feedback-item b {
@@ -3660,17 +3664,105 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   font-weight: 600;
 }
 
-@media (max-width: 960px) {
-  .rsi-ppt-body {
-    grid-template-columns: 120px minmax(0, 1fr);
+.rsi-ppt-steps li[aria-current='step'] .rsi-ppt-steps__icon {
+  background: var(--color-action-primary);
+  border-color: var(--color-action-primary);
+  color: var(--color-action-primary-text);
+}
+
+.rsi-ppt-workbench__meta > span:first-child {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+  font-weight: 600;
+}
+
+.rsi-ppt-workbench__download:hover {
+  background: var(--color-action-primary-hover);
+}
+
+.rsi-ppt-vtab:hover:not(.is-active) {
+  background: var(--color-surface-hover);
+}
+
+.rsi-ppt-slide:not(.rsi-ppt-slide--real) {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.rsi-ppt-side__section:last-child {
+  border-bottom: 0;
+}
+
+.rsi-ppt-workbench :is(button, a):focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+@container ppt-workbench (max-width: 860px) {
+  .rsi-ppt-body:not(.rsi-ppt-body--brief) {
+    grid-template-columns: 100px minmax(0, 1fr);
+    grid-template-rows: minmax(300px, 1fr) auto;
+    overflow: auto;
   }
 
-  .rsi-ppt-body--real {
+  .rsi-ppt-body.rsi-ppt-body--real {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .rsi-ppt-side {
+    grid-column: 1 / -1;
+  }
+}
+
+@container ppt-workbench (max-width: 520px) {
+  .rsi-ppt-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .rsi-ppt-steps {
+    padding: 8px;
+    border-width: 0 0 1px;
+    border-bottom-style: solid;
+  }
+
+  .rsi-ppt-steps ol {
+    flex-direction: row;
+  }
+
+  .rsi-ppt-steps li {
+    flex: 1;
+    padding-bottom: 0;
+  }
+
+  .rsi-ppt-steps li:not(:last-child)::after {
     display: none;
+  }
+
+  .rsi-ppt-body:not(.rsi-ppt-body--brief) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rsi-ppt-body:not(.rsi-ppt-body--brief, .rsi-ppt-body--real) {
+    grid-template-rows: auto minmax(300px, 1fr) auto;
+  }
+
+  .rsi-ppt-rail {
+    display: flex;
+    align-items: center;
+  }
+
+  .rsi-ppt-rail__list {
+    display: flex;
+    align-items: stretch;
+  }
+
+  .rsi-ppt-thumb {
+    min-width: 0;
+    flex: 0 0 84px;
   }
 }
 

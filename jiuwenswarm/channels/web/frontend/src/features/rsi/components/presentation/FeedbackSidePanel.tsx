@@ -85,7 +85,9 @@ export function FeedbackSidePanel({
           {t('rsi.pptWorkbench.pageIssues')}
           <span>{openIssueCount}</span>
         </div>
-        <div className="rsi-ppt-side__empty">{t('rsi.pptWorkbench.noIssues')}</div>
+        {openIssueCount === 0 ? (
+          <div className="rsi-ppt-side__empty">{t('rsi.pptWorkbench.noIssues')}</div>
+        ) : null}
       </section>
 
       <section
