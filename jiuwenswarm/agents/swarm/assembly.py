@@ -551,6 +551,7 @@ def enrich_team_spec_for_swarm(
     request_metadata: dict[str, Any] | None = None,
     agent_group_name: str | None = None,
     agent_group_package: LoadedAgentGroupPackage | None = None,
+    config_base: dict[str, Any] | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -570,6 +571,7 @@ def enrich_team_spec_for_swarm(
         request_metadata: Request metadata mapping (carries ``mode`` etc.).
         agent_group_name: Optional AgentGroup package selected for this Team.
         agent_group_package: Optional preloaded package for this AgentGroup.
+        config_base: Request-resolved configuration, including enterprise policy.
     """
     from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 
@@ -587,7 +589,7 @@ def enrich_team_spec_for_swarm(
     skills_library = get_agent_skills_dir()
     configure_global_skills_dir(skills_library)
 
-    config = get_config()
+    config = config_base if config_base is not None else get_config()
     workspace = spec.workspace
     team_ws_root = (
         workspace.root_path
@@ -685,10 +687,15 @@ def enrich_team_spec_for_swarm(
         if spec.memory is not None:
             spec.memory = spec.memory.model_copy(update={"enabled": False})
 
+    from jiuwenswarm.enterprise.config.config_provider import (
+        ConfigSource, resolve_config_source,
+    )
+
     mcp_configs = build_enabled_mcp_server_configs(
         config,
         server_id_scope=f"team:{spec.team_name}",
         resolve_credentials=True,
+        use_config_snapshot=resolve_config_source() == ConfigSource.ENTERPRISE,
     )
     disable_code_todo_reminder = (
         spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)
