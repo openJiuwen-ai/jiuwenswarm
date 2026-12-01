@@ -46,6 +46,7 @@ ENTERPRISE_RECORD_SPECS: dict[str, EnterpriseRecordSpec] = {
         key_fields=("user_id", "group_id", "bot_id"),
     ),
     "cron_job": EnterpriseRecordSpec(key_fields=("job_id",)),
+    "cron_run": EnterpriseRecordSpec(key_fields=("run_id",)),
     "task_memory_config": EnterpriseRecordSpec(key_fields=()),
     "cron_policy": EnterpriseRecordSpec(key_fields=()),
     "audit_log_config": EnterpriseRecordSpec(key_fields=()),

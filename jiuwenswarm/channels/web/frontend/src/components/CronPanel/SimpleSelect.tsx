@@ -25,6 +25,11 @@ interface SimpleSelectProps {
   menuPlacement?: 'up' | 'down';
 }
 
+// title 属性只收 string；label 允许 ReactNode（带图标等），非字符串时不出提示浮层。
+function labelTitle(node: ReactNode): string | undefined {
+  return typeof node === 'string' ? node : undefined;
+}
+
 // 原生 <select> 的浏览器默认下拉箭头样式不统一也不好看，参考 ModelPicker 的自绘下拉结构，
 // 做一个通用版本给 项目/时区 等纯文本选项复用。
 export default function SimpleSelect({ value, onChange, options, placeholder = '', className = 'w-full', disabled = false, menuPlacement = 'down' }: SimpleSelectProps) {
@@ -43,10 +48,13 @@ export default function SimpleSelect({ value, onChange, options, placeholder = '
         type="button"
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between rounded-md border border-border bg-card px-3 py-1.5 text-sm outline-none hover:border-border-strong disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border"
+        title={labelTitle(selected ? selected.label : placeholder)}
+        className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-sm outline-none hover:border-border-strong disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border"
       >
-        <span className={selected && !isEmptySelection ? 'text-text' : 'text-text-muted'}>{selected ? selected.label : placeholder}</span>
-        <ChevronDown size={14} className={`text-text-muted transition-transform ${open ? 'rotate-180' : ''}`} />
+        <span className={`min-w-0 truncate ${selected && !isEmptySelection ? 'text-text' : 'text-text-muted'}`}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <ChevronDown size={14} className={`shrink-0 text-text-muted transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && !disabled && (
         <div
@@ -66,6 +74,7 @@ export default function SimpleSelect({ value, onChange, options, placeholder = '
                   onChange(opt.value);
                   setOpen(false);
                 }}
+                title={labelTitle(opt.label)}
                 className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-sm transition-colors ${
                   opt.disabled
                     ? 'cursor-not-allowed text-text-muted'
@@ -74,8 +83,8 @@ export default function SimpleSelect({ value, onChange, options, placeholder = '
                       : 'text-text hover:bg-bg-hover'
                 }`}
               >
-                {opt.label}
-                {active && !opt.disabled && <Check size={14} className="text-accent" />}
+                <span className="min-w-0 truncate">{opt.label}</span>
+                {active && !opt.disabled && <Check size={14} className="shrink-0 text-accent" />}
               </button>
             );
           })}

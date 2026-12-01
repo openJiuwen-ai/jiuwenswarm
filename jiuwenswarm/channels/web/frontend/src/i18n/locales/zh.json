@@ -1702,6 +1702,32 @@
     "history": {
       "comingSoon": "该功能即将上线"
     },
+    "runHistory": {
+      "statusColumn": "状态",
+      "fireAt": "触发时间",
+      "duration": "耗时",
+      "summary": "结果摘要",
+      "artifacts": "产物",
+      "actions": "操作",
+      "refresh": "刷新",
+      "view": "查看",
+      "download": "下载",
+      "empty": "暂无运行记录，可在任务列表点「立即执行」",
+      "emptyJobs": "暂无定时任务，请先创建",
+      "loadFailed": "运行记录加载失败",
+      "noArtifacts": "本趟没有产物",
+      "workspaceDir": "工作空间",
+    "truncatedHint": "运行记录总数仅统计最近 {{count}} 条，可继续翻页查看更早记录",
+      "status": {
+        "completed": "完成",
+        "aborted": "已中止",
+        "timeout": "超时",
+        "failed": "失败",
+        "awaiting_approval": "待审批",
+        "running": "运行中",
+        "skipped": "跳过"
+      }
+    },
     "confirm": {
       "deleteTitle": "删除",
       "deleteMessage": "确定要删除自动化任务\"{{name}}\"吗？",
