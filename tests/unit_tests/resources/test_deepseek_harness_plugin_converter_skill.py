@@ -21,9 +21,9 @@ def test_converter_uses_latest_official_sources_and_scoped_source_fetching():
     assert "https://deepseek.com/harness" in content
     assert "https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/" in content
     assert "https://github.com/deepseek-ai/deepseek-harness" in content
-    assert "必须使用网络搜索工具" in content
-    assert "不能只凭第一次搜索无结果就结束" in content
-    assert "直接使用该来源" in content
+    assert "使用网络搜索工具组合搜索" in content
+    assert "一次无结果、搜索接口异常或超时都不是结束条件" in content
+    assert "先使用该来源核对身份" in content
     assert "普通第三方插件不 clone 完整 DSH 仓库" in content
     assert "缓存" in content
     assert "sparse-checkout" in content
@@ -38,7 +38,7 @@ def test_converter_reuses_the_builtin_development_skill_and_preserves_gap_handli
 
     assert "../jiuwen-system-plugin-dev/SKILL.md" in content
     assert "缺少必要能力" in content
-    assert "立即停止开发" in content
+    assert "再停止开发并说明" in content
     assert "CAPABILITY_CHOICES.md" in content
     assert "两个域都需要时" in content
 
