@@ -1561,7 +1561,7 @@ async def deepresearch_execute(
 
         # 交付模式和进度归属须与工作流读取同一份状态快照。
         main_agent = _validated_task_mode(state, task_mode) == "main_agent"
-        owner = str(state.get("parent_task_id") or context.parent_task_id).strip() if context else ""
+        owner = str(state.get("parent_task_id", context.parent_task_id) or "").strip() if context else ""
         scope = (owner, context.tool_call_id) if main_agent and owner and context else None
         plan_token = _deepresearch_main_agent_plan_ctx.set(main_agent)
         stack.callback(_deepresearch_main_agent_plan_ctx.reset, plan_token)
@@ -1615,7 +1615,8 @@ async def _execute_workflow(
         }
     # Existing pre-mode checkpoints can opt in; a stored mode is never overwritten.
     state.setdefault("task_mode", "main_agent" if _deepresearch_main_agent_plan_ctx.get() else "standalone")
-    if state["task_mode"] == "main_agent" and context.parent_task_id:
+    if state["task_mode"] == "main_agent":
+        # 空字符串也是本次工作流的归属，续跑不能改绑到后来启动的待办。
         state.setdefault("parent_task_id", context.parent_task_id)
     if not str(state.get("query") or "").strip():
         return _terminal_error(
