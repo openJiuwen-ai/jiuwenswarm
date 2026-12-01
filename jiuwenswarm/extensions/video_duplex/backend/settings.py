@@ -37,7 +37,7 @@ FIELD_DEFAULTS = {
     "qwen_omni_model": "qwen3.5-omni-flash-realtime",
     "qwen_omni_voice": "Tina",
     "doubao_realtime_url": "wss://openspeech.bytedance.com/api/v3/realtime",
-    "doubao_model": "1.3.0.0",
+    "doubao_model": "1.3.0.0",  # NOSONAR: Seed model version identifier, not an IP address.
     "doubao_voice": "zh_female_vv_jupiter_bigtts",
 }
 SECRET_SETTINGS = {"joyai_api_key", "qwen_omni_api_key", "doubao_api_key", "voice_api_key"}

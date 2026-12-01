@@ -8,8 +8,9 @@ import uuid
 import websockets
 
 from jiuwenswarm.extensions.video_duplex.backend import joyai_provider
-from .realtime_gateway import get_provider, realtime_upstream_error
 from jiuwenswarm.extensions.video_duplex.backend.settings import settings_payload
+
+from .realtime_gateway import get_provider, realtime_upstream_error
 
 
 async def check_saved_connection():

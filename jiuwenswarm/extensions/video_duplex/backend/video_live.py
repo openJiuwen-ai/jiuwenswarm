@@ -22,10 +22,11 @@ from jiuwenswarm.extensions.video_duplex.backend import (
     video_search,
     video_voice,
 )
-from .realtime_gateway import get_provider
 from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.tasks.prompts import task_receipt_followup
 from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+
+from .realtime_gateway import get_provider
 from .task_adapter import task_agent_query
 
 _ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
