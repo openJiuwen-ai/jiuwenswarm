@@ -23,8 +23,7 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
-import { useInitialWebUIReady } from '../../features/webui/react/useInitialWebUIReady';
+import { WebUIHost, WebUINavigationHost, useInitialWebUIReady, type WebUIStyleOverrides } from '../../features/webui';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 const pluginNavigationStyles: WebUIStyleOverrides = {

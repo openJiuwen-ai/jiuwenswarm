@@ -22,7 +22,7 @@ export { createWebUIRuntime } from '../../src/features/webui/runtime/index.ts';
 export { createWebUIAppRuntime } from '../../src/features/webui/assembly/index.ts';
 export { createMockTransport } from '../../src/features/webui/transport/index.ts';
 export { WebUIHost } from '../../src/features/webui/react/WebUIHost.tsx';
-export { useInitialWebUIReady } from '../../src/features/webui/react/useInitialWebUIReady.ts';
+export { useInitialWebUIReady } from '../../src/features/webui/index.ts';
 export { WebUIEntryHost } from '../../src/features/webui/react/WebUIEntryHost.tsx';
 export { WebUIBackgroundHost } from '../../src/features/webui/react/WebUIBackgroundHost.tsx';
 export { setFavicon, WebUIAppearanceHost } from '../../src/features/webui/react/WebUIAppearanceHost.tsx';

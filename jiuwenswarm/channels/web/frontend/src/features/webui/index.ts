@@ -30,6 +30,7 @@ export type { WebUISplashGateProps } from './react/WebUISplashGate.tsx';
 export type { WebUIAppearanceHostProps } from './react/WebUIAppearanceHost.tsx';
 export { WebUIHost } from './react/WebUIHost.tsx';
 export type { WebUIHostProps } from './react/WebUIHost.tsx';
+export { useInitialWebUIReady } from './react/useInitialWebUIReady.ts';
 export { WebUISlotProvider } from './react/WebUISlotProvider.tsx';
 export { WebUINavigationHost, WebUIPageHost } from './react/WebUINavigation.tsx';
 export type { WebUIPageTarget } from './react/WebUISlotContext.ts';
