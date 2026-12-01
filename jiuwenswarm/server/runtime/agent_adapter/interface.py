@@ -699,7 +699,7 @@ reset_free_search_runtime_flags()
 def _plugin_owns_memory(adapter: Any, params: Any) -> bool:
     # Other SDK adapters retain their own memory hooks.
     owns_turn = getattr(type(adapter), "bundled_memory_owns_turn", None)
-    return owns_turn is not None and owns_turn(adapter, params or {}) is True
+    return owns_turn is not None and owns_turn(adapter, {} if params is None else params) is True
 
 
 async def _trigger_auto_memory_extraction(

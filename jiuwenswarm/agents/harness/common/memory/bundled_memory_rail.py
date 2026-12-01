@@ -182,18 +182,29 @@ class BundledMemoryRail(DeepAgentRail):
                 await self.drain()
                 if self._owners.get(id(owner.agent)) is owner:
                     self._write = asyncio.create_task(self._sync_turn(query, output))
+                    self._write.add_done_callback(self._write_done)
 
     async def _sync_turn(self, query: str, output: str) -> None:
-        try:
-            await asyncio.wait_for(
-                self._provider.sync_turn(query, output, **self._identity), timeout=self.SYNC_TIMEOUT,
-            )
-        except (OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
-            logger.warning("[BundledMemoryRail] sync failed: %s", type(exc).__name__)
+        await asyncio.wait_for(
+            self._provider.sync_turn(query, output, **self._identity), timeout=self.SYNC_TIMEOUT,
+        )
+
+    def _write_done(self, task: asyncio.Task) -> None:
+        if self._write is task:
+            self._write = None
+        if task.cancelled():
+            logger.warning("[BundledMemoryRail] sync cancelled")
+        else:
+            error = task.exception()
+            if error is not None:
+                logger.warning("[BundledMemoryRail] sync failed: %s", type(error).__name__)
 
     async def drain(self) -> None:
-        if self._write is not None:
-            await asyncio.shield(self._write)
+        write = self._write
+        if write is not None:
+            # The completion callback consumes the independent writer's result.
+            # Cancelling the waiting turn must still propagate to its caller.
+            await asyncio.wait({write})
 
     def uninit(self, agent: Any) -> None:
         owner = self._owners.pop(id(agent), None)
@@ -231,6 +242,8 @@ class BundledMemoryRail(DeepAgentRail):
                 try:
                     try:
                         if self._session_end_extract and self._initialized:
+                            # JiuwenMemory 0.2.1 evolves the persisted bound scope.
+                            # The core callback requires a messages argument.
                             await asyncio.wait_for(self._provider.on_session_end([]), timeout=self.SYNC_TIMEOUT)
                     finally:
                         await asyncio.wait_for(self._provider.shutdown(), timeout=10.0)

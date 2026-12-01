@@ -332,6 +332,16 @@ def test_supported_memory_session_gates_team_modes():
     assert plugin.supported_memory_session({"mode": ""}) is False
 
 
+def test_memory_session_gate_requires_request_params_to_be_an_object():
+    from jiuwenswarm.server.wire_parse import parse_inbound
+
+    invalid = parse_inbound('{"request_id":"bad-params","params":["not","an","object"]}').request
+    assert invalid is not None
+    assert not plugin.supported_memory_session(invalid.params, default_mode="agent")
+    assert plugin.supported_memory_session({}, default_mode="agent")
+    assert not plugin.supported_memory_session({"mode": ""}, default_mode="agent")
+
+
 @pytest.mark.parametrize("mode", ["agent", "code"])
 def test_plugin_ownership_uses_the_same_policy_for_hooks_and_mount(mode, monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter.interface import _plugin_owns_memory
@@ -348,6 +358,8 @@ def test_plugin_ownership_uses_the_same_policy_for_hooks_and_mount(mode, monkeyp
     adapter._startup_config_base = config
     assert adapter.bundled_memory_owns_turn()
     assert _plugin_owns_memory(adapter, {"mode": mode})
+    assert not _plugin_owns_memory(adapter, ["invalid"])
+    assert not _plugin_owns_memory(adapter, [])
     assert not _plugin_owns_memory(adapter, {"mode": mode, "team": "members"})
     assert not _plugin_owns_memory(adapter, {"mode": mode, "eternal_conversation_enabled": "true"})
     adapter._session_instance_sub_mode = "team"

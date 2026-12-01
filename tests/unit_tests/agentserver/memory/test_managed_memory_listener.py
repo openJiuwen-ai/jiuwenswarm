@@ -3,6 +3,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from sqlite3 import connect
+from threading import Event
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -140,3 +142,54 @@ def test_restart_reopens_document_and_index_without_losing_pending_revocations(t
             manager.shutdown()
     with connect(root / "pending-revocations.sqlite3") as db:
         assert db.execute("SELECT id FROM pending").fetchall() == [(1,)]
+
+
+def test_failed_sdk_close_is_sanitized_and_retried_before_restart(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(managed, "get_agent_root_dir", lambda: tmp_path)
+    manager = managed.ManagedMemoryHttp()
+    options = _offline_options()
+    first = manager.start({}, options)
+    listener = manager._listener
+    close = listener.server.close
+    sdk_close = Mock(side_effect=RuntimeError("synthetic-sensitive-model-key"))
+    monkeypatch.setattr(listener.server, "close", sdk_close)
+    try:
+        with pytest.raises(ValueError, match="Could not close") as stop_error:
+            manager.stop()
+        assert "synthetic-sensitive-model-key" not in str(stop_error.value)
+        assert not listener.thread.is_alive()
+        assert listener.httpd.fileno() == -1
+        # A closed socket alone does not prove the SDK released its store.
+        with pytest.raises(ValueError, match="Could not close"):
+            manager.start({}, options)
+        assert manager.status() == {"running": False}
+        assert sdk_close.call_count == 2
+
+        release = Event()
+        entered = Event()
+
+        def finish_sdk_close():
+            entered.set()
+            assert release.wait(timeout=10)
+            close()
+
+        sdk_close.side_effect = finish_sdk_close
+        monkeypatch.setattr(managed, "_SHUTDOWN_TIMEOUT", 0.05)
+        try:
+            with pytest.raises(TimeoutError):
+                manager.stop()
+            assert entered.wait(timeout=2)
+            with pytest.raises(ValueError, match="still shutting down"):
+                manager.start({}, options)
+            assert sdk_close.call_count == 3
+        finally:
+            release.set()
+        monkeypatch.setattr(managed, "_SHUTDOWN_TIMEOUT", 5.0)
+        manager.stop()
+        assert sdk_close.call_count == 3
+        second = manager.start({}, options)
+        assert first["api_key"] != second["api_key"]
+        assert "synthetic-sensitive-model-key" not in caplog.text
+    finally:
+        monkeypatch.setattr(listener.server, "close", close)
+        manager.shutdown()

@@ -16731,9 +16731,7 @@ class JiuWenSwarmDeepAdapter:
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
-                    memory_session_eligible=supported_memory_session(
-                        {"mode": "agent", **(request.params or {})}
-                    ),
+                    memory_session_eligible=supported_memory_session(request.params, default_mode="agent"),
                     eternal_conversation_enabled=_resolve_eternal_conversation_enabled(
                         request.params
                     ),
@@ -17539,9 +17537,7 @@ class JiuWenSwarmDeepAdapter:
                         supports_user_interaction=inputs.get(
                             "supports_user_interaction", True
                         ),
-                        memory_session_eligible=supported_memory_session(
-                            {"mode": "agent", **(request.params or {})}
-                        ),
+                        memory_session_eligible=supported_memory_session(request.params, default_mode="agent"),
                         eternal_conversation_enabled=_resolve_eternal_conversation_enabled(
                             request.params
                         ),
@@ -18040,9 +18036,7 @@ class JiuWenSwarmDeepAdapter:
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
-                    memory_session_eligible=supported_memory_session(
-                        {"mode": "agent", **(request.params or {})}
-                    ),
+                    memory_session_eligible=supported_memory_session(request.params, default_mode="agent"),
                     eternal_conversation_enabled=_resolve_eternal_conversation_enabled(
                         request.params
                     ),
@@ -19711,7 +19705,7 @@ class JiuWenSwarmDeepAdapter:
                 self._memory_rail = None
                 logger.info(f"[JiuWenSwarmDeepAdapter] MemoryRail unregistered for {mode} mode")
 
-    def bundled_memory_owns_turn(self, params: dict | None = None) -> bool:
+    def bundled_memory_owns_turn(self, params: object = None) -> bool:
         """Use the same per-session policy for Rails, cloud hooks and extraction."""
         if self._bundled_memory_profile is None:
             return False
@@ -19726,8 +19720,8 @@ class JiuWenSwarmDeepAdapter:
             eligible = getattr(self, "_memory_session_eligible", True)
             eternal = self._eternal_conversation_enabled
         else:
-            mode = params.get("mode") or profile_mode
-            eligible = supported_memory_session({**params, "mode": mode})
+            mode = profile_mode
+            eligible = supported_memory_session(params, default_mode=profile_mode)
             eternal = _resolve_eternal_conversation_enabled(params)
         return (
             eligible and not eternal

@@ -1,11 +1,14 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Stable-core Rail ownership across overlapping invocations and teardown."""
+import asyncio
 import hashlib
+import json
 import os
 import unicodedata
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 
@@ -101,3 +104,91 @@ async def test_project_routing_through_registered_document_tool(scene, monkeypat
         assert projects == expected
     finally:
         await rail.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [KeyError("unexpected provider response"), asyncio.CancelledError()])
+async def test_failed_background_write_allows_next_turn_and_standalone_uninit(failure):
+    closed = asyncio.Event()
+    provider = Mock(
+        is_available=Mock(return_value=True), get_tool_schemas=Mock(return_value=[]),
+        initialize=AsyncMock(), prefetch=AsyncMock(return_value=""),
+        sync_turn=AsyncMock(side_effect=[failure, failure]), shutdown=AsyncMock(side_effect=closed.set),
+    )
+    rail = BundledMemoryRail(provider, scene="agent")
+    agent = SimpleNamespace(prompt_attachment_manager=PromptAttachmentManager())
+    rail.init(agent)
+
+    for query in ("first", "second"):
+        ctx = _context(agent, "session", query, "answer")
+        await rail.before_invoke(ctx)
+        await rail.after_invoke(ctx)
+    rail.uninit(agent)
+    await asyncio.wait_for(closed.wait(), timeout=1)
+    assert [call.args[0] for call in provider.sync_turn.await_args_list] == ["first", "second"]
+    provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_waiter_preserves_the_pending_write():
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_write(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        finished.set()
+
+    provider = Mock(
+        is_available=Mock(return_value=True), get_tool_schemas=Mock(return_value=[]),
+        initialize=AsyncMock(), prefetch=AsyncMock(return_value=""),
+        sync_turn=slow_write, shutdown=AsyncMock(),
+    )
+    rail = BundledMemoryRail(provider, scene="agent")
+    agent = SimpleNamespace(prompt_attachment_manager=PromptAttachmentManager())
+    rail.init(agent)
+    ctx = _context(agent, "session", "question", "answer")
+    await rail.before_invoke(ctx)
+    await rail.after_invoke(ctx)
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    waiter = asyncio.create_task(rail.drain())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    await rail.aclose()
+    assert finished.is_set()
+    provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_session_end_extract_submits_scope_after_turn_without_replaying_messages(monkeypatch):
+    requests = []
+
+    def handle(request):
+        requests.append((request.url.path, json.loads(request.content)))
+        if request.url.path == "/v1/search":
+            return httpx.Response(200, json={"items": []})
+        if request.url.path == "/v1/evolve":
+            return httpx.Response(200, json="test-job")
+        return httpx.Response(200, json=[])
+
+    transport = httpx.MockTransport(handle)
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
+    options = {
+        "mode": "http", "base_url": "http://127.0.0.1:1", "api_key": "test-key",
+        "identity_org": "local", "identity_user": "developer", "session_end_extract": True,
+    }
+    rail = build_jiuwen_memory_rail({}, options=options, scene="agent", project="test-project")
+    agent = SimpleNamespace(ability_manager=Mock(), prompt_attachment_manager=PromptAttachmentManager())
+    rail.init(agent)
+    ctx = _context(agent, "session", "remember this", "the answer")
+    await rail.before_invoke(ctx)
+    await rail.after_invoke(ctx)
+    await rail.aclose()
+    await rail.aclose()
+
+    writes = [(path, body) for path, body in requests if path in {"/v1/add", "/v1/evolve"}]
+    assert [path for path, _ in writes] == ["/v1/add", "/v1/evolve"]
+    assert writes[1][1] == {"scope": writes[0][1]["scope"], "mode": "extract"}

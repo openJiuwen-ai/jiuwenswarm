@@ -60,13 +60,15 @@ class HostMemoryContext:
     connection: Mapping[str, str] = field(repr=False)
 
 
-def supported_memory_session(params: dict[str, Any]) -> bool:
+def supported_memory_session(params: object, *, default_mode: str = "") -> bool:
     """Work / Code（单人）主智能体回合才由记忆插件接管。
 
     dev-stable 的 mode 沿适配器透传字符串（``agent`` / ``code`` 及其子模式），
     team 相关子模式一律不算。
     """
-    mode = str(params.get("mode") or "").strip().lower()
+    if not isinstance(params, dict):
+        return False
+    mode = str(params.get("mode", default_mode) or "").strip().lower()
     return (
         mode.split(".")[0] in {"agent", "code"}
         and "team" not in mode.split(".")

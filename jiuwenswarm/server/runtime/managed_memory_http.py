@@ -223,7 +223,8 @@ class ManagedMemoryHttp:
         self._lock = Lock()
         self._accept_starts = True
         self._listener: _Listener | None = None
-        self._closing: Future[None] | None = None
+        self._retiring: _Listener | None = None
+        self._closing: Future[bool] | None = None
 
     def status(self) -> dict[str, Any]:
         listener = self._listener
@@ -257,10 +258,10 @@ class ManagedMemoryHttp:
         with self._lock:
             if not self._accept_starts:
                 raise ValueError("AgentServer is shutting down")
-            if self._closing is not None:
-                if not self._closing.done():
+            if self._retiring is not None:
+                if self._closing is not None and not self._closing.done():
                     raise ValueError("Built-in memory HTTP service is still shutting down")
-                self._finish_close_locked()
+                self._stop_locked()
             org, user = _memory_identity(options)
             root = _memory_root(org, user)
             try:
@@ -296,42 +297,38 @@ class ManagedMemoryHttp:
             raise
 
     def _stop_locked(self) -> None:
-        listener = self._listener
-        if listener is not None:
-            shutdown_future: Future[None] = Future()
-            Thread(target=self._close_listener, args=(listener, shutdown_future),
+        if self._listener is not None:
+            self._retiring, self._listener = self._listener, None
+        if self._retiring is None:
+            return
+        if self._closing is None:
+            result: Future[bool] = Future()
+            Thread(target=self._close_listener, args=(self._retiring, result),
                    name="managed-memory-http-close", daemon=True).start()
-            self._closing = shutdown_future
-            self._listener = None
-        self._finish_close_locked()
+            self._closing = result
+        # A timeout leaves this worker in charge. A failed attempt leaves its
+        # listener available for cleanup by the next stop/start, never for use.
+        closed = self._closing.result(timeout=_SHUTDOWN_TIMEOUT)
+        self._closing = None
+        if not closed:
+            raise ValueError("Could not close the built-in memory HTTP service")
+        self._retiring = None
 
     @staticmethod
-    def _close_listener(listener: _Listener, shutdown_future: Future[None]) -> None:
+    def _close_listener(listener: _Listener, result: Future[bool]) -> None:
         try:
-            try:
-                if listener.thread.is_alive():
-                    listener.httpd.shutdown()
-                listener.thread.join()
-            finally:
-                try:
-                    listener.httpd.server_close()
-                finally:
-                    listener.httpd.disconnect_clients()
-                    listener.httpd.wait_for_operations()
-                    listener.server.close()
-        except BaseException as exc:  # noqa: BLE001 - forward worker failure to its waiting owner
-            shutdown_future.set_exception(exc)
+            if listener.thread.is_alive():
+                listener.httpd.shutdown()
+            listener.thread.join()
+            listener.httpd.server_close()
+            listener.httpd.disconnect_clients()
+            listener.httpd.wait_for_operations()
+            listener.server.close()
+        except BaseException as exc:  # noqa: BLE001 - publish worker failure without third-party error details
+            logger.warning("Managed memory HTTP shutdown failed (%s)", type(exc).__name__)
+            result.set_result(False)
         else:
-            shutdown_future.set_result(None)
-
-    def _finish_close_locked(self) -> None:
-        shutdown_future = self._closing
-        if shutdown_future is not None:
-            try:
-                shutdown_future.result(timeout=_SHUTDOWN_TIMEOUT)
-            finally:
-                if shutdown_future.done() and shutdown_future.exception() is None:
-                    self._closing = None
+            result.set_result(True)
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
