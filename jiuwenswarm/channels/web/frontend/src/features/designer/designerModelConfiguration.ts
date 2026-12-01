@@ -6,11 +6,39 @@ export type DesignGenerationSlot = (typeof DESIGN_GENERATION_SLOTS)[number];
 export type DesignGenerationSelection = Record<DesignGenerationSlot, string | null>;
 
 // Protocols whose native payload Design can call, including reference images.
-// Keep this aligned with generation_selection.DESIGN_GENERATION_PROTOCOLS.
-const DESIGN_GENERATION_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
+// Keep this aligned with gen_toolkits.NATIVE_BACKENDS.
+const DESIGN_NATIVE_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
+const OPENROUTER_HOST = /(^|\.)openrouter\.ai$/i;
+const API_BASE_HOST = /^https?:\/\/([^/:]+)/i;
 
-export function designGenerationProtocolSupported(protocol: string | null | undefined): boolean {
-  return DESIGN_GENERATION_PROTOCOLS.has(String(protocol ?? '').trim().toLowerCase());
+/**
+ * True for a connection routed through OpenRouter: saved as ``openrouter``,
+ * or its API URL is an openrouter.ai host. A catalogue row driven through
+ * OpenRouter keeps the underlying vendor's own protocol label for display
+ * (e.g. ``google``, ``bytedance``), so that label alone would not be in
+ * ``DESIGN_NATIVE_PROTOCOLS`` - the host is what actually identifies it.
+ * Keep aligned with gen_toolkits.is_openrouter.
+ */
+function isOpenRouterConnection(protocol: string, apiBase: string): boolean {
+  if (protocol.trim().toLowerCase() === 'openrouter') return true;
+  const host = (API_BASE_HOST.exec(apiBase.trim())?.[1] ?? '').toLowerCase();
+  return OPENROUTER_HOST.test(host);
+}
+
+/**
+ * True when Design can call this generation connection: a vendor-native
+ * protocol/host, or an OpenRouter-routed one (Design's own generation call
+ * drives OpenRouter natively, reference images included - see
+ * ``media_generation.py``'s module docstring). Keep aligned with
+ * gen_toolkits.effective_backend / design_generation_selection.py.
+ */
+export function designGenerationProtocolSupported(
+  protocol: string | null | undefined,
+  apiBase: string | null | undefined = '',
+): boolean {
+  const normalizedProtocol = String(protocol ?? '').trim().toLowerCase();
+  if (DESIGN_NATIVE_PROTOCOLS.has(normalizedProtocol)) return true;
+  return isOpenRouterConnection(normalizedProtocol, String(apiBase ?? ''));
 }
 
 /** Every multimodal model that can generate this modality, in catalogue order. */
@@ -26,7 +54,9 @@ export function supportedModelsForSlot(
   models: readonly PublicMultimodalModel[],
   slot: DesignGenerationSlot,
 ): PublicMultimodalModel[] {
-  return modelsForSlot(models, slot).filter((model) => designGenerationProtocolSupported(model.protocol));
+  return modelsForSlot(models, slot).filter(
+    (model) => designGenerationProtocolSupported(model.protocol, model.api_base),
+  );
 }
 
 /**

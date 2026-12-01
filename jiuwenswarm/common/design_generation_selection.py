@@ -18,16 +18,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Iterator
 
+from jiuwenswarm.agents.harness.common.tools.gen_toolkits import effective_backend
 from jiuwenswarm.common.config import config_write_lock, dump_yaml_round_trip, load_yaml_round_trip
 from jiuwenswarm.common.multimodal_models import MultimodalError, valid_model_id
 from jiuwenswarm.common.multimodal_store import MultimodalStore
 from jiuwenswarm.common.utils import get_config_file
 
 DESIGN_GENERATION_SLOTS = ("video_gen", "visual_gen")
-# Protocols whose native payload Design can call, including reference images.
-# OpenAI-compatible chat completions are not in this set. Add a protocol here
-# only together with the matching frontend whitelist.
-DESIGN_GENERATION_PROTOCOLS = frozenset({"minimax", "modelark", "dashscope", "vllm-omni"})
 # Flat config.set keys. The gateway already forwards config.set; these names
 # do not match the agent tool slots, so they do not rewrite that binding.
 DESIGN_GENERATION_CONFIG_KEYS = {
@@ -76,9 +73,19 @@ def _models_for(state: dict, slot: str) -> list[dict]:
     ]
 
 
-def design_generation_protocol_supported(protocol: object) -> bool:
-    """True when Design can call this generation protocol."""
-    return str(protocol or "").strip().lower() in DESIGN_GENERATION_PROTOCOLS
+def design_generation_protocol_supported(protocol: object, api_base: object = "") -> bool:
+    """True when Design can call this generation connection.
+
+    A vendor-native protocol/host (MiniMax, ModelArk, DashScope, vLLM-Omni)
+    always qualifies. An OpenRouter-routed connection also qualifies even
+    though its saved ``protocol`` is the underlying vendor's own label (e.g.
+    ``google``, ``bytedance``) rather than a native backend name - Design's
+    actual generation call (``media_generation.py``) already drives those
+    through the OpenRouter path, which carries reference images the same way
+    the native backends do, so excluding them here would only make the
+    picker disagree with what a call actually supports.
+    """
+    return effective_backend(str(protocol or ""), str(api_base or "")) is not None
 
 
 def _connection_protocol(model: dict) -> str:
@@ -88,10 +95,17 @@ def _connection_protocol(model: dict) -> str:
     return str(connection.get("protocol") or "")
 
 
+def _connection_api_base(model: dict) -> str:
+    connection = model.get("connection")
+    if not isinstance(connection, dict):
+        return ""
+    return str(connection.get("api_base") or "")
+
+
 def _selectable_models(state: dict, slot: str) -> list[dict]:
     return [
         model for model in _models_for(state, slot)
-        if design_generation_protocol_supported(_connection_protocol(model))
+        if design_generation_protocol_supported(_connection_protocol(model), _connection_api_base(model))
     ]
 
 
@@ -251,7 +265,7 @@ def set_generation_selection(slot: object, model_id: object) -> dict[str, str | 
         match = next((model for model in _models_for(state, slot) if model.get("model_id") == model_id), None)
         if match is None:
             raise DesignSelectionError("That model is not available for this design generation type.")
-        if not design_generation_protocol_supported(_connection_protocol(match)):
+        if not design_generation_protocol_supported(_connection_protocol(match), _connection_api_base(match)):
             raise DesignSelectionError("That model's protocol is not supported for Design.")
         block = raw.get("design_generation")
         if not isinstance(block, dict):

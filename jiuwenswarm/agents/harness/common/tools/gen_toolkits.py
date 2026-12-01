@@ -154,6 +154,8 @@ _DASHSCOPE_HOST = re.compile(r"^dashscope(-intl)?\.aliyuncs\.com$", re.IGNORECAS
 _DASHSCOPE_CN_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _DASHSCOPE_INTL_BASE = "https://dashscope-intl.aliyuncs.com/api/v1"
 _DASHSCOPE_REGION_BASES = (_DASHSCOPE_CN_BASE, _DASHSCOPE_INTL_BASE)
+
+_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
 _DASHSCOPE_AUTH_CODES = ("InvalidApiKey",)
 _DASHSCOPE_MAX_POLL_SECONDS = 300
 _DASHSCOPE_MAX_IMAGE_REFERENCES = 3
@@ -291,6 +293,34 @@ def detect_backend(protocol_env: str, api_base: str) -> str | None:
     vendor's hosts.
     """
     return backend_from_protocol(os.environ.get(protocol_env, ""), api_base)
+
+
+def is_openrouter(protocol: str, api_base: str) -> bool:
+    """True when the connection is OpenRouter: saved protocol or an openrouter.ai host.
+
+    A catalogue row routed through OpenRouter keeps the underlying vendor's own
+    protocol label (e.g. ``google``, ``bytedance``) for display, so that label
+    alone is not in ``NATIVE_BACKENDS`` and ``backend_from_protocol`` returns
+    None for it. The host check is what actually identifies it as OpenRouter.
+    """
+    if (protocol or "").strip().lower() == OPENROUTER:
+        return True
+    return bool(_OPENROUTER_HOST.search(_host_of(api_base or "")))
+
+
+def effective_backend(protocol: str, api_base: str) -> str | None:
+    """The backend a generation call would actually use for this connection.
+
+    A vendor-native host or declared protocol wins; otherwise an OpenRouter
+    endpoint resolves to ``OPENROUTER`` rather than None, so callers that need
+    to know whether a connection is callable at all (not just which native
+    backend it is) get a single answer instead of re-deriving the OpenRouter
+    fallback themselves.
+    """
+    backend = backend_from_protocol(protocol, api_base)
+    if backend is None and api_base and is_openrouter(protocol, api_base):
+        return OPENROUTER
+    return backend
 
 
 async def generate_image(

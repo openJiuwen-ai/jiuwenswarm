@@ -107,6 +107,25 @@ def test_detect_backend(monkeypatch, protocol, base, expected):
     assert gt.detect_backend("TEST_GEN_PROTOCOL", base) == expected
 
 
+@pytest.mark.parametrize(
+    "protocol,base,expected",
+    [
+        ("minimax", "https://anything.example/v1", "minimax"),  # native backend still wins
+        ("modelark", "https://anything.example/v1", "modelark"),
+        # OpenRouter rows keep the underlying vendor's own protocol label for
+        # display (e.g. a catalogue row for google/gemini-3.1-flash-image
+        # saves protocol="google"), so the host is what identifies them.
+        ("google", "https://openrouter.ai/api/v1", "openrouter"),
+        ("bytedance", "https://openrouter.ai/api/v1", "openrouter"),
+        ("openrouter", "https://anything.example/v1", "openrouter"),  # saved protocol alone also wins
+        ("openai", "https://api.openai.com/v1", None),  # not native, not OpenRouter: still None
+        ("", "", None),
+    ],
+)
+def test_effective_backend_treats_openrouter_as_callable(protocol, base, expected):
+    assert gt.effective_backend(protocol, base) == expected
+
+
 @pytest.mark.asyncio
 async def test_unknown_backend_is_an_error():
     assert "unknown generation backend" in await _image("nope", "k", "b", "m", "p", "1:1", None)
