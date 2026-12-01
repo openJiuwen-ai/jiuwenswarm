@@ -591,6 +591,14 @@ def enrich_team_spec_for_swarm(
     configure_global_skills_dir(skills_library)
 
     config = config_base if config_base is not None else get_config()
+    from jiuwenswarm.enterprise.config.config_provider import (
+        ConfigSource, resolve_config_source,
+    )
+
+    use_config_snapshot = (
+        config_base is not None
+        and resolve_config_source() == ConfigSource.ENTERPRISE
+    )
     workspace = spec.workspace
     team_ws_root = (
         workspace.root_path
@@ -664,6 +672,7 @@ def enrich_team_spec_for_swarm(
         "trajectory_span_processor": get_trajectory_span_processor(),
         "heartbeat_job_service": get_heartbeat_job_service(),
         "config": config,
+        "config_is_enterprise_snapshot": use_config_snapshot,
     }
     try:
         extension_bus = Runner.get_extension_bus()
@@ -688,18 +697,11 @@ def enrich_team_spec_for_swarm(
         if spec.memory is not None:
             spec.memory = spec.memory.model_copy(update={"enabled": False})
 
-    from jiuwenswarm.enterprise.config.config_provider import (
-        ConfigSource, resolve_config_source,
-    )
-
     mcp_configs = build_enabled_mcp_server_configs(
         config,
         server_id_scope=f"team:{spec.team_name}",
         resolve_credentials=True,
-        use_config_snapshot=(
-            config_base is not None
-            and resolve_config_source() == ConfigSource.ENTERPRISE
-        ),
+        use_config_snapshot=use_config_snapshot,
     )
     disable_code_todo_reminder = (
         spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)

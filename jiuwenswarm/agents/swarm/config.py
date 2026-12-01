@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,7 +24,12 @@ def resolve_team_equipment(session_id: str, request: Any = None) -> dict[str, An
         key: list(params[key]) if isinstance(params[key], list) else params[key]
         for key in ("agent_template_name", "plugin_names", "mcp") if key in params
     }
-    return restore_chat_send_equipment_params(session_id, equipment)
+    if len(equipment) < 3:
+        equipment = restore_chat_send_equipment_params(session_id, equipment)
+    equipment.setdefault("agent_template_name", "")
+    equipment.setdefault("plugin_names", [])
+    equipment.setdefault("mcp", [])
+    return equipment
 
 
 async def resolve_team_config(
@@ -51,16 +57,16 @@ async def resolve_team_config(
     from jiuwenswarm.common.config import get_config
     from jiuwenswarm.common.mcp_config import merge_selected_mcp_servers
     from jiuwenswarm.server.runtime.session.session_metadata import (
-        get_session_equipment, get_session_metadata,
+        get_session_metadata,
     )
 
     if request is None:
         from jiuwenswarm.common.request_identity import web_routing_identity
         from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
-        saved = get_session_metadata(session_id) or {}
         metadata = dict(request_metadata or {})
         if not any(web_routing_identity(metadata).values()):
+            saved = await asyncio.to_thread(get_session_metadata, session_id) or {}
             channel_metadata = saved.get("channel_metadata")
             if isinstance(channel_metadata, dict):
                 metadata = {**channel_metadata, **metadata}
@@ -72,15 +78,21 @@ async def resolve_team_config(
         request = SimpleNamespace(
             session_id=session_id,
             metadata=metadata,
-            params=get_session_equipment(session_id),
+            params=await asyncio.to_thread(resolve_team_equipment, session_id),
         )
 
     if config_base is None:
         # Policy failure must not silently grant local models, tools or permissions.
         # Callers with a valid resolved snapshot reuse it without another lookup.
-        config_base = (await resolve_agent_config(get_config(), request=request)).config
+        config_base = (await resolve_agent_config(
+            await asyncio.to_thread(get_config), request=request,
+        )).config
 
     from jiuwenswarm.server.runtime.agent_adapter.interface import compute_chat_send_mcp_needed
 
-    selected = compute_chat_send_mcp_needed(resolve_team_equipment(session_id, request))
-    return merge_selected_mcp_servers(config_base, selected)
+    def merge_equipment():
+        equipment = resolve_team_equipment(session_id, request)
+        selected = compute_chat_send_mcp_needed(equipment)
+        return merge_selected_mcp_servers(config_base, selected)
+
+    return await asyncio.to_thread(merge_equipment)

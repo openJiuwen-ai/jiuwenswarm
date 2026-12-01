@@ -995,9 +995,14 @@ class RunTeam(_GroupTool):
                 )
             # Build fresh host context for the private team, not the proxy's workspace.
             from jiuwenswarm.agents.swarm.config import resolve_team_config
+            from jiuwenswarm.enterprise.config.config_provider import ConfigSource, resolve_config_source
 
             config_base = getattr(self.context, "config", None)
-            if config_base is None:
+            needs_enterprise_snapshot = (
+                resolve_config_source() == ConfigSource.ENTERPRISE
+                and not getattr(self.context, "config_is_enterprise_snapshot", False)
+            )
+            if config_base is None or needs_enterprise_snapshot:
                 config_base = await resolve_team_config(
                     self.context.session_id,
                     request_metadata=getattr(self.context, "request_metadata", None),

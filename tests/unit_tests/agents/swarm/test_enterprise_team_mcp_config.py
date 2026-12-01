@@ -98,6 +98,7 @@ def test_team_members_receive_the_resolved_mcp_source(monkeypatch, tmp_path, ent
     assert [c.server_name for c in members["leader"].mcps] == expected
     assert [c.server_name for c in members["teammate"].mcps] == expected
     assert spec.build_context.config is expected_config
+    assert spec.build_context.config_is_enterprise_snapshot is (enterprise and has_snapshot)
 
 
 @pytest.mark.parametrize("has_snapshot", [True, False])
@@ -349,3 +350,63 @@ async def test_partial_explicit_identity_is_not_completed_from_another_owner(mon
     monkeypatch.setattr(session_metadata, "get_session_metadata", lambda sid: {"channel_metadata": {"routing": {"bot_id": "other", "user_id": "other"}}})
     await resolve_team_config("s", request_metadata={"routing": {"bot_id": "explicit"}})
     assert team_config_env.call_args.kwargs["request"].metadata["routing"] == {"bot_id": "explicit"}
+
+
+def test_complete_equipment_selection_does_not_read_session_storage(monkeypatch):
+    from jiuwenswarm.agents.swarm.config import resolve_team_equipment
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    read = Mock(return_value={"mcp": ["old"]})
+    monkeypatch.setattr(session_metadata, "get_session_equipment", read)
+    params = {"mcp": [], "plugin_names": [], "agent_template_name": ""}
+    result = resolve_team_equipment("s", SimpleNamespace(params=params))
+    assert result == params and result is not params
+    read.assert_not_called()
+
+
+def test_enterprise_snapshot_provenance_is_not_restored_with_local_config():
+    from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+
+    live = SwarmBuildContext(config={"mcp": {"servers": [entry("policy")]}}, config_is_enterprise_snapshot=True)
+    assert live.derive(member_name="worker").config_is_enterprise_snapshot
+    seed = live.to_seed()
+    assert "config" not in seed and "config_is_enterprise_snapshot" not in seed
+    seed["config_is_enterprise_snapshot"] = True
+    restored = SwarmBuildContext.from_seed(seed, config={"local": True}, trajectory_span_processor=None)
+    assert restored.config == {"local": True}
+    assert not restored.config_is_enterprise_snapshot
+
+
+@pytest.mark.asyncio
+async def test_team_storage_reads_run_off_loop_and_preserve_context(monkeypatch, team_config_env):
+    import threading
+    from contextvars import ContextVar
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    marker = ContextVar("team_test_scope", default=None)
+    token = marker.set("owner")
+    loop_thread = threading.get_ident()
+    reads = []
+    def check(label):
+        assert threading.get_ident() != loop_thread
+        assert marker.get() == "owner"
+        reads.append(label)
+    def metadata(sid):
+        check("metadata")
+        return {"channel_metadata": {"routing": {"bot_id": "owner"}}}
+    def equipment(sid):
+        check("equipment")
+        return {"mcp": ["picked"], "plugin_names": [], "agent_template_name": ""}
+    def connector(name):
+        check("connector")
+        return entry(name)
+    monkeypatch.setattr(session_metadata, "get_session_metadata", metadata)
+    monkeypatch.setattr(session_metadata, "get_session_equipment", equipment)
+    monkeypatch.setattr(mcp_config, "get_mcp_server_config", connector)
+    try:
+        result = await resolve_team_config("s")
+        assert [s["name"] for s in result["mcp"]["servers"]] == ["policy", "picked"]
+        assert reads == ["metadata", "equipment", "connector"]
+    finally:
+        marker.reset(token)

@@ -371,7 +371,7 @@ async def ensure_worker_base_spec(context: Any, session_id: str, *, request: Any
 
         config_key = (
             web_routing_identity(getattr(request, "metadata", None) or {}),
-            resolve_team_equipment(session_id, request),
+            await asyncio.to_thread(resolve_team_equipment, session_id, request),
         )
         if context.worker_base_spec is not None and getattr(context, "worker_config_key", None) == config_key:
             return
