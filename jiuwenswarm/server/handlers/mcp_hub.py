@@ -513,7 +513,8 @@ async def handle_mcp_wait_auth(ctx: RequestContext) -> None:
                 channel_id=request.channel_id,
                 ok=False,
                 payload={"type": "connect_failed", "name": name,
-                         "error": str(result.get("error", "")), "code": "MCP_AUTH_FAILED"},
+                         "error": str(result.get("error", "")),
+                         "code": result.get("code") or "MCP_AUTH_FAILED"},
             )
         else:
             resp = AgentResponse(
