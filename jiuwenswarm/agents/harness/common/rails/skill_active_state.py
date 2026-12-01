@@ -20,6 +20,7 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     is_interrupt_resume_source,
 )
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.common.utils import is_valid_session_id
 
 logger = logging.getLogger(__name__)
@@ -641,7 +642,11 @@ class SkillActiveStateRail(DeepAgentRail):
         skill_name = ""
         if tool_name == "skill_tool":
             meta = getattr(tool_msg, "metadata", None) or {}
-            if meta.get("is_directory_listing"):
+            if (
+                meta.get("is_directory_listing")
+                or getattr(getattr(inputs, "tool_result", None), "success", None) is False
+                or was_skipped(ctx)
+            ):
                 return
             skill_name = (
                 meta.get("skill_name") or _get_arg(tool_call, "skill_name", "") or ""

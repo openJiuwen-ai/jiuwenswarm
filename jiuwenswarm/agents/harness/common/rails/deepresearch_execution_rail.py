@@ -10,18 +10,22 @@ import json
 import logging
 import time
 from typing import Any, Mapping
+from uuid import uuid4
 
-from openjiuwen.core.foundation.llm import ToolMessage
+from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, ToolMessage
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+from openjiuwen.core.single_agent.interrupt.handler import ToolInterruptHandler
 from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs, ToolCallInputs
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails.interrupt.ask_user_rail import AskUserRequest
 
+from jiuwenswarm.agents.harness.common.rails.skill_active_state import get_session_active_skill
 from jiuwenswarm.agents.harness.common.tools.deepresearch.execution import (
     _IN_FLIGHT_PHASES,
+    _brief_upgrade_failure,
     _query_matches_stopped_claim,
     EXECUTION_SCHEMA,
     MODEL_RESEARCH_HANDOFF_ERRORS,
@@ -29,6 +33,8 @@ from jiuwenswarm.agents.harness.common.tools.deepresearch.execution import (
     reset_deepresearch_execution_context,
 )
 from jiuwenswarm.agents.harness.common.tools.deepresearch.tools import (
+    _get_brief_upgrade_record,
+    _get_route,
     _probe_resumable_checkpoint,
 )
 from jiuwenswarm.common.schema.ask_user import ask_user_response_schema
@@ -46,6 +52,7 @@ _SHORT_CIRCUIT_FIELD = "idempotent_short_circuit"
 _MAX_DELIVERY_INDEX_ENTRIES = 20
 _REDO_HINT = "如需重新生成该报告，请更换报告文件名（file_name）后再次发起研究。"
 _TOOL_NAME = "deepresearch_execute"
+_UPGRADE_SKILL_ATTEMPTED = "__deepresearch_upgrade_skill_attempted__"
 _BRIEF_REFRESH_SECTION = "deepresearch_brief_refresh"
 _BRIEF_REFRESH_INSTRUCTION = (
     "本轮已由服务端校验为 refresh_latest_brief：补充证据后重新交付精简报告。"
@@ -423,11 +430,15 @@ class DeepResearchExecutionRail(DeepAgentRail):
     # interrupt and does not leak the internal envelope as a tool result.
     priority = 81
 
-    def __init__(self, *, model_provider, materials_context_provider=None, mcp_context_provider=None):
+    def __init__(
+        self, *, model_provider, materials_context_provider=None, mcp_context_provider=None,
+        request_route_provider=None,
+    ):
         super().__init__()
         self._model_provider = model_provider
         self._materials_context_provider = materials_context_provider
         self._mcp_context_provider = mcp_context_provider
+        self._request_route_provider = request_route_provider
         self._agent_id = "jiuwenswarm"
         self.system_prompt_builder: Any = None
 
@@ -446,20 +457,40 @@ class DeepResearchExecutionRail(DeepAgentRail):
             builder.remove_section(_BRIEF_REFRESH_SECTION)
         self.system_prompt_builder = None
 
+    def _followup_binding(
+        self, session_id: str | None,
+    ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
+        # Pooled runners can inherit the preceding request's ContextVars.
+        # When hosted by the adapter, use its current per-session snapshot.
+        if self._request_route_provider is not None:
+            route = self._request_route_provider()
+            if not session_id or route.get("session_id") != session_id:
+                return None, {}
+            followup = route.get("deepresearch_followup")
+        else:
+            request_context = get_request_context(session_id=session_id) or {}
+            followup = request_context.get("deepresearch_followup")
+            route = _get_route()
+            if route.get("request_id") != request_context.get("request_id"):
+                route = {}
+        return followup if isinstance(followup, Mapping) else None, route
+
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = getattr(getattr(ctx, "agent", None), "system_prompt_builder", None)
         if builder is not None:
             self.system_prompt_builder = builder
         builder = self.system_prompt_builder
-        if builder is None:
-            return
         # Agent instances can be reused: refresh instructions belong to one request.
-        builder.remove_section(_BRIEF_REFRESH_SECTION)
-        request_context = get_request_context(
-            session_id=extract_session_id_from_callback(ctx)
-        )
-        followup = (request_context or {}).get("deepresearch_followup")
-        if not isinstance(followup, Mapping) or followup.get("action") != "refresh_latest_brief":
+        if builder is not None:
+            builder.remove_section(_BRIEF_REFRESH_SECTION)
+        session_id = extract_session_id_from_callback(ctx)
+        followup, route = self._followup_binding(session_id)
+        if followup is None:
+            return
+        if followup.get("action") == "upgrade_latest_brief":
+            await self._prepare_upgrade_skill(ctx, session_id, route, followup)
+            return
+        if builder is None or followup.get("action") != "refresh_latest_brief":
             return
         language = getattr(builder, "language", "cn") or "cn"
         builder.add_section(PromptSection(
@@ -468,16 +499,78 @@ class DeepResearchExecutionRail(DeepAgentRail):
             priority=121,
         ))
 
+    async def _prepare_upgrade_skill(
+        self,
+        ctx: AgentCallbackContext,
+        session_id: str | None,
+        route: dict[str, Any],
+        followup: Mapping[str, Any],
+    ) -> None:
+        if (
+            not session_id or ctx.session is None or ctx.context is None
+            or ctx.has_force_finish_request or ctx.extra.get(_UPGRADE_SKILL_ATTEMPTED)
+            or ctx.inputs.react_iteration != 1
+            or route.get("session_id") != session_id or not route.get("request_id")
+            or get_session_active_skill(session_id) == "deepresearch"
+        ):
+            return
+        ctx.extra[_UPGRADE_SKILL_ATTEMPTED] = True
+        failure = _brief_upgrade_failure(
+            _get_brief_upgrade_record(route), str(followup.get("source_report_id") or "").strip(),
+        )
+        if failure:
+            code, content = failure
+            ctx.request_force_finish({"result_type": "error", "error_code": code, "output": content})
+            return
+
+        # Go through AbilityManager so permission, cancellation and skill
+        # lifecycle hooks see the same call as if the model selected skill_tool.
+        call = ToolCall(
+            id=f"deepresearch-upgrade-{uuid4().hex}", type="function", name="skill_tool",
+            arguments='{"skill_name":"deepresearch","relative_file_path":"SKILL.md"}',
+        )
+        results = await ctx.agent.ability_manager.execute(ctx=ctx, tool_call=call, session=ctx.session)
+        if ctx.has_force_finish_request:
+            return
+        result, tool_message = results[0] if results else (None, None)
+        assistant = AssistantMessage(content="", tool_calls=[call])
+        if isinstance(result, ToolInterruptException):
+            # Commit regular tool HITL state so an approval resumes this call.
+            await ctx.context.add_messages(assistant)
+            handler = ToolInterruptHandler(ctx.agent)
+            query = next(
+                (message.content for message in reversed(ctx.inputs.messages)
+                 if message.role == "user" and isinstance(message.content, str)),
+                "",
+            )
+            interruption, payloads = handler.build_interrupt_state(results, [call], assistant, 0, query)
+            interrupted = await handler.commit_interrupt(
+                interruption, ctx.context, ctx.session, InvokeInputs(query=query), payloads,
+            )
+            ctx.request_force_finish(interrupted)
+            return
+        if (
+            getattr(result, "success", None) is not True or tool_message is None
+            or get_session_active_skill(session_id) != "deepresearch"
+        ):
+            ctx.request_force_finish({
+                "result_type": "error",
+                "error_code": "brief_upgrade_skill_unavailable",
+                "output": "无法加载 DeepResearch 技能，请检查技能是否可用及当前会话的授权后重试。",
+            })
+            return
+        await ctx.context.add_messages([assistant, tool_message])
+        logger.info("[DeepResearch] restored skill for brief upgrade request_id=%s", route["request_id"])
+
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if _tool_name(ctx) != _TOOL_NAME:
             return
         tool_call_id = _tool_call_id(ctx)
         workflow_id = _workflow_id(ctx.session, tool_call_id)
         states = _load_states(ctx.session)
-        request_context = get_request_context(
-            session_id=extract_session_id_from_callback(ctx)
-        )
-        deepresearch_followup = (request_context or {}).get("deepresearch_followup")
+        session_id = extract_session_id_from_callback(ctx)
+        request_context = get_request_context(session_id=session_id)
+        deepresearch_followup, route = self._followup_binding(session_id)
         args = _tool_args(ctx)
         is_upgrade = deepresearch_followup is not None or args.get("upgrade_from_brief") is True
         if workflow_id not in states and not is_upgrade:
@@ -572,7 +665,7 @@ class DeepResearchExecutionRail(DeepAgentRail):
             return
 
         model = self._model_provider() if callable(self._model_provider) else None
-        request_id = str((request_context or {}).get("request_id") or "").strip()
+        request_id = str(route.get("request_id") or (request_context or {}).get("request_id") or "").strip()
         requested_report_type = (request_context or {}).get("requested_report_type")
         mcp_servers = self._mcp_context_provider() if callable(self._mcp_context_provider) else None
         if inspect.isawaitable(mcp_servers):

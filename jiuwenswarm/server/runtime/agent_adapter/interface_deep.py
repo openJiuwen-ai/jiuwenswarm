@@ -8432,9 +8432,12 @@ class JiuWenSwarmDeepAdapter:
     ) -> DeepResearchExecutionRail | None:
         """Build the native HITL bridge for deepresearch_execute."""
         try:
-            rail = DeepResearchExecutionRail(model_provider=lambda: self._model,
-                                             materials_context_provider=self._get_deepresearch_material_context,
-                                             mcp_context_provider=self._get_deepresearch_mcp_context)
+            rail = DeepResearchExecutionRail(
+                model_provider=lambda: self._model,
+                materials_context_provider=self._get_deepresearch_material_context,
+                mcp_context_provider=self._get_deepresearch_mcp_context,
+                request_route_provider=self._get_deepresearch_tool_context,
+            )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] DeepResearchExecutionRail create success"
             )
@@ -8994,6 +8997,7 @@ class JiuWenSwarmDeepAdapter:
                 "session_id": scope.session_id,
                 "service_id": scope.service_id,
                 "agent_id": scope.agent_id,
+                "deepresearch_followup": route.get("deepresearch_followup"),
                 "workspace_key": scope.workspace_key,
                 "todo_tool_provider": lambda: self._get_todo_modify_tool(scope.session_id),
                 "todo_owner_required": self._deepresearch_requires_todo_owner,
@@ -16833,6 +16837,7 @@ class JiuWenSwarmDeepAdapter:
         )
         self._current_request_route = {
             "materials_context": material_context,
+            "deepresearch_followup": deepresearch_followup,
             "session_id": session_id,
             "request_id": request.request_id or "",
             "channel_id": request.channel_id or "",
@@ -17685,6 +17690,7 @@ class JiuWenSwarmDeepAdapter:
         )
         self._current_request_route = {
             "materials_context": material_context,
+            "deepresearch_followup": deepresearch_followup,
             "session_id": session_id,
             "request_id": rid or "",
             "channel_id": cid or "",

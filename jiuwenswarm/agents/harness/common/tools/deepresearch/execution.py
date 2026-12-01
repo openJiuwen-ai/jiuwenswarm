@@ -1441,6 +1441,26 @@ async def _replay_interrupt_card(
     return None
 
 
+def _brief_upgrade_failure(
+    record: Mapping[str, Any] | None, source_report_id: str,
+) -> tuple[str, str] | None:
+    if (
+        record is None
+        or record.get("upgrade_available") is not True
+        or not str(record.get("original_query") or "").strip()
+    ):
+        return (
+            "brief_upgrade_unavailable",
+            "最新精简报告的升级上下文不完整或不可用，请重新生成精简报告后再发起升级。",
+        )
+    if not source_report_id or str(record.get("report_id") or "") != source_report_id:
+        return (
+            "brief_upgrade_target_changed",
+            "最新精简报告已变化，本次升级未执行；请刷新后基于最新报告重新发起。",
+        )
+    return None
+
+
 async def _run_sdk_step(
     context: DeepResearchExecutionContext,
     state: dict[str, Any],
@@ -1816,30 +1836,10 @@ async def _execute_workflow(
                 # strict：来源必须与该会话最新登记的可用记录完全一致；不一致明确
                 # 失败，不静默降级为普通 professional（承诺复用大纲就必须复用）。
                 source_report_id = str(followup.get("source_report_id") or "").strip()
-                if (
-                    upgrade_record is None
-                    or upgrade_record.get("upgrade_available") is not True
-                    or not str(upgrade_record.get("original_query") or "").strip()
-                ):
-                    return _terminal_error(
-                        context,
-                        state,
-                        error_code="brief_upgrade_unavailable",
-                        content=(
-                            "最新精简报告的升级上下文不完整或不可用，"
-                            "请重新生成精简报告后再发起升级。"
-                        ),
-                    )
-                if str(upgrade_record.get("report_id") or "") != source_report_id:
-                    return _terminal_error(
-                        context,
-                        state,
-                        error_code="brief_upgrade_target_changed",
-                        content=(
-                            "最新精简报告已变化，本次升级未执行；"
-                            "请刷新后基于最新报告重新发起。"
-                        ),
-                    )
+                failure = _brief_upgrade_failure(upgrade_record, source_report_id)
+                if failure:
+                    code, content = failure
+                    return _terminal_error(context, state, error_code=code, content=content)
             if (
                 upgrade_record is not None
                 and upgrade_record.get("upgrade_available") is True
