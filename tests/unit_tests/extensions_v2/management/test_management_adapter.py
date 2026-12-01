@@ -28,6 +28,7 @@ from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest, AgentRespons
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions_v2.management import adapter as adapter_module
 from jiuwenswarm.extensions_v2.management import catalog as catalog_module
+from jiuwenswarm.extensions_v2.management import containers as containers_module
 from jiuwenswarm.extensions_v2.management.adapter import PackageManagementAdapter
 from jiuwenswarm.extensions_v2.management.registry import ExtensionManager
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
@@ -329,20 +330,50 @@ async def test_install_returns_actual_store_path_without_extra_query(
     json.dumps(response.payload)
 
 
-def _write_bundle_member(root: Path, package_id: str, domain: str) -> None:
+def _write_bundle_member(
+    root: Path, package_id: str, domain: str, *, requires_host: str | None = None,
+) -> None:
+    root.mkdir(parents=True)
+    manifest: dict[str, object] = {
+        "package_type": "extension",
+        "schemaVersion": 1,
+        "package": {"id": package_id, "version": "1.0.0", "domain": domain},
+        "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}],
+    }
+    if requires_host is not None:
+        manifest["requires"] = {"host": requires_host}
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "extension.py").write_text(EMPTY_EXTENSION, encoding="utf-8")
+
+
+def _write_bundle(
+    root: Path,
+    bundle_id: str,
+    version: str,
+    *,
+    member_requires_host: str | None = None,
+) -> None:
+    """Write a one-member bundle root whose member is an AgentServer package."""
+
     root.mkdir(parents=True)
     (root / "manifest.json").write_text(
         json.dumps(
             {
                 "package_type": "extension",
                 "schemaVersion": 1,
-                "package": {"id": package_id, "version": "1.0.0", "domain": domain},
-                "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}],
+                "is_bundle": True,
+                "package": {"id": bundle_id, "version": version},
+                "members": [{"path": "plugins/demo.agentserver"}],
             }
         ),
         encoding="utf-8",
     )
-    (root / "extension.py").write_text(EMPTY_EXTENSION, encoding="utf-8")
+    _write_bundle_member(
+        root / "plugins" / "demo.agentserver",
+        "demo.agentserver",
+        "agentserver",
+        requires_host=member_requires_host,
+    )
 
 
 async def test_import_installs_a_package_from_a_zip(
@@ -440,6 +471,200 @@ async def test_import_installs_a_bundle_and_writes_container_records(
     assert container.status in {"active", "partial"}
     gateway = store.get_bundle_member("demo.suite", "1.0.0", "demo.gateway")
     assert gateway is not None and gateway.status in {"pending", "active"}
+
+
+async def test_install_package_ids_selects_the_requested_market_bundle_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    # The older version sorts first; a resolver that ignores the version picks it.
+    _write_bundle(examples / "bundle-1.0.0", "demo.suite", "1.0.0")
+    _write_bundle(examples / "bundle-1.1.0", "demo.suite", "1.1.0")
+    monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: examples)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    adapter = PackageManagementAdapter()
+
+    current = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_INSTALL, {"package_ids": ["demo.suite"]})
+    )
+    assert current.ok
+    assert current.payload["reports"][0]["status"] == "SUCCESS"
+
+    switched = await adapter.handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_INSTALL,
+            {"package_ids": ["demo.suite"], "version": "1.1.0"},
+        )
+    )
+
+    assert switched.ok
+    assert switched.payload["reports"][0]["status"] == "SUCCESS"
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    assert store.get_bundle("demo.suite", "1.0.0") is not None
+    assert store.get_bundle("demo.suite", "1.1.0") is not None
+    assert store.active_bundle("demo.suite").version == "1.1.0"
+    assert (manager.install_dir / "demo.suite" / "1.0.0").is_dir()
+    assert (manager.install_dir / "demo.suite" / "1.1.0").is_dir()
+
+
+async def test_install_of_a_missing_market_version_reports_package_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    _write_bundle(examples / "bundle-1.0.0", "demo.suite", "1.0.0")
+    monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: examples)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    monkeypatch.setattr(
+        adapter_module, "get_hub_system_plugin", AsyncMock(side_effect=HubNotFoundError("asset not found")),
+    )
+
+    response = await PackageManagementAdapter().handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_INSTALL,
+            {"package_ids": ["demo.suite"], "version": "0.9.0"},
+        )
+    )
+
+    assert not response.ok
+    assert response.payload["code"] == "PACKAGE_NOT_FOUND"
+    assert not (manager.install_dir / "demo.suite").exists()
+
+
+async def test_query_reports_bundle_member_identity_from_its_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    root = tmp_path / "bundle"
+    _write_bundle(root, "demo.suite", "1.0.0")
+    adapter = PackageManagementAdapter()
+
+    installed = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
+    )
+    assert installed.ok
+
+    state = await adapter.handle(_request(ReqMethod.EXTENSIONS_V2_QUERY, {}))
+
+    assert state.ok
+    members = {
+        item["package_id"]: item
+        for item in state.payload["state"]["installed_packages"]
+        if item["package_id"] != "demo.suite"
+    }
+    member = members["demo.agentserver"]
+    assert member["version"] == "1.0.0"
+    assert member["domain"] == "agentserver"
+    assert Path(member["install_path"]) == (
+        manager.install_dir / "demo.suite" / "1.0.0" / "plugins" / "demo.agentserver"
+    )
+    assert "plugins" not in members
+
+
+async def test_show_of_a_bundle_member_reports_its_installed_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    root = tmp_path / "bundle"
+    _write_bundle(root, "demo.suite", "1.0.0")
+    adapter = PackageManagementAdapter()
+    installed = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
+    )
+    assert installed.ok
+
+    response = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_SHOW, {"package_id": "demo.agentserver"})
+    )
+
+    assert response.ok
+    package = response.payload["package"]
+    assert package["kind"] == "plugin"
+    assert package["installed"] is True
+    assert package["installedVersion"] == "1.0.0"
+    assert package["active"] is True
+    assert package["enabled"] is True
+    assert package["overallStatus"] == "enabled"
+
+
+async def test_show_of_a_standalone_copy_is_not_overridden_by_a_member_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: tmp_path / "examples")
+    adapter = PackageManagementAdapter()
+    standalone = archive_package(
+        write_package(tmp_path / "standalone", package_id="demo.agentserver")
+    )
+    installed = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": [str(standalone)]})
+    )
+    assert installed.ok
+    root = tmp_path / "bundle"
+    _write_bundle(root, "demo.suite", "1.0.0")
+    imported = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
+    )
+    assert imported.ok
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    member = store.get_bundle_member("demo.suite", "1.0.0", "demo.agentserver")
+    assert member is not None and member.active is False
+
+    response = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_SHOW, {"package_id": "demo.agentserver"})
+    )
+
+    assert response.ok
+    package = response.payload["package"]
+    assert package["installed"] is True
+    assert package["active"] is True
+    assert package["installedVersion"] == "1.0.0"
+
+
+async def test_import_rejects_a_bundle_member_requiring_a_newer_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    monkeypatch.setattr(containers_module, "get_runtime_version", lambda: "0.2.10")
+    root = tmp_path / "bundle"
+    _write_bundle(root, "demo.suite", "1.0.0", member_requires_host=">=999.0.0")
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
+    )
+
+    assert not response.ok
+    assert response.payload["code"] == "EXTENSION_HOST_VERSION_TOO_LOW"
+    assert "host version does not satisfy requires.host" in response.payload["error"]
+    assert "demo.agentserver" in response.payload["error"]
+    assert not (manager.install_dir / "demo.suite").exists()
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    assert store.get_bundle("demo.suite") is None
+
+
+async def test_import_accepts_a_bundle_member_requiring_the_current_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    monkeypatch.setattr(containers_module, "get_runtime_version", lambda: "0.2.10")
+    root = tmp_path / "bundle"
+    _write_bundle(root, "demo.suite", "1.0.0", member_requires_host=">=0.2.0")
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
+    )
+
+    assert response.ok
+    assert response.payload["reports"][0]["status"] == "SUCCESS"
+    assert (manager.install_dir / "demo.suite" / "1.0.0").is_dir()
 
 
 async def test_import_requires_one_absolute_zip_path(
@@ -810,17 +1035,23 @@ async def test_query_projects_the_shared_report_to_agentserver_domain(
     assert list(response.payload["state"]["published"]) == ["agent.pkg"]
 
 
-def test_installed_package_domain_ignores_unreadable_manifest(
+def test_installed_package_entry_falls_back_to_path_for_an_unreadable_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root = tmp_path / "broken-package"
+    root = tmp_path / "broken-package" / "1.0.0"
+    root.mkdir(parents=True)
 
     def unreadable_manifest(_root: Path) -> dict[str, object]:
         raise UnicodeError("manifest cannot be decoded")
 
     monkeypatch.setattr(adapter_module, "read_manifest_document", unreadable_manifest)
 
-    assert adapter_module._installed_package_domain(root) is None
+    assert adapter_module._installed_package_entry(root) == {
+        "package_id": "broken-package",
+        "version": "1.0.0",
+        "domain": None,
+        "install_path": str(root),
+    }
 
 
 def test_catalog_uses_active_version_for_enabled_state(tmp_path: Path) -> None:
