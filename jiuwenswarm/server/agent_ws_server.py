@@ -11716,7 +11716,8 @@ class AgentWebSocketServer:
                     channel_id=request.channel_id,
                     ok=False,
                     payload={"type": "connect_failed", "name": name,
-                             "error": str(result.get("error", "")), "code": "MCP_AUTH_FAILED"},
+                             "error": str(result.get("error", "")),
+                             "code": result.get("code") or "MCP_AUTH_FAILED"},
                 )
             else:
                 resp = AgentResponse(
@@ -11985,7 +11986,11 @@ class AgentWebSocketServer:
         self, name: str, *, max_attempts: int = 200, delay: float = 1.0
     ) -> dict[str, Any]:
         """Poll locally stored OAuth credentials until the loopback callback lands."""
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.oauth_flow import load_oauth_credentials
         from jiuwenswarm.server.runtime.mcp.registry import (
             complete_host_oauth_auth,
@@ -12010,11 +12015,15 @@ class AgentWebSocketServer:
                     logger.warning(
                         "[mcp] host OAuth probe failed for '%s': %s", name, probe_reason,
                     )
+                    failure = classify_probe_failure(probe_reason)
                     try:
                         from jiuwenswarm.server.runtime.mcp.registry import (
                             rollback_failed_connect,
                         )
-                        rollback_failed_connect(name)
+                        rollback_failed_connect(
+                            name,
+                            wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+                        )
                     except Exception as rollback_exc:  # noqa: BLE001
                         logger.warning(
                             "[mcp] rollback failed host-OAuth probe '%s': %s",
@@ -12023,7 +12032,8 @@ class AgentWebSocketServer:
                     return {
                         "type": "auth_failed",
                         "name": name,
-                        "error": f"MCP '{name}' rejected the authorization token",
+                        "error": failure["error"],
+                        "code": failure["code"],
                     }
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import (
