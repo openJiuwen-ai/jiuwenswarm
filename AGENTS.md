@@ -49,6 +49,20 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 检视人、合并人分派及飞书通知由根目录的 `CODEREVIEWER`、`COMMITTER`、`USER.json` 配置，格式与约束见 `.claude/rules/ownership-files.md`。
 
+## 国际化
+
+强制范围内的终端用户可见文案须 zh+en，与实现同变更集交付。两套栈是前后端分工，不是二选一：
+
+- **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
+- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`，并传入解析后的 `language=`（或该调用点既有约定）；企业入口用 `resolve_preferred_language()`，开源与其它入口按现有调用链解析。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
+
+本仓当前强制范围是 Web UI、AgentServer catalog 与插件双语字段。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+
+不强制走双语栈：品牌 / 产品专有名、协议与哨兵字面量、面向模型的 prompt / tool description、内部日志与诊断串、测试夹具、非展示常量。
+
+验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`。
+
 ## 运行时数据位置
 
 排查某个 session 的行为（轨迹、工具调用、团队状态）时直接到这些位置取数，不要在源码或家目录里反复搜索。

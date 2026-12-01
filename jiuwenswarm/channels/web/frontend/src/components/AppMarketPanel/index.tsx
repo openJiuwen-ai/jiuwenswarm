@@ -342,7 +342,9 @@ export function AppMarketPanel({
   const [windowHintVisible, setWindowHintVisible] = useState(() => {
     try { return localStorage.getItem(hintKey) !== '1'; } catch { return true; }
   });
-  const [activeTab, setActiveTab] = useState<Tab>('all');
+  // Entry opens on the plaza, matching skills and plugins; installed apps stay
+  // one click away under My Apps.
+  const [activeTab, setActiveTab] = useState<Tab>('market');
   // Shared between both tabs: My Apps filters the local list, the plaza sends
   // the trimmed keyword to Hub as `query`.
   const [search, setSearch] = useState('');
