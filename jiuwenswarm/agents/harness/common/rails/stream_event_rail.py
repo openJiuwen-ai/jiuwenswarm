@@ -34,7 +34,7 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails._multimodal import should_enable_read_image_multimodal
-from openjiuwen.harness.tools import TodoListTool
+from openjiuwen.harness.tools import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
 from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
 
@@ -83,7 +83,7 @@ from jiuwenswarm.common.utils import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
 from jiuwenswarm.server.wire_truncate import _json_wire_size
 
-_TODO_TOOL_NAMES = frozenset(["todo_create", "todo_get", "todo_list", "todo_modify"])
+_TODO_TOOL_NAMES = frozenset(["todo_write"])
 _TERMINAL_PROJECTION_STATE_ATTRIBUTE = "_jiuwenswarm_terminal_projection_v1"
 # Text fields of a tool_result event are cut to this many characters.
 _TOOL_RESULT_TEXT_LIMIT = 60000
@@ -186,7 +186,7 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
-def _infer_tool_result_error(value: Any) -> bool | None:
+def _infer_tool_result_error(value: Any, *, allow_error_only: bool = True) -> bool | None:
     if isinstance(value, dict):
         if "success" in value:
             if _boolish_false(value.get("success")):
@@ -198,6 +198,10 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         status = value.get("status")
         if isinstance(status, str) and status.strip().lower() in {"error", "failed", "failure"}:
             return True
+        if (isinstance(status, str) and status.strip()) or value.get("pending") is True:
+            # Preserve existing explicit/nested verdicts, but do not infer a new
+            # failure from legacy error-only business data under an explicit state.
+            allow_error_only = False
         for key in ("exit_code", "exitCode", "returncode", "return_code"):
             exit_failed = _nonzero_exit(value.get(key))
             if exit_failed is not None:
@@ -209,17 +213,23 @@ def _infer_tool_result_error(value: Any) -> bool | None:
             return True
         if _boolish_true(value.get("ok")):
             return False
+        # Legacy rail rejections and memory adapters return an error-only envelope.
+        # Do not treat an error field beside arbitrary business data as a verdict.
+        if allow_error_only and set(value) == {"error"}:
+            error = value.get("error")
+            if isinstance(error, str) and error.strip():
+                return True
         for key in ("data", "raw_output", "rawOutput", "result"):
             nested = value.get(key)
             if isinstance(nested, (dict, list)):
-                nested_error = _infer_tool_result_error(nested)
+                nested_error = _infer_tool_result_error(nested, allow_error_only=allow_error_only)
                 if nested_error is not None:
                     return nested_error
         return None
 
     if isinstance(value, list):
         for item in value:
-            item_error = _infer_tool_result_error(item)
+            item_error = _infer_tool_result_error(item, allow_error_only=allow_error_only)
             if item_error:
                 return True
         return None
@@ -233,7 +243,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         except Exception:
             parsed = None
         if isinstance(parsed, (dict, list)):
-            parsed_error = _infer_tool_result_error(parsed)
+            parsed_error = _infer_tool_result_error(parsed, allow_error_only=allow_error_only)
             if parsed_error is not None:
                 return parsed_error
         if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
@@ -368,7 +378,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._conversation_ids: dict[str, str] = {}
         self._main_sessions: dict[str, Session] = {}
         # Shared across sessions (same workspace → same tool instance)
-        self._main_todo_tool: Optional[TodoListTool] = None
+        self._main_todo_tool: Optional[TodoWriteTool] = None
         # Track in-flight tool calls for cancellation status emission
         self._inflight_tool_calls: dict[tuple[str, str], dict[str, Any]] = {}
         # Store cancelled tool info for interrupt response (per-session to avoid
@@ -1401,7 +1411,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         conv_id = self._conversation_ids.get(sid, "")
         if not conv_id:
             return
-        if tool_name in _TODO_TOOL_NAMES:
+        if tool_name == "todo_write":
             # Emit the main-agent todo snapshot after every todo tool call.  The
             # todo tool itself is loaded from the main workspace below, so this
             # stays authoritative even when a resumed/supplement turn uses a
@@ -1681,7 +1691,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """Load the main agent's todo list and push a todo.updated event to the frontend."""
         todo_tool = self._get_todo_tool()
         if todo_tool is None:
-            logger.debug("[StreamEventRail] TodoListTool not available")
+            logger.debug("[StreamEventRail] TodoWriteTool not available")
             return
 
         try:
@@ -1705,8 +1715,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         except Exception:
             logger.debug("todo.updated emit failed", exc_info=True)
 
-    def _get_todo_tool(self) -> TodoListTool | None:
-        """Build and cache a TodoListTool from the main agent's deep_config workspace.
+    def _get_todo_tool(self) -> TodoWriteTool | None:
+        """Build and cache a TodoWriteTool from the main agent's deep_config workspace.
 
         Avoids Runner.resource_mgr: subagents register their own tools there and
         overwrite the main agent's entry, causing load_todos to read from the wrong
@@ -1725,16 +1735,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             language = getattr(deep_config, "language", None) or getattr(
                 getattr(da, "system_prompt_builder", None), "language", "cn"
             ) or "cn"
-            self._main_todo_tool = TodoListTool(
-                operation=deep_config.sys_operation,
+            self._main_todo_tool = TodoWriteTool(
                 workspace=workspace_path,
                 language=language,
                 agent_id=da.card.id,
+                operation=getattr(deep_config, "sys_operation", None),
             )
             return self._main_todo_tool
         except Exception as exc:
             logger.debug(
-                "[StreamEventRail] Failed to create TodoListTool: %s", exc
+                "[StreamEventRail] Failed to create TodoWriteTool: %s", exc
             )
             return None
 

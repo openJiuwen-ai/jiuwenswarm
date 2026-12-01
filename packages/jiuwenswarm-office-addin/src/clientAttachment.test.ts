@@ -477,7 +477,7 @@ describe('ClientAttachment', () => {
     expect(gateway.sent('chat.send').map(send => [send.session_id, (send.answers as JsonObject[])
       .map(answer => answer.request_id)])).toEqual([['s2', ['call_2']]]);
 
-    attachment.cancelToolCalls();
+    attachment.cancelToolCalls(S2);
     gateway.answer('client.attach', attached({ pending: [toolRequest()] }));
     await attachment.attach(S1);
     await settle();
@@ -531,7 +531,7 @@ describe('ClientAttachment', () => {
     await attachment.start(S1);
     gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1' }));
     await settle();
-    attachment.cancelToolCalls();
+    attachment.cancelToolCalls(S1);
     finish({ ok: true, result: {} });
     gateway.emit('chat.processing_status', { session_id: 's1', is_processing: false });
     await settle();

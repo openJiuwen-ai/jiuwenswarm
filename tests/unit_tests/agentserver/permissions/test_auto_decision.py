@@ -97,7 +97,7 @@ def test_readonly_fast_path_requires_binding_and_closed_args(tmp_path, name, arg
 @pytest.mark.parametrize(
     ("tool_name", "tool_args"),
     [
-        ("todo_get", {"id": "todo-1"}),
+        ("todo_write", {"todos": [{"id": "todo-1", "content": "Verify", "status": "pending"}]}),
         ("session_list", {}),
         ("session_read", {"target_session_id": "target-1", "limit": 10}),
         ("session_message_list", {"target_session_id": "target-1"}),
@@ -285,3 +285,8 @@ def test_browser_unsafe_url_is_hard_blocked(tmp_path: Path) -> None:
     decision = deterministic_domain_route(facts, original_user_intent=None)
     assert decision is not None and decision.is_hard_block
     assert decision.reason == "network_metadata_host"
+
+
+@pytest.mark.parametrize("name", ["todo_create", "todo_list", "todo_get", "todo_modify"])
+def test_retired_todo_names_do_not_receive_terminal_authorization(tmp_path, name):
+    assert terminal_internal_route(_facts(name, {}, tmp_path)) is None

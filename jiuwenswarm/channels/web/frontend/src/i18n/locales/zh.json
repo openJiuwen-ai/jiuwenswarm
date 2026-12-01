@@ -2669,7 +2669,7 @@
       "configured": "已配置模型",
       "free": "限时免费模型",
       "getFreeModels": "获取限时免费模型",
-      "addModel": "添加自定义模型/模型组",
+      "addModel": "添加自定义模型",
       "errors": {
         "CONVERSATION_BUSY": "会话正在运行，请结束当前操作后切换模型",
         "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
@@ -2886,6 +2886,7 @@
       "compactBusy": "压缩已在进行中，请稍候。",
       "compactNoop": "上下文已是最优，无需压缩。",
       "compactDone": "✓ 上下文已压缩：{{after}}K / {{before}}K tokens（节省 {{rate}}%）",
+      "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",
@@ -5003,6 +5004,8 @@
     "confirm": {
       "deleteTitle": "删除专家「{{name}}」？",
       "deleteMessage": "确定要删除专家「{{name}}」吗？此操作不可恢复。",
+      "uninstallTitle": "卸载专家「{{name}}」？",
+      "uninstallMessage": "确定要卸载专家「{{name}}」吗？卸载后可重新安装。",
       "uninstallGroupTitle": "卸载专家团「{{name}}」？",
       "uninstallGroupMessage": "确定要卸载专家团「{{name}}」吗？"
     },
@@ -6425,7 +6428,13 @@
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
       "uninstallVersion": "仅卸载 v{{version}}",
-      "uninstallAll": "全部卸载"
+      "uninstallAll": "全部卸载",
+      "uninstallFallbackTitle": "卸载后继续生效的版本",
+      "uninstallFallbackMessage": "v{{version}} 是当前生效版本。卸载后可以启用其他已安装版本继续生效，或只卸载、不启用任何版本。",
+      "uninstallFallbackSelect": "继续生效的版本",
+      "uninstallFallbackEnable": "卸载并启用 v{{version}}",
+      "uninstallFallbackNone": "仅卸载",
+      "statusNotEffective": "未生效"
     },
     "common": {
       "back": "返回",

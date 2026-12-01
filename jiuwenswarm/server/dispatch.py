@@ -318,6 +318,9 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.MEMORY_PORTAL_OPEN: handle_gateway_adapter,
     ReqMethod.LOCALE_GET_CONF: handle_gateway_adapter,
     ReqMethod.LOCALE_SET_CONF: handle_gateway_adapter,
+    # 企业版模型下拉持久化：pod_rest_map 有路由时 HANDLERS 必须有项，
+    # 否则 Gateway→Pod HTTP 会 HTTP_METHOD_NOT_HANDLED（前端表现为「请求失败」）。
+    ReqMethod.SESSION_SELECTION_SET: handle_gateway_adapter,
     # 会话元数据和置顶都在 AgentServer 的 SessionAdapter。
     ReqMethod.SESSION_GET_METADATA: handle_gateway_adapter,
     ReqMethod.SESSION_PIN: handle_gateway_adapter,

@@ -1,12 +1,13 @@
 """Vision tools for a persistent colleague.
 
 The published colleague does not carry DeepAgent's vision tools. They are
-attached to the same Invocation that builds Bash, and they only read image
-files inside the office or a WeLink incoming cache.
+attached to the same Invocation that builds Bash. They read host-authorized
+inbound media and current session output images.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -23,8 +24,31 @@ _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 _TRUE = {"1", "true", "yes", "on"}
 
 
-def vision_config_from_env() -> VisionModelConfig | None:
-    """Read the dedicated vision slot. A chat API key is not reused."""
+def resolve_vision_config() -> VisionModelConfig | None:
+    """Resolve the unified saved vision slot; support env-only legacy workspaces."""
+    from jiuwenswarm.common.config import config_write_lock
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.utils import get_config_file
+
+    path = get_config_file()
+    try:
+        with config_write_lock(config_path=path):
+            _, state = MultimodalStore.load_catalogue_locked(path)
+    except MultimodalError as exc:
+        if exc.code != "MM_NOT_CONFIGURED":
+            raise
+    else:
+        binding = state['tools']['vision']
+        if not binding['enabled']:
+            return None
+        selected = next((m for m in state['models'] if m['model_id'] == binding['model_id']), None)
+        if selected is None:
+            return None
+        connection = selected['connection']
+        config = VisionModelConfig(api_key=connection.get('api_key', ''), base_url=connection.get('api_base', ''),
+                                   model=connection.get('model_name', ''), max_retries=1)
+        return config if is_vision_model_config_complete(config) else None
     if os.getenv("VISION_ENABLED", "").strip().lower() not in _TRUE:
         return None
     api_key = os.getenv("VISION_API_KEY", "").strip()
@@ -45,19 +69,21 @@ def vision_config_from_env() -> VisionModelConfig | None:
 
 def vision_guidance() -> str:
     """Tell this Invocation how to look at a saved group image."""
-    if vision_config_from_env() is None:
+    if resolve_vision_config() is None:
         return ""
     return (
         "## 图片\n\n"
-        "群里发来的图片保存在办公空间的 incoming/ 目录。"
+        "图片引用或工作空间相对路径由本次任务提供，不要猜测路径。"
         "要看画面，调用 visual_question_answering："
-        "image_path_or_url 填消息中的工作空间相对路径，question 填用户的问题。"
+        "image_path_or_url 填本次任务给出的图片编号或工作空间相对路径，question 填用户的问题。"
     )
 
 
-def office_vision_tools(office: Path, *, language: str = "cn", agent_id: str | None = None) -> list[Tool]:
+def office_vision_tools(
+    office: Path, *, language: str = "cn", agent_id: str | None = None, image_scope=None
+) -> list[Tool]:
     """Build path-checked vision tools, or nothing when the vision slot is off."""
-    config = vision_config_from_env()
+    config = resolve_vision_config()
     if config is None:
         return []
     try:
@@ -65,7 +91,7 @@ def office_vision_tools(office: Path, *, language: str = "cn", agent_id: str | N
     except Exception:
         logger.info("[JiuwenMate] vision tools were not attached")
         return []
-    return [_OfficeImageTool(tool, office) for tool in built]
+    return [_OfficeImageTool(tool, office, image_scope=image_scope) for tool in built]
 
 
 def resolve_office_image(office: Path, raw: str, *, media_root: Path | None = None) -> str:
@@ -100,7 +126,7 @@ def resolve_office_image(office: Path, raw: str, *, media_root: Path | None = No
 class _OfficeImageTool(Tool):
     """Forward a vision tool after turning a workspace path into a local file."""
 
-    def __init__(self, base: Tool, office: Path) -> None:
+    def __init__(self, base: Tool, office: Path, *, image_scope=None) -> None:
         card = base.card.model_copy(deep=True)
         if card.name == "visual_question_answering":
             card.description = (
@@ -116,11 +142,31 @@ class _OfficeImageTool(Tool):
         super().__init__(card)
         self._base = base
         self._office = office
+        self._image_scope = image_scope
+        if image_scope is not None:
+            self.card.description = (
+                "理解当前执行已授权的图片。image_path_or_url 使用消息给出的 media:image:N（或 feishu-image:N）编号，"
+                "或当前会话 output/ 中生成的截图路径。禁止其他会话文件或任意 URL。question 填用户的问题。"
+                if card.name == "visual_question_answering" else
+                "提取当前执行图片文字，使用 media:image:N 编号或当前会话 output/ 截图路径。"
+            )
 
     async def invoke(self, inputs: dict[str, Any] | None, **kwargs: Any):
         data = dict(inputs or {})
         raw = data.get("image_path_or_url")
-        if isinstance(raw, str):
+        if self._image_scope is not None:
+            data["image_path_or_url"] = await self._image_scope.resolve(raw)
+            if self.card.name == "visual_question_answering":
+                data.setdefault("include_ocr", False)
+            timeout = float(os.getenv("VISION_REQUEST_TIMEOUT_SECONDS", "60"))
+            if timeout <= 0:
+                raise ValueError("VISION_REQUEST_TIMEOUT_SECONDS 必须大于 0")
+            try:
+                async with asyncio.timeout(timeout):
+                    return await self._base.invoke(data, **kwargs)
+            except TimeoutError as exc:
+                raise ValueError("视觉服务响应超时，请稍后重试。") from exc
+        elif isinstance(raw, str):
             data["image_path_or_url"] = resolve_office_image(self._office, raw)
         return await self._base.invoke(data, **kwargs)
 
