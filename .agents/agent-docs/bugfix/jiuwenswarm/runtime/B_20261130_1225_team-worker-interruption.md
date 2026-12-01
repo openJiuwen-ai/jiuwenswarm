@@ -9,6 +9,12 @@ modules:
   - jiuwenswarm/server
   - jiuwenswarm/channels/web/frontend
 files:
+  - jiuwenswarm/channels/web/frontend/src/components/teamArea/shared.tsx
+  - jiuwenswarm/channels/web/frontend/src/components/teamArea/ProcessListCard.tsx
+  - jiuwenswarm/channels/web/frontend/src/components/teamArea/MemberTaskList.tsx
+  - jiuwenswarm/channels/web/frontend/tests/fixtures/memberTaskInterruptionExports.ts
+  - jiuwenswarm/channels/web/frontend/tests/memberTaskInterruption.test.mjs
+  - jiuwenswarm/channels/web/frontend/package.json
   - jiuwenswarm/runtime/request.py
   - jiuwenswarm/server/handlers/team.py
   - jiuwenswarm/server/agent_ws_server.py
@@ -109,3 +115,20 @@ Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC �
 每个分支又在同一会话完成两次原生 Team 请求，每次回复后空闲 10 秒并刷新，仍无运行图标。故障注入首段使用显式标记的受控业务，原生 Team 请求使用本地确定性 OpenAI 兼容模型，未调用远程模型。只读 SQLite 确认旧 write 仍为 in_progress、done 仍为 completed，历史中有持久化中断冻结事件。测试服务、模型进程和监听已独立清理，未发现本轮所属残留。
 
 最终证据位于 `D:/work_space/.codex-temp/issue6795-roster-fix-20261201/` 的 verification-results.json、cleanup-and-data.json、provenance.json、浏览器结果与截图。首轮成员顺序断言、旧按钮定位及 release 目录探测的测试装配记录保留，未算作最终通过；最终 develop 场景使用全新隔离数据，仅强杀一个已核实身份的 Worker。本轮证据覆盖上述冻结版本和场景，不代替原 wheel、其他操作系统或远程模型长稳验收。
+
+
+## 2026-12-01 展开成员详情的冻结展示补全
+
+用户要求查看“团队 → 成员 → 成员执行的任务”视图后，实际完整页面复验发现此前仅覆盖概览的结论不包含该展开视图：成员名册已显示空闲，但过程记录和底部任务栏仍按历史 in_progress 绘制两个运行图标。该遗漏在上一轮已推送版本中存在；首轮失败截图与记录保留，不能将概览停转升级为所有界面均已验收。
+
+根因是 buildTaskMap 丢失当前任务的 progress_frozen，ProcessListCard、MemberTaskList 的 StatusIcon 仅消费历史状态。修复按 task_id 把当前任务冻结标记透传到成员任务与过程展示，冻结的运行任务使用现有静态暂停语义；不改写历史状态、任务归属或完成计数。真正恢复的任务仍显示运行图标，其他任务不继承冻结。未选择把历史进行中改为完成/取消，也未使用全局隐藏动画来掩盖状态。
+
+新增 5 项真实组件渲染与派生状态回归，覆盖仅在事件中存在归属的旧任务、底部及展开任务列表、内容更新与新任务隔离、真实恢复和终态图标。两个未补修合并候选均为 3 failed / 2 passed，补修后均为 5 passed；首次测试 SVG 装配的 resolveDir 缺失已修正，未把装配错误当作故障复现。测试接入既有 test:team-task-progress。
+
+develop 本轮前端 266 passed / 5 failed，5 项均与相同冻结目标的独立未合入基线同名同断言；后端快照、中断及暂停持久化回归 68 passed，生产构建通过。完整 App 的 Worker 从 25976 替换为 29968；展开成员详情、名册回放、刷新、连续两次原生 Team 请求及每次空闲 10 秒后刷新均无运行图标，底部任务栏仍可见，旧任务仍为 in_progress、冻结且归属 writer，done 仍为 completed。
+
+0.2.10 本轮前端 246 passed / 5 failed，5 项均与相同冻结目标的独立未合入基线同名同断言；后端快照、中断及暂停持久化回归 47 passed，生产构建通过。完整 App 的 Worker 从 15052 替换为 6588；展开成员详情、名册回放、刷新、连续两次原生 Team 请求及每次空闲 10 秒后刷新均无运行图标，底部任务栏仍可见，旧任务仍为 in_progress、冻结且归属 writer，done 仍为 completed。
+
+最终完整服务使用全新隔离数据，通过实际 Core create_task(pending) / claim_task API 建立持久化任务归属。此前预览夹具只发出带归属的事件而未持久化归属，及依赖显示名大小写、develop 专属 testid 的定位失败均单独保留；未计作最终通过。首段业务受控，后续原生 Team 使用本地确定性模型；截图展示测试数据，不是原生产会话复刻。前端源码以外未改后端逻辑或依赖，前轮更大范围后端证据保留其原范围，本轮没有重跑整组。
+
+本轮详细结果、冻结目标、候选文件指纹、实际界面截图、只读 SQLite/历史核对、服务清理及远端状态位于 D:/work_space/.codex-temp/issue6795-team-detail-preview-20261201/。证据不覆盖原 wheel、其他平台或远程模型长稳。
