@@ -172,3 +172,9 @@ PYTHONPATH 首位，锁定 SDK 源码路径位于其后；消费者组设置 PYT
 
 修复原检视意见 1、5、6，保护发送后的交付记账、缺失契约视图的收尾，以及普通 reason 的错误归一化。
 范围及候选验证见 [B_20](../bugfix/B_20_delivery-and-finalization-error-boundaries.md)。原意见 2、7 暂不修改。
+
+## 完成否决及批次参数前置（2026-12-02）
+
+复用兼容入口标记 skill_complete 否决，在准备契约前校验批次纯入口参数，保持既有授权及恢复逻辑。
+范围及新旧 core 验证见 [B_21](../bugfix/B_21_completion-veto-and-batch-prevalidation.md)。
+多契约管理、逐工具恢复性能及末尾标准阶段完成机制暂不修改。

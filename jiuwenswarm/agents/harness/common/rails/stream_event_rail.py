@@ -472,7 +472,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
 
 # skill_turbo 专用 ContextVar 的绑定/复位收口（8 个 token 单一进出）。
 # 详细机制与条件语义见 context_binding 模块；新增通道在该模块加一行即可。
-from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
+from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped, was_skipped
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import (  # noqa: E402
     bind_skill_turbo_context,
     reset_skill_turbo_context,
@@ -1730,7 +1730,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 if progress:
                     from openjiuwen.harness.tools.base_tool import ToolOutput
                     message = '[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False)
-                    ctx.extra['_skip_tool'] = True
+                    mark_skipped(ctx)
                     ctx.inputs.tool_result = ToolOutput(success=False, error=message)
                     ctx.inputs.tool_msg = ToolMessage(
                         content=message, tool_call_id=str(getattr(ctx.inputs.tool_call, 'id', '') or ''))

@@ -64,6 +64,8 @@ Turbo 成功阶段与真实发送回执分别记录；未确认发送、发送�
 根任务和整表最后的非阶段执行项收口检查剩余工作、产物文件版本及所需发送确认；skill_complete 调用同一判定函数。
 拒绝返回 TASK_INCOMPLETE 与 remaining_work，不写 todo；后续执行交给现有 Agent 与 hold/drop/nudge，不新增调度或重试机制。
 被拒绝的 skill_complete 不清激活技能、不回收授权或技能使用关联。
+skill_complete 的拒绝通过 skip_tool_compat.mark_skipped 标记，读取通过 was_skipped；
+core 支持按调用级标记时不写共享 extra，旧 core 经同一兼容入口回落到 legacy 标记。
 暂停、失败、预算结束可以报告真实未完成状态，不能被改写为成功。
 
 ## 范围拒绝后的接续

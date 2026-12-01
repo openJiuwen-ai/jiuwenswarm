@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-01 |
+| 最近一次修订日期 | 2026-12-02 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -52,6 +52,10 @@ PPT 声明 prep→outline→generate→export；outline 条件为 outline_review
 批内忽略fresh_start，初始query定位任务后由宿主todo/session身份复用；新交付物仍须先成功创建新外层todo。
 
 ## 静态校验与副作用门槛
+
+run_batch_stream 先检查 auto_batch 类型、入口组合、params 对象类型及显式工作区合法性，
+未通过时返回既有错误码，不调用 prepare_contract，不触发契约模型解析或契约写入。
+纯参数检查通过后才准备契约；依赖阶段声明的 schema、顺序及前提检查继续由 build_batch_plan 负责。
 
 build_batch_plan只读当前声明、源码和可取得台账；不open任务、不创建业务目录、不执行root或planner。
 批次入口先核验显式工作区，缺失或非法时返回 blocked/workspace_missing，不从内部默认目录补齐。

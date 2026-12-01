@@ -269,6 +269,7 @@ async def test_delivery_survives_independent_tool_calls_and_session_reload(
     path.write_bytes(b'real file, mocked transport')
     sid = queued_flash.session.get_session_id()
     sender.clear_sent_files_for_session(sid)
+    completed = Mock()
 
     @tool(name='confirmed_send')
     async def confirmed_send():
@@ -278,6 +279,7 @@ async def test_delivery_survives_independent_tool_calls_and_session_reload(
     @tool(name='skill_complete')
     async def skill_complete(skill_name: str):
         """用于观察宿主完成门是否放行。"""
+        completed()
         return ToolOutput(success=True)
 
     for value in (confirmed_send, skill_complete):
@@ -285,6 +287,7 @@ async def test_delivery_survives_independent_tool_calls_and_session_reload(
     before = queued_flash.todo_path.read_bytes()
     result, msg = await queued_flash.invoke('skill_complete', {'skill_name': 'demo-craft'})
     assert result.success is False and 'TASK_INCOMPLETE' in msg.content
+    completed.assert_not_called()
     result, msg = await queued_flash.invoke('todo_modify', {
         'action': 'update', 'todos': [{'id': 'root', 'status': 'completed'}]})
     assert 'TASK_INCOMPLETE' in msg.content
@@ -307,6 +310,7 @@ async def test_delivery_survives_independent_tool_calls_and_session_reload(
         assert 'TASK_INCOMPLETE' not in msg.content, result
         result, msg = await queued_flash.invoke('skill_complete', {'skill_name': 'demo-craft'})
         assert result.success is True, msg
+        completed.assert_called_once()
         assert len((await contract.restore_turn(loaded)).receipts) == 1
     finally:
         sender.clear_sent_files_for_session(sid)
