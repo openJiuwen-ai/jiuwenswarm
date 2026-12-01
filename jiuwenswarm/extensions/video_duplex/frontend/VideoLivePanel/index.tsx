@@ -98,6 +98,7 @@ export interface VideoLivePanelHandle {
 
 interface VideoLivePanelProps {
   headless?: boolean;
+  prepareConversation?: (text?: string) => Promise<string | undefined>;
   onConversationItem?: (role: 'user' | 'assistant', text: string, presentation?: 'tool_result') => void;
   onAssistantStream?: (update: { streamId: string; content: string; final: boolean }) => void;
   onRuntimeState?: (state: 'idle' | 'starting' | 'active') => void;
@@ -132,7 +133,7 @@ function isScreenCaptureUnsupported(error: unknown): boolean {
 }
 
 export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelProps>(function VideoLivePanel(
-  { headless = false, onConversationItem, onAssistantStream, onRuntimeState, onError, onCoreAgentProgress, onScreenSharingChange },
+  { headless = false, prepareConversation, onConversationItem, onAssistantStream, onRuntimeState, onError, onCoreAgentProgress, onScreenSharingChange },
   ref,
 ) {
   const { t } = useTranslation();
@@ -242,6 +243,16 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     }
   };
 
+  const prepareConversationInput = async (text?: string) => {
+    if (!prepareConversation) return;
+    const generation = mediaGenerationRef.current;
+    const scope = await prepareConversation(text);
+    if (generation !== mediaGenerationRef.current) throw new Error('全双工已关闭，本次输入未提交。');
+    if (!scope) throw new Error('尚未收到有效用户输入，未提交工具调用。');
+    conversationSearchSessionRef.current = scope;
+    searchSessionRef.current = scope;
+  };
+
   const appendChat = (role: ChatContextItem['role'], text: string, presentation?: 'tool_result') => {
     const normalized = text.trim();
     if (!normalized) return;
@@ -319,6 +330,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         }
       },
       appendChat,
+      prepareConversation: prepareConversationInput,
       commitAssistantAnswer: (text: string, toolJobId?: string) => {
         commitAssistantAnswer(text, toolJobId);
       },
@@ -346,9 +358,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
   const coreReceiptTokenRef = useRef('');
 
-  const handleFinalRealtimeUserText = (text: string) => {
+  const handleFinalRealtimeUserText = async (text: string) => {
     const transcript = text.trim();
     if (!isUsefulTranscript(transcript)) return;
+    await prepareConversationInput(transcript);
     const turnId = crypto.randomUUID();
     latestUserInstructionRef.current = { text: transcript, turnId };
     appendChat('user', transcript);
@@ -561,10 +574,13 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       acceptCompletedSearch(payload);
     });
     void subscribe('start').catch((error) => {
-      if (!stopped) setError(error instanceof Error ? error.message : String(error));
+      if (!stopped) setError(describeDuplexError(
+        `Core 结果订阅启动失败：${duplexErrorDetail(error, { method: 'video.core.subscribe', action: 'start' })}`, 'receipt',
+      ));
     });
     const timer = window.setInterval(() => {
-      void subscribe('renew').catch((error) => console.warn('Core receipt subscription renewal failed:', error));
+      void subscribe('renew').catch((error) => console.warn('Core receipt subscription renewal failed:',
+        duplexErrorDetail(error, { method: 'video.core.subscribe', action: 'renew' })));
     }, 20_000);
     return () => {
       stopped = true;
@@ -745,7 +761,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       releaseSource();
       setSource(null);
       setSourceName('');
-      setError(cameraError instanceof Error ? cameraError.message : '无法打开摄像头');
+      setError(`无法打开摄像头：${duplexErrorDetail(cameraError, { stage: 'camera_capture' })}`);
       return false;
     }
   };
@@ -1014,7 +1030,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
             onUserText: (text, final) => {
               if (final) {
                 reportRealtimeEvent('task_trace_user_transcript', { text });
-                handleFinalRealtimeUserText(text);
+                void handleFinalRealtimeUserText(text).catch((error) => {
+                  if (mediaGeneration === mediaGenerationRef.current)
+                    setError(`全双工对话创建失败：${duplexErrorDetail(error)}`);
+                });
               } else {
                 const partialTranscript = text.trim();
                 if (isUsefulTranscript(partialTranscript)) {
@@ -1085,36 +1104,41 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
             onFunctionCall: (call) => {
               if (mediaGeneration !== mediaGenerationRef.current) return;
               mediaToolCallIdsRef.current.add(call.callId);
-              const searchSessionId = searchSessionRef.current;
+              let searchSessionId = '';
               const latestInstruction = {text: call.originalInstruction || call.task, turnId: call.inputId || ''};
               const originalInstruction = latestInstruction.text.trim();
               const toolArguments = JSON.parse(call.arguments) as { job_id?: string };
-              reportRealtimeEvent('qwen_tool_call_forwarding', {
-                name: call.name,
-                call_id: call.callId,
-                job_id: toolArguments.job_id,
-                search_session_id: searchSessionId,
-                question: originalInstruction,
-                task: call.task,
-                turn_id: latestInstruction.turnId,
-              });
-              const operation = searchSessionId.startsWith('task-duplex:')
-                && (call.name === 'jiuwen_form_answer' || call.name === 'jiuwen_task_answer')
-                ? answerDuplexQuestion(searchSessionId.replace(/^task-duplex:/, ''), call.name, toolArguments)
-                    .then((tool_result) => ({ tool_result }))
-                : webRequest<AgentAction & { call_id?: string; tool_result?: unknown }>(
-                'video.qwen.tool',
-                {
+              const operation = (async () => {
+                await prepareConversationInput();
+                if (mediaGeneration !== mediaGenerationRef.current) throw new Error('全双工连接已更换。');
+                searchSessionId = searchSessionRef.current;
+                reportRealtimeEvent('qwen_tool_call_forwarding', {
                   name: call.name,
                   call_id: call.callId,
-                  arguments: call.arguments,
-                  question: originalInstruction,
-                  turn_id: latestInstruction.turnId,
+                  job_id: toolArguments.job_id,
                   search_session_id: searchSessionId,
-                  frame_data_url: framesRef.current.at(-1)?.data_url || '',
-                },
-                { timeoutMs: 0 },
-              );
+                  question: originalInstruction,
+                  task: call.task,
+                  turn_id: latestInstruction.turnId,
+                });
+                return searchSessionId.startsWith('task-duplex:')
+                  && (call.name === 'jiuwen_form_answer' || call.name === 'jiuwen_task_answer')
+                  ? answerDuplexQuestion(searchSessionId.replace(/^task-duplex:/, ''), call.name, toolArguments)
+                      .then((tool_result) => ({ tool_result }))
+                  : webRequest<AgentAction & { call_id?: string; tool_result?: unknown }>(
+                  'video.qwen.tool',
+                  {
+                    name: call.name,
+                    call_id: call.callId,
+                    arguments: call.arguments,
+                    question: originalInstruction,
+                    turn_id: latestInstruction.turnId,
+                    search_session_id: searchSessionId,
+                    frame_data_url: framesRef.current.at(-1)?.data_url || '',
+                  },
+                  { timeoutMs: 0 },
+                );
+              })();
               void operation.then(async (action: AgentAction & { tool_result?: unknown }) => {
                   const answerIntent = (action.tool_result as { interaction_answer?: Record<string, unknown> } | undefined)?.interaction_answer;
                   if (answerIntent && searchSessionId.startsWith('task-duplex:')) {
@@ -1159,7 +1183,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   });
                   // Missing form fields are recoverable through the model's follow-up question.
                   if (call.name !== 'jiuwen_form_answer' || message !== 'Answer every observed question exactly once') {
-                    setError(describeDuplexError(duplexErrorDetail(`工具调用失败：${message}`, { stage: 'tool_receipt', name: call.name, call_id: call.callId }), 'task'));
+                    setError(describeDuplexError(duplexErrorDetail(toolError, { stage: 'tool_receipt', operation: '工具调用', name: call.name, call_id: call.callId }), 'task'));
                   }
                   session.enqueueOperationResult(call.callId, { state: 'rejected', error: message });
                 });
@@ -1193,7 +1217,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         searchJobsRef.current.clear();
         const message = duplexErrorDetail(realtimeError, { stage: startupStage });
         reportRealtimeEvent('realtime_start_failed', { message, error_type: realtimeError instanceof Error ? realtimeError.name : 'UnknownError' });
-        setError(`全双工启动失败：${message}`);
+        setError(describeDuplexError(`全双工启动失败：${message}`, 'startup'));
       }
     })();
     startingRealtimeRef.current = start;
@@ -1390,6 +1414,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       return;
     }
     try {
+      await prepareConversationInput(text);
       const turnId = crypto.randomUUID();
       latestUserInstructionRef.current = { text, turnId };
       reportRealtimeEvent('qwen_user_instruction_captured', {

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.harness_protocol import (
     DeliveryMode,
@@ -567,9 +568,33 @@ async def test_external_equipment_admission_rejects_plugins() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider_name", "runtime_config", "api_provider", "auto_fallback"),
+    [
+        ("codex", {}, "OpenAI", True),
+        ("codex", {"model": {"model": "builtin"}}, "OpenAI", True),
+        ("codex", {"model": {"provider": "custom", "api_base": "https://custom.test"}}, "OpenAI", False),
+        ("codex", {"fallback_model": {"model": "explicit"}}, "OpenAI", False),
+        ("codex", {"fallback_model": None}, "OpenAI", False),
+        ("codex", {}, "Anthropic", False),
+        ("codex", {}, "intelli_router", False),
+        ("codex", {}, None, False),
+        ("claudecode", {}, "OpenAI", False),
+        ("claudecode", {}, "Anthropic", True),
+        ("claudecode", {"model": {"model": "sonnet"}}, "Anthropic", True),
+        ("claudecode", {"model": {"api_base": "https://custom.test"}}, "Anthropic", False),
+        ("claudecode", {"fallback_model": {"model": "explicit"}}, "Anthropic", False),
+        ("claudecode", {"fallback_model": None}, "Anthropic", False),
+        ("claudecode", {}, None, False),
+    ],
+)
 async def test_start_external_harness_uses_manifest_factory_and_session_context(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    provider_name: str,
+    runtime_config: dict[str, Any],
+    api_provider: str | None,
+    auto_fallback: bool,
 ) -> None:
     harness = SimpleNamespace()
     io = SimpleNamespace(start=AsyncMock())
@@ -595,16 +620,34 @@ async def test_start_external_harness_uses_manifest_factory_and_session_context(
     result = await external_harness_helpers.start_external_harness(
         session_id="external-session",
         agent_template_name="codex-expert",
-        provider_name="codex",
-        runtime={"config": {"model": "test-model"}},
+        provider_name=provider_name,
+        runtime={"config": runtime_config},
         package_path=tmp_path / "codex-expert",
         language="zh",
         cwd=tmp_path / "workspace",
         env={"TEST_TOKEN": "secret"},
+        fallback_model=SimpleNamespace(
+            model_client_config=ModelClientConfig(
+                client_provider=api_provider, api_base="https://swarm.test/v1", api_key="swarm-key",
+            ),
+            model_config=ModelRequestConfig(model="swarm-model"),
+        ) if api_provider is not None else None,
     )
 
     assert result is io
-    assert captured["create"]["provider"] == "codex"
+    assert captured["create"]["provider"] == provider_name
+    config = captured["create"]["config"]
+    assert config.get("model") == runtime_config.get("model")
+    if auto_fallback:
+        expected = {
+            "model": "swarm-model",
+            "api_base": "https://swarm.test/v1", "api_key": "swarm-key",
+        }
+        if provider_name == "codex":
+            expected["provider"] = "jiuwen"
+        assert config["fallback_model"] == expected
+    else:
+        assert config.get("fallback_model") == runtime_config.get("fallback_model")
     assert captured["context"]["host_session_id"] == "external-session"
     assert captured["context"]["resume_policy"] is ResumePolicy.NEW
     io.start.assert_awaited_once()
@@ -741,8 +784,12 @@ def _finished_external_io() -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model_available", [False, True])
+@pytest.mark.parametrize("provider_name", ["codex", "claudecode"])
 async def test_external_session_reuses_started_harness(
     monkeypatch: pytest.MonkeyPatch,
+    model_available: bool,
+    provider_name: str,
 ) -> None:
     output_batches = [
         [
@@ -789,18 +836,25 @@ async def test_external_session_reuses_started_harness(
         "start_external_harness",
         start,
     )
+
+    def selected_model(request: AgentRequest):
+        if not model_available:
+            raise RuntimeError("No swarm model configured")
+        return request.params["selected_model"]
+
     adapter = SimpleNamespace(
         _external_harness=None,
         _external_harness_binding={
             "kind": "external_harness",
             "agent_template_name": "codex-expert",
-            "provider_name": "codex",
+            "provider_name": provider_name,
             "runtime": {"config": {}},
             "package_path": "codex-expert",
         },
         _parent_session_id="reuse-session",
         _project_dir="",
         _resolve_runtime_language=lambda: "zh",
+        _resolve_model_for_request=selected_model,
     )
 
     payloads: list[dict[str, Any] | None] = []
@@ -810,7 +864,7 @@ async def test_external_session_reuses_started_harness(
             channel_id="web",
             session_id="reuse-session",
             req_method=ReqMethod.CHAT_SEND,
-            params={"query": f"question-{index}"},
+            params={"query": f"question-{index}", "selected_model": "selected-swarm-model"},
         )
         payloads.extend(
             [
@@ -828,6 +882,7 @@ async def test_external_session_reuses_started_harness(
         {"event_type": "chat.final", "content": "answer-2"},
     ]
     start.assert_awaited_once()
+    assert start.await_args.kwargs["fallback_model"] == ("selected-swarm-model" if model_available else None)
     assert io.send.await_count == 2
 
 

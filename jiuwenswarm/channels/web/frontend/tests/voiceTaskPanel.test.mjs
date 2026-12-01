@@ -440,3 +440,38 @@ test('standalone reconnect recovers a missed terminal event without polling', as
   await act(async () => listeners.get('connection-state')('ready'));
   assert.equal(requests.filter(r => r.method === 'video.search.status').length, 1);
 });
+
+test('the first valid transcript binds the conversation before forwarding its tool call', async () => {
+  let release;
+  let binding;
+  const inputs = [];
+  const messages = [];
+  await act(async () => {
+    panel.current.stop();
+    root.render(createElement(VideoLivePanel, { ref: panel, headless: true,
+      prepareConversation: (text) => {
+        if (text) {
+          inputs.push(text);
+          binding = new Promise(resolve => { release = resolve; });
+        }
+        return binding;
+      },
+      onConversationItem: (...args) => messages.push(args),
+    }));
+  });
+  await act(async () => panel.current.startScreenDuplex(undefined, false));
+  assert.deepEqual(inputs, []);
+  await act(async () => session.callbacks.onUserText(' ... ', true));
+  assert.deepEqual(inputs, []);
+  await act(async () => {
+    session.callbacks.onUserText('查询杭州天气', true);
+    session.callbacks.onFunctionCall({ name: 'jiuwen_delegate', callId: 'first-input',
+      arguments: JSON.stringify({ task: '查询杭州天气' }), originalInstruction: '查询杭州天气' });
+  });
+  assert.equal(requests.filter(({ method }) => method === 'video.qwen.tool').length, 0);
+  await act(async () => release('task-duplex:first-conversation'));
+  assert.deepEqual(inputs, ['查询杭州天气']);
+  assert.deepEqual(messages, [['user', '查询杭州天气', undefined]]);
+  assert.equal(requests.findLast(({ method }) => method === 'video.qwen.tool').args.search_session_id,
+    'task-duplex:first-conversation');
+});

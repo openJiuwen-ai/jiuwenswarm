@@ -72,9 +72,9 @@ class VoiceTaskServerAdapter(GatewayAdapter):
 
     async def handle(self, request):
         if request.req_method == ReqMethod.VIDEO_CONVERSATION_APPEND:
-            from jiuwenswarm.server.handlers.video_conversation import append_video_conversation
+            from jiuwenswarm.server.handlers.video_conversation import append_video_conversation_request
 
-            payload = await asyncio.to_thread(append_video_conversation, request)
+            payload = await append_video_conversation_request(request)
         elif request.req_method == ReqMethod.VOICE_TASK_CHECKPOINT_ACK:
             payload = {"accepted": resolve_checkpoint_ack(request)}
         elif request.req_method == ReqMethod.VOICE_TASK_PENDING_INTERRUPT:

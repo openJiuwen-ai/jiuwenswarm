@@ -177,56 +177,8 @@ def _normalize_swarmflow(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     return policy or None
 
 
-async def fetch_expert_package_swarmflow(
-    template_ids: list[str],
-) -> dict[str, Any] | None:
-    """按入参引用顺序读取首个非空且已规范化的 swarmflow 策略。
-
-    ``swarmflow`` 是 expert_package_template 上的 JSON 列（企业最小接入设计
-    方案 §4.2）：键为 allowed / default_enabled / max_workflows / agents_per_run /
-    max_agents_total / swarmflow_budget。入参顺序即优先级（与
-    ``fetch_templates_by_slot`` 的顺序契约一致）：agent_template.template_ref 的
-    expert_package 引用列表次序体现优先级，结果不依赖存储层返回顺序。
-    无命中行或均为空时返回 None（运行时沿用引擎默认）。
-    """
-    import json
-
-    refs: list[str] = []
-    for raw in template_ids:
-        tid = str(raw or "").strip()
-        if tid and tid not in refs:
-            refs.append(tid)
-    if not refs:
-        return None
-    rows = await list_records(
-        "expert_package_template",
-        filters={"enabled": True, "template_id": refs},
-    )
-    by_id = {
-        str(row.get("template_id") or "").strip(): row
-        for row in rows
-        if str(row.get("template_id") or "").strip()
-    }
-    for ref in refs:
-        row = by_id.get(ref)
-        if row is None:
-            continue
-        raw = row.get("swarmflow")
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-        if isinstance(raw, dict) and raw:
-            normalized = _normalize_swarmflow(raw)
-            if normalized is not None:
-                return normalized
-    return None
-
-
 __all__ = (
     "fetch_advanced_config",
-    "fetch_expert_package_swarmflow",
     "fetch_template_by_slot",
     "fetch_templates_by_slot",
     "list_records",

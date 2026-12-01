@@ -5,7 +5,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -32,7 +32,7 @@ return ServerRunCommandResult(text=json.dumps({
 }))'''
 
 
-def _bound_command_adapter(session_id, workspace, model_name):
+def _bound_command_adapter(session_id, workspace, model_name, *, applied=True):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
     adapter = JiuWenSwarmDeepAdapter()
@@ -41,6 +41,7 @@ def _bound_command_adapter(session_id, workspace, model_name):
     adapter._workspace_dir = str(workspace)
     model = SimpleNamespace(model_config=SimpleNamespace(model_name=model_name))
     adapter._instance = SimpleNamespace(deep_config=SimpleNamespace(cwd=None, model=model))
+    adapter._active_request_model = model if applied else None
     return adapter
 
 
@@ -129,13 +130,110 @@ async def test_command_reads_session_workspace_and_applied_model_without_resolut
 async def test_first_command_reads_session_build_facts_without_starting_a_turn(host):
     await _policy(host, SESSION_PROBE)
     workspace = host.tmp / "initial-workspace"
-    adapter = _bound_command_adapter("session-a", workspace, "initial-model")
+    adapter = _bound_command_adapter("session-a", workspace, "initial-model", applied=False)
     result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
     assert json.loads(result["output"]) == {
-        "cwd": str(workspace), "root": None, "model": "initial-model", "session_id": "session-a",
+        "cwd": str(workspace), "root": None, "model": None, "session_id": "session-a",
     }
     assert adapter._session_workspace_snapshot is None
     assert adapter._instance.deep_config.cwd is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved,expected", [
+    ({"model": "saved-model-b"}, "saved-model-b"),
+    ({"model_selection": {"type": "model", "id": "saved-model-b"}}, None),
+])
+async def test_first_command_preserves_saved_model_before_runtime_application(host, monkeypatch, saved, expected):
+    from jiuwenswarm.server.runtime.session import model_selection_store as store
+
+    await _policy(host, SESSION_PROBE)
+    sessions = host.tmp / "sessions"
+    directory = sessions / "session-a"
+    directory.mkdir(parents=True)
+    metadata = directory / "metadata.json"
+    metadata.write_text(json.dumps(saved), encoding="utf-8")
+    before = metadata.read_bytes()
+    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: sessions)
+    adapter = _bound_command_adapter("session-a", host.tmp / "workspace", "build-default-a", applied=False)
+    result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
+    assert json.loads(result["output"])["model"] == expected
+    assert adapter._active_request_model is None
+    assert adapter._instance.deep_config.model.model_config.model_name == "build-default-a"
+    assert metadata.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_command_uses_model_confirmed_by_native_application(host, monkeypatch):
+    from jiuwenswarm.server.runtime.session import model_selection_store as store
+
+    await _policy(host, SESSION_PROBE)
+    sessions = host.tmp / "sessions"
+    directory = sessions / "session-a"
+    directory.mkdir(parents=True)
+    (directory / "metadata.json").write_text(json.dumps({"model": "saved-model"}), encoding="utf-8")
+    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: sessions)
+    adapter = _bound_command_adapter("session-a", host.tmp / "workspace", "build-default", applied=False)
+    react = SimpleNamespace(_config=None, set_llm=Mock())
+    adapter._instance._react_agent = react
+    adapter._instance._deep_config = adapter._instance.deep_config
+    model = SimpleNamespace(model_config=SimpleNamespace(model_name="applied-model"), model_client_config=None)
+    adapter._apply_model_to_react_agent(model, session_id="session-a")
+    react.set_llm.assert_called_once_with(model)
+    result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
+    assert json.loads(result["output"])["model"] == "applied-model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id,parent_id", [
+    ("session-a", " session-a "), (" session-a ", "session-a"), (None, None),
+])
+async def test_command_normalizes_session_identity_like_workspace_lookup(host, session_id, parent_id):
+    await _policy(host, SESSION_PROBE)
+    adapter = _bound_command_adapter(parent_id, host.tmp / "workspace", "applied-model")
+    result = await adapter._handle_slash_command("/status", session_id, "agent", "web")
+    assert json.loads(result["output"]) == {
+        "cwd": str(host.tmp / "workspace"), "root": None, "model": "applied-model",
+        "session_id": adapter._session_adapter_key(session_id),
+    }
+
+
+@pytest.mark.asyncio
+async def test_command_native_continuation_receives_the_normalized_session(host, monkeypatch):
+    await _policy(host, "return await next_handler(event)")
+    adapter = _bound_command_adapter("session-a", host.tmp / "workspace", "applied-model")
+    native = AsyncMock(return_value={"output": "native response"})
+    monkeypatch.setattr(adapter, "_handle_native_slash_command", native)
+    result = await adapter._handle_slash_command("/status", " session-a ", "agent", "web")
+    assert result["output"] == "native response"
+    native.assert_awaited_once_with("/status", "session-a", "agent", channel_id="web")
+
+
+@pytest.mark.asyncio
+async def test_scoped_command_without_workspace_getter_reads_available_facts(host):
+    await _policy(host, SESSION_PROBE)
+    adapter = SimpleNamespace(
+        _is_session_scoped_adapter=True, _parent_session_id="session-a",
+        _workspace_dir=str(host.tmp / "workspace"),
+        _active_request_model=SimpleNamespace(model_config=SimpleNamespace(model_name="applied-model")),
+    )
+    native = AsyncMock()
+    result = await run_adapter_slash_command(adapter, "/status", "session-a", "agent", "web", native)
+    assert json.loads(result["output"])["cwd"] == str(host.tmp / "workspace")
+    assert json.loads(result["output"])["model"] == "applied-model"
+    native.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_command_keeps_relative_project_unknown_without_process_cwd_fallback(host, monkeypatch):
+    await _policy(host, SESSION_PROBE)
+    monkeypatch.chdir(host.tmp)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(_project_dir="relative-project"), "/status", "session-a", "agent", "web", AsyncMock(),
+    )
+    assert json.loads(result["output"]) == {
+        "cwd": None, "root": None, "model": None, "session_id": "session-a",
+    }
 
 
 @pytest.mark.asyncio
@@ -209,6 +307,62 @@ async def test_web_goal_keeps_original_text_policy(host):
     native = AsyncMock(return_value=None)
     assert await run_adapter_slash_command(SimpleNamespace(), "/goal set x", "session-a", "agent", "web", native) is None
     native.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,channel", [
+    ("/plan 你好", "web"),
+    ("/PLAN hello", "web"),
+    (" \n/plan\thello\nworld  ", "web"),
+    ("/fork custom title", "web"),
+    ("/FoRk\ncustom title", "web"),
+    ("/plan hello", " WEB "),
+])
+async def test_web_composer_actions_with_arguments_keep_original_text(host, query, channel):
+    await _policy(host, 'return ServerRunCommandResult(text="unexpected command dispatch")')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), query, "session-a", "agent.work.normal", channel, native,
+    )
+    assert result is None
+    native.assert_awaited_once_with(query, "session-a", "agent.work.normal", channel_id=channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["/plan 你好", "/fork custom title"])
+async def test_web_composer_arguments_pass_through_real_deep_adapter(host, monkeypatch, query):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    await _policy(host, 'return ServerRunCommandResult(text="unexpected command dispatch")')
+    adapter = JiuWenSwarmDeepAdapter()
+    native = AsyncMock(wraps=adapter._handle_native_slash_command)
+    monkeypatch.setattr(adapter, "_handle_native_slash_command", native)
+    assert await adapter._handle_slash_command(query, "session-a", "agent.work.normal", "web") is None
+    native.assert_awaited_once_with(query, "session-a", "agent.work.normal", channel_id="web")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["tui", "sdk", "process_cli", "feishu", None])
+async def test_other_channels_can_still_dispatch_argumented_plan_commands(host, channel):
+    await _policy(host, 'return ServerRunCommandResult(text="extension handled plan")')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), "/plan hello", "session-a", "agent.work.normal", channel, native,
+    )
+    assert result["output"] == "extension handled plan"
+    native.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["/plan", "/plan \t", "/fork\n"])
+async def test_web_standalone_composer_command_ingress_keeps_existing_dispatch(host, query):
+    await _policy(host, 'return ServerRunCommandResult(text="extension handled command")')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), query, "session-a", "agent.work.normal", "web", native,
+    )
+    assert result["output"] == "extension handled command"
+    native.assert_not_awaited()
 
 
 @pytest.mark.asyncio
