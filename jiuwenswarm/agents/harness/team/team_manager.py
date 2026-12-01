@@ -2353,6 +2353,7 @@ class TeamManager:
         # (enterprise model templates included). Falling back to raw
         # config.yaml leaves ${MODEL_PROVIDER} empty on AgentServer, and
         # Team model validation then rejects the blank provider.
+        request_config = config_base
         if config_base is None:
             config_base = get_config()
         # Plain positional form: same contract as the other readers in this
@@ -2395,7 +2396,7 @@ class TeamManager:
             channel_id=channel_id,
             request_metadata=request_metadata,
             agent_group_name=agent_group_name,
-            config_base=config_base,
+            config_base=request_config,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))

@@ -572,6 +572,7 @@ def enrich_team_spec_for_swarm(
         agent_group_name: Optional AgentGroup package selected for this Team.
         agent_group_package: Optional preloaded package for this AgentGroup.
         config_base: Request-resolved configuration, including enterprise policy.
+            None retains the legacy local YAML/state MCP source.
     """
     from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 
@@ -695,7 +696,10 @@ def enrich_team_spec_for_swarm(
         config,
         server_id_scope=f"team:{spec.team_name}",
         resolve_credentials=True,
-        use_config_snapshot=resolve_config_source() == ConfigSource.ENTERPRISE,
+        use_config_snapshot=(
+            config_base is not None
+            and resolve_config_source() == ConfigSource.ENTERPRISE
+        ),
     )
     disable_code_todo_reminder = (
         spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)
