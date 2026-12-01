@@ -5832,9 +5832,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
         // A swarmflow human reply whose team runtime is already gone (stopped,
-        // switched, restarted, or the run finished) has no turn to resume; the
-        // server answers with the raw "not_active" code. Drop the dead card
-        // and keep the internal code out of the conversation.
+        // switched, restarted, or the run finished) fails with a receipt-shaped
+        // chat.error: ok:false plus the raw "not_active" code. The submit ack
+        // may already have consumed the card, so clear whatever is left and
+        // keep the internal code out of the conversation.
         if (isStaleSwarmflowHumanReply(payload)) {
           const chatState = useChatStore.getState();
           const pendingQuestions = chatState.getRuntime(sessionId)?.pendingQuestions ?? [];

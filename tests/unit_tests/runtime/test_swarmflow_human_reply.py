@@ -286,11 +286,12 @@ async def test_swarmflow_answer_history_masks_credential_answers(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_swarmflow_answer_history_keeps_answers_without_a_question_record(
+async def test_swarmflow_answer_history_masks_answers_without_a_question_record(
     monkeypatch,
 ) -> None:
-    """An unknown question keeps the answer verbatim instead of dropping it."""
+    """An unrecoverable question masks the typed answer instead of keeping it."""
     from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.agent_adapter.sensitive_answers import _MASK
 
     history_io = AsyncMock(side_effect=["", None])
     monkeypatch.setattr(interface, "_run_history_io", history_io)
@@ -300,7 +301,30 @@ async def test_swarmflow_answer_history_keeps_answers_without_a_question_record(
     )
 
     answers = history_io.await_args_list[1].kwargs["extra"]["answers"]
-    assert answers == [{"question": "", "selected_options": [], "custom_input": "继续"}]
+    assert answers == [{"question": "", "selected_options": [], "custom_input": _MASK}]
+
+
+@pytest.mark.asyncio
+async def test_history_write_failure_keeps_the_reply_receipt(monkeypatch) -> None:
+    """A failed history write neither fails the reply nor hides the receipt."""
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    async def failing_persist(request, session_id, response):
+        raise RuntimeError("history io down")
+
+    monkeypatch.setattr(interface, "_persist_swarmflow_answer_history", failing_persist)
+
+    async def handle(request):
+        return _reply_response()
+
+    facade = interface.JiuWenSwarm.__new__(interface.JiuWenSwarm)
+    facade._ensure_adapter = lambda mode: SimpleNamespace(handle_swarmflow_reply=handle)
+    facade._session_manager = SimpleNamespace(get_session_id=lambda session_id: session_id)
+
+    response = await facade._process_message(_reply_request(), schedule_session=False)
+
+    assert response.ok is True
+    assert response.payload["interaction_id"] == INTERACTION_ID
 
 
 def test_swarmflow_question_text_reads_the_latest_question_record(monkeypatch) -> None:

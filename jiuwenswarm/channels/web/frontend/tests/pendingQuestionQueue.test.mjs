@@ -228,10 +228,14 @@ test('a re-delivered question replaces the stored interrupt id', () => {
   assert.equal(queue[0].interruptId, 'b');
 });
 
-test('not_active is recognised as the stale swarmflow human reply code', () => {
-  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active' }), true);
-  assert.equal(isStaleSwarmflowHumanReply({ error: 'gate_closed' }), false);
-  assert.equal(isStaleSwarmflowHumanReply({ error: 'Team is initializing, please try again later' }), false);
+test('not_active is recognised only on the reply receipt carrying ok:false', () => {
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', ok: false }), true);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active' }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', ok: true }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', success: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'gate_closed', ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'Team is initializing, please try again later', ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 404, ok: false }), false);
   assert.equal(isStaleSwarmflowHumanReply({}), false);
 });
 
