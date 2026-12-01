@@ -1587,6 +1587,62 @@ def _resolve_user_turn(
 # 历史渲染过滤锚点：advisory 文本进历史时按此标记剔除（渲染层/摘要层各自过滤）。
 _ADVISORY_MARK = ("[swarmflow-advisory]", "[/swarmflow-advisory]")
 
+# advisory 是直接拼进用户正文的，必须跟随回合语言；标记本身不翻译（历史过滤靠它）。
+_ADVISORY_TEXT = {
+    "zh": {
+        "header": "当前有 {count} 个 swarmflow 工作流处于已暂停状态：",
+        "script": "脚本",
+        "executor": "最近执行者",
+        "resume_ticket": '  恢复调用: swarmflow(resume_id="{run_id}", action="resume")',
+        "resume_launch": (
+            '  恢复调用: swarmflow(resume_id="{run_id}", script_path="{script_path}")'
+        ),
+        "stop": '  停止调用: swarmflow(resume_id="{run_id}", action="stop")',
+        "rules": [
+            "处理规则：",
+            "1. 用户本条消息已明确要求恢复或停止某个（或全部）工作流时，直接执行对应调用，不要询问；"
+            "「继续」这类泛泛表述不算明确要求，走第 2 步。",
+            "2. 未明确时，先调用 ask_user 单题：「已暂停的工作流如何处理？」"
+            "选项「全部恢复 / 全部停止 / 暂不处理」。「暂不处理」保持暂停，不要自行恢复。",
+            "3. 恢复时逐个 run 按最近执行者决定谁来执行：",
+            "   - 最近执行者是当前在线的团队成员：你不要自己调用 swarmflow——用 send_message 把该 run 的"
+            " run_id 和恢复调用发给该成员（如：你执行的工作流已暂停，请你自己调用"
+            ' swarmflow(resume_id="...") 恢复），由它自己恢复。过程叙述与完成结果会注入实际执行恢复的一方，'
+            "转交后由该成员自己收到结果并汇报。",
+            "   - 最近执行者是你自己，或该成员已不在团队：直接执行该 run 的恢复调用；"
+            "完成后结果注入你的对话，由你向用户汇报。",
+            "4. 停止时，直接执行对应 run 的停止调用。",
+        ],
+    },
+    "en": {
+        "header": "{count} swarmflow workflow(s) are paused:",
+        "script": "script",
+        "executor": "last executor",
+        "resume_ticket": '  resume: swarmflow(resume_id="{run_id}", action="resume")',
+        "resume_launch": (
+            '  resume: swarmflow(resume_id="{run_id}", script_path="{script_path}")'
+        ),
+        "stop": '  stop: swarmflow(resume_id="{run_id}", action="stop")',
+        "rules": [
+            "Handling rules:",
+            "1. If this message already names which workflow(s) to resume or stop, execute those calls "
+            'directly without asking. A vague "continue" is NOT an explicit request — go to step 2.',
+            "2. Otherwise call ask_user with a single question: "
+            '"How should the paused workflows be handled?" with options '
+            '"Resume all / Stop all / Not now". "Not now" keeps them paused; never resume on your own.',
+            "3. When resuming, decide the executor per run from its last executor:",
+            "   - Last executor is an online team member: do NOT call swarmflow yourself. Use send_message "
+            "to send that member the run_id and the resume call, e.g. tell them their workflow is paused "
+            'and they should resume it with swarmflow(resume_id="..."). Narration and completion are '
+            "injected into whoever actually resumes it, so after the handoff the member receives the "
+            "result and reports it.",
+            "   - Last executor is you, or that member has left the team: execute the run's resume call "
+            "directly; the result is injected into your conversation and you report it to the user.",
+            "4. To stop, execute the run's stop call directly.",
+        ],
+    },
+}
+
 
 def _should_inject_swarmflow_advisory(
     swarmflow_config: dict[str, Any], query: Any, runs: dict[str, WorkflowRunState],
@@ -1650,18 +1706,20 @@ def _inject_swarmflow_context(
     ]
     if not eligible or not isinstance(turn.text, str):
         return turn
+    # 这是直接拼进用户正文的说明，必须跟随回合语言；标记保持原样供历史过滤。
+    text = _ADVISORY_TEXT["en" if turn.language == "en" else "zh"]
     lines = [
         _ADVISORY_MARK[0],
-        f"当前有 {len(eligible)} 个 swarmflow 工作流处于已暂停状态：",
+        text["header"].format(count=len(eligible)),
     ]
     for r in eligible:
         script = r.script_path or r.script or ""
         # The run says who last hosted it so the leader knows whose work it is
         # about to resume; runs without team context stay unannotated,
         # mirroring the frontend badge contract (no badge without executor).
-        head = f"- run_id: {r.id}  脚本: {script}"
+        head = f"- run_id: {r.id}  {text['script']}: {script}"
         if r.executor:
-            head += f"  最近执行者: {r.executor}"
+            head += f"  {text['executor']}: {r.executor}"
         lines.append(head)
         # Two resume planes, keyed on the ticket — not on the request shape:
         # a team pause pops the handler so the next chat.send looks like a
@@ -1672,14 +1730,16 @@ def _inject_swarmflow_context(
         # Handing the leader the wrong one makes it bypass the ticket and start
         # a brand-new run instead of resuming.
         if controller.is_paused(r.id):
-            lines.append(f'  恢复调用: swarmflow(resume_id="{r.id}", action="resume")')
+            lines.append(text["resume_ticket"].format(run_id=r.id))
         elif r.script_path:
             lines.append(
-                f'  恢复调用: swarmflow(resume_id="{r.id}", script_path="{r.script_path}")'
+                text["resume_launch"].format(
+                    run_id=r.id, script_path=r.script_path
+                )
             )
         # stop works on both planes: the tool announces stopped itself when the
         # controller no longer holds the ticket (cold start), no journal seal.
-        lines.append(f'  停止调用: swarmflow(resume_id="{r.id}", action="stop")')
+        lines.append(text["stop"].format(run_id=r.id))
     # The tree-view buttons are greyed while the team sleeps, so the leader is
     # the only control path: popup first (only a request that already names
     # the action skips it — a bare「继续」does not), then the run's executor
@@ -1687,21 +1747,7 @@ def _inject_swarmflow_context(
     # narration and the completion, so handing the resume back to an online
     # executor keeps the run's results with that member instead of the
     # leader collecting and relaying them.
-    lines.extend([
-        "处理规则：",
-        "1. 用户本条消息已明确要求恢复或停止某个（或全部）工作流时，直接执行对应调用，不要询问；"
-        "「继续」这类泛泛表述不算明确要求，走第 2 步。",
-        "2. 未明确时，先调用 ask_user 单题：「已暂停的工作流如何处理？」"
-        "选项「全部恢复 / 全部停止 / 暂不处理」。「暂不处理」保持暂停，不要自行恢复。",
-        "3. 恢复时逐个 run 按最近执行者决定谁来执行：",
-        "   - 最近执行者是当前在线的团队成员：你不要自己调用 swarmflow——用 send_message 把该 run 的"
-        " run_id 和恢复调用发给该成员（如：你执行的工作流已暂停，请你自己调用"
-        ' swarmflow(resume_id="...") 恢复），由它自己恢复。过程叙述与完成结果会注入实际执行恢复的一方，'
-        "转交后由该成员自己收到结果并汇报。",
-        "   - 最近执行者是你自己，或该成员已不在团队：直接执行该 run 的恢复调用；"
-        "完成后结果注入你的对话，由你向用户汇报。",
-        "4. 停止时，直接执行对应 run 的停止调用。",
-    ])
+    lines.extend(text["rules"])
     lines.append(_ADVISORY_MARK[1])
     return turn.with_text("\n".join(lines) + "\n\n" + turn.text)
 
