@@ -1497,27 +1497,36 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 
 
 def _resolve_request_language(request: Any) -> str:
-    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+    """会话回合语言：显式 ``preferred_response_language`` > query 检测 > memo/偏好链。
+
+    界面语言（``ui_language``）只控制 Web 界面本身，不再参与会话语言决策
+    （需求：会话跟随请求 query 的语言）。``resolve_preferred_language()``
+    读取本请求绑定的 memo —— adapter 入口已按 query 检测写入。
+    """
+    from jiuwenswarm.common.i18n import (
+        detect_query_language,
+        try_normalize_preferred_language,
+    )
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
     )
 
-    metadata = getattr(request, "metadata", None)
     params = getattr(request, "params", None)
-    sources = []
     if isinstance(params, dict):
-        sources.append(params)
-    if isinstance(metadata, dict):
-        sources.append(metadata)
-
-    # UI language only — never treat preferred_response_language=match as UI.
-    for source in sources:
-        for key in ("ui_language", "language", "preferred_language"):
-            value = source.get(key)
-            if value:
-                mapped = try_normalize_preferred_language(value)
-                if mapped is not None:
-                    return mapped
+        explicit = try_normalize_preferred_language(
+            params.get("preferred_response_language")
+        )
+        if explicit is not None:
+            return explicit
+        content = (
+            params.get("content")
+            or params.get("query")
+            or params.get("message")
+            or ""
+        )
+        detected = detect_query_language(content)
+        if detected is not None:
+            return detected
     return resolve_preferred_language()
 
 
@@ -1564,7 +1573,9 @@ def _resolve_user_turn(
     """
     turn = inputs.get(TEAM_USER_TURN_KEY)
     if isinstance(turn, UserTurn):
-        return turn
+        # 团队路径与单 agent 必须用同一回合语言：adapter 预构造的 turn 带的是
+        # 入口解析值，这里按调用方重算结果覆盖，避免 lead-in 仍停在 UI 语言。
+        return turn.with_language(language) if language else turn
     return UserTurn(
         text=inputs.get("query", ""),
         channel=_resolve_channel_id(channel_id),

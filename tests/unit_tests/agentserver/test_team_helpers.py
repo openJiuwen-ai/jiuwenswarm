@@ -10794,3 +10794,55 @@ async def test_public_group_ready_skips_enterprise_occupancy_and_quota_reconcili
     detach.assert_called_once_with(leader)
     occupancy.assert_not_called()
     actor.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# _resolve_request_language：会话语言跟随 query（界面语言只控制界面）
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_request_language_follows_query_over_ui_language():
+    """ui_language 不再参与会话语言决策：中文 query → zh，即使 ui_language=en。"""
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={"ui_language": "en", "content": "请立即执行演示。"},
+        metadata={},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_english_query_over_zh_metadata():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={"content": "Please run the demo now."},
+        metadata={"preferred_language": "zh"},
+    )
+    assert team_helpers._resolve_request_language(request) == "en"
+
+
+def test_resolve_request_language_explicit_response_language_wins():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={
+            "content": "hello",
+            "preferred_response_language": "zh",
+        },
+        metadata={},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(params={"content": "911"}, metadata={})
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    assert team_helpers._resolve_request_language(request) == "en"

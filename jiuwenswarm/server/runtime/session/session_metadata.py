@@ -1592,6 +1592,7 @@ def update_session_metadata(
     conversation_type: str | None = None,
     organization_owner_stopped: bool | None = None,
     is_paused: bool | None = None,
+    session_language: str | None = None,
 ) -> None:
     """更新会话元数据(异步写入,不阻塞调用方)
 
@@ -1793,6 +1794,8 @@ def update_session_metadata(
             )
         if is_paused is not None:
             metadata["is_paused"] = bool(is_paused)
+        if session_language is not None:
+            metadata["session_language"] = session_language
 
         # 更新最后消息时间(可由 touch_last_message_at=False 关闭,供置顶重编号等
         # 非消息操作复用本函数而不腐蚀 last_message_at 语义)
@@ -1814,6 +1817,7 @@ def update_session_metadata(
         ("accent_color", accent_color), ("pinned", pinned), ("pin_order", pin_order),
         ("moa_enabled", moa_enabled), ("session_harness_checkpoint", session_harness_checkpoint),
         ("group_members", group_members), ("is_paused", is_paused),
+        ("session_language", session_language),
     )
     changed = _changed_fields(before, metadata) | frozenset(
         name for name, value in explicit_fields if value is not None
