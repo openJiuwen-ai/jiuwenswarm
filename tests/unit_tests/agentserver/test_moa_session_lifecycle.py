@@ -47,6 +47,10 @@ def router(monkeypatch):
     def select(sid, selection):
         metadata.setdefault(sid, {})["model_selection"] = deepcopy(selection)
     monkeypatch.setattr(session_metadata, "update_session_model_selection", select)
+    def patch(sid, fields):
+        metadata[sid].update(deepcopy(fields))
+        return deepcopy(metadata[sid])
+    monkeypatch.setattr(session_metadata, "patch_session_metadata", patch)
     monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.resolve_moa_settings", lambda value, selection, **kwargs: ({}, None, f'{value["version"]}:{selection.id}'))
     monkeypatch.setattr("jiuwenswarm.agents.harness.common.session_ops_service.warmup_session_context", warmup)
     parent = JiuWenSwarmDeepAdapter()
@@ -759,3 +763,33 @@ async def test_legacy_login_choice_clears_prior_group_and_stays_ordinary_on_rest
     assert metadata["chat"]["model_selection"] is None
     assert metadata["chat"]["model"] == "login-model"
     assert await parent._get_or_create_session_adapter("chat") is ordinary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_login_model_replaces_saved_ordinary_model(legacy_router, monkeypatch, busy):
+    from agent_gateway.auth import login_credentials
+    from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
+
+    parent, _, metadata, _, _ = legacy_router
+    session_id = "chat-a"
+    child = await parent._get_or_create_session_adapter(session_id, model_selection=MODEL)
+    child.busy = busy
+    monkeypatch.setattr(login_credentials, "_registry", {})
+    request = AgentRequest(
+        request_id="free-model-turn", session_id=session_id, channel_id="web",
+        params={
+            "model_name": "free-glm",
+            E2A_MODEL_AUTH_PARAM_KEY: {
+                "api_base": "https://models.example.invalid/v1",
+                "api_key": "test-token",
+                "credential_ref": "a" * 32,
+            },
+        },
+    )
+    await parent._get_or_create_session_adapter(
+        session_id, model_name="free-glm", execution_request=request,
+    )
+    assert parent._resolve_model_for_request(request).model_config.model_name == "free-glm"
+    assert metadata[session_id]["model_selection"] is None
+    assert metadata[session_id]["model"] == "free-glm"
