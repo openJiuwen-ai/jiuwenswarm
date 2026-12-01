@@ -140,6 +140,18 @@ def test_selected_connectors_merge_without_overriding_policy_or_mutating_inputs(
     assert [call.args[0] for call in lookup.call_args_list] == ["selected", "missing"]
 
 
+def test_failed_selected_connector_does_not_drop_policy_or_other_connectors(monkeypatch):
+    policy = {"mcp": {"servers": [entry("policy")]}}
+    before = copy.deepcopy(policy)
+    lookup = Mock(side_effect=[OSError("unavailable"), entry("healthy", enabled=False)])
+    monkeypatch.setattr(mcp_config, "get_mcp_server_config", lookup)
+    merged = mcp_config.merge_selected_mcp_servers(policy, ["policy", "broken", "broken", "healthy"])
+    configs = mcp_config.build_enabled_mcp_server_configs(merged, use_config_snapshot=True)
+    assert [config.server_name for config in configs] == ["policy", "healthy"]
+    assert policy == before
+    assert [call.args[0] for call in lookup.call_args_list] == ["broken", "healthy"]
+
+
 @pytest.fixture
 def team_config_env(monkeypatch):
     from jiuwenswarm.enterprise.config import config_provider
@@ -218,6 +230,19 @@ async def test_existing_request_snapshot_is_not_reloaded(team_config_env):
     assert [s["name"] for s in result["mcp"]["servers"]] == ["picked"]
     assert snapshot == {"mcp": {"servers": []}}
     team_config_env.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_policy_failure_never_falls_back_to_local_config(monkeypatch, team_config_env):
+    from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+    team_config_env.side_effect = ConnectionError("enterprise policy unavailable")
+    lookup = Mock(return_value=entry("local"))
+    monkeypatch.setattr(mcp_config, "get_mcp_server_config", lookup)
+    request = SimpleNamespace(metadata={}, params={"mcp": ["selected"]})
+    with pytest.raises(ConnectionError, match="enterprise policy unavailable"):
+        await resolve_team_config("s", request=request)
+    lookup.assert_not_called()
 
 
 @pytest.mark.asyncio

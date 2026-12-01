@@ -1002,6 +1002,11 @@ class RunTeam(_GroupTool):
                     self.context.session_id,
                     request_metadata=getattr(self.context, "request_metadata", None),
                 )
+            child_metadata = dict(getattr(self.context, "request_metadata", None) or {})
+            # The roster belongs to the public group, not its private worker.
+            # Keep routing identity without assembling the outer members again.
+            child_metadata.pop("group_members", None)
+            child_metadata["mode"] = self.context.mode
             enrich_team_spec_for_swarm(
                 child,
                 session_id=child_session,
@@ -1010,7 +1015,7 @@ class RunTeam(_GroupTool):
                 trusted_dirs=self.context.trusted_dirs,
                 user_id=self.context.user_id,
                 channel_id=self.context.channel_id,
-                request_metadata={**(getattr(self.context, "request_metadata", None) or {}), "mode": self.context.mode},
+                request_metadata=child_metadata,
                 config_base=config_base,
             )
             child.agents["leader"].tools = [

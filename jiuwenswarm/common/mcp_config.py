@@ -103,7 +103,14 @@ def merge_selected_mcp_servers(
         if name in seen:
             continue
         seen.add(name)
-        entry = get_mcp_server_config(name)
+        try:
+            entry = get_mcp_server_config(name)
+        except Exception as exc:  # noqa: BLE001 - optional connector lookup
+            logger.warning(
+                "Skipping selected MCP %s: local configuration lookup failed (%s)",
+                name, type(exc).__name__,
+            )
+            continue
         if entry is not None:
             servers.append({**copy.deepcopy(entry), "enabled": True})
     section["servers"] = servers

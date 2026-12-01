@@ -76,6 +76,8 @@ async def resolve_team_config(
         )
 
     if config_base is None:
+        # Policy failure must not silently grant local models, tools or permissions.
+        # Callers with a valid resolved snapshot reuse it without another lookup.
         config_base = (await resolve_agent_config(get_config(), request=request)).config
 
     from jiuwenswarm.server.runtime.agent_adapter.interface import compute_chat_send_mcp_needed

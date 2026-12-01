@@ -172,12 +172,17 @@ def proxy(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypatch):
+@pytest.mark.parametrize("outer_member", ["host", "outside-expert"])
+async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypatch, outer_member):
     from jiuwenswarm.agents.swarm import assembly
 
     snapshot = {"mcp": {"servers": [{"name": "enterprise-and-selected"}]}}
     proxy.context.config = snapshot
-    proxy.context.request_metadata = {"routing": {"bot_id": "owner"}}
+    outer_metadata = {
+        "routing": {"bot_id": "owner"},
+        "group_members": [{"kind": "agent_template", "id": "outer", "member_name": outer_member}],
+    }
+    proxy.context.request_metadata = outer_metadata
     enrich = Mock()
     monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", enrich)
     calls = []
@@ -200,6 +205,9 @@ async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypat
     assert output.success and output.data["posted_to_group"]
     assert enrich.call_args.kwargs["config_base"] is snapshot
     assert enrich.call_args.kwargs["request_metadata"]["routing"] == {"bot_id": "owner"}
+    assert "group_members" not in enrich.call_args.kwargs["request_metadata"]
+    assert proxy.context.request_metadata is outer_metadata
+    assert outer_metadata["group_members"][0]["member_name"] == outer_member
     assert calls[0][0].team_name != proxy.backend.team_name
     assert calls[0][1] != proxy.context.session_id
     assert proxy.backend.append_group_message.call_args.args == (
