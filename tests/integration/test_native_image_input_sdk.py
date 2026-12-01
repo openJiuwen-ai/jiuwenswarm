@@ -160,7 +160,8 @@ async def test_concurrent_sessions_keep_native_images_separate(tmp_path):
     await Runner.start()
     agents = []
     try:
-        agents = [await _agent(tmp_path / f"workspace-{index}") for index in range(2)]
+        for index in range(2):
+            agents.append(await _agent(tmp_path / f"workspace-{index}"))
         fixtures = [_image(tmp_path, f"input-{index}", color) for index, color in enumerate(["red", "blue"])]
         await asyncio.gather(*[_send_round(agent, sid, [fixtures[index][0]])
                                for index, (agent, _, sid) in enumerate(agents)])

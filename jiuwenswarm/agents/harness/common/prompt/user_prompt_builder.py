@@ -9,6 +9,7 @@ import copy
 import json
 import logging
 import mimetypes
+from collections.abc import Mapping
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -206,8 +207,9 @@ def prepare_image_tool_inputs(
     """
     language = resolve_language(language)
     native = enable_read_image_multimodal and steer_image_tool is None
+    pending = inputs.get("_multimodal_image_files")
     inputs = _with_multimodal_image_run_context(
-        inputs, inputs.get("_multimodal_image_files", []) if native else [],
+        inputs, pending if native and isinstance(pending, list) else [],
     )
     if native:
         pending = inputs.get("_multimodal_image_files")
@@ -334,7 +336,8 @@ def _with_multimodal_image_run_context(
 
     from openjiuwen.core.common.run_context import normalize_run_context
 
-    run = dict(inputs.get("run") or {})
+    raw_run = inputs.get("run")
+    run = dict(raw_run) if isinstance(raw_run, Mapping) else {}
     original = normalize_run_context(run.get("context"))
     context = (
         {item.name: getattr(original, item.name) for item in fields(original)}
@@ -352,11 +355,12 @@ def _with_multimodal_image_run_context(
 def multimodal_image_files_for_context(ctx: Any) -> list[dict[str, Any]]:
     """Read invocation resources on both the outer Agent and inner ReAct call."""
     inputs = getattr(ctx, "inputs", None)
+    run_context = inputs.get("run_context") if isinstance(inputs, Mapping) else getattr(inputs, "run_context", None)
     callback_extra = getattr(ctx, "extra", None)
-    bridged = callback_extra.get("run_context") if isinstance(callback_extra, dict) else None
-    for context in (getattr(inputs, "run_context", None), bridged):
-        extra = context.get("extra") if isinstance(context, dict) else getattr(context, "extra", None)
-        if isinstance(extra, dict) and _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY in extra:
+    bridged = callback_extra.get("run_context") if isinstance(callback_extra, Mapping) else None
+    for context in (run_context, bridged):
+        extra = context.get("extra") if isinstance(context, Mapping) else getattr(context, "extra", None)
+        if isinstance(extra, Mapping) and _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY in extra:
             images = extra[_MULTIMODAL_IMAGE_RUN_CONTEXT_KEY]
             return _normalize_image_files(images if isinstance(images, list) else [])
     # In-process callers such as Team keep their existing context binding.
