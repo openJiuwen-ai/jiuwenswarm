@@ -1485,6 +1485,7 @@
       },
       "asr_api_key": {
         "title": "Speech transcription API key",
+        "description": "Used for speech transcription in regular chat.",
         "placeholder": "e.g. sk-..."
       },
       "asr_model": {
