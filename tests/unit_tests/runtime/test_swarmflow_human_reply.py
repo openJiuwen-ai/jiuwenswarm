@@ -86,7 +86,7 @@ def _team_execution(coordinator: RuntimeSessionCoordinator):
     return next(item for item in snapshot.executions if item.request_id == "team-request")
 
 
-def _reply_request() -> AgentRequest:
+def _reply_request(answer: str = "继续") -> AgentRequest:
     return AgentRequest(
         request_id="req-1",
         channel_id="web",
@@ -96,7 +96,7 @@ def _reply_request() -> AgentRequest:
             "session_id": SESSION_ID,
             "run_id": "wf_1",
             "correlation_id": "review:host:0",
-            "answer": "继续",
+            "answer": answer,
         },
     )
 
@@ -242,16 +242,20 @@ async def test_swarmflow_answer_history_pairs_the_question(monkeypatch) -> None:
     """The delivered answer is recorded under the question request ID."""
     from jiuwenswarm.server.runtime.agent_adapter import interface
 
-    history_io = AsyncMock()
+    history_io = AsyncMock(side_effect=["请确认是否继续生成报告。", None])
     monkeypatch.setattr(interface, "_run_history_io", history_io)
 
     await interface._persist_swarmflow_answer_history(
         _reply_request(), SESSION_ID, _reply_response()
     )
 
-    history_io.assert_awaited_once()
-    args, kwargs = history_io.await_args
-    assert args == (interface.append_history_record,)
+    assert history_io.await_count == 2
+    assert history_io.await_args_list[0].args == (
+        interface._swarmflow_question_text, SESSION_ID, INTERACTION_ID,
+    )
+    append_args = history_io.await_args_list[1]
+    assert append_args.args == (interface.append_history_record,)
+    kwargs = append_args.kwargs
     assert kwargs["session_id"] == SESSION_ID
     assert kwargs["request_id"] == INTERACTION_ID
     assert kwargs["event_type"] == "chat.ask_user_answer"
@@ -259,8 +263,76 @@ async def test_swarmflow_answer_history_pairs_the_question(monkeypatch) -> None:
     assert kwargs["extra"]["request_id"] == INTERACTION_ID
     assert kwargs["extra"]["source"] == "swarmflow_human"
     assert kwargs["extra"]["answers"] == [
-        {"selected_options": [], "custom_input": "继续"}
+        {"question": "请确认是否继续生成报告。", "selected_options": [], "custom_input": "继续"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_swarmflow_answer_history_masks_credential_answers(monkeypatch) -> None:
+    """A sensitive question masks the typed answer in the recorded history."""
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.agent_adapter.sensitive_answers import _MASK
+
+    history_io = AsyncMock(side_effect=["请输入 API Key 以继续。", None])
+    monkeypatch.setattr(interface, "_run_history_io", history_io)
+
+    await interface._persist_swarmflow_answer_history(
+        _reply_request(answer="sk-live-secret"), SESSION_ID, _reply_response()
+    )
+
+    answers = history_io.await_args_list[1].kwargs["extra"]["answers"]
+    assert answers[0]["question"] == "请输入 API Key 以继续。"
+    assert answers[0]["custom_input"] == _MASK
+
+
+@pytest.mark.asyncio
+async def test_swarmflow_answer_history_keeps_answers_without_a_question_record(
+    monkeypatch,
+) -> None:
+    """An unknown question keeps the answer verbatim instead of dropping it."""
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+
+    history_io = AsyncMock(side_effect=["", None])
+    monkeypatch.setattr(interface, "_run_history_io", history_io)
+
+    await interface._persist_swarmflow_answer_history(
+        _reply_request(), SESSION_ID, _reply_response()
+    )
+
+    answers = history_io.await_args_list[1].kwargs["extra"]["answers"]
+    assert answers == [{"question": "", "selected_options": [], "custom_input": "继续"}]
+
+
+def test_swarmflow_question_text_reads_the_latest_question_record(monkeypatch) -> None:
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.session import session_history
+
+    monkeypatch.setattr(session_history, "flush_history_writes", lambda: None)
+    monkeypatch.setattr(
+        session_history,
+        "load_history_records",
+        lambda session_id: [
+            {
+                "event_type": "chat.ask_user_question",
+                "request_id": INTERACTION_ID,
+                "questions": [{"question": "第一轮确认？"}],
+            },
+            {
+                "event_type": "chat.ask_user_question",
+                "request_id": OTHER_INTERACTION_ID,
+                "questions": [{"question": "别的澄清？"}],
+            },
+            {
+                "event_type": "chat.ask_user_question",
+                "request_id": INTERACTION_ID,
+                "questions": [{"question": "第二轮确认？"}],
+            },
+        ],
+    )
+
+    assert interface._swarmflow_question_text(SESSION_ID, INTERACTION_ID) == "第二轮确认？"
+    assert interface._swarmflow_question_text(SESSION_ID, OTHER_INTERACTION_ID) == "别的澄清？"
+    assert interface._swarmflow_question_text(SESSION_ID, "call-missing") == ""
 
 
 @pytest.mark.asyncio

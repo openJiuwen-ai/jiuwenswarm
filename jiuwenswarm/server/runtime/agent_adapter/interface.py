@@ -877,6 +877,30 @@ async def _persist_ask_user_answer_history(
     )
 
 
+def _swarmflow_question_text(session_id: str, interaction_id: str) -> str:
+    """Return the recorded question text of a workflow human turn.
+
+    The reply request carries only correlation ids, so the question a person
+    answered is recovered from its own ``chat.ask_user_question`` record; an
+    empty string means the question is unknown and the answer is kept verbatim.
+    """
+    from jiuwenswarm.server.runtime.session.session_history import (
+        flush_history_writes,
+        load_history_records,
+    )
+
+    flush_history_writes()
+    for record in reversed(load_history_records(session_id)):
+        if record.get("event_type") != "chat.ask_user_question":
+            continue
+        if str(record.get("request_id") or "") != interaction_id:
+            continue
+        questions = record.get("questions")
+        if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+            return str(questions[0].get("question") or "")
+    return ""
+
+
 async def _persist_swarmflow_answer_history(
     request: AgentRequest,
     session_id: str,
@@ -886,7 +910,9 @@ async def _persist_swarmflow_answer_history(
 
     Regular clarifications record ``chat.ask_user_answer`` on their answer path;
     ``chat.swarmflow_reply`` hands the reply straight to the Team, so without this
-    the question keeps a history entry with no answer beside it.
+    the question keeps a history entry with no answer beside it. The answer is
+    redacted with the question's own text so credential inputs mask the same way
+    regular clarifications do.
     """
     payload = response.payload if isinstance(response.payload, dict) else {}
     request_id = str(payload.get("interaction_id") or "").strip()
@@ -894,6 +920,12 @@ async def _persist_swarmflow_answer_history(
     answer = str(params.get("answer") or "")
     if not request_id or not (answer or params.get("skip")):
         return
+    from .sensitive_answers import redact_sensitive_answers
+
+    question = await _run_history_io(_swarmflow_question_text, session_id, request_id)
+    answers = redact_sensitive_answers(
+        [{"question": question, "selected_options": [], "custom_input": answer}]
+    )
     await _run_history_io(
         append_history_record,
         session_id=session_id,
@@ -906,7 +938,7 @@ async def _persist_swarmflow_answer_history(
         extra={
             "request_id": request_id,
             "source": "swarmflow_human",
-            "answers": [{"selected_options": [], "custom_input": answer}],
+            "answers": answers,
             **({"skipped": True} if params.get("skip") else {}),
         },
         mode=params.get("mode", "unknown"),

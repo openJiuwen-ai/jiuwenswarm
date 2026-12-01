@@ -144,10 +144,10 @@ export function bindPendingPermissionCard(
 const SWARMFLOW_HUMAN_SOURCE = 'swarmflow_human';
 
 /**
- * Detect the raw Team code returned when a swarmflow human reply arrives after
- * the session's team runtime is gone. `handle_swarmflow_reply` is the only
- * path that forwards an untranslated interact reason, so `not_active` here
- * always means the card being answered is dead.
+ * Detect the raw Team code returned when a reply arrives after the session's
+ * team runtime is gone. `not_active` is the TeamManager's session-wide verdict
+ * and reaches the chat stream untranslated, so a chat.error carrying it always
+ * means the session's swarmflow human cards are dead.
  */
 export function isStaleSwarmflowHumanReply(payload: { error?: unknown }): boolean {
   return payload.error === 'not_active';
