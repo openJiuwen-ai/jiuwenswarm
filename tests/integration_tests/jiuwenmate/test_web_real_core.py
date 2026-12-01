@@ -522,3 +522,114 @@ async def test_a_colleague_writes_and_edits_shared_files_but_not_other_sessions_
     intents = [event.payload for event in events if event.event_type == EventType.TOOL_INTENT]
     assert [intent.tool_name for intent in intents] == ["write_file", "edit_file"]
     assert all(intent.target_ref.endswith("/报告/总结.md") for intent in intents)
+
+
+async def test_private_reasoning_is_pushed_before_text_and_restored_after_restart(tmp_path, model, monkeypatch):
+    release = asyncio.Event()
+
+    async def stream(messages, **kwargs):
+        model.calls.append(list(messages))
+        yield AssistantMessageChunk(content="", reasoning_content="先分析地图")
+        yield AssistantMessageChunk(content="", reasoning_content="与移动规则")
+        await release.wait()
+        yield AssistantMessageChunk(content="实现完成", finish_reason="stop",
+                                    usage_metadata=UsageMetadata(input_tokens=3, output_tokens=4))
+
+    monkeypatch.setattr(model, "stream", stream)
+    server = Server(tmp_path)
+    agent_id = (await server.call(ReqMethod.JIUWENMATE_COLLEAGUE_ENSURE_DEFAULT))["colleague"]["agent_id"]
+    request_id = await server.send(agent_id, "创建空间游戏")
+    try:
+        for _ in range(300):
+            if any(frame["kind"] == "reasoning" for frame in server.pushed):
+                break
+            await asyncio.sleep(0.01)
+        reasoning_text = "".join(frame["text"] for frame in server.pushed if frame["kind"] == "reasoning")
+        assert reasoning_text == "先分析地图与移动规则"
+        assert not any(frame["kind"] == "delta" for frame in server.pushed)
+        view = (await server.call(ReqMethod.JIUWENMATE_REQUEST_GET, request_id=request_id))["request"]
+        assert view["replies"] == []
+        assert view["reasoning"][0]["text"] == reasoning_text
+        assert view["reasoning"][0]["closed"] is False
+        release.set()
+        answered = await server.ended(request_id)
+        assert answered["replies"] == ["实现完成"]
+        assert answered["reasoning"][0]["closed"] is True
+    finally:
+        release.set()
+        await server.adapter.aclose()
+    restarted = Server(tmp_path)
+    try:
+        history = (await restarted.call(ReqMethod.JIUWENMATE_CHAT_HISTORY,
+                                       agent_id=agent_id, conversation_id="conv-1"))["requests"]
+        assert history[0]["reasoning"][0]["text"] == "先分析地图与移动规则"
+        assert history[0]["replies"] == ["实现完成"]
+    finally:
+        await restarted.adapter.aclose()
+
+
+async def test_private_reasoning_counts_each_native_model_call_across_tool_iterations(tmp_path, model, monkeypatch):
+    releases = [asyncio.Event() for _ in range(3)]
+
+    async def stream(messages, **kwargs):
+        model.calls.append(list(messages))
+        index = len(model.calls) - 1
+        yield AssistantMessageChunk(content="", reasoning_content=f"第{index + 1}轮思考")
+        await releases[index].wait()
+        usage = UsageMetadata(input_tokens=3, output_tokens=4)
+        if index < 2:
+            call = ToolCall(id=f"call-{index}", type="function", name="read_file",
+                            arguments=json.dumps({"file_path": "resources/rules.txt"}))
+            yield AssistantMessageChunk(content="", tool_calls=[call], finish_reason="tool_calls", usage_metadata=usage)
+        else:
+            yield AssistantMessageChunk(content="完成", finish_reason="stop", usage_metadata=usage)
+
+    monkeypatch.setattr(model, "stream", stream)
+    server = Server(tmp_path)
+    colleague = (await server.call(ReqMethod.JIUWENMATE_COLLEAGUE_ENSURE_DEFAULT))["colleague"]
+    resources = Path(colleague["workspace_dir"]) / "resources"
+    resources.mkdir(exist_ok=True)
+    (resources / "rules.txt").write_text("地图规则", encoding="utf-8")
+    request_id = await server.send(colleague["agent_id"], "连续检查三轮")
+    try:
+        for index in range(3):
+            for _ in range(500):
+                view = (await server.call(ReqMethod.JIUWENMATE_REQUEST_GET, request_id=request_id))["request"]
+                if f"第{index + 1}轮思考" in "".join(segment["text"] for segment in view["reasoning"]):
+                    break
+                await asyncio.sleep(0.01)
+            assert [segment["text"] for segment in view["reasoning"]] == [f"第{n + 1}轮思考" for n in range(index + 1)]
+            assert sum(segment["closed"] for segment in view["reasoning"]) == index
+            assert len(view["tools"]) == index
+            assert all(tool["tool_name"] == "read_file" and tool["status"] == "succeeded" for tool in view["tools"])
+            releases[index].set()
+        final = await server.ended(request_id)
+        assert len(final["reasoning"]) == 3
+        assert all(segment["closed"] for segment in final["reasoning"])
+        assert final["replies"] == ["完成"]
+        assert [tool["tool_call_id"] for tool in final["tools"]] == ["call-0", "call-1"]
+        assert all("地图规则" in tool["result_summary"] for tool in final["tools"])
+        for _ in range(100):
+            if any(frame["kind"] == "ended" for frame in server.pushed):
+                break
+            await asyncio.sleep(0.01)
+        ended = [frame for frame in server.pushed if frame["kind"] == "reasoning_end"]
+        assert len({frame["segment_id"] for frame in ended}) == 3
+        tool_frames = [frame for frame in server.pushed if frame["kind"] == "tool"]
+        assert [frame["tool"]["tool_call_id"] for frame in tool_frames] == ["call-0", "call-1"]
+        assert all(frame["tool"]["status"] == "succeeded" for frame in tool_frames)
+        events = read_execution_events_after_restart(server.db, request_id)
+        assert sum(event.event_type == EventType.MODEL_COMPLETED for event in events) == 3
+        assert sum(event.event_type == EventType.TOOL_COMPLETED for event in events) == 2
+    finally:
+        for release in releases:
+            release.set()
+        await server.adapter.aclose()
+    restarted = Server(tmp_path)
+    try:
+        history = (await restarted.call(ReqMethod.JIUWENMATE_CHAT_HISTORY,
+                                       agent_id=colleague["agent_id"], conversation_id="conv-1"))["requests"]
+        assert [tool["tool_call_id"] for tool in history[0]["tools"]] == ["call-0", "call-1"]
+        assert all(tool["status"] == "succeeded" for tool in history[0]["tools"])
+    finally:
+        await restarted.adapter.aclose()

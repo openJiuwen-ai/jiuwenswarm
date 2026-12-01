@@ -48,7 +48,7 @@ const webResult = {
 };
 
 /** Renders the real page with a recording chat API and timers the test drives itself. */
-async function renderWorkspace({ withChannels = false, schedules = [], intent = null, channels = [], ...colleagueOverrides } = {}, initialWebConversations = []) {
+async function renderWorkspace({ withChannels = false, schedules = [], intent = null, channels = [], requests = [], ...colleagueOverrides } = {}, initialWebConversations = []) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost' });
   const previous = {
     window: globalThis.window,
@@ -67,7 +67,7 @@ async function renderWorkspace({ withChannels = false, schedules = [], intent = 
   };
   dom.window.clearInterval = (id) => ticks.delete(id);
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  const state = { webConversations: initialWebConversations, channels, channelCalls: [], channelFailure: false, schedules };
+  const state = { webConversations: initialWebConversations, channels, channelCalls: [], channelFailure: false, schedules, requests };
   Object.defineProperty(dom.window.document, 'visibilityState', { configurable: true, get: () => state.hidden ? 'hidden' : 'visible' });
   const channelApi = {
     listChannels: async (agentId) => {
@@ -93,7 +93,7 @@ async function renderWorkspace({ withChannels = false, schedules = [], intent = 
     },
     history: async (agentId, conversationId) => {
       calls.push(['history', agentId, conversationId]);
-      return [];
+      return state.requests.filter((item) => item.conversationId === conversationId);
     },
     sendMessage: async (agentId, conversationId, text, messageId) => {
       calls.push(['send', agentId, conversationId, text]);
@@ -109,10 +109,14 @@ async function renderWorkspace({ withChannels = false, schedules = [], intent = 
         conversation: { id: conversationId, title: text, updatedAt: '2026-10-26T03:00:00Z', lastMessage: text },
       };
     },
-    getRequest: async () => null,
+    getRequest: async (requestId) => {
+      const request = state.requests.find((item) => item.requestId === requestId);
+      if (!request) throw new Error('Request not found');
+      return request;
+    },
     abortRequest: async () => null,
     decidePermission: async () => null,
-    onStream: () => () => undefined,
+    onStream: (handler) => { state.stream = handler; return () => { state.stream = null; }; },
     renameConversation: async () => null,
     setConversationPinned: async () => null,
     deleteConversation: async () => undefined,
@@ -851,5 +855,249 @@ test('workspace schedule action failures are visible and keep enablement unchang
     assert.ok(error);
     assert.match(error.textContent, /Schedule run failed/);
     assert.equal(page.state.schedules[0].enabled, false);
+  } finally { await page.close(); }
+});
+
+
+test('private chat displays real reasoning separately and preserves the personal fold interaction', async () => {
+  const request = {
+    requestId: 'private-reasoning', conversationId: 'conv-reasoning', messageId: 'message-reasoning',
+    text: '创建游戏', receivedAt: '2026-12-01T04:00:00Z', status: 'dispatched', outcome: null,
+    running: true, replies: [], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+    reasoning: [{ executionId: 'execution', segmentId: 'execution:1', seq: 1, text: '先分析地图',
+      startedAt: 1796100000000, updatedAt: 1796100000001, closed: false }],
+  };
+  const page = await renderWorkspace({ requests: [request] }, [
+    { id: 'conv-reasoning', title: '创建游戏', updatedAt: request.receivedAt },
+  ]);
+  try {
+    const block = page.container.querySelector('[data-testid="jiuwenmate-chat-reasoning"]');
+    assert.ok(block);
+    assert.match(block.textContent, /思考中/);
+    assert.match(block.textContent, /先分析地图/);
+    assert.equal(page.container.querySelector('[data-testid="jiuwenmate-chat-reply"]'), null);
+    assert.equal(Boolean(page.container.querySelector('.jiuwenmate-chat-status[data-phase="running"]')), false);
+    const header = block.querySelector('[data-testid="chat-panel-reasoning-panel-header"]');
+    assert.equal(header.getAttribute('aria-expanded'), 'true');
+    await act(async () => header.click());
+    assert.equal(header.getAttribute('aria-expanded'), 'false');
+    await act(async () => page.state.stream({ kind: 'reasoning', agentId: 'config-web', requestId: request.requestId,
+      executionId: 'execution', segmentId: 'execution:1', seq: 2, text: '与移动规则',
+      startedAt: 1796100000000, updatedAt: 1796100000002 }));
+    assert.match(block.textContent, /先分析地图与移动规则/);
+    await act(async () => page.state.stream({ kind: 'reasoning_end', agentId: 'config-web', requestId: request.requestId,
+      executionId: 'execution', segmentId: 'execution:1', seq: 3, text: '',
+      startedAt: 1796100000000, updatedAt: 1796100000003 }));
+    assert.equal(block.querySelector('[data-testid="chat-panel-reasoning-panel-header-text"]').getAttribute('data-variant'), 'thought');
+    assert.equal(Boolean(block.querySelector('[data-testid="chat-panel-completed-work-chip"]')), false,
+      'the personal timeline keeps a single thought as its own reasoning row');
+  } finally { await page.close(); }
+});
+
+test('private chat folds completed thoughts into a growing count while the next thought stays live', async () => {
+  const request = {
+    requestId: 'private-rounds', conversationId: 'conv-rounds', messageId: 'message-rounds',
+    text: '创建游戏', receivedAt: '2026-12-01T04:00:00Z', status: 'dispatched', outcome: null,
+    running: true, replies: [], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+    reasoning: [
+      { executionId: 'execution', segmentId: 'execution:1', seq: 2, text: '第一轮检查地图',
+        startedAt: 1796100000000, updatedAt: 1796100000001, closed: true },
+      { executionId: 'execution', segmentId: 'execution:2', seq: 4, text: '第二轮检查规则',
+        startedAt: 1796100000002, updatedAt: 1796100000003, closed: true },
+      { executionId: 'execution', segmentId: 'execution:3', seq: 5, text: '第三轮检查交互',
+        startedAt: 1796100000004, updatedAt: 1796100000005, closed: false },
+    ],
+  };
+  const page = await renderWorkspace({ requests: [request] }, [
+    { id: 'conv-rounds', title: '创建游戏', updatedAt: request.receivedAt },
+  ]);
+  try {
+    const summary = page.container.querySelector('[data-testid="chat-panel-completed-work-chip"]');
+    assert.ok(summary, 'completed thoughts must be summarized instead of stacking separate finished headers');
+    assert.match(summary.textContent, /已完成 2 次思考/);
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
+    assert.equal(page.container.querySelectorAll('[data-variant="thought"]').length, 0);
+    assert.equal(page.container.querySelectorAll('[data-variant="thinking"]').length, 1);
+    assert.match(page.container.querySelector('[data-variant="thinking"]').closest('.reasoning-panel').textContent, /第三轮检查交互/);
+    await act(async () => summary.click());
+    const first = page.container.querySelector('[data-testid="chat-panel-reasoning-panel-header"]');
+    await act(async () => first.click());
+    assert.equal(first.getAttribute('aria-expanded'), 'true');
+    assert.match(page.container.textContent, /第一轮检查地图/);
+    await act(async () => page.state.stream({ kind: 'reasoning_end', agentId: 'config-web', requestId: request.requestId,
+      executionId: 'execution', segmentId: 'execution:3', seq: 6, text: '', offset: 7,
+      startedAt: 1796100000004, updatedAt: 1796100000006 }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 220)));
+    const updatedSummary = page.container.querySelector('[data-testid="chat-panel-completed-work-chip"]');
+    assert.match(updatedSummary.textContent, /已完成 3 次思考/);
+    assert.equal(page.container.querySelectorAll('[data-variant="thinking"]').length, 0);
+    assert.equal(updatedSummary.getAttribute('aria-expanded'), 'false',
+      'the personal timeline keys a completed streak by its last item');
+    await act(async () => page.state.stream({ kind: 'reasoning', agentId: 'config-web', requestId: request.requestId,
+      executionId: 'execution', segmentId: 'execution:4', seq: 7, text: '第四轮验证结果', offset: 0,
+      startedAt: 1796100000007, updatedAt: 1796100000007 }));
+    assert.match(updatedSummary.textContent, /已完成 3 次思考/);
+    assert.equal(page.container.querySelectorAll('[data-variant="thinking"]').length, 1);
+  } finally { await page.close(); }
+});
+
+test('private history restores a collapsed thought count independently for each request', async () => {
+  const base = {
+    conversationId: 'conv-history', receivedAt: '2026-12-01T04:00:00Z', status: 'ended', outcome: 'completed',
+    running: false, replies: ['完成'], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+  };
+  const first = { ...base, requestId: 'first', messageId: 'first', text: '第一次', reasoning: [
+    { executionId: 'old', segmentId: 'old:1', seq: 2, text: '第一段', startedAt: 1, updatedAt: 2, closed: true },
+    { executionId: 'old', segmentId: 'old:2', seq: 3, text: '第二段', startedAt: 3, updatedAt: 4, closed: false },
+  ] };
+  const second = { ...base, requestId: 'second', messageId: 'second', text: '第二次', reasoning: [
+    { executionId: 'new', segmentId: 'new:1', seq: 2, text: '独立思考', startedAt: 5, updatedAt: 6, closed: true },
+  ] };
+  const page = await renderWorkspace({ requests: [first, second] }, [
+    { id: 'conv-history', title: '历史', updatedAt: base.receivedAt },
+  ]);
+  try {
+    const summaries = page.container.querySelectorAll('[data-testid="chat-panel-completed-work-chip"]');
+    assert.equal(summaries.length, 1);
+    assert.match(summaries[0].textContent, /已完成 2 次思考/);
+    assert.equal(page.container.querySelectorAll('[data-variant="thinking"]').length, 0);
+    const requests = page.container.querySelectorAll('[data-testid="jiuwenmate-chat-request"]');
+    assert.equal(requests[1].querySelectorAll('[data-variant="thought"]').length, 1);
+    assert.equal(summaries[0].getAttribute('aria-expanded'), 'false');
+  } finally { await page.close(); }
+});
+
+test('private chat uses the personal timeline settling window before merging completed thoughts', async () => {
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  let page;
+  try {
+    const request = {
+      requestId: 'settling', conversationId: 'conv-settling', messageId: 'settling', text: '继续检查',
+      receivedAt: new Date(now - 10000).toISOString(), status: 'dispatched', outcome: null, running: true,
+      replies: [], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+      reasoning: [
+        { executionId: 'e', segmentId: 'e:1', seq: 2, text: '第一轮', startedAt: now - 9000, updatedAt: now - 8000, closed: true },
+        { executionId: 'e', segmentId: 'e:2', seq: 4, text: '刚结束的第二轮', startedAt: now - 1000, updatedAt: now, closed: true },
+      ],
+    };
+    page = await renderWorkspace({ requests: [request] }, [
+      { id: 'conv-settling', title: '继续检查', updatedAt: request.receivedAt },
+    ]);
+    assert.equal(Boolean(page.container.querySelector('[data-testid="chat-panel-completed-work-chip"]')), false);
+    assert.equal(page.container.querySelectorAll('[data-variant="thought"]').length, 2);
+    await act(async () => {
+      now += 10000;
+      for (const { callback } of [...page.timers.values()]) callback();
+    });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 220)));
+    const summary = page.container.querySelector('[data-testid="chat-panel-completed-work-chip"]');
+    assert.ok(summary);
+    assert.match(summary.textContent, /已完成 2 次思考/);
+    assert.equal(summary.getAttribute('aria-expanded'), 'false');
+    assert.equal(page.container.querySelectorAll('[data-variant="thought"]').length, 0);
+  } finally {
+    if (page) await page.close();
+    Date.now = originalNow;
+  }
+});
+
+test('private status keeps initial waiting, queue controls, stopping and failure visible', async () => {
+  const base = {
+    requestId: 'status-request', conversationId: 'conv-status', messageId: 'status-message', text: '检查状态',
+    receivedAt: '2026-12-01T04:00:00Z', status: 'dispatched', outcome: null, running: true,
+    replies: [], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+    reasoning: [{ executionId: 'execution', segmentId: 'execution:1', seq: 1, text: '检查地图规则',
+      startedAt: 1796100000000, updatedAt: 1796100000001, closed: false }],
+  };
+  const cases = [
+    [{ reasoning: [] }, '处理中'],
+    [{ reasoning: [{ ...base.reasoning[0], text: '  \n' }] }, '处理中'],
+    [{ reasoning: [], status: 'queued', running: false }, '排队中'],
+    [{ reasoning: [], draft: { executionId: 'execution', seq: 1, text: '开始制作', closed: false } }, null],
+    [{ control: { status: 'accepted', reason: 'stop', detail: null } }, '正在停止…'],
+    [{ control: { status: 'accepted', reason: 'cancel', detail: null } }, '正在取消…'],
+    [{ status: 'ended', outcome: 'failed', running: false, reason: '模型超时' }, '处理失败：模型超时'],
+  ];
+  for (const [changes, expected] of cases) {
+    const request = { ...base, ...changes };
+    const page = await renderWorkspace({ requests: [request] }, [
+      { id: 'conv-status', title: '检查状态', updatedAt: request.receivedAt },
+    ]);
+    try {
+      const note = page.container.querySelector('.jiuwenmate-chat-status');
+      if (expected === null) assert.equal(Boolean(note), false);
+      else assert.ok(note?.textContent.startsWith(expected), `Expected ${expected}, got ${note?.textContent}`);
+      if (request.status === 'queued') {
+        assert.ok(page.container.querySelector('[data-testid="jiuwenmate-chat-cancel"]'));
+      }
+    } finally { await page.close(); }
+  }
+});
+
+test('private work timeline interleaves tool records with thoughts and uses the personal tool details', async () => {
+  const request = {
+    requestId: 'private-tools', conversationId: 'conv-tools', messageId: 'tools', text: '检查规则',
+    receivedAt: '2026-12-01T04:00:00Z', status: 'dispatched', outcome: null, running: true,
+    replies: [], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+    reasoning: [
+      { executionId: 'e', segmentId: 'e:2', seq: 4, text: '第二轮思考', startedAt: 1796100003000, updatedAt: 1796100003100, closed: true },
+      { executionId: 'e', segmentId: 'e:1', seq: 2, text: '第一轮思考', startedAt: 1796100001000, updatedAt: 1796100001100, closed: true },
+    ],
+    tools: [
+      { executionId: 'e', toolCallId: 'read-1', seq: 3, toolName: 'read_file', status: 'succeeded',
+        argsSummary: '{"file_path":"rules.txt"}', resultSummary: '地图规则', startedAt: 1796100002000, updatedAt: 1796100002100 },
+      { executionId: 'e', toolCallId: 'read-2', seq: 5, toolName: 'read_file', status: 'failed',
+        argsSummary: '{"file_path":"missing.txt"}', resultSummary: '文件不存在', startedAt: 1796100004000, updatedAt: 1796100004100 },
+    ],
+  };
+  const page = await renderWorkspace({ requests: [request] }, [
+    { id: 'conv-tools', title: '检查规则', updatedAt: request.receivedAt },
+  ]);
+  try {
+    const block = page.container.querySelector('[data-testid="jiuwenmate-chat-reasoning"]');
+    const summary = block.querySelector('[data-testid="chat-panel-completed-work-chip"]');
+    assert.match(summary.textContent, /2 次思考.*2 次工具/);
+    await act(async () => summary.click());
+    const rows = [...block.querySelectorAll('[data-testid="chat-panel-reasoning-panel-header"], [data-testid="chat-panel-tool-tree-header"]')];
+    assert.deepEqual(rows.map((row) => row.getAttribute('data-testid')), [
+      'chat-panel-reasoning-panel-header', 'chat-panel-tool-tree-header',
+      'chat-panel-reasoning-panel-header', 'chat-panel-tool-tree-header',
+    ]);
+    await act(async () => rows[0].click());
+    assert.match(rows[0].closest('.reasoning-panel').textContent, /第一轮思考/);
+    await act(async () => rows[1].click());
+    const details = block.querySelector('[data-testid="chat-panel-tool-execution-details"]');
+    assert.match(details.textContent, /read_file/);
+    assert.match(details.textContent, /rules.txt/);
+    assert.match(details.textContent, /地图规则/);
+    await act(async () => rows[3].click());
+    assert.match(block.textContent, /文件不存在/);
+    assert.ok(block.querySelector('[data-testid="chat-panel-tool-execution-details-badge"][data-variant="failed"]'));
+    assert.equal(Boolean(page.container.querySelector('.jiuwenmate-chat-status[data-phase="running"]')), false);
+  } finally { await page.close(); }
+});
+
+test('private tool-only progress hides waiting and terminal unconfirmed calls do not keep spinning', async () => {
+  const request = {
+    requestId: 'private-tool-only', conversationId: 'conv-tool-only', messageId: 'tools', text: '写入文件',
+    receivedAt: '2026-12-01T04:00:00Z', status: 'dispatched', outcome: null, running: true,
+    replies: [], files: [], reason: null, draft: null, control: null, recovery: null, approval: null,
+    tools: [{ executionId: 'e', toolCallId: 'write-1', seq: 1, toolName: 'write_file', status: 'pending',
+      argsSummary: 'redacted', resultSummary: '', startedAt: 1000, updatedAt: 1000 }],
+  };
+  const page = await renderWorkspace({ requests: [request] }, [
+    { id: 'conv-tool-only', title: '写入文件', updatedAt: request.receivedAt },
+  ]);
+  try {
+    assert.ok(page.container.querySelector('[data-testid="chat-panel-tool-tree-header-line-text"].is-running'));
+    assert.equal(Boolean(page.container.querySelector('.jiuwenmate-chat-status[data-phase="running"]')), false);
+    await act(async () => page.state.stream({ kind: 'ended', agentId: 'config-web', requestId: request.requestId,
+      executionId: 'e', seq: 2, text: '' }));
+    assert.equal(Boolean(page.container.querySelector('[data-testid="chat-panel-tool-tree-header-line-text"].is-running')), false);
+    const header = page.container.querySelector('[data-testid="chat-panel-tool-tree-header"]');
+    await act(async () => header.click());
+    assert.match(page.container.textContent, /状态待核对/);
   } finally { await page.close(); }
 });

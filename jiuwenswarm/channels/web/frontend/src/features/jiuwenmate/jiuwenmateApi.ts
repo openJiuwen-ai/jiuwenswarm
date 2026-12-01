@@ -192,6 +192,8 @@ export interface JiuwenMateChatRequest {
   files: JiuwenMateSharedFile[];
   reason: string | null;
   draft: JiuwenMateChatDraft | null;
+  reasoning?: JiuwenMateReasoningSegment[];
+  tools?: JiuwenMateToolExecution[];
   control: JiuwenMateRequestControl | null;
   recovery: JiuwenMateRequestRecovery | null;
   approval: JiuwenMatePermissionApproval | null;
@@ -242,14 +244,41 @@ export interface JiuwenMateChatDraft {
   closed: boolean;
 }
 
-/** One pushed step: model text, the end of a model call, or the end of the execution. */
+export interface JiuwenMateReasoningSegment {
+  executionId: string;
+  segmentId: string;
+  seq: number;
+  text: string;
+  closed: boolean;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface JiuwenMateToolExecution {
+  executionId: string;
+  toolCallId: string;
+  seq: number;
+  toolName: string;
+  argsSummary: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'unknown';
+  resultSummary: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+/** One pushed step: model text, private reasoning, or a call/execution boundary. */
 export interface JiuwenMateStreamEvent {
-  kind: 'delta' | 'segment' | 'ended';
+  kind: 'delta' | 'segment' | 'ended' | 'reasoning' | 'reasoning_end' | 'tool';
   agentId: string;
   requestId: string;
   executionId: string;
   seq: number;
   text: string;
+  segmentId?: string;
+  offset?: number;
+  startedAt?: number;
+  updatedAt?: number;
+  tool?: JiuwenMateToolExecution;
 }
 
 /** How a message is shown: waiting, running, interrupted by a server restart, or its recorded outcome. */
@@ -591,10 +620,28 @@ function toDraft(value: unknown): JiuwenMateChatDraft | null {
   return { executionId, seq: wire.seq, text: text(wire.text), closed: wire.closed === true };
 }
 
+function toPrivateTool(value: unknown): JiuwenMateToolExecution | null {
+  const wire = record(value);
+  const executionId = text(wire.execution_id);
+  const toolCallId = text(wire.tool_call_id);
+  const toolName = text(wire.tool_name);
+  const status = text(wire.status) as JiuwenMateToolExecution['status'];
+  if (!executionId || !toolCallId || !toolName || count(wire.seq) <= 0
+    || !['pending', 'succeeded', 'failed', 'unknown'].includes(status)) return null;
+  return {
+    executionId, toolCallId, toolName, status, seq: count(wire.seq),
+    argsSummary: text(wire.args_summary), resultSummary: text(wire.result_summary),
+    startedAt: count(wire.started_at), updatedAt: count(wire.updated_at),
+  };
+}
+
 export function toStreamEvent(value: unknown): JiuwenMateStreamEvent | null {
   const wire = record(value);
   const kind = text(wire.kind);
-  if (kind !== 'delta' && kind !== 'segment' && kind !== 'ended') return null;
+  if (!['delta', 'segment', 'ended', 'reasoning', 'reasoning_end', 'tool'].includes(kind)) return null;
+  if ((kind === 'reasoning' || kind === 'reasoning_end') && !text(wire.segment_id)) return null;
+  const tool = kind === 'tool' ? toPrivateTool(wire.tool) : null;
+  if (kind === 'tool' && (!tool || tool.executionId !== wire.execution_id || tool.seq !== wire.seq)) return null;
   const event = {
     kind,
     agentId: text(wire.agent_id),
@@ -602,7 +649,12 @@ export function toStreamEvent(value: unknown): JiuwenMateStreamEvent | null {
     executionId: text(wire.execution_id),
     seq: typeof wire.seq === 'number' ? wire.seq : 0,
     text: text(wire.text),
-  } as const;
+    ...(tool ? { tool } : {}),
+    ...((kind === 'reasoning' || kind === 'reasoning_end') ? {
+      segmentId: text(wire.segment_id), offset: count(wire.offset),
+      startedAt: count(wire.started_at), updatedAt: count(wire.updated_at),
+    } : {}),
+  } as JiuwenMateStreamEvent;
   return event.agentId && event.requestId && event.executionId && event.seq > 0 ? event : null;
 }
 
@@ -643,6 +695,19 @@ export function toChatRequest(value: unknown): JiuwenMateChatRequest {
     files: toSharedFiles(wire.files),
     reason: typeof wire.reason === 'string' && wire.reason ? wire.reason : null,
     draft: status === 'ended' ? null : toDraft(wire.draft),
+    reasoning: rows(wire.reasoning).flatMap((value) => {
+      const segment = record(value);
+      const executionId = text(segment.execution_id);
+      const segmentId = text(segment.segment_id);
+      if (!executionId || !segmentId || !text(segment.text)) return [];
+      return [{ executionId, segmentId, seq: count(segment.seq), text: text(segment.text),
+        closed: status === 'ended' || segment.closed === true,
+        startedAt: count(segment.started_at), updatedAt: count(segment.updated_at) }];
+    }),
+    tools: rows(wire.tools).flatMap((value) => {
+      const tool = toPrivateTool(value);
+      return tool ? [{ ...tool, status: tool.status === 'pending' && !wire.running ? 'unknown' as const : tool.status }] : [];
+    }),
     control: toControl(wire.control),
     recovery: toRecovery(wire.recovery),
     approval: toPermissionApproval(wire.approval),
@@ -753,6 +818,21 @@ function isNewer(draft: JiuwenMateChatDraft | null, than: JiuwenMateChatDraft | 
   return !than || (draft.executionId === than.executionId && draft.seq > than.seq);
 }
 
+function mergePrivateTools(
+  current: readonly JiuwenMateToolExecution[] = [],
+  incoming: readonly JiuwenMateToolExecution[] = [],
+): JiuwenMateToolExecution[] {
+  const tools = new Map(current.map((tool) => [`${tool.executionId}:${tool.toolCallId}`, tool]));
+  for (const tool of incoming) {
+    const key = `${tool.executionId}:${tool.toolCallId}`;
+    const previous = tools.get(key);
+    if (previous && (previous.seq > tool.seq
+      || (previous.seq === tool.seq && previous.status !== 'pending' && tool.status === 'pending'))) continue;
+    tools.set(key, { ...tool, startedAt: previous ? Math.min(previous.startedAt, tool.startedAt) : tool.startedAt });
+  }
+  return [...tools.values()];
+}
+
 /**
  * Replaces a request with its newer state, or appends it if the list does not have it yet.
  * Pushed text can be ahead of a query, because the server writes fragments in the background,
@@ -765,8 +845,23 @@ export function mergeChatRequest(
   const index = requests.findIndex((item) => item.requestId === request.requestId);
   if (index < 0) return [...requests, request];
   const current = requests[index];
-  const merged =
-    request.status !== 'ended' && isNewer(current.draft, request.draft) ? { ...request, draft: current.draft } : request;
+  const segments = new Map((current.reasoning ?? []).map((segment) => [segment.segmentId, segment]));
+  for (const segment of request.reasoning ?? []) {
+    const previous = segments.get(segment.segmentId);
+    if (!previous || segment.seq > previous.seq || (segment.seq === previous.seq && segment.closed)) {
+      segments.set(segment.segmentId, segment);
+    }
+  }
+  const reasoning = [...segments.values()].map((segment) => ({
+    ...segment, closed: segment.closed || request.status === 'ended' || !request.running,
+  }));
+  const merged = {
+    ...request, reasoning,
+    tools: mergePrivateTools(current.tools, request.tools).map((tool) => ({
+      ...tool, status: tool.status === 'pending' && !request.running ? 'unknown' as const : tool.status,
+    })),
+    ...(request.status !== 'ended' && isNewer(current.draft, request.draft) ? { draft: current.draft } : {}),
+  };
   return requests.map((item, position) => (position === index ? merged : item));
 }
 
@@ -779,14 +874,50 @@ export function applyStreamEvent(
   if (index < 0) return null;
   const current = requests[index];
   const draft = current.draft;
-  if (current.status === 'ended' || event.kind === 'ended') return requests;
+  if (current.status === 'ended') return requests;
+  if (event.kind === 'tool') {
+    const tool = event.tool;
+    if (!tool) return requests;
+    return requests.map((item, position) => position === index
+      ? { ...item, tools: mergePrivateTools(item.tools, [tool]) } : item);
+  }
+  if (event.kind === 'reasoning' || event.kind === 'reasoning_end') {
+    if (!event.segmentId) return requests;
+    const reasoning = current.reasoning ?? [];
+    const previous = reasoning.find((segment) => segment.segmentId === event.segmentId);
+    if (previous && (previous.executionId !== event.executionId || previous.seq >= event.seq)) return requests;
+    const offset = event.offset ?? previous?.text.length ?? 0;
+    // Missing earlier fragments are recovered by the existing request poll.
+    if (event.kind === 'reasoning' && offset > (previous?.text.length ?? 0)) return requests;
+    const segment: JiuwenMateReasoningSegment = {
+      executionId: event.executionId, segmentId: event.segmentId, seq: event.seq,
+      text: event.kind === 'reasoning' ? (previous?.text ?? '').slice(0, offset) + event.text : previous?.text ?? '',
+      closed: event.kind === 'reasoning_end',
+      startedAt: previous?.startedAt || event.startedAt || Date.now(),
+      updatedAt: event.updatedAt || previous?.updatedAt || Date.now(),
+    };
+    const next = previous ? reasoning.map((item) => item.segmentId === segment.segmentId ? segment : item) : [...reasoning, segment];
+    return requests.map((item, position) => position === index ? { ...item, reasoning: next } : item);
+  }
+  if (event.kind === 'ended') {
+    if (!current.reasoning?.some((segment) => !segment.closed)
+      && !current.tools?.some((tool) => tool.executionId === event.executionId && tool.status === 'pending')) return requests;
+    return requests.map((item, position) => position === index ? {
+      ...item, reasoning: item.reasoning?.map((segment) => ({ ...segment, closed: true })),
+      tools: item.tools?.map((tool) => tool.executionId === event.executionId && tool.status === 'pending'
+        ? { ...tool, status: 'unknown' } : tool),
+    } : item);
+  }
   if (draft && draft.executionId === event.executionId && draft.seq >= event.seq) return requests;
   const continues = draft !== null && draft.executionId === event.executionId && !draft.closed;
   const next: JiuwenMateChatDraft =
     event.kind === 'delta'
       ? { executionId: event.executionId, seq: event.seq, text: (continues ? draft.text : '') + event.text, closed: false }
       : { executionId: event.executionId, seq: event.seq, text: draft?.executionId === event.executionId ? draft.text : '', closed: true };
-  return requests.map((item, position) => (position === index ? { ...item, draft: next } : item));
+  return requests.map((item, position) => (position === index ? {
+    ...item, draft: next,
+    ...(item.reasoning?.length ? { reasoning: item.reasoning.map((segment) => ({ ...segment, closed: true })) } : {}),
+  } : item));
 }
 
 export function findModel(catalog: JiuwenMateModelCatalog, id: string): JiuwenMateModelOption | null {
