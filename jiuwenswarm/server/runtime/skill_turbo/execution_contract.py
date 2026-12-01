@@ -100,18 +100,26 @@ def current_turn(session=None):
 
 def _validate(raw, specs):
     names = [spec.id for spec in specs]
-    if (not isinstance(raw, dict) or set(raw) != {'goal', 'steps', 'delivery_required', 'extensions'}
-            or not isinstance(raw['goal'], str) or not raw['goal'].strip()
-            or type(raw['delivery_required']) is not bool or not isinstance(raw['steps'], list) or not raw['steps']
-            or not isinstance(raw['extensions'], list)
-            or any(not isinstance(ext, str) or not ext.startswith('.') or '/' in ext or '\\' in ext
-                   for ext in raw['extensions'])
-            or (raw['delivery_required'] and not raw['extensions'])):
+    if not isinstance(raw, dict) or set(raw) != {'goal', 'steps', 'delivery_required', 'extensions'}:
+        raise SegmentInputError('blocked', 'execution_contract_invalid')
+    valid_goal = isinstance(raw['goal'], str) and bool(raw['goal'].strip())
+    valid_steps = isinstance(raw['steps'], list) and bool(raw['steps'])
+    if not (valid_goal and isinstance(raw['delivery_required'], bool) and valid_steps):
+        raise SegmentInputError('blocked', 'execution_contract_invalid')
+    if not isinstance(raw['extensions'], list):
+        raise SegmentInputError('blocked', 'execution_contract_invalid')
+    for ext in raw['extensions']:
+        if not isinstance(ext, str) or not ext.startswith('.'):
+            raise SegmentInputError('blocked', 'execution_contract_invalid')
+        if '/' in ext or '\\' in ext:
+            raise SegmentInputError('blocked', 'execution_contract_invalid')
+    if raw['delivery_required'] and not raw['extensions']:
         raise SegmentInputError('blocked', 'execution_contract_invalid')
     selected = []
     for step in raw['steps']:
-        if (not isinstance(step, dict) or set(step) != {'id', 'mode'}
-                or step['id'] not in names or step['mode'] not in {'standard', 'turbo'}):
+        if not isinstance(step, dict) or set(step) != {'id', 'mode'}:
+            raise SegmentInputError('blocked', 'execution_contract_invalid')
+        if step['id'] not in names or step['mode'] not in {'standard', 'turbo'}:
             raise SegmentInputError('blocked', 'execution_contract_invalid')
         selected.append(step['id'])
     if selected != sorted(set(selected), key=names.index):
@@ -178,9 +186,9 @@ async def prepare_contract(env, session, skill, inputs, *, resume_ctx=None):
             stored = contracts.setdefault(key, stored)
             state.replace(SkillRunLedger.KEY, book)
             await state.commit()
-    if (stored['manifest_hash'] != manifest_hash or stored['workspace'] != workspace or stored['skill'] != skill
-            or stored['task_id'] != task_id
-            or (saved is None and stored['source'] != turn.source)):
+    if (stored['manifest_hash'] != manifest_hash or stored['workspace'] != workspace or stored['skill'] != skill):
+        raise SegmentInputError('blocked', 'execution_contract_definition_changed')
+    if stored['task_id'] != task_id or (saved is None and stored['source'] != turn.source):
         raise SegmentInputError('blocked', 'execution_contract_definition_changed')
     turn.contracts[key] = {'policy': copy.deepcopy(stored), 'session': session}
     inputs['query'] = stored['source']
@@ -237,6 +245,7 @@ async def record_delivery(paths, session_id):
     turn = current_turn()
     if turn is None or turn.session_id != str(session_id):
         return
+
     def capture():
         records = []
         for path in paths:
@@ -278,26 +287,27 @@ async def task_progress(session=None, *, skill=None):
     for entry in entries:
         policy = entry['policy']
         async with _io:
-            def valid_deliveries():
+            def valid_deliveries(policy):
                 matches = []
                 for record in policy['delivery'] + turn.receipts:
                     path = Path(record['path'])
                     try:
                         if (path.is_relative_to(Path(policy['workspace']).resolve())
                                 and path.suffix.lower() in policy['extensions']
-                                and record.get('task_id', '') == policy['task_id']
-                                and _file_record(path) == {key: value for key, value in record.items() if key != 'task_id'}):
-                            if record not in matches:
+                                and record.get('task_id', '') == policy['task_id']):
+                            expected = {key: value for key, value in record.items() if key != 'task_id'}
+                            if _file_record(path) == expected and record not in matches:
                                 matches.append(record)
                     except OSError:
                         continue
                 return matches
-            evidence = await asyncio.to_thread(valid_deliveries)
+            evidence = await asyncio.to_thread(valid_deliveries, policy)
         required = policy['steps']
         # 最终文件的真实投递证明标准链已到达交付；Turbo 阶段仍须有引擎成功记录。
         turbo_done = all(step['id'] in policy['completed'] for step in required if step['mode'] == 'turbo')
         repair = policy.get('repair_request')
-        delivered = bool(evidence) and {Path(record['path']).suffix.lower() for record in evidence}.issuperset(policy['extensions'])
+        delivered_extensions = {Path(record['path']).suffix.lower() for record in evidence}
+        delivered = bool(evidence) and delivered_extensions.issuperset(policy['extensions'])
         done = not repair and turbo_done and (delivered if policy['delivery_required'] else all(
             step['id'] in policy['completed'] for step in required))
         remaining = [] if done else [step for step in required if step['id'] not in policy['completed']]
@@ -338,8 +348,10 @@ async def check_completion(session=None, *, closing_ids=None, todos=None, skill=
     if not remaining_closing:
         return None
     from jiuwenswarm.agents.harness.common.tools.todo_resume import is_persistent_todo
-    open_ids = {todo.id for todo in todos or [] if getattr(todo.status, 'value', todo.status)
-                in {'pending', 'in_progress'} and not is_persistent_todo(todo)}
+    open_ids = set()
+    for todo in todos or []:
+        if getattr(todo.status, 'value', todo.status) in {'pending', 'in_progress'} and not is_persistent_todo(todo):
+            open_ids.add(todo.id)
     if remaining_closing.intersection(progress['blocked_task_ids']) or (open_ids and open_ids.issubset(closing)):
         return progress
     return None

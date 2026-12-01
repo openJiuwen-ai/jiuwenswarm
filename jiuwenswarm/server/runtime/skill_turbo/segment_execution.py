@@ -354,7 +354,7 @@ async def run_segment_stream(
             if isinstance(repair_stage, str) and policy:
                 owner = next((step for step in policy['steps'] if step['id'] == repair_stage), None)
                 if owner:
-                    turbo._segment_result['repair_request'] = {**owner,
+                    state.result['repair_request'] = {**owner,
                         'issues': copy.deepcopy(context.root_output.get('issues', []))}
             if error:
                 state.result['error'] = str(error)

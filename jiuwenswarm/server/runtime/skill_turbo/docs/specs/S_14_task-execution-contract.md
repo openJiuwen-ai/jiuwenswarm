@@ -48,6 +48,7 @@ TaskExecutionRail 与 FlashTodoRail 原有展示、提醒、待办管理保持�
 - 引擎覆盖 query 为原始任务，受保护 execution_contract 不能由 params、上游 facts 或文件覆盖。
 - 标准准备通过真实业务交接文件验证，不伪造 Turbo producer。
 - 导出阶段遇到正文问题，只能在制作阶段也获准加速时修复；否则返回标准制作的修复请求。
+- 段门面通过显式 SegmentRunState.result 记录 repair_request，随既有结果通道交给任务契约接续。
 
 ## 任务进度与外层接续
 

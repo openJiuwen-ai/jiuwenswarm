@@ -19,6 +19,18 @@ from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextM
 from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
 
 
+async def test_segment_returns_repair_request_in_explicit_result_state(segment):
+    segment.control['root_output'] = {'repair_stage': 'outline', 'issues': ['missing content']}
+    policy = {'source': 'original',
+              'steps': [{'id': 'prep', 'mode': 'turbo'}, {'id': 'outline', 'mode': 'standard'}]}
+    result, _ = await segment.run(execution_contract=policy)
+    assert result['status'] == 'ok', result
+    assert result['repair_request'] == {
+        'id': 'outline', 'mode': 'standard', 'issues': ['missing content'],
+    }
+    assert segment.calls['root'] == 1
+
+
 @pytest.mark.parametrize('write_file,contract,expected', [(True, True, 'ok'), (False, True, 'partial'), (True, False, 'failed')])
 async def test_real_fallback_repair_is_checked_against_files(segment, write_file, contract, expected):
     segment.control.update(exception=RuntimeError('root failed'), child_status='failed')

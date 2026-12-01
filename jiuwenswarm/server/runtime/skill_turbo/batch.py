@@ -308,7 +308,9 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             signature['steps'] = copy.deepcopy(accelerators)
             signature['shared_params'] = None
         if inputs.get('execution_contract'):
-            if not isinstance(accelerators, list) or any(not isinstance(step, dict) or 'id' not in step for step in accelerators):
+            if not isinstance(accelerators, list) or any(
+                not isinstance(step, dict) or 'id' not in step for step in accelerators
+            ):
                 raise SegmentInputError('invalid_args', 'batch_steps_invalid')
             actual = auto_selection(inputs, [step['id'] for step in accelerators],
                                     explicit=not auto_batch or inputs.get('execution_auto_explicit', False))

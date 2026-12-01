@@ -1732,7 +1732,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     message = '[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False)
                     ctx.extra['_skip_tool'] = True
                     ctx.inputs.tool_result = ToolOutput(success=False, error=message)
-                    ctx.inputs.tool_msg = ToolMessage(content=message, tool_call_id=str(getattr(ctx.inputs.tool_call, 'id', '') or ''))
+                    ctx.inputs.tool_msg = ToolMessage(
+                        content=message, tool_call_id=str(getattr(ctx.inputs.tool_call, 'id', '') or ''))
         except Exception:
             # metadata / resume_answers 绑定失败意味着 HITL 作答注入静默失效，
             # 升为 warning 保证可观测（debug 会被淹没）。

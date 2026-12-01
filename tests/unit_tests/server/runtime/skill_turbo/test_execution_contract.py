@@ -40,6 +40,39 @@ def policy_host(batch_fixture, monkeypatch):
     contract._turn.set(previous)
 
 
+@pytest.mark.parametrize('field,value', [
+    ('goal', None), ('goal', ''), ('goal', '   '),
+    ('delivery_required', 0), ('delivery_required', 1), ('delivery_required', 'true'),
+    ('steps', None), ('steps', []), ('steps', ['outline']),
+    ('steps', [{'id': 'outline'}]),
+    ('steps', [{'id': 'unknown', 'mode': 'turbo'}]),
+    ('steps', [{'id': 'outline', 'mode': 'unknown'}]),
+    ('extensions', None), ('extensions', []), ('extensions', [1]),
+    ('extensions', ['bin']), ('extensions', ['.foo/bar']), ('extensions', ['.foo\\bar']),
+])
+async def test_invalid_contract_is_rejected_before_execution(batch_fixture, policy_host, field, value):
+    from jiuwenswarm.server.runtime.skill_turbo.segment_inputs import SegmentInputError
+
+    policy_host.policy[field] = value
+    inputs = copy.deepcopy(batch_fixture.segment.inputs)
+    with pytest.raises(SegmentInputError, match='execution_contract_parse_failed') as caught:
+        await contract.prepare_contract(batch_fixture.new().environment, policy_host.session, 'demo-craft', inputs)
+    assert isinstance(caught.value.__cause__, SegmentInputError)
+    assert str(caught.value.__cause__) == 'execution_contract_invalid'
+    assert not policy_host.turn.contracts
+    assert not batch_fixture.calls
+    assert 'execution_contract' not in inputs
+
+
+@pytest.mark.parametrize('delivery_required', [False, True])
+async def test_contract_accepts_boolean_delivery_requirement(batch_fixture, policy_host, delivery_required):
+    policy_host.policy['delivery_required'] = delivery_required
+    inputs = copy.deepcopy(batch_fixture.segment.inputs)
+    policy = await contract.prepare_contract(
+        batch_fixture.new().environment, policy_host.session, 'demo-craft', inputs)
+    assert policy['delivery_required'] is delivery_required
+
+
 async def test_default_auto_batch_stops_at_first_standard_stage(batch_fixture, policy_host):
     result, _ = await batch_fixture.run(auto_batch=True, accelerator='outline', params={'prep_fact': 'standard-ready'})
     assert result['status'] == 'ok', result

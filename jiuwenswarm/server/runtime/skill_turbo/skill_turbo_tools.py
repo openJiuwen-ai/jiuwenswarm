@@ -916,8 +916,10 @@ def _wrap_skill_turbo_result(
     ppt_summary = _ppt_delivery_summary(artifact_holder)
     if result_dict.get('task_progress', {}).get('task_complete') is False:
         clear_pending_ppt_delivery_summary()
-        result_dict['result'] = '\n\n'.join(part for part in (
-            '所选加速流程执行结束，原始任务尚未完成，请按 next_action 继续。', artifact_text) if part)
+        parts = ['所选加速流程执行结束，原始任务尚未完成，请按 next_action 继续。']
+        if artifact_text:
+            parts.append(artifact_text)
+        result_dict['result'] = '\n\n'.join(parts)
         return result_dict
     if result_dict.get("success"):
         lang = _resolve_stop_hint_language()
@@ -1225,13 +1227,14 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                 policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
                 return mode_result(exc.status, error=str(exc))
-            if policy and auto_batch is None and use_auto_batch and resume_ctx is None:
-                spec = AcceleratorRegistry(instance.environment).get(skill, accelerator)
-                allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
-                if spec is not None and spec.batch.auto_next not in allowed:
-                    use_auto_batch = False
-            if policy and auto_batch is None and accelerators is None and resume_ctx is not None:
-                use_auto_batch = isinstance(resume_ctx.get('segment', {}).get('batch'), dict)
+            if policy and auto_batch is None:
+                if use_auto_batch and resume_ctx is None:
+                    spec = AcceleratorRegistry(instance.environment).get(skill, accelerator)
+                    allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
+                    if spec is not None and spec.batch.auto_next not in allowed:
+                        use_auto_batch = False
+                if accelerators is None and resume_ctx is not None:
+                    use_auto_batch = isinstance(resume_ctx.get('segment', {}).get('batch'), dict)
         method = (
             instance.run_batch_stream
             if accelerators is not None or use_auto_batch else instance.run_accelerator_stream
