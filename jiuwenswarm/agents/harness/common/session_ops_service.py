@@ -1748,7 +1748,10 @@ async def warmup_session_context(
     if same_failed_prefix and not has_snapshot:
         logger.info("Reused overlapping legacy group limit: session=%s", session_id)
         raise LegacyGroupLimit(prior_limit)
-    if not has_snapshot and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id):
+    from jiuwenswarm.server.runtime.session.session_history import pending_history_records
+
+    if (not has_snapshot and not pending_history_records(session_id)
+            and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id)):
         return False
 
     async with admit_context_recovery(session_id):
@@ -1772,15 +1775,20 @@ async def _restore_history_prefix(
     session: Any, existing_context: Any, boundary_request_id: str,
     history_snapshot: SessionHistorySnapshot | None, refresh_existing: bool,
 ) -> bool:
+    from jiuwenswarm.server.runtime.session.session_history import (
+        pending_history_records, read_session_history_replay,
+    )
+
     replay_cursor = None
-    if history_snapshot is not None and await run_history_io(
+    if history_snapshot is not None and not pending_history_records(session_id) and await run_history_io(
         _history_snapshot_is_current, history_snapshot, session_id, boundary_request_id,
     ):
         history_records = list(history_snapshot.records)
         replay_cursor = history_snapshot.replay_cursor
     else:
         try:
-            batch = await run_history_io(read_history_replay, session_id,
+            reader = read_session_history_replay if pending_history_records(session_id) else read_history_replay
+            batch = await run_history_io(reader, session_id,
                                          before_request_id=boundary_request_id)
         except HistoryReplayError as exc:
             if exc.code != "HISTORY_RESTORE_LIMIT" or session is None:
