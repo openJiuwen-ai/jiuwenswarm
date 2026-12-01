@@ -217,6 +217,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
     ——复用父类按 mode 构建的 rail 表，只在其实例化前用白名单裁剪。
     """
 
+    _bundled_memory_profile = None
+
     # Keep image SDK initialization out of Flash's first model call path.
     _defer_image_sdk_imports = True
     _deepresearch_requires_todo_owner = True

@@ -89,7 +89,12 @@ jiuwenswarm/agentserver/tools/browser-move/.browser-profiles
 jiuwenswarm/agentserver/tools/browser-move/screenshots
 
 jiuwenswarm/workspace/.whatsapp-auth/
-jiuwenswarm/resources/agent/workspace/
+jiuwenswarm/resources/agent/workspace/*
+!jiuwenswarm/resources/agent/workspace/plugins/
+jiuwenswarm/resources/agent/workspace/plugins/*
+!jiuwenswarm/resources/agent/workspace/plugins/plugin_packages/
+jiuwenswarm/resources/agent/workspace/plugins/plugin_packages/*
+!jiuwenswarm/resources/agent/workspace/plugins/plugin_packages/agent-memory-plugin/
 jiuwenswarm/resources/tui/bin/
 packages/jiuwenswarm-tui/jiuwenswarm_tui/resources/tui/bin/
 packages/jiuwenswarm-tui/jiuwenswarm_tui/resources/tui-bin/

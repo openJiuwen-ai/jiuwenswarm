@@ -592,6 +592,14 @@ from jiuwenswarm.agents.harness.common.memory.config import (
     is_proactive_memory,
 )
 from jiuwenswarm.agents.harness.common.memory.external_memory_config import is_builtin_memory_allowed
+from jiuwenswarm.agents.harness.common.memory.plugin import (
+    memory_plugin_default_enabled,
+    supported_memory_session,
+)
+from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+    is_jiuwen_builtin_memory,
+    jiuwen_builtin_config_fingerprint,
+)
 from jiuwenswarm.common.model_config_validation import is_placeholder_api_base
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import TOOL_PERMISSION_CHANNEL_ID
 from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import (
@@ -1040,6 +1048,7 @@ def _log_prepared_session_result(
 
 
 class JiuWenSwarmDeepAdapter:
+    _bundled_memory_profile: ClassVar[str | None] = "work"
 
     # auto_harness / agent_ws_server 通过 getattr(类, ...) 查找，拆分后需挂回类属性。
     _parse_stream_chunk = staticmethod(_parse_stream_chunk)
@@ -1271,6 +1280,11 @@ class JiuWenSwarmDeepAdapter:
         self._im_search_tools_registered: bool = False
         self._security_rail: SecurityRail | None = None
         self._memory_rail: MemoryRail | None = None
+        # agent-memory 插件 rail（回合 develop !11009）：provider=jiuwen 时接管
+        # Work/Code 主智能体记忆，stock MemoryRail / auto_memory / 外接 rail 让位。
+        self._jiuwen_memory_rail: Any = None
+        self._jiuwen_memory_fingerprint: tuple | None = None
+        self._memory_session_eligible = True
         self._external_memory_rail: Any = None
         self._external_memory_rail_registered: bool = False
         # OfficeAceUserProfileRail：独立于 engine 的用户画像 rail，有后台周期任务，
@@ -11533,6 +11547,7 @@ class JiuWenSwarmDeepAdapter:
         task_name: str | None = None
         supports_user_interaction: bool = True
         eternal_conversation_enabled: bool = False
+        memory_session_eligible: bool = True
         interaction_resume: bool = False
         interactive_ask: bool = False
         request_system_prompt: str | None = None
@@ -11802,6 +11817,7 @@ class JiuWenSwarmDeepAdapter:
         )
         stage_timer.mark("runtime_state")
 
+        self._memory_session_eligible = runtime_config.memory_session_eligible
         await self._update_rails_for_mode(runtime_config.mode)
         stage_timer.mark("rails_for_mode")
 
@@ -13044,6 +13060,8 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] PersonalContextRail cleanup failed: %s",
                 exc,
             )
+        if getattr(self, "_jiuwen_memory_rail", None) is not None:
+            await self._close_jiuwen_memory_rail()
         self._teardown_agent_owned_tools()
         await self._release_session_agent_callbacks()
         self._release_sys_operations()
@@ -16713,6 +16731,9 @@ class JiuWenSwarmDeepAdapter:
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
+                    memory_session_eligible=supported_memory_session(
+                        {"mode": "agent", **(request.params or {})}
+                    ),
                     eternal_conversation_enabled=_resolve_eternal_conversation_enabled(
                         request.params
                     ),
@@ -17518,6 +17539,9 @@ class JiuWenSwarmDeepAdapter:
                         supports_user_interaction=inputs.get(
                             "supports_user_interaction", True
                         ),
+                        memory_session_eligible=supported_memory_session(
+                            {"mode": "agent", **(request.params or {})}
+                        ),
                         eternal_conversation_enabled=_resolve_eternal_conversation_enabled(
                             request.params
                         ),
@@ -18015,6 +18039,9 @@ class JiuWenSwarmDeepAdapter:
                     task_name=self._resolve_request_task_name(request, inputs),
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
+                    ),
+                    memory_session_eligible=supported_memory_session(
+                        {"mode": "agent", **(request.params or {})}
                     ),
                     eternal_conversation_enabled=_resolve_eternal_conversation_enabled(
                         request.params
@@ -19611,11 +19638,24 @@ class JiuWenSwarmDeepAdapter:
             return False
 
     async def _handle_memory_rail_by_config(self, mode: str):
-        config = (
-            self._startup_config_base
-            if isinstance(self._startup_config_base, dict)
-            else get_config()
-        )
+        config = getattr(self, "_startup_config_base", None)
+        if not isinstance(config, dict):
+            config = get_config()
+        if self.bundled_memory_owns_turn():
+            stock = self._coding_memory_rail if self._is_code_agent else self._memory_rail
+            if stock is not None:
+                await self._instance.unregister_rail(stock)
+                if self._is_code_agent:
+                    self._coding_memory_rail = None
+                else:
+                    self._memory_rail = None
+            await self._handle_jiuwen_memory_rail(config)
+            return
+        if getattr(self, "_jiuwen_memory_rail", None) is not None and not await self._close_jiuwen_memory_rail():
+            return
+        if self._is_code_agent:
+            await self._sync_stock_coding_memory_rail()
+            return
         if get_memory_mode(config) == "local":
             # 引擎门禁：memory.engine 未放行内置时，等同于禁用
             builtin_on = (
@@ -19671,6 +19711,97 @@ class JiuWenSwarmDeepAdapter:
                 self._memory_rail = None
                 logger.info(f"[JiuWenSwarmDeepAdapter] MemoryRail unregistered for {mode} mode")
 
+    def bundled_memory_owns_turn(self, params: dict | None = None) -> bool:
+        """Use the same per-session policy for Rails, cloud hooks and extraction."""
+        if self._bundled_memory_profile is None:
+            return False
+        config = getattr(self, "_startup_config_base", None)
+        if not isinstance(config, dict):
+            config = get_config()
+        if not is_jiuwen_builtin_memory(config) or not memory_plugin_default_enabled(config):
+            return False
+        profile_mode = "code" if self._is_code_agent else "agent"
+        if params is None:
+            mode = self._last_mode or profile_mode
+            eligible = getattr(self, "_memory_session_eligible", True)
+            eternal = self._eternal_conversation_enabled
+        else:
+            mode = params.get("mode") or profile_mode
+            eligible = supported_memory_session({**params, "mode": mode})
+            eternal = _resolve_eternal_conversation_enabled(params)
+        return (
+            eligible and not eternal
+            and supported_memory_session({"mode": mode, "sub_mode": self._session_instance_sub_mode})
+            and is_builtin_memory_allowed(config) and is_memory_enabled(profile_mode, config)
+        )
+
+    async def _close_jiuwen_memory_rail(self) -> bool:
+        """Stop the provider, then remove its callbacks (including pending registration)."""
+        rail = self._jiuwen_memory_rail
+        if rail is None:
+            return True
+        self._jiuwen_memory_fingerprint = None
+        try:
+            await rail.aclose()
+            await self._instance.unregister_rail(rail)
+        except Exception:
+            # Keep ownership so a later reconciliation can retry before mounting a replacement.
+            logger.warning("[MemoryPlugin] could not retire rail", exc_info=True)
+            return False
+        self._jiuwen_memory_rail = None
+        return True
+
+    async def _handle_jiuwen_memory_rail(self, config: dict) -> None:
+        """Keep the selected profile on the live listener and configured project."""
+        from jiuwenswarm.server.runtime.managed_memory_http import (
+            start_bundled_memory_http,
+        )
+
+        try:
+            connection = await asyncio.to_thread(start_bundled_memory_http, config)
+            if connection is None:
+                raise ValueError("managed memory is disabled")
+        except Exception as exc:  # noqa: BLE001 - optional service, redact startup errors
+            if self._jiuwen_memory_rail is not None:
+                await self._close_jiuwen_memory_rail()
+            logger.warning("[MemoryPlugin] managed listener unavailable (%s)", type(exc).__name__)
+            return
+
+        project_dir = self._project_dir
+        fingerprint = (
+            jiuwen_builtin_config_fingerprint(config), project_dir, connection["base_url"],
+            connection["identity_org"], connection["identity_user"],
+            hashlib.sha256(connection["api_key"].encode()).hexdigest(),
+        )
+        if self._jiuwen_memory_rail is not None:
+            if self._jiuwen_memory_fingerprint == fingerprint:
+                return
+            if not await self._close_jiuwen_memory_rail():
+                return
+
+        from jiuwenswarm.agents.harness.common.memory.plugin import (
+            HostMemoryContext,
+            mount_bundled_memory_rail,
+        )
+
+        host = HostMemoryContext(project_dir=project_dir, connection=connection)
+        rail = mount_bundled_memory_rail(config, profile=self._bundled_memory_profile, host_context=host)
+        if rail is None:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] agent-memory plugin rail unavailable; "
+                "continuing without plugin memory"
+            )
+            return
+        self._jiuwen_memory_rail = rail
+        try:
+            await self._instance.register_rail(rail)
+        except Exception:
+            logger.warning("[MemoryPlugin] could not register rail", exc_info=True)
+            await self._close_jiuwen_memory_rail()
+            return
+        self._jiuwen_memory_fingerprint = fingerprint
+        logger.info("[MemoryPlugin] registered for %s", self._bundled_memory_profile)
+
     def _build_external_memory_rail(self):
         from jiuwenswarm.agents.harness.common.memory.external_memory_builder import (
             build_external_memory_rail,
@@ -19697,7 +19828,7 @@ class JiuWenSwarmDeepAdapter:
         )
 
         config = get_config()
-        if is_external_memory_enabled(config) and not getattr(
+        if is_external_memory_enabled(config) and not self.bundled_memory_owns_turn() and not getattr(
             self, "_eternal_conversation_enabled", False
         ):
             if self._external_memory_rail_registered:

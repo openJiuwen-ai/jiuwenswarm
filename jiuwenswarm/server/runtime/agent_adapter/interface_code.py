@@ -472,6 +472,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     - _update_runtime_config(): 保留 ProjectMemoryRail 语言同步
     """
 
+    _bundled_memory_profile = "code"
+
     # 固定 Rails 名字集合 — 用于动态 Rails 去重
     _FIXED_RAIL_NAMES = frozenset({
         "RequestSummaryRail",
@@ -1070,9 +1072,15 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         通过 self._coding_memory_rail 缓存避免重复构建。
         受 modes.code.memory.enabled 开关控制，关闭时返回 None。
         """
-        # 检查 memory 开关
-        if not is_memory_enabled("code", get_config()):
+        config = getattr(self, "_startup_config_base", None)
+        if not isinstance(config, dict):
+            config = get_config()
+        if not is_memory_enabled("code", config):
             logger.info("[JiuwenSwarmCodeAdapter] CodingMemoryRail disabled by modes.code.memory.enabled")
+            return None
+
+        if self.bundled_memory_owns_turn():
+            # The main session mounts its own plugin asynchronously after startup.
             return None
 
         # 单例保护：如果已构建，直接返回缓存实例
@@ -1084,7 +1092,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             coding_memory_rail = create_coding_memory_rail(
                 project_dir=self._project_dir,
                 agent_workspace_dir=self._agent_workspace_dir,
-                config=get_config(),
+                config=config,
             )
             # 缓存实例，供 code_agent 复用
             self._coding_memory_rail = coding_memory_rail
@@ -1095,14 +1103,30 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             logger.warning("[JiuwenSwarmCodeAdapter] CodingMemoryRail create failed: %s", exc)
             return None
 
+    async def _sync_stock_coding_memory_rail(self) -> None:
+        config = getattr(self, "_startup_config_base", None)
+        if not isinstance(config, dict):
+            config = get_config()
+        if not is_memory_enabled("code", config):
+            if self._coding_memory_rail is not None:
+                await self._instance.unregister_rail(self._coding_memory_rail)
+                self._coding_memory_rail = None
+            return
+        if self._coding_memory_rail is None:
+            rail = self._build_coding_memory_rail()
+            if rail is not None:
+                await self._instance.register_rail(rail)
+
     def _build_project_memory_rail(self) -> ProjectMemoryRail | None:
         """Build ProjectMemoryRail to auto-load JIUWENSWARM.md / CLAUDE.md etc.
 
         Code 模式专属 — 受 modes.code.memory.enabled 开关控制。
         确保能检索到 /init 命令创建 JIUWENSWARM.md 的目录（当前工作目录）。
         """
-        # 检查 memory 开关
-        if not is_memory_enabled("code", get_config()):
+        config = getattr(self, "_startup_config_base", None)
+        if not isinstance(config, dict):
+            config = get_config()
+        if not is_memory_enabled("code", config):
             logger.info("[JiuwenSwarmCodeAdapter] ProjectMemoryRail disabled by modes.code.memory.enabled")
             return None
 
@@ -1429,18 +1453,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     mode,
                 )
 
-        # code 模式保留 CodingMemoryRail；若缺失则补充注册
-        if self._coding_memory_rail is None:
-            coding_memory_rail = self._build_coding_memory_rail()
-            if coding_memory_rail is not None:
-                # _build_coding_memory_rail 已缓存到 self._coding_memory_rail
-                await self._instance.register_rail(coding_memory_rail)
-                logger.info(
-                    "[JiuwenSwarmCodeAdapter] CodingMemoryRail (re)registered for %s",
-                    mode,
-                )
-
         self._last_mode = mode
+        await self._handle_memory_rail_by_config(mode)
         await self._sync_personal_context_rail(mode)
 
     async def _reconcile_evolution_rails(self) -> None:
@@ -1658,7 +1672,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if code_agent_rail is not None:
             code_agent_rail.set_workspace_dir(project_workspace)
 
-        # code 模式始终走 _update_rails_for_mode 的 code 逻辑
+        self._memory_session_eligible = runtime_config.memory_session_eligible
+        self._eternal_conversation_enabled = runtime_config.eternal_conversation_enabled
         await self._update_rails_for_mode(runtime_config.mode)
         await self._set_user_interaction_enabled(runtime_config.supports_user_interaction)
         await self._update_tools_for_mode(runtime_config.mode, runtime_config.session_id, runtime_config.request_id)
