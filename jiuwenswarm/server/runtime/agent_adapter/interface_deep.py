@@ -18588,8 +18588,30 @@ class JiuWenSwarmDeepAdapter:
         """Bind trusted host identity and command execution for one request."""
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
-        with use_plugins(self._plugin_turn_packages(request)):
-            return await self._process_message_with_plugin_reservation(request, inputs)
+        async with self._conversation_request_admission(request):
+            with use_plugins(self._plugin_turn_packages(request)):
+                return await self._process_message_with_plugin_reservation(request, inputs)
+
+    @asynccontextmanager
+    async def _conversation_request_admission(self, request: AgentRequest):
+        if not getattr(self, "_is_session_scoped_adapter", False) or getattr(self, "_external_harness_binding", None):
+            yield
+            return
+        from jiuwenswarm.agents.harness.common.session_ops_service import resolve_live_agent_session
+        from openjiuwen.core.context_engine import ConversationBinding
+
+        session = resolve_live_agent_session(self._instance, request.session_id)
+        get_binding = getattr(session, "get_conversation_binding", None)
+        if (callable(get_binding) and isinstance(get_binding(), ConversationBinding)
+                and self._is_interrupt_resume_dispatch(request.params or {})):
+            from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
+
+            # Validate storage before the permission queue reserves its
+            # head answer; a failed refresh must leave that answer pending.
+            await self._instance.react_agent.context_engine.create_context(
+                session=session, allow_pending_tool_calls=session.get_state(INTERRUPTION_KEY) is not None,
+            )
+        yield
 
     async def _process_message_with_plugin_reservation(
         self, request: AgentRequest, inputs: dict[str, Any]
@@ -19320,10 +19342,11 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
         stream = self._process_stream_with_plugin_reservation(request, inputs)
-        with use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
-            async with aclosing(stream):
-                async for chunk in stream:
-                    yield chunk
+        async with self._conversation_request_admission(request):
+            with use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
+                async with aclosing(stream):
+                    async for chunk in stream:
+                        yield chunk
 
     def _plugin_turn_packages(self, request: AgentRequest) -> list[str]:
         """Include saved selections before a root adapter delegates the turn."""

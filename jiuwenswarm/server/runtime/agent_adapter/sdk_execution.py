@@ -61,6 +61,16 @@ class SDKExecutionDriver:
             get_kv_cache_runtime,
         )
 
+        from jiuwenswarm.runtime.session.conversation import initialize_main_conversation, load_main_binding
+        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+        from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+        binding = await load_main_binding(session_id)
+        checkpointer = CheckpointerFactory.get_checkpointer()
+        # An adapter driven without the Runtime is the creation boundary of a Session nobody created yet.
+        if binding is None and not get_session_metadata(session_id, cache_bust=True, enable_writeback=False):
+            binding = await initialize_main_conversation(session_id)
+        session_options = {"conversation_binding": binding, "checkpointer": checkpointer} if binding is not None else {}
         config_base = getattr(owner, "_config_base_cache", None)
         session = self._create_session(
             session_id=session_id,
@@ -68,6 +78,7 @@ class SDKExecutionDriver:
             kv_cache_runtime=get_kv_cache_runtime(
                 config_base if isinstance(config_base, dict) else None
             ),
+            **session_options,
         )
         await session.pre_run(inputs={})
         await owner.install_session_input_guard()
