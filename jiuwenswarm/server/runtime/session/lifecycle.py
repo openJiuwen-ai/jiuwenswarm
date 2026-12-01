@@ -78,6 +78,13 @@ def resource_path(kind: str, resource_id: str) -> Path:
 # enough to ride out any tmp+rename replacement window, bounded so a genuinely
 # unreadable file still fails fast enough for request admission.
 _SHARING_RETRY_ATTEMPTS = 100
+# Test seams: retry policy reads these module attributes instead of the
+# process-global ``sys.platform`` / ``os.replace`` / ``time.sleep``.  Patching
+# the globals in tests would leak into unrelated threads and asyncio callbacks
+# running in the same pytest process.
+_PLATFORM = sys.platform
+_OS_REPLACE = os.replace
+_SLEEP = time.sleep
 
 
 def _read_text_ride_out_sharing(path: Path) -> str:
@@ -94,12 +101,12 @@ def _read_text_ride_out_sharing(path: Path) -> str:
         try:
             return path.read_text(encoding="utf-8")
         except PermissionError:
-            if sys.platform != "win32":
+            if _PLATFORM != "win32":
                 raise
             attempt += 1
             if attempt >= _SHARING_RETRY_ATTEMPTS:
                 raise
-            time.sleep(min(0.001 * attempt, 0.01))
+            _SLEEP(min(0.001 * attempt, 0.01))
 
 
 def read_json(path: Path) -> dict:
@@ -126,15 +133,15 @@ def _replace_ride_out_sharing(temporary: Path, path: Path) -> None:
     attempt = 0
     while True:
         try:
-            os.replace(temporary, path)
+            _OS_REPLACE(temporary, path)
             return
         except PermissionError:
-            if sys.platform != "win32":
+            if _PLATFORM != "win32":
                 raise
             attempt += 1
             if attempt >= _SHARING_RETRY_ATTEMPTS:
                 raise
-            time.sleep(min(0.001 * attempt, 0.01))
+            _SLEEP(min(0.001 * attempt, 0.01))
 
 
 def atomic_json(path: Path, value: dict) -> None:
