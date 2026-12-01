@@ -348,9 +348,11 @@ def _public(state: dict) -> dict:
     result = {}
     for key in keys:
         result[key] = copy.deepcopy(state[key])
+    from jiuwenswarm.server.runtime.group_auto_reply import AUTO_REPLY_FEATURE_ENABLED
+
     settings = state.get("auto_reply") or {}
     result["auto_reply"] = {
-        "enabled": settings.get("enabled", True) is not False,
+        "enabled": AUTO_REPLY_FEATURE_ENABLED and (settings.get("enabled") is True),
         "model_selection": copy.deepcopy(settings.get("model_selection")),
     }
     for member in result.get("members", []):

@@ -1288,14 +1288,16 @@ async def test_delete_cleans_runs_kept_under_the_outer_team_home(service, monkey
 
 @pytest.mark.asyncio
 async def test_auto_reply_defaults_and_settings_persist(service, monkeypatch):
+    from jiuwenswarm.server.runtime import group_auto_reply
     from jiuwenswarm.server.runtime import model_routing_registry as registry
 
+    monkeypatch.setattr(group_auto_reply, "AUTO_REPLY_FEATURE_ENABLED", True)
     group = await create(service, members=[
         {"kind": "agent_template", "id": "leader", "member_name": "writer"},
         {"kind": "agent_group", "id": "team", "member_name": "lab"},
     ])
     group_id = group["group_id"]
-    assert group["auto_reply"] == {"enabled": True, "model_selection": None}
+    assert group["auto_reply"] == {"enabled": False, "model_selection": None}
     assert "reply_rules" not in group
 
     async def update(**params):
@@ -1332,17 +1334,22 @@ async def test_auto_reply_defaults_and_settings_persist(service, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_groups_saved_before_auto_reply_judge_by_default(service):
+@pytest.mark.parametrize("saved_auto_reply", [None, {"enabled": True, "model_selection": None}])
+async def test_auto_reply_is_hidden_for_existing_groups(service, saved_auto_reply):
     group = await create(service, members=[{"kind": "agent_template", "id": "leader", "member_name": "writer"}])
     path = gs.group_path(group["group_id"])
     state = json.loads(path.read_text(encoding="utf-8"))
-    state.pop("auto_reply", None)
+    if saved_auto_reply is None:
+        state.pop("auto_reply", None)
+    else:
+        state["auto_reply"] = saved_auto_reply
     # A per-member rule saved by an earlier build is ignored: one group switch covers everyone.
     state["reply_rules"] = {"writer": "mention"}
     path.write_text(json.dumps(state), encoding="utf-8")
 
     restored = service.get(group["group_id"], user_id="owner", channel_id="web")
-    assert restored["auto_reply"] == {"enabled": True, "model_selection": None}
+    assert restored["auto_reply"] == {"enabled": False, "model_selection": None}
+    assert gs.read_group(group["group_id"])["auto_reply"] == (saved_auto_reply or restored["auto_reply"])
     assert "reply_rules" not in restored
     history = await service.history(group["group_id"], {}, user_id="owner", channel_id="web")
     assert history["auto_replies"] == {}
