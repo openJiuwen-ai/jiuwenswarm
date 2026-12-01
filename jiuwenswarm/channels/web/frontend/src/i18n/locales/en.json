@@ -760,7 +760,6 @@
     },
     "errors": {
       "startFailed": "Failed to start the Full-duplex session.",
-      "joyaiTextNotAccepted": "The text input was not accepted by the JoyAI session.",
       "qwenTextNotAccepted": "The text input was not accepted by the Qwen Realtime session.",
       "textSendFailed": "Failed to send the text input."
     },
@@ -1357,7 +1356,6 @@
       "notConfigured": "Full-duplex model is not configured",
       "dialogTitle": "Configure full-duplex model",
       "providerLabel": "Model channel",
-      "joyaiModelLabel": "JoyAI model",
       "voiceSectionTitle": "Speech transcription and synthesis",
       "voiceProtocolLabel": "Voice channel",
       "voiceApiKeyLabel": "Voice API key",
@@ -1487,7 +1485,6 @@
       },
       "asr_api_key": {
         "title": "Speech transcription API key",
-        "description": "Used for general speech transcription; JoyAI has separate settings.",
         "placeholder": "e.g. sk-..."
       },
       "asr_model": {

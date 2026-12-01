@@ -14,11 +14,11 @@ test('searchAwareToolStatus keeps concurrent background searches visible', () =>
     '2 项正在后台搜索，可继续提问…',
   );
   assert.equal(
-    searchAwareToolStatus('JoyAI 正在根据搜索资料生成回答…', [
+    searchAwareToolStatus('模型 正在根据搜索资料生成回答…', [
       { status: 'queued' },
       { status: 'running' },
     ]),
-    'JoyAI 正在根据搜索资料生成回答；另有 1 项正在后台搜索，可继续提问…',
+    '模型 正在根据搜索资料生成回答；另有 1 项正在后台搜索，可继续提问…',
   );
 });
 

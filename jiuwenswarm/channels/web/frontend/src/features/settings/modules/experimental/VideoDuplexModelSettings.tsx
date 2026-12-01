@@ -16,9 +16,6 @@ import './VideoDuplexModelSettings.css';
 
 const DEFAULTS: SettingsValues = {
   video_live_provider: 'qwen_omni',
-  joyai_api_base: '',
-  joyai_api_key: '',
-  joyai_model: '',
   qwen_omni_realtime_url: '',
   qwen_omni_api_key: '',
   qwen_omni_model: '',

@@ -16,7 +16,6 @@ await build({
   stdin: {
     contents: `export { TaskFullDuplexAction } from ${JSON.stringify(`${pluginRoot}/TaskFullDuplexAction.tsx`)};
       export { TaskFullDuplexRuntime, retryConversationHistory } from ${JSON.stringify(`${pluginRoot}/TaskFullDuplexRuntime.tsx`)};
-      export { JoyAIProvider } from ${JSON.stringify(`${pluginRoot}/VideoLivePanel/joyaiProvider.ts`)};
       export { reportedRuntimeState } from ${JSON.stringify(`${pluginRoot}/VideoLivePanel/runtimeState.ts`)};
       export { ApplicationConversationRuntimes } from './src/applicationPlugins/ApplicationConversationRuntimes.tsx';
       export { useSessionAssetsStore } from './src/features/sessionAssets/sessionAssets.ts';
@@ -106,7 +105,6 @@ const {
   startTaskFullDuplex,
   ensureTaskFullDuplexConversation,
   stopTaskFullDuplex,
-  JoyAIProvider,
   reportedRuntimeState,
   toggleTaskDuplexMicrophone,
   toggleTaskDuplexSpeaker,
@@ -547,70 +545,6 @@ test('a late job acknowledgement after stop is still tracked and recovered', asy
   assert.equal(harness.messages[0][0], 'conversation-a');
   assert.match(harness.messages[0][2], /服务不可用/);
   assert.equal(harness.mediaResults.length, 0);
-});
-
-function joyaiCallbacks(overrides = {}) {
-  return {
-    getLatestFrameDataUrl: () => 'data:image/jpeg;base64,frame',
-    getFrameCount: () => 1,
-    getSearchSessionId: () => 'task-duplex:conversation-a',
-    hasPendingTranscriptions: () => false,
-    beginTranscription() {},
-    finishTranscription() {},
-    appendChat() {},
-    commitAssistantAnswer() {},
-    rememberSearchJob() {},
-    updateSearchJob() {},
-    setAwaitingVoiceTranscript() {},
-    setError() {},
-    setToolStatus() {},
-    setRecording() {},
-    setStatus() {},
-    setStarting() {},
-    report() {},
-    ...overrides,
-  };
-}
-
-test('JoyAI in-flight work is registered after media stop, but its stale answer is not shown or spoken', async () => {
-  let resolveFrame;
-  harness.request = () =>
-    new Promise((resolve) => {
-      resolveFrame = resolve;
-    });
-  const remembered = [];
-  const answers = [];
-  const provider = new JoyAIProvider(
-    joyaiCallbacks({
-      rememberSearchJob: (...args) => remembered.push(args),
-      commitAssistantAnswer: (text) => answers.push(text),
-    }),
-  );
-  provider.sessionId = 'media-a';
-  const frame = provider.requestFrame('生成代码', '生成代码');
-  await Promise.resolve();
-  provider.stop();
-  resolveFrame({ response: '旧回答', search_job: { id: 'late-job', search_session_id: 'task-duplex:conversation-a' } });
-  assert.equal(await frame, null);
-  assert.equal(remembered[0][0].id, 'late-job');
-  assert.equal(remembered[0][1], false);
-  assert.deepEqual(answers, []);
-});
-
-test('JoyAI receipt playback does not duplicate the conversation-owned full result', async () => {
-  const displayed = [];
-  const spoken = [];
-  const provider = new JoyAIProvider(joyaiCallbacks({ commitAssistantAnswer: (text) => displayed.push(text) }));
-  provider.sessionId = 'media-a';
-  provider.speakText = (text) => spoken.push(text);
-  const payload = job('task-duplex:conversation-a', { status: 'completed', display_result: '完整代码内容' });
-  const brief = { status: 'completed', summary: '代码已经生成', result_kind: 'code', displayed_in_ui: true };
-  assert.equal(provider.handleCompletedSearch(payload, brief), true);
-  await provider.searchDeliveryQueue;
-  assert.deepEqual(displayed, ['代码已经生成']);
-  assert.deepEqual(spoken, ['代码已经生成']);
-  assert.equal(provider.pendingToolContext[0].result, '完整代码内容');
-  provider.stop();
 });
 
 test('files arriving after media stops or conversation switches populate original artifacts and survive native history restore', async () => {

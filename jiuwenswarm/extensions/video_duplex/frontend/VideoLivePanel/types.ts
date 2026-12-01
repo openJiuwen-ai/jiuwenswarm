@@ -114,22 +114,10 @@ export interface AgentAction {
 
 export interface VideoSessionConfig {
   context_restore?: { token: string; instructions: string };
-  provider?: 'joyai' | 'qwen_omni';
+  provider?: 'qwen_omni';
   url?: string;
   model: string;
   voice?: string;
   tools?: Array<Record<string, unknown>>;
   reply_language?: 'match' | 'zh-CN' | 'en';
-}
-
-export interface JoyAIFrameResult extends AgentAction {
-  response?: string;
-}
-
-export interface TtsStreamPayload {
-  stream_id?: string;
-  audio_base64?: string;
-  sample_rate?: number;
-  error?: string;
-  first_chunk_ms?: number;
 }

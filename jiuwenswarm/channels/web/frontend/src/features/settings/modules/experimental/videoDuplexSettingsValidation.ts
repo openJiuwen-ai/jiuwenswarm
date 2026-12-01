@@ -1,12 +1,9 @@
-export type Provider = 'joyai' | 'qwen_omni';
+export type Provider = 'qwen_omni';
 export type VoiceProtocol = 'native_ws' | 'openai_http';
 export type ReplyLanguage = 'match' | 'zh-CN' | 'en';
 
 export type SettingsValues = {
   video_live_provider: Provider;
-  joyai_api_base: string;
-  joyai_api_key: string;
-  joyai_model: string;
   qwen_omni_realtime_url: string;
   qwen_omni_api_key: string;
   qwen_omni_model: string;

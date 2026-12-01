@@ -36,11 +36,8 @@ export async function loadModules(paths, { plugins = [], alias = { react: requir
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // Keep upstream tests that import prepared modules unchanged.
   for (const [directory, extension, names] of [
-    ['joyai-prompt-lifecycle', 'js', ['joyaiPromptLifecycle']],
     ['search-presentation', 'js', ['searchPresentation']],
     ['frame-encoding', 'mjs', ['frameEncoding']],
-    ['joyai-voice', 'js', ['joyaiVoice', 'speechGate']],
-    ['joyai-tool-context', 'js', ['joyaiToolContext']],
     ['video-source', 'js', ['videoSource']],
   ]) {
     for (const name of names) {
