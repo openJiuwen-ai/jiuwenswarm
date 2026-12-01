@@ -3,10 +3,37 @@ import { selectLocalFiles } from '../workspace/localFilePicker';
 import { selectProjectDirectory } from '../workspace/projectDirectoryPicker';
 import type { ReaComponentConfigureResult, ReaSetupJob, ReaSetupScan } from './types';
 
+type ReaPathSelection = { path: string | null; cancelled: boolean };
+
+let activeFileSelection: Promise<ReaPathSelection> | null = null;
+let activeDirectorySelection: Promise<ReaPathSelection> | null = null;
+
 function pickerError(
   result: { reason: 'unsupported' | 'cancelled' | 'failed'; message?: string },
 ): Error {
   return new Error(result.message || result.reason);
+}
+
+async function selectFileOnce(): Promise<ReaPathSelection> {
+  const result = await selectLocalFiles(false);
+  if (result.ok) {
+    return { path: result.files[0]?.path ?? null, cancelled: false };
+  }
+  if (result.reason === 'cancelled') {
+    return { path: null, cancelled: true };
+  }
+  throw pickerError(result);
+}
+
+async function selectDirectoryOnce(): Promise<ReaPathSelection> {
+  const result = await selectProjectDirectory();
+  if (result.ok) {
+    return { path: result.path, cancelled: false };
+  }
+  if (result.reason === 'cancelled') {
+    return { path: null, cancelled: true };
+  }
+  throw pickerError(result);
 }
 
 export const reaSetupApi = {
@@ -43,24 +70,28 @@ export const reaSetupApi = {
       { id },
       { timeoutMs: 30000 },
     ),
-  selectFile: async (_title: string) => {
-    const result = await selectLocalFiles(false);
-    if (result.ok) {
-      return { path: result.files[0]?.path ?? null, cancelled: false };
-    }
-    if (result.reason === 'cancelled') {
-      return { path: null, cancelled: true };
-    }
-    throw pickerError(result);
+  selectFile: (_title: string): Promise<ReaPathSelection> => {
+    if (activeFileSelection) return activeFileSelection;
+    const pending = (async () => {
+      try {
+        return await selectFileOnce();
+      } finally {
+        activeFileSelection = null;
+      }
+    })();
+    activeFileSelection = pending;
+    return pending;
   },
-  selectDirectory: async (_title: string) => {
-    const result = await selectProjectDirectory();
-    if (result.ok) {
-      return { path: result.path, cancelled: false };
-    }
-    if (result.reason === 'cancelled') {
-      return { path: null, cancelled: true };
-    }
-    throw pickerError(result);
+  selectDirectory: (_title: string): Promise<ReaPathSelection> => {
+    if (activeDirectorySelection) return activeDirectorySelection;
+    const pending = (async () => {
+      try {
+        return await selectDirectoryOnce();
+      } finally {
+        activeDirectorySelection = null;
+      }
+    })();
+    activeDirectorySelection = pending;
+    return pending;
   },
 };

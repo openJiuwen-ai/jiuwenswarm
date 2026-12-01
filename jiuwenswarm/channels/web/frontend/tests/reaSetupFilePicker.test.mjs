@@ -100,3 +100,38 @@ test('directory selection uses the shared desktop/browser picker', async () => {
   });
   assert.equal(calls, 1);
 });
+
+test('concurrent file selection shares one native picker', async () => {
+  let calls = 0;
+  let resolvePicker;
+  globalThis.__reaSelectLocalFiles = async () => {
+    calls += 1;
+    return new Promise((resolve) => {
+      resolvePicker = resolve;
+    });
+  };
+
+  const first = reaSetupApi.selectFile('IDA JSON');
+  const second = reaSetupApi.selectFile('IDA JSON');
+  await Promise.resolve();
+  assert.equal(calls, 1);
+
+  resolvePicker({
+    ok: true,
+    files: [{ path: 'C:\\fixtures\\ida-mcp.json', filename: 'ida-mcp.json', size: 12, kind: 'document' }],
+  });
+  assert.deepEqual(await Promise.all([first, second]), [
+    { path: 'C:\\fixtures\\ida-mcp.json', cancelled: false },
+    { path: 'C:\\fixtures\\ida-mcp.json', cancelled: false },
+  ]);
+
+  globalThis.__reaSelectLocalFiles = async () => {
+    calls += 1;
+    return { ok: false, reason: 'cancelled' };
+  };
+  assert.deepEqual(await reaSetupApi.selectFile('IDA JSON'), {
+    path: null,
+    cancelled: true,
+  });
+  assert.equal(calls, 2);
+});

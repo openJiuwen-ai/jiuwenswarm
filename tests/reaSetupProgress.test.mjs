@@ -26,6 +26,7 @@ import {
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
+  shouldShowReaCapabilityGuide,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
@@ -186,6 +187,36 @@ test('manual components remain editable after they become available', () => {
   assert.equal(
     canConfigureReaCapability({ state: 'available', memberCount: 2, hasAssistedSetup: true }),
     false,
+  );
+});
+
+test('configuration actions take precedence over secondary guide actions', () => {
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: true,
+      guideActionCount: 1,
+      state: 'needsAction',
+      memberCount: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 1,
+      state: 'partial',
+      memberCount: 3,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      state: 'unsupported',
+      memberCount: 1,
+    }),
+    true,
   );
 });
 

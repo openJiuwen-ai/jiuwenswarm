@@ -11,12 +11,14 @@ modules:
 files:
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/composerDraftHydrate.ts
+  - jiuwenswarm/channels/web/frontend/src/features/reaSetup/reaSetupApi.ts
   - jiuwenswarm/channels/web/frontend/src/features/reaSetup/ReaSetupPage.tsx
   - jiuwenswarm/channels/web/frontend/src/features/reaSetup/reaSetupProgress.ts
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
   - jiuwenswarm/common/rea_setup.py
   - jiuwenswarm/channels/web/frontend/tests/fixtures/newConversationDraftPreserveExports.ts
+  - jiuwenswarm/channels/web/frontend/tests/reaSetupFilePicker.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/skillDraftHandoff.test.mjs
   - tests/reaSetupProgress.test.mjs
   - tests/unit_tests/common/test_rea_setup.py
@@ -50,6 +52,10 @@ design_note: 批次内均为既有 REA 安装、状态投影和输入协议缺�
 
 发送时 `selectedSkills` 只把缺失 marker 追加到正文末尾。现在统一把已选 Skill marker
 去重后放在用户正文之前，保证模型侧输入稳定为 `skill marker + user query`。
+REA 快捷入口预选技能时同时写入 offset 0，使编辑框中的 skill chip 在进入对话前就显示在
+query 前面。
+最终 `handleSendMessage` 边界还会归一化正文中已有的 Skill marker，覆盖绕过 InputArea
+提交路径的调用方。
 
 ### #7353 IDA/JEB 无效配置被当成可用
 
@@ -78,6 +84,16 @@ REA 扫描结果按 workspace 写入前端缓存。重新进入页面时先显�
 现在错误同时在当前配置弹窗内部以 `role="alert"` 展示；弹窗期间页面级错误不重复渲染。
 用户修正路径或 JSON 后可原地再次确认。
 
+### 配置入口与文件选择并发
+
+“需配置”的能力卡片此前同时显示“配置”和“查看说明”两个入口。现在只要配置入口可用，
+就隐藏同一卡片的次级说明入口；未安装、部分可用、失败或平台不支持且没有配置入口时，
+“查看说明”仍保留。
+
+IDA 配置中的资源管理器按钮此前无并发限制，连续点击会发起多个原生文件选择事务。
+现在 REA 文件/目录选择 API 使用单飞 Promise，按钮在选择期间禁用并标记 `aria-busy`；
+同步 ref 同时阻止 React 状态提交前的重复点击。
+
 ## 验证范围
 
 后端：
@@ -104,6 +120,12 @@ npm run test:rea-setup-progress
 
 npm run test:new-conversation-draft-preserve
   12 passed
+
+send-boundary Skill marker normalization
+  1 passed
+
+npm run test:rea-setup-file-picker
+  4 passed
 
 npm run build
   passed

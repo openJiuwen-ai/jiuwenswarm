@@ -44,6 +44,7 @@ import { AppMarketEditorAction } from './components/AppMarketPanel/AppMarketEdit
 import { AppMarketPage } from './components/AppMarketPanel/AppMarketPage';
 import type { AppMarketEditTarget } from './components/AppMarketPanel';
 import { ChatPanel } from './components/ChatPanel';
+import { normalizeComposerSkillOrder } from './components/ChatPanel/composerDraftHydrate';
 import { usePromptSuggestionBox } from './hooks/usePromptSuggestionBox';
 import { DesktopTextEditContextMenu } from './components/DesktopTextEditContextMenu';
 import { SessionSidebar } from './components/SessionSidebar';
@@ -3821,8 +3822,19 @@ function AppContent({
     if (pendingAgentGroupSelection) {
       useSessionStore.getState().setAgentGroupSelectionIntent(NEW_CONVERSATION_ID, pendingAgentGroupSelection);
     }
-    if (options.initialInputValue) {
-      useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, options.initialInputValue);
+    const leadingSkillPositions = (options.initialSelectedSkills ?? [])
+      .map((name) => name.trim())
+      .filter(Boolean)
+      .map((name) => ({ name, offset: 0 }));
+    if (options.initialInputValue || leadingSkillPositions.length > 0) {
+      const initialInputValue = options.initialInputValue
+        ?? useChatStore.getState().getRuntime(NEW_CONVERSATION_ID)?.inputValue
+        ?? '';
+      useChatStore.getState().setInputValue(
+        NEW_CONVERSATION_ID,
+        initialInputValue,
+        leadingSkillPositions,
+      );
     }
     options.initialSelectedSkills?.forEach((skill) => useSessionStore.getState().addSelectedSkill(NEW_CONVERSATION_ID, skill));
     // 扩展详情页"使用"按钮跳转——除了带上 demo 示例文案，还要顺带把这个扩展的会话内启用
@@ -4122,6 +4134,7 @@ function AppContent({
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
   ) => {
+    content = normalizeComposerSkillOrder(content);
     const currentSessionId = sessionIdRef.current;
     if (!currentSessionId) return;
     const current = useSessionStore.getState().currentSession;

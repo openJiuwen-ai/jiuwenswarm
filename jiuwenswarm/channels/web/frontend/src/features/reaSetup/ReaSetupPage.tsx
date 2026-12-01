@@ -31,6 +31,7 @@ import {
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
+  shouldShowReaCapabilityGuide,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
@@ -171,6 +172,8 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const [configuring, setConfiguring] = useState<ReaSetupEnhancedItem | null>(null);
   const [configureValues, setConfigureValues] = useState<Record<string, string>>({});
   const [configureSaving, setConfigureSaving] = useState(false);
+  const [configPathPicking, setConfigPathPicking] = useState(false);
+  const configPathPickingRef = useRef(false);
   const [openingComponent, setOpeningComponent] = useState(false);
   const [openComponentError, setOpenComponentError] = useState('');
   const [copiedCommand, setCopiedCommand] = useState('');
@@ -457,6 +460,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   }, []);
 
   const chooseInputPath = useCallback(async (input: ReaAssistedInput) => {
+    if (configPathPickingRef.current) return;
+    configPathPickingRef.current = true;
+    setConfigPathPicking(true);
     try {
       const selected =
         input.type === 'directory'
@@ -467,6 +473,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      configPathPickingRef.current = false;
+      setConfigPathPicking(false);
     }
   }, []);
 
@@ -821,20 +830,17 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   };
 
   const renderCapabilityCard = (item: CapabilityCardView, compact: boolean) => {
-    const singleMember = item.members.length <= 1;
     const showConfigure = canConfigureReaCapability({
       state: item.visualState,
       memberCount: item.members.length,
       hasAssistedSetup: Boolean(item.actionItem),
     });
-    const showGuide =
-      item.guideActions.length > 0
-      || item.visualState === 'partial'
-      || (!singleMember && (
-        item.visualState === 'needsAction'
-      ))
-      || item.visualState === 'unsupported'
-      || item.visualState === 'failed';
+    const showGuide = shouldShowReaCapabilityGuide({
+      configureVisible: showConfigure,
+      guideActionCount: item.guideActions.length,
+      state: item.visualState,
+      memberCount: item.members.length,
+    });
     return (
       <article
         className={`rea-component-card${compact ? ' rea-component-card--compact' : ''}`}
@@ -1402,7 +1408,16 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                         }
                         data-testid={`rea-setup-input-${configuring.id}-${input.id}`}
                       />
-                      <button type="button" className="rea-config-path-button" onClick={() => void chooseInputPath(input)} aria-label={input.label}>▱</button>
+                      <button
+                        type="button"
+                        className="rea-config-path-button"
+                        disabled={configPathPicking}
+                        aria-busy={configPathPicking}
+                        onClick={() => void chooseInputPath(input)}
+                        aria-label={input.label}
+                      >
+                        ▱
+                      </button>
                     </div>
                   ) : (
                     <textarea

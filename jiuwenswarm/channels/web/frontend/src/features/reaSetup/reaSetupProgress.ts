@@ -134,6 +134,23 @@ export function canConfigureReaCapability(options: {
     && options.state !== 'verifying';
 }
 
+export function shouldShowReaCapabilityGuide(options: {
+  configureVisible: boolean;
+  guideActionCount: number;
+  state: VisualState;
+  memberCount: number;
+}): boolean {
+  if (options.configureVisible) return false;
+  return options.guideActionCount > 0
+    || options.state === 'partial'
+    || (
+      options.memberCount > 1
+      && options.state === 'needsAction'
+    )
+    || options.state === 'unsupported'
+    || options.state === 'failed';
+}
+
 type JobStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export function readCachedReaSetupScan(storage: JobStorage | null): ReaSetupScan | null {
