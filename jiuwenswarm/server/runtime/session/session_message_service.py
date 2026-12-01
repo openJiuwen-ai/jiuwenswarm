@@ -541,6 +541,8 @@ class SessionMessageService:
             raise SessionMessagingError(
                 "UNSUPPORTED_TARGET", "target Session does not support Agent messaging"
             )
+        if _document_closed(target_session_id, target_metadata):
+            raise SessionMessagingError("TARGET_DOCUMENT_CLOSED", _DOCUMENT_CLOSED_ERROR)
 
         from jiuwenswarm.server.runtime.session.session_message_events import route_session_message
 
@@ -1171,9 +1173,16 @@ class SessionMessageService:
                 self._executing_workers[claimed.message_id] = asyncio.current_task()
                 await self._notify(claimed)
                 try:
-                    result = await asyncio.wait_for(
-                        self._execute(claimed),
-                        timeout=self._execution_watchdog_timeout,
+                    # The document may have closed while the message waited in the queue.
+                    result = (
+                        SessionMessageExecutionResult(
+                            status="failed", error_code="TARGET_DOCUMENT_CLOSED", error=_DOCUMENT_CLOSED_ERROR
+                        )
+                        if _document_closed(target_session_id, metadata)
+                        else await asyncio.wait_for(
+                            self._execute(claimed),
+                            timeout=self._execution_watchdog_timeout,
+                        )
                     )
                 except SessionInputRejectedError as exc:
                     result = SessionMessageExecutionResult(
@@ -1342,6 +1351,23 @@ class SessionMessageService:
                         await self._admission.end_session_message(target_session_id, run_id)
             if self._workers.get((target_session_id, input_mode)) is not asyncio.current_task():
                 return
+
+
+_DOCUMENT_CLOSED_ERROR = (
+    "the target conversation's document is not open; it can work only while its document is open, "
+    "so ask the user to open it first"
+)
+
+
+def _document_closed(session_id: str, metadata: dict[str, Any]) -> bool:
+    """A conversation a client app created works on its document only while the document is attached."""
+    from jiuwenswarm.server.client_attachments import get_attachment_directory
+    from jiuwenswarm.server.client_attachments.registry import conversation_app
+
+    return (
+        conversation_app(metadata) is not None
+        and get_attachment_directory().connection_for_session(session_id) is None
+    )
 
 
 __all__ = [
