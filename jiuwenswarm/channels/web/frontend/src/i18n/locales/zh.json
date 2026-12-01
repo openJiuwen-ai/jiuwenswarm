@@ -6095,7 +6095,17 @@
       "installNetwork": "依赖下载失败，请检查网络连接后重试",
       "installScriptDep": "CLI 安装脚本需要 PowerShell 环境，请先启用或恢复 PowerShell 后重试",
       "cliIncomplete": "CLI 安装不完整或版本过低，请重新连接以重试",
-      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}"
+      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}",
+      "authRejected": "认证被服务拒绝，请检查 Token 是否正确或已过期",
+      "credentialsInvalid": "Token 校验失败，请重新输入后重试",
+      "authTimeout": "授权失败或未完成，请重新连接",
+      "httpError": "服务器返回 HTTP {{status}}，请检查服务后重试",
+      "connectTimeout": "连接超时，请检查服务是否可用后重试",
+      "unreachable": "无法连接到服务器，请检查地址与网络",
+      "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
+      "invalidConfig": "连接器配置有误，请检查地址与必填参数",
+      "connectFailed": "连接失败，请检查配置后重试"
     },
     "card": {
       "connect": "连接",

@@ -29,7 +29,7 @@ def test_cancel_connect_marks_and_kills_pending_proc() -> None:
         assert result == {"type": "cancelled", "name": "feishu"}
         assert registry.was_connect_cancelled("feishu")
         kill.assert_called_once_with("feishu")
-        rollback.assert_called_once_with("feishu")
+        rollback.assert_called_once_with("feishu", wipe_credentials=False)
     finally:
         registry.clear_connect_cancel("feishu")
 
