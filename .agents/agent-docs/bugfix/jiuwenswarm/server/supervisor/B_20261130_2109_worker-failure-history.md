@@ -43,6 +43,8 @@ Front 在请求所属租户中异步执行磁盘工作，以跨进程 session �
 
 会话 metadata 的可选 `last_turn_error` 包含 `request_id`、`error`、`code`、Unix 秒 `timestamp`。更新只合并该字段，并保留时间更新的故障摘要。`to_session_info` 将其投影到列表；侧栏在没有实时错误及较新轮次时使用该摘要，因此无需先打开会话。Web 使用持久记录的稳定消息 ID，历史仍复用现有还原器。新用户消息或已有较新回复清除当前标记，旧故障文本保留。未选择仅保存 localStorage，因为它不能成为会话历史或其他客户端的事实来源。
 
+`last_turn_error` 的写入权属于显式字段投影；普通 Worker metadata 快照始终保留磁盘当前值，防止旧快照擦除新错误或复活已显式清除的错误。错误投影在已持有的 project → session 围栏内直接复用 metadata 写入和缓存刷新，不再次按变化后的 project 绑定申请项目锁。
+
 实时错误通知与磁盘保存并行，慢磁盘不会延迟页面收到错误。Front 在通知前登记所属租户、session 的待提交任务；紧接着的历史或会话列表读取等待相关提交，取消读取不取消写入，其他 session 的历史和其他租户的列表不等待它。保存最多等待 5 秒；保存异常或超时不影响实时失败响应，超时后的磁盘线程可能继续完成写入。持久化不可用时无法承诺刷新恢复。替代 Worker 就绪与原请求成功是独立事实，原请求不自动重放。
 
 ## 回归证据与适用范围
@@ -72,6 +74,8 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 两分支重新完成 resident / front_loopback 共四组真实 Worker 终止、替换、同 session 下一轮及实验进程退出验证，并用本轮真实落盘数据完成 Chromium 的未打开标记、切换、刷新和下一轮验证，页面无异常。前端每分支的 37 项原相关用例通过，develop 另有最新目标的 25 项 viewport 回归通过；两分支产品构建通过。直接调用 viewport 的 Node 文件曾因未生成编译缓存出现模块缺失，使用仓库 `test:virtual-timeline` 脚本后 25 项全部通过。
 
 扩大 Windows AgentServer 扫测未作为全绿证据：release 一次运行在 1608 passed 后遇到 8 项失败并停止；7 项 A4P 在候选与原目标上独立重跑均通过，剩余 POSIX 路径假设在原目标也失败。原目标整目录扫测也出现 10 failed、3556 passed、8 skipped，包含权限链与心跳时序问题，不能用单例重跑掩盖整目录的顺序/平台限制。本轮以明确覆盖的相关回归、原失败用例、真实进程/浏览器证据及新提交的 Linux CI 分别验收。
+
+最终补查新增两项会影响原故障提示的回归：Worker 旧快照覆盖 Front 摘要，以及 project 重绑后投影在 session 锁内再次申请另一个 project 锁。补查用例在修订前均失败；修复后故障持久化共 32 项通过，连同 metadata 写入选项、跨进程更新和真实进程文件锁回归，develop 为 243 passed、release 为 218 passed。metadata 修订后，两分支的两种 IPC 模式共四组真实 Worker 故障实验再次通过。
 
 中英文 `docs/*/runtime-worker-lifecycle.md` 同步错误保留、清除、去重与存储失败边界。未增加独立 spec 或全仓规则；继续使用既有历史和生命周期事实源。相关源码、依赖或前端恢复契约变化时重验受影响路径。
 

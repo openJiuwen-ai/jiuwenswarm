@@ -198,7 +198,10 @@ def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
         previous = current.get("last_turn_error")
         if isinstance(previous, dict) and previous.get("timestamp", 0) > error["timestamp"]:
             return
-        patch_session_metadata(session_id, {"last_turn_error": error})
+        current["last_turn_error"] = copy.deepcopy(error)
+        options = _MetadataWriteOptions(merge_fields=frozenset({"last_turn_error"}))
+        written = _write_metadata_unfenced(session_id, current, options)
+        _refresh_written_cache(session_id, written, options)
 
 
 class SessionModeConflictError(ValueError):
@@ -1072,6 +1075,15 @@ def _write_metadata_unfenced(
                 to_write["model_selection"] = current["model_selection"]
             else:
                 to_write.pop("model_selection", None)
+        # Only the explicit Front projection owns this field. An older Runtime
+        # snapshot must neither erase a new failure nor resurrect a cleared one.
+        owns_turn_error = options.merge_fields is not None and "last_turn_error" in options.merge_fields
+        if current is not None and not owns_turn_error:
+            to_write = dict(to_write)
+            if "last_turn_error" in current:
+                to_write["last_turn_error"] = copy.deepcopy(current["last_turn_error"])
+            else:
+                to_write.pop("last_turn_error", None)
         owns_moa = options.owns_moa_enabled or (
             options.merge_fields is not None and "moa_enabled" in options.merge_fields
         )
