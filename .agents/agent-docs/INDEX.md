@@ -448,9 +448,9 @@ generated: true
 | [B_20261130_0936_free-model-campaign-error-display](bugfix/jiuwenswarm/channels/web/frontend/B_20261130_0936_free-model-campaign-error-display.md) | B | 免费模型配置获取失败被误报为“活动已结束”——四态横幅与错误分类修复 | weixin_44262710 | 无独立 D：前端展示层缺陷修复，复用现有免费模型横幅、authStore 与模型选择器；无独立设计文档。社区 issue |
 | [B_20261128_1027_skill-graph-disabled-state](bugfix/jiuwenswarm/channels/web/frontend/B_20261128_1027_skill-graph-disabled-state.md) | B | 技能图谱开关关闭时的页面误报 | lin-xiaoyu | 无独立 D：按现有编排开关和技能检索状态契约修复 Web 消费方。 |
 | [B_20261130_1519_app-publish-version-authority](bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
-| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [B_20261130_1520_webui-input-below-slot-contract](bugfix/extensions/B_20261130_1520_webui-input-below-slot-contract.md) | B | conversation.input.below 槽位契约漂移导致 ui.ready 无法恢复实例 | kusanagima | 无独立 D：基于现有 WebUI 槽位与 ready 派发契约的缺陷修复，无独立设计文档。 |
 | [B_20261130_1619_application-menu-refresh-ready-race](bugfix/jiuwenswarm/extensions_v2/B_20261130_1619_application-menu-refresh-ready-race.md) | B | application.menu 刷新后首次 ready 竞态导致入口消失 | kusanagima | 无独立 D：基于现有 application 槽位和 ui.ready 重连契约的启动时序修复，无独立设计文档。 |
+| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
 | [S_02_app-market-stop-and-page-lifecycle](specs/jiuwenswarm/extensions/app_market/app-market-lifecycle.md) | S | 应用停止协议与页面联动 | kdgmpw | — |

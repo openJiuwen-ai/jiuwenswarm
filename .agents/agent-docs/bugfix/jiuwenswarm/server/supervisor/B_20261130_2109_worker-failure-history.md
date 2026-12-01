@@ -78,6 +78,18 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 
 最终补查新增两项会影响原故障提示的回归：Worker 旧快照覆盖 Front 摘要，以及 project 重绑后投影在 session 锁内再次申请另一个 project 锁。补查用例在修订前均失败；修复后故障持久化共 32 项通过，连同 metadata 写入选项、跨进程更新和真实进程文件锁回归，develop 为 243 passed、release 为 218 passed。metadata 修订后，两分支的两种 IPC 模式共四组真实 Worker 故障实验再次通过。
 
+### 代码审查增补
+
+对两个 PR 相对已合入目标的九个生产文件逐项追踪：Worker 终态及断线重放、Supervisor 故障/主动关闭/取消、租户和会话读取屏障、生命周期围栏、历史与 metadata 投影、会话列表及前端历史恢复。断线重放仍通过 Worker `_done` 返回 `request_done`，没有丢失用于区分业务拒绝的来源标记；前端会话规范化保留可选摘要，下一轮清除当前标记并保留历史。审查另外确认并修复三项 P2：
+
+- 故障追加缺少既有配额门禁，企业工作区满额时仍会写入。复用 `_precheck_workspace_quota_for_history_append`，在扫描/转换/追加前拒绝写入，实时错误仍发送。JSONL、旧 JSON 和实时通知三项反例在修复前均失败。
+- 旧 JSON 去重通过 `_read_history` 整份反序列化，内存随历史大小增长。改用已有有界 `iter_history_rows`，只物化目标请求的错误，其他大字段跳过。相同 16 MiB 样本、排除一次性导入后，tracemalloc 额外分配峰值从 33578364 字节降至 250558 字节；新增小于 8 MiB 的上限回归，并覆盖尚无历史文件的首次写入。
+- 故障去重比较原始 request ID，但历史准备层已规范化首尾空白，导致已完成请求被误报、同一故障重复追加。准备记录前先规范化 ID，实时消息 ID 使用相同身份，空白 ID 不保存；两种格式的完成边界与重复写入四个反例修复前均失败。
+
+故障持久化现有 45 项回归；与原配额用例共 56 项在两分支均通过。审查后的扩大回归为 develop 26 个测试文件 867 passed、2 skipped；release 24 个文件 653 passed、2 skipped，无失败或错误。反例与修复后记录为本轮 evidence 下的 `review-quota-before.xml`、`review-memory-before.xml`、`review-identity-before.xml`、`review-proofs-after.xml` 及两分支 `*-review-frozen.xml`。
+
+审查修订后，两分支 resident / front_loopback 共四组真实 Worker 故障实验再次通过，JSONL 与旧 JSON 各覆盖两组，所有跟踪的实验进程已退出。旧 JSON 通过现有 `history.get` 的 `page_idx=1` 分页读取；初次探针误用仅支持 JSONL 的游标接口，被既有契约拒绝，调整实验读取方式后通过，未为此修改产品接口。develop 探针另一次从其他 worktree 启动导致 source identity helper 失败，改从候选工作目录启动后通过；失败日志保留，不作为产品故障计数。审查结论限定于所检查的代码和已验证场景，不以 CI 标签替代代码检视。
+
 中英文 `docs/*/runtime-worker-lifecycle.md` 同步错误保留、清除、去重与存储失败边界。未增加独立 spec 或全仓规则；继续使用既有历史和生命周期事实源。相关源码、依赖或前端恢复契约变化时重验受影响路径。
 
 11 月 30 日首次交付未验证原始 2026-11-17 WHL、Linux/macOS/HarmonyOS 真机、真实模型或远端 CI。PR 创建、CI 和合并状态分别查询，不以本地通过替代合并或原始环境验收。
