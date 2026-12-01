@@ -1,15 +1,16 @@
 # 全双工视频插件
 
-`video-duplex` 是 JiuwenSwarm 的全栈 Application Plugin。摄像头、共享屏幕、
-麦克风、模型协议、ASR/TTS 和搜索编排均位于本插件目录；Jiuwen 核心只提供通用的
-插件发现、页面挂载、RPC/WebSocket 路由和 Core Agent 服务注入。
+`video-duplex` 提供实时媒体、模型协议与任务编排。普通聊天的 ASR/TTS 位于
+`common/speech.py` 与 `gateway/channel_manager/web/speech_handlers.py`，由独立的
+`speech` 扩展注册，禁用或卸载全双工扩展不会关闭普通语音服务。
 
 ```mermaid
 flowchart LR
     Browser[浏览器媒体与对话] --> Host[Application Plugin Host]
     Host --> Plugin[extensions/video_duplex]
     Plugin --> Qwen[Qwen Omni Realtime]
-    Plugin --> Voice[ASR / TTS]
+    Host --> Speech[speech 扩展]
+    Speech --> Voice[公共 HTTP ASR / TTS]
     Plugin --> Core[Jiuwen Core Agent 搜索]
 ```
 
@@ -63,13 +64,6 @@ sequenceDiagram
     M-->>P: 文字与语音
 ```
 
-| 能力 | JoyAI | Qwen Omni Realtime |
-|---|---|---|
-| 模型连接 | 逐帧 Chat Completions | 持久 WebSocket |
-| 语音 | 独立 ASR/TTS | 模型原生音频 |
-| 搜索触发 | 模型 delegation | function call |
-| 搜索执行 | Jiuwen Core Agent | Jiuwen Core Agent |
-| 打断 | 停止独立 TTS | `response.cancel` |
 
 ## 使用与验证
 

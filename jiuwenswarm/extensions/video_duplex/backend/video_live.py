@@ -17,7 +17,6 @@ from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_fai
 from jiuwenswarm.extensions.video_duplex.backend import (
     settings,
     video_search,
-    video_voice,
 )
 from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
     QWEN_OMNI_PROXY_PATH,
@@ -141,9 +140,6 @@ def _append_video_event_log(event: dict[str, Any]) -> None:
     _append_realtime_log("video", event)
 
 
-def _append_asr_log(event: dict[str, Any]) -> None:
-    _append_realtime_log("asr", event)
-
 
 def _video_live_mode() -> str:
     return "realtime"
@@ -171,11 +167,6 @@ def register_video_live_handler(
         # Resolve the logger at execution time so runtime/test overrides remain effective.
         log_event=lambda event: _append_video_event_log(event),
         qwen_active=lambda: _video_live_mode() == "realtime",
-    )
-    voice_handlers = video_voice.create_voice_handlers(
-        channel,
-        log_event=lambda event: _append_video_event_log(event),
-        log_asr=lambda event: _append_asr_log(event),
     )
 
     from .realtime_context import ContextRestoreExpired, RealtimeContextRestorer
@@ -452,7 +443,6 @@ def register_video_live_handler(
         "video.core.subscribe": _core_receipts,
         "video.realtime.telemetry": _realtime_telemetry,
         "video.conversation.append": _append_conversation,
-        **voice_handlers,
         "video.qwen.tool": search_manager.handle_qwen_tool,
         "video.search.status": search_manager.handle_status,
         "video.search.answer": search_manager.handle_answer,

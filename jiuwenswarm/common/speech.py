@@ -1,20 +1,18 @@
-"""ASR and TTS adapters shared by video-live providers."""
+"""HTTP speech synthesis and audio transcription using the shared ASR client."""
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import os
 import re
-import time
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
 from jiuwenswarm.common import asr_client
 from jiuwenswarm.common.asr_client import AUDIO_SUFFIXES, AsrClient, decrypt_api_key
-from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure, safe_error_detail
+from jiuwenswarm.common.service_errors import safe_error_detail
 
 
 MAX_AUDIO_CHARS = 2_000_000
@@ -111,8 +109,6 @@ def _decode_audio_data_url(data_url: str, index: int) -> tuple[str, bytes, str]:
 
 async def transcribe_audio(
     audio_inputs: list[tuple[str, str]],
-    *,
-    log_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
     endpoint, api_key, model = asr_model_config()
     if not audio_inputs or not all((endpoint, api_key, model)):
@@ -171,165 +167,3 @@ async def synthesize_speech(text: str) -> tuple[bytes, str, str]:
     if not response.content:
         raise RuntimeError(f"TTS 没有返回音频 (HTTP {response.status_code}); model={model}; voice={voice or '(未配置)'}")
     return response.content, "audio/mpeg", model
-
-
-def create_voice_handlers(
-    channel: Any,
-    *,
-    log_event: Callable[[dict[str, Any]], None],
-    log_asr: Callable[[dict[str, Any]], None],
-) -> dict[str, Callable[..., Any]]:
-    """Build the video plugin's ASR/TTS RPC handlers."""
-
-    async def tts_synthesize(ws, req_id, params, session_id):
-        started_at = time.perf_counter()
-        text = str(params.get("text") or "").strip() if isinstance(params, dict) else ""
-        request_log = {
-            "stage": "tts_requested",
-            "request_id": str(req_id),
-            "session_id": str(session_id or ""),
-            "text_chars": len(text),
-            "text_preview": text[:300],
-        }
-        await asyncio.to_thread(log_event, request_log)
-        if not text or len(text) > MAX_TTS_TEXT_CHARS:
-            await asyncio.to_thread(log_event, {
-                **request_log,
-                "stage": "tts_failed",
-                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-                "error": f"text must contain 1-{MAX_TTS_TEXT_CHARS} characters",
-            })
-            await channel.send_response(
-                ws,
-                req_id,
-                ok=False,
-                error=f"text must contain 1-{MAX_TTS_TEXT_CHARS} characters",
-                code="BAD_REQUEST",
-            )
-            return
-        try:
-            audio, mime, model = await synthesize_speech(
-                text
-            )
-        except Exception as exc:  # noqa: BLE001
-            error = duplex_failure(exc, stage="TTS 合成", request_id=req_id)
-            await asyncio.to_thread(log_event, {
-                **request_log,
-                "stage": "tts_failed",
-                "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-                "error": error,
-                "error_type": type(exc).__name__,
-            })
-            await channel.send_response(
-                ws,
-                req_id,
-                ok=False,
-                error=error,
-                code="TTS_ERROR",
-            )
-            return
-        await asyncio.to_thread(log_event, {
-            **request_log,
-            "stage": "tts_completed",
-            "latency_ms": round((time.perf_counter() - started_at) * 1_000, 1),
-            "audio_bytes": len(audio),
-            "audio_mime": mime,
-            "model": model,
-        })
-        await channel.send_response(
-            ws,
-            req_id,
-            ok=True,
-            payload={
-                "success": True,
-                "audio_base64": base64.b64encode(audio).decode("ascii"),
-                "audio_mime": mime,
-                "model": model,
-            },
-        )
-
-    async def video_transcribe(ws, req_id, params, session_id):
-        started_at = time.perf_counter()
-        data_url = params.get("audio_data_url") if isinstance(params, dict) else None
-        request_log: dict[str, Any] = {
-            "request_id": str(req_id),
-            "session_id": str(session_id or ""),
-            "audio_chars": len(data_url) if isinstance(data_url, str) else 0,
-            "audio_mime": (
-                data_url[5:].partition(";")[0]
-                if isinstance(data_url, str) and data_url.startswith("data:")
-                else ""
-            ),
-        }
-        if (
-            not isinstance(data_url, str)
-            or len(data_url) > MAX_AUDIO_CHARS
-            or not is_allowed_audio_data_url(data_url)
-        ):
-            await asyncio.to_thread(log_asr, {
-                **request_log,
-                "outcome": "rejected",
-                "transcript": "",
-                "has_transcript": False,
-                "latency_ms": round((time.perf_counter() - started_at) * 1000),
-                "error": "audio_data_url is invalid",
-            })
-            await channel.send_response(
-                ws, req_id, ok=False, error="audio_data_url is invalid", code="BAD_REQUEST"
-            )
-            return
-        try:
-            transcript = await transcribe_audio(
-                [(data_url, "用户麦克风")],
-                log_event=log_asr,
-            )
-        except Exception as exc:  # noqa: BLE001
-            error = duplex_failure(exc, stage="ASR 语音识别", request_id=req_id)
-            await asyncio.to_thread(log_asr, {
-                **request_log,
-                "outcome": "failed",
-                "transcript": "",
-                "has_transcript": False,
-                "latency_ms": round((time.perf_counter() - started_at) * 1000),
-                "error": error,
-                "error_type": type(exc).__name__,
-            })
-            await channel.send_response(
-                ws, req_id, ok=False, error=error, code="ASR_ERROR"
-            )
-            return
-        raw_transcript = transcript
-        ignored_filler = is_ignorable_asr_filler(raw_transcript)
-        if ignored_filler:
-            transcript = ""
-        asr_event = {
-            **request_log,
-            "outcome": (
-                "ignored_filler"
-                if ignored_filler
-                else ("completed" if transcript.strip() else "empty")
-            ),
-            "transcript": transcript,
-            "has_transcript": bool(transcript.strip()),
-            "latency_ms": round((time.perf_counter() - started_at) * 1000),
-        }
-        if ignored_filler:
-            asr_event.update({
-                "raw_transcript": raw_transcript,
-                "ignored_reason": "filler_only",
-            })
-        await asyncio.to_thread(log_asr, asr_event)
-        await channel.send_response(
-            ws,
-            req_id,
-            ok=True,
-            payload={
-                "transcript": transcript,
-                **({"ignored_reason": "filler_only"} if ignored_filler else {}),
-            },
-        )
-
-    return {
-        "video.transcribe": video_transcribe,
-        "tts.synthesize": tts_synthesize,
-    }

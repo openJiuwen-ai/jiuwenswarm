@@ -17,15 +17,8 @@ SETTING_ENV_KEYS = {
     "qwen_omni_model": "QWEN_OMNI_MODEL_NAME",
     "qwen_omni_voice": "QWEN_OMNI_VOICE",
     "reply_language": "VIDEO_DUPLEX_REPLY_LANGUAGE",
-    "voice_protocol": "VOICE_PROTOCOL",
-    "voice_asr_endpoint": "VOICE_ASR_ENDPOINT",
-    "voice_tts_endpoint": "VOICE_TTS_ENDPOINT",
-    "voice_api_key": "VOICE_API_KEY",
-    "voice_asr_model": "VOICE_ASR_MODEL",
-    "voice_tts_model": "VOICE_TTS_MODEL",
-    "voice_tts_voice": "VOICE_TTS_VOICE",
 }
-SECRET_SETTINGS = {"qwen_omni_api_key", "voice_api_key"}
+SECRET_SETTINGS = {"qwen_omni_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
     "qwen_omni_realtime_url": "",
@@ -33,13 +26,6 @@ DEFAULTS = {
     "qwen_omni_model": "",
     "qwen_omni_voice": "",
     "reply_language": "match",
-    "voice_protocol": "openai_http",
-    "voice_asr_endpoint": "",
-    "voice_tts_endpoint": "",
-    "voice_api_key": "",
-    "voice_asr_model": "",
-    "voice_tts_model": "",
-    "voice_tts_voice": "",
 }
 
 
@@ -119,12 +105,6 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
     provider = normalized.get("video_live_provider", _provider())
     if provider not in {"qwen_omni"}:
         raise ValueError("video_live_provider must be qwen_omni")
-    protocol = normalized.get(
-        "voice_protocol",
-        (os.getenv("VOICE_PROTOCOL") or "openai_http").strip().casefold(),
-    )
-    if protocol not in {"openai_http"}:
-        raise ValueError("voice_protocol must be openai_http")
     if "reply_language" in normalized:
         if not normalized["reply_language"]:
             normalized["reply_language"] = DEFAULTS["reply_language"]

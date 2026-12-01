@@ -1,0 +1,8 @@
+requires_sdk: false
+id: speech
+name: Speech
+version: 1.0.0
+description: Shared speech synthesis and transcription RPCs for chat
+package_type: application
+requires_transport: true
+dependencies: {}
