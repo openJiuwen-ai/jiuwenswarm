@@ -237,7 +237,7 @@ const compactCommand: SlashCommand = {
     try {
       const res = await webRequest<{
         result: string;
-        stats?: { total_tokens?: number; raw_total_tokens?: number };
+        stats?: { total_tokens?: number; raw_total_tokens?: number } | null;
       }>(
         'command.compact',
         { session_id: ctx.sessionId, mode: ctx.mode },
@@ -248,16 +248,18 @@ const compactCommand: SlashCommand = {
       } else if (res.result === 'noop') {
         output = i18n.t('chat.slash.compactNoop');
       } else if (res.result === 'compressed') {
-        const before = res.stats?.raw_total_tokens ?? 0;
-        const after = res.stats?.total_tokens ?? 0;
-        const rate = before > 0 ? ((before - after) / before) * 100 : 0;
-        const beforeText = formatCompactDecimal(before / 1000);
-        const afterText = formatCompactDecimal(after / 1000);
-        output = i18n.t('chat.slash.compactDone', {
-          after: afterText,
-          before: beforeText,
-          rate: formatCompactDecimal(rate),
-        });
+        const before = res.stats?.raw_total_tokens;
+        const after = res.stats?.total_tokens;
+        if (typeof before === 'number' && typeof after === 'number') {
+          const rate = before > 0 ? ((before - after) / before) * 100 : 0;
+          output = i18n.t('chat.slash.compactDone', {
+            after: formatCompactDecimal(after / 1000),
+            before: formatCompactDecimal(before / 1000),
+            rate: formatCompactDecimal(rate),
+          });
+        } else {
+          output = i18n.t('chat.slash.compactDoneWithoutStats');
+        }
       } else {
         output = i18n.t('chat.slash.compactIncomplete');
       }

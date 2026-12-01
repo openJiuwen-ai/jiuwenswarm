@@ -16,6 +16,9 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
    计划中的并行机会不是自动启动多代理的授权。
 2. 实现与必要测试同步推进，运行与变更相关的行为测试，记录真实结果、未执行项及限制。
    遵循现有 Python 环境与编码规范，不运行格式化工具、静态检查、`make check` 或 `make format`。
+   强制范围内的终端用户可见文案（见根 `AGENTS.md`「国际化」）须与 zh+en 资源同一变更集交付；
+   触及前端 locale 时可跑 `npm run test:i18n-locales`（非全仓双语证明），触及 catalog / `t()` 时跑
+   `tests/unit_tests/common/test_i18n_*.py`。
 3. 契约变化及时维护 `.agents/agent-docs/specs/<module>/`；写法见
    [spec-template.md](references/spec-template.md)。spec 描述当前有效约束，不积累进度日志。
 4. 设计是开发前资产；features 是开发落地后的实施与决策归档。一次连贯特性在
