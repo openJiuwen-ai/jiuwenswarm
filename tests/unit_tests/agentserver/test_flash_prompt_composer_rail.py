@@ -486,6 +486,23 @@ async def test_tools_disable_restores_source_section() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_guide_skips_derived_sections_without_source() -> None:
+    """P2：源 tools 段缺失（SDK 省略，无工作区/无可列出工具）时不注入 300/330。"""
+    agent = _FakeAgent([_sec("identity", 10, _IDENTITY)])
+    rail = FlashPromptComposerRail(
+        persona_enabled=False,
+        safety_enabled=False,
+        tool_guide_enabled=True,
+        response_enabled=False,
+    )
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+    builder = agent.system_prompt_builder
+    assert builder.get_section("tool_selection") is None
+    assert builder.get_section("bash_discipline") is None
+
+
+@pytest.mark.asyncio
 async def test_tool_guide_reads_subagents_from_outer_agent() -> None:
     """评审 #3：init 绑外层（有 deep_config.subagents）、回调派发内层（有工具面无 deep_config）。
 
@@ -603,6 +620,26 @@ async def test_verify_only_keyerror_does_not_escape(monkeypatch) -> None:
     rail.init(agent)
     # 不应抛异常
     await rail.before_model_call(SimpleNamespace(agent=agent))
+
+
+@pytest.mark.asyncio
+async def test_verify_skips_persona_sections_when_disabled(monkeypatch) -> None:
+    """P3a：persona 禁用时 _verify_declarative 不报 020/210 缺段。"""
+    import jiuwenswarm.agents.harness.flash.prompt.composer as mod
+
+    drift = []
+    def _warn(msg, *args, **kwargs):
+        if "declarative reconcile drift" in str(msg):
+            drift.extend(str(a) for a in args)
+    monkeypatch.setattr(mod.logger, "warning", _warn)
+
+    agent = _agent()
+    rail = FlashPromptComposerRail(persona_enabled=False, verify_only=True)
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+    joined = "\n".join(drift)
+    assert "execution_priority: missing" not in joined
+    assert "path_permission: missing" not in joined
 
 
 # ── E：声明式接管与旧 Rail 路径逐字节等价（真实 Deep 源装配证据）────────────────

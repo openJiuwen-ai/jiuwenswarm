@@ -10,7 +10,9 @@ from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.tools import (
+    _NAME_BASH,
     _NAME_RESULT,
+    _NAME_SELECTION,
     _SECTION_EXEC,
     _SECTION_TOOLS,
     _TOOLS_BASH_CN,
@@ -173,6 +175,9 @@ class FlashToolGuideRail(DeepAgentRail):
         for name in _TOOLS_PRODUCED_NAMES:
             if self._get_section(builder, name) is not None:
                 builder.remove_section(name)
+        # 源 tools 段缺失（SDK 省略，无工作区/无可列出工具）时 300/330 无源可依，跳过（对齐基线）。
+        if self._get_section(builder, _SECTION_TOOLS) is None:
+            sections = [s for s in sections if s.name not in (_NAME_SELECTION, _NAME_BASH)]
         if self._get_section(builder, _SECTION_EXEC) is None:
             sections = [s for s in sections if s.name != _NAME_RESULT]
         for section in sections:

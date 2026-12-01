@@ -312,6 +312,7 @@ class FlashSkillRail(DeepAgentRail):
         self._manifest_missing: bool = False
         self._enabled_cache: Optional[tuple[tuple[int, int], list[tuple[str, str]]]] = None
         self._warned_extract_miss = False
+        self._warned_discipline_miss = False
 
     def _enabled_by_config(self) -> bool:
         """每轮现读 flash.skill_catalog.enabled（热重载同步）。provider 缺省时默认启用。"""
@@ -444,8 +445,13 @@ class FlashSkillRail(DeepAgentRail):
                 if neutralized is not None:
                     execution_rules = neutralized
             else:
-                fixed_text, _ = _fix_todo_status_discipline(execution_rules, language)
+                fixed_text, complete = _fix_todo_status_discipline(execution_rules, language)
                 execution_rules = fixed_text
+                if not complete and not self._warned_discipline_miss:
+                    self._warned_discipline_miss = True
+                    logger.warning(
+                        "[FlashSkillRail] todo 消歧锚点缺失（批量更新句/唯一例外），保留旧句"
+                    )
                 rewritten = _rewrite_todo_names(execution_rules)
                 if rewritten is not None:
                     execution_rules = rewritten

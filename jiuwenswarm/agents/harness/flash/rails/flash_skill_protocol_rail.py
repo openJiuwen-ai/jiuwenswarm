@@ -31,6 +31,9 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _fix_todo_status_discipline,
+)
 from jiuwenswarm.agents.harness.flash.prompt.registry import (
     PromptRenderContext,
     _render_skill_protocol,
@@ -53,6 +56,7 @@ class FlashSkillProtocolRail(DeepAgentRail):
         self._system_prompt_builder: Any = None
         self._disabled_tools_provider = disabled_tools_provider
         self._warned_guard_miss = False
+        self._warned_discipline_miss = False
 
     def _todo_disabled(self) -> bool:
         """每轮现读禁用工具集，判断 todo 是否被禁（provider 缺省时 false，保持旧行为）。"""
@@ -106,6 +110,13 @@ class FlashSkillProtocolRail(DeepAgentRail):
             todo_disabled=self._todo_disabled(),
             source_texts={"skill_protocol": text},
         )
+        if not ctx.todo_disabled and not self._warned_discipline_miss:
+            _, complete = _fix_todo_status_discipline(text, lang)
+            if not complete:
+                self._warned_discipline_miss = True
+                logger.warning(
+                    "[FlashSkillProtocolRail] todo 消歧锚点缺失（批量更新句/唯一例外），保留旧句"
+                )
         category = getattr(section, "category", None)
         rendered_sections = _render_skill_protocol(ctx)
         if not rendered_sections and not self._warned_guard_miss:

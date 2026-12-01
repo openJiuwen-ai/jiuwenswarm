@@ -254,3 +254,18 @@ def test_render_skill_protocol_keeps_disambiguation_on_rewrite_guard_miss() -> N
     assert "统一批量更新" not in text
     assert "todo_modify" not in text
     assert "其它执行纪律不涉及 todo 工具名" in text
+
+
+@pytest.mark.asyncio
+async def test_warns_once_on_discipline_anchor_miss(monkeypatch) -> None:
+    """P3b：消歧锚点失配时打一次 warning，第二次不打。"""
+    import jiuwenswarm.agents.harness.flash.rails.flash_skill_protocol_rail as mod
+
+    calls = []
+    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
+    agent = _FakeAgent([_sec("skill_protocol", 45, {"cn": "先 todo_create，再 todo_modify 改它"})])
+    rail = FlashSkillProtocolRail()
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
