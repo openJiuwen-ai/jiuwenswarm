@@ -25,7 +25,6 @@ from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import (
 from jiuwenswarm.extensions.video_duplex.backend import video_search
 
 
-
 def token(service, task):
     return service.store.read(task["id"])["interaction"]["id"]
 
@@ -844,9 +843,7 @@ async def test_confirmed_native_cancellation_closes_stuck_output_observer(tmp_pa
 SCOPE = "task-duplex:chat"
 
 
-
 OPTIONS = [{"label": "允许", "value": "allow_once"}, {"label": "拒绝", "value": "reject"}]
-
 
 
 class CoreSession:
@@ -876,7 +873,6 @@ class CoreSession:
             picked = task["interaction"]["answers"][0]["selected_options"]
             return {"answer": "deleted" if picked == ["允许"] else "kept"}
         return {"answer": "done " + task["instruction"]}
-
 
 
 @pytest.mark.parametrize("spoken", ["允许", "拒绝"])
@@ -936,7 +932,6 @@ def submit_approval(service, key, text):
     return service.submit("alice", SCOPE, key, text, {"independent": True, "resources": []})
 
 
-
 @pytest.fixture
 async def approval_system(tmp_path):
     store = TaskStore(tmp_path / "tasks.sqlite")
@@ -944,7 +939,6 @@ async def approval_system(tmp_path):
     service = TaskService(store, core)
     yield service, core, store
     await service.close()
-
 
 
 @pytest.mark.parametrize("spoken, outcome", [("允许", "deleted"), ("拒绝", "kept")])
@@ -1013,7 +1007,6 @@ async def test_typed_card_holds_voice_task_until_turn_ends(approval_system, monk
     assert core.runs == [("打开微信", False)]
 
 
-
 class FakeChannel:
     def __init__(self):
         self.listeners, self.dispatched, self.events = [], [], []
@@ -1049,7 +1042,6 @@ def manager_for(service, core, channel, monkeypatch):
                 "card_state": "applied" if channel.dispatched and channel.resumes else "pending"}
 
     return manager, query
-
 
 
 @pytest.mark.parametrize("spoken", ["允许", "拒绝"])
@@ -1091,21 +1083,6 @@ async def test_voice_answers_typed_card_through_click_path(approval_system, monk
     channel.push("chat.processing_status", {"is_processing": False})
     await until(lambda: store.read(task["id"])["status"] == "completed")
     assert (await manager.chat_card("alice", SCOPE)) is None
-
-
-async def test_joyai_may_answer_approval_cards_but_not_information_forms(approval_system, monkeypatch):
-    service, core, store = approval_system
-    manager = object.__new__(video_search.VideoSearchManager)
-    monkeypatch.setattr(manager, "_service", service, raising=False)
-    service.start()
-    task = submit_approval(service, "trip", "规划行程")
-    service.store.update(task["id"], lambda t: t.update(status="waiting_user", interaction={
-        "id": "question-a", "request_id": "q", "state": "pending", "source": "ask_user_interrupt",
-        "questions": [{"question": "预算是多少？"}]}))
-    call = SimpleNamespace(name="jiuwen_task_answer", call_id="a", arguments={
-        "job_id": task["id"], "interaction_id": "question-a", "answers": ["5000"]})
-    with pytest.raises(ValueError, match="JoyAI voice form answers are disabled"):
-        await manager.operate("alice", SCOPE, call, approvals_only=True)
 
 
 async def test_compact_form_answer_binds_only_unique_scoped_information_card(system, monkeypatch):
@@ -1153,6 +1130,4 @@ async def test_compact_form_answer_refuses_ambiguous_and_permission_cards(monkey
     rows[:] = [{**task, "interaction": {**task["interaction"], "source": "permission_interrupt"}}]
     with pytest.raises(ValueError, match="pending information form"):
         await manager.operate("user", "voice", call)
-    with pytest.raises(ValueError, match="JoyAI voice form answers are disabled"):
-        await manager.operate("user", "voice", call, approvals_only=True)
     answer.assert_not_awaited()

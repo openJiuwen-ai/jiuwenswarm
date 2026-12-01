@@ -932,22 +932,6 @@ async def test_unknown_ids_and_new_delegations_cannot_execute(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_joyai_manager_cannot_submit_information_answers(monkeypatch):
-    manager = SimpleNamespace(operate=AsyncMock(return_value={"jobs": [{"job_id": "form", "revision": 1}]}))
-    step = AsyncMock(return_value=json.dumps({"tool": {"name": "jiuwen_task_answer", "arguments": {
-        "job_id": "form", "interaction_id": "question", "answers": ["yes"]}}}))
-    monkeypatch.setattr(queue_manager, "request_step", step)
-    result = await queue_manager.manage_queue(
-        manager, "alice", "voice", management_call(), "回答问题", allow_answers=False, reply_language="en",
-    )
-    assert result["state"] == "incomplete"
-    assert manager.operate.await_count == 1
-    context = json.loads(step.call_args.args[0][1]["content"])
-    assert context["reply_language"] == "en"
-    assert "jiuwen_task_answer" not in [t["function"]["name"] for t in context["allowed_tools"]]
-
-
-@pytest.mark.asyncio
 async def test_failure_after_write_preserves_receipt_without_repeating(monkeypatch):
     result, operate, _ = await run_queue(monkeypatch, [
         tool_proposal("jiuwen_task_cancel", {"job_id": "feishu"}), TimeoutError(),

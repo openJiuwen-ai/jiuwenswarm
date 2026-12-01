@@ -1485,7 +1485,6 @@ async def test_voice_cancel_routes_original_utterance_to_completed_core_followup
     assert child["request"]["prior_result"]["answer"] == "Original result with resource-1"
 
 
-# JoyAI answers approval cards by voice like Qwen: the card status is the last thing it reads.
 CARD_STATUS = (
     '[Approval card status] [{"job_id":"","interaction_id":"typed-approval","questions":[{"allow_answer":"本次允许",'
     '"session_answer":"会话内记住","permanent_answer":"永久记住","reject_answer":"拒绝"}]}] is still waiting'

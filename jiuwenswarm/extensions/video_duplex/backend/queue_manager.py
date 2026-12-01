@@ -44,7 +44,6 @@ SYSTEM_PROMPT = (
     "permission requests require manual clicks; execution confirmation cards use the separate voice confirmation flow "
     "or on-screen clicks. Do not submit approval answers through this manager. "
     "Do not create new tasks or undo external effects yourself. Explain unsupported requests. "
-    "If information_answers_allowed=false, direct all information form answers to the on-screen form. "
     "Scheduled jobs are reachable only through jiuwen_cron_query, jiuwen_cron_update and jiuwen_cron_delete. "
     "Query the jobs first and copy job_id from that receipt; a schedule or time change uses cron_expr with the "
     "user's timezone. Jobs with protected=true are driven by a settings switch: explain that instead of changing them. "
@@ -152,7 +151,6 @@ async def manage_queue(
     call,
     original_instruction,
     *,
-    allow_answers=True,
     reply_language="match",
     cron=None,
 ):
@@ -162,8 +160,7 @@ async def manage_queue(
     observed_cron = set()
     writes = set()
     write_receipts = {}
-    allowed_tools = [tool for tool in task_management_tools()
-                     if allow_answers or tool["function"]["name"] != "jiuwen_task_answer"]
+    allowed_tools = task_management_tools()
     if cron is not None:
         allowed_tools.extend(cron_tools())
     allowed_names = {tool["function"]["name"] for tool in allowed_tools}
@@ -239,7 +236,6 @@ async def manage_queue(
                 "user_request": original_instruction or call.task,
                 "resolved_request": call.task, "allowed_tools": allowed_tools, "queue": initial,
                 "reply_language": reply_language,
-                "information_answers_allowed": allow_answers,
             }, ensure_ascii=False)},
         ]
         decisions = 0
