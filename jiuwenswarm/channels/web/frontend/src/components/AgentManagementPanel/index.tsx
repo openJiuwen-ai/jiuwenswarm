@@ -312,6 +312,7 @@ export function AgentManagementPanel({
   const [groupUploadError, setGroupUploadError] = useState<string | null>(null);
   const [pendingUninstallGroup, setPendingUninstallGroup] = useState<{ id: string; name: string } | null>(null);
   const [pendingDeleteAgent, setPendingDeleteAgent] = useState<{ id: string; name: string } | null>(null);
+  const [pendingUninstallAgent, setPendingUninstallAgent] = useState<{ id: string; name: string } | null>(null);
   const catalogRevisionRef = useRef(0);
   const skillsRevisionRef = useRef(0);
   const panelMountedRef = useRef(false);
@@ -990,6 +991,18 @@ export function AgentManagementPanel({
     }
   };
 
+  const requestUninstallAgent = (id: string) => {
+    const before = state.detail?.id === id ? state.detail : catalogRef.current.find(item => item.id === id);
+    setPendingUninstallAgent({ id, name: before?.displayName ?? id });
+  };
+
+  const confirmUninstallAgent = async () => {
+    if (!pendingUninstallAgent) return;
+    const { id } = pendingUninstallAgent;
+    await handleUninstall(id);
+    setPendingUninstallAgent(current => (current?.id === id ? null : current));
+  };
+
   const handleUninstall = async (id: string) => {
     markBusy(id);
     setActionNotice(null);
@@ -1636,7 +1649,7 @@ export function AgentManagementPanel({
           onUsePrompt={onUsePrompt}
           onReconnect={handleReconnect}
           onInstall={handleInstall}
-          onUninstall={handleUninstall}
+          onUninstall={requestUninstallAgent}
           onDelete={requestDeleteAgent}
           onEdit={handleEdit}
         />
@@ -1769,6 +1782,21 @@ export function AgentManagementPanel({
           }}
           onConfirm={() => {
             void confirmDeleteAgent();
+          }}
+        />
+      ) : null}
+      {pendingUninstallAgent ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.uninstallTitle', { name: pendingUninstallAgent.name })}
+          message={t('agentManagement.confirm.uninstallMessage', { name: pendingUninstallAgent.name })}
+          confirmLabel={t('agentManagement.actions.uninstall')}
+          loading={busyIds.has(pendingUninstallAgent.id)}
+          loadingLabel={t('agentManagement.actions.uninstalling')}
+          onCancel={() => {
+            if (!busyIds.has(pendingUninstallAgent.id)) setPendingUninstallAgent(null);
+          }}
+          onConfirm={() => {
+            void confirmUninstallAgent();
           }}
         />
       ) : null}
