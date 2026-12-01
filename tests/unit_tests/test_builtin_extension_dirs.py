@@ -51,10 +51,20 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
     assert config.read_text(encoding="utf-8") == original_config
 
 
-def test_gateway_migrates_stock_infra_config(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    ("legacy_dirs", "launcher", "migrates"),
+    [
+        ("${EXTENSION_DIRS:-agent_gateway/extensions}", "cli", True),
+        ("${EXTENSION_DIRS:-}", "desktop", True),
+        ("${EXTENSION_DIRS:-}", "cli", False),
+        ("${EXTENSION_DIRS:-}", "enterprise", False),
+        ("${EXTENSION_DIRS:-}", "explicit", False),
+        ("D:/custom/ext", "desktop", False),
+    ],
+)
+def test_gateway_migrates_stock_infra_config(tmp_path: Path, monkeypatch, legacy_dirs, launcher, migrates):
     config = tmp_path / "infra" / "config" / "config.yaml"
     config.parent.mkdir(parents=True)
-    legacy_dirs = "${EXTENSION_DIRS:-agent_gateway/extensions}"
     original = f'extensions:\n  extension_dirs: "{legacy_dirs}"\n  include_package_extensions: false\n'
     config.write_text(original, encoding="utf-8")
     swarm_config = tmp_path / "config" / "config.yaml"
@@ -62,14 +72,16 @@ def test_gateway_migrates_stock_infra_config(tmp_path: Path, monkeypatch):
     swarm_config.write_text(original, encoding="utf-8")
     monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: False)
+    monkeypatch.setattr(utils, "is_enterprise", lambda: launcher == "enterprise")
 
+    expected = original.replace(legacy_dirs, f"{legacy_dirs};jiuwenswarm/extensions") if migrates else original
     for _ in range(2):
-        env: dict[str, str] = {}
+        env = {} if launcher == "cli" else {"JIUWENSWARM_DESKTOP": "1"}
+        if launcher == "explicit":
+            env["JIUWENSWARM_GATEWAY_CONFIG_DIR"] = str(config.parent)
         utils.prepare_local_gateway_config(env)
-        assert env == {"JIUWENSWARM_GATEWAY_CONFIG_DIR": str(config.parent)}
-        assert config.read_text(encoding="utf-8") == original.replace(
-            legacy_dirs, f"{legacy_dirs};jiuwenswarm/extensions",
-        )
+        assert env["JIUWENSWARM_GATEWAY_CONFIG_DIR"] == str(config.parent)
+        assert config.read_text(encoding="utf-8") == expected
         assert swarm_config.read_text(encoding="utf-8") == original
 
 

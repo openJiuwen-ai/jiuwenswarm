@@ -37,7 +37,7 @@ files:
 
 # Hub 应用分发与本地安装契约
 
-最近修订日期为 2026-11-30。
+最近修订日期为 2026-12-01。
 
 本契约以本地单用户部署为验收范围：安装、启动、编辑、更新、卸载均在同一台机器、同一所有者下完成。个人版未登录连接采用空所有者标识，企业版安装需要已认证身份；共享部署的权限配额与远程页面访问不在本期范围。
 
@@ -110,7 +110,7 @@ files:
 
 ## 兼容性
 
-- 本地命令行、Python 桌面和 Electron 开发版/打包版启动共用 Swarm 的 Gateway 配置准备逻辑。本地 Gateway 优先使用实例的 `infra/config/config.yaml`，该文件缺失时回退到 Swarm 实例配置。初始化生成的 Gateway 默认配置先扫描 `EXTENSION_DIRS` 中的自定义目录，再扫描包内 `jiuwenswarm/extensions`。启动时在 Gateway 实际读取的配置中补齐旧默认值遗漏的包内目录。显式的 Gateway 配置、扩展目录设置及 AgentOS 部署配置沿用各自规则。
+- 本地命令行、Python 桌面和 Electron 开发版/打包版启动共用 Swarm 的 Gateway 配置准备逻辑。本地 Gateway 优先使用实例的 `infra/config/config.yaml`，该文件缺失时回退到 Swarm 实例配置。初始化生成的 Gateway 默认配置先扫描 `EXTENSION_DIRS` 中的自定义目录，再扫描包内 `jiuwenswarm/extensions`。本地共享配置会迁移已知的旧默认表达式。桌面个人版按默认路径启动时，也会迁移独立配置中继承的旧表达式 `${EXTENSION_DIRS:-}`，保留环境变量前缀并追加内置目录。显式目录值和部署配置沿用原有规则。
 - 本地应用 `app_market.publish/list/start/stop/delete/edit_session` 入口保持不变；个人版空所有者重复 `start` 复用同一运行实例（避免重复静态服务），同一应用按所有者各保留一份运行实例；`publish_app` 重新登记本地应用时保留来源、摘要、项目绑定字段，以及置顶状态与原始注册时间 `created_at`，Hub 来源登记不继承旧副本的项目和编辑会话绑定。打包到 Hub 的 `plugin.yaml` 不包含本地项目或编辑会话信息。
 - 个人版允许空身份启动已有所有者的本地应用，清单中已记录的所有者在启动成功或失败时均保留。企业版和 Hub 应用继续按原所有者校验。
 - 既有插件/MCP/Agent 资产的 Hub 客户端、下载器与安装器调用默认参数不变。

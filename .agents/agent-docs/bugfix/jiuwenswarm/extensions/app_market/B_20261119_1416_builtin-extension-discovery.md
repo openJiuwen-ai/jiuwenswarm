@@ -82,3 +82,11 @@ Electron 开发版原先直接运行 `agent_gateway.app_gateway`，打包版的 
 本地初始化生成的 Gateway 默认配置现在包含 `jiuwenswarm/extensions`。启动准备选定同一份配置，幂等补齐旧默认路径，并将配置目录传给 Gateway 子进程。
 
 Windows 上 12 项定向测试通过，覆盖配置生成、两个配置文件并存、显式配置和启动传参。通过 `jiuwenswarm-init` 创建隔离数据根并启动 Gateway，实际调用 `/ws` 上的 `app_market.list` 成功返回空列表。验证范围为市场方法注册。
+
+## 2026-12-01 桌面个人版配置迁移
+
+现场的共享配置已有旧值 `${EXTENSION_DIRS:-}`。模板迁移会保留该值，补建 Gateway 独立配置时也会继承它。当环境变量为空时，两份配置都可能漏掉 WorkSwarm 内置扩展。
+
+共享配置沿用模板迁移，在已知默认值中加入 `${EXTENSION_DIRS:-}`。桌面个人版按默认路径启动时，在已有 Gateway 配置迁移中识别独立配置继承的同一旧值。两处保留环境变量表达式并追加 `jiuwenswarm/extensions`，现有空串、自定义目录和部署配置沿用原有规则。
+
+- Windows 项目 `.venv` 定向运行共享配置和 Gateway 配置的迁移用例，17 项通过，覆盖已知旧值、重复启动、自定义目录和部署配置隔离。
