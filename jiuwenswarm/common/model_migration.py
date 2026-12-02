@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 
@@ -19,6 +20,13 @@ def _name_map(catalog: ModelCatalog | None = None) -> dict[str, str]:
 
 
 def migrate_legacy_model_selections() -> dict[str, int]:
+    # AgentOS clients switch models by display name (alias || model_name) and
+    # never write a stable selection. Persisting one here would shadow every
+    # later name-based switch and make it look like switching is broken, so
+    # AgentOS keeps the legacy name as the session's only model identity.
+    if is_agentos_runtime():
+        return {"sessions": 0, "cron": 0, "ambiguous": 0}
+
     from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
 
     mapping = _name_map()
@@ -52,6 +60,8 @@ def migrate_legacy_model_selections() -> dict[str, int]:
 
 async def migrate_legacy_cron_selections(store, *, catalog=None, user_id="") -> int:
     """Migrate only this user's jobs through the configured store's atomic patch."""
+    if is_agentos_runtime():
+        return 0
     mapping = _name_map(catalog)
     changed = 0
     for job in await store.list_jobs(strict=True):
