@@ -73,3 +73,13 @@ releases/0.2.10 在其锁定的 Core/Gateway 源码下同样为 189 passed；完
 最终相关 Runtime/Adapter/CUA/权限/Heartbeat 回归：develop 619 passed，release 581 passed。SDK 和 CUA 集成共 28 项：develop 25 passed / 3 failed，release 27 passed / 1 failed；原四项 ask_user 恢复全部通过。剩余 goal clear 和 develop mailbox human/idle_steer 失败与各自未修改目标一致（基线分别 18 passed / 7 failed、20 passed / 5 failed），本次覆盖范围未发现新增失败。
 
 最新目标上的完整 Web sessionInput：develop 124 passed / 5 failed，对照 120 passed / 同五项失败；release 120 passed / 5 failed，对照 116 passed / 同五项失败。双语资源测试和两分支 Vite 生产构建均通过。前端证据为实际 React/JSDOM 组件和 hook 行为测试；桌面与浏览器宿主不可用，真实模型、真实记事本及原安装包的完整桌面验收仍未覆盖。旧 PR SHA 的远端 CI 不替代补修提交的 CI，后续以实际提交 SHA 核对。
+
+## 2026-12-02 UT 失败处理与双分支同步
+
+附件 j_mK1S1H91 日志对应 develop PR head `b37bd8ae2` 合入目标 `9730d14aa` 的 CI 候选，结果为 2 failed / 31463 passed / 282 skipped。失败分别为分层清单未跟随目标分支的 enterprise 依赖变化更新，以及技能总目录测试把新加入的五个 te-* 独立技能也纳入单条目断言；均不在 #6328 的生产代码差异内。
+
+同步最新 develop `ca15f566ec171925c1cc8ea9a25b2ac39bff7fe6`，复用其已有的技能总目录显式启用范围和分层燃尽清单修订（包含 `93779fbc7` 的清单修订）。release 同步 `89f472c07208f13cd332095e4f79fffaf91de782`，只移植总目录测试的显式启用范围，不套用 develop 专有的 enterprise 清单。审批准入、执行绑定和 SDK 恢复队列修复保持原有实现。
+
+原 CI 对应候选上的技能总目录用例单独复现失败；同步后完整 builtin catalog 测试为 develop 23 passed、release 28 passed。按各分支当前锁定 Core/Gateway/E2A 源码复验 Runtime/Adapter/CUA/权限/Heartbeat：619 passed / 581 passed；CUA 审批后消息消费、ask_user 恢复和真实 loopback WebSocket 集成各分支 11 passed。develop 的 Gateway 锁定版本更新为 `e59a7ee05729ef6f51b4d5dcd3198c1de24d2212`。
+
+本轮未重跑历史全量 SDK/Web 测试；上文结果保留为对应旧候选的记录。按根 AGENTS.md 禁止本地静态检查的约束，未执行 check_layering.py 或其包装 UT；该项和全量 UT 由推送后的新 SHA CI 复核，不将旧 head 的 CI 结果记为新提交通过。
