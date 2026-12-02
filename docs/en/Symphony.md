@@ -203,9 +203,11 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 
 | Area | Purpose |
 |------|---------|
-| **Left panel** | Shows visible skill/link counts, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
+| **Left panel** | Shows the number of skills and links on the canvas, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
 | **Canvas** | Shows the relationship graph. Drag to pan, scroll to zoom, or use the top-right zoom-out, zoom percentage, and zoom-in controls; click a node to inspect it |
 | **Right details** | Shows the selected skill's ID, in-degree, out-degree, description, tasks, and linked skills. On narrower pages, it opens as a right-side overlay drawer without shrinking the canvas |
+
+The skill list shows all skills in the graph by default, including isolated skills you can select to view their details. Search filters the list by keyword. The canvas shows skills with at least one link that meets the active filters and shows an empty state when no links remain.
 
 In **Linked skills**:
 
@@ -217,7 +219,7 @@ In **Linked skills**:
 
 | Action | Description |
 |--------|-------------|
-| **Search skills** | Enter keywords in the left search box to filter both the list and graph while keeping linked nodes for matches |
+| **Search skills** | Enter keywords to filter the skill list. The canvas keeps links incident to a matching skill, subject to the minimum link strength |
 | **Adjust minimum link strength** | Hide edges below the current link-strength threshold; higher values show fewer links |
 | **Incremental build** | Update the graph after adding, removing, or changing skills |
 | **Cancel build** | Cancel a long-running graph build while keeping completed work so the build can continue later |

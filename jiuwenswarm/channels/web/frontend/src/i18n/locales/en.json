@@ -4518,8 +4518,8 @@
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
-        "skillsSuffix": " skills",
-        "edgesSuffix": " links"
+        "skillsSuffix": " canvas skills",
+        "edgesSuffix": " canvas links"
       },
       "searchPlaceholder": "Search skills and filter graph",
       "minConfidence": "Minimum link strength {{percent}}%",
