@@ -50,12 +50,12 @@ _CN_PROTOCOL = """## 技能执行规范（强制）
    - **加速通道例外（单份交付物）**：若任务直接交给 `skill_acceleration_exec` 加速通道执行、且本单轮只需产出**一份交付物**，**不要创建 todo**——加速通道内部会通过 Stage 步骤事件自行在前端展示进度，无需也不应再建外层 todo（建了会导致前端任务列表异常）。**仅当单轮需产出多份交付物**（需多次调用 `skill_acceleration_exec`）时，才必须先建外层待办清单（规则见「技能加速通道」段的「多交付物待办清单」）。
    - 阶段加速的新增独立交付物例外：先成功创建/更新外层todo，再串行调用加速；不得同批并行。
    - **创建时搭便车**：`todo_create` **必须**和第一个工作工具在同一轮发出，禁止 `todo_create` 独占一轮。
-   - **更新时搭便车（强制）**：`todo_modify` **必须**和下一个任务的工作工具在同一轮发出，禁止 `todo_modify` 独占一轮。系统会在工作工具被调用时自动将 pending 推进为 in_progress，你只需要用 `todo_modify` 标记 completed/cancelled。
-   - ✅ 正确：`[write_file(...), todo_modify(action="update", todos=[{"id":"step1","status":"completed"}])]`
+   - **更新时搭便车（强制）**：`todo_modify` **必须**和下一个任务的工作工具在同一轮发出，禁止 `todo_modify` 独占一轮。开始执行某项任务的当轮，必须随该轮工作工具在 `todo_modify` 中把该项**显式置为 in_progress**——不得依赖系统自动推进，也不得让它停留在 pending。`todo_modify` 负责标记 in_progress/completed/cancelled。
+   - ✅ 正确：`[write_file(...), todo_modify(action="update", todos=[{"id":"step1","status":"completed"}, {"id":"step2","status":"in_progress"}])]`（write_file 是 step2 的工作工具：标上一项 completed，同时把本轮开始执行的 step2 置 in_progress）
    - ❌ 禁止：`[todo_modify(action="update", todos=[{"id":"step1","status":"completed"}])]` ← 独占一轮，浪费 LLM 调用
    - 唯一例外：纯文本最终回复的前一轮。若仍有 `in_progress`，这一轮必须单独调 `todo_modify`，不要在这一轮写给用户的正文。
    - 判定粒度是**这一条步骤**是否做完，不是整个任务是否交付。已做完的标 `completed`；还没开始的保持 `pending`；只有整件事确定不再继续（含第 9 条的用户打断）才标 `cancelled`。缺文件、跳过问答、等待用户补输入，都不是把已做完步骤留在 `in_progress` 的理由。
-   - 可在连续推进多个任务后用一次 `todo_modify` 统一批量更新状态。
+   - 批量更新仅限补标已完成项的 completed；若同轮已开始执行下一项任务，必须在同一次 `todo_modify` 里把该项置为 in_progress——**禁止出现没有任何 in_progress 项的空窗**。
    放弃、跳过或决定不再执行某步骤时（如用户说「不生成 PPT 了」），**必须**立即 `todo_modify` 将该条标为 `cancelled`；
    禁止仅用口头回复收尾而仍保留已开始的 `in_progress` 项。还没开始的 `pending` 在等待用户补输入时保持 `pending`。
 3. **严格顺序**：按 SKILL.md 定义的顺序逐步执行，**禁止跳过、合并或重排步骤**，除非 SKILL.md 或用户明确允许。
@@ -98,12 +98,12 @@ Then execute the workflow; the rules below govern execution.
    - **DeepResearch top-level orchestration**: the Main Agent analyzes the original query and creates outcome-level todos (e.g. research, generate and deliver Word) alongside loading the `deepresearch` Skill; call `deepresearch_execute(task_mode="main_agent")`. Clarification, outline review, chapter research and citations are internal skill steps, not top-level todos. The engine retains interaction cards and real progress. On research completion update the research todo and call the document skill when requested; HTML delivery does not complete a Word request. Preserve unrelated todos. Only fallback.mode=model_research permits taking over research; cancellation, waiting and uncertain execution must not trigger conversion or automatic research retries. Legacy standalone calls retain their behavior and must not bypass downstream work.
    - **Acceleration-channel exception (single deliverable)**: If the task is handed directly to the `skill_acceleration_exec` acceleration channel and this turn needs to produce exactly **one deliverable**, do **NOT** create a todo — the channel emits its own Stage step events that render as the frontend task list, so no outer todo is needed (creating one causes the frontend task list to display incorrectly). **Only** when a single turn must produce **multiple deliverables** (multiple `skill_acceleration_exec` calls) must you first build an outer todo list (see the "Multiple-deliverable todo list" in the acceleration-channel section).
    - **Piggyback on creation**: `todo_create` **MUST** be called in the same response as the first work tool — never in a standalone todo-only round.
-   - **Piggyback on updates (MANDATORY)**: `todo_modify` **MUST** be called alongside the next task's work tool in the same response — never alone. The system auto-advances pending tasks to in_progress when work tools are called, so you only need `todo_modify` to mark tasks completed/cancelled.
-   - ✅ CORRECT: `[write_file(...), todo_modify(action="update", todos=[{"id":"step1","status":"completed"}])]`
+   - **Piggyback on updates (MANDATORY)**: `todo_modify` **MUST** be called alongside the next task's work tool in the same response — never alone. In the response where you start executing a task, you MUST use that `todo_modify` to explicitly set it to `in_progress` — never rely on automatic advancement, and never leave it `pending`. `todo_modify` is responsible for marking in_progress/completed/cancelled.
+   - ✅ CORRECT: `[write_file(...), todo_modify(action="update", todos=[{"id":"step1","status":"completed"}, {"id":"step2","status":"in_progress"}])]` (write_file is step2's work tool: mark the previous item completed and set step2 — started this round — to in_progress in the same call)
    - ❌ PROHIBITED: `[todo_modify(action="update", todos=[{"id":"step1","status":"completed"}])]` ← wastes an entire LLM round
    - The ONLY exception: the turn immediately before the plain-text final reply. If any item is still `in_progress`, that turn MUST call `todo_modify` alone and must not contain the user-facing answer.
    - Judge each step on its own, not on whether the whole task is delivered. Mark a finished step `completed`; leave steps that have not started `pending`; mark `cancelled` only when the whole task will not continue, including the user-interruption cases in rule 9. Missing files, a skipped question, or waiting for input are not reasons to leave a finished step `in_progress`.
-   - You may run several tasks back-to-back and update statuses in a single batched `todo_modify`.
+   - Batched updates may only backfill `completed` for finished items. If you have already started the next task, the same `todo_modify` MUST set it to `in_progress` — never leave a window where no item is `in_progress`.
    When abandoning or skipping a step (e.g. the user says not to generate the PPT), you **must** call
    `todo_modify` to mark it `cancelled` immediately; never end with text only while a started item
    stays `in_progress`. Leave not-yet-started `pending` items `pending` while waiting for the user.

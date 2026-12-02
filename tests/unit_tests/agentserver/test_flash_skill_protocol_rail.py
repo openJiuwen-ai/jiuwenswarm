@@ -243,6 +243,42 @@ def test_fix_discipline_best_effort_on_missing_anchors() -> None:
     assert complete is False
 
 
+# ── 4b. 打卡纪律收紧（B_15：开始执行显式置 in_progress + 批量空窗禁止）──────
+def test_base_protocol_requires_explicit_in_progress() -> None:
+    """底座：开始执行某项任务的当轮必须显式置 in_progress，不再依赖自动推进。"""
+    cn = _protocol_text("cn")
+    en = _protocol_text("en")
+
+    assert "显式置为 in_progress" in cn
+    assert "不得依赖系统自动推进" in cn
+    assert "禁止出现没有任何 in_progress 项的空窗" in cn
+    assert "系统会在工作工具被调用时自动将 pending 推进为 in_progress" not in cn
+
+    assert "explicitly set it to `in_progress`" in en
+    assert "never rely on automatic advancement" in en
+    assert "never leave a window where no item is `in_progress`" in en
+
+
+def test_correct_example_carries_next_in_progress() -> None:
+    """「✅ 正确」示例必须与严格规则一致：同轮 todo_modify 同时带下一项 in_progress。"""
+    for text in (_protocol_text("cn"), _protocol_text("en")):
+        example_lines = [ln for ln in text.splitlines() if "✅" in ln and "todo_modify" in ln]
+        assert example_lines, "找不到 ✅ todo_modify 示例行"
+        assert all('"status":"in_progress"' in ln for ln in example_lines)
+
+
+def test_fix_discipline_removes_restricted_batch_line() -> None:
+    """flash 消歧仍整体删除收紧后的批量句；显式 in_progress 纪律保留不删。"""
+    cn, cn_complete = _fix_todo_status_discipline(_protocol_text("cn"), "cn")
+    en, en_complete = _fix_todo_status_discipline(_protocol_text("en"), "en")
+
+    assert cn_complete and en_complete
+    assert "批量更新仅限补标已完成项" not in cn
+    assert "Batched updates may only backfill" not in en
+    assert "显式置为 in_progress" in cn
+    assert "explicitly set it to `in_progress`" in en
+
+
 # ── 5. CR-11000-02：改写守卫未命中时保留消歧结果 ─────────────────────────
 def test_render_skill_protocol_keeps_disambiguation_on_rewrite_guard_miss() -> None:
     """改写守卫未命中（消歧后无旧 todo 名）时仍保留消歧结果（elif fixed_text != source）。"""
