@@ -16,7 +16,9 @@ def resolve_team_equipment(session_id: str, request: Any = None) -> dict[str, An
     follow-ups, whereas this helper runs when a Team/worker spec is assembled.
     Explicit empty selections still clear the persisted selection.
     """
-    from jiuwenswarm.server.runtime.agent_adapter.interface import restore_chat_send_equipment_params
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        restore_chat_send_equipment_params_sync,
+    )
 
     params = getattr(request, "params", None)
     params = params if isinstance(params, dict) else {}
@@ -25,7 +27,7 @@ def resolve_team_equipment(session_id: str, request: Any = None) -> dict[str, An
         for key in ("agent_template_name", "plugin_names", "mcp") if key in params
     }
     if len(equipment) < 3:
-        equipment = restore_chat_send_equipment_params(session_id, equipment)
+        equipment = restore_chat_send_equipment_params_sync(session_id, equipment)
     equipment.setdefault("agent_template_name", "")
     equipment.setdefault("plugin_names", [])
     equipment.setdefault("mcp", [])

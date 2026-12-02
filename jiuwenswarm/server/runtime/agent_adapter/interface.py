@@ -398,6 +398,42 @@ def compute_chat_send_mcp_needed(params: dict[str, Any] | None) -> list[str]:
     return out
 
 
+def restore_chat_send_equipment_params_sync(
+    session_id: str | None,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Synchronous core of :func:`restore_chat_send_equipment_params`.
+
+    Same tri-state contract: explicit empty values ("") / ([]) mean "clear",
+    omission means "keep", and a fresh session without a snapshot gets the
+    global default MCP set seeded once. Performs direct disk reads — use it
+    only from worker threads (contexts without an event loop), such as the
+    team/assembly resolution in ``agents/swarm/config.py`` that already runs
+    inside ``asyncio.to_thread``.
+    """
+    if not session_id:
+        return params
+    mode = str(params.get("mode") or "").strip().lower()
+    if mode == "auto_harness" or is_team_runtime_mode(mode):
+        return params
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_equipment,
+    )
+
+    saved = get_session_equipment(session_id)
+    for key in ("agent_template_name", "plugin_names", "mcp"):
+        if key not in params and key in saved:
+            value = saved[key]
+            params[key] = list(value) if isinstance(value, list) else value
+    if not saved and "mcp" not in params:
+        from jiuwenswarm.common.config import get_default_equipment_mcp_names
+
+        default_mcp = get_default_equipment_mcp_names()
+        if default_mcp:
+            params["mcp"] = list(default_mcp)
+    return params
+
+
 async def restore_chat_send_equipment_params(
     session_id: str | None,
     params: dict[str, Any],
@@ -415,31 +451,14 @@ async def restore_chat_send_equipment_params(
     retro-apply to this session. A snapshot that exists but is empty
     (explicit clear) is truthy here, so the escape hatch is preserved.
 
-    All disk IO (snapshot read + defaults read) runs via ``asyncio.to_thread``
-    to keep the event loop free, mirroring the handler side
-    (``handlers/session.py``); callers must ``await`` this coroutine.
+    Async entry for the chat.send wire: the whole synchronous core (both disk
+    reads included) runs in a worker thread via ``asyncio.to_thread``, so the
+    event loop never blocks on disk IO (review CR-10708-SF-001). Callers must
+    ``await`` this coroutine.
     """
-    if not session_id:
-        return params
-    mode = str(params.get("mode") or "").strip().lower()
-    if mode == "auto_harness" or is_team_runtime_mode(mode):
-        return params
-    from jiuwenswarm.server.runtime.session.session_metadata import (
-        get_session_equipment,
+    return await asyncio.to_thread(
+        restore_chat_send_equipment_params_sync, session_id, params
     )
-
-    saved = await asyncio.to_thread(get_session_equipment, session_id)
-    for key in ("agent_template_name", "plugin_names", "mcp"):
-        if key not in params and key in saved:
-            value = saved[key]
-            params[key] = list(value) if isinstance(value, list) else value
-    if not saved and "mcp" not in params:
-        from jiuwenswarm.common.config import get_default_equipment_mcp_names
-
-        default_mcp = await asyncio.to_thread(get_default_equipment_mcp_names)
-        if default_mcp:
-            params["mcp"] = list(default_mcp)
-    return params
 
 
 def _permission_card_ids_from_answers(answers: list[dict]) -> list[str]:
