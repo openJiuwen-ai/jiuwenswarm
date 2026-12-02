@@ -10,9 +10,9 @@ export type EnterpriseAgentContext = {
   jiuwenclaw_id: string;
   /** 实例/集群展示名（对应 Manager instance_info.jiuwenclaw_name） */
   jiuwenclaw_name: string;
-  /** 平台展示名：agent_{runtime_template_id}_{agent_template_id}；旧 Manager 为 resource_name */
+  /** 平台展示名：管理面配置的 Agent 名称；旧 Manager 为 resource_name */
   agent_name: string;
-  /** "{runtime_template_id}_{agent_template_id}"；旧 Manager 缺省 */
+  /** 由 runtime_template_id + agent_template_id 编码的 43 位 base62；模板 id 非 UUID 时缺省 */
   agent_id?: string;
   /** 运行时模板 id；无匹配运行时模板时缺省 */
   runtime_template_id?: string;
@@ -33,6 +33,12 @@ export type EnterpriseContextValue = EnterpriseContextSnapshot & {
   contextError: string;
   contextSwitching: boolean;
   onContextChange: (key: string) => void;
+  onCustomContextApply: (input: {
+    botId: string;
+    groupId: string;
+    userId: string;
+    jiuwenclawId: string;
+  }) => void;
   onLogout: () => void;
 };
 
@@ -40,6 +46,13 @@ export function agentContextKey(
   item: Pick<EnterpriseAgentContext, 'bot_id' | 'group_id' | 'user_id' | 'jiuwenclaw_id'>,
 ): string {
   return `${item.bot_id}\u0001${item.group_id}\u0001${item.user_id}\u0001${item.jiuwenclaw_id}`;
+}
+
+export function formatAgentContextLabel(item: EnterpriseAgentContext): string {
+  const agentName = item.agent_name?.trim() || item.bot_id;
+  const groupName = item.group_name?.trim() || item.group_id;
+  const clusterName = item.jiuwenclaw_name?.trim() || item.jiuwenclaw_id;
+  return `${agentName} | ${groupName} | ${clusterName}`;
 }
 
 export const EnterpriseContext = createContext<EnterpriseContextValue | null>(null);
