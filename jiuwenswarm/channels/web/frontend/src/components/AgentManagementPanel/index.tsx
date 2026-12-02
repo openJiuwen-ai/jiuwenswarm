@@ -1375,7 +1375,7 @@ export function AgentManagementPanel({
         setUploadError(null);
         setGroupUploadDialogOpen(false);
         setView('mine');
-        showActionNotice(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
+        showActionSuccess(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
       }
     } catch (error) {
       // Import failures carrying an ASSET_* contract code map to precise i18n
