@@ -35,13 +35,15 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
         self._root_dir = os.path.abspath(os.path.expanduser(root_dir))
         self._team_id = team_id or ""
         self._language = language
-        self._access_root = self._root_dir
+        self._access_root: str | None = None
+        self._operation_mode: OperationMode | None = None
 
     def init(self, agent) -> None:
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
-        self._access_root = self._root_dir
+        self._access_root = None
         operation = getattr(getattr(agent, "deep_config", None), "sys_operation", None)
-        if team_workspace_access_path is not None and getattr(operation, "mode", None) == OperationMode.LOCAL:
+        self._operation_mode = getattr(operation, "mode", None)
+        if team_workspace_access_path is not None and self._operation_mode == OperationMode.LOCAL:
             self._access_root = team_workspace_access_path(self._root_dir)
 
     def uninit(self, agent) -> None:
@@ -54,12 +56,30 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
         if self.system_prompt_builder is None:
             return
 
+        if self._access_root:
+            collaboration = (
+                f"- Team collaboration root: `{self._access_root}`\n"
+                "- Use that absolute path in file tools and Shell for shared drafts. "
+                "Pass the draft path to teammates when handing off work in progress.\n"
+            )
+        elif self._operation_mode == OperationMode.SANDBOX:
+            collaboration = (
+                "- Use the team workspace path exposed by the sandbox for shared drafts. "
+                "The legacy `.team/` link is relative to the member workspace. "
+                "Use that link only if its target is accessible inside the sandbox. "
+                "If the sandbox has no accessible team workspace, report that the shared directory is unavailable.\n"
+            )
+        else:
+            collaboration = (
+                "- Use the existing `.team/` link in the member workspace for shared drafts. "
+                "In Shell, resolve that link from the member workspace.\n"
+            )
+
         content = (
             "# Team Workspace Artifact Paths\n\n"
             "- Session project directory (`project_dir` / 当前项目目录，见运行时目录上下文): "
             "user-facing open/preview root for deliverables.\n"
-            f"- Team collaboration root: `{self._access_root}`\n"
-            "- Use that absolute path directly for team files in file tools, Shell and member messages.\n"
+            f"{collaboration}"
             "- User-facing final deliverables must exist under the session project directory "
             "(write there directly, or copy once into it before delivery). "
             "Do not invent an absolute path under the team collaboration root for user delivery.\n"
@@ -73,8 +93,7 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
             "otherwise under the cwd / task work path above. "
             "- A file name or path in `send_message`, the final response, or a task-completion "
             "summary does not deliver the file and must not replace `send_file_to_user`.\n"
-            "- Report to teammates the real absolute path under the session project directory "
-            "(same path used for the user-facing deliverable).\n"
+            "- For final deliverables, report to teammates the same project-directory path used for user delivery.\n"
         )
         self.system_prompt_builder.add_section(
             PromptSection(
