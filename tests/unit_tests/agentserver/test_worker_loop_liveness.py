@@ -115,7 +115,7 @@ async def test_health_failure_publishes_restart_decision_before_completing_reque
         retiring.set()
         await release_retirement.wait()
 
-    async def schedule_restart(failure_reason) -> bool:
+    async def schedule_restart(failure_reason, *, reason_code="ipc_eof") -> bool:
         restarts.append(failure_reason)
         return False
 
