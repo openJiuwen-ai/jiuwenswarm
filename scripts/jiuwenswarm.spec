@@ -238,6 +238,10 @@ datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
 datas += collect_data_files("openjiuwen", include_py_files=False, excludes=OPENJIUWEN_DATA_EXCLUDES)
+if os.name == "posix":
+    datas += collect_data_files(
+        "openjiuwen", include_py_files=True, includes=["core/sys_operation/_posix_command.py"],
+    )
 datas += collect_data_files(
     "a2ui",
     include_py_files=False,
