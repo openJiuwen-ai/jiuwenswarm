@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -79,28 +80,71 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     return resolver
 
 
+def merge_selected_mcp_servers(
+    config_base: dict[str, Any], selected_names: list[str],
+) -> dict[str, Any]:
+    """Add this session's selected connectors, with policy names taking priority.
+
+    Explicit selection enables a Web connector independently of its TUI
+    default-enabled flag. Name lookup retains the existing connected/stale
+    filtering in get_mcp_server_config. Unselected local entries stay out.
+    """
+    # The returned snapshot is mutable; isolate all sections from the caller,
+    # including when no additional connectors are selected.
+    merged = copy.deepcopy(config_base)
+    section = merged.get("mcp")
+    if not isinstance(section, dict):
+        section = {}
+        merged["mcp"] = section
+    servers = list(section.get("servers") or [])
+    seen = {
+        str(item.get("name") or "").strip()
+        for item in servers if isinstance(item, dict)
+    }
+    for name in selected_names:
+        name = str(name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        try:
+            entry = get_mcp_server_config(name)
+        except Exception as exc:  # noqa: BLE001 - optional connector lookup
+            logger.warning(
+                "Skipping selected MCP %s: local configuration lookup failed (%s)",
+                name, type(exc).__name__,
+            )
+            continue
+        if entry is not None:
+            servers.append({**copy.deepcopy(entry), "enabled": True})
+    section["servers"] = servers
+    return merged
+
+
 def extract_enabled_mcp_server_entries(
     config_base: dict[str, Any] | None = None,
+    *,
+    use_config_snapshot: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return enabled MCP server entries from the merged source.
+    """Return enabled entries from the selected configuration source.
 
-    ``config_base`` is accepted for callers that pass a resolved snapshot, but
-    the authoritative source is the merged ``get_mcp_servers()`` list
-    (config.yaml ∪ state.json) — config_base's mcp.servers would miss
-    state.json MCPs (the dynamic-loading feature writes connected/registered
-    custom MCPs there).
+    An explicitly selected snapshot is authoritative, including an empty MCP
+    table. Enterprise callers use it to preserve the routed Agent policy and
+    must never fall back to another Agent's local MCPs. The default retains
+    the live YAML/state.json merge used by personal and connector callers.
     """
-    from jiuwenswarm.common.config import get_mcp_servers
-    try:
-        servers = get_mcp_servers()
-    except Exception:  # noqa: BLE001
-        # Fallback to the passed config_base if the store read fails (e.g.
-        # during early bootstrap before workspace is set up).
-        servers = []
-        if isinstance(config_base, dict):
-            mcp_cfg = config_base.get("mcp", {})
-            if isinstance(mcp_cfg, dict):
-                servers = mcp_cfg.get("servers", []) or []
+    servers = []
+    if isinstance(config_base, dict):
+        mcp_cfg = config_base.get("mcp", {})
+        if isinstance(mcp_cfg, dict):
+            servers = mcp_cfg.get("servers", []) or []
+    if not use_config_snapshot:
+        from jiuwenswarm.common.config import get_mcp_servers
+
+        try:
+            servers = get_mcp_servers()
+        except Exception:  # noqa: BLE001
+            # Early bootstrap may not have a local store yet.
+            pass
 
     result: list[dict[str, Any]] = []
     for item in servers:
@@ -245,8 +289,9 @@ def build_enabled_mcp_server_configs(
     *,
     server_id_scope: str | None = None,
     resolve_credentials: bool = False,
+    use_config_snapshot: bool = False,
 ) -> list[McpServerConfig]:
-    """Build all enabled MCP server configs, skipping invalid entries.
+    """Build enabled MCPs from the merged store or an authoritative snapshot.
 
     When ``resolve_credentials`` is True, ``${VAR}`` placeholders are resolved
     via :func:`build_mcp_credential_resolver` — used by team assembly so
@@ -254,7 +299,9 @@ def build_enabled_mcp_server_configs(
     the single-agent path.
     """
     configs: list[McpServerConfig] = []
-    for entry in extract_enabled_mcp_server_entries(config_base):
+    for entry in extract_enabled_mcp_server_entries(
+        config_base, use_config_snapshot=use_config_snapshot,
+    ):
         resolver = (
             build_mcp_credential_resolver(str(entry.get("name", "") or "").strip())
             if resolve_credentials
@@ -609,6 +656,71 @@ async def preflight_mcp_server_reachable(
             pass
         return False, f"http {resp.status_code} from server{(': ' + snippet) if snippet else ''}"
     return True, f"ok (http {resp.status_code})"
+
+
+# Probe/preflight failure codes surfaced to the frontend. The raw reason stays
+# in the logs: it may carry tokens or server bodies.
+PROBE_AUTH_REJECTED = "MCP_AUTH_REJECTED"
+PROBE_HTTP_ERROR = "MCP_HTTP_ERROR"
+PROBE_TIMEOUT = "MCP_CONNECT_TIMEOUT"
+PROBE_UNREACHABLE = "MCP_UNREACHABLE"
+PROBE_COMMAND_NOT_FOUND = "MCP_COMMAND_NOT_FOUND"
+PROBE_HANDSHAKE_FAILED = "MCP_HANDSHAKE_FAILED"
+PROBE_INVALID_CONFIG = "MCP_INVALID_CONFIG"
+PROBE_CONNECT_FAILED = "MCP_CONNECT_FAILED"
+
+_HTTP_ERROR_RE = re.compile(r"^http (\d{3}) from server")
+_MISSING_COMMAND_RE = re.compile(r"^command '([^']+)' not found on PATH")
+
+
+def classify_probe_failure(reason: str) -> dict[str, str]:
+    """Map a raw probe reason to a user-facing code/message plus safe params.
+
+    Only fixed text and ``command``/``status`` leave here; the raw reason
+    (tokens, server bodies) stays in the logs.
+    """
+    raw = str(reason or "")
+    low = raw.lower()
+    if raw.startswith("auth rejected"):
+        return {
+            "code": PROBE_AUTH_REJECTED,
+            "error": "Authentication rejected by the server; check the token",
+        }
+    http_match = _HTTP_ERROR_RE.match(raw)
+    if http_match:
+        return {
+            "code": PROBE_HTTP_ERROR,
+            "status": http_match.group(1),
+            "error": f"Server returned HTTP {http_match.group(1)}",
+        }
+    if "timeout" in low or "timed out" in low or "stalled >" in low:
+        return {"code": PROBE_TIMEOUT, "error": "Connect timed out; check the server"}
+    if raw.startswith("unreachable"):
+        return {
+            "code": PROBE_UNREACHABLE,
+            "error": "Cannot reach the server; check the address and network",
+        }
+    command_match = _MISSING_COMMAND_RE.match(raw)
+    if command_match:
+        return {
+            "code": PROBE_COMMAND_NOT_FOUND,
+            "command": command_match.group(1),
+            "error": f"Command '{command_match.group(1)}' not found on PATH",
+        }
+    if raw.startswith("invalid url") or raw.startswith("invalid MCP server entry"):
+        return {
+            "code": PROBE_INVALID_CONFIG,
+            "error": "Invalid connector configuration; check the address",
+        }
+    if "connect rejected" in raw or "handshake did not complete" in raw:
+        return {
+            "code": PROBE_HANDSHAKE_FAILED,
+            "error": "MCP handshake failed; check the connector configuration",
+        }
+    return {
+        "code": PROBE_CONNECT_FAILED,
+        "error": "Connector connect failed; check the configuration and retry",
+    }
 
 
 async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -990,6 +1102,7 @@ __all__ = [
     "build_mcp_credential_resolver",
     "build_mcp_server_config",
     "resolve_connectors",
+    "classify_probe_failure",
     "extract_enabled_mcp_server_entries",
     "preflight_mcp_server_reachable",
     "prewarm_connected_mcps",

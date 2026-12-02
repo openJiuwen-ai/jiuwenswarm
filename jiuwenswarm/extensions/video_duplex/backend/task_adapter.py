@@ -21,7 +21,7 @@ from .tasks.prompts import (
     REVISION_CONFLICT_INSTRUCTIONS,
     task_query_instructions,
 )
-from .qwen_omni_tools import delegate_matches_input, parse_qwen_omni_tool_call
+from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call
 from .core_receipts import receipt_payload
 
 logger = logging.getLogger(__name__)

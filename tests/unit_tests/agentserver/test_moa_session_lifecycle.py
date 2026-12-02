@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -15,6 +16,7 @@ from jiuwenswarm.runtime.session_provisioner import SessionCreateInput
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import SessionPermissionState
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
+from jiuwenswarm.server.runtime.session.session_metadata import patch_session_metadata as _patch_session_metadata
 
 
 GROUP = {"type": "model_group", "id": "group-a"}
@@ -47,6 +49,12 @@ def router(monkeypatch):
     def select(sid, selection):
         metadata.setdefault(sid, {})["model_selection"] = deepcopy(selection)
     monkeypatch.setattr(session_metadata, "update_session_model_selection", select)
+    def patch(sid, fields):
+        if sid not in metadata:
+            raise FileNotFoundError(sid)
+        metadata[sid].update(deepcopy(fields))
+        return deepcopy(metadata[sid])
+    monkeypatch.setattr(session_metadata, "patch_session_metadata", patch)
     monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.resolve_moa_settings", lambda value, selection, **kwargs: ({}, None, f'{value["version"]}:{selection.id}'))
     monkeypatch.setattr("jiuwenswarm.agents.harness.common.session_ops_service.warmup_session_context", warmup)
     parent = JiuWenSwarmDeepAdapter()
@@ -759,3 +767,110 @@ async def test_legacy_login_choice_clears_prior_group_and_stays_ordinary_on_rest
     assert metadata["chat"]["model_selection"] is None
     assert metadata["chat"]["model"] == "login-model"
     assert await parent._get_or_create_session_adapter("chat") is ordinary
+
+
+@pytest.fixture
+def disk_model_router(legacy_router, monkeypatch, tmp_path):
+    from agent_gateway.common.model_selection import ModelSelection
+    from jiuwenswarm.server.runtime.session import lifecycle, model_selection_store, session_metadata
+
+    # Exercise the production metadata writer while retaining the adapter recipe doubles.
+    parent, config, metadata, built, warmup = legacy_router
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(session_metadata, "patch_session_metadata", _patch_session_metadata)
+
+    def stored_selection(session_id):
+        value = lifecycle.raw_metadata(session_id).get("model_selection")
+        return ModelSelection.model_validate(value) if value is not None else None
+
+    monkeypatch.setattr(model_selection_store, "get_session_model_selection", stored_selection)
+    return parent, config, metadata, built, warmup, sessions
+
+
+@pytest.fixture
+def login_model_request(monkeypatch):
+    from agent_gateway.auth import login_credentials
+    from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
+
+    monkeypatch.setattr(login_credentials, "_registry", {})
+    monkeypatch.setattr(login_credentials, "_login_model_sessions", {})
+
+    def create(model_name):
+        return AgentRequest(
+            request_id="login-model-turn", session_id="chat-a", channel_id="web",
+            params={
+                "model_name": model_name,
+                E2A_MODEL_AUTH_PARAM_KEY: {
+                    "api_base": "https://models.example.invalid/v1",
+                    "api_key": "test-token",
+                    "credential_ref": "a" * 32,
+                },
+            },
+        )
+    return create
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize("model_name", ["free-glm", "current-alias", "current"])
+async def test_login_model_switch_preserves_stable_routing_and_persists(
+    disk_model_router, login_model_request, monkeypatch, busy, model_name,
+):
+    from jiuwenswarm.common.auth.login_credentials import session_uses_login_model
+
+    parent, config, metadata, _, _, sessions = disk_model_router
+    if model_name == "current":
+        config["models"]["defaults"][1]["model_client_config"]["model_name"] = model_name
+    session_id = "chat-a"
+    child = await parent._get_or_create_session_adapter(session_id, model_selection=MODEL)
+    child.busy = busy
+    saved_metadata = {
+        **metadata[session_id], "session_id": session_id, "mode": "agent.work.normal",
+        "channel_id": "web", "title": "original", "model": "current",
+    }
+    path = sessions / session_id / "metadata.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(saved_metadata), encoding="utf-8")
+    request = login_model_request(model_name)
+
+    await parent._get_or_create_session_adapter(
+        session_id, model_name=model_name, execution_request=request,
+    )
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if model_name == "free-glm":
+        assert parent._resolve_model_for_request(request).model_config.model_name == "free-glm"
+        assert saved == {**saved_metadata, "model_selection": None, "model": "free-glm", "moa_enabled": False}
+    else:
+        assert saved == saved_metadata
+        configured = object()
+        monkeypatch.setattr(parent, "_resolve_stable_model", lambda _reference: configured)
+        monkeypatch.setattr(parent, "_has_valid_model_config", lambda _reference: True)
+        assert parent._model_config_error(request) is None
+        assert parent._resolve_model_for_request(request) is configured
+        assert session_uses_login_model(session_id) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_login_model_switch_reports_disappeared_session(disk_model_router, login_model_request, streaming):
+    parent, _, _, _, _, sessions = disk_model_router
+    session_id = "chat-a"
+    await parent._get_or_create_session_adapter(session_id, model_selection=MODEL)
+    request = login_model_request("free-glm")
+
+    if streaming:
+        responses = [chunk async for chunk in parent._process_message_stream_impl(request, {})]
+        assert len(responses) == 1
+        response = responses[0]
+        assert response.is_complete
+    else:
+        response = await parent._process_message_impl(request, {})
+        assert not response.ok
+
+    assert response.payload["event_type"] == "chat.error"
+    assert response.payload["code"] == "NOT_FOUND"
+    assert not (sessions / session_id / "metadata.json").exists()

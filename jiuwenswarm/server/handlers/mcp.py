@@ -295,23 +295,25 @@ async def _persist_and_probe_mcp(
         )
     if not probe_ok:
         logger.warning("[command.mcp] live-probe failed: %s", probe_reason)
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+        )
+        failure = classify_probe_failure(probe_reason)
         try:
             from jiuwenswarm.server.runtime.mcp.registry import (
                 rollback_failed_connect,
             )
-            rollback_failed_connect(name)
+            rollback_failed_connect(
+                name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+            )
         except Exception as rollback_exc:  # noqa: BLE001
             logger.warning("[command.mcp] rollback '%s' failed: %s", name, rollback_exc)
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload={
-                "type": types.fail,
-                "name": payload["name"],
-                "error": probe_reason or "MCP live-connect probe failed",
-                "code": "MCP_UNREACHABLE",
-            },
+            payload={**failure, "type": types.fail, "name": payload["name"]},
         )
     if not is_config_yaml:
         try:

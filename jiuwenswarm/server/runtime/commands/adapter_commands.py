@@ -118,10 +118,15 @@ async def run_adapter_slash_command(
     session_id = context.session_id
 
     async def execute(rewritten_args: str) -> NativeCommandResult:
-        text = "/" + command + (" " + rewritten_args if rewritten_args else "")
+        # Preserve the native parser's case and whitespace rules unless a
+        # command policy actually rewrites its arguments.
+        text = query
+        if rewritten_args != args:
+            text = "/" + command + (" " + rewritten_args if rewritten_args else "")
         value = await native(text, session_id, mode, channel_id=channel_id)
         if value is None:
-            raise ServerCommandError("COMMAND_UNKNOWN")
+            # None means unhandled chat text, as it did before this wrapper.
+            return NativeCommandResult(None)
         output = value.get("output")
         return NativeCommandResult(value, output if isinstance(output, str) else None)
 

@@ -4,7 +4,7 @@
 | --- | --- |
 | 编号 | F_30 / server-run-command |
 | 归档日期 | 2026-11-04 |
-| 后续修订 | 2026-11-04：按 session.append 的字段表写法区分含义、填写方式和权限，补充 query 识别及自定义命令接管规则 |
+| 后续修订 | 2026-11-04：补充字段及命令接管规则；2026-12-02：聊天文本入口恢复 0.2.8 的原文与未命中回退语义 |
 | 交付 PR | [!119](https://gitcode.com/huenrui_/jiuwenswarm/pull/119) |
 | 关联计划 | [EXTV2-29](../designs/extensions-v2-development-plan.md#extv2-29-server-斜杠命令执行扩展) |
 | 主责规约 | [S_17](../specs/S_17_server-run-command.md) |
@@ -43,13 +43,16 @@
 
 **query 如何进入事件链：**请求先通过原有的实例、会话和来源检查，再由 [run_adapter_slash_command](../../../server/runtime/commands/adapter_commands.py) 统一识别。query 必须是字符串；忽略开头空白后，整条输入须符合 `/([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?`。命令名只接受 ASCII 字母、数字、下划线和短横线，至少一个字符；后面可以没有参数，或用空白分隔参数。解析后去掉 `/`，命令名转为小写，余下内容作为一个 args 字符串，不按 shell 规则拆词。例如 `/PROJECT_status demo` 得到 command="project_status"、args="demo"；`请执行 /project_status`、`/` 和 `/项目检查` 不符合该格式，继续原处理，不触发本事件。
 
-**自定义命令如何生效：**新增的是统一解析和进入扩展事件链的适配；开头空白处理延续原有入口习惯。命令不要求已被原生平台实现。`/project_status demo` 可由匹配的 USER Handler 直接返回合法结果，完成用户自己的命令；如果它继续调用 next，最终原生平台仍不认识，则返回 COMMAND_UNKNOWN。触发资格仍受下表中的原有路由限制，不能用自定义命令绕过来源检查。
+**自定义命令如何生效：**新增的是统一解析和进入扩展事件链的适配；开头空白处理延续原有入口习惯。命令不要求已被原生平台实现。`/project_status demo` 可由匹配的 USER Handler 直接返回合法结果，完成用户自己的命令；如果它继续调用 next，最终原生平台返回 None，则在私有原生回执中保留未处理状态。USER 未接管时，完整原请求继续普通 Agent 消息路径；USER 可以在 next 后返回自己的有效文字结果完成接管。触发资格仍受下表中的原有路由限制，不能用自定义命令绕过来源检查。
+
+默认向原生处理器传递原 query，不把命令大小写或制表符、多行分隔符改成另一种原生语法。只有 USER 实际改写 args 时才按规范命令名重建原生命令入参；该改写不直接替换普通消息的原 query。事件仍只返回 ServerRunCommandResult，未命中不向 EventBus 返回 None。
 
 | 输入场景 | 当前行为 |
 | --- | --- |
 | Worker 的 /evolve、/evolve_list、/evolve_simplify、/evolve_rebuild、/evolve_rollback | 先经过事件，再执行已有演进命令代码 |
 | TUI 原生文本 /goal 的即时处理分支 | 在它进入原生文本命令方法时经过事件；原本延迟至 attach 后执行的 set/resume 分支继续遵守原调度 |
 | 用户包自己处理 /project_status | 同样经过事件；USER 返回结果，原生命令不执行 |
+| Web、定时任务等已到达 Worker 的未识别斜杠文本，有参或无参 | 扩展未接管且原生返回 None 时，原文继续普通 Agent 消息，不生成 COMMAND_UNKNOWN |
 | Web 普通消息 `/plan 你好`、`/fork custom title` | 保留输入面板的无参操作语义，带正文时原文继续普通消息路径，不触发命令事件 |
 | 普通文字、结构化 A2UI 输入 | 继续原处理，不触发本事件 |
 | Web 的普通聊天文字 /goal ... | 保留原有“普通文字”策略，不触发本事件 |
@@ -218,7 +221,7 @@ async def on_list(event, ops, next_handler):
 | COMMAND_UNBOUND_INVOCATION | 缺少本次私有调用帧、Task 不匹配或 CORE 绑定会话不一致 |
 | COMMAND_REENTRANT | 当前命令未结束时，对同一会话再次进入宿主命令封装 |
 | COMMAND_INVALID_NATIVE_RESULT / COMMAND_INVALID_RESULT | 原生投影或最终输出不符合契约；检查返回类型及 ref/context |
-| COMMAND_UNKNOWN | 没有 USER 接管，原生处理也不认识该命令；不作为普通模型 query 提交 |
+| COMMAND_UNKNOWN | 原生实现显式抛出时按原异常传播；适配器不因聊天文本未识别而生成此错误 |
 | COMMAND_CONTEXT_UNAVAILABLE | Handler 返回了备注，但没有可写的当前 Core 上下文引擎；不能宣称备注已生效 |
 | 直接 bus.trigger | 没有宿主帧时通常由 Core 输入校验抛出 ValidationError，不是公开业务触发方式 |
 | 取消 / 原生异常 | 向原调用方传播，关闭调用帧；不会自动重试或回滚已发生的原生动作 |
@@ -255,13 +258,15 @@ async def on_list(event, ops, next_handler):
 
 ### 5.2 兼容与迁移
 
-没有用户 Handler 时，已知原生命令通过 CORE 执行原实现。未知斜杠命令在 Extensions V2 已启用且进入本入口时明确报 COMMAND_UNKNOWN；这是对齐 Claude“未知命令拒绝”的行为变化。Extensions V2 不可用时保留原生行为。
+没有用户 Handler 时，已知原生命令通过 CORE 执行原实现，未命中的斜杠文本继续普通 Agent 消息，与 0.2.8 一致。Extensions V2 不可用时继续直接执行原生处理。2026-11-04 初版曾将未知文本改成 COMMAND_UNKNOWN；该聊天入口拒绝策略于 2026-12-02 按 #7602 的兼容要求替代。
 
-2026-11-30 修复 #7121：Web 已约定带正文的 `/plan`、`/fork` 是普通消息，Worker 在进入事件链前保留该语义，原文交给原有消息路径。命令名忽略大小写，参数以空白分隔并用去空白后的非空正文判定；无参输入和其他渠道不受此例外影响。没有将所有未知命令回退为模型消息，也没有用原生命令白名单限制用户自定义命令。验证范围见[故障记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md)。
+2026-11-30 修复 #7121：Web 已约定带正文的 `/plan`、`/fork` 是普通消息，Worker 在进入事件链前保留该语义，原文交给原有消息路径。命令名忽略大小写，参数以空白分隔并用去空白后的非空正文判定；该例外继续有效。初次修复只覆盖 Web 的两个名称；2026-12-02 修复 #7602，将原生 None 的回退恢复到共用入口，覆盖定时任务及其他未识别名称，不用原生命令白名单限制扩展。真实原生异常、取消、扩展接管及明确拒绝结果继续沿原规则处理。两次修复的历史证据和本次验证范围见[故障记录](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md)。
 
 文本命令、单独 RPC 和前端/Gateway 命令分属不同入口。本次没有把 command.compact 等 RPC 改成文本命令，也没有改变其压缩流程。调用方不能仅凭事件类型已注册，就推定所有 UI 命令都已接入。
 
 ## 6. 验收与未决问题
+
+2026-12-02 的 0.2.8 兼容修复补充验证真实 ZIP 扩展：自定义命令在有参、无参和无文字返回时仍由扩展消费；未匹配输入、卸载后的同名输入继续普通消息，未被扩展接管的已识别原生命令保持原结果。测试从实际 unary/stream 消费者进入，以安装目录和独立文件记录确认处理器执行，不以模型回复作为命令已执行的依据。当前结果与原始环境限制见[故障记录的同日补充](../../../../.agents/agent-docs/bugfix/jiuwenswarm/server/B_20261130_1423_web-composer-command-text.md)。
 
 2026-11-04 合并当前 Server 目标 `a439a6c54`，使用实际 Core `31fee3a86` 重新验证。命令事件/适配 52、compact 15、authorize 35、session.start 18、既有命令 99，共 219 个不同定向用例通过。原有 5 项 compact 私有接口测试已改为真实用户包注册，全部通过，见 [F_28 第 6.5 节](F_28_session-compact.md#65-当前-core-的受管-handler-测试适配)。
 

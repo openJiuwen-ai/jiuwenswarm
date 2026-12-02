@@ -286,6 +286,11 @@ class UserTurn:
                     "id": str(raw_cross_session.get("source_session_id") or ""),
                     "title": str(raw_cross_session.get("source_title") or ""),
                 }
+                if raw_cross_session.get("reply_requested") is True:
+                    envelope["reply"] = (
+                        "Your final answer of this turn goes back to the source session "
+                        "automatically; do not send it there yourself."
+                    )
         # Scheduled and heartbeat turns carry no user upload.
         if not is_system and not is_agent_session:
             envelope["files_updated_by_user"] = json.dumps(self.files or {}, ensure_ascii=False)

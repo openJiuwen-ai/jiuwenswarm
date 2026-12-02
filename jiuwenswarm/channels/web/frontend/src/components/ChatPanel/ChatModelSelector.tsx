@@ -98,7 +98,11 @@ export default function ChatModelSelector({
   const collaborationEnabled = useMultiModelCollaborationEnabled();
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
   const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
-  const includeModelGroups = groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
+  // Feature gate for this release: hide model group selection in chat model pickers.
+  // Flip back to true when re-enabling the feature.
+  const allowModelGroupPicker = false;
+  const includeModelGroups =
+    allowModelGroupPicker && groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
   const selectableGroups = groupsAllowed ? modelGroups : [];
   const groupBlocked = isConversationModelGroupBlocked({
     mode,

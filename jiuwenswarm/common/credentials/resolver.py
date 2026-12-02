@@ -20,13 +20,16 @@ taking its stdout as the value. The contract:
   (e.g. the user fixed the secret manager);
 * subprocess stdout/stderr never reach the log; the command string is
   config.yaml text (not secret) and may appear in warnings;
-* argv list via ``shlex.split`` + ``shell=False`` — no shell interpretation.
+* Windows splits the command line without treating backslashes as escapes
+  (quote contents are passed through) and POSIX uses ``shlex.split``; both
+  run with ``shell=False`` — no shell interpretation.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
 import logging
+import os
 import shlex
 import subprocess
 import threading
@@ -38,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 EXEC_PREFIX = "exec:"
 _EXEC_TIMEOUT_SECONDS = 30
+_IS_WINDOWS = os.name == "nt"
 _BACKOFF_SECONDS = 300
 # A pending claim older than 2x the subprocess timeout has a dead owner
 # (nothing else holds a claim across a subprocess run longer than that).
@@ -145,6 +149,52 @@ def _warn_degraded(ref: str, field_path: str, reason: str) -> None:
     )
 
 
+def _split_windows_command(command: str) -> list[str]:
+    """Split a Windows command line without treating backslashes as escapes.
+
+    ``shlex`` escapes ``\\t`` and ``\\P``, so ``C:\\tools\\op.exe`` became
+    ``C:toolsop.exe``. Double quotes group a token and their content is passed
+    through verbatim. Single quotes group a token only where the token starts,
+    so command lines written in POSIX form (``op read 'op://My Vault/x'``)
+    keep working while a real apostrophe inside a path (``O'Neil``) is not
+    mistaken for a quote. An unterminated quote raises ``ValueError`` instead
+    of silently producing a garbled argv.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+    quote = ""
+    for char in command:
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                current.append(char)
+        elif char == '"' or (char == "'" and not current):
+            quote = char
+        elif char.isspace():
+            if current:
+                tokens.append("".join(current))
+                current = []
+        else:
+            current.append(char)
+    if quote:
+        raise ValueError("unterminated quote in command")
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _build_exec_command(command: str) -> str | list[str]:
+    """Return the invocation ``subprocess`` should run for ``command``.
+
+    Windows keeps backslash paths intact and lets quotes group a token;
+    POSIX keeps the ``shlex`` argv list so no shell interprets the command.
+    """
+    if _IS_WINDOWS:
+        return _split_windows_command(command)
+    return shlex.split(command)
+
+
 def _exec_secret_command(ref: str) -> tuple[str | None, str]:
     """Run the command; return ``(stdout_value, failure_reason)``.
 
@@ -155,7 +205,7 @@ def _exec_secret_command(ref: str) -> tuple[str | None, str]:
     if not command:
         return None, "empty command"
     try:
-        argv = shlex.split(command)
+        argv = _build_exec_command(command)
     except ValueError as exc:
         return None, f"unparsable command ({type(exc).__name__})"
     if not argv:

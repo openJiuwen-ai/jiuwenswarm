@@ -17,7 +17,7 @@ from jiuwenswarm.extensions.video_duplex.backend.cron_control import (
     CronControl,
     parse_cron_arguments,
 )
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
 
 
 def job(job_id="job-1", *, user_id="alice", mode="agent", enabled=True):
