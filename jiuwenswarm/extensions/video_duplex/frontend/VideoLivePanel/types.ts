@@ -1,13 +1,5 @@
 import type { FileDownloadItem } from '../../../../channels/web/frontend/src/types';
 
-export interface ChatContextItem {
-  id: number;
-  role: 'user' | 'assistant' | 'tool';
-  text: string;
-  presentation?: 'tool_result';
-  responseId?: string;
-}
-
 export interface RealtimeBrief {
   status: 'completed' | 'failed';
   result_kind: 'code' | 'research' | 'calculation' | 'action' | 'file' | 'generic';
@@ -77,14 +69,6 @@ export interface SearchProgressEntry {
   tool_summary?: string;
   tool_success?: boolean;
   subagent_event?: Record<string, unknown>;
-}
-
-export interface SearchProgressJob {
-  id: string;
-  query: string;
-  status: NonNullable<SearchJobPayload['status']>;
-  latencyMs?: number;
-  progress: SearchProgressEntry[];
 }
 
 export interface SearchJobState {

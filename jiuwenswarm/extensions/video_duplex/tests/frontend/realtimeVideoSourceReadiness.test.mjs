@@ -10,19 +10,13 @@ const stream = (readyState) => ({
   getVideoTracks: () => [{ readyState }],
 });
 
-test('camera, screen, file, and voice readiness stay distinct', () => {
+test('screen and voice readiness stay distinct', () => {
   const base = {
-    cameraStream: null,
     screens: [],
     screenStreams: new Map(),
-    video: null,
   };
 
   assert.equal(isVideoSourceReady({ ...base, source: null }), true);
-  assert.equal(isVideoSourceReady({ ...base, source: 'camera' }), false);
-  assert.equal(isVideoSourceReady({ ...base, source: 'camera', cameraStream: stream('live') }), true);
-  assert.equal(isVideoSourceReady({ ...base, source: 'file', video: { paused: true } }), false);
-  assert.equal(isVideoSourceReady({ ...base, source: 'file', video: { paused: false } }), true);
   assert.equal(isVideoSourceReady({
     ...base,
     source: 'screen',
@@ -37,7 +31,7 @@ test('camera, screen, file, and voice readiness stay distinct', () => {
   }), true);
 });
 
-test('camera start waits for both a live source and its first cached frame', async () => {
+test('screen start waits for both a live source and its first cached frame', async () => {
   let now = 0;
   let polls = 0;
   let hasFrame = false;
@@ -58,7 +52,7 @@ test('camera start waits for both a live source and its first cached frame', asy
   assert.equal(polls, 2);
 });
 
-test('camera start fails immediately when its track is no longer live', async () => {
+test('screen start fails immediately when its track is no longer live', async () => {
   let waited = false;
   const ready = await waitForFirstVideoFrame(
     () => false,

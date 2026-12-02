@@ -36,7 +36,6 @@ export async function loadModules(paths, { plugins = [], alias = { react: requir
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // Keep upstream tests that import prepared modules unchanged.
   for (const [directory, extension, names] of [
-    ['search-presentation', 'js', ['searchPresentation']],
     ['frame-encoding', 'mjs', ['frameEncoding']],
     ['video-source', 'js', ['videoSource']],
   ]) {

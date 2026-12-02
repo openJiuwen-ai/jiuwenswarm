@@ -177,7 +177,6 @@ export function VideoDuplexModelSettings({
       const emptyValues = Object.fromEntries(Object.keys(DEFAULTS).map((key) => [key, ''])) as Record<string, string>;
       emptyValues.video_live_provider = DEFAULTS.video_live_provider;
       emptyValues.reply_language = DEFAULTS.reply_language;
-      emptyValues.voice_protocol = DEFAULTS.voice_protocol;
       const payload = await webRequest<Payload>(
         'video.duplex.settings.update',
         { values: emptyValues, clear_secrets: true },

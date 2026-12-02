@@ -108,7 +108,6 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   ref,
 ) {
   const { t } = useTranslation();
-  const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const screenStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const screenVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
@@ -122,7 +121,6 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const mediaTaskIdsRef = useRef(new Set<string>());
   const renewingRealtimeRef = useRef(false);
   const renewalResultsRef = useRef(new Map<string, SearchJobPayload>());
-  const latestUserInstructionRef = useRef({ text: '', turnId: '' });
   const searchJobsRef = useRef<Map<string, SearchJobState>>(new Map());
   const pendingScreenAutostartRef = useRef(false);
   const wasDuplexRunningRef = useRef(false);
@@ -166,7 +164,6 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
   const resetVisualContext = () => {
     searchSessionRef.current = '';
-    latestUserInstructionRef.current = { text: '', turnId: '' };
     searchJobsRef.current.clear();
   };
 
@@ -216,7 +213,6 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     if (!isUsefulTranscript(transcript)) return;
     await prepareConversationInput(transcript);
     const turnId = crypto.randomUUID();
-    latestUserInstructionRef.current = { text: transcript, turnId };
     appendChat('user', transcript);
     reportRealtimeEvent('qwen_user_instruction_captured', {
       question: transcript,
@@ -582,10 +578,8 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
         const sourceReady = () =>
           isVideoSourceReady({
             source,
-            cameraStream: null,
             screens,
             screenStreams: screenStreamsRef.current,
-            video: videoRef.current,
           });
         const firstFrameReady = await waitForFirstVideoFrame(sourceReady, () => framesRef.current.length > 0);
         if (mediaGeneration !== mediaGenerationRef.current) return;
@@ -663,14 +657,6 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   if (mediaGeneration === mediaGenerationRef.current)
                     setError(`全双工对话创建失败：${duplexErrorDetail(error)}`);
                 });
-              } else {
-                const partialTranscript = text.trim();
-                if (isUsefulTranscript(partialTranscript)) {
-                  latestUserInstructionRef.current = {
-                    text: partialTranscript,
-                    turnId: '',
-                  };
-                }
               }
             },
             onState: (state) => {
@@ -975,7 +961,6 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
     return (
       <div className="video-live-headless" aria-hidden="true">
-        <video ref={videoRef} muted playsInline />
         {screens.map((screen) => (
           <video
             key={screen.id}
