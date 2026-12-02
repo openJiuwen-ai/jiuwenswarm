@@ -9,6 +9,7 @@ import ipaddress
 import logging
 import mimetypes
 import os
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -499,12 +500,14 @@ async def call_model_tool(
     preferred_model: str | None = None,
     max_tokens: int = _DESIGNER_DEFAULT_MAX_TOKENS,
     images: list[str] | None = None,
+    retry_if: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Call the Settings chat model through openjiuwen core as an agent tool.
 
     Core owns the wire protocol (OpenAI / Anthropic) and every endpoint's
     reasoning dialect. This layer keeps the Designer call policy: lowest
-    reasoning setting, clamped ``max_tokens``, one retry on an empty reply,
+    reasoning setting, clamped ``max_tokens``, one shared retry for empty
+    replies or text rejected by the caller's ``retry_if`` predicate,
     the 402 latch, and fail-closed result dicts (see ``model_text_or_raise``).
     """
     global _chat_confirmed
@@ -651,27 +654,25 @@ async def call_model_tool(
                 "max_tokens": max_tokens,
             }
 
-        first = await _once(
+        result = await _once(
             temperature=0.4,
             attempt=1,
         )
-        if first.get("ok"):
-            _chat_confirmed = True
-            clear_chat_model_billing_block()
-            return first
-        if first.get("error") == "empty_model_response":
+        should_retry = result.get("error") == "empty_model_response"
+        if result.get("ok") and retry_if is not None:
+            should_retry = retry_if(result["text"])
+        if should_retry:
             logger.warning(
-                "call_model_tool empty response model=%s finish=%s max_tokens=%s; retrying once",
+                "call_model_tool unusable response model=%s finish=%s max_tokens=%s; retrying once",
                 model_name,
-                first.get("finish_reason"),
+                result.get("finish_reason"),
                 max_tokens,
             )
-            second = await _once(temperature=0.2, attempt=2)
-            if second.get("ok"):
-                _chat_confirmed = True
-                clear_chat_model_billing_block()
-            return second
-        return first
+            result = await _once(temperature=0.2, attempt=2)
+        if result.get("ok"):
+            _chat_confirmed = True
+            clear_chat_model_billing_block()
+        return result
     except Exception as exc:  # noqa: BLE001
         blocked = note_chat_model_unavailable(exc)
         code, _ = classify_llm_failure(exc)

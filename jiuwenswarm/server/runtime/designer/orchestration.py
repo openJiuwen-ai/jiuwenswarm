@@ -3825,6 +3825,7 @@ class Director:
                 prompt=prompt,
                 system=system,
                 max_tokens=32768,
+                retry_if=lambda reply: not _extract_json_object(reply),
             )
             text = model_text_or_raise(result)
             parsed = _extract_json_object(text) or {}
