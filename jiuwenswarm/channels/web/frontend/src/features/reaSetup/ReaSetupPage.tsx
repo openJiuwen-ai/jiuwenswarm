@@ -21,8 +21,10 @@ import {
   hasPendingReaCapabilityInstall,
   isReaSetupCardsComplete,
   isReaSetupGroupComplete,
+  isEnhancedResultReady,
   mergeReaSetupScan,
   messageWithoutEta,
+  normalizeCapabilityMemberVisualState,
   persistActiveJob,
   pollReaSetupJob,
   readCachedReaSetupScan,
@@ -30,6 +32,7 @@ import {
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
+  shouldShowReaCapabilityGuide,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
@@ -62,6 +65,9 @@ interface CapabilityCardView {
   hoverText: string;
   visualState: VisualState;
   actionItem?: ReaSetupEnhancedItem;
+  guideActions: string[];
+  openComponentId?: string;
+  hopperReady: boolean;
   members: CapabilityMemberView[];
 }
 
@@ -167,6 +173,10 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const [configuring, setConfiguring] = useState<ReaSetupEnhancedItem | null>(null);
   const [configureValues, setConfigureValues] = useState<Record<string, string>>({});
   const [configureSaving, setConfigureSaving] = useState(false);
+  const [configPathPicking, setConfigPathPicking] = useState(false);
+  const configPathPickingRef = useRef(false);
+  const [openingComponent, setOpeningComponent] = useState(false);
+  const [openComponentError, setOpenComponentError] = useState('');
   const [copiedCommand, setCopiedCommand] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(false);
   const baseStartingRef = useRef(false);
@@ -214,6 +224,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     options: {
       preserveCancelNotice?: boolean;
       preserveError?: boolean;
+      probeHopper?: boolean;
       timeoutMs?: number;
     } = {},
   ) => {
@@ -234,9 +245,24 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     setRefreshingScope(hasSnapshot ? scope : null);
     setScanStartedAt(Date.now());
     try {
-      const next = await reaSetupApi.status(scope, options.timeoutMs);
+      const next = await reaSetupApi.status(scope, options.timeoutMs, options.probeHopper);
       const previous = scanRef.current;
-      applyScan(mergeReaSetupScan(previous, next, scope));
+      const merged = mergeReaSetupScan(previous, next, scope);
+      const previousReady = previous?.rea_inventory_diagnostics?.hopper_ready;
+      const previousProbeError = previous?.rea_inventory_diagnostics?.hopper_probe_error;
+      const nextDiagnostics = merged.rea_inventory_diagnostics;
+      if (
+        !options.probeHopper
+        && typeof nextDiagnostics?.hopper_ready !== 'boolean'
+        && typeof previousReady === 'boolean'
+      ) {
+        merged.rea_inventory_diagnostics = {
+          ...nextDiagnostics,
+          hopper_ready: previousReady,
+          hopper_probe_error: nextDiagnostics?.hopper_probe_error ?? previousProbeError,
+        };
+      }
+      applyScan(merged);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -285,10 +311,14 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     if (completion === 'cancelled') {
       setError('');
       setCancelNotice(t('reaSetup.installCancelled'));
-      await refresh('all', {
-        preserveCancelNotice: true,
-        timeoutMs: 45000,
-      });
+      if (current.result?.scan) {
+        applyScan(current.result.scan);
+      } else {
+        await refresh('all', {
+          preserveCancelNotice: true,
+          timeoutMs: 45000,
+        });
+      }
     } else if (current.result?.scan) {
       applyScan(current.result.scan);
       if (current.kind === 'base' && current.result.base_ready) {
@@ -351,6 +381,11 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       pollGenerationRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    setOpeningComponent(false);
+    setOpenComponentError('');
+  }, [explaining?.id]);
 
   useEffect(() => {
     if (initialActiveJobRef.current === null) {
@@ -432,6 +467,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   }, []);
 
   const chooseInputPath = useCallback(async (input: ReaAssistedInput) => {
+    if (configPathPickingRef.current) return;
+    configPathPickingRef.current = true;
+    setConfigPathPicking(true);
     try {
       const selected =
         input.type === 'directory'
@@ -442,6 +480,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      configPathPickingRef.current = false;
+      setConfigPathPicking(false);
     }
   }, []);
 
@@ -477,6 +518,20 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       setConfigureSaving(false);
     }
   }, [applyScan, configureValues, configuring, setJob]);
+
+  const openCapabilityComponent = useCallback(async (item: CapabilityCardView) => {
+    const componentId = item.openComponentId;
+    if (!componentId || openingComponent) return;
+    setOpeningComponent(true);
+    setOpenComponentError('');
+    try {
+      await reaSetupApi.openComponent(componentId);
+    } catch (cause) {
+      setOpenComponentError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setOpeningComponent(false);
+    }
+  }, [openingComponent]);
 
   const baseCardVisualState = useCallback(
     (id: string, ok: boolean): VisualState => {
@@ -524,7 +579,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
         }
       }
       if (result) {
-        if (result.state === 'installed' || result.state === 'reused') return 'available';
+        if (isEnhancedResultReady(result)) return 'available';
         if (result.state === 'needs_action') return 'needsAction';
         if (result.state === 'unsupported') return 'unsupported';
         return 'failed';
@@ -574,11 +629,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
           : liveMember
             ? capabilityCardState(liveMember.state)
             : item?.visualState || 'notInstalled';
+      const normalizedMemberState = normalizeCapabilityMemberVisualState(memberState);
       return {
         id,
         label: liveMember?.label || item?.label || MEMBER_FALLBACK_LABELS[id] || id,
-        visualState: memberState,
-        reason: t(`reaSetup.memberState.${memberState}`),
+        visualState: normalizedMemberState,
+        reason: liveMember?.reason || t(`reaSetup.memberState.${normalizedMemberState}`),
       };
     });
     let visualState: VisualState;
@@ -604,6 +660,17 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
         && item.enhanced.code !== 'unsupported_host'
         && item.enhanced.inventory?.state !== 'unsupported',
     );
+    const hopperReady =
+      spec.id === 'hopper'
+      && scan?.rea_inventory_diagnostics?.hopper_ready === true;
+    const guideActions = spec.id === 'hopper'
+      ? hopperReady
+        ? [t('reaSetup.hopperDemoComplete'), t('reaSetup.hopperReady')]
+        : [
+            t('reaSetup.hopperSelectDemo'),
+            t('reaSetup.hopperCheckAgain'),
+          ]
+      : liveCard?.manual_actions ?? [];
     return {
       id: spec.id,
       label: liveCard?.label || t(spec.labelKey),
@@ -613,6 +680,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       hoverText: `${t(spec.hoverKey)}\n${t(`reaSetup.capabilityHint.${visualState}`)}`,
       visualState,
       actionItem: actionMember?.enhanced,
+      guideActions,
+      openComponentId: liveCard?.open_component_id,
+      hopperReady,
       members,
     };
   });
@@ -771,19 +841,18 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   };
 
   const renderCapabilityCard = (item: CapabilityCardView, compact: boolean) => {
-    const singleMember = item.members.length <= 1;
     const showConfigure = canConfigureReaCapability({
       state: item.visualState,
       memberCount: item.members.length,
       hasAssistedSetup: Boolean(item.actionItem),
     });
-    const showGuide =
-      item.visualState === 'partial'
-      || (!singleMember && (
-        item.visualState === 'needsAction' || item.visualState === 'detected'
-      ))
-      || item.visualState === 'unsupported'
-      || item.visualState === 'failed';
+    const showGuide = shouldShowReaCapabilityGuide({
+      configureVisible: showConfigure,
+      guideActionCount: item.guideActions.length,
+      id: item.id,
+      state: item.visualState,
+      memberCount: item.members.length,
+    });
     return (
       <article
         className={`rea-component-card${compact ? ' rea-component-card--compact' : ''}`}
@@ -847,6 +916,18 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     const badgeState = kind === 'enhanced'
       ? enhancedInstallComplete ? 'complete' : 'partial'
       : isReaSetupGroupComplete(stats) ? 'complete' : 'partial';
+    const statItems = ([
+      ['all', stats.total],
+      ['available', stats.available],
+      ['partial', stats.partial],
+      ['needsAction', stats.needsAction],
+      ['installing', stats.installing],
+      ['uninstalled', stats.notInstalled],
+      ['unsupported', stats.unsupported],
+      ['failed', stats.failed],
+    ] as Array<[string, number]>).filter(
+      ([key, count]) => key !== 'unsupported' || count > 0,
+    );
     return (
       <section className="rea-group">
         <div className="rea-group__header">
@@ -868,17 +949,15 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
             </span>
           </button>
         <span className="rea-group__stats">
-          <span>{t('reaSetup.stats.all')}<b>{stats.total}</b></span>
-          <span>{t('reaSetup.stats.installed')}<b>{stats.installed}</b></span>
-          <span>{t('reaSetup.stats.installing')}<b>{stats.installing}</b></span>
-          <span>{t('reaSetup.stats.uninstalled')}<b>{stats.notInstalled}</b></span>
-          <span>{t('reaSetup.stats.failed')}<b>{stats.failed}</b></span>
+          {statItems.map(([key, count]) => (
+            <span key={key}>{t(`reaSetup.stats.${key}`)}<b>{count}</b></span>
+          ))}
           <span className="rea-group__divider" />
           <button
             type="button"
             className="rea-group__check"
             disabled={loading || refreshing || installing}
-            onClick={() => void refresh(kind)}
+            onClick={() => void refresh(kind, { probeHopper: true })}
             data-testid={`rea-check-${kind}`}
           >
             <img className="rea-group__check-icon" src={detectArt} alt="" aria-hidden />
@@ -1156,7 +1235,11 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
         {cancelNotice && (
           <div className="rea-cancel-notice" role="status" data-testid="rea-setup-cancelled">
             <span>{cancelNotice}</span>
-            <button type="button" className="rea-text-action" onClick={() => void refresh()}>
+            <button
+              type="button"
+              className="rea-text-action"
+              onClick={() => void refresh('all', { probeHopper: true })}
+            >
               {t('reaSetup.stats.check')}
             </button>
           </div>
@@ -1166,7 +1249,11 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
           <div className="rea-error" role="alert" data-testid="rea-setup-error">
             <strong>{t('reaSetup.errorTitle')}</strong>
             <span>{error}</span>
-            <button type="button" className="rea-text-action" onClick={() => void refresh()}>
+            <button
+              type="button"
+              className="rea-text-action"
+              onClick={() => void refresh('all', { probeHopper: true })}
+            >
               {t('reaSetup.stats.check')}
             </button>
           </div>
@@ -1211,27 +1298,58 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
             <h2 id="rea-explanation-title">{explaining.label}</h2>
             <p>{explaining.usage}</p>
             <p className="rea-explanation-modal__hint">{explaining.stateHint}</p>
-            <div className="rea-explanation-members">
-              <h3>{t('reaSetup.memberDetails')}</h3>
-              <ul>
-                {explaining.members.map((member) => (
-                  <li key={member.id} data-state={member.visualState}>
-                    <span className={`rea-status is-${member.visualState}`}>
-                      <i />
-                      {member.label}
-                    </span>
-                    <span>{member.reason}</span>
-                  </li>
-                ))}
-              </ul>
+            {explaining.guideActions.length > 0 && (
+              <div className="rea-explanation-guide" data-testid="rea-setup-guide-actions">
+                <h3>{t('reaSetup.usageNotes')}</h3>
+                <ul>
+                  {explaining.guideActions.map((action) => <li key={action}>{action}</li>)}
+                </ul>
+              </div>
+            )}
+            {!explaining.openComponentId && (
+              <div className="rea-explanation-members">
+                <h3>{t('reaSetup.memberDetails')}</h3>
+                <ul>
+                  {explaining.members.map((member) => (
+                    <li key={member.id} data-state={member.visualState}>
+                      <span className={`rea-status is-${member.visualState}`}>
+                        <i />
+                        {member.label}
+                      </span>
+                      <span>{member.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="rea-explanation-modal__actions">
+              {explaining.openComponentId && explaining.visualState === 'available' && (
+                <button
+                  type="button"
+                  className="rea-button rea-button--outline rea-button--small"
+                  onClick={() => void openCapabilityComponent(explaining)}
+                  disabled={openingComponent}
+                  data-testid="rea-setup-open-app"
+                  data-variant={explaining.openComponentId}
+                >
+                  {openingComponent
+                    ? t('reaSetup.openingApp')
+                    : t('reaSetup.openApp', { name: explaining.label })}
+                </button>
+              )}
+              <button
+                type="button"
+                className="rea-button rea-button--dark rea-button--small"
+                onClick={() => setExplaining(null)}
+              >
+                {t('reaSetup.gotIt')}
+              </button>
             </div>
-            <button
-              type="button"
-              className="rea-button rea-button--dark rea-button--small"
-              onClick={() => setExplaining(null)}
-            >
-              {t('reaSetup.gotIt')}
-            </button>
+            {openComponentError && (
+              <p className="rea-explanation-modal__error" role="alert">
+                {openComponentError}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -1302,7 +1420,16 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                         }
                         data-testid={`rea-setup-input-${configuring.id}-${input.id}`}
                       />
-                      <button type="button" className="rea-config-path-button" onClick={() => void chooseInputPath(input)} aria-label={input.label}>▱</button>
+                      <button
+                        type="button"
+                        className="rea-config-path-button"
+                        disabled={configPathPicking}
+                        aria-busy={configPathPicking}
+                        onClick={() => void chooseInputPath(input)}
+                        aria-label={input.label}
+                      >
+                        ▱
+                      </button>
                     </div>
                   ) : (
                     <textarea

@@ -137,6 +137,8 @@ export interface ReaSetupScan {
     group_topology_variable?: boolean;
     inventory_contract_ok?: boolean;
     inventory_warning?: string;
+    hopper_ready?: boolean | null;
+    hopper_probe_error?: string | null;
     error?: string;
   };
   enhanced_blocked_by_base: boolean;
@@ -147,6 +149,7 @@ export interface ReaCapabilityCard {
   id: string;
   label: string;
   description: string;
+  open_component_id?: string;
   state:
     | 'available'
     | 'partial'
@@ -165,6 +168,7 @@ export interface ReaCapabilityCard {
     label: string;
     kind: 'component' | 'tool_group';
     state: string;
+    reason?: string;
     tool_names?: string[];
   }>;
   tools: Array<{

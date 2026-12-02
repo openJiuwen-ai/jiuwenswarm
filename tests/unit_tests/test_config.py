@@ -256,7 +256,12 @@ def test_config_refreshes_same_version_build_date_and_preserves_user_values(tmp_
             id="explicit-local",
         ),
         pytest.param({}, {"extension_dirs": ""}, "", id="explicit-empty"),
-        pytest.param({}, {"extension_dirs": "${EXTENSION_DIRS:-}"}, "${EXTENSION_DIRS:-}", id="legacy-empty"),
+        pytest.param(
+            {},
+            {"extension_dirs": "${EXTENSION_DIRS:-}"},
+            "${EXTENSION_DIRS:-};jiuwenswarm/extensions",
+            id="legacy-empty",
+        ),
         pytest.param(
             {},
             {"extension_dirs": "${EXTENSION_DIRS:-jiuwenswarm/extensions}"},

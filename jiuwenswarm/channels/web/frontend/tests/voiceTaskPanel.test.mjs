@@ -1,3 +1,4 @@
+import { providerDiscoveryPlugin } from '../../../../extensions/video_duplex/tests/frontend/testSupport.mjs';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,6 +26,7 @@ await build({
   jsx: 'automatic',
   loader: { '.css': 'empty' },
   plugins: [
+    providerDiscoveryPlugin(),
     {
       name: 'rpc-boundary',
       setup(builder) {

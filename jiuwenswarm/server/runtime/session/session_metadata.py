@@ -185,7 +185,9 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     return written
 
 
-def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
+def record_session_turn_error(
+    session_id: str, error: dict[str, Any], *, history_revision: int | None = None,
+) -> None:
     """Keep the newest durable failure without replacing Worker-owned fields."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
 
@@ -195,6 +197,10 @@ def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
         current = lc.raw_metadata(session_id)
         if not current:
             return
+        if history_revision is not None:
+            revision = int(lc.state("session", session_id).get("history_revision", 0))
+            if revision != history_revision:
+                return
         previous = current.get("last_turn_error")
         if isinstance(previous, dict) and previous.get("timestamp", 0) > error["timestamp"]:
             return
@@ -202,6 +208,50 @@ def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
         options = _MetadataWriteOptions(merge_fields=frozenset({"last_turn_error"}))
         written = _write_metadata_unfenced(session_id, current, options)
         _refresh_written_cache(session_id, written, options)
+
+
+def reconcile_session_history_error(session_id: str, records: list[dict[str, Any]]) -> None:
+    """Rebuild the failure projection from a replacement main transcript.
+
+    The caller holds project then session locks through history replacement
+    and this update, so neither an append nor its projection can interleave.
+    """
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    current = lc.raw_metadata(session_id)
+    if not current:
+        return
+    records = [record for record in records if isinstance(record, dict)]
+    failures = [
+        record for record in records
+        if record.get("supervisor_failure_record") and isinstance(record.get("timestamp"), (int, float))
+    ]
+    latest = max(failures, key=lambda record: record.get("timestamp", 0), default=None)
+    current["last_turn_error"] = None if latest is None else {
+        "request_id": latest.get("request_id"), "error": latest.get("content", ""),
+        "code": latest.get("code"), "timestamp": latest.get("timestamp", 0),
+    }
+    current["last_user_message_at"] = max(
+        (record["timestamp"] for record in records
+         if record.get("role") == "user" and isinstance(record.get("timestamp"), (int, float))), default=0,
+    )
+    options = _MetadataWriteOptions(merge_fields=frozenset({"last_turn_error", "last_user_message_at"}))
+    written = _write_metadata_unfenced(session_id, current, options)
+    _refresh_written_cache(session_id, written, options)
+
+
+def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str, Any]:
+    """Persist a named model and clear the stable selection in one write."""
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    try:
+        return patch_session_metadata(
+            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False},
+        )
+    except FileNotFoundError as exc:
+        # Preserve the protocol error for concurrent archive or deletion.
+        lifecycle.guard(session_id)
+        raise lifecycle.LifecycleError("NOT_FOUND", "session not found") from exc
 
 
 class SessionModeConflictError(ValueError):

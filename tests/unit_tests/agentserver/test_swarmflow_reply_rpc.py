@@ -80,6 +80,8 @@ async def test_handle_swarmflow_reply_skip_maps_to_sentinel_without_answer():
         # behavior is covered by the fail-fast test below.
         pytest.skip("installed agent-core predates HUMAN_REPLY_SKIP")
 
+    from openjiuwen.agent_teams.schema.events import format_swarmflow_human_reply_target
+
     handler = _make_handler()
     tm = _FakeTeamManager()
     with patch(
@@ -92,6 +94,12 @@ async def test_handle_swarmflow_reply_skip_maps_to_sentinel_without_answer():
             skip=True,
         ))
     assert resp.ok is True
+    # The receipt names the question it answered so the Runtime and the history
+    # writer can settle it without re-deriving the target.
+    assert resp.payload == {
+        "ok": True,
+        "interaction_id": format_swarmflow_human_reply_target("review:host:0", "run-1"),
+    }
     assert len(tm.calls) == 1
     _session, msg = tm.calls[0]
     assert msg.body == HUMAN_REPLY_SKIP

@@ -93,6 +93,8 @@ When Front observes that a chat request in an existing conversation failed becau
 
 Repeated delivery of the same request failure does not append another error. Business refusals returned by a live Worker (such as another live AgentServer owning the session), requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If storage is unavailable or the enterprise workspace quota is exhausted, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
 
+When rewind or partial compaction removes a failed turn, its error summary is rebuilt from the retained history. An earlier retained failure can still restore its indicator. A delayed error write cannot recreate a removed turn, including when its background thread continues after a timeout. New requests after rewind can still persist their failure messages.
+
 ## Process identity
 
 IPC protocol 2 HELLO messages must include a valid creation timestamp or process start counter. Missing or null values for both fields reject the handshake. Protocol 1 retains compatibility with missing birth fields and still requires OS ownership checks. Timestamps and start counters retain separate units; booleans and nonpositive values are invalid.

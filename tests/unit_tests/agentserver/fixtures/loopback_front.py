@@ -19,8 +19,14 @@ async def main() -> None:
         await supervisor.run_until_ipc_ready()
         if not await readiness.wait_agent_ready(5):
             raise RuntimeError("Worker did not reach readiness")
-        Path(sys.argv[1]).write_text(json.dumps({"front_pid": os.getpid(),
-                                               "worker_pid": supervisor.worker_pid}))
+        output = Path(sys.argv[1])
+        pending = output.with_name(f"{output.name}.tmp")
+        # The parent uses the final file's existence as the readiness signal.
+        pending.write_text(
+            json.dumps({"front_pid": os.getpid(), "worker_pid": supervisor.worker_pid}),
+            encoding="utf-8",
+        )
+        pending.replace(output)
         await asyncio.Event().wait()
     finally:
         await supervisor.stop()

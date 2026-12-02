@@ -542,3 +542,250 @@ def test_worker_failure_uses_canonical_history_request_identity(sessions, monkey
         )
         assert (result is None) == completed
     assert len(history.load_history_records("failed-session")) == 2
+
+
+@pytest.fixture(params=[False, True], ids=["jsonl", "legacy-json"])
+def failure_storage(sessions, monkeypatch, request):
+    legacy = request.param
+    monkeypatch.setenv("JIUWENSWARM_USE_LEGACY_HISTORY_JSON", "1" if legacy else "0")
+    if legacy:
+        path = sessions / "failed-session/history.jsonl"
+        rows = records(sessions)
+        path.unlink()
+        path.with_suffix(".json").write_text(json.dumps(rows), encoding="utf-8")
+    return sessions
+
+
+def _persist_turn_failure(request_id="turn", timestamp=101.0, *, history_revision=0):
+    return history.persist_worker_failure(
+        session_id="failed-session", request_id=request_id, channel_id="web",
+        error="runtime worker closed", code="WORKER_CLOSED", timestamp=timestamp,
+        history_revision=history_revision,
+    )
+
+
+def _rewind_failed_session(sessions, monkeypatch, turn_index=1):
+    from jiuwenswarm.agents.harness.common import session_ops_service as ops
+
+    monkeypatch.setattr(ops, "get_agent_sessions_dir", lambda: sessions)
+    result = ops.rewind_session(session_id="failed-session", turn_index=turn_index)
+    assert metadata.flush_pending_writes(10)
+    return result
+
+
+def _append_second_user():
+    history.append_history_record(
+        session_id="failed-session", request_id="second", channel_id="web",
+        role="user", content="Second turn", timestamp=200.0,
+    )
+    assert history.flush_pending_writes(10)
+
+
+def test_rewind_removes_failure_projection_with_its_turn(failure_storage, monkeypatch):
+    assert _persist_turn_failure() is not None
+    result = _rewind_failed_session(failure_storage, monkeypatch)
+    assert result["remaining_records"] == 0
+    assert history.load_history_records("failed-session") == []
+    info = to_session_info(metadata.get_session_metadata("failed-session", cache_bust=True))
+    assert not info.get("last_turn_error")
+    assert info["last_user_message_at"] == 0
+    assert info["message_count"] == 0
+
+
+def test_rewind_restores_retained_earlier_failure(failure_storage, monkeypatch):
+    assert _persist_turn_failure() is not None
+    _append_second_user()
+    assert _persist_turn_failure("second", 201.0) is not None
+    _rewind_failed_session(failure_storage, monkeypatch, turn_index=2)
+    info = to_session_info(metadata.get_session_metadata("failed-session", cache_bust=True))
+    assert info["last_turn_error"]["request_id"] == "turn"
+    assert info["last_turn_error"]["timestamp"] == 101.0
+    assert info["last_user_message_at"] == 100.0
+    assert len(history.load_history_records("failed-session")) == 2
+
+
+@pytest.mark.parametrize("direction,expected", [("from", "turn"), ("up_to", "second")])
+def test_partial_compact_projects_only_retained_failures(failure_storage, monkeypatch, direction, expected):
+    from jiuwenswarm.agents.harness.common import session_ops_service as ops
+
+    monkeypatch.setattr(ops, "get_agent_sessions_dir", lambda: failure_storage)
+    assert _persist_turn_failure() is not None
+    _append_second_user()
+    assert _persist_turn_failure("second", 201.0) is not None
+    ops.compact_partial_session(session_id="failed-session", turn_index=2, direction=direction)
+    assert metadata.flush_pending_writes(10)
+    info = to_session_info(metadata.get_session_metadata("failed-session", cache_bust=True))
+    assert info["last_turn_error"]["request_id"] == expected
+    assert {row["request_id"] for row in history.load_history_records("failed-session")
+            if row.get("supervisor_failure_record")} == {expected}
+
+
+def test_rewind_rejects_old_writer_but_accepts_new_failure_without_user_history(failure_storage, monkeypatch):
+    old_revision = history.get_history_revision("failed-session")
+    _rewind_failed_session(failure_storage, monkeypatch)
+    assert _persist_turn_failure(history_revision=old_revision) is None
+    assert history.load_history_records("failed-session") == []
+    current_revision = history.get_history_revision("failed-session")
+    assert current_revision != old_revision
+    assert _persist_turn_failure("new", 201.0, history_revision=current_revision) is not None
+    assert [row["request_id"] for row in history.load_history_records("failed-session")] == ["new"]
+
+
+def test_partial_compact_does_not_discard_pending_failure_of_retained_request(failure_storage, monkeypatch):
+    from jiuwenswarm.agents.harness.common import session_ops_service as ops
+
+    monkeypatch.setattr(ops, "get_agent_sessions_dir", lambda: failure_storage)
+    old_revision = history.get_history_revision("failed-session")
+    _append_second_user()
+    ops.compact_partial_session(session_id="failed-session", turn_index=2, direction="up_to")
+    assert _persist_turn_failure("turn", history_revision=old_revision) is None
+    assert _persist_turn_failure("second", 201.0, history_revision=old_revision) is not None
+    info = to_session_info(metadata.get_session_metadata("failed-session", cache_bust=True))
+    assert info["last_turn_error"]["request_id"] == "second"
+
+
+@pytest.mark.asyncio
+async def test_live_error_then_rewind_before_failure_commit(failure_storage, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    original = history.persist_worker_failure
+
+    def delayed_commit(**kwargs):
+        entered.set()
+        assert release.wait(5), "test did not release failure persistence"
+        return original(**kwargs)
+
+    monkeypatch.setattr(history, "persist_worker_failure", delayed_commit)
+    gateway = Gateway()
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    emission = asyncio.create_task(supervisor._emit_error(
+        gateway, request(), asyncio.Lock(), "runtime worker closed",
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        assert gateway.frames
+        assert not emission.done()
+        await asyncio.to_thread(_rewind_failed_session, failure_storage, monkeypatch)
+    finally:
+        release.set()
+        await asyncio.wait_for(emission, 10)
+    assert history.load_history_records("failed-session") == []
+    assert not metadata.get_session_metadata("failed-session", cache_bust=True).get("last_turn_error")
+
+
+def test_rewind_between_failure_append_and_projection_cannot_resurrect_summary(failure_storage, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    original = metadata.record_session_turn_error
+
+    def delayed_projection(*args, **kwargs):
+        entered.set()
+        assert release.wait(5), "test did not release failure projection"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(metadata, "record_session_turn_error", delayed_projection)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        failure = pool.submit(_persist_turn_failure)
+        try:
+            assert entered.wait(2)
+            assert len(history.load_history_records("failed-session")) == 2
+            _rewind_failed_session(failure_storage, monkeypatch)
+        finally:
+            release.set()
+        failure.result(timeout=5)
+    assert history.load_history_records("failed-session") == []
+    assert not metadata.get_session_metadata("failed-session", cache_bust=True).get("last_turn_error")
+
+
+@pytest.mark.asyncio
+async def test_timed_out_failure_thread_cannot_recreate_rewound_history(failure_storage, monkeypatch):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    original, timeout = history.persist_worker_failure, asyncio.timeout
+
+    def delayed_commit(**kwargs):
+        entered.set()
+        assert release.wait(5), "test did not release timed-out persistence"
+        try:
+            return original(**kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(history, "persist_worker_failure", delayed_commit)
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: timeout(0.05 if seconds == 5.0 else seconds))
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    gateway = Gateway()
+    try:
+        await supervisor._emit_error(gateway, request(), asyncio.Lock(), "runtime worker closed")
+        assert entered.is_set() and gateway.frames
+        assert not supervisor._failure_history
+        assert not finished.is_set()
+        await asyncio.to_thread(_rewind_failed_session, failure_storage, monkeypatch)
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 2)
+    assert history.load_history_records("failed-session") == []
+    assert not metadata.get_session_metadata("failed-session", cache_bust=True).get("last_turn_error")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_after_rewind_captures_new_revision_off_loop(failure_storage, monkeypatch):
+    from jiuwenswarm.enterprise.tenant import tenant_identity
+
+    _rewind_failed_session(failure_storage, monkeypatch)
+    original, loop_thread = history.get_history_revision, threading.get_ident()
+    active = threading.local()
+
+    @contextmanager
+    def bind(req):
+        active.user = req.user_id
+        yield
+
+    def revision(session_id):
+        assert threading.get_ident() != loop_thread
+        assert active.user == "tenant-owner"
+        return original(session_id)
+
+    monkeypatch.setattr(tenant_identity, "bind_control_tenant", bind)
+    monkeypatch.setattr(history, "get_history_revision", revision)
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    supervisor._fatal = True
+    gateway = Gateway()
+    await supervisor.dispatch_parsed_request(
+        gateway, request(request_id="new", user_id="tenant-owner"), asyncio.Lock(),
+    )
+    assert parse_agent_server_wire_unary(gateway.frames[-1]).ok is False
+    assert history.load_history_records("failed-session")[-1]["id"] == "new:worker-error"
+
+
+@pytest.mark.asyncio
+async def test_stopped_supervisor_cannot_forward_after_revision_read(sessions, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    frames = []
+
+    async def revision(req):
+        entered.set()
+        await release.wait()
+        return 0
+
+    async def send(frame):
+        frames.append(frame)
+
+    loop = asyncio.create_task(asyncio.Event().wait())
+    supervisor._loop_task = loop
+    monkeypatch.setattr(supervisor, "_capture_failure_history_revision", revision)
+    monkeypatch.setattr(supervisor, "_published_ipc", lambda worker_id: SimpleNamespace(send=send))
+    gateway = Gateway()
+    pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, request(), asyncio.Lock()))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        release.set()
+        await asyncio.wait_for(pending, 1)
+        assert frames == []
+        assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "WORKER_CLOSED"
+        assert len(records(sessions)) == 1
+    finally:
+        release.set()
+        pending.cancel()
+        loop.cancel()
+        await asyncio.gather(pending, loop, return_exceptions=True)

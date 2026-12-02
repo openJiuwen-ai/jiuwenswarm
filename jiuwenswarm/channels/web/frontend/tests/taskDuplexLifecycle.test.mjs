@@ -1,3 +1,4 @@
+import { providerDiscoveryPlugin } from '../../../../extensions/video_duplex/tests/frontend/testSupport.mjs';
 import './fixtures/browserGlobals.mjs';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
@@ -40,6 +41,7 @@ await build({
   loader: { '.css': 'empty' },
   define: { 'import.meta.env': '{}', 'import.meta.env.DEV': 'false' },
   plugins: [
+    providerDiscoveryPlugin(),
     {
       name: 'task-runtime-ports',
       setup(builder) {

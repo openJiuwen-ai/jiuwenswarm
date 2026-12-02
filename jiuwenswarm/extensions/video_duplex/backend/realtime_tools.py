@@ -57,7 +57,7 @@ class QwenOmniToolCall:
 
 def qwen_omni_tools(*, queue_manager: bool = False) -> list[dict[str, Any]]:
     """Return fresh Qwen-compatible tool definitions for each session."""
-    return ([form_answer_tool(), queue_management_tool(), next(
+    tools = ([form_answer_tool(), queue_management_tool(), next(
         tool for tool in task_management_tools() if tool["function"]["name"] == "jiuwen_task_answer"
     )] if queue_manager else task_management_tools()) + [
         {
@@ -125,6 +125,22 @@ def qwen_omni_tools(*, queue_manager: bool = False) -> list[dict[str, Any]]:
             },
         },
     ]
+    if queue_manager:
+        # Realtime models supply intent; the backend owns scheduling and revisions.
+        delegate = tools[-1]["function"]["parameters"]["properties"]
+        for field in ("independent", "depends_on", "resources"):
+            delegate.pop(field)
+        approval = tools[2]["function"]
+        approval["description"] = (
+            "Answer the single pending execution confirmation with explicit user consent and exact option labels. "
+            "Send answers only; Jiuwen binds and validates the current card. Never answer permission cards. "
+            "If several cards are pending, ask the user to use the on-screen card."
+        )
+        approval["parameters"]["properties"] = {
+            "answers": approval["parameters"]["properties"]["answers"],
+        }
+        approval["parameters"]["required"] = ["answers"]
+    return tools
 
 
 def form_answer_tool():
