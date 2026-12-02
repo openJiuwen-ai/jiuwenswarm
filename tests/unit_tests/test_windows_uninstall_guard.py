@@ -141,7 +141,7 @@ def test_main_acquires_mutex_before_dispatch(exe_entry, monkeypatch):
     assert events == ["acquire", "dispatch"]
 
 
-def test_main_keeps_mutex_when_dispatch_raises(exe_entry, monkeypatch):
+def test_main_keeps_mutex_until_process_exit_after_failure(exe_entry, monkeypatch):
     events: list[str] = []
 
     def fail_dispatch() -> None:
@@ -154,10 +154,9 @@ def test_main_keeps_mutex_when_dispatch_raises(exe_entry, monkeypatch):
         lambda: events.append("acquire"),
     )
     monkeypatch.setattr(exe_entry, "_dispatch", fail_dispatch)
+    monkeypatch.setattr(exe_entry, "_write_child_error", lambda exc: None)
 
-    with pytest.raises(RuntimeError, match="boom"):
-        exe_entry.main()
-
+    assert exe_entry.main() == 1
     assert events == ["acquire", "dispatch"]
 
 
