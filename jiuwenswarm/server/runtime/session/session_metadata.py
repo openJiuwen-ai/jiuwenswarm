@@ -1684,6 +1684,8 @@ def update_session_metadata(
             "work_mode": resolved_work_mode,
             "is_paused": bool(is_paused) if is_paused is not None else False,
         }
+        if session_language is not None:
+            metadata["session_language"] = session_language
         # 首次创建时写入 channel_metadata
         if channel_metadata:
             metadata["channel_metadata"] = channel_metadata

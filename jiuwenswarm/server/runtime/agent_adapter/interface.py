@@ -424,19 +424,21 @@ def restore_chat_send_equipment_params(
 
 
 def _resolve_session_language(session_id: str | None, turn_language: str) -> str:
-    """Return the session's fixed conversation language.
+    """Return the session's fixed conversation language (read-only).
 
     团队实例在首轮按 ``spec.language`` 固化 rails / 工具描述 / persona，
     后续回合重建成本高且会造成同一轮新旧文案混排，所以语言按「会话级」
-    处理：首轮写入 session metadata，之后一直沿用。单 agent 也复用同一
-    取值，保证两种模式行为一致（会话内换语言需新开会话）。
+    处理。单 agent 也复用同一取值，保证两种模式行为一致（会话内换语言
+    需新开会话）。
+
+    只读解析：有存值用存值，无存值退回 ``turn_language``，不落盘。
+    持久化由 chat 回合的 history 记录写入路径搭车完成
+    （``_update_history_record_metadata``），请求入口与无状态 RPC 因此
+    不产生 metadata 副作用（不建会话）。
     """
     if not session_id:
         return turn_language
-    from jiuwenswarm.server.runtime.session.session_metadata import (
-        get_session_metadata,
-        update_session_metadata,
-    )
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
     from jiuwenswarm.common.i18n import try_normalize_preferred_language
 
     try:
@@ -448,12 +450,6 @@ def _resolve_session_language(session_id: str | None, turn_language: str) -> str
         stored = None
     if stored:
         return stored
-    try:
-        update_session_metadata(
-            session_id=session_id, session_language=turn_language
-        )
-    except Exception:  # noqa: BLE001
-        logger.debug("[Language] write session_language failed", exc_info=True)
     return turn_language
 
 
