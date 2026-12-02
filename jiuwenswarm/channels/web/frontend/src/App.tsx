@@ -288,6 +288,7 @@ import {
   SingleAgentSurface,
   type ChatSurfaceView,
 } from './features/trajectory/SingleAgentSurface';
+import { usePluginTrajectorySelection } from './features/trajectory/usePluginTrajectorySelection';
 import {
   shouldInsetTrajectoryForFloatingTasks,
   trajectoryComposerClearance,
@@ -1191,6 +1192,11 @@ function AppContent({
   const leaveDiagnosisView = useCallback(() => {
     selectChatSurfaceView('chat');
   }, [selectChatSurfaceView]);
+  const { selection: pluginTrajectorySelection, complete: completePluginTrajectorySelection } = usePluginTrajectorySelection(
+    sessionId,
+    diagnosisEntryAvailable,
+    selectChatSurfaceView,
+  );
   const returnToChatAfterFill = useCallback(() => {
     selectChatSurfaceView('chat');
     setComposerFocusNonce((nonce) => nonce + 1);
@@ -5875,6 +5881,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                           onBack={leaveDiagnosisView}
                           onComposerPolicyChange={setDiagnosisComposerPolicy}
                           onComposerFilled={returnToChatAfterFill}
+                          pluginGenerationSelection={pluginTrajectorySelection}
+                          onPluginGenerationSelectionComplete={completePluginTrajectorySelection}
                         />
                       </Suspense>
                     )}
