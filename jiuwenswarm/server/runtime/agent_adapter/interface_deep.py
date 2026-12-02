@@ -243,7 +243,7 @@ from jiuwenswarm.agents.harness.team.a2x.a2x_registry_runtime import (
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
-from jiuwenswarm.agents.harness.common.electron_sideview import apply_session_sideview_target
+from jiuwenswarm.agents.harness.common.session_browser import apply_session_browser_settings
 from jiuwenswarm.agents.harness.common.cua_defaults import (
     DEFAULT_CUA_AGENT_MAX_ITERATIONS,
     build_cua_agent_card,
@@ -5871,6 +5871,25 @@ class JiuWenSwarmDeepAdapter:
                 egress_guard_failure_reason="egress_guard_unverified",
             )
 
+    def _prepare_session_browser_runtime(self, browser_spec: Any) -> bool:
+        # Validate the original launch config before assigning the conversation's MCP identity.
+        self._prepare_browser_runtime_security(browser_spec)
+        session_id = (getattr(self, "_parent_session_id", "") or "").strip()
+        if not session_id:
+            return True
+        factory_kwargs = getattr(browser_spec, "factory_kwargs", None)
+        settings = factory_kwargs.get("settings") if isinstance(factory_kwargs, dict) else None
+        if settings is None:
+            return True
+        bound = apply_session_browser_settings(settings, session_id)
+        if bound is None:
+            self._browser_runtime_settings = None
+            return False
+        factory_kwargs["settings"] = bound
+        if self._browser_runtime_settings is settings:
+            self._browser_runtime_settings = bound
+        return True
+
     @staticmethod
     def _is_subagent_enabled(subagent_cfg: Any) -> bool:
         """Treat only explicit `enabled: true` as enabled."""
@@ -6138,20 +6157,8 @@ class JiuWenSwarmDeepAdapter:
             )
 
             apply_browser_decision_config(browser_spec, config_base)
-            self._prepare_browser_runtime_security(browser_spec)
-            # Electron 每会话隔离：把本会话 sideview 的 CDP TargetID 注入 browser
-            # subagent 的 MCP env（与 swarm.browser_agent 同一契约；放在安全加固
-            # 之后，注入的 env 落在最终 guarded settings 之上。resolver 不可用时
-            # 返回原 settings，回退 openjiuwen 默认行为）。
-            _electron_session_id = str(getattr(self, "_parent_session_id", "") or "").strip()
-            if (
-                _electron_session_id
-                and (browser_spec.factory_kwargs or {}).get("settings") is not None
-            ):
-                browser_spec.factory_kwargs["settings"] = apply_session_sideview_target(
-                    browser_spec.factory_kwargs["settings"], _electron_session_id
-                )
-            subagents.append(browser_spec)
+            if self._prepare_session_browser_runtime(browser_spec):
+                subagents.append(browser_spec)
         elif (
             isinstance(subagents_cfg, dict)
             and isinstance(browser_agent_cfg, dict)
