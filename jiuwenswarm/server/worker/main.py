@@ -204,6 +204,23 @@ def _run_worker() -> int:
                 exit_process(exit_code)
         return exit_code
 
+    # Lightweight trace preparation: one clock base and a YAML-only config read.
+    # The recorder is created after Agent Runtime preloads (see lifecycle.py),
+    # so this never imports OpenTelemetry or OpenJiuwen. The clock must start
+    # before the external CLI path activation so its cost is in the config phase.
+    from jiuwenswarm.runtime_trace.clock import ClockBase
+    from jiuwenswarm.runtime_trace.config import load_runtime_trace_settings
+
+    trace_clock = ClockBase()
+    trace_settings = load_runtime_trace_settings()
+    trace_clock.mark("config")
+    trace_state = {
+        "settings": trace_settings,
+        "clock": trace_clock,
+        "instance": None,
+        "generation": None,
+    }
+
     _activate_managed_external_cli_paths()
     from jiuwenswarm.server.worker.service import WorkerForceExit, serve_worker
 
@@ -211,7 +228,8 @@ def _run_worker() -> int:
     loop = runner.get_loop()
     task = loop.create_task(serve_worker(args.socket or "", host=args.host, port=args.port,
                                        code_identity_value=code_identity_value,
-                                       session_source=session_source))
+                                       session_source=session_source,
+                                       trace_state=trace_state))
     restore_handlers: Callable[[], None] | None = None
     exit_code = 1
     try:

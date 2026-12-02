@@ -1392,9 +1392,7 @@ export function AppMarketPanel({
                   title={app.name}
                   label={[
                     `v${app.version}`,
-                    // The tag row is single-line and drops trailing tags on narrow cards, so a
-                    // running card keeps the memory tag visible and hides the source tag instead.
-                    ...(memoryLabel ? [] : [appSourceTag(app, t, 'app-market-card-source')]),
+                    appSourceTag(app, t, 'app-market-card-source'),
                     ...(memoryLabel ? [memoryLabel] : []),
                     ...(missing ? [t('appMarket.workDirMissing')] : []),
                   ]}

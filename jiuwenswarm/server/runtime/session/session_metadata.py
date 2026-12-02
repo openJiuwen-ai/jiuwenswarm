@@ -186,6 +186,20 @@ def record_session_turn_error(session_id: str, error: dict[str, Any]) -> None:
         _refresh_written_cache(session_id, written, options)
 
 
+def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str, Any]:
+    """Persist a named model and clear the stable selection in one write."""
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    try:
+        return patch_session_metadata(
+            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False},
+        )
+    except FileNotFoundError as exc:
+        # Preserve the protocol error for concurrent archive or deletion.
+        lifecycle.guard(session_id)
+        raise lifecycle.LifecycleError("NOT_FOUND", "session not found") from exc
+
+
 # 会话级 project 重绑版本号: 每次 rebind_session_project 自增。
 # _enqueue_write 入队时捕获当前值; worker 处理时若发现入队值 < 当前值,
 # 说明该快照早于一次重绑, 需从磁盘保留 rebind 写入的 project 字段

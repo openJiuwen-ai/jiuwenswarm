@@ -220,3 +220,11 @@ test('九问员工空状态使用设计稿文案', () => {
   assert.equal(en.jiuwenmate.colleagueEmpty.emptyTitle, "You have no AI employees yet. Let's create one!");
   assert.equal(en.jiuwenmate.colleagueEmpty.goCreate, 'Start creating');
 });
+
+test('免费模型额度标签写明展示的是剩余额度', () => {
+  const zh = JSON.parse(locales.zh);
+  const en = JSON.parse(locales.en);
+  // 卡片展示 balance / total 的剩余比例；只写「额度」会让 100% 被读成已用完。
+  assert.equal(zh.settingsPanel.freeModels.quotaLabel, '剩余额度');
+  assert.equal(en.settingsPanel.freeModels.quotaLabel, 'Remaining quota');
+});

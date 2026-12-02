@@ -887,7 +887,7 @@
       "quotaLoggedOut": "登录后查看",
       "signedIn": "已登录",
       "enabled": "已开启",
-      "quotaLabel": "额度",
+      "quotaLabel": "剩余额度",
       "weeklyQuotaDescription": "每周一8点刷新额度，包含多个模型",
       "loggedInDescription": "限时免费模型已可在对话的模型下拉中选用",
       "endedTitle": "活动已结束",

@@ -855,6 +855,78 @@ async def _persist_ask_user_answer_history(
     )
 
 
+def _swarmflow_question_text(session_id: str, interaction_id: str) -> str:
+    """Return the recorded question text of a workflow human turn.
+
+    The reply request carries only correlation ids, so the question a person
+    answered is recovered from its own ``chat.ask_user_question`` record; an
+    empty string means the question could not be recovered.
+    """
+    from jiuwenswarm.server.runtime.session.session_history import (
+        flush_history_writes,
+        load_history_records,
+    )
+
+    flush_history_writes()
+    for record in reversed(load_history_records(session_id)):
+        if record.get("event_type") != "chat.ask_user_question":
+            continue
+        if str(record.get("request_id") or "") != interaction_id:
+            continue
+        questions = record.get("questions")
+        if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+            return str(questions[0].get("question") or "")
+    return ""
+
+
+async def _persist_swarmflow_answer_history(
+    request: AgentRequest,
+    session_id: str,
+    response: AgentResponse,
+) -> None:
+    """Persist a workflow human turn's answer under its question's request ID.
+
+    Regular clarifications record ``chat.ask_user_answer`` on their answer path;
+    ``chat.swarmflow_reply`` hands the reply straight to the Team, so without this
+    the question keeps a history entry with no answer beside it. The answer is
+    redacted with the question's own text so credential inputs mask the same way
+    regular clarifications do; a question that cannot be recovered masks the
+    typed answer as a precaution.
+    """
+    payload = response.payload if isinstance(response.payload, dict) else {}
+    request_id = str(payload.get("interaction_id") or "").strip()
+    params = request.params if isinstance(request.params, dict) else {}
+    answer = str(params.get("answer") or "")
+    if not request_id or not (answer or params.get("skip")):
+        return
+    from .sensitive_answers import redact_sensitive_answers, redact_unverified_answers
+
+    question = await _run_history_io(_swarmflow_question_text, session_id, request_id)
+    answers = [{"question": question, "selected_options": [], "custom_input": answer}]
+    answers = (
+        redact_sensitive_answers(answers)
+        if question
+        else redact_unverified_answers(answers)
+    )
+    await _run_history_io(
+        append_history_record,
+        session_id=session_id,
+        request_id=request_id,
+        channel_id=request.channel_id,
+        role="assistant",
+        event_type="chat.ask_user_answer",
+        content="",
+        timestamp=time.time(),
+        extra={
+            "request_id": request_id,
+            "source": "swarmflow_human",
+            "answers": answers,
+            **({"skipped": True} if params.get("skip") else {}),
+        },
+        mode=params.get("mode", "unknown"),
+    )
+
+
 def _resolve_final_record_timestamp(
     *,
     event_type: str,
@@ -4108,7 +4180,26 @@ class JiuWenSwarm:
 
         if request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
             adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
-            return await adapter.handle_swarmflow_reply(request)
+            response = await adapter.handle_swarmflow_reply(request)
+            if response.ok:
+                try:
+                    await _persist_swarmflow_answer_history(
+                        request,
+                        self._session_manager.get_session_id(request.session_id),
+                        response,
+                    )
+                except Exception:
+                    # The receipt owns the reply outcome: a failed history write
+                    # must not surface as the turn's error, which would also skip
+                    # the runtime's settle of the answered interaction.
+                    logger.warning(
+                        "[JiuWenSwarm] swarmflow answer history write failed; "
+                        "keeping the reply receipt: session_id=%s request_id=%s",
+                        request.session_id,
+                        request.request_id,
+                        exc_info=True,
+                    )
+            return response
 
         # Non-stream goal command (GET, PAUSE, CLEAR)
         if request.req_method == ReqMethod.COMMAND_GOAL:
