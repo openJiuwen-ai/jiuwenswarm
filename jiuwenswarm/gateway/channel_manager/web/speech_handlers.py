@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 def _log_speech(event):
     # Transcripts belong to conversation history; diagnostics keep lengths only.
-    event = {key: value for key, value in event.items() if key not in {"text_preview", "transcript"}}
+    event = {key: value for key, value in event.items() if key not in {"text_preview", "transcript", "raw_transcript"}}
     try:
         append_jsonl_log(get_user_workspace_dir() / "logs" / "speech.jsonl", event)
     except Exception:
