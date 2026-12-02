@@ -1355,31 +1355,29 @@ async def test_skill_mutations_run_off_event_loop_and_report_lock_contention(
 
 @pytest.mark.asyncio
 async def test_skill_toggle_waits_out_a_short_inventory_lock(inventory_commit_manager, monkeypatch):
-    import threading
-
-    monkeypatch.setattr(manager_module, "_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(manager_module, "_SKILL_TOGGLE_LOCK_TIMEOUT_SECONDS", 15)
     _write_skill(inventory_commit_manager._skills_dir / "first-skill", "first-skill")
-    held, release = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    contended = asyncio.Event()
+    mutex = inventory_mutex(inventory_commit_manager.skills_dir)
+    acquire_once = mutex._acquire
 
-    def hold_lock():
-        with inventory_mutex(inventory_commit_manager._skills_dir):
-            held.set()
-            assert release.wait(2)
+    def observe_acquisition():
+        acquire_once()
+        if not mutex.is_locked:
+            loop.call_soon_threadsafe(contended.set)
 
-    holder = threading.Thread(target=hold_lock)
-    holder.start()
+    monkeypatch.setattr(mutex, "_acquire", observe_acquisition)
+    mutex.acquire()
+    task = asyncio.create_task(
+        inventory_commit_manager.handle_skills_toggle({"name": "first-skill", "enabled": False})
+    )
     try:
-        assert held.wait(2)
-        task = asyncio.create_task(
-            inventory_commit_manager.handle_skills_toggle({"name": "first-skill", "enabled": False})
-        )
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(contended.wait(), timeout=10)
         assert not task.done()
-        release.set()
-        result = await task
     finally:
-        release.set()
-        holder.join(timeout=2)
+        mutex.release()
+        result = await task
 
     assert result["success"] is True
     assert result["enabled"] is False
