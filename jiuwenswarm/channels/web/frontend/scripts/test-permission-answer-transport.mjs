@@ -12,7 +12,6 @@ await build({
     'src/components/ui/Toast/Toast.tsx', 'src/components/ui/Toast/toastStore.ts',
     'src/components/ChatPanel/ToolCallDisplay.tsx', 'src/components/ChatPanel/ToolGroupDisplay.tsx',
     'src/features/planMode/planModeGate.ts',
-    'src/features/multiModelCollaboration/featureConfig.ts',
     'src/features/teamOrganization/featureConfig.ts',
     'src/features/mcpApps/mcpAppContext.ts',
   ],

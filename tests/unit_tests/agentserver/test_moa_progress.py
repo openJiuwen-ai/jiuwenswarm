@@ -57,9 +57,9 @@ async def test_reference_result_survives_unavailable_notices(monkeypatch, delive
     async def invoke(session):
         return await consult(MoAConfig(reference_models=(model,), reference_timeout=0.2), [])
 
-    sources, successes = await invoke(session=session)
-    assert successes == 1
-    assert sources[0].text == "valid advice"
+    result = await invoke(session=session)
+    assert result.success_count == 1
+    assert result.sources[0].text == "valid advice"
     original.invoke.assert_awaited_once()
     session.write_stream.assert_not_called()
 
@@ -71,7 +71,7 @@ async def test_cancellation_does_not_wait_for_notice_delivery():
     entered = asyncio.Event()
     exited = asyncio.Event()
 
-    async def respond(messages, tools):
+    async def respond(messages, tools, max_tokens=None, tracer_record_data=None):
         entered.set()
         try:
             await asyncio.Event().wait()
@@ -94,7 +94,7 @@ async def test_late_completion_cannot_enter_next_execution():
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def respond(messages, tools):
+    async def respond(messages, tools, max_tokens=None, tracer_record_data=None):
         entered.set()
         await release.wait()
         return "answer"
@@ -117,7 +117,7 @@ async def test_parallel_operations_reserve_terminal_capacity():
     ready = asyncio.Event()
     release = asyncio.Event()
 
-    async def respond(messages, tools):
+    async def respond(messages, tools, max_tokens=None, tracer_record_data=None):
         nonlocal entered
         entered += 1
         if entered == 100:
@@ -151,9 +151,10 @@ async def test_jev_valid_decision_survives_unavailable_notifications(monkeypatch
 
     response = SystemOneResponse.model_validate({
         "model": "mock-jev", "usage": {"input_tokens": 0, "output_tokens": 0},
-        "answers": {"consult_reference": {
-            "type": "choice", "choice": "CONSULT", "confidence": 0.9,
-            "probabilities": {"CONSULT": 0.9, "CONTINUE": 0.1},
+        "answers": {"execution_quality": {
+            "type": "score", "score": 0.7, "confidence": 0.9,
+            "legend": {"0": "low", "1": "medium", "2": "high"},
+            "probabilities": {"0": 0.65, "1": 0.0, "2": 0.35},
         }},
     })
     call = AsyncMock(return_value=response)

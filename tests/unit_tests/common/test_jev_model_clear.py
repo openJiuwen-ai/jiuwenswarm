@@ -70,7 +70,20 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     assert persisted["browser"] == {**original["browser"], "decision": expected_decision}
     assert persisted["experimental"] == {
         "multi_model_collaboration_enabled": True,
-        "multi_model_collaboration": {"jev_enabled": False, "verifier_interval": 5},
+        "multi_model_collaboration": {
+            "jev_enabled": False, "verifier_interval": 5,
+            "execution_score_threshold": 0.5, "proposal_score_threshold": 0.7,
+            "persist_reference_proposals": True,
+            "reference_timeout": 600.0,
+            "reference_first_output_timeout": 300.0,
+            "reference_idle_timeout": 60.0,
+            "reference_transport": "auto",
+            "reference_max_tokens": 64000,
+            "transient_max_attempts": 3,
+            "reference_context_policy": "conversation",
+            "reference_context_window_fallback": 256000,
+            "reference_context_budget_ratio": 0.9,
+        },
     }
     restored = await adapter.handle(AgentRequest(
         request_id="read-browser", channel_id="web", session_id="session", req_method=ReqMethod.PATH_GET, params={},

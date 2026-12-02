@@ -20,14 +20,16 @@ const dependencyNames = [
   'isEnterprise', 'route',
   'sessionIdRef', 'creatingSessionRef', 'useSessionStore', 'useChatStore', 'useWorkspaceStore',
   'submitDesignComposer', 'navigate', 'toast', 't', 'window', 'sendMessage', 'disposeInFlightHistoryHandles',
+  'generateUuidV4', 'resolvePlanWireMode', 'usePlanStore', 'createConversationTitle', 'sessionViewIdRef',
+  'newConversationPreviousSessionRef', 'getWorkContextForSession', 'createConversationSession', 'request',
+  'restoreUnsentInput', 'isWorkspaceQuotaError', 'setCreateErrorNotice',
 ];
 await build({
   stdin: {
     contents: `
-      import { isConversationModelGroupBlocked } from './src/multi-session/state/conversationModelSelection';
+      import { normalizeComposerSkillOrder } from './src/components/ChatPanel/composerDraftHydrate';
       import { parsePersistSessionCommand } from './src/multi-session/state/createConversationSession';
-      import { isMultiModelCollaborationEnabled } from './src/features/multiModelCollaboration/featureConfig';
-      export { setMultiModelCollaborationEnabled } from './src/features/multiModelCollaboration/featureConfig';
+      import { supportsMultiModelCollaboration } from './src/multi-session/state/conversationModelSelection';
       const NEW_CONVERSATION_ID = 'new';
       export function createAppSend({ ${dependencyNames.join(', ')} }) {
         return ${sendCallback};
@@ -42,16 +44,16 @@ await build({
   format: 'esm',
   outfile: 'node_modules/.cache/app-designer-moa-routing.mjs',
 });
-const { createAppSend, setMultiModelCollaborationEnabled } =
+const { createAppSend } =
   await import('../node_modules/.cache/app-designer-moa-routing.mjs');
 
-function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronId = null, enabled = false } = {}) {
-  setMultiModelCollaborationEnabled(enabled);
+function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronId = null } = {}) {
   const selection = { type: 'model_group', id: 'saved-group' };
   const runtime = { mode, selectedModelSelection: selection };
   const metadata = { session_id: sessionId, cron_id: cronId };
   const processing = { isProcessing: false };
-  const calls = { designs: [], sends: [], navigation: [], errors: [], alerts: [], processing: [] };
+  const calls = { designs: [], sends: [], navigation: [], errors: [], alerts: [], processing: [],
+    creates: [], notices: [], drafts: [] };
   const creatingSessionRef = { current: false };
   const created = { projectId: 'design-project', sessionId: 'design-session' };
   const workspace = {
@@ -69,9 +71,12 @@ function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronI
     route: { kind: sessionId === 'new' ? 'chat-new' : 'chat-session' },
     sessionIdRef: { current: sessionId },
     creatingSessionRef,
-    useSessionStore: { getState: () => ({ getRuntime: () => runtime, currentSession: metadata, sessions: [] }) },
+    useSessionStore: { getState: () => ({
+      getRuntime: () => runtime, getEffectiveModelName: () => 'previous-model', currentSession: metadata, sessions: [],
+    }) },
     useChatStore: { getState: () => ({
       getRuntime: () => processing,
+      setThinking: () => {},
       setProcessing: (id, value) => {
         assert.equal(id, sessionId);
         processing.isProcessing = value;
@@ -89,6 +94,21 @@ function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronI
     window: { alert: (message) => calls.alerts.push(message) },
     sendMessage: async (...args) => { calls.sends.push(args); return true; },
     disposeInFlightHistoryHandles: (id) => assert.equal(id, sessionId),
+    generateUuidV4: () => 'create-token',
+    resolvePlanWireMode: (mode) => mode,
+    usePlanStore: { getState: () => ({ isActive: () => false }) },
+    createConversationTitle: (content) => content,
+    sessionViewIdRef: { current: 'view-id' },
+    newConversationPreviousSessionRef: { current: null },
+    getWorkContextForSession: () => ({ work_mode: workMode }),
+    createConversationSession: async (_request, params) => {
+      calls.creates.push(params);
+      throw Object.assign(new Error('Configure JEV'), { code: 'JEV_CONFIGURATION_REQUIRED' });
+    },
+    request: () => {},
+    restoreUnsentInput: (id, content) => calls.drafts.push([id, content]),
+    isWorkspaceQuotaError: () => false,
+    setCreateErrorNotice: (notice) => calls.notices.push(notice),
   };
   return { dependencies, calls, created, creatingSessionRef, processing, runtime, selection, workspace };
 }
@@ -142,26 +162,14 @@ test('a failed Designer submission releases the draft for retry without changing
 });
 
 for (const workMode of ['work', 'code']) {
-  test(`${workMode} drafts still block model groups when collaboration is disabled`, async () => {
-    const state = fixture({ workMode });
-    await createAppSend(state.dependencies)('ordinary draft');
-    assert.equal(state.calls.errors.length, 1);
+  test(`${workMode} existing sessions send with a selected group`, async () => {
+    const state = fixture({ workMode, sessionId: 'existing-session' });
+    await createAppSend(state.dependencies)('next message');
+    assert.equal(state.calls.sends.length, 1);
+    assert.equal(state.calls.errors.length, 0);
     assert.deepEqual(state.calls.designs, []);
-    assert.deepEqual(state.calls.sends, []);
-    assert.deepEqual(state.calls.processing, []);
-    assert.equal(state.creatingSessionRef.current, false);
     assert.deepEqual(state.runtime.selectedModelSelection, state.selection);
   });
-
-  for (const enabled of [false, true]) {
-    test(`${workMode} existing sessions respect collaboration=${enabled}`, async () => {
-      const state = fixture({ workMode, sessionId: 'existing-session', enabled });
-      await createAppSend(state.dependencies)('next message');
-      assert.equal(state.calls.sends.length, enabled ? 1 : 0);
-      assert.equal(state.calls.errors.length, enabled ? 0 : 1);
-      assert.deepEqual(state.calls.designs, []);
-    });
-  }
 }
 
 for (const settings of [{ mode: 'team.design' }, { cronId: 'scheduled-task' }]) {
@@ -171,5 +179,22 @@ for (const settings of [{ mode: 'team.design' }, { cronId: 'scheduled-task' }]) 
     assert.equal(state.calls.sends.length, 1);
     assert.deepEqual(state.calls.errors, []);
     assert.deepEqual(state.calls.designs, []);
+  });
+}
+
+
+for (const workMode of ['work', 'code']) {
+  test(`${workMode} first send includes the model group and preserves it when JEV must be configured`, async () => {
+    const state = fixture({ workMode });
+    await createAppSend(state.dependencies)('first group message');
+    assert.equal(state.calls.creates.length, 1);
+    assert.deepEqual(state.calls.creates[0].model_selection, state.selection);
+    assert.equal(state.calls.creates[0].model_name, undefined);
+    assert.deepEqual(state.calls.notices, [{
+      title: 'chat.modelSelector.jevConfigurationRequired', kind: 'generic',
+    }]);
+    assert.deepEqual(state.calls.drafts, [['new', 'first group message']]);
+    assert.deepEqual(state.runtime.selectedModelSelection, state.selection);
+    assert.equal(state.processing.isProcessing, false);
   });
 }
