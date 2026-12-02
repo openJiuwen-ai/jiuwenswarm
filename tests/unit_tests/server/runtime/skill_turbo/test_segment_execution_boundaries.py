@@ -9,12 +9,26 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from jiuwenswarm.server.runtime.skill_turbo.segment_context import SegmentContext, execution_snapshot
+from jiuwenswarm.server.runtime.skill_turbo.executor import PlanCodeLoadError
 
 from _segment_fixture import segment, storage, isolated, SOURCE
 from jiuwenswarm.server.runtime.skill_turbo.fallback_handler import DeepAgentFallbackHandler
 from jiuwenswarm.server.runtime.skill_turbo.plan_node import AbortError
 from jiuwenswarm.server.runtime.skill_turbo.resume_context import ResumeContextManager
 from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+
+
+async def test_segment_returns_repair_request_in_explicit_result_state(segment):
+    segment.control['root_output'] = {'repair_stage': 'outline', 'issues': ['missing content']}
+    policy = {'source': 'original',
+              'steps': [{'id': 'prep', 'mode': 'turbo'}, {'id': 'outline', 'mode': 'standard'}]}
+    result, _ = await segment.run(execution_contract=policy)
+    assert result['status'] == 'ok', result
+    assert result['repair_request'] == {
+        'id': 'outline', 'mode': 'standard', 'issues': ['missing content'],
+    }
+    assert segment.calls['root'] == 1
 
 
 @pytest.mark.parametrize('write_file,contract,expected', [(True, True, 'ok'), (False, True, 'partial'), (True, False, 'failed')])
@@ -49,6 +63,40 @@ async def test_invalid_or_unloadable_code_never_executes_or_records(segment, sou
     ledger = await SkillRunLedger.current(segment.storage.session(), skill='demo-craft',
                                           workspace_base=str(segment.workspace))
     assert ledger is None or ledger.data['runs'] == []
+
+
+@pytest.mark.parametrize('entry', ['executor', 'segment'])
+@pytest.mark.parametrize('change', ['missing', 'external_name_mismatch'])
+async def test_skill_record_missing_before_start_has_controlled_error(segment, monkeypatch, entry, change):
+    value = segment.new()
+    spec = value._env.get_skill('demo').accelerators[0]
+
+    async def register(*args, **kwargs):
+        if change == 'missing':
+            value._env.skills.clear()
+        else:
+            for record in value._env.skills.values():
+                record.external_name = 'other-skill'
+
+    monkeypatch.setattr(value._env, 'register_tools', register)
+    if entry == 'executor':
+        value._executor.segment_context = SegmentContext(
+            'demo-craft', 'prep', 'test-task', spec, 'test-task/demo-craft/prep',
+            {'execution_snapshot': execution_snapshot(str(segment.skill))}, {},
+        )
+        with pytest.raises(PlanCodeLoadError, match='execution_definition_unknown_skill'):
+            async for _ in value._executor.execute_plan_stream(spec.plan_code, segment.inputs, 'req', 'test'):
+                pass
+    else:
+        result, _ = await segment.run(instance=value)
+        assert result['status'] == 'failed' and result['success'] is False
+        assert result['error'] == 'execution_definition_unknown_skill'
+        assert result['executed'] is False
+    assert not segment.calls
+    ledger = await SkillRunLedger.current(
+        segment.storage.session(), skill='demo-craft', workspace_base=str(segment.workspace),
+    )
+    assert ledger is None or (ledger.data['revision'] == 0 and ledger.data['runs'] == [])
 
 
 @pytest.mark.parametrize('send_status,confirmed', [('sent', True), ('failed', False), ('pending', False)])

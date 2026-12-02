@@ -25,7 +25,8 @@ def _clear_dedup():
     _SENT_FILE_PATHS_BY_SESSION.clear()
 
 
-def test_send_file_obs_enterprise_writes_stream(tmp_path, monkeypatch):
+@pytest.mark.parametrize("recording_fails", [False, True])
+def test_send_file_obs_enterprise_writes_stream(tmp_path, monkeypatch, caplog, recording_fails):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
     file_path = tmp_path / "out.docx"
@@ -40,6 +41,11 @@ def test_send_file_obs_enterprise_writes_stream(tmp_path, monkeypatch):
     mock_session.write_stream = AsyncMock()
 
     with (
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("delivery ledger unavailable") if recording_fails else None,
+        ) as record_delivery,
         patch(
             "jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars.get_subagent_parent_session",
             return_value=mock_session,
@@ -60,6 +66,7 @@ def test_send_file_obs_enterprise_writes_stream(tmp_path, monkeypatch):
         result = asyncio.run(toolkit.send_file(str(file_path)))
 
     assert "对象存储" in result
+    assert "[ERROR]" not in result
     assert "代理" in result
     assert "成功发送" not in result or "已上传" in result
     mock_session.write_stream.assert_awaited_once()
@@ -71,6 +78,51 @@ def test_send_file_obs_enterprise_writes_stream(tmp_path, monkeypatch):
     new_paths, skipped = _partition_sent_files("sess-obs", [str(file_path)])
     assert new_paths == []
     assert skipped == [str(file_path)]
+    record_delivery.assert_awaited_once_with([str(file_path)], "sess-obs")
+    if recording_fails:
+        assert "delivery ledger unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("recording_fails", [False, True])
+def test_distributed_partial_success_keeps_delivery_and_dedup(tmp_path, monkeypatch, caplog, recording_fails):
+    from jiuwenswarm.server import file_transfer_manager
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
+    sent = tmp_path / "sent.bin"
+    failed = tmp_path / "failed.bin"
+    sent.write_bytes(b"delivered")
+    failed.write_bytes(b"not delivered")
+    toolkit = SendFileToolkit(request_id="r-partial", session_id="sess-partial", channel_id="web")
+    manager = MagicMock()
+    manager.send_file = AsyncMock(side_effect=[
+        {"success": True, "transfer_id": "transfer-sent"},
+        {"success": False, "error": "transport unavailable"},
+    ])
+    with (
+        patch(
+            "jiuwenswarm.common.file_transfer_config.get_file_transfer_config",
+            return_value=types.SimpleNamespace(enabled=True),
+        ),
+        patch.object(file_transfer_manager, "get_file_transfer_manager", return_value=manager),
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("delivery ledger unavailable") if recording_fails else None,
+        ) as record_delivery,
+    ):
+        result = asyncio.run(toolkit.send_file([str(sent), str(failed)]))
+        repeated = asyncio.run(toolkit.send_file(str(sent)))
+
+    assert "成功发送 1 个文件" in result
+    assert "发送失败 1 个文件" in result
+    assert "transport unavailable" in result
+    assert "跳过重复投递" in repeated
+    assert manager.send_file.await_count == 2
+    record_delivery.assert_awaited_once_with([str(sent)], "sess-partial")
+    assert _partition_sent_files("sess-partial", [str(sent), str(failed)]) == ([str(failed)], [str(sent)])
+    if recording_fails:
+        assert "delivery ledger unavailable" in caplog.text
 
 
 def test_send_file_obs_skipped_when_personal(tmp_path, monkeypatch):
@@ -117,6 +169,9 @@ def test_send_file_obs_skipped_when_personal(tmp_path, monkeypatch):
 
 
 def test_distributed_fails_when_delivered_zero(tmp_path, monkeypatch):
+    from jiuwenswarm.common.file_transfer_config import FileTransferConfig
+    from jiuwenswarm.server.file_transfer_manager import FileTransferManager
+
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
     monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_VIA_PUSH", raising=False)
     file_path = tmp_path / "big.bin"
@@ -143,12 +198,18 @@ def test_distributed_fails_when_delivered_zero(tmp_path, monkeypatch):
 
     ft_cfg = MagicMock()
     ft_cfg.enabled = True
+    manager = FileTransferManager(FileTransferConfig(enabled=True, received_files_dir=str(tmp_path / "received")))
 
     with (
         patch(
             "jiuwenswarm.common.file_transfer_config.get_file_transfer_config",
             return_value=ft_cfg,
         ),
+        patch("jiuwenswarm.server.file_transfer_manager.get_file_transfer_manager", return_value=manager),
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+            new_callable=AsyncMock,
+        ) as record_delivery,
     ):
         result = asyncio.run(toolkit.send_file(str(file_path)))
 
@@ -159,3 +220,4 @@ def test_distributed_fails_when_delivered_zero(tmp_path, monkeypatch):
     new_paths, skipped = _partition_sent_files("sess-d", [str(file_path)])
     assert new_paths == [str(file_path)]
     assert skipped == []
+    record_delivery.assert_not_awaited()

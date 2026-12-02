@@ -87,9 +87,10 @@ skill_turbo/
 ├── node_artifact_store.py  # 节点产物 session 持久化（只存摘要/路径；plan_code_hash 门禁继承）
 ├── hitl_dedup.py          # OuterCallIDDeduplicator：HITL 卡片 request_id derive+seq 计数收口（挂 adapter 实例跨请求存续）
 ├── task_slot_guard.py     # 历史任务槽位登记簿（外层 rail 兼容；Turbo 工具不再登记/补发，[[S_08]]）
-├── context_binding.py      # 9 通道 ContextVar 统一 bind/reset（新增通道=bind 一段+RESETTERS 一行）
+├── context_binding.py      # 10 通道 ContextVar 统一 bind/reset（新增通道=bind 一段+RESETTERS 一行）
 ├── evolver.py              # 执行轨迹（预留未接线）
 ├── json_utils.py           # extract_llm_json 四级提取（无 LLM 级重试，重试归调用方/rail）
+├── execution_contract.py   # 原始用户需求的阶段权限、任务级进度及真实交付证据（[[S_14]]）
 ├── markdown_stream.py      # 流式 markdown 围栏粘连/未闭合保护
 ├── region_edit.py          # 选区/编辑关键词（临时模块；PromptRail 与入口拦截同一词源）
 ├── skill_meta.py           # meta.json 解析 + find_skill_root_file（入口发现唯一实现，三消费方共用）
@@ -161,7 +162,7 @@ skill_turbo/
 - **启用**：`config.yaml react.skill_turbo.enabled`（false 时工具不注册、rail 不挂载）；
   `react.disabled_tools` 含 `skill_acceleration_exec` 时 rail 仍建但不注入指南。
 - **请求级**：每次 `skill_acceleration_exec` 调用新建实例；请求上下文经模块级 ContextVar 传递
-  （`_current_request_metadata` / `_skill_turbo_resume_answers` 等，见 [[S_09]] 9 通道表）。
+  （`_current_request_metadata` / `_skill_turbo_resume_answers` 等，见 [[S_09]] 10 通道表）。
 - **跨请求**：HITL 断点 / 节点产物经 checkpointer 持久化（隔离键）；类级扫描缓存
   跨实例共享；内置 `_scan_cache` 按 mtime 失效，外部 `_external_scan_cache` 按有序来源、逐文件元数据及 TTL 失效；IO 失败禁止恢复旧注册。
 - **部署顺序**：① agent-core → ② 技能源（技能侧仓）→ ③ jiuwenswarm（回滚逆序；错序后果见 [[S_09]]）。
@@ -173,7 +174,7 @@ pytest.ini 的 addopts 含全仓 coverage 与 `-v`，日常跑请覆盖为仅保
 "not natively supported"）：
 
 ```powershell
-# 模块单测（412 个：validator/包加载/tool_utils/planner/fallback/HITL 对齐/交付门禁/退出路径帧级/AbortError 守卫/契约解析/ask_user 门控/ContextVar 通道（9 通道 bind/reset）/入口拦截/task_states 快照/fallback 标志检测/flash 交付收尾/槽位登记簿 B_03/fresh 守卫后续交付物放行 B_04/python_cmd 注入 F_04/enable_turbo 开关 F_05…）
+# 模块单测（412 个：validator/包加载/tool_utils/planner/fallback/HITL 对齐/交付门禁/退出路径帧级/AbortError 守卫/契约解析/ask_user 门控/ContextVar 通道（10 通道 bind/reset）/入口拦截/task_states 快照/fallback 标志检测/flash 交付收尾/槽位登记簿 B_03/fresh 守卫后续交付物放行 B_04/python_cmd 注入 F_04/enable_turbo 开关 F_05…）
 .venv\Scripts\python.exe -m pytest tests/unit_tests/server/runtime/skill_turbo/ -o addopts="--asyncio-mode=auto"
 
 # HITL / 工具面 / 中断恢复（历史路径在 agentserver/ 下——skill_turbo 曾位于该处，迁移遗留，勿再新增）

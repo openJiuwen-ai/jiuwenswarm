@@ -8,6 +8,11 @@
 
 ## 请求级披露
 
+[[S_14]] 将原始需求、阶段权限和任务级完成分离。原始请求经会话状态保存，工具执行前恢复契约并绑定。
+普通与 Flash 的完成判定共用 CompatibleTodoModifyTool，skill_complete 调用同一函数；阶段完成与整项任务交付分别判定。
+剩余工作交回现有 Agent，不新增 TaskExecutionRail 业务拦截或接续调度。发送 owner 在实际确认路径持久化文件版本，
+失败/未知回执不记录成功，模型自行返回 delivery_confirmed 不构成任务交付证据。
+
 `SkillAcceleratorRail` 复用 `collect_accelerator_catalog` 的已解析声明，与宿主
 `SkillUseRail.get_skills_for_session(session)` 取交集；无效声明不得落入 legacy 指南。
 进程共享工具卡及 Flash 懒加载导航保留通用模板，实际 ModelCallInputs.tools 使用深拷贝。
@@ -43,6 +48,10 @@ outline_review 默认 false；仅用户明确要求人工审阅、本人确认�
 恢复后返回外层处理改稿或确认，不能自动把修改要求当作批准；false 时不弹卡、不返回外层。
 同一交付物沿用一个外层 todo，不因自行拆阶段或例行检查停批；只生成大纲使用显式 prep/outline 列表。
 用户明确只准备、只生成不导出、等待确认或指定 __full__ 的要求继续有效。
+仅限制加速阶段不缩短交付目标；混合模式按契约 steps 的 standard/turbo 与声明 requires 交替执行。
+“只交付大纲”的 prep/outline 示例仅适用于两段都获准加速。“仅大纲加速”先标准准备，生成合法
+prep_state_path 后用 outline、auto_batch=false，随后标准制作/导出；调用指导和根加载附录均披露该示例。
+范围拒绝的模型可见接续见 [[S_14]]；不能将 execution_scope_violation 当作整任务转标准的依据。
 该规则同时进入请求级系统指南、工具描述及根技能加载附录；batch_enabled=false 时不披露组批示例。
 
 ## 根技能加载附录

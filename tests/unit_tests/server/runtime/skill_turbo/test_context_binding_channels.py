@@ -18,6 +18,22 @@ from typing import Any
 from jiuwenswarm.server.runtime.skill_turbo import context_binding
 
 
+def test_execution_turn_explicit_none_isolates_inherited_request_and_resets():
+    from jiuwenswarm.server.runtime.skill_turbo.execution_contract import TurnExecution, _turn
+    inherited = TurnExecution('previous', 'previous request')
+    token = _turn.set(inherited)
+    ctx = SimpleNamespace()
+    try:
+        context_binding.bind_skill_turbo_context(ctx, execution_turn=None)
+        assert _turn.get() is None
+        context_binding.reset_skill_turbo_context(ctx)
+        assert _turn.get() is inherited
+        context_binding.reset_skill_turbo_context(ctx)
+        assert _turn.get() is inherited
+    finally:
+        _turn.reset(token)
+
+
 def _read_all_channels() -> dict[str, Any]:
     """读取 9 通道当前值（各通道权威 getter）。"""
     from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (

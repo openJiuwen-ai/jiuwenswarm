@@ -556,6 +556,15 @@ class SendFileToolkit:
             # 历史 DB/IO 失败不得伪装成「提交文件失败」导致 agent 重试重复投递。
             _mark_files_sent(route.session_id, valid_files)
             try:
+                from jiuwenswarm.server.runtime.skill_turbo.execution_contract import record_delivery
+                await record_delivery(valid_files, route.session_id)
+            except Exception:
+                logger.warning(
+                    "[SendFileToolkit] record_delivery 失败 session_id=%s",
+                    route.session_id,
+                    exc_info=True,
+                )
+            try:
                 append_history_record(
                     session_id=route.session_id,
                     request_id=route.request_id,
@@ -727,6 +736,15 @@ class SendFileToolkit:
             return f"[ERROR]: 发送文件失败：写入对话流失败（{exc}）"
 
         _mark_files_sent(route.session_id, sent_ok)
+        try:
+            from jiuwenswarm.server.runtime.skill_turbo.execution_contract import record_delivery
+            await record_delivery(sent_ok, route.session_id)
+        except Exception:
+            logger.warning(
+                "[SendFileToolkit] record_delivery 失败 session_id=%s",
+                route.session_id,
+                exc_info=True,
+            )
         _safe_emit_audit_ua(
             SUBMDL="file",
             PROC="send_file_to_user",
@@ -840,6 +858,15 @@ class SendFileToolkit:
 
         if sent_ok:
             _mark_files_sent(route.session_id, sent_ok)
+            try:
+                from jiuwenswarm.server.runtime.skill_turbo.execution_contract import record_delivery
+                await record_delivery(sent_ok, route.session_id)
+            except Exception:
+                logger.warning(
+                    "[SendFileToolkit] record_delivery 失败 session_id=%s",
+                    route.session_id,
+                    exc_info=True,
+                )
 
         result_parts: list[str] = []
         if success_count > 0:

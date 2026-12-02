@@ -264,8 +264,12 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
             if accelerator == '__full__' or accelerators is not None:
                 raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
-            if params is not None and not isinstance(params, dict):
-                raise SegmentInputError('invalid_args', 'params_must_be_object')
+        if params is not None and not isinstance(params, dict):
+            raise SegmentInputError('invalid_args', 'params_must_be_object')
+        from .execution_contract import prepare_contract, auto_selection
+        await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
+        signature['query'] = inputs.get('query', task)
+        if auto_batch:
             signature['auto_request'] = {'accelerator': accelerator, 'params': copy.deepcopy(params)}
             if resume_ctx is not None:
                 control = resume_ctx.get('segment')
@@ -304,6 +308,15 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             params = None
             signature['steps'] = copy.deepcopy(accelerators)
             signature['shared_params'] = None
+        if inputs.get('execution_contract'):
+            if not isinstance(accelerators, list) or any(
+                not isinstance(step, dict) or 'id' not in step for step in accelerators
+            ):
+                raise SegmentInputError('invalid_args', 'batch_steps_invalid')
+            actual = auto_selection(inputs, [step['id'] for step in accelerators],
+                                    explicit=not auto_batch or inputs.get('execution_auto_explicit', False))
+            accelerators = accelerators[:len(actual)]
+        signature['steps'] = copy.deepcopy(accelerators)
         if workspace:
             signature['workspace_base'] = str(await asyncio.to_thread(Path(workspace).resolve))
         if resume_ctx is not None:
