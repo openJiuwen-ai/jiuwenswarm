@@ -264,3 +264,56 @@ def test_projection_removes_only_top_level_display_metadata():
     (operation,) = project_operations("todo", args, {})
     assert operation.args == {"display_name": "业务名称", "todos": args["todos"]}
     assert args == original
+
+
+def test_projection_normalises_flattened_web_actions_like_the_tool():
+    """The permission projection must see the same action as the dispatcher
+    for flattened calls, otherwise they are denied before ``_invoke`` runs."""
+    original = {"query": "q", "max_results": 3, "call_goal": "核实"}
+
+    (operation,) = project_operations("web_flash", dict(original), {})
+
+    assert operation.name == "web_search"
+    assert operation.args == {"query": "q", "max_results": 3}
+
+    (operation,) = project_operations(
+        "web_flash", {"url": "https://example.invalid/a", "max_chars": 5}, {}
+    )
+    assert operation.name == "mcp_fetch_webpage"
+    assert operation.args == {"url": "https://example.invalid/a", "max_chars": 5}
+
+    with pytest.raises(ValueError):
+        project_operations(
+            "web_flash", {"fetch": {"url": ["https://example.invalid/a"]}, "query": "q"}, {}
+        )
+
+
+@pytest.mark.asyncio
+async def test_web_flattened_display_metadata_preserves_policy_and_ui(
+    permission_adapter, display_args, monkeypatch
+):
+    """``call_goal`` next to a flattened action passes the real SDK chain:
+    the projection strips the goal, the event rail keeps it out of the
+    arguments, and the backend receives the normalised search."""
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessWebSearchTool,
+        build_web_flash_tool,
+    )
+
+    search = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessWebSearchTool, "invoke", search)
+    tool = build_web_flash_tool(agent_id="flash-test")
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "ask"})
+    confirm = AsyncMock(return_value=PermissionConfirmResponse(approved=True))
+    rail._host.request_permission_confirmation = confirm
+    ctx = tool_context("web_flash", {"query": "fixture", "max_results": 3, **display_args})
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        await register_events(native_ctx)
+        await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert search.await_count == 1, "flattened call must not be denied by the projection"
+    assert confirm.await_count == 1
+    inputs = search.await_args.args[0]
+    assert inputs["query"] == "fixture"
+    assert inputs["max_results"] == 3
+    assert_display(ctx.session, display_args)

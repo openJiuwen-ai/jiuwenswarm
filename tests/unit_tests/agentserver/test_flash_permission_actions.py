@@ -71,6 +71,14 @@ def tool_context(name, args, session_id="session-a", call_id="call-1"):
             {"fetch": {"url": ["https://example.invalid/fixture"]}},
             "mcp_fetch_webpage",
         ),
+        # Flattened shortcuts must project to the same legacy operation as the
+        # nested form, otherwise a call the tool would execute is denied here.
+        (
+            "web_flash",
+            {"query": "permission fixture", "max_results": 8},
+            "web_search",
+        ),
+        ("web_flash", {"url": "https://example.invalid/fixture"}, "mcp_fetch_webpage"),
         (
             "cron_flash",
             {
@@ -282,6 +290,80 @@ async def test_web_hosted_ask_waits_and_executes_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_web_flattened_fetch_ask_waits_and_executes_once(
+    permission_adapter, monkeypatch, approved
+):
+    """Real AbilityManager -> FlashPermissionRail -> LocalFunction path with the
+    flattened form the model actually emits ({"url": "..."})."""
+    from flash_sdk import sdk_tools
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessFetchWebpageTool,
+        build_web_flash_tool,
+    )
+
+    fetch = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessFetchWebpageTool, "invoke", fetch)
+    entered, answer = asyncio.Event(), asyncio.Event()
+
+    async def confirm(request):
+        assert request.tool_call.name == "web_flash"
+        entered.set()
+        await answer.wait()
+        return PermissionConfirmResponse(approved=approved)
+
+    _, rail = permission_adapter({"web_flash": "allow", "mcp_fetch_webpage": "ask"})
+    rail._host.request_permission_confirmation = confirm
+    tool = build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context(
+        "web_flash", {"url": "https://example.invalid/a", "max_chars": 100}
+    )
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        task = asyncio.create_task(
+            manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        fetch.assert_not_awaited()
+        answer.set()
+        await task
+        assert fetch.await_count == int(approved)
+        if approved:
+            inputs = fetch.await_args.args[0]
+            assert inputs["url"] == ["https://example.invalid/a"]
+            assert inputs["max_chars"] == 100
+
+
+@pytest.mark.asyncio
+async def test_web_flattened_search_allow_executes_through_projection(
+    permission_adapter, monkeypatch
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessWebSearchTool,
+        build_web_flash_tool,
+    )
+
+    search = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessWebSearchTool, "invoke", search)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    confirm = AsyncMock(side_effect=AssertionError("unexpected approval"))
+    rail._host.request_permission_confirmation = confirm
+    tool = build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", {"query": "fixture", "max_results": 3})
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert "fixture result" in str(results[0][0])
+    confirm.assert_not_awaited()
+    inputs = search.await_args.args[0]
+    assert inputs["query"] == "fixture"
+    assert inputs["max_results"] == 3
+
+
+@pytest.mark.asyncio
 async def test_native_approval_binds_action_args_and_rechecks_policy(
     permission_adapter,
 ):
@@ -322,6 +404,11 @@ async def test_native_approval_binds_action_args_and_rechecks_policy(
             "web_flash",
             {"search": {"query": "a"}, "fetch": {"url": ["https://example.invalid"]}},
         ),
+        (
+            "web_flash",
+            {"fetch": {"url": ["https://example.invalid"]}, "query": "a"},
+        ),
+        ("web_flash", {"images": {"query": "a"}, "query": "a"}),
         ("cron_flash", {"list": {}, "run": {"job_id": "a"}}),
         ("todo", {"action": "purge"}),
     ],

@@ -138,7 +138,14 @@ def _truncate(value: str, max_len: int) -> str:
 
 
 def inject_call_goal_schema(parameters: Any) -> None:
-    """给工具 JSON Schema 注入可选 call_goal，供主模型随 tool_call 一并产出。"""
+    """给工具 JSON Schema 注入可选 call_goal，供主模型随 tool_call 一并产出。
+
+    若宿主 schema 用顶层 ``maxProperties`` 表达"只填一个键"（如 web_flash /
+    cron_flash 的单操作对象），注入后必须同步放宽 1：否则模型面对"每次必填
+    call_goal"与"顶层最多 1 个键"的矛盾约束，可能只输出 call_goal 而丢掉真正
+    的操作对象（剥离 call_goal 后即 ``{}``）。只调整顶层、只调整整数、且仅在
+    本次确实注入了 call_goal 时调整。
+    """
     if not isinstance(parameters, dict):
         return
     props = parameters.get("properties")
@@ -148,6 +155,9 @@ def inject_call_goal_schema(parameters: Any) -> None:
     # 若工具已有 call_goal 定义则不覆盖；永远不要碰 display_name。
     if "call_goal" not in props:
         props["call_goal"] = dict(_CALL_GOAL_SCHEMA)
+        max_properties = parameters.get("maxProperties")
+        if isinstance(max_properties, int) and not isinstance(max_properties, bool):
+            parameters["maxProperties"] = max_properties + 1
     # 清理此前误注入的 UI 用 display_name（仅当描述像我们的 UI 文案时）。
     existing = props.get("display_name")
     if isinstance(existing, dict):
