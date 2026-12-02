@@ -52,14 +52,20 @@ def _source(call: str) -> SessionMessageSource:
     )
 
 
+class _InMilliseconds(str):
+    """An answer saved with a millisecond timestamp, as a turn resumed after a task pane's tool call saves it."""
+
+
 def _say(sessions_dir, session_id: str, *finals: str) -> None:
     """Append what the session's agent answered, as its history saves it."""
     path = sessions_dir / session_id / "history.jsonl"
     path.parent.mkdir(exist_ok=True)
     with path.open("a", encoding="utf-8") as history:
         for content in finals:
+            now = time.time()
             history.write(json.dumps({
-                "role": "assistant", "event_type": "chat.final", "content": content, "timestamp": time.time(),
+                "role": "assistant", "event_type": "chat.final", "content": str(content),
+                "timestamp": now * 1000 if isinstance(content, _InMilliseconds) else now,
             }) + "\n")
 
 
@@ -123,6 +129,21 @@ async def test_the_targets_last_answer_of_the_turn_comes_back_to_the_source_and_
     assert (reply["chain_id"], reply["parent_message_id"]) == (request["chain_id"], request["message_id"])
     assert reply["hop_count"] == request["hop_count"]
     assert reply["reply_requested"] == 0
+
+
+@pytest.mark.asyncio
+async def test_an_answer_saved_in_milliseconds_after_a_pane_tool_call_is_the_one_that_comes_back(mailbox):
+    service, store, answers, _, ran, _ = mailbox
+    answers["target-1"] = ("Reading the sheet first.", _InMilliseconds("Sheet B has 65 rows."))
+    try:
+        await service.send_message(
+            _source("call-1"), target_session_id="target-1", message="read your sheet", reply_requested=True,
+        )
+        await _until(lambda: len(ran) == 2)
+    finally:
+        await service.stop()
+
+    assert ran[1][1].endswith("Its final answer:\n\nSheet B has 65 rows.")
 
 
 @pytest.mark.asyncio
