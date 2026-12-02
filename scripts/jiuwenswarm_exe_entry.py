@@ -75,15 +75,22 @@ def _dispatch_core_posix_command() -> None:
     """Handle Core's isolated exec helper before changing the command's cwd."""
     if os.name != "posix" or not getattr(sys, "frozen", False):
         return
-    if sys.argv[1:3] != ["-I", "-S"] or len(sys.argv) < 4:
+    if sys.argv[1:3] != ["-I", "-S"]:
+        return
+    if len(sys.argv) < 4:
+        raise SystemExit("Core POSIX command helper path is missing")
+    requested_helper = Path(sys.argv[3])
+    if requested_helper.name != "_posix_command.py":
         return
 
-    helper = Path(sys._MEIPASS) / "openjiuwen" / "core" / "sys_operation" / "_posix_command.py"
-    if Path(sys.argv[3]).name != helper.name:
-        return
-    helper = helper.resolve()
-    if sys.argv[3] != str(helper) or not helper.is_file():
-        raise SystemExit("Invalid or missing bundled Core POSIX command helper")
+    bundle_dir = getattr(sys, "_MEIPASS", None)
+    if bundle_dir is None:
+        raise SystemExit("Bundle directory for Core POSIX command helper is missing")
+    helper = (Path(bundle_dir) / "openjiuwen/core/sys_operation" / requested_helper.name).resolve()
+    if requested_helper.resolve() != helper:
+        raise SystemExit("Unexpected path for bundled Core POSIX command helper")
+    if not helper.is_file():
+        raise SystemExit("Bundled Core POSIX command helper is missing")
     if len(sys.argv) < 5 or not sys.argv[4]:
         raise SystemExit("Core POSIX command helper requires an executable")
 
