@@ -632,7 +632,7 @@ const ServiceCard = memo(function ServiceCard({
     const amount = total >= 1000 ? `${Number((total / 1000).toFixed(1))}K` : String(total);
     usageText = t('personalContext.services.tokenUsage', { amount });
   }
-  const capacity = terminalRun ? resultRun.capacity_maintenance : undefined;
+  const capacity = terminalRun && resultRun.no_new_content !== true ? resultRun.capacity_maintenance : undefined;
   const resultText = [
     collectionResultText,
     capacity?.removed_count ? t('personalContext.services.capacityRemoved', { count: capacity.removed_count }) : '',
