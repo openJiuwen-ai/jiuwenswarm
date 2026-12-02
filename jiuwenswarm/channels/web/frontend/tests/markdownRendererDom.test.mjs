@@ -820,6 +820,30 @@ test('renders selected file links as plain text', async () => {
     assert.equal(container.querySelector('a[href="workflow.md"]'), null);
     assert.equal(container.textContent.includes('workflow.md'), true);
     assert.equal(container.querySelector('a[href="https://example.com/workflow.md"]').textContent, '站点');
+
+    const plainLink = (href) => !/^[a-z][a-z\d+.-]*:/i.test(href);
+    await act(async () => {
+      root.render(createElement(MarkdownRenderer, {
+        content: '详阅 [workflow.md](workflow.md)',
+        plainLink,
+      }));
+    });
+    assert.equal(container.querySelector('a[href="workflow.md"]'), null);
+    await act(async () => {
+      root.render(createElement(MarkdownRenderer, {
+        content: '详阅 [站点](https://example.com/workflow.md)',
+        plainLink,
+      }));
+    });
+    assert.equal(container.querySelector('a[href="https://example.com/workflow.md"]').textContent, '站点');
+    await act(async () => {
+      root.render(createElement(MarkdownRenderer, {
+        content: '详阅 [workflow.md](workflow.md)',
+        plainLink,
+      }));
+    });
+    assert.equal(container.querySelector('a'), null);
+    assert.equal(container.textContent.includes('workflow.md'), true);
   } finally {
     await act(async () => root.unmount());
     restore();
