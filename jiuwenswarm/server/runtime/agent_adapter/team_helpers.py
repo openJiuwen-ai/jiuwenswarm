@@ -27,6 +27,7 @@ from openjiuwen.agent_teams.paths import (
 from openjiuwen.agent_teams.runtime import RunActionKind
 from openjiuwen.agent_teams.runtime.background_task_controller import BackgroundTaskController
 from openjiuwen.agent_teams.schema.team import TeamRole
+from openjiuwen.agent_teams.schema.status import ExecutionStatus
 from openjiuwen.agent_teams.monitor import TeamMonitor, TeamStreamLogger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.common.logging import server_logger, team_logger
@@ -2454,6 +2455,71 @@ async def _broadcast_cold_recovered_task_freeze(
         )
 
 
+# Execution statuses the convergence backstop replays. The close-up paths that
+# trigger the replay (team.idle / team.completed) only fire after the core
+# settle finished the full convergence chain (COMPLETING -> COMPLETED -> IDLE),
+# so the persisted value is idle by construction; anything else (members still
+# running, failure rows) must not be replayed — failure statuses are consumed
+# by the group execution layer and would misreport an active execution.
+_EXECUTION_BACKSTOP_STATUSES = frozenset({ExecutionStatus.IDLE})
+
+
+async def _broadcast_member_execution_snapshot(
+    channel_id: str | None,
+    session_id: str,
+    team_id: str,
+) -> None:
+    """Emit one execution_changed frame per member from the persisted state.
+
+    The round terminal can be delivered before the per-member
+    execution_changed convergence frames reach consumers (issue #7297);
+    this close-up reads the authoritative execution statuses
+    from the team database — including the leader, which the frontend roster
+    snapshot deliberately excludes — and emits one idempotent
+    ``team.member.execution_changed`` frame per member so consumers tracking
+    the migration sequence end on the converged state. Frames carry only
+    ``new_status``: no reliable "old" exists once a transition was lost.
+    Only the converged idle value is replayed; anything else (members still
+    running, failure rows) is not, so a stale failure value can never be
+    mistaken for a fresh transition.
+    Best-effort; a failure here must not block the surrounding snapshot.
+    """
+    if not team_id:
+        return
+    try:
+        from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
+            TeamMonitorHandler,
+        )
+
+        members = await TeamMonitorHandler.get_member_list_from_db(team_id)
+        if not members:
+            return
+        for member in members:
+            member_id = str(member.get("member_id") or "").strip()
+            execution = str(member.get("execution_status") or "").strip()
+            if not member_id or execution not in _EXECUTION_BACKSTOP_STATUSES:
+                continue
+            event = _team_event_envelope(
+                "team.member",
+                session_id,
+                {
+                    "type": "team.member.execution_changed",
+                    "team_id": team_id,
+                    "member_id": member_id,
+                    "new_status": execution,
+                },
+            )
+            await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            await _broadcast_event(channel_id, session_id, event)
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] member execution snapshot failed: session_id=%s team_id=%s",
+            session_id,
+            team_id,
+            exc_info=True,
+        )
+
+
 async def _broadcast_team_state_snapshot(
     channel_id: str | None,
     session_id: str,
@@ -2491,6 +2557,17 @@ async def _broadcast_team_state_snapshot(
             }
             await run_history_io(_persist_team_history_event, channel_id, session_id, event)
             await _broadcast_event(channel_id, session_id, event)
+
+        # Execution convergence backstop (#7297): the round terminal can be
+        # delivered before the per-member execution_changed convergence
+        # frames, so consumers tracking the migration sequence would end on
+        # a stale running state. The database is the authority — the roster above
+        # deliberately excludes the leader for the frontend panel, so query
+        # the full member list (leader included) and emit one idempotent
+        # frame per member carrying the persisted execution status. Same
+        # persist+broadcast path as the status snapshot above; mirrors the
+        # paused-member (#6927) and cold-recovered task (#6795) backstops.
+        await _broadcast_member_execution_snapshot(channel_id, session_id, team_id)
 
         # Replay mirrored workflow members from the checkpointed run states so
         # a full page refresh restores them grouped by ``workflow_run_id`` —
@@ -6875,6 +6952,14 @@ async def _consume_stream_with_query(
                         if str(getattr(team_spec, "language", "cn")) == "en"
                         else "领导目标已阻塞，请补充输入后继续。"
                     )
+                    # Same convergence backstop as the idle close-up (#7297):
+                    # replay the persisted execution states before the round
+                    # terminal so members do not end on a stale running value.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
+                    )
                     await _deliver({
                         "event_type": "chat.error",
                         "error": str(parsed.get("reason") or fallback),
@@ -6921,6 +7006,15 @@ async def _consume_stream_with_query(
                         if callable(begin_hold):
                             begin_hold(session_id)
                             completed_teardown_hold = True
+                    # Same convergence backstop as the idle close-up (#7297):
+                    # replay the persisted execution states before the round
+                    # terminal so the leader does not end on a stale running
+                    # value when completion outran the convergence frames.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
+                    )
                     await _deliver(
                         _quiet_round_status_payload(
                             session_id,
@@ -6976,6 +7070,22 @@ async def _consume_stream_with_query(
                         parsed.get("member_count"),
                         round_request_id,
                         round_id,
+                    )
+                    # Member execution convergence backstop (#7297): the
+                    # round terminal may have been delivered before the
+                    # per-member execution_changed convergence frames. The
+                    # close-up frame below is what clients treat as the end
+                    # of the round; replay the converged execution states
+                    # from the
+                    # database (leader included) BEFORE it so consumers
+                    # tracking the migration sequence settle on idle at
+                    # round close. Kept lightweight on this hot close-up path;
+                    # the full state snapshot stays in the stream's finally
+                    # fallback for terminal-less exits.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
                     )
                     await _deliver(
                         _quiet_round_status_payload(
@@ -8173,6 +8283,7 @@ def _persist_team_history_event(
             "team.member.restarted",
             "team.member.registered",
             "team.member.status_changed",
+            "team.member.execution_changed",
             "team.member.shutdown",
         }:
             return
@@ -8180,7 +8291,10 @@ def _persist_team_history_event(
         if not member_id:
             return
         if (
-            member_event_type == "team.member.status_changed"
+            member_event_type in {
+                "team.member.status_changed",
+                "team.member.execution_changed",
+            }
             and not str(payload.get("new_status") or "").strip()
         ):
             return
