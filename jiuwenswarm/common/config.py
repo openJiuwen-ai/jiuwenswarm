@@ -2174,6 +2174,26 @@ def _decrypt_model_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
     return result
 
 
+def build_default_model_config_obj() -> dict[str, Any]:
+    """构造默认 ``model_config_obj``：**不写** ``temperature``。
+
+    许多模型会锁定该值或直接拒收采样参数（``invalid temperature: only 1 is allowed
+    for this model``）。省略该字段时由服务端默认值兜底，兼容性最好。
+
+    ⚠️ **生效前提**：请求侧"不下发"与"400 自动学习改写"都由 agent-core 配套改动
+    提供，当前 ``uv.lock`` 锁定的 openjiuwen（``228bd7da``）**尚不包含**——
+    该版本 ``ModelRequestConfig.temperature`` 默认仍是 ``0.95``，且没有 400
+    学习机制。因此：
+
+    - 只合本仓：配置层不再写死值，但请求侧仍下发 0.95，固定温度模型仍会 400；
+    - 两仓一起合入 **且** ``uv.lock`` 升到含配套改动的 agent-core 后，才真正生效。
+
+    ⚠️ 这是对上一版（返回 ``{"temperature": 0.95}``）的**行为变更**：无约束模型的
+    实际采样温度不再固定为 0.95，而是取各端点的默认值。
+    """
+    return {}
+
+
 def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """获取默认模型列表，兼容新旧格式。
 
@@ -2194,17 +2214,20 @@ def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, A
 
     # 回退：从环境变量构造（env var 已在 resolve_env_vars 中解密）
     alias = str(get_local_config("MODEL_ALIAS", "") or "")
+    fallback_model_name = str(get_local_config("MODEL_NAME", "") or "")
+    fallback_api_base = str(get_local_config("API_BASE", "") or "")
     entry: dict[str, Any] = {
         "model_client_config": {
-            "api_base": str(get_local_config("API_BASE", "") or ""),
+            "api_base": fallback_api_base,
             "api_key": str(get_local_config("API_KEY", "") or ""),
-            "model_name": str(get_local_config("MODEL_NAME", "") or ""),
+            "model_name": fallback_model_name,
             "client_provider": str(get_local_config("MODEL_PROVIDER", "") or ""),
             "custom_headers": _parse_custom_headers(get_local_config("CUSTOM_HEADERS", None)),
             "timeout": 1800,
             "verify_ssl": False,
         },
-        "model_config_obj": {"temperature": 0.95},
+        # 固定温度模型不接受 0.95（厂商只允许唯一值），回退条目也不要把它写死。
+        "model_config_obj": build_default_model_config_obj(),
     }
     if alias:
         entry["alias"] = alias
@@ -2288,7 +2311,8 @@ def ensure_defaults_list_in_config() -> list[dict[str, Any]]:
                     "model_name": "${MODEL_NAME}",
                     "client_provider": "${MODEL_PROVIDER}",
                 },
-                "model_config_obj": {"temperature": 0.95},
+                # 默认不写 temperature，交由端点默认值兜底。
+                "model_config_obj": build_default_model_config_obj(),
                 "is_default": True,
             }]
         models["defaults"] = defaults_list

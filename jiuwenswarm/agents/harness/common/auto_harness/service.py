@@ -877,7 +877,11 @@ class AutoHarnessService:
                 base_url=base_url,
                 model_name=model_name,
             ),
-            model_config=ModelRequestConfig(model=model_name, temperature=0.95),
+            # 不预设 temperature：本改动是与 agent-core 配套 PR 的对接点。
+            # 当前 uv.lock 锁定的 openjiuwen 版本里 ModelRequestConfig.temperature
+            # 默认仍是 0.95，省略此参数并不能真正"不下发"——需两仓一起合入
+            # 并升级 pin 后才生效；在此之前这里不写死值至少不会放大问题。
+            model_config=ModelRequestConfig(model=model_name),
         )
 
     @staticmethod
