@@ -166,12 +166,14 @@ async def test_unmounted_browser_removes_fallback_from_existing_prompt() -> None
 
 def test_search_fallback_preserves_user_constraints_and_does_not_bypass_failures() -> None:
     prompt = build_browser_task_prompt("en", search_fallback_enabled=True)
-    assert '`subagent_type="browser_agent"`' in prompt
-    assert "no-browser/no-network use take precedence" in prompt
-    assert "`fetch_webpage` remains available" in prompt
-    assert "not timeouts, CAPTCHAs, access restrictions, low relevance, or exhausted budgets" in prompt
-    assert "Do not use it to bypass retrieval budgets, access restrictions, or permission checks" in prompt
-    assert "do not fall back to launching a browser from the command line" in prompt
+    assert 'subagent_type="browser_agent"' in prompt
+    assert "no-browser/no-network constraints prevail" in prompt
+    assert "known-URL text can use fetch_webpage" in prompt
+    assert "never to bypass timeouts, CAPTCHA, access restrictions, poor relevance, exhausted budgets" in prompt
+    assert "permission checks" in prompt
+    assert "never subagent_spawn" in prompt
+    assert "browser automation via code/script execution, shell" in prompt
+    assert "subprocesses or direct Chrome/Edge launches" in prompt
 
 
 def test_unknown_prompt_language_preserves_chinese_default() -> None:

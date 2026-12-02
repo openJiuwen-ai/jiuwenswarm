@@ -10181,11 +10181,11 @@ def test_normalize_recovered_runs_heals_legacy_run_level_park(monkeypatch):
 # _inject_swarmflow_context — resume-advisory text prefix
 # ---------------------------------------------------------------------------
 
-def _advisory_turn(text: object) -> Any:
+def _advisory_turn(text: object, language: str = "zh") -> Any:
     """Build a minimal UserTurn so _inject_swarmflow_context has a .text/.with_text."""
     from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 
-    return UserTurn(text=text, channel="web", language="zh", files={})
+    return UserTurn(text=text, channel="web", language=language, files={})
 
 
 class _Tickets:
@@ -10418,6 +10418,56 @@ def test_advisory_runs_falls_back_to_snapshot_when_handler_is_gone(monkeypatch) 
     live = {"live": WorkflowRunState(id="live", status="running")}
     tm = SimpleNamespace(get_workflow_handler=lambda sid: SimpleNamespace(get_run_states=lambda: live))
     assert team_helpers._advisory_runs(tm, "sess") == live
+
+
+def test_inject_swarmflow_context_follows_english_turn_language() -> None:
+    """英文回合必须拿到英文 advisory；标记本身保持原样（历史过滤依赖它）。"""
+    turn = _advisory_turn("please resume it", language="en")
+    runs = {
+        "r1": WorkflowRunState(
+            id="r1", status="paused", script_path="/abs/a.py", executor="alice"
+        ),
+    }
+
+    injected = team_helpers._inject_swarmflow_context(
+        turn, runs, cold_start=False, controller=_Tickets("r1"),
+    )
+    text = injected.text
+
+    assert isinstance(text, str)
+    # 锚点不翻译
+    assert text.startswith("[swarmflow-advisory]")
+    assert text.endswith("[/swarmflow-advisory]\n\nplease resume it")
+    # 人读部分全英文
+    assert "workflow(s) are paused:" in text
+    assert "script: /abs/a.py" in text
+    assert "last executor: alice" in text
+    assert "Handling rules:" in text
+    assert "Resume all / Stop all / Not now" in text
+    assert "send_message" in text
+    # 工具调用参数必须保持可执行原样
+    assert 'swarmflow(resume_id="r1", action="resume")' in text
+    assert 'swarmflow(resume_id="r1", action="stop")' in text
+    # 不得混入中文
+    assert "已暂停" not in text
+    assert "处理规则" not in text
+    assert "最近执行者" not in text
+
+
+def test_inject_swarmflow_context_zh_default_unchanged() -> None:
+    """未指定语言时保持中文（既有行为）。"""
+    turn = _advisory_turn("继续")
+    runs = {"r1": WorkflowRunState(id="r1", status="paused", script_path="/abs/a.py")}
+
+    injected = team_helpers._inject_swarmflow_context(
+        turn, runs, cold_start=False, controller=_Tickets("r1"),
+    )
+    text = injected.text
+
+    assert isinstance(text, str)
+    assert "当前有 1 个 swarmflow 工作流处于已暂停状态：" in text
+    assert "处理规则：" in text
+    assert "workflow(s) are paused:" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -10794,3 +10844,55 @@ async def test_public_group_ready_skips_enterprise_occupancy_and_quota_reconcili
     detach.assert_called_once_with(leader)
     occupancy.assert_not_called()
     actor.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# _resolve_request_language：会话语言跟随 query（界面语言只控制界面）
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_request_language_follows_query_over_ui_language():
+    """ui_language 不再参与会话语言决策：中文 query → zh，即使 ui_language=en。"""
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={"ui_language": "en", "content": "请立即执行演示。"},
+        metadata={},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_english_query_over_zh_metadata():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={"content": "Please run the demo now."},
+        metadata={"preferred_language": "zh"},
+    )
+    assert team_helpers._resolve_request_language(request) == "en"
+
+
+def test_resolve_request_language_explicit_response_language_wins():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={
+            "content": "hello",
+            "preferred_response_language": "zh",
+        },
+        metadata={},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(params={"content": "911"}, metadata={})
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    assert team_helpers._resolve_request_language(request) == "en"

@@ -762,8 +762,6 @@
     },
     "errors": {
       "startFailed": "Failed to start the Full-duplex session.",
-      "joyaiTextNotAccepted": "The text input was not accepted by the JoyAI session.",
-      "doubaoVoiceOnly": "Doubao realtime sessions currently use voice input. Send text messages in regular chat.",
       "qwenTextNotAccepted": "The text input was not accepted by the Qwen Realtime session.",
       "textSendFailed": "Failed to send the text input."
     },
@@ -1360,7 +1358,6 @@
       "notConfigured": "Full-duplex model is not configured",
       "dialogTitle": "Configure full-duplex model",
       "providerLabel": "Model channel",
-      "joyaiModelLabel": "JoyAI model",
       "voiceSectionTitle": "Speech transcription and synthesis",
       "voiceProtocolLabel": "Voice channel",
       "voiceApiKeyLabel": "Voice API key",
@@ -1493,7 +1490,7 @@
       },
       "asr_api_key": {
         "title": "Speech transcription API key",
-        "description": "Used for general speech transcription; JoyAI has separate settings.",
+        "description": "Used for speech transcription in regular chat.",
         "placeholder": "e.g. sk-..."
       },
       "asr_model": {
@@ -1876,6 +1873,7 @@
         "notePlaceholder": "Describe issues in the selected range (optional). e.g. answer missed the point; tool failure not retried; expected file missing",
         "cancel": "Cancel",
         "start": "Start",
+        "confirmPluginGeneration": "Confirm range and generate SwarmSkill",
         "starting": "Starting…",
         "summary": "{{count}} Agent(s) selected · {{spans}} node(s)",
         "emptyNodes": "The selection has no complete trajectory record to diagnose. Records that are not fully covered (start and end) were left out.",
@@ -2650,6 +2648,8 @@
     "addAttachment": "Add attachment",
     "removeImage": "Remove image",
     "sendTask": "Send message without interrupting model",
+    "taskDeliveryFailed": "Send failed: {{error}}",
+    "taskDeliveryUnknown": "Delivery is not yet confirmed. Please wait and do not resend.",
     "editTask": "Edit",
     "dragTask": "Drag to reorder",
     "queueModeEnabled": "Queue mode enabled",
@@ -4924,6 +4924,7 @@
       "expandReasonRequired": "Please provide a reason",
       "expandMustIncrease": "Target quota must be greater than the current limit",
       "expandPendingExists": "A pending expansion request already exists. Wait for it to finish, or cancel it before submitting again.",
+      "expandPendingExistsWithOrder": "A pending expansion request already exists ({{orderNum}}). Wait for it to finish, or cancel it before submitting again.",
       "expandFailed": "Failed to submit expansion request",
       "expandSubmittedTitle": "Request submitted",
       "expandSubmittedBody": "Your expansion request was submitted. The new quota takes effect after approval. Track progress under <approvals>My Requests</approvals>.",

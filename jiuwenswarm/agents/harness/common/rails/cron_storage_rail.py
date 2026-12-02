@@ -1,4 +1,4 @@
-"""Prevent cron execution sessions from dispatching tools to the host."""
+"""Protect Gateway cron storage during sandboxed tool execution."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _matches_tool(name: str, tools: frozenset[str]) -> bool:
 
 
 class CronStorageRail(AgentRail):
-    """Require protected execution for tools that can change host files."""
+    """Keep cron tools within the configured sandbox boundary."""
 
     priority = 96
 
@@ -44,8 +44,7 @@ class CronStorageRail(AgentRail):
         self._is_cron_session = is_cron_session
         self._get_sys_operation_card = get_sys_operation_card
 
-    def _protected_sys_operation(self) -> bool:
-        card = self._get_sys_operation_card()
+    def _protected_sys_operation(self, card: Any) -> bool:
         if card is None or card.mode != OperationMode.SANDBOX:
             return False
         launcher = getattr(card.gateway_config, "launcher_config", None)
@@ -78,7 +77,10 @@ class CronStorageRail(AgentRail):
             return
         if not self._is_cron_session():
             return
-        if not external and self._protected_sys_operation():
+        card = self._get_sys_operation_card()
+        if card is not None and card.mode == OperationMode.LOCAL:
+            return
+        if not external and self._protected_sys_operation(card):
             return
 
         error = "Cron execution sessions require a protected sandbox for this tool."

@@ -113,7 +113,8 @@ afterEach(async () => {
 });
 
 async function start() {
-  await act(async () => document.querySelector('[data-testid="video-live-session-toggle"]').click());
+  await act(async () => panel.current.startScreenDuplex(undefined, false));
+  assert.equal(document.querySelector('[data-testid="video-live-session-toggle"]'), null);
   assert.ok(session);
 }
 
@@ -211,13 +212,11 @@ test('observed question and spoken answer retain exact task and interaction iden
     questions: [{ question: '预算？' }],
   };
   await act(async () =>
-    listeners.get('video.search.progress')({
-      payload: {
+    panel.current.deliverQuestion({
         job_id: 'trip',
         search_session_id: args.search_session_id,
         status: 'waiting_user',
         interaction,
-      },
     }),
   );
   assert.ok(sent.some((event) => event.item?.content?.[0]?.text?.includes('interaction-a')));
@@ -238,7 +237,7 @@ test('headless panel receives information forms once and excludes permission app
   const args = await call('jiuwen_task_query', {}, 'query-form');
   await receipt('query-form', { tool_result: { jobs: [] } });
   await finishResponse();
-  await act(async () => root.render(createElement(VideoLivePanel, { ref: panel, headless: true })));
+  await act(async () => root.render(createElement(VideoLivePanel, { ref: panel })));
   const payload = { job_id: 'task-form', search_session_id: args.search_session_id, status: 'waiting_user',
     interaction: { id: 'form-a', request_id: 'request-a', source: 'ask_user_interrupt', state: 'pending',
       questions: [{ question: '时间？' }, { question: '内容？' }] } };
@@ -423,26 +422,6 @@ test('cancelling the screen picker still starts no voice session', async () => {
 });
 
 
-test('standalone reconnect recovers a missed terminal event without polling', async () => {
-  const args = await call('jiuwen_delegate', { task: '计算' }, 'recover');
-  await receipt('recover', { search_job: { id: 'recover-job', status: 'running',
-    search_session_id: args.search_session_id, question: '计算' } });
-  const request = globalThis.__panel.request;
-  globalThis.__panel.request = async (method, params) => {
-    if (method !== 'video.search.status') return request(method, params);
-    requests.push({ method, args: params });
-    return { job_id: 'recover-job', search_session_id: args.search_session_id,
-      status: 'completed', result: '恢复结果', realtime_brief: { status: 'completed', summary: '恢复结果' } };
-  };
-  await act(async () => listeners.get('connection-state')('reconnecting'));
-  assert.equal(requests.filter(r => r.method === 'video.search.status').length, 0);
-  await act(async () => listeners.get('connection-state')('ready'));
-  assert.equal(requests.filter(r => r.method === 'video.search.status').length, 1);
-  assert.match(document.body.textContent, /恢复结果/);
-  await act(async () => listeners.get('connection-state')('ready'));
-  assert.equal(requests.filter(r => r.method === 'video.search.status').length, 1);
-});
-
 test('the first valid transcript binds the conversation before forwarding its tool call', async () => {
   let release;
   let binding;
@@ -450,7 +429,7 @@ test('the first valid transcript binds the conversation before forwarding its to
   const messages = [];
   await act(async () => {
     panel.current.stop();
-    root.render(createElement(VideoLivePanel, { ref: panel, headless: true,
+    root.render(createElement(VideoLivePanel, { ref: panel,
       prepareConversation: (text) => {
         if (text) {
           inputs.push(text);

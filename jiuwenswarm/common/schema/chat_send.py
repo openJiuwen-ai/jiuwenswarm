@@ -105,9 +105,9 @@ class ChatSendParams(TypedDict, total=False):
     ui_language: NotRequired[Literal["zh", "en"]]
     """当前页面界面语言（本请求覆盖）。
 
-    由用户面 Web 随 chat.send 带上；AgentServer 用它决议框架句语言，
-    优先于 memo / yaml 的 ``preferred_language``。不是会话回复语言
-    （普通用户回合仍走 ``preferred_response_language=match``）。
+    仅控制 Web 界面自身的语言（前端 i18n），不再决议会话框架语言：
+    会话语言跟随请求 query 的检测语言（显式 ``preferred_response_language``
+    优先于检测值）。
     """
 
     attachments: NotRequired[list[dict]]

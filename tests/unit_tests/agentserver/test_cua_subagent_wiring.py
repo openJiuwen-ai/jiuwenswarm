@@ -102,7 +102,7 @@ def test_single_agent_mounts_cua_agent_only_when_explicitly_enabled(
     spec = _cua_spec(subagents)
     assert spec.factory_name == cua_factory.COMPUTER_USE_FACTORY_NAME
     assert spec.max_iterations == 7
-    assert "永远不要使用 `subprocess`" in spec.system_prompt
+    assert "Never use `subprocess`" in spec.system_prompt
     # Shares the parent's filesystem boundary like every other built-in spec.
     assert spec.sys_operation is adapter._sys_operation
     assert spec.workspace == str(tmp_path)

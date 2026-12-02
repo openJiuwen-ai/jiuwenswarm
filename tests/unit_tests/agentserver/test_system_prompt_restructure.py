@@ -1172,9 +1172,10 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     assert "social_post_draft_select" not in prompt
     assert "Mandatory Web A2UI account-action gate" not in prompt
     assert 'subagent_type` set to `"browser_agent"`' not in prompt
-    assert "## Platform and Shell" in prompt
-    assert "## Time-sensitive Queries" in prompt
-    assert "## Current Channel" in prompt
+    assert "Platform:" in prompt
+    assert "Shell capabilities:" in prompt
+    assert "Include the current year/date in time-sensitive searches." in prompt
+    assert "Current channel: web" not in prompt
 
     items = await agent.prompt_attachment_manager.collect_for_session("sess1")
     assert [item.id for item in items] == [
@@ -1182,7 +1183,7 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
         "session.sess1.runtime.setting",
     ]
     rendered = agent.prompt_attachment_manager.render(items)
-    assert "No screen or camera image is attached to this turn." in rendered
+    assert "No current screen/camera image attached; say you cannot see it." in rendered
     assert "model-x" in rendered
     assert "Current channel: web" in rendered
     assert "Always respond in English" not in prompt
@@ -1606,21 +1607,23 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
     task_section = rail.system_prompt_builder.get_section("task_tool")
     assert task_section is not None
     assert "## Browser Capability Routing Rules" in task_section.content["en"]
-    assert 'set `subagent_type` to `"browser_agent"`' in task_section.content["en"]
-    assert "do not preflight with paid_search" in task_section.content["en"]
-    assert "genuinely unanswered requirements" in task_section.content["en"]
-    assert "a partial label or unmapped field alone does not justify" in task_section.content["en"]
-    assert "Do not use `subagent_spawn` for browser_agent" in task_section.content["en"]
-    assert "Preserve the original goal, budget, dates and object constraints" in task_section.content["en"]
-    assert "available AI/knowledge/weather answers with attribution" in task_section.content["en"]
-    assert "A preference is not a requirement" in task_section.content["en"]
-    assert "site, natural-result and detail-visit constraints" in task_section.content["en"]
-    assert "greater than (>) must not become at least (>=)" in task_section.content["en"]
-    assert "opening its details does not approve its business button" in task_section.content["en"]
-    assert "a sort ACK cannot substitute for comparing content" in task_section.content["en"]
-    assert "Consult retained source text/recall_handle first" in task_section.content["en"]
-    assert "resume within the original deadline only for missing work" in task_section.content["en"]
-    assert "without replaying ACKed actions" in task_section.content["en"]
+    assert 'task_tool(subagent_type="browser_agent")' in task_section.content["en"]
+    assert "Do not preflight browser intent with search/fetch" in task_section.content["en"]
+    assert "genuinely unanswered work" in task_section.content["en"]
+    assert "unmapped field or partial label alone is not a reason to rerun" in task_section.content["en"]
+    assert "never subagent_spawn" in task_section.content["en"]
+    assert "browser automation via code/script execution, shell" in task_section.content["en"]
+    assert "subprocesses or direct Chrome/Edge launches" in task_section.content["en"]
+    assert "Preserve user constraints, budgets, dates, strict > comparisons, chosen object" in task_section.content["en"]
+    assert "available inline knowledge/weather answers" in task_section.content["en"]
+    assert "Advice/preferences must not become extra acceptance requirements" in task_section.content["en"]
+    assert "Honor explicit engine/site/method/no-browser/no-network constraints" in task_section.content["en"]
+    assert "strict > comparisons" in task_section.content["en"]
+    assert "confuse inspecting details with approving a business button" in task_section.content["en"]
+    assert "Compare actual result items, not sort/pagination ACKs" in task_section.content["en"]
+    assert "Read retained source text/recall_handle before recovering" in task_section.content["en"]
+    assert "within the original deadline and at most once using the same resume_task_id" in task_section.content["en"]
+    assert "never replay acknowledged actions" in task_section.content["en"]
     assert not rail.system_prompt_builder.has_section("browser_tool_policy")
     assert "浏览器能力路由规则" in build_browser_task_prompt("cn")
     assert "不因 partial 标签或字段未结构化而重跑浏览器或交叉验证" in build_browser_task_prompt("cn")
@@ -1833,19 +1836,19 @@ async def test_runtime_prompt_distinguishes_cwd_from_project_dir(tmp_path, monke
     assert "# Directory and File-Operation Boundaries" in prompt
     assert "# Runtime Directory Context" not in prompt
     assert "# Working Directory Runtime Values" not in prompt
-    assert "The project directory is the project root and project-context boundary" in prompt
-    assert "the current project directory is under Current Directories in the runtime state" in prompt
+    assert "Project is the context boundary, cwd is the relative-path base and default bash workdir" in prompt
+    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
     assert f"- Current project directory: `{project_dir}`" in prompt
     assert (
-        "The current working directory (cwd, relative-path base, and Bash default) is under Current Directories"
+        "do not substitute one for the other."
         in prompt
     )
     assert (
         f"- Current working directory: `{current_dir}`" in prompt
     )
-    assert "Resolve relative paths in user tasks against the current working directory" in prompt
-    assert "Agent internal data directory" in prompt
-    assert "## JiuwenSwarm Internal Directories" in prompt
+    assert "cwd is the relative-path base and default bash workdir" in prompt
+    assert "Internal data:" in prompt
+    assert "IDENTITY.md, memory/, todo/ and runtime state are internal." in prompt
     assert str(project_dir) in prompt
     assert str(current_dir) in prompt
     assert str(stale_dir) not in prompt
@@ -1912,9 +1915,9 @@ async def test_runtime_prompt_distinguishes_cwd_from_project_dir_in_chinese(
         ("cn", "### 核心内部数据", "### 已安装扩展资产", "### 目录使用规则"),
         (
             "en",
-            "### Core Internal Data",
-            "### Installed Extension Assets",
-            "### Directory Usage Rules",
+            "Internal data:",
+            "Installed absolute roots:",
+            "Do not put ordinary task artifacts in internal/config roots.",
         ),
     ],
 )
@@ -2019,11 +2022,11 @@ async def test_runtime_prompt_preserves_single_directory_prompt_when_paths_match
     await runtime_rail.before_model_call(ctx)
 
     prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "## Project Directory" in prompt
-    assert "## Project and Working Directories" not in prompt
-    assert "the current project directory is under Current Directories in the runtime state" in prompt
+    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
+    assert "Project is the context boundary" not in prompt
+    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
     assert f"- Current project directory: `{project_dir}`" in prompt
-    assert "Resolve relative paths in user tasks against the current project directory" in prompt
+    assert "Resolve relative paths and default bash workdir to this workspace." in prompt
 
 
 @pytest.mark.asyncio
@@ -2057,8 +2060,8 @@ async def test_runtime_prompt_describes_external_cwd_without_project(tmp_path, m
     await runtime_rail.before_model_call(ctx)
 
     prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "## Current Project Directory" in prompt
-    assert "The project directory is the current runtime workspace; its path is under Current Directories" in prompt
+    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
+    assert "Resolve relative paths and default bash workdir to this workspace." in prompt
     assert f"- Project directory: `{task_dir}`" in prompt
     assert "Other accessible directories" not in prompt
     assert "fallen back to the Agent internal data directory" not in prompt
@@ -2136,7 +2139,7 @@ async def test_process_cli_directory_prompt_refreshes_across_requests(
         rule = (
             "不要把普通任务产物写入智能体内部目录或启动配置目录"
             if language == "cn"
-            else "Do not write ordinary task artifacts to the Agent internal data"
+            else "Do not put ordinary task artifacts in internal/config roots."
         )
         assert rule in prompt
         assert rail._cwd == str(current)

@@ -6,6 +6,10 @@ AI coding assistant web UI built with React + TypeScript + Tailwind CSS, with de
 
 ### Implemented
 
+#### Plugin trajectory selection
+
+The SwarmSkill right panel can request trajectory selection for the current session. Pending selection is cancelled when diagnosis is unavailable or the session changes. The host grants bridge access; other plugins have it disabled by default. Under an opaque-origin sandbox, the plugin must provide its page token and a dedicated reply port, so the companion plugin communication script must also be updated.
+
 #### 🎬 Design
 - **Workflow canvas**: user prompt → Brief → Storyboard → character and scene specs →
   R2V clips → compose, with per-node editing and re-runs
