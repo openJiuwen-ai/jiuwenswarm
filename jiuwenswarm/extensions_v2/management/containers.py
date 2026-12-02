@@ -1046,7 +1046,7 @@ async def recover_containers(manager: Any) -> None:
             )
 
 
-def _prune_missing_records(
+def prune_missing_records(
     store: ExtensionInstallState, install_dir: Path,
 ) -> None:
     """Drop ledger rows whose copies were removed outside the manager.
@@ -1083,7 +1083,7 @@ def register_active_managed_roots(manager: Any) -> None:
     """Register the bundle member roots that are allowed to load at startup."""
 
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
-    _prune_missing_records(store, Path(manager.install_dir))
+    prune_missing_records(store, Path(manager.install_dir))
     store.reconcile_claims()
     register = getattr(manager, "register_managed_root", None)
     if register is None:

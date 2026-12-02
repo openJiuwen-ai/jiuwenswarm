@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
     ExtensionBundleRecord,
@@ -45,6 +47,26 @@ def test_switching_claim_demotes_every_other_instance(tmp_path: Path) -> None:
     assert store.active_instance("demo.pkg") is None
 
 
+def test_get_prefers_the_newest_version_when_no_copy_is_loaded(tmp_path: Path) -> None:
+    store = ExtensionInstallState.for_install_dir(tmp_path / "extension_pkgs")
+    store.upsert(
+        ExtensionInstallRecord(
+            package_id="demo.pkg", version="1.8.4", origin="user",
+            active=False, enabled=False, domain="gateway", status="disabled",
+            installed_at="2026-12-02T00:03:00+00:00",
+        )
+    )
+    store.upsert(
+        ExtensionInstallRecord(
+            package_id="demo.pkg", version="1.8.9", origin="user",
+            active=False, enabled=False, domain="gateway", status="disabled",
+            installed_at="2026-12-02T00:00:00+00:00",
+        )
+    )
+
+    assert store.get("demo.pkg").version == "1.8.9"
+
+
 def test_reconcile_claims_keeps_one_active_instance(tmp_path: Path) -> None:
     store = ExtensionInstallState.for_install_dir(tmp_path / "extension_pkgs")
     store.upsert(
@@ -79,3 +101,22 @@ def test_bundle_status_update_clears_the_previous_error(tmp_path: Path) -> None:
 
     record = store.get_bundle("demo.bundle", "1.0.0")
     assert record is not None and record.status == "active" and record.error == ""
+
+
+@pytest.mark.parametrize("domain", ["agentserver", "gateway"])
+def test_get_returns_the_last_active_version_after_disable(
+    tmp_path: Path, domain: str,
+) -> None:
+    store = ExtensionInstallState.for_install_dir(tmp_path / "extension_pkgs")
+    for version in ("1.8.8", "1.8.9"):
+        store.upsert(ExtensionInstallRecord(
+            package_id="demo.pkg", version=version, origin="user",
+            active=False, enabled=False, domain=domain, status="disabled",
+        ))
+    store.switch_active_instance(ActiveInstance("demo.pkg", "1.8.8", "standalone"))
+    store.disable_instance("demo.pkg", kind="standalone")
+
+    record = store.get("demo.pkg")
+
+    assert record is not None and record.version == "1.8.8"
+    assert store.last_active_version("demo.pkg") == "1.8.8"

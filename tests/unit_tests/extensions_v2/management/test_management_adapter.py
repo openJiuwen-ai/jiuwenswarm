@@ -32,6 +32,7 @@ from jiuwenswarm.extensions_v2.management import containers as containers_module
 from jiuwenswarm.extensions_v2.management.adapter import PackageManagementAdapter
 from jiuwenswarm.extensions_v2.management.registry import ExtensionManager
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+    ActiveInstance,
     ExtensionInstallRecord,
     ExtensionInstallState,
 )
@@ -112,6 +113,35 @@ async def test_request_set_enabled_keeps_the_installed_package(
     assert disabled.ok and disabled.payload["reports"][0]["operation"] == "disable"
     assert (await manager.query()).active == ()
     assert (manager.install_dir / "test.pkg" / "1.0.0").is_dir()
+
+
+async def test_gateway_enable_targets_the_newest_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    for version, installed_at in (
+        ("1.8.9", "2026-12-02T00:00:00+00:00"),
+        ("1.8.4", "2026-12-02T00:03:00+00:00"),
+    ):
+        store.upsert(ExtensionInstallRecord(
+            package_id="webui.application-forms", version=version, origin="user",
+            active=False, enabled=False, domain="gateway", status="disabled",
+            installed_at=installed_at,
+        ))
+
+    enabled = await PackageManagementAdapter().handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_SET_ENABLED,
+            {"package_id": "webui.application-forms", "enable": True},
+        )
+    )
+
+    assert enabled.ok
+    record = store.get("webui.application-forms")
+    assert record.version == "1.8.9"
+    assert record.active is True
 
 
 async def test_request_enable_notifies_ready_clients(
@@ -1234,7 +1264,7 @@ async def test_show_forwards_requested_version_to_hub(
     examples.mkdir()
     monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: examples)
     monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: tmp_path / "installed")
-    detail = SimpleNamespace(asset_id="asset-1")
+    detail = SimpleNamespace(asset_id="asset-1", package_name="demo.asset")
     query = AsyncMock(return_value=detail)
     monkeypatch.setattr(adapter_module, "get_hub_system_plugin", query)
     monkeypatch.setattr(
@@ -1249,6 +1279,58 @@ async def test_show_forwards_requested_version_to_hub(
 
     assert response.ok and response.payload["package"] == {"id": "asset-1"}
     query.assert_awaited_once_with("asset-1", "0.9.0")
+
+
+async def test_show_by_asset_id_reuses_the_installed_bundle_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: examples)
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "manifest.json").write_text(json.dumps({
+        "package_type": "extension",
+        "schemaVersion": 1,
+        "is_bundle": True,
+        "package": {"id": "demo.suite", "version": "1.0.0"},
+        "display": {
+            "name": {"zh": "组合", "en": "Suite"},
+            "details": {"zh": "## 组合详情", "en": "## Details"},
+        },
+        "members": [{"path": "plugins/demo.member"}],
+    }), encoding="utf-8")
+    member = root / "plugins" / "demo.member"
+    member.mkdir(parents=True)
+    (member / "manifest.json").write_text(json.dumps({
+        "package_type": "extension",
+        "schemaVersion": 1,
+        "package": {"id": "demo.member", "version": "1.0.0", "domain": "agentserver"},
+        "display": {"name": {"zh": "成员插件", "en": "Member plugin"}},
+        "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}],
+    }), encoding="utf-8")
+    (member / "extension.py").write_text(EMPTY_EXTENSION, encoding="utf-8")
+    imported = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive_package(root))})
+    )
+    assert imported.ok
+    hub = AsyncMock(return_value=SimpleNamespace(
+        asset_id="asset-1", package_name="demo.suite", version="1.0.0",
+    ))
+    monkeypatch.setattr(adapter_module, "get_hub_system_plugin", hub)
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_SHOW, {"package_id": "asset-1"})
+    )
+
+    assert response.ok
+    package = response.payload["package"]
+    assert package["packageId"] == "demo.suite"
+    assert package["kind"] == "bundle"
+    assert package["details"]["zh"].startswith("## 组合详情")
+    assert package["systemPlugins"][0]["displayName"] == {"zh": "成员插件", "en": "Member plugin"}
 
 
 async def test_install_forwards_requested_version_to_hub(
@@ -1493,3 +1575,91 @@ async def test_failed_first_install_does_not_notify_without_an_active_version(
 
     assert await adapter_module._notify_installed_packages([failed], store) is False
     notify.assert_not_awaited()
+
+
+async def test_import_recovers_from_a_manually_deleted_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id="demo.ghost", version="1.0.0", origin="user",
+        active=True, enabled=True, domain="agentserver", status="active",
+        install_path=str(manager.install_dir / "demo.ghost" / "1.0.0"),
+    ))
+    source = archive_package(write_package(tmp_path / "source", package_id="demo.ghost"))
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(source)})
+    )
+
+    assert response.ok
+    assert (manager.install_dir / "demo.ghost" / "1.0.0").is_dir()
+    assert store.get("demo.ghost").active is True
+
+
+async def test_reconcile_releases_a_loaded_copy_that_was_deleted(tmp_path: Path) -> None:
+    from jiuwenswarm.extensions_v2.management.adapter import _reconcile_missing_copies
+
+    class _Manager:
+        def __init__(self) -> None:
+            self.install_dir = tmp_path / "installed"
+            self.install_dir.mkdir()
+            self.released: list[tuple[str, str]] = []
+
+        def active_packages(self) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    package_id="demo.gone",
+                    version="1.0.0",
+                    root=self.install_dir / "demo.gone" / "1.0.0",
+                )
+            ]
+
+        async def disable_version(self, package_id: str, version: str) -> None:
+            self.released.append((package_id, version))
+
+    manager = _Manager()
+
+    await _reconcile_missing_copies(manager)
+
+    assert manager.released == [("demo.gone", "1.0.0")]
+
+
+async def test_uninstalling_the_active_version_keeps_the_others_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    package_id = "webui.application-forms"
+    install_dir = manager.install_dir
+    for version in ("1.8.8", "1.8.9"):
+        source = write_package(tmp_path / version, package_id=package_id, version=version)
+        document = json.loads((source / "manifest.json").read_text())
+        document["package"]["domain"] = "gateway"
+        (source / "manifest.json").write_text(json.dumps(document))
+        copytree(source, install_dir / package_id / version)
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    for version in ("1.8.8", "1.8.9"):
+        store.upsert(ExtensionInstallRecord(
+            package_id=package_id, version=version, origin="hub",
+            active=True, enabled=True, domain="gateway", status="active",
+            install_path=str(install_dir / package_id / version),
+        ))
+    # Installing 1.8.8 takes over; 1.8.9 stays on standby with its old flag.
+    store.switch_active_instance(ActiveInstance(package_id, "1.8.8", "standalone"))
+    assert store.get(package_id, "1.8.9").enabled is True
+    assert store.get(package_id, "1.8.9").status == "standby"
+
+    response = await PackageManagementAdapter().handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_UNINSTALL,
+            {"package_id": package_id, "version": "1.8.8"},
+        )
+    )
+
+    assert response.ok
+    assert store.active_instance(package_id) is None
+    remaining = store.get(package_id, "1.8.9")
+    assert (remaining.active, remaining.enabled, remaining.status) == (False, False, "disabled")

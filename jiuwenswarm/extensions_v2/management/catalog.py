@@ -33,6 +33,7 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    record_copy_exists,
 )
 
 _AVATAR_MIME = {
@@ -89,12 +90,15 @@ def build_state_index(state: Any, store: ExtensionInstallState | None = None) ->
     active = {
         record.package_id: record
         for record in state.active
-        if _is_standalone_root(getattr(record, "root", None), member_roots)
+        if _root_on_disk(getattr(record, "root", None))
+        and _is_standalone_root(getattr(record, "root", None), member_roots)
     }
     installed: dict[str, Path] = {}
     installed_keys: dict[str, tuple[int, int, int, str]] = {}
     roots: dict[str, list[Path]] = {}
     for root in state.installed:
+        if not _root_on_disk(root):
+            continue
         if not _is_standalone_root(root, member_roots):
             continue
         entry = entry_from_root(root)
@@ -129,6 +133,17 @@ def _is_standalone_root(root: Any, member_roots: set[Path]) -> bool:
     if root is None or not member_roots:
         return True
     return Path(root).expanduser().resolve() not in member_roots
+
+
+def _root_on_disk(root: Any) -> bool:
+    """Runtime state can outlive a manually deleted copy; project disk facts."""
+
+    if root is None:
+        return False
+    try:
+        return Path(root).expanduser().is_dir()
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _root_version_key(root: Path, entry: MarketEntry | None) -> tuple[int, int, int, str]:
@@ -603,26 +618,49 @@ def _summary(
         versions.append(entry.version)
     versions = sort_versions(versions)
     active = active_record is not None
+    if active_record is None and store is not None:
+        last_active = store.last_active_version(entry.package_id)
+        candidate = store.get(entry.package_id, last_active) if last_active else None
+        if candidate is not None and record_copy_exists(candidate, install_dir):
+            # With every version off, keep showing the one that was enabled last
+            # instead of jumping to the newest copy on disk.
+            installed_version_value = last_active
     recorded = _record(store, entry.package_id, installed_version_value) if store is not None else None
+    if store is not None and entry.domain == DOMAIN_GATEWAY:
+        # The Gateway owns these copies; its record decides which version runs.
+        # Trust it only while the copy exists: a manual delete leaves a stale
+        # row that must not override the surviving on-disk version.
+        candidate = store.get(entry.package_id)
+        if candidate is not None and record_copy_exists(candidate, install_dir):
+            recorded = candidate
     if recorded is not None:
         installed = True
         if entry.domain != DOMAIN_AGENT_SERVER:
             # Gateway members are activated by the Gateway runtime, not this one.
             active = bool(recorded.active)
-        installed_version_value = installed_version_value or recorded.version
+        if entry.domain == DOMAIN_GATEWAY or recorded.active or not installed_version_value:
+            installed_version_value = recorded.version
         if recorded.install_path:
             managed_root = Path(recorded.install_path)
         elif managed_root is None and install_dir is not None:
             managed_root = Path(install_dir) / recorded.package_id / recorded.version
         if recorded.version not in versions:
             versions = sort_versions([*versions, recorded.version])
+    claim = store.active_instance(entry.package_id) if store is not None else None
+    if claim is not None and not _root_on_disk(claim.root):
+        # A stale active row can outlive a manually deleted copy.
+        claim = None
     if recorded is not None:
         if recorded.status == "failed":
             enabled = False
-        elif recorded.status in {"active", "standby"} and recorded.enabled and recorded.install_path:
-            # The record owns this standalone copy. Its manifest may still say
-            # disabled when a same-id bundle member root was updated instead.
+        elif recorded.install_path and (
+            recorded.status == "pending" or recorded.active or claim is not None
+        ):
             enabled = True
+        elif recorded.status in {"standby", "disabled", "uninstalling"}:
+            # Only a loaded copy counts as enabled. A standby copy must not keep
+            # the list switch on while the detail page already shows it off.
+            enabled = False
         elif entry.domain == DOMAIN_GATEWAY:
             enabled = bool(recorded.enabled)
         else:

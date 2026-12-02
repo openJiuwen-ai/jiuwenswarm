@@ -710,7 +710,7 @@ test('system plugin detail marks an installed version that is not active', async
   resetState();
   globalThis.systemPluginActionState.detailCache['target-asset'] = {
     ...activeHandoverDetail(),
-    installedVersion: '1.0.0', active: false,
+    installedVersion: '1.0.0', active: false, enabled: false,
     versionStates: [{ version: '1.0.0', status: 'standby', error: '' }],
   };
   await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
