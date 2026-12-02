@@ -198,7 +198,7 @@ def _build_avatar_prompt(principal_user_id: str | None, language: str) -> str:
 
 数字分身模式**不限制**你的任何 agent 能力，以下功能照常执行：
 - **工具调用**：所有工具（文件操作、搜索、代码执行等）正常使用
-- **待办管理**：todo_create / todo_complete / todo_insert 等正常使用
+- **待办管理**：正常使用 todo_write
 - **定时任务**：可以正常创建并执行 cron 任务和 heartbeat 任务
 - **技能调用**：所有已注册技能正常使用
 """

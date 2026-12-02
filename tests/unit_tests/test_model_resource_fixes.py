@@ -454,6 +454,108 @@ async def test_config_adapter_registers_resource_methods(catalog_state):
         assert response.ok, response.payload
 
 
+@pytest.mark.asyncio
+async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypatch, tmp_path):
+    """企业版点选时用生效 catalog 校验，未知 template_id 不得落盘。"""
+    from jiuwenswarm.common.config_panel import model_resource_handlers as handlers
+    from jiuwenswarm.common.schema.agent import AgentRequest
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+
+    enterprise_config = {
+        "models": {
+            "defaults": [{
+                "model_id": "tpl-allowed",
+                "alias": "allowed",
+                "model_client_config": {
+                    "model_name": "allowed-model",
+                    "api_base": "https://example.com/v1",
+                    "api_key": "sk-test",
+                    "client_provider": "OpenAI",
+                },
+                "model_config_obj": {},
+            }],
+        },
+    }
+
+    async def fake_resolve(base, *, request=None, **kwargs):
+        return SimpleNamespace(config=enterprise_config, policy=object())
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.config_provider.resolve_agent_config",
+        fake_resolve,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"models": {"defaults": []}},
+    )
+    persisted = []
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
+        lambda session_id, selection: persisted.append((session_id, selection)),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+    channel = SimpleNamespace(send_response=AsyncMock())
+    request = AgentRequest(request_id="r", channel_id="web", req_method=None, params={})
+
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-unknown"}},
+        "s1",
+        agent_request=request,
+    )
+    bad = channel.send_response.call_args.kwargs
+    assert bad["ok"] is False
+    assert bad["code"] == "MODEL_SELECTION_NOT_FOUND"
+    assert persisted == []
+
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-allowed"}},
+        "s1",
+        agent_request=request,
+    )
+    good = channel.send_response.call_args.kwargs
+    assert good["ok"] is True
+    assert len(persisted) == 1
+    assert persisted[0][1].id == "tpl-allowed"
+
+
+@pytest.mark.asyncio
+async def test_enterprise_session_selection_rejects_when_catalog_unavailable(monkeypatch, tmp_path):
+    """拿不到企业生效配置时拒绝落盘，避免任意 model_id 静默成功。"""
+    from jiuwenswarm.common.config_panel import model_resource_handlers as handlers
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    persisted = []
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
+        lambda session_id, selection: persisted.append((session_id, selection)),
+    )
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-any"}},
+        "s1",
+        agent_request=None,
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is False
+    assert response["code"] == "MODEL_SELECTION_NOT_FOUND"
+    assert persisted == []
+
+
 # A3g：gateway.embedded.runtime 副本已删除，双侧对等校验收敛为 server 单侧。
 @pytest.mark.parametrize("runtime", ["server.runtime"])
 def test_stale_metadata_snapshot_cannot_erase_selection(tmp_path, monkeypatch, runtime):

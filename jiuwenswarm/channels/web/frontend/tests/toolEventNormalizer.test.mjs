@@ -210,13 +210,55 @@ test('shows a deferred memory operation as failed when its tool event reports fa
       success: false,
       status: 'error',
       is_error: true,
-      rendered_result: JSON.stringify({ success: false, error }),
+      rendered_result: error,
+      result: "{'error': 'AgentMemory add failed (server unavailable).', 'success': False}",
     },
   });
 
   assert.equal(normalized.success, false);
   assert.equal(normalized.pending, undefined);
   assert.match(normalized.result, /AgentMemory add failed/);
+});
+
+for (const rawKey of ['raw_output', 'rawOutput']) {
+  test(`recognizes an old error-only result in ${rawKey} during live updates and replay`, () => {
+    const error = "Deferred tool 'agent_memory_conclude' must be found with tool_search before it can be called.";
+    const result = {
+      tool_name: 'agent_memory_conclude',
+      tool_call_id: 'rejected-1',
+      // StreamEventRail publishes the object independently of its str() form
+      // and the plain rejection text read by the model.
+      [rawKey]: { error },
+      result: `{'error': "${error}"}`,
+      rendered_result: error,
+    };
+    for (const event of [result, { tool_result: result }]) {
+      const normalized = normalizeToolResultPayload(event);
+      assert.equal(normalized.success, false);
+      assert.equal(normalized.pending, undefined);
+      assert.equal(normalized.toolCallId, 'rejected-1');
+      assert.match(normalized.result, /must be found with tool_search/);
+    }
+  });
+}
+
+test('preserves explicit success and pending instead of inferring failure from error data', () => {
+  for (const fields of [{ success: true }, { status: 'pending' }, { status: 'complete' }, { pending: true }]) {
+    const normalized = normalizeToolResultPayload({
+      tool_name: 'inspect', raw_output: { error: 'business data' }, ...fields,
+    });
+    assert.equal(normalized.success, true);
+    assert.equal(normalized.pending, fields.status === 'pending' ? true : undefined);
+  }
+});
+
+test('does not classify arbitrary business errors or empty error values as failed tools', () => {
+  for (const raw_output of [
+    { error: '' }, { error: ' ' }, { error: null },
+    { error: { message: 'business data' } }, { error: 'sample', count: 1 },
+  ]) {
+    assert.equal(normalizeToolResultPayload({ tool_name: 'inspect', raw_output }).success, true);
+  }
 });
 
 test('displays rendered_result instead of the compatibility result string', () => {

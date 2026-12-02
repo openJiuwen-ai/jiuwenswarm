@@ -47,11 +47,11 @@ async def test_owner_off_on_off_on_keeps_terminal_delete_registration(
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider."
         "is_kv_cache_affinity_enabled",
-        lambda: enabled,
+        lambda *_args, **_kwargs: enabled,
     )
     runtime_lookups: list[str] = []
 
-    def get_runtime() -> _Runtime:
+    def get_runtime(*_args, **_kwargs) -> _Runtime:
         runtime_lookups.append("get")
         return runtime
 
@@ -164,7 +164,7 @@ async def test_host_delete_observer_survives_kvc_publication_and_lease_release(m
     registry = RuntimeParticipantRegistry(host_delete=(host,))
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime.get_kv_cache_runtime",
-        lambda: _Runtime(),
+        lambda *_args, **_kwargs: _Runtime(),
     )
     owner = KVCacheApplicationOwner()
     lease = owner.attach_runtime(registry)
@@ -191,7 +191,7 @@ async def test_fixed_foreground_observer_survives_kvc_transitions(monkeypatch):
     registry.register_host_foreground(host)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime.get_kv_cache_runtime",
-        lambda:_Runtime(),
+        lambda *_args, **_kwargs: _Runtime(),
     )
     owner = KVCacheApplicationOwner()
     lease = owner.attach_runtime(registry)
