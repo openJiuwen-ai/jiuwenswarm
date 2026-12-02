@@ -62,6 +62,7 @@ from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_te
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
 from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
+from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.agents.harness.team.handlers.base_monitor_handler import (
     BaseMonitorHandler,
     monitor_team_agent,
@@ -3834,6 +3835,9 @@ async def _start_team_stream_round(
         stream_kwargs["cross_session_marker"] = cross_session_marker
     if isinstance(config_base, dict):
         stream_kwargs["config_base"] = config_base
+    from jiuwenswarm.common.team_mcp_auth import team_mcp_worker
+
+    tenant = TenantContext.current_tenant_key()
     request_token = _TEAM_STREAM_REQUEST.set(request)
     try:
         stream = _consume_stream_with_query(
@@ -3846,7 +3850,8 @@ async def _start_team_stream_round(
             interrupt_input=interrupt_input,
             **stream_kwargs,
         )
-        stream_task = asyncio.create_task(stream)
+        with team_mcp_worker(lambda: team_manager.round_mcp_turn(session_id, generation, tenant)):
+            stream_task = asyncio.create_task(stream)
     finally:
         _TEAM_STREAM_REQUEST.reset(request_token)
     _register_team_stream_task(
@@ -4354,7 +4359,7 @@ async def _process_team_message_stream(
             team_manager,
             session_id,
             rid,
-            release_admission=_release_interactive_activity,
+            release_admission=_release_interactive_activity if admission is not None else None,
             terminal_armed=terminal_armed,
             generation=generation,
         )
@@ -4398,7 +4403,7 @@ async def _process_team_message_stream(
             # must not use TeamManager round ownership as a steer admission gate.
             # Register before delivery: a fast resume (e.g. plan skip) may
             # emit its final before interact() acknowledges the submission.
-            if admission is not None:
+            if admission is not None or mcp_turn is not None:
                 _ensure_interactive_round(terminal_armed=is_first_request)
             return
         if is_bounded_user_request and admission is not None:
@@ -4450,6 +4455,8 @@ async def _process_team_message_stream(
                 )
             return
         if admission is None:
+            if not accepted and mcp_turn is not None:
+                await _release_team_round(team_manager, session_id, rid, generation=generation)
             return
         if not accepted:
             await _complete_user_submission(accepted=False)
@@ -4772,11 +4779,14 @@ async def _process_team_message_stream(
         # 与单 agent 使用同一份已解析配置。企业版模型在 Gateway 模板里，
         # AgentServer 的 config.yaml 只有 ${MODEL_PROVIDER} 占位；不套用模板时
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
+        from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
-        team_runtime_config = (
-            await resolve_agent_config(get_config(), request=request)
-        ).config
+        resolved_config = await resolve_agent_config(get_config(), request=request)
+        team_runtime_config = resolved_config.config
+        mcp_turn = team_mcp_turn_from_config(
+            resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
+        )
         swarmflow_config = _resolve_session_swarmflow_config(
             params_obj if isinstance(params_obj, dict) else None,
             team_runtime_config,
@@ -4983,7 +4993,8 @@ async def _process_team_message_stream(
         # Log only; the dialog proceeds without the dropped MCP.
         try:
             from jiuwenswarm.agents.swarm.assembly import preflight_team_mcps
-            dropped_mcps = await preflight_team_mcps(team_spec)
+            with team_mcp_worker(lambda: mcp_turn):
+                dropped_mcps = await preflight_team_mcps(team_spec)
             if dropped_mcps:
                 logger.warning(
                     "[TeamHelpers] dropped unreachable team MCPs (dialog "
@@ -5223,7 +5234,8 @@ async def _process_team_message_stream(
                     # Private leader wake: bypasses the group mode lock and
                     # never enters the public conversation.
                     followup_payload = GodViewMessage(body=followup_payload)
-                await _begin_team_round()
+                with team_mcp_worker(lambda: mcp_turn):
+                    await _begin_team_round()
                 success, reason = await _interact_with_team_context(
                     team_manager,
                     session_id,
@@ -5520,7 +5532,8 @@ async def _process_team_message_stream(
             # Keep an attached follow-up waiter throughout fallback startup.
             # Detaching it before prepare_runtime_activation() leaves a window
             # where another follow-up installs a second persistent consumer.
-            await _begin_team_round()
+            with team_mcp_worker(lambda: mcp_turn):
+                await _begin_team_round()
             # 冷启动恢复裁决：可恢复 run 清单以文本前缀注入 leader 上下文——非终态
             # 都可能被恢复，故比 follow-up 更宽；同样只动路由到 leader 的纯文本。
             runs = _advisory_runs(team_manager, session_id)

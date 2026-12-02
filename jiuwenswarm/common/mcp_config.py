@@ -80,6 +80,20 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     return resolver
 
 
+def resolve_managed_mcp_url(name: str, url: str) -> str | None:
+    """Resolve SDK URL placeholders without letting connector values select the credential recipient."""
+    if not _PLACEHOLDER_RE.search(url):
+        return url
+    try:
+        target = urlparse(url)
+    except ValueError:
+        return None
+    if target.scheme not in ("http", "https") or not target.netloc or _PLACEHOLDER_RE.search(target.netloc):
+        return None
+    resolved = _resolve_string(url, build_mcp_credential_resolver(name))
+    return None if _PLACEHOLDER_RE.search(resolved) else resolved
+
+
 def merge_selected_mcp_servers(
     config_base: dict[str, Any], selected_names: list[str],
 ) -> dict[str, Any]:
@@ -290,6 +304,8 @@ def build_enabled_mcp_server_configs(
     server_id_scope: str | None = None,
     resolve_credentials: bool = False,
     use_config_snapshot: bool = False,
+    team_session_id: str | None = None,
+    tenant_key: str | None = None,
 ) -> list[McpServerConfig]:
     """Build enabled MCPs from the merged store or an authoritative snapshot.
 
@@ -311,8 +327,19 @@ def build_enabled_mcp_server_configs(
             entry, server_id_scope=server_id_scope, credential_resolver=resolver,
             resolve_node_launcher=True,
         )
-        if cfg is not None:
-            configs.append(cfg)
+        if cfg is None:
+            continue
+        if use_config_snapshot and team_session_id and cfg.client_type != "stdio":
+            # Runner caches connections by server_id, including their transport owner task.
+            connection = {
+                "config": cfg.model_dump(exclude={"server_id"}),
+                "configured_id": entry.get("server_id"),
+                "token_url": entry.get("dynamic_token_url"),
+                "session": team_session_id,
+                "tenant": tenant_key,
+            }
+            cfg.server_id = _stable_mcp_server_id(server_id_scope or "team", cfg.server_name, connection)
+        configs.append(cfg)
     return configs
 
 
@@ -569,6 +596,13 @@ async def preflight_mcp_server_reachable(
         }
     )
 
+    from jiuwenswarm.common.team_mcp_auth import current_team_mcp_turn
+
+    team_turn = current_team_mcp_turn()
+    team_gateway = team_turn.gateway(cfg.server_name, cfg.server_path) if team_turn and not dynamic_token_url else None
+    if team_gateway is not None:
+        dynamic_token_url = team_gateway.token_url
+        ssl_verify = team_gateway.ssl_verify
     if dynamic_token_url:
         # 动态 token（mcp_dynamic_token_patch）：先实时取一次凭证并入探活头。
         # 取不到不阻断：动态头置空照常探活（与运行时语义一致），网关响应决定
@@ -581,7 +615,7 @@ async def preflight_mcp_server_reachable(
             read_instance_credentials,
         )
 
-        creds = read_instance_credentials()
+        creds = team_turn.actor if team_gateway is not None else read_instance_credentials()
         if creds is not None:
             # 用户授权逐轮覆盖——**仅双 token 网关**（dynamic_token_url +
             # 实例凭据已下发，即运行时走 DynamicTokenProvider 的同一批网关）。
@@ -593,7 +627,7 @@ async def preflight_mcp_server_reachable(
                 _current_user_authorization,
             )
 
-            user_authorization = _current_user_authorization()
+            user_authorization = team_turn.user if team_gateway is not None else _current_user_authorization()
             if user_authorization:
                 headers["Authorization"] = user_authorization
             try:
@@ -1106,5 +1140,6 @@ __all__ = [
     "extract_enabled_mcp_server_entries",
     "preflight_mcp_server_reachable",
     "prewarm_connected_mcps",
+    "resolve_managed_mcp_url",
     "resolve_node_package_runner",
 ]

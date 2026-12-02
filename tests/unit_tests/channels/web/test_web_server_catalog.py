@@ -165,6 +165,8 @@ async def test_agent_catalog_requires_configured_agent_template():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)
     user = User("Alice", {"A": "Organization A"})
+    config_id = "00000000-0000-0000-0000-000000000002"
+    runtime_id = "00000000-0000-0000-0000-000000000001"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
@@ -176,12 +178,12 @@ async def test_agent_catalog_requires_configured_agent_template():
                 "login_policy": "allow", "enabled": True,
             }])
             await db.execute(insert(catalog.agents), [{
-                "jiuwenclaw_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
+                "jiuwenclaw_id": "X", "resource_id": "bot", "ref_template_id": config_id,
                 "enabled": True,
             }])
             await db.execute(insert(catalog.service_resources), [{
                 "jiuwenclaw_id": "X", "resource_id": "scope-a",
-                "ref_template_id": "rt-a", "priority": 0, "enabled": True,
+                "ref_template_id": runtime_id, "priority": 0, "enabled": True,
             }, {
                 "jiuwenclaw_id": "X", "resource_id": "scope-b",
                 "ref_template_id": "rt-b", "priority": 1, "enabled": True,
@@ -193,7 +195,7 @@ async def test_agent_catalog_requires_configured_agent_template():
 
         async with engine.begin() as db:
             await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": "cfg", "runtime_template_id": "rt-b",
+                "agent_config_template_id": config_id, "runtime_template_id": "rt-b",
                 "agent_name": "Wrong runtime",
             }])
 
@@ -203,7 +205,7 @@ async def test_agent_catalog_requires_configured_agent_template():
 
         async with engine.begin() as db:
             await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": "cfg", "runtime_template_id": "rt-a",
+                "agent_config_template_id": config_id, "runtime_template_id": runtime_id,
                 "agent_name": "Configured",
             }])
 
@@ -212,8 +214,9 @@ async def test_agent_catalog_requires_configured_agent_template():
             assert matched == 1
             assert contexts == [{
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
-                "jiuwenclaw_id": "X", "runtime_template_id": "rt-a",
-                "agent_template_id": "cfg", "agent_name": "Configured",
+                "jiuwenclaw_id": "X", "runtime_template_id": runtime_id,
+                "agent_template_id": config_id, "agent_name": "Configured",
+                "agent_id": "0000000000000000000007n42DGM5Tflk9n8mt7FhcA",
                 "allow_local_skill_upload": False,
                 "group_name": "Organization A", "jiuwenclaw_name": "Cluster X",
             }]
