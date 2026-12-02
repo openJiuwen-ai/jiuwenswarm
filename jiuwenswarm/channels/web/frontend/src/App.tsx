@@ -57,6 +57,7 @@ import {
   mergePersistedGoalCompletionMessages,
   stampGoalObjectiveMessages,
   useCronJobSync,
+  useNotificationSync,
 } from './hooks';
 import { webRequest } from './services/webClient';
 import { OPEN_SESSION_EVENT, type OpenSessionDetail } from './features/longHorizon/sessionNav';
@@ -82,6 +83,7 @@ import {
   useCronStore,
   useSubagentStore,
 } from './stores';
+import { useNotificationStore } from './stores/notificationStore';
 import { chatRoutePath } from './multi-session/routing/route';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
@@ -403,6 +405,10 @@ function AppContent() {
   const enterpriseMode = isEnterprise();
   const cronJobPullSyncEnabled = enterpriseMode && getWebTransport() === 'http';
   useCronJobSync(cronJobPullSyncEnabled);
+  // 通知铃铛：与业务形态解耦的通用能力——两种传输都轮询（WS 模式下
+  // notification.* 方法经 WebChannel 派发同样可达）；旧网关由 store 的
+  // 404/METHOD_NOT_FOUND 降级隐藏铃铛。
+  useNotificationSync(true);
   const enterpriseBlockedNav = useMemo(
     () => new Set<MainNavKey>(enterpriseMode ? ENTERPRISE_HIDDEN_NAV_ITEMS : (['approvals'] as const)),
     [enterpriseMode],
@@ -2707,7 +2713,7 @@ function AppContent() {
     targetSessionId: string,
     title?: string,
     kickQuery?: string,
-    extra?: { taskId?: string; stageId?: string },
+    extra?: { taskId?: string; stageId?: string; plainTitle?: boolean; cronJobId?: string },
   ) => {
     const existing = useChatStore.getState().getRuntime(targetSessionId);
     const hasChat = (existing?.messages ?? []).some(
@@ -2715,6 +2721,16 @@ function AppContent() {
     );
     const sessionTitle = (() => {
       const raw = (title || '').trim();
+      // 通用跳转（通知铃铛等）：标题原样；长程入口维持既有前缀风格。
+      if (extra?.plainTitle) {
+        if (raw) return raw;
+        // 跳转方未带标题（如会话轮通知）时，用会话在本地列表里的既有标题，
+        // 避免空标题占位行把侧栏里的真实标题顶成"未命名对话"。
+        const known = useSessionStore
+          .getState()
+          .sessions.find((item) => item.session_id === targetSessionId)?.title;
+        return String(known || '').trim();
+      }
       if (!raw) return '长程任务';
       return raw.startsWith('长程') ? raw : `长程·${raw}`;
     })();
@@ -2734,7 +2750,11 @@ function AppContent() {
     // Sidebar reads workspaceStore.projectSessions — upsert immediately so the
     // 长程 session appears without waiting for history / LLM / list refresh.
     upsertSessionMetadata(placeholderSession, { setCurrent: true });
-    useWorkspaceStore.getState().upsertSession(placeholderSession, { isNew: true });
+    // 定时任务会话的侧栏行在 cron 会话组（cronStore 数据），不进普通会话列表：
+    // 占位会话塞进 workspaceStore 会在会话区多出一条普通样式的行。
+    if (!extra?.cronJobId) {
+      useWorkspaceStore.getState().upsertSession(placeholderSession, { isNew: true });
+    }
 
     // 空执行会话不要走 history.restore：空结果会把「现在做」开场冲成空白页。
     if (kickQuery && !hasChat) {
@@ -2764,6 +2784,8 @@ function AppContent() {
         {
           taskId: detail.taskId,
           stageId: detail.stageId,
+          plainTitle: detail.plainTitle,
+          cronJobId: detail.cronJobId,
         },
       );
     };
@@ -2797,6 +2819,8 @@ function AppContent() {
     await Promise.all(loadedProjectIds.map((projectId) => workspaceState.loadProjectSessions(projectId)));
 
     await refreshCronListsAfterDelete(deletedSessionIds);
+    // 会话已删：重拉一次通知（服务端删除联动已清其通知，不等下一拍轮询）。
+    void useNotificationStore.getState().poll();
   }, [routeSessionId]);
 
   const handleDeleteConversation = useCallback(async () => {
@@ -2825,6 +2849,8 @@ function AppContent() {
           ? (deletedSession.project_id?.trim() || 'default')
           : undefined,
       );
+      // 会话已删：重拉一次通知（服务端删除联动已清其通知，不等下一拍轮询）。
+      void useNotificationStore.getState().poll();
       if (deletingCurrent) {
         enterNewConversation();
       }

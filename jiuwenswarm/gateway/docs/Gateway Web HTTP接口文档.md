@@ -1530,9 +1530,24 @@ curl -sS -X POST "http://127.0.0.1:19002/api/v1/chat/web_a1b2c3d4e5f6/actions/us
 | `POST`   | `/cron/jobs/{id}/actions/toggle`       | `cron.job.toggle`           | 启停；body `{ "enabled": bool }`    |
 | `POST`   | `/cron/jobs/{id}/actions/preview`      | `cron.job.preview`          | 预览未来若干次运行；返回 `data.next[]`       |
 | `POST`   | `/cron/jobs/{id}/actions/run-now`      | `cron.job.run_now`          | 立即执行一次；可复用待审批会话                  |
+| `GET`    | `/cron/jobs/{id}/runs`                | `cron.job.runs`             | 运行历史分页；`?page=&page_size=`，返回 `data.runs[]/total/truncated`（截断标记，计数仅统计最近 1000 条） |
 | `GET`    | `/projects/{project_id}/cron-sessions` | `project.get_cron_sessions` | 某项目下的 cron 执行会话列表                |
 | `GET`    | `/sessions/{session_id}/live`          | （非 RPC；见 §2.5 / §6.6）       | **新增** 订阅 `cron_*` 执行中 Live SSE |
 
+
+### 6.3 通知 REST 接口清单（Notification）
+
+下表由 `mapped.py` 的 `_NOTIFICATION_ROUTES` 定义。通知归当前用户（`X-User-Id`），仅 owner 可见；旧网关无此接口时返回 404，前端自动隐藏铃铛。
+
+| HTTP 方法 | 路径                        | RPC `method`           | 说明                                              |
+| -------- | ------------------------- | ---------------------- | ------------------------------------------------ |
+| `GET`    | `/notifications`          | `notification.list`    | 读当前用户通知；query `since`（ISO，补齐关页期间事件）/ `unread_only` / `limit`；返回 `data.items[]/unread_count` |
+| `POST`   | `/notifications/read`     | `notification.read`    | 标记已读；body `{ "ids": ["nid",…] }` 或 `{ "all": true }`；返回 `data.marked` |
+| `POST`   | `/notifications/delete`   | `notification.delete`  | 删除通知；body `{ "ids": ["nid",…] }` 或 `{ "all": true }`（一键清空）；返回 `data.deleted` |
+
+**错误码**：`user_id is required`（`BAD_REQUEST`，无归属身份）；`ids or all is required`（`BAD_REQUEST`）。
+
+**保留**：`NOTIFICATION_RETENTION_DAYS` 默认 7 天（环境变量可配），到期自动清理。
 
 **租户头**：cron 接口同样走 §1.2 的 `X-User-Id` / `X-Group-Id` / `X-Bot-Id`。企业 cron 启用后，**list / create / update 等写读路径**均要求三者齐全，缺失返回 `400`（`enterprise cron list requires group_id, bot_id and user_id` 或 `enterprise cron requires group_id, bot_id and user_id`）。企业版 Gateway 默认信任并透传这三个租户头。
 
