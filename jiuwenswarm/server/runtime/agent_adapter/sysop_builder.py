@@ -162,12 +162,6 @@ def _resolve_workspace_dir() -> Path | None:
             workspace,
         )
         return None
-    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-    # Personal/dev: AS may be root while jiuwenbox stays app/1000 (!11058).
-    # Enterprise also injects process policy; chown remains a cheap no-op when
-    # already aligned or when not running as root.
-    ensure_sandbox_writable(workspace)
     return workspace
 
 
@@ -852,9 +846,6 @@ def build_filesystem_policy(
                 exc,
             )
             continue
-        from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-        ensure_sandbox_writable(intent_path)
         _mount_rw_dir(intent_path)
 
     if effective_startup_mode == "internal":
