@@ -22,6 +22,7 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/workspace/workspaceApi.ts
   - jiuwenswarm/channels/web/frontend/tests/appMarketPanel.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/updatePanel.test.mjs
+  - jiuwenswarm/channels/web/frontend/tests/workspaceStore.test.mjs
 designs: []
 design_note: 前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。
 ---
@@ -49,11 +50,12 @@ design_note: 前端展示层单位进位缺陷的收尾补丁，沿用既有 B_2
 - 保留各处既有单位表与小数位数策略（0/1/2 位小数、`>=100` 取整等），只改进位判定；
 - 循环类实现把位数策略提取为局部函数，在判定与渲染之间复用，避免判定与显示口径分叉；
 - DesignerAssetsPanel 与 ChatPanel/InputArea 原实现到 MB 封顶，补 GB 档，边界值 `1073741823` 才能显示为 `1.0 GB`；
+- 阈值阶梯类实现统一用 `Number(x.toFixed(1)) < 1024` 判定是否留在当前单位，与循环类「按取整后数值判断进位」口径一致；
 - 不抽公共 util：7 处签名、单位表与位数策略各不相同，收敛会扩大回归面。
 
 ## 回归与验证
 
-- 新增边界用例：应用市场安装确认在 `source_size = 1048575` 时显示 `1.0 MB`；更新进度在 `downloaded_bytes = 1048575`、`total_bytes = 10485759` 时显示 `1.0 MB / 10.0 MB`；
+- 新增边界用例：应用市场安装确认在 `source_size = 1048575` 时显示 `1.0 MB`；更新进度在 `downloaded_bytes = 1048575`、`total_bytes = 10485759` 时显示 `1.0 MB / 10.0 MB`；`workspaceApi.formatBytes` 直接断言 `1048575 → 1.00 MB`、`1023 * 1024 + 512 → 1.00 MB`、`1073741823 → 1.00 GB`；
 - `npm run test:app-market`、`test:update-panel`、`test:workspace-store`、`test:external-cli-install-state`、`test:designer-materials`、`test:chat-attachment-transport`、`test:approval-reason-display`、`test:group-chat` 全部通过；
 - `npx tsc --noEmit -p tsconfig.json` 无错误；
 - 正常值（512 B、2048 B、5 MiB 等）输出与修改前一致，位数策略未变。
