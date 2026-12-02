@@ -192,21 +192,6 @@ test('a genuinely completed empty run still displays completion', async () => {
   assert.equal(card.failureIconHint, undefined);
 });
 
-test('capacity results remain visible for unchanged collection and do not overwrite collection status', async () => {
-  const result = {
-    no_new_content: true,
-    capacity_maintenance: { status: 'succeeded', removed_count: 3 },
-  };
-  const card = await renderStatus({ runState: 'succeeded', result });
-  assert.equal(card.card, 'personalContext.services.stateCompleted');
-  assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:3');
-  for (const status of ['failed', 'over_limit']) {
-    const incomplete = await renderStatus({ runState: 'succeeded', result: { capacity_maintenance: { status } } });
-    assert.equal(incomplete.card, 'personalContext.services.stateCompleted');
-    assert.equal(incomplete.result, 'personalContext.services.capacityIncomplete');
-  }
-});
-
 test('a partial run reports completed and failed item counts', async () => {
   const item_errors = Array.from({ length: 7 }, (_, index) => ({
     item_ref: `file-${index}.md`, code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z',
@@ -276,6 +261,7 @@ test('successful and partially successful runs append their token usage to the e
   };
   const usage = { total_tokens: 12_430, has_estimate: false, incomplete: false };
   for (const runState of ['succeeded', 'partial_succeeded']) {
+    result.capacity_maintenance.status = runState === 'succeeded' ? 'failed' : 'over_limit';
     const completed_items = runState === 'partial_succeeded' ? 19 : 20;
     const failed_items = 20 - completed_items;
     const card = await renderStatus({ runState, result,
@@ -319,7 +305,8 @@ test('unchanged successful runs hide token amounts and unavailable messages', as
   ]) {
     const result = { created_node_count: 0, updated_node_count: 0, no_new_content: true, token_usage: usage, capacity_maintenance };
     const card = await renderStatus({ runState: 'succeeded', result, currentRun });
-    assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:2');
+    assert.equal(card.card, 'personalContext.services.stateCompleted');
+    assert.equal(card.result, 'personalContext.services.noNewContent');
   }
 });
 
