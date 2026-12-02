@@ -229,6 +229,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
   const [feedOnlySelected, setFeedOnlySelected] = useState(false);
 
   const dialogRef = useRef<HTMLElement | null>(null);
+  const backdropMouseDownRef = useRef(false);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const playheadRef = useRef(clock.playheadMs);
@@ -570,7 +571,11 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
       aria-modal="true"
       aria-label={t('trajectory.replay.title')}
       onMouseDown={event => {
-        if (event.target === event.currentTarget) onClose();
+        backdropMouseDownRef.current = event.target === event.currentTarget;
+      }}
+      onClick={event => {
+        if (backdropMouseDownRef.current && event.target === event.currentTarget) onClose();
+        backdropMouseDownRef.current = false;
       }}
     >
       <section ref={dialogRef} tabIndex={-1} className={css.window} data-testid="trajectory-replay-stage">
@@ -766,8 +771,8 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                             }}
                           >
                             <span className={css.edgeThreadTime}>{formatClock(item.timeMs)}</span>
-                            <span className={css.edgeThreadDir}>
-                              {fromName} → {toName}
+                            <span className={css.edgeThreadDir} title={`${fromName} → ${toName}`}>
+                              {fromName} →
                             </span>
                             <span className={css.edgeThreadKindChip} data-kind={item.kind}>
                               {t(`trajectory.replay.interaction.${item.kind}`)}
@@ -912,9 +917,11 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                         : null;
                       const primaryInput = stepInput ?? inspectedIO.latestInput;
                       const primaryOutput = inspectedIO.latestOutput;
+                      const fallbackOutput = primaryOutput === null ? inspectedIO.lastSettledOutput : null;
+                      const shownOutput = primaryOutput ?? fallbackOutput;
                       const thinkingText = inspectedIO.latestStep?.thinking;
                       const isPending = inspectedIO.latestStep?.pending === true && primaryOutput === null;
-                      const hasAnything = primaryInput !== null || primaryOutput !== null || thinkingText !== undefined || isPending;
+                      const hasAnything = primaryInput !== null || shownOutput !== null || thinkingText !== undefined || isPending;
 
                       return (
                         <div className={css.ioPanel} data-testid="trajectory-replay-io-panel">
@@ -939,24 +946,28 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                                 </div>
                               ) : null}
 
-                              {primaryOutput !== null && primaryOutput.output !== undefined ? (
+                              {isPending ? (
+                                <div className={css.ioBlock} data-kind="pending">
+                                  <span className={css.ioPendingText}>{t('trajectory.replay.ioPending')}</span>
+                                </div>
+                              ) : null}
+
+                              {shownOutput !== null && shownOutput.output !== undefined ? (
                                 <div className={css.ioBlock} data-kind="output">
                                   <div className={css.ioBlockHead}>
                                     <span className={css.ioBlockTag}>
                                       <ArrowUpRight size={11} strokeWidth={1.9} aria-hidden="true" />
                                       <span>
-                                        {primaryOutput.kind === 'tool' && primaryOutput.toolName !== undefined
-                                          ? t('trajectory.replay.ioToolOutput', { tool: primaryOutput.toolName })
-                                          : t('trajectory.replay.ioOutput')}
+                                        {shownOutput.kind === 'tool' && shownOutput.toolName !== undefined
+                                          ? t('trajectory.replay.ioToolOutput', { tool: shownOutput.toolName })
+                                          : fallbackOutput !== null
+                                            ? t('trajectory.replay.ioLastOutput')
+                                            : t('trajectory.replay.ioOutput')}
                                       </span>
                                     </span>
-                                    <span className={css.ioBlockTime}>{formatClock(primaryOutput.timeMs)}</span>
+                                    <span className={css.ioBlockTime}>{formatClock(shownOutput.timeMs)}</span>
                                   </div>
-                                  <pre className={css.ioPre}>{primaryOutput.output}</pre>
-                                </div>
-                              ) : isPending ? (
-                                <div className={css.ioBlock} data-kind="pending">
-                                  <span className={css.ioPendingText}>{t('trajectory.replay.ioPending')}</span>
+                                  <pre className={css.ioPre}>{shownOutput.output}</pre>
                                 </div>
                               ) : null}
 

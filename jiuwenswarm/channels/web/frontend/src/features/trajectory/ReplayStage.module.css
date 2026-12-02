@@ -269,20 +269,21 @@
   display: flex;
   flex: none;
   align-items: stretch;
-  gap: 12px;
-  margin: 0 -20px 16px;
+  gap: 0;
+  margin: 0 -20px 12px;
   border-bottom: 1px solid var(--color-border-default);
-  padding: 12px 20px 10px;
+  padding: 10px 21px 8px 21px;
   background: var(--color-surface-card);
 }
 
 .rulerLead {
   display: flex;
-  width: 280px;
+  width: 270px;
   flex: none;
   align-items: baseline;
   justify-content: space-between;
-  padding-right: 4px;
+  padding-right: 12px;
+  box-sizing: border-box;
 }
 
 .rulerLeadTitle {
@@ -298,7 +299,7 @@
 
 .rulerTrack {
   position: relative;
-  height: 32px;
+  height: 42px;
   min-width: 0;
   flex: 1;
   cursor: ew-resize;
@@ -308,9 +309,9 @@
 
 .sparklineSvg {
   position: absolute;
-  inset: 4px 0 0;
+  inset: 16px 0 0;
   width: 100%;
-  height: 28px;
+  height: 26px;
   color: var(--color-action-primary);
   pointer-events: none;
 }
@@ -319,16 +320,16 @@
   fill: none;
   stroke: var(--color-action-primary);
   stroke-width: 1.5;
-  opacity: 0.55;
+  opacity: 0.6;
 }
 
 .rulerTick {
   position: absolute;
-  top: 0;
+  top: 1px;
   color: var(--color-text-meta);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  line-height: 12px;
+  line-height: 13px;
   transform: translateX(-50%);
   pointer-events: none;
 }
@@ -339,6 +340,10 @@
 
 .rulerTick[data-edge='end'] {
   transform: translateX(-100%);
+}
+
+.rulerTick[data-occluded='true'] {
+  opacity: 0;
 }
 
 .milestonePin {
@@ -387,9 +392,9 @@
 
 .rulerPlayhead {
   position: absolute;
-  top: 0;
-  bottom: -10px;
-  z-index: 5;
+  top: 14px;
+  bottom: -6px;
+  z-index: 6;
   width: 2px;
   background: var(--color-action-primary);
   pointer-events: none;
@@ -398,19 +403,30 @@
 
 .playheadBadge {
   position: absolute;
-  top: -10px;
+  top: -17px;
   left: 50%;
+  border: 2px solid var(--color-surface-card);
   border-radius: 999px;
-  padding: 1px 7px;
+  padding: 0 7px;
   background: var(--color-action-primary);
   color: var(--color-action-primary-text);
-  font-size: 11px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 16px;
   transform: translateX(-50%);
   white-space: nowrap;
   box-shadow: var(--effect-shadow-sm);
+}
+
+.rulerPlayhead[data-edge='start'] .playheadBadge {
+  left: 0;
+  transform: translateX(0);
+}
+
+.rulerPlayhead[data-edge='end'] .playheadBadge {
+  left: 100%;
+  transform: translateX(-100%);
 }
 
 /* Scrollable Lanes Stack */
@@ -743,15 +759,15 @@
   pointer-events: none;
 }
 
-/* Modern Rounded Activity Capsules */
+/* Modern Rounded Activity Capsules (lifted slightly so bottom sub-track hosts interaction markers cleanly) */
 .activityPill {
   position: absolute;
-  top: 50%;
+  top: 38%;
   display: inline-flex;
-  height: 30px;
+  height: 28px;
   align-items: center;
   border: 1px solid var(--color-border-accent);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--color-tag-info-surface);
   color: var(--color-tag-info-text);
   overflow: hidden;
@@ -954,6 +970,7 @@
   border-left: 1px solid var(--color-border-default);
   background: var(--color-surface-card);
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .inspectorSection {
@@ -1361,13 +1378,20 @@
 }
 
 .legendChip[data-tone='idle'] i {
-  border: 1px dashed var(--color-border-strong);
-  background: transparent;
+  width: 11px;
+  border: 1.5px dashed var(--color-text-meta);
+  background: var(--color-surface-muted);
 }
 
 .shortcutHint {
   color: var(--color-text-meta);
   font-size: 11px;
+}
+
+@media (max-width: 1320px) {
+  .shortcutHint {
+    display: none;
+  }
 }
 
 .srSlider {
@@ -1450,16 +1474,16 @@
 
 .preSpawnRail {
   position: absolute;
-  top: 18px;
-  bottom: 18px;
+  top: 10px;
+  bottom: 22px;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
-  border: 1px dashed var(--color-border-default);
+  border-radius: 7px;
+  border: 1px dashed var(--color-border-strong);
   background: var(--color-surface-page);
-  opacity: 0.72;
+  opacity: 0.78;
   pointer-events: none;
   overflow: hidden;
 }
@@ -1475,6 +1499,61 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.preSpawnLabelCompact {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-surface-card);
+  color: var(--color-text-meta);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.swimlaneLegendBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 6px 4px 0;
+  color: var(--color-text-meta);
+  font-size: 11px;
+}
+
+.swimlaneLegendChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swimlaneLegendChip i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--color-action-primary);
+  transform: rotate(45deg);
+}
+
+.swimlaneLegendChip[data-kind='broadcast'] i {
+  border-radius: 50%;
+  background: var(--color-tag-team-text);
+  transform: none;
+}
+
+.swimlaneLegendChip[data-kind='handoff'] i {
+  background: var(--color-feedback-warning);
+}
+
+.swimlaneLegendChip[data-kind='review_pass'] i {
+  background: var(--color-feedback-success);
+}
+
+.swimlaneLegendChip[data-kind='review_reject'] i {
+  background: var(--color-feedback-danger);
 }
 
 /* Editorial Inspector: Agent Insight Bento Card */
@@ -1687,6 +1766,7 @@
   border-radius: 8px;
   padding: 7px 9px;
   background: var(--color-surface-card);
+  overflow: hidden;
 }
 
 .ioBlock[data-kind='input'] {
@@ -1784,14 +1864,14 @@
   display: flex;
   min-height: 0;
   flex: 1 1 0;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   overflow: auto;
-  padding: 28px 36px;
+  padding: 24px 36px;
 }
 
 .graphViewport[data-has-switch='true'] {
-  padding-top: 52px;
+  padding-top: 48px;
 }
 
 .graphDotGrid {
@@ -1819,7 +1899,7 @@
 }
 
 .graphBoard[data-hub-gutter='true'] {
-  padding-right: 156px;
+  padding-right: 176px;
 }
 
 .graphEdgeLayer {
@@ -1996,6 +2076,15 @@
   box-shadow: var(--effect-focus-ring);
 }
 
+.graphCard[data-dimmed='true'] {
+  opacity: 0.42;
+  box-shadow: none;
+}
+
+.graphCard[data-dimmed='true']:hover {
+  opacity: 0.78;
+}
+
 .graphLeaderCard {
   padding: 15px 16px 14px 19px;
   border-radius: 16px;
@@ -2139,10 +2228,10 @@
   opacity: 0.55;
 }
 
-/* Personal 6px micro-timeline inside every Graph Bento Card */
+/* Personal 5px micro-timeline inside every Graph Bento Card */
 .graphMiniRail {
   position: relative;
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
   background: var(--color-surface-muted);
   cursor: pointer;
@@ -2155,7 +2244,7 @@
   bottom: 0;
   border-radius: 999px;
   background: var(--color-action-primary);
-  opacity: 0.82;
+  opacity: 0.76;
 }
 
 .graphMiniPill[data-tone='tool'] {
@@ -2171,7 +2260,7 @@
 }
 
 .graphMiniPill[data-future='true'] {
-  opacity: 0.22;
+  opacity: 0.18;
 }
 
 .graphMiniCursor {
@@ -2180,19 +2269,81 @@
   bottom: 0;
   z-index: 2;
   width: 2px;
-  background: var(--color-text-strong);
+  background: var(--color-action-primary);
   transform: translateX(-1px);
   pointer-events: none;
 }
 
 .graphDetailStrip {
   border-top: 1px solid var(--color-border-default);
-  padding-top: 8px;
+  padding-top: 6px;
+}
+
+.graphDetailStrip .laneDetailText {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 /* Synchronized Bottom Scrubber Dock for Graph View */
 .graphTheater .hoverPreviewDock {
   bottom: 72px;
+}
+
+/* Compact Semantic Edge Legend Dock (top-left of dot-grid canvas, symmetric to topology switcher) */
+.edgeLegendDock {
+  position: absolute;
+  top: 14px;
+  left: 18px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 9px;
+  padding: 5px 11px;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: var(--effect-shadow-sm);
+  pointer-events: none;
+}
+
+.edgeLegendChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.edgeLegendChip i {
+  display: inline-block;
+  width: 12px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--color-action-primary);
+}
+
+.edgeLegendChip[data-kind='broadcast'] i {
+  background: var(--color-tag-team-text);
+}
+
+.edgeLegendChip[data-kind='handoff'] i {
+  background: var(--color-feedback-warning);
+}
+
+.edgeLegendChip[data-kind='review_pass'] i {
+  background: var(--color-feedback-success);
+}
+
+.edgeLegendChip[data-kind='review_reject'] i {
+  height: 0;
+  border-top: 2px dashed var(--color-feedback-danger);
+  background: transparent;
 }
 
 /* Floating Topology Layout Switcher (Orchestrator Hub vs Peer Mesh) */
@@ -2256,7 +2407,7 @@
   position: relative;
   z-index: 2;
   width: 100%;
-  max-width: 340px;
+  max-width: 272px;
 }
 
 .graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='0'] {
@@ -2275,7 +2426,7 @@
 }
 
 .graphMeshBoard[data-mesh-count='4'] {
-  gap: 44px 52px;
+  gap: 50px 76px;
 }
 
 .graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='0'] {
@@ -2344,8 +2495,12 @@
   color: var(--color-action-primary);
 }
 
-.interactionArrowMarker[data-kind='handoff'] {
+.interactionArrowMarker[data-kind='broadcast'] {
   color: var(--color-tag-team-text);
+}
+
+.interactionArrowMarker[data-kind='handoff'] {
+  color: var(--color-feedback-warning);
 }
 
 .interactionArrowMarker[data-kind='review_pass'] {
@@ -2356,13 +2511,17 @@
   color: var(--color-feedback-danger);
 }
 
-/* Directed Peer-to-Peer Interaction Arcs (Messages, Handoffs, Review Pass/Reject) */
+/* Directed Peer-to-Peer Interaction Arcs (Messages, Broadcasts, Handoffs, Review Pass/Reject) */
 .interactionEdgeGroup {
   color: var(--color-action-primary);
 }
 
-.interactionEdgeGroup[data-kind='handoff'] {
+.interactionEdgeGroup[data-kind='broadcast'] {
   color: var(--color-tag-team-text);
+}
+
+.interactionEdgeGroup[data-kind='handoff'] {
+  color: var(--color-feedback-warning);
 }
 
 .interactionEdgeGroup[data-kind='review_pass'] {
@@ -2416,36 +2575,44 @@
   box-shadow: var(--effect-shadow-md);
 }
 
-/* Clickable outgoing peer-interaction markers along each swimlane track */
+/* Clickable outgoing peer-interaction markers along dedicated bottom sub-rail of each swimlane */
 .swimlaneInteractionPin {
   position: absolute;
-  bottom: 2px;
+  bottom: 5px;
   z-index: 4;
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
   padding: 0;
   border: 1.5px solid var(--color-surface-card);
   border-radius: 2px;
   background: var(--color-action-primary);
+  box-shadow: var(--effect-shadow-sm);
   transform: translateX(-50%) rotate(45deg);
   cursor: pointer;
   transition: transform 120ms ease, opacity 120ms ease;
 }
 
 .swimlaneInteractionPin:hover {
-  transform: translateX(-50%) rotate(45deg) scale(1.35);
+  z-index: 6;
+  transform: translateX(-50%) rotate(45deg) scale(1.4);
 }
 
 .swimlaneInteractionPin[data-past='false'] {
-  opacity: 0.32;
+  opacity: 0.34;
 }
 
 .swimlaneInteractionPin[data-kind='broadcast'] {
   border-radius: 50%;
+  background: var(--color-tag-team-text);
+  transform: translateX(-50%);
+}
+
+.swimlaneInteractionPin[data-kind='broadcast']:hover {
+  transform: translateX(-50%) scale(1.35);
 }
 
 .swimlaneInteractionPin[data-kind='handoff'] {
-  background: var(--color-tag-team-text);
+  background: var(--color-feedback-warning);
 }
 
 .swimlaneInteractionPin[data-kind='review_pass'] {
@@ -2564,9 +2731,14 @@
   font-weight: 600;
 }
 
-.edgeThreadKindChip[data-kind='handoff'] {
+.edgeThreadKindChip[data-kind='broadcast'] {
   background: var(--color-tag-team-surface);
   color: var(--color-tag-team-text);
+}
+
+.edgeThreadKindChip[data-kind='handoff'] {
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
 }
 
 .edgeThreadKindChip[data-kind='review_pass'] {
@@ -2656,13 +2828,22 @@
   font-weight: 600;
 }
 
-.interactionPill[data-kind='handoff'] {
-  border-color: var(--color-border-strong);
+.interactionPill[data-kind='broadcast'] {
+  border-color: var(--color-tag-team-text);
   color: var(--color-tag-team-text);
 }
 
-.interactionPill[data-kind='handoff'][data-active='true'] {
+.interactionPill[data-kind='broadcast'][data-active='true'] {
   background: var(--color-tag-team-surface);
+}
+
+.interactionPill[data-kind='handoff'] {
+  border-color: var(--color-border-warning);
+  color: var(--color-feedback-warning);
+}
+
+.interactionPill[data-kind='handoff'][data-active='true'] {
+  background: var(--color-feedback-warning-subtle);
 }
 
 .interactionPill[data-kind='review_pass'] {
@@ -2721,12 +2902,651 @@
 
 .graphScrubberTrack {
   position: relative;
-  height: 34px;
+  height: 42px;
   min-width: 0;
   flex: 1;
   cursor: ew-resize;
   touch-action: none;
   user-select: none;
+}
+
+/* Compact vertical density for 720p / short laptop viewports so 4-node Mesh fits cleanly without clipping */
+@media (max-height: 820px) {
+  .overlay {
+    padding: 10px;
+  }
+
+  .header {
+    padding: 9px 16px;
+    gap: 8px 16px;
+  }
+
+  .headerLeft {
+    gap: 3px;
+  }
+
+  .graphViewport {
+    padding: 14px 24px;
+  }
+
+  .graphViewport[data-has-switch='true'] {
+    padding-top: 42px;
+  }
+
+  .edgeLegendDock,
+  .topologySwitchDock {
+    top: 8px;
+  }
+
+  .graphMeshBoard,
+  .graphMeshBoard[data-mesh-count='4'],
+  .graphMeshBoard[data-mesh-count='5'] {
+    gap: 20px 74px;
+    grid-template-columns: repeat(3, minmax(200px, 230px));
+    justify-content: center;
+  }
+
+  .graphMeshCard {
+    max-width: 230px;
+  }
+
+  .interactionPill {
+    padding: 1px 7px;
+    font-size: 10.5px;
+  }
+
+  .graphCard {
+    gap: 5px;
+    border-radius: 12px;
+    padding: 8px 12px 8px 14px;
+  }
+
+  .graphActivityStrip {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+
+  .graphMetaRow {
+    font-size: 11px;
+  }
+
+  .graphScrubberDock {
+    padding: 8px 20px 6px;
+  }
+
+  .footer {
+    padding: 8px 16px;
+  }
+}
+
+/* ============================================================================
+   React Flow (@xyflow/react) Infinite Graph Theater Overrides
+   ============================================================================ */
+
+.rfCanvasHost {
+  position: relative;
+  min-height: 0;
+  flex: 1 1 0;
+  width: 100%;
+  background: var(--color-surface-page);
+}
+
+.rfDefsSvg {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rfAgentCard {
+  width: 280px;
+  cursor: grab;
+  user-select: none;
+}
+
+.rfAgentCard:active {
+  cursor: grabbing;
+}
+
+.rfHiddenHandle {
+  width: 6px;
+  height: 6px;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rfEdgePill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: all;
+}
+
+.rfEdgePill:hover {
+  box-shadow: var(--effect-shadow-md);
+}
+
+.rfBackground {
+  color: var(--color-border-strong);
+}
+
+.rfControls {
+  border: 1px solid var(--color-border-default);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--color-surface-card);
+  box-shadow: var(--effect-shadow-sm);
+}
+
+.rfControls :global(.react-flow__controls-button) {
+  border-bottom: 1px solid var(--color-border-default);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+}
+
+.rfControls :global(.react-flow__controls-button:hover) {
+  background: var(--color-surface-hover);
+  color: var(--color-text-strong);
+}
+
+.rfMiniMap {
+  width: 148px;
+  height: 92px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--color-surface-card);
+  box-shadow: var(--effect-shadow-sm);
+}
+
+/* ============================================================================
+   Perfetto / Langfuse Layered Sub-Track Swimlane Theater & Global Minimap
+   ============================================================================ */
+
+.minimapDock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1px solid var(--color-border-default);
+  padding: 8px 20px 10px;
+  background: var(--color-surface-card);
+}
+
+.minimapToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.minimapPresets {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.minimapPresetBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 7px;
+  padding: 3px 9px;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.minimapPresetBtn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-strong);
+}
+
+.minimapPresetBtn[data-active='true'] {
+  border-color: var(--color-border-accent);
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-weight: 600;
+}
+
+.minimapZoomControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.minimapWindowRange {
+  color: var(--color-text-meta);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimapIconBtn {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.minimapIconBtn:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text-strong);
+}
+
+.minimapIconBtn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.minimapZoomBadge {
+  min-width: 34px;
+  color: var(--color-text-strong);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: center;
+}
+
+.minimapTrack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 28px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 7px;
+  padding: 4px 0;
+  background: var(--color-surface-page);
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.minimapRow {
+  position: relative;
+  height: 4px;
+  width: 100%;
+}
+
+.minimapBar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: var(--color-action-primary);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.minimapBar[data-tone='tool'] {
+  background: var(--color-feedback-warning);
+  opacity: 0.8;
+}
+
+.minimapBar[data-tone='error'] {
+  background: var(--color-feedback-danger);
+  opacity: 0.9;
+}
+
+.minimapBrush {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  border: 1.5px solid var(--color-action-primary);
+  border-radius: 5px;
+  background: var(--color-feedback-info-subtle);
+  cursor: grab;
+}
+
+.minimapBrush:active {
+  cursor: grabbing;
+}
+
+.minimapBrushHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.minimapBrushHandle[data-side='left'] {
+  left: -3px;
+}
+
+.minimapBrushHandle[data-side='right'] {
+  right: -3px;
+}
+
+.minimapPlayhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  width: 2px;
+  background: var(--color-action-primary);
+  transform: translateX(-1px);
+  pointer-events: none;
+}
+
+/* Layered 3-Sub-Track Lane Cards (3-column grid: 204px identity + 66px sub-track axis = 270px aligned with .rulerLead) */
+.traceLaneCard {
+  overflow: hidden;
+}
+
+.traceLaneGrid {
+  display: grid;
+  grid-template-columns: 204px 66px minmax(0, 1fr);
+}
+
+.traceLaneIdentityBtn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-right: 1px solid var(--color-border-default);
+  padding: 8px 9px 8px 12px;
+  background: var(--color-surface-card);
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.traceLaneIdentityBtn:hover {
+  background: var(--color-surface-page);
+}
+
+.traceSubtrackLabels {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--color-border-default);
+  padding: 4px 6px 4px 8px;
+  background: var(--color-surface-page);
+}
+
+.traceSubtrackLabel {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  color: var(--color-text-meta);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.traceSubtrackLabel i {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--color-action-primary);
+}
+
+.traceSubtrackLabel[data-tone='tool'] i {
+  background: var(--color-feedback-warning);
+}
+
+.traceSubtrackLabel[data-tone='comm'] i {
+  border-radius: 50%;
+  background: var(--color-tag-team-text);
+}
+
+.traceLaneTracks {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 4px 0;
+  background: var(--color-surface-card);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.tracePreSpawnOverlay {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px dashed var(--color-border-strong);
+  background: var(--color-surface-page);
+  opacity: 0.86;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.traceRowThinking {
+  position: relative;
+  height: 26px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.traceBarThinking {
+  position: absolute;
+  top: 3px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 6px;
+  background: var(--color-action-primary);
+  color: var(--color-text-inverse);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity 140ms ease, filter 140ms ease;
+}
+
+.traceBarThinking:hover {
+  z-index: 4;
+  filter: brightness(1.08);
+}
+
+.traceBarThinking[data-tone='error'] {
+  background: var(--color-feedback-danger);
+}
+
+.traceBarThinking[data-temporal='future'] {
+  opacity: 0.24;
+}
+
+.traceBarThinking[data-temporal='past'] {
+  opacity: 0.84;
+}
+
+.traceBarThinking[data-current='true'] {
+  z-index: 3;
+  opacity: 1;
+  box-shadow: var(--effect-shadow-sm);
+}
+
+.traceBarProgress {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2.5px;
+  background: var(--color-text-inverse);
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.traceRowTools {
+  position: relative;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.traceBarTool {
+  position: absolute;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 5px;
+  background: var(--color-feedback-warning);
+  color: var(--color-text-inverse);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity 140ms ease, filter 140ms ease;
+}
+
+.traceBarTool:hover {
+  z-index: 4;
+  filter: brightness(1.08);
+}
+
+.traceBarTool[data-tone='error'] {
+  background: var(--color-feedback-danger);
+}
+
+.traceBarTool[data-temporal='future'] {
+  opacity: 0.24;
+}
+
+.traceBarTool[data-temporal='past'] {
+  opacity: 0.88;
+}
+
+.traceBarTool[data-current='true'] {
+  z-index: 3;
+  opacity: 1;
+  box-shadow: var(--effect-shadow-sm);
+}
+
+.traceBarText {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.traceRowComms {
+  position: relative;
+  height: 26px;
+}
+
+.traceRowComms .swimlaneInteractionPin {
+  top: 50%;
+  bottom: auto;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.traceRowComms .swimlaneInteractionPin:hover {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.35);
+}
+
+.traceRowComms .swimlaneInteractionPin[data-kind='broadcast'] {
+  transform: translate(-50%, -50%);
+}
+
+.traceRowComms .swimlaneInteractionPin[data-kind='broadcast']:hover {
+  transform: translate(-50%, -50%) scale(1.35);
+}
+
+.traceCommPill {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0 7px;
+  background: var(--color-action-primary);
+  color: var(--color-text-inverse);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  box-shadow: var(--effect-shadow-sm);
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+
+.traceCommPill:hover {
+  z-index: 6;
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.traceCommPill[data-edge='start'] {
+  transform: translate(0, -50%);
+}
+
+.traceCommPill[data-edge='start']:hover {
+  transform: translate(0, -50%) scale(1.06);
+}
+
+.traceCommPill[data-edge='end'] {
+  transform: translate(-100%, -50%);
+}
+
+.traceCommPill[data-edge='end']:hover {
+  transform: translate(-100%, -50%) scale(1.06);
+}
+
+.traceCommPill[data-past='false'] {
+  opacity: 0.34;
+}
+
+.traceCommPill[data-kind='broadcast'] {
+  background: var(--color-tag-team-text);
+}
+
+.traceCommPill[data-kind='handoff'] {
+  background: var(--color-feedback-warning);
+}
+
+.traceCommPill[data-kind='review_pass'] {
+  background: var(--color-feedback-success);
+}
+
+.traceCommPill[data-kind='review_reject'] {
+  background: var(--color-feedback-danger);
+}
+
+.traceBarThinking:focus-visible,
+.traceBarTool:focus-visible,
+.traceCommPill:focus-visible,
+.minimapPresetBtn:focus-visible,
+.minimapIconBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
 }
 
 @keyframes fadeIn {

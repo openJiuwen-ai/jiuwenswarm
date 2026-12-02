@@ -594,17 +594,21 @@ test('R1 regressions: totalMs includes late task completion, I/O never leaks or 
   assert.equal(replayDetailText(memberSnap, 'r-a2', false), null);
   assert.equal(replayDetailText(memberSnap, 'r-a2', true), 'Reply 2 body'.replace('Reply 2 body', 'Secret future reply'));
 
-  // 3. replayMemberIO does not pair Step 1 output onto pending bash tool at t=6000ms.
+  // 3. replayMemberIO does not pair Step 1 output onto pending bash tool at t=6000ms,
+  //    while still exposing lastSettledOutput (from t<=playheadMs, zero future leak) so output never flashes away.
   const memberLane = tl.lanes[1];
   const duringTool = replayMemberIO(memberSnap, memberLane, 6000);
   assert.equal(duringTool.latestStep?.toolName, 'bash');
   assert.equal(duringTool.latestStep?.pending, true);
   assert.equal(duringTool.latestOutput, null);
+  assert.equal(duringTool.lastSettledOutput?.output, 'Reply 1 body');
+  assert.ok(!JSON.stringify(duringTool).includes('Secret future reply'));
 
   // Explicit focus on unfinished step at its startMs also does not pull older output.
   const focusedPending = replayMemberIO(memberSnap, memberLane, 4500, 't-run');
   assert.equal(focusedPending.latestStep?.recordId, 't-run');
   assert.equal(focusedPending.latestOutput, null);
+  assert.equal(focusedPending.lastSettledOutput, null);
 
   // 4. summarizeReplayFrame does not report 'completed' mid-recording when playheadMs < totalMs.
   const midIdleFrame = deriveReplayFrame(tl, 9500);

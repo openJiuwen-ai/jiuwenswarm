@@ -1,21 +1,29 @@
 /**
- * Modern spotlight swimlane theater renderer for the Swarm Replay Stage.
+ * Perfetto / Langfuse style layered trace swimlane renderer for the Swarm Replay Stage.
  *
  * Implements `ReplayStageRendererProps`, consuming only read-only `ReplayTimeline` and
- * `ReplayFrame` projections. Features one-click collaboration-window focus zoom, subtle
- * pre-spawn dormant rails, and minimalist semantic icons styled with host `--color-*` tokens.
+ * `ReplayFrame` projections. Replaces single-line overlapping boxes with:
+ *  - Global overview Minimap with draggable viewport brush + zoom presets + wheel zoom/pan.
+ *  - Three clean non-overlapping semantic sub-tracks per agent:
+ *      1) Model thinking / inference solid bars
+ *      2) Greedy interval-packed tool-call sub-rows (parallel calls stack cleanly, zero overlap)
+ *      3) Peer communication / handoff / review markers (expanding to directional pills on zoom)
+ *
+ * Styled strictly with host `--color-*` / `--effect-*` semantic tokens (Chrome 107 baseline).
  */
 
 import {
   memo,
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
 } from 'react';
-import { Clock, Focus } from 'lucide-react';
+import { Focus, ZoomIn, ZoomOut } from 'lucide-react';
 import { replayDetailText } from './replayDetail';
 import { deriveReplayFrame, type ReplayFrame, type ReplayLaneFrame, type ReplayTaskFrame } from './replayFrame';
 import { skippableIdleGaps } from './replayClock';
@@ -75,6 +83,10 @@ const SWIMLANE_INTERACTION_PRIO: Record<ReplayInteractionKind, number> = {
 };
 
 const RULER_TICKS = 6;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 16;
+const TOOL_ROW_HEIGHT = 20;
+const TOOL_ROW_GAP = 3;
 
 function laneTone(lane: ReplayLaneFrame): 'error' | 'tool' | 'thinking' | 'completed' | 'idle' {
   if (lane.state === 'error') return 'error';
@@ -114,6 +126,63 @@ function activityTemporalState(activity: ReplayActivity, playheadMs: number, tot
   return playheadMs < end || (activity.endMs === null && playheadMs >= activity.startMs) ? 'active' : 'past';
 }
 
+function formatSpanDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
+  const sec = ms / 1000;
+  return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+}
+
+interface PackedToolItem {
+  activity: ReplayActivity;
+  leftPct: number;
+  widthPct: number;
+  row: number;
+}
+
+/**
+ * Greedy interval packer placing tool calls onto the lowest non-overlapping sub-row based on their
+ * exact visual footprint `(leftPct, leftPct + widthPct)` so neighboring bars never collide.
+ */
+function packToolBars(
+  activities: readonly ReplayActivity[],
+  winStart: number,
+  winEnd: number,
+  total: number,
+): { items: PackedToolItem[]; rowCount: number } {
+  const winSpan = Math.max(1, winEnd - winStart);
+  const MIN_WIDTH_PCT = 0.75;
+  const GAP_PCT = 0.35;
+  const raw: Array<{ activity: ReplayActivity; leftPct: number; widthPct: number }> = [];
+
+  for (const activity of activities) {
+    if (activity.kind !== 'tool') continue;
+    const rawEnd = activity.endMs === null ? total : activity.endMs;
+    if (rawEnd < winStart || activity.startMs > winEnd) continue;
+    const clippedStart = Math.max(winStart, activity.startMs);
+    const clippedEnd = Math.min(winEnd, rawEnd);
+    const rawLeft = ((clippedStart - winStart) / winSpan) * 100;
+    const realWidth = ((clippedEnd - clippedStart) / winSpan) * 100;
+    const widthPct = Math.max(MIN_WIDTH_PCT, realWidth);
+    const leftPct = Math.max(0, Math.min(rawLeft, 100 - widthPct));
+    raw.push({ activity, leftPct, widthPct });
+  }
+
+  raw.sort((a, b) => a.leftPct - b.leftPct || b.widthPct - a.widthPct);
+  const rowRightEnds: number[] = [];
+  const items: PackedToolItem[] = [];
+
+  for (const entry of raw) {
+    let row = 0;
+    while (row < rowRightEnds.length && entry.leftPct < (rowRightEnds[row] as number) + GAP_PCT) {
+      row += 1;
+    }
+    rowRightEnds[row] = entry.leftPct + entry.widthPct;
+    items.push({ ...entry, row });
+  }
+
+  return { items, rowCount: Math.max(1, rowRightEnds.length) };
+}
+
 export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
   timeline,
   frame,
@@ -131,64 +200,177 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
 }: ReplayStageRendererProps) {
   const sparkGradId = useId();
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
+  const minimapRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
-  const [hoverState, setHoverState] = useState<{ pct: number; ms: number } | null>(null);
-  const [focusCollab, setFocusCollab] = useState(false);
+  const brushDragRef = useRef<{
+    mode: 'move' | 'left' | 'right';
+    startClientX: number;
+    origStart: number;
+    origEnd: number;
+  } | null>(null);
 
-  const collabWindow = useMemo(() => computeCollaborationWindow(timeline), [timeline]);
-  const isFocused = focusCollab && collabWindow.isWorthFocusing;
-  const winStart = isFocused ? collabWindow.startMs : 0;
-  const winEnd = isFocused ? collabWindow.endMs : Math.max(1, timeline.totalMs);
-  const winSpan = Math.max(1, winEnd - winStart);
   const total = Math.max(1, timeline.totalMs);
+  const collabWindow = useMemo(() => computeCollaborationWindow(timeline), [timeline]);
+
+  // Active viewport window `[viewWindow.start, viewWindow.end]` in milliseconds (`null` = full `[0, total]`).
+  const [viewWindow, setViewWindow] = useState<{ start: number; end: number } | null>(null);
+  const [hoverState, setHoverState] = useState<{ pct: number; ms: number } | null>(null);
+
+  // Clamp viewport cleanly when timeline total changes (e.g. switching sessions or live updates).
+  useEffect(() => {
+    setViewWindow(prev => {
+      if (prev === null) return null;
+      const span = Math.max(total / MAX_ZOOM, Math.min(total, prev.end - prev.start));
+      if (span >= total * 0.995) return null;
+      const start = Math.max(0, Math.min(total - span, prev.start));
+      return { start, end: start + span };
+    });
+  }, [total]);
+
+  const winStart = viewWindow === null ? 0 : Math.max(0, Math.min(total, viewWindow.start));
+  const winEnd = viewWindow === null ? total : Math.max(winStart + 1, Math.min(total, viewWindow.end));
+  const winSpan = Math.max(1, winEnd - winStart);
+  const zoomFactor = total / winSpan;
+  const isCollabFocused =
+    collabWindow.isWorthFocusing &&
+    viewWindow !== null &&
+    Math.abs(winStart - collabWindow.startMs) < 500 &&
+    Math.abs(winEnd - collabWindow.endMs) < 500;
 
   const msToPct = useCallback(
     (ms: number) => Math.min(100, Math.max(0, ((ms - winStart) / winSpan) * 100)),
-    [winStart, winSpan],
-  );
-  const ratioToMs = useCallback(
-    (ratio: number) => winStart + ratio * winSpan,
-    [winStart, winSpan],
+    [winSpan, winStart],
   );
 
-  const playheadInWindow = frame.playheadMs >= winStart && frame.playheadMs <= winEnd;
   const progressPct = msToPct(frame.playheadMs);
+  const playheadInWindow = frame.playheadMs >= winStart && frame.playheadMs <= winEnd;
 
-  const idleGaps = useMemo(() => skippableIdleGaps(timeline), [timeline]);
-  const windowCurve = useMemo(
-    () => sampleConcurrencyCurve(timeline, 72, { startMs: winStart, endMs: winEnd }),
-    [timeline, winEnd, winStart],
-  );
-  const maxConcurrency = useMemo(
-    () => Math.max(1, ...windowCurve.map(point => point.activeCount)),
-    [windowCurve],
-  );
+  const applyZoom = useCallback((targetZoom: number, anchorMs?: number) => {
+    const clampedZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetZoom));
+    if (clampedZoom <= 1.02) {
+      setViewWindow(null);
+      return;
+    }
+    const nextSpan = total / clampedZoom;
+    const pivot = anchorMs ?? (playheadInWindow ? frame.playheadMs : (winStart + winEnd) / 2);
+    const pivotRatio = Math.min(1, Math.max(0, (pivot - winStart) / winSpan));
+    let nextStart = pivot - nextSpan * pivotRatio;
+    let nextEnd = nextStart + nextSpan;
+    if (nextStart < 0) {
+      nextEnd -= nextStart;
+      nextStart = 0;
+    }
+    if (nextEnd > total) {
+      nextStart = Math.max(0, nextStart - (nextEnd - total));
+      nextEnd = total;
+    }
+    setViewWindow({ start: nextStart, end: nextEnd });
+  }, [frame.playheadMs, playheadInWindow, total, winEnd, winSpan, winStart]);
 
-  const sparkPaths = useMemo(() => {
-    if (windowCurve.length < 2) return { area: '', line: '' };
-    const pts = windowCurve.map(point => {
-      const x = ((point.timeMs - winStart) / winSpan) * 1000;
-      const y = 30 - (point.activeCount / maxConcurrency) * 24;
-      return { x: Math.min(1000, Math.max(0, x)), y };
+  const panWindow = useCallback((deltaMs: number) => {
+    setViewWindow(prev => {
+      if (prev === null) return null;
+      const span = prev.end - prev.start;
+      const nextStart = Math.max(0, Math.min(total - span, prev.start + deltaMs));
+      return { start: nextStart, end: nextStart + span };
     });
-    const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const firstX = pts[0]?.x.toFixed(1) ?? '0';
-    const lastX = pts[pts.length - 1]?.x.toFixed(1) ?? '1000';
-    return { area: `${line} L${lastX},32 L${firstX},32 Z`, line };
-  }, [maxConcurrency, winSpan, winStart, windowCurve]);
+  }, [total]);
 
-  const rulerTicks = useMemo(
-    () => Array.from({ length: RULER_TICKS }, (_, idx) => {
-      const ratio = idx / (RULER_TICKS - 1);
-      const ms = winStart + winSpan * ratio;
-      return { pct: ratio * 100, label: formatClock(ms) };
-    }),
-    [formatClock, winSpan, winStart],
-  );
+  const handleViewportWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      event.preventDefault();
+      const rect = trackAreaRef.current?.getBoundingClientRect();
+      const anchorRatio =
+        rect !== undefined && rect.width > 0
+          ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+          : 0.5;
+      const anchorMs = winStart + anchorRatio * winSpan;
+      const factor = event.deltaY < 0 ? 1.3 : 1 / 1.3;
+      applyZoom(zoomFactor * factor, anchorMs);
+    } else if (event.shiftKey && viewWindow !== null) {
+      event.preventDefault();
+      const delta = (event.deltaY !== 0 ? event.deltaY : event.deltaX) / 400;
+      panWindow(delta * winSpan);
+    }
+  }, [applyZoom, panWindow, viewWindow, winSpan, winStart, zoomFactor]);
+
+  // Minimap brush interactions (click to recenter, drag window to pan, drag handles to resize).
+  const handleMinimapPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const mapEl = minimapRef.current;
+    if (mapEl === null) return;
+    const rect = mapEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const target = event.target as HTMLElement;
+    const handle = target.dataset.brushHandle as 'left' | 'right' | 'move' | undefined;
+    mapEl.setPointerCapture(event.pointerId);
+    if (handle !== undefined && viewWindow !== null) {
+      brushDragRef.current = {
+        mode: handle,
+        startClientX: event.clientX,
+        origStart: winStart,
+        origEnd: winEnd,
+      };
+      return;
+    }
+    // Click outside brush: recenter viewport around clicked timestamp and seek.
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const clickedMs = ratio * total;
+    onSeek(clickedMs);
+    if (viewWindow !== null) {
+      const half = winSpan / 2;
+      const nextStart = Math.max(0, Math.min(total - winSpan, clickedMs - half));
+      setViewWindow({ start: nextStart, end: nextStart + winSpan });
+      brushDragRef.current = {
+        mode: 'move',
+        startClientX: event.clientX,
+        origStart: nextStart,
+        origEnd: nextStart + winSpan,
+      };
+    }
+  }, [onSeek, total, viewWindow, winEnd, winSpan, winStart]);
+
+  const handleMinimapPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = brushDragRef.current;
+    const mapEl = minimapRef.current;
+    if (drag === null || mapEl === null) return;
+    const rect = mapEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const deltaMs = ((event.clientX - drag.startClientX) / rect.width) * total;
+    const minSpan = total / MAX_ZOOM;
+    if (drag.mode === 'move') {
+      const span = drag.origEnd - drag.origStart;
+      const nextStart = Math.max(0, Math.min(total - span, drag.origStart + deltaMs));
+      setViewWindow({ start: nextStart, end: nextStart + span });
+    } else if (drag.mode === 'left') {
+      const nextStart = Math.max(0, Math.min(drag.origEnd - minSpan, drag.origStart + deltaMs));
+      if (drag.origEnd - nextStart >= total * 0.995) setViewWindow(null);
+      else setViewWindow({ start: nextStart, end: drag.origEnd });
+    } else {
+      const nextEnd = Math.min(total, Math.max(drag.origStart + minSpan, drag.origEnd + deltaMs));
+      if (nextEnd - drag.origStart >= total * 0.995) setViewWindow(null);
+      else setViewWindow({ start: drag.origStart, end: nextEnd });
+    }
+  }, [total]);
+
+  const handleMinimapPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (brushDragRef.current !== null) {
+      brushDragRef.current = null;
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    }
+  }, []);
 
   const timelineLaneById = useMemo(() => {
     const map = new Map<string, ReplayLane>();
     for (const lane of timeline.lanes) map.set(lane.subjectId, lane);
+    return map;
+  }, [timeline.lanes]);
+
+  const laneLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const lane of timeline.lanes) map.set(lane.subjectId, lane.label);
     return map;
   }, [timeline.lanes]);
 
@@ -205,35 +387,68 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     return map;
   }, [frame.tasks]);
 
+  const idleGaps = useMemo(() => skippableIdleGaps(timeline), [timeline]);
+  const concurrencyCurve = useMemo(() => sampleConcurrencyCurve(timeline, 72), [timeline]);
+  const maxConcurrency = useMemo(
+    () => Math.max(1, ...concurrencyCurve.map(point => point.activeCount)),
+    [concurrencyCurve],
+  );
+
+  const visibleCurve = useMemo(() => {
+    const pts = concurrencyCurve.filter(point => point.timeMs >= winStart && point.timeMs <= winEnd);
+    return pts.length >= 2 ? pts : concurrencyCurve;
+  }, [concurrencyCurve, winEnd, winStart]);
+
+  const sparkPaths = useMemo(() => {
+    const count = visibleCurve.length;
+    if (count < 2) return { area: '', line: '' };
+    const points = visibleCurve.map((point, index) => {
+      const x = (index / (count - 1)) * 1000;
+      const y = 30 - (point.activeCount / maxConcurrency) * 24;
+      return { x, y };
+    });
+    const line = points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+    return { area: `${line} L1000,32 L0,32 Z`, line };
+  }, [maxConcurrency, visibleCurve]);
+
+  const rulerTicks = useMemo(
+    () => Array.from({ length: RULER_TICKS }, (_, idx) => {
+      const ratio = idx / (RULER_TICKS - 1);
+      return { pct: ratio * 100, label: formatClock(winStart + winSpan * ratio) };
+    }),
+    [formatClock, winSpan, winStart],
+  );
+
   const hoverFrame = useMemo(
     () => (hoverState === null ? null : deriveReplayFrame(timeline, hoverState.ms)),
     [hoverState, timeline],
   );
 
-  const ratioFromPointer = useCallback((clientX: number, targetEl: HTMLElement | null): number => {
-    const el = targetEl ?? trackAreaRef.current;
-    if (el === null) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-  }, []);
+  const msFromClientX = useCallback((clientX: number): { pct: number; ms: number } | null => {
+    const area = trackAreaRef.current;
+    if (area === null) return null;
+    const rect = area.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    return { pct: ratio * 100, ms: winStart + ratio * winSpan };
+  }, [winSpan, winStart]);
 
   const handleTrackPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    const sample = msFromClientX(event.clientX);
+    if (sample === null) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     draggingRef.current = true;
-    const ratio = ratioFromPointer(event.clientX, event.currentTarget);
-    const ms = ratioToMs(ratio);
-    onSeek(ms);
-    setHoverState({ pct: ratio * 100, ms });
-  }, [onSeek, ratioFromPointer, ratioToMs]);
+    onSeek(sample.ms);
+    setHoverState(sample);
+  }, [msFromClientX, onSeek]);
 
   const handleTrackPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const ratio = ratioFromPointer(event.clientX, event.currentTarget);
-    const ms = ratioToMs(ratio);
-    setHoverState({ pct: ratio * 100, ms });
-    if (draggingRef.current) onSeek(ms);
-  }, [onSeek, ratioFromPointer, ratioToMs]);
+    const sample = msFromClientX(event.clientX);
+    if (sample === null) return;
+    setHoverState(sample);
+    if (draggingRef.current) onSeek(sample.ms);
+  }, [msFromClientX, onSeek]);
 
   const handleTrackPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (draggingRef.current) {
@@ -261,12 +476,6 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     if (!draggingRef.current) setHoverState(null);
   }, []);
 
-  const laneLabelById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const lane of timeline.lanes) map.set(lane.subjectId, lane.label);
-    return map;
-  }, [timeline.lanes]);
-
   // Group outgoing peer interactions per lane (coalescing fan-out broadcasts into one marker per call).
   const interactionsByLane = useMemo(() => {
     const map = new Map<string, ReplayInteraction[]>();
@@ -284,109 +493,221 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     return map;
   }, [timeline.interactions]);
 
+  const mmLeftPct = (winStart / total) * 100;
+  const mmWidthPct = Math.max(3, (winSpan / total) * 100);
+  const showInteractionLabels = winSpan <= 95_000;
+
   return (
-    <div className={css.swimlaneTheater} data-testid="trajectory-replay-swimlanes">
-      {/* Main scrollable list with sticky ruler inside the same scroll box so scrollbar never shifts alignment */}
-      <div className={css.lanesViewport}>
-        <div className={css.rulerBar}>
-        <div className={css.rulerLead}>
-          <span className={css.rulerLeadTitle}>{t('trajectory.replay.lanesColumn')}</span>
-          {collabWindow.isWorthFocusing ? (
+    <div
+      className={css.swimlaneTheater}
+      data-testid="trajectory-replay-swimlanes"
+      onWheel={handleViewportWheel}
+    >
+      {/* Top Global Overview Minimap + Zoom Controls (Perfetto / Langfuse style) */}
+      <div className={css.minimapDock} data-testid="trajectory-replay-minimap">
+        <div className={css.minimapToolbar}>
+          <div className={css.minimapPresets}>
             <button
               type="button"
-              className={css.focusZoomBtn}
-              data-active={isFocused ? 'true' : 'false'}
-              onClick={() => {
-                const next = !focusCollab;
-                setFocusCollab(next);
-                if (next && collabWindow.isWorthFocusing && frame.playheadMs < collabWindow.startMs) {
-                  onSeek(collabWindow.startMs);
-                }
-              }}
-              title={t('trajectory.replay.focusCollabHint')}
-              data-testid="trajectory-replay-focus-collab"
+              className={css.minimapPresetBtn}
+              data-active={viewWindow === null ? 'true' : 'false'}
+              onClick={() => setViewWindow(null)}
             >
-              <Focus size={12} strokeWidth={1.75} aria-hidden="true" />
-              <span>{isFocused ? t('trajectory.replay.focusCollabOn') : t('trajectory.replay.focusCollab')}</span>
+              {t('trajectory.replay.zoomOverview')}
             </button>
-          ) : (
-            <span className={css.rulerLeadMeta}>{t('trajectory.replay.concurrencyLabel')}</span>
-          )}
+            {collabWindow.isWorthFocusing ? (
+              <button
+                type="button"
+                className={css.minimapPresetBtn}
+                data-active={isCollabFocused ? 'true' : 'false'}
+                onClick={() => {
+                  if (isCollabFocused) {
+                    setViewWindow(null);
+                  } else {
+                    setViewWindow({ start: collabWindow.startMs, end: collabWindow.endMs });
+                    if (frame.playheadMs < collabWindow.startMs) onSeek(collabWindow.startMs);
+                  }
+                }}
+                title={t('trajectory.replay.focusCollabHint')}
+                data-testid="trajectory-replay-focus-collab"
+              >
+                <Focus size={11} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('trajectory.replay.focusCollab')}</span>
+              </button>
+            ) : null}
+            {[2, 4, 8].map(preset => (
+              <button
+                key={preset}
+                type="button"
+                className={css.minimapPresetBtn}
+                data-active={Math.abs(zoomFactor - preset) < 0.25 ? 'true' : 'false'}
+                onClick={() => applyZoom(preset)}
+              >
+                {preset}×
+              </button>
+            ))}
+          </div>
+
+          <div className={css.minimapZoomControls}>
+            <span className={css.minimapWindowRange}>
+              {formatClock(winStart)} – {formatClock(winEnd)}
+            </span>
+            <button
+              type="button"
+              className={css.minimapIconBtn}
+              onClick={() => applyZoom(zoomFactor / 1.5)}
+              disabled={zoomFactor <= 1.02}
+              aria-label={t('trajectory.replay.zoomOut')}
+              title={t('trajectory.replay.zoomOut')}
+            >
+              <ZoomOut size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <span className={css.minimapZoomBadge}>{zoomFactor.toFixed(1)}×</span>
+            <button
+              type="button"
+              className={css.minimapIconBtn}
+              onClick={() => applyZoom(zoomFactor * 1.5)}
+              disabled={zoomFactor >= MAX_ZOOM - 0.1}
+              aria-label={t('trajectory.replay.zoomIn')}
+              title={t('trajectory.replay.zoomIn')}
+            >
+              <ZoomIn size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div
-          ref={trackAreaRef}
-          className={css.rulerTrack}
-          onPointerDown={handleTrackPointerDown}
-          onPointerMove={handleTrackPointerMove}
-          onPointerUp={handleTrackPointerUp}
-          onPointerCancel={handleTrackPointerUp}
-          onLostPointerCapture={handleTrackLostCapture}
-          onPointerLeave={handleTrackPointerLeave}
+          ref={minimapRef}
+          className={css.minimapTrack}
+          onPointerDown={handleMinimapPointerDown}
+          onPointerMove={handleMinimapPointerMove}
+          onPointerUp={handleMinimapPointerUp}
+          onPointerCancel={handleMinimapPointerUp}
+          title={t('trajectory.replay.minimapHint')}
         >
-          <svg className={css.sparklineSvg} viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
-            <defs>
-              <linearGradient id={sparkGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="currentColor" stopOpacity="0.18" />
-                <stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-            {sparkPaths.area === '' ? null : (
-              <>
-                <path d={sparkPaths.area} fill={`url(#${sparkGradId})`} />
-                <path d={sparkPaths.line} className={css.sparklineStroke} />
-              </>
-            )}
-          </svg>
-
-          {rulerTicks.map((tick, idx) => (
-            <span
-              key={tick.pct}
-              className={css.rulerTick}
-              data-edge={idx === 0 ? 'start' : idx === rulerTicks.length - 1 ? 'end' : 'mid'}
-              style={{ left: `${tick.pct}%` }}
-            >
-              {tick.label}
-            </span>
+          {timeline.lanes.slice(0, 6).map((lane, laneIdx) => (
+            <div key={lane.subjectId} className={css.minimapRow}>
+              {lane.activities.map(act => {
+                if (act.kind === 'message') return null;
+                const end = act.endMs ?? total;
+                const left = (act.startMs / total) * 100;
+                const width = Math.max(0.35, ((end - act.startMs) / total) * 100);
+                return (
+                  <span
+                    key={`${laneIdx}-${act.recordId}`}
+                    className={css.minimapBar}
+                    data-tone={act.status === 'error' ? 'error' : act.kind === 'tool' ? 'tool' : 'thinking'}
+                    style={{ left: `${left}%`, width: `${Math.min(100 - left, width)}%` }}
+                  />
+                );
+              })}
+            </div>
           ))}
-
-          {milestones
-            .filter(milestone => milestone.timeMs >= winStart && milestone.timeMs <= winEnd)
-            .map(milestone => {
-              const left = msToPct(milestone.timeMs);
-              const label = milestoneTooltip(t, formatClock, milestone);
-              return (
-                <button
-                  key={milestone.id}
-                  type="button"
-                  className={css.milestonePin}
-                  data-kind={milestone.kind}
-                  style={{ left: `${left}%` }}
-                  title={label}
-                  aria-label={label}
-                  onPointerDown={event => event.stopPropagation()}
-                  onClick={event => {
-                    event.stopPropagation();
-                    onSeek(milestone.timeMs);
-                  }}
-                />
-              );
-            })}
-
-          {playheadInWindow ? (
-            <div className={css.rulerPlayhead} style={{ left: `${progressPct}%` }}>
-              <span className={css.playheadBadge}>{formatClock(frame.playheadMs)}</span>
+          {viewWindow !== null ? (
+            <div
+              className={css.minimapBrush}
+              data-brush-handle="move"
+              style={{ left: `${mmLeftPct}%`, width: `${mmWidthPct}%` }}
+            >
+              <span className={css.minimapBrushHandle} data-side="left" data-brush-handle="left" />
+              <span className={css.minimapBrushHandle} data-side="right" data-brush-handle="right" />
             </div>
           ) : null}
+          <span
+            className={css.minimapPlayhead}
+            style={{ left: `${(frame.playheadMs / total) * 100}%` }}
+            aria-hidden="true"
+          />
         </div>
       </div>
 
-      <div className={css.lanesStack}>
+      {/* Scrollable lanes list with sticky ruler aligned inside the same scroll box */}
+      <div className={css.lanesViewport}>
+        <div className={css.rulerBar}>
+          <div className={css.rulerLead}>
+            <span className={css.rulerLeadTitle}>{t('trajectory.replay.lanesColumn')}</span>
+            <span className={css.rulerLeadMeta}>{t('trajectory.replay.concurrencyLabel')}</span>
+          </div>
+
+          <div
+            ref={trackAreaRef}
+            className={css.rulerTrack}
+            onPointerDown={handleTrackPointerDown}
+            onPointerMove={handleTrackPointerMove}
+            onPointerUp={handleTrackPointerUp}
+            onPointerCancel={handleTrackPointerUp}
+            onLostPointerCapture={handleTrackLostCapture}
+            onPointerLeave={handleTrackPointerLeave}
+          >
+            <svg className={css.sparklineSvg} viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id={sparkGradId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="currentColor" stopOpacity="0.18" />
+                  <stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
+                </linearGradient>
+              </defs>
+              {sparkPaths.area === '' ? null : (
+                <>
+                  <path d={sparkPaths.area} fill={`url(#${sparkGradId})`} />
+                  <path d={sparkPaths.line} className={css.sparklineStroke} />
+                </>
+              )}
+            </svg>
+
+            {rulerTicks.map((tick, idx) => (
+              <span
+                key={tick.pct}
+                className={css.rulerTick}
+                data-edge={idx === 0 ? 'start' : idx === rulerTicks.length - 1 ? 'end' : 'mid'}
+                data-occluded={playheadInWindow && Math.abs(tick.pct - progressPct) < 7 ? 'true' : undefined}
+                style={{ left: `${tick.pct}%` }}
+              >
+                {tick.label}
+              </span>
+            ))}
+
+            {milestones
+              .filter(milestone => milestone.timeMs >= winStart && milestone.timeMs <= winEnd)
+              .map(milestone => {
+                const left = msToPct(milestone.timeMs);
+                const label = milestoneTooltip(t, formatClock, milestone);
+                return (
+                  <button
+                    key={milestone.id}
+                    type="button"
+                    className={css.milestonePin}
+                    data-kind={milestone.kind}
+                    style={{ left: `${left}%` }}
+                    title={label}
+                    aria-label={label}
+                    onPointerDown={event => event.stopPropagation()}
+                    onClick={event => {
+                      event.stopPropagation();
+                      onSeek(milestone.timeMs);
+                    }}
+                  />
+                );
+              })}
+
+            {playheadInWindow ? (
+              <div
+                className={css.rulerPlayhead}
+                data-edge={progressPct < 6 ? 'start' : progressPct > 94 ? 'end' : 'mid'}
+                style={{ left: `${progressPct}%` }}
+              >
+                <span className={css.playheadBadge}>{formatClock(frame.playheadMs)}</span>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <div className={css.lanesStack}>
           {frame.lanes.map((lane, index) => {
             const tone = laneTone(lane);
             const selected = selectedSubjectId === lane.subjectId;
             const ownedTask = taskByMemberKey.get(lane.memberKey);
             const timelineLane = timelineLaneById.get(lane.subjectId);
+            const activities = timelineLane?.activities ?? [];
             const progress = activityProgress(lane.current, frame.playheadMs);
             const currentSettled = lane.current !== null && (
               lane.current.instant
@@ -401,20 +722,49 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
             const showPreSpawnRail = spawnedMs !== undefined && spawnedMs > winStart;
             const preSpawnWidthPct = showPreSpawnRail ? msToPct(spawnedMs) : 0;
 
+            // Sub-track 1: Thinking / Model inference spans (plus synthetic error events)
+            const thinkingActivities = activities.filter(act => {
+              if (act.kind !== 'thinking' && act.kind !== 'other') return false;
+              const end = act.endMs === null ? (act.instant ? act.startMs : total) : act.endMs;
+              return end >= winStart && act.startMs <= winEnd;
+            });
+
+            // Sub-track 2: Non-overlapping greedy-packed Tool Call sub-rows
+            const packedTools = packToolBars(activities, winStart, winEnd, total);
+            const toolSubtrackHeight = packedTools.rowCount * (TOOL_ROW_HEIGHT + TOOL_ROW_GAP) + 5;
+
+            // Sub-track 3: Coalesced outgoing peer interactions
+            const laneRawInts = interactionsByLane.get(lane.subjectId) ?? [];
+            const visibleInts: Array<{ item: ReplayInteraction; pct: number }> = [];
+            const minPctGap = showInteractionLabels ? 4.5 : 1.0;
+            for (const item of laneRawInts) {
+              if (item.timeMs < winStart || item.timeMs > winEnd) continue;
+              const pct = msToPct(item.timeMs);
+              const prev = visibleInts[visibleInts.length - 1];
+              if (prev !== undefined && Math.abs(pct - prev.pct) < minPctGap) {
+                if (SWIMLANE_INTERACTION_PRIO[item.kind] > SWIMLANE_INTERACTION_PRIO[prev.item.kind]) {
+                  visibleInts[visibleInts.length - 1] = { item, pct };
+                }
+                continue;
+              }
+              visibleInts.push({ item, pct });
+            }
+
             return (
               <div
                 key={lane.subjectId}
-                className={css.laneCard}
+                className={`${css.laneCard} ${css.traceLaneCard}`}
                 data-state={lane.state}
                 data-tone={tone}
                 data-spawned={lane.spawned ? 'true' : 'false'}
                 data-selected={selected ? 'true' : 'false'}
                 data-testid={`trajectory-replay-lane-${index}`}
               >
-                <div className={css.laneMainRow}>
+                <div className={css.traceLaneGrid}>
+                  {/* Column 1: Compact Agent Identity */}
                   <button
                     type="button"
-                    className={css.laneIdentity}
+                    className={css.traceLaneIdentityBtn}
                     aria-pressed={selected}
                     onClick={() => onSelectSubject(selected ? null : lane.subjectId)}
                   >
@@ -453,9 +803,32 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                     </div>
                   </button>
 
-                  {/* Spacious interactive track for this agent */}
+                  {/* Column 2: Pixel-aligned sub-track axis labels */}
+                  <div className={css.traceSubtrackLabels} aria-hidden="true">
+                    <div className={css.traceSubtrackLabel} data-tone="thinking">
+                      <i />
+                      <span>{t('trajectory.replay.subtrackThinking')}</span>
+                    </div>
+                    <div
+                      className={css.traceSubtrackLabel}
+                      data-tone="tool"
+                      style={{ height: `${toolSubtrackHeight}px` }}
+                    >
+                      <i />
+                      <span>
+                        {t('trajectory.replay.subtrackTools')}
+                        {packedTools.rowCount > 1 ? `·${packedTools.rowCount}` : ''}
+                      </span>
+                    </div>
+                    <div className={css.traceSubtrackLabel} data-tone="comm">
+                      <i />
+                      <span>{t('trajectory.replay.subtrackComms')}</span>
+                    </div>
+                  </div>
+
+                  {/* Right 3-Sub-Track Layered Canvas */}
                   <div
-                    className={css.laneTrackArea}
+                    className={css.traceLaneTracks}
                     onPointerDown={handleTrackPointerDown}
                     onPointerMove={handleTrackPointerMove}
                     onPointerUp={handleTrackPointerUp}
@@ -472,23 +845,6 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                       />
                     ))}
 
-                    {/* Quiet pre-spawn dormant rail (eliminates unexplained blank space) */}
-                    {showPreSpawnRail && preSpawnWidthPct >= 4 ? (
-                      <span
-                        className={css.preSpawnRail}
-                        style={{ left: '0%', width: `${preSpawnWidthPct}%` }}
-                        aria-hidden="true"
-                      >
-                        {preSpawnWidthPct >= 22 ? (
-                          <span className={css.preSpawnLabel}>
-                            <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
-                            {t('trajectory.replay.preSpawnLabel', { time: formatClock(spawnedMs!) })}
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : null}
-
-                    {/* Shaded skippable idle gaps */}
                     {idleGaps.map(gap => {
                       const clippedStart = Math.max(winStart, gap.startMs);
                       const clippedEnd = Math.min(winEnd, gap.endMs);
@@ -506,106 +862,143 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                       );
                     })}
 
-                    {/* Member creation marker */}
-                    {spawnedMs !== undefined && spawnedMs > winStart && spawnedMs <= winEnd ? (
+                    {/* Clean pre-spawn dormant overlay spanning all 3 sub-tracks */}
+                    {showPreSpawnRail && preSpawnWidthPct >= 3 ? (
                       <span
-                        className={css.spawnMarker}
-                        style={{ left: `${msToPct(spawnedMs)}%` }}
-                        title={t('trajectory.replay.milestone.spawn', { subject: lane.label })}
+                        className={css.tracePreSpawnOverlay}
+                        style={{ left: '0%', width: `${preSpawnWidthPct}%` }}
+                        title={t('trajectory.replay.preSpawnLabel', { time: formatClock(spawnedMs!) })}
                         aria-hidden="true"
-                      />
+                      >
+                        {preSpawnWidthPct >= 16 ? (
+                          <span className={css.preSpawnLabel}>
+                            {t('trajectory.replay.preSpawnLabel', { time: formatClock(spawnedMs!) })}
+                          </span>
+                        ) : preSpawnWidthPct >= 6 ? (
+                          <span className={css.preSpawnLabelCompact}>+{formatClock(spawnedMs!)}</span>
+                        ) : null}
+                      </span>
                     ) : null}
 
-                    {/* Activity capsules */}
-                    {(timelineLane?.activities ?? []).map(activity => {
-                      const rawEnd = activity.endMs === null
-                        ? (activity.instant ? activity.startMs : total)
-                        : activity.endMs;
-                      if (rawEnd < winStart || activity.startMs > winEnd) return null;
-
-                      const clippedStart = Math.max(winStart, activity.startMs);
-                      const clippedEnd = Math.min(winEnd, rawEnd);
-                      const rawLeft = msToPct(clippedStart);
-                      const widthPct = activity.instant
-                        ? 0.65
-                        : Math.max(0.75, msToPct(clippedEnd) - rawLeft);
-                      const left = Math.max(0, Math.min(rawLeft, 100 - widthPct));
-                      const segTone = activity.status === 'error'
-                        ? 'error'
-                        : activity.kind === 'tool' ? 'tool' : activity.kind === 'message' ? 'message' : 'thinking';
-                      const temporal = activityTemporalState(activity, frame.playheadMs, total);
-                      const isCurrent = lane.current?.recordId === activity.recordId;
-                      const showInlineLabel = !activity.instant && widthPct >= 6.5;
-
-                      return (
-                        <span
-                          key={activity.recordId}
-                          className={css.activityPill}
-                          data-tone={segTone}
-                          data-temporal={temporal}
-                          data-current={isCurrent ? 'true' : 'false'}
-                          data-instant={activity.instant ? 'true' : 'false'}
-                          style={{ left: `${left}%`, width: `${widthPct}%` }}
-                          title={`${formatClock(activity.startMs)} · ${activityText(activity.kind, activity.toolName)}`}
-                        >
-                          {showInlineLabel ? (
-                            <span className={css.pillInner}>
-                              <ActivityGlyph
-                                kind={activity.kind}
-                                toolName={activity.toolName}
-                                status={activity.status}
-                                size={11}
-                              />
-                              <span>
-                                {activity.toolName ??
-                                  (activity.kind === 'tool'
-                                    ? t('trajectory.replay.activity.toolUnnamed')
-                                    : t(`trajectory.replay.activity.${activity.kind}`))}
+                    {/* Sub-track 1: Solid Thinking / Model Inference Bars */}
+                    <div className={css.traceRowThinking}>
+                      {thinkingActivities.map(activity => {
+                        const rawEnd = activity.endMs === null ? (activity.instant ? activity.startMs : total) : activity.endMs;
+                        const clippedStart = Math.max(winStart, activity.startMs);
+                        const clippedEnd = Math.min(winEnd, rawEnd);
+                        const rawLeft = msToPct(clippedStart);
+                        const widthPct = activity.instant ? 0.6 : Math.max(0.45, msToPct(clippedEnd) - rawLeft);
+                        const left = Math.max(0, Math.min(rawLeft, 100 - widthPct));
+                        const temporal = activityTemporalState(activity, frame.playheadMs, total);
+                        const isCurrent = lane.current?.recordId === activity.recordId;
+                        const durMs = Math.max(0, rawEnd - activity.startMs);
+                        const isErr = activity.status === 'error';
+                        const tip = `${formatClock(activity.startMs)} · ${activityText(activity.kind, activity.toolName)} (${formatSpanDuration(durMs)})`;
+                        return (
+                          <button
+                            key={activity.recordId}
+                            type="button"
+                            className={css.traceBarThinking}
+                            data-tone={isErr ? 'error' : 'thinking'}
+                            data-temporal={temporal}
+                            data-current={isCurrent ? 'true' : 'false'}
+                            style={{ left: `${left}%`, width: `${widthPct}%` }}
+                            title={tip}
+                            aria-label={tip}
+                            onPointerDown={event => event.stopPropagation()}
+                            onClick={event => {
+                              event.stopPropagation();
+                              onSelectSubject(lane.subjectId);
+                              onSeek(activity.startMs);
+                            }}
+                          >
+                            {widthPct >= 6.5 ? (
+                              <span className={css.traceBarText}>
+                                {t(`trajectory.replay.activity.${activity.kind}`)} {formatSpanDuration(durMs)}
                               </span>
-                            </span>
-                          ) : null}
-                          {isCurrent && progress !== null ? (
-                            <span
-                              className={css.pillProgress}
-                              style={{ width: `${Math.round(progress * 100)}%` }}
-                              aria-hidden="true"
-                            />
-                          ) : null}
-                        </span>
-                      );
-                    })}
+                            ) : null}
+                            {isCurrent && progress !== null ? (
+                              <span
+                                className={css.traceBarProgress}
+                                style={{ width: `${Math.round(progress * 100)}%` }}
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                    {/* Clickable outgoing peer-interaction / handoff / review markers along this lane */}
-                    {(() => {
-                      const rawItems = interactionsByLane.get(lane.subjectId);
-                      if (rawItems === undefined || rawItems.length === 0) return null;
-                      const visible: Array<{ item: ReplayInteraction; pct: number }> = [];
-                      for (const item of rawItems) {
-                        if (item.timeMs < winStart || item.timeMs > winEnd) continue;
-                        const pct = msToPct(item.timeMs);
-                        const prev = visible[visible.length - 1];
-                        if (prev !== undefined && Math.abs(pct - prev.pct) < 1.1) {
-                          if (SWIMLANE_INTERACTION_PRIO[item.kind] > SWIMLANE_INTERACTION_PRIO[prev.item.kind]) {
-                            visible[visible.length - 1] = { item, pct };
-                          }
-                          continue;
-                        }
-                        visible.push({ item, pct });
-                      }
-                      return visible.map(({ item, pct }) => {
+                    {/* Sub-track 2: Greedy-Packed Non-Overlapping Tool Call Sub-Rows */}
+                    <div className={css.traceRowTools} style={{ height: `${toolSubtrackHeight}px` }}>
+                      {packedTools.items.map(({ activity, leftPct, widthPct, row }) => {
+                        const temporal = activityTemporalState(activity, frame.playheadMs, total);
+                        const isCurrent = lane.current?.recordId === activity.recordId;
+                        const rawEnd = activity.endMs ?? total;
+                        const durMs = Math.max(0, rawEnd - activity.startMs);
+                        const toolLabel = activity.toolName ?? t('trajectory.replay.activity.toolUnnamed');
+                        const tip = `${formatClock(activity.startMs)} · ${toolLabel} (${formatSpanDuration(durMs)})`;
+                        return (
+                          <button
+                            key={activity.recordId}
+                            type="button"
+                            className={css.traceBarTool}
+                            data-tone={activity.status === 'error' ? 'error' : 'tool'}
+                            data-temporal={temporal}
+                            data-current={isCurrent ? 'true' : 'false'}
+                            style={{
+                              left: `${leftPct}%`,
+                              width: `${widthPct}%`,
+                              top: `${3 + row * (TOOL_ROW_HEIGHT + TOOL_ROW_GAP)}px`,
+                            }}
+                            title={tip}
+                            aria-label={tip}
+                            onPointerDown={event => event.stopPropagation()}
+                            onClick={event => {
+                              event.stopPropagation();
+                              onSelectSubject(lane.subjectId);
+                              onSeek(activity.startMs);
+                            }}
+                          >
+                            {widthPct >= 5.5 ? (
+                              <span className={css.traceBarText}>
+                                <ActivityGlyph
+                                  kind={activity.kind}
+                                  toolName={activity.toolName}
+                                  status={activity.status}
+                                  size={10}
+                                />
+                                <span>{toolLabel}</span>
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Sub-track 3: Peer Communications, Broadcasts, Handoffs & Review Decisions */}
+                    <div className={css.traceRowComms}>
+                      {visibleInts.map(({ item, pct }) => {
                         const stableKey = interactionStableKey(item);
                         const toLabel = laneLabelById.get(item.toSubjectId) ?? item.toSubjectId;
                         const kindLabel = t(`trajectory.replay.interaction.${item.kind}`);
                         const tip = item.kind === 'broadcast'
                           ? `${formatClock(item.timeMs)} · ${lane.label} · ${kindLabel}`
                           : `${formatClock(item.timeMs)} · ${lane.label} → ${toLabel} · ${kindLabel}`;
+                        const compactLabel = item.kind === 'broadcast'
+                          ? kindLabel
+                          : item.kind === 'handoff'
+                            ? `${kindLabel} → ${toLabel}`
+                            : `→ ${toLabel}`;
+
                         return (
                           <button
                             key={`s-int-${stableKey}`}
                             type="button"
-                            className={css.swimlaneInteractionPin}
+                            className={showInteractionLabels ? css.traceCommPill : css.swimlaneInteractionPin}
                             data-kind={item.kind}
                             data-past={item.timeMs <= frame.playheadMs ? 'true' : 'false'}
+                            data-edge={showInteractionLabels ? (pct < 8 ? 'start' : pct > 90 ? 'end' : 'mid') : undefined}
                             style={{ left: `${pct}%` }}
                             title={tip}
                             aria-label={tip}
@@ -614,7 +1007,6 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                             onClick={event => {
                               event.stopPropagation();
                               if (onInspectInteraction !== undefined) {
-                                // Coalesced broadcast markers target the whole team rather than a single arbitrary peer.
                                 onInspectInteraction(
                                   item.fromSubjectId,
                                   item.kind === 'broadcast' ? null : item.toSubjectId,
@@ -627,10 +1019,12 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                                 onSeek(item.timeMs);
                               }
                             }}
-                          />
+                          >
+                            {showInteractionLabels ? <span>{compactLabel}</span> : null}
+                          </button>
                         );
-                      });
-                    })()}
+                      })}
+                    </div>
 
                     {hoverState !== null ? (
                       <span className={css.hoverGuideLine} style={{ left: `${hoverState.pct}%` }} aria-hidden="true" />
@@ -654,9 +1048,22 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
             );
           })}
         </div>
+
+        {(timeline.interactions?.length ?? 0) > 0 ? (
+          <div className={css.swimlaneLegendBar} aria-hidden="true">
+            {(['message', 'broadcast', 'handoff', 'review_pass', 'review_reject'] as const)
+              .filter(kind => (timeline.interactions ?? []).some(item => item.kind === kind))
+              .map(kind => (
+                <span key={kind} className={css.swimlaneLegendChip} data-kind={kind}>
+                  <i />
+                  {t(`trajectory.replay.interaction.${kind}`)}
+                </span>
+              ))}
+          </div>
+        ) : null}
       </div>
 
-      {/* Floating hover scrub preview card anchored inside the theater (zero layout shift) */}
+      {/* Floating hover scrub preview card */}
       {hoverState !== null && hoverFrame !== null ? (() => {
         const hoverRows = hoverFrame.lanes.filter(candidate => candidate.current !== null);
         const hoverCount = Math.max(hoverFrame.activeLaneCount, hoverRows.length);

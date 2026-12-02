@@ -30,8 +30,10 @@ export interface ReplayMemberIO {
   latestInput: ReplayIOEntry | null;
   /** Active or focused (or latest) thinking/tool step at or before `playheadMs`. */
   latestStep: ReplayIOEntry | null;
-  /** Most recent settled output (assistant reply or tool result) at or before `playheadMs`. */
+  /** Settled output for the current/focused step (`null` while the active step is still pending). */
   latestOutput: ReplayIOEntry | null;
+  /** Most recent settled output at or before `playheadMs` (preserved while a newer step is running so output never flashes away). */
+  lastSettledOutput: ReplayIOEntry | null;
 }
 
 const cellIndexCache = new WeakMap<TrajectorySnapshot, Map<string, TrajectoryCell>>();
@@ -72,14 +74,68 @@ function clipBlock(text: string | undefined, limit = REPLAY_IO_LIMIT): string | 
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit)}\u2026`;
 }
 
-function toolArgumentsText(cell: TrajectoryCell): string | undefined {
-  if (cell.inputDetail !== undefined && cell.inputDetail.trim().length > 0) {
-    return clipBlock(cell.inputDetail);
+function formatReadableInput(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (!trimmed.includes('<team-clock') && !trimmed.includes('<team-inbound') && !trimmed.includes('<team-note')) {
+    return clipBlock(trimmed);
   }
-  const sep = ' \u00b7 ';
-  const idx = cell.text.indexOf(sep);
-  if (idx >= 0) return clipBlock(cell.text.slice(idx + sep.length));
-  return clipBlock(cell.text);
+  // Strip noisy internal clock/envelope/note XML wrappers so opt-in member inputs read cleanly.
+  let cleaned = trimmed.replace(/<team-clock\b[^>]*\/>\s*/gi, '');
+  cleaned = cleaned.replace(/<team-note\b[^>]*>[\s\S]*?<\/team-note>\s*/gi, '');
+  cleaned = cleaned.replace(
+    /<team-inbound\b([^>]*)>([\s\S]*?)<\/team-inbound>/gi,
+    (_full, attrs: string, inner: string) => {
+      const fromMatch = /\bfrom="([^"]+)"/i.exec(attrs);
+      const typeMatch = /\btype="([^"]+)"/i.exec(attrs);
+      const headerParts = [fromMatch?.[1], typeMatch?.[1]].filter((s): s is string => s !== undefined && s.length > 0);
+      const body = inner
+        .trim()
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&');
+      if (headerParts.length === 0) return body;
+      return `[${headerParts.join(' · ')}]\n${body}`;
+    },
+  );
+  return clipBlock(cleaned.trim().length > 0 ? cleaned : trimmed);
+}
+
+function toolArgumentsText(cell: TrajectoryCell): string | undefined {
+  let raw: string | undefined;
+  if (cell.inputDetail !== undefined && cell.inputDetail.trim().length > 0) {
+    raw = cell.inputDetail.trim();
+  } else {
+    const sep = ' \u00b7 ';
+    const idx = cell.text.indexOf(sep);
+    raw = idx >= 0 ? cell.text.slice(idx + sep.length).trim() : cell.text.trim();
+  }
+  if (raw === undefined || raw.length === 0) return undefined;
+  // Pretty-format peer messaging JSON into readable summary/body lines instead of raw escaped JSON.
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const content = typeof rec.content === 'string' ? rec.content.trim() : undefined;
+        const summary = typeof rec.summary === 'string' ? rec.summary.trim() : undefined;
+        const to = typeof rec.to === 'string' ? rec.to.trim() : undefined;
+        if (content !== undefined || summary !== undefined) {
+          const lines: string[] = [];
+          if (to !== undefined && to.length > 0) lines.push(`to: ${to}`);
+          if (summary !== undefined && summary.length > 0 && summary !== content) lines.push(summary);
+          if (content !== undefined && content.length > 0) lines.push(content);
+          return clipBlock(lines.join('\n'));
+        }
+      }
+    } catch {
+      // Keep original text when JSON is truncated or non-object.
+    }
+  }
+  return clipBlock(raw);
 }
 
 function isSettledAt(activity: ReplayActivity, playheadMs: number): boolean {
@@ -128,7 +184,7 @@ function entryForActivity(
   const pending = !settled;
 
   if (activity.kind === 'message') {
-    const input = clipBlock(firstNonEmpty(cell.inputDetail, cell.text));
+    const input = formatReadableInput(firstNonEmpty(cell.inputDetail, cell.text));
     if (input === undefined) return null;
     return {
       recordId: activity.recordId,
@@ -270,7 +326,7 @@ export function replayMemberIO(
   focusedRecordId?: string | null,
 ): ReplayMemberIO {
   if (snapshot === undefined || lane === undefined || lane.activities.length === 0) {
-    return { latestInput: null, latestStep: null, latestOutput: null };
+    return { latestInput: null, latestStep: null, latestOutput: null, lastSettledOutput: null };
   }
 
   const index = cellIndexOf(snapshot);
@@ -313,5 +369,6 @@ export function replayMemberIO(
     latestInput,
     latestStep: chosenStep,
     latestOutput: chosenOutput,
+    lastSettledOutput: focusedStep !== null ? chosenOutput : latestOutput,
   };
 }

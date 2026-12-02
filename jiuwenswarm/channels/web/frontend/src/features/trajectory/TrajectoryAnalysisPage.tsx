@@ -147,8 +147,8 @@ export const TrajectoryAnalysisPage = memo(function TrajectoryAnalysisPage({
   }, [exitSelection, selecting]);
 
   useLayoutEffect(() => {
-    onComposerPolicyChange?.(active ? trajectoryComposerPolicy(subpage, selecting) : 'available');
-  }, [active, onComposerPolicyChange, selecting, subpage]);
+    onComposerPolicyChange?.(active ? trajectoryComposerPolicy(subpage, selecting, replayActive) : 'available');
+  }, [active, onComposerPolicyChange, replayActive, selecting, subpage]);
   useLayoutEffect(() => () => {
     onComposerPolicyChange?.('available');
   }, [onComposerPolicyChange]);
