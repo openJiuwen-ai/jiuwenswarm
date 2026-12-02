@@ -47,6 +47,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { usePromptSuggestionBox } from './hooks/usePromptSuggestionBox';
 import { DesktopTextEditContextMenu } from './components/DesktopTextEditContextMenu';
 import { SessionSidebar } from './components/SessionSidebar';
+import { SidebarFooterProvider } from './components/SessionSidebar/SidebarFooter';
 import { JiuwenMateApp } from './features/jiuwenmate/JiuwenMateApp';
 import { reenterJiuwenMate } from './features/jiuwenmate/publicNav';
 import type { JiuwenMateExistingPage } from './features/jiuwenmate/types';
@@ -5548,10 +5549,29 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     }
   }, [activeNav, sessionId, webUIPage]);
 
+  const webUIReady = (initialDataLoaded || configError !== null) && isConnected;
+  const sidebarSessionId = sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null;
+  const applicationPresentation = (
+    <ApplicationPresentationHost sessionId={sessionId} connected={isConnected}
+      onSelect={preparePresentationConversation}
+      onSend={async (conversation, text) => {
+        if (conversation.sessionId === NEW_CONVERSATION_ID) {
+          const acceptedSessionId = await handleSendMessage(text);
+          return { accepted: typeof acceptedSessionId === 'string', conversationKey: acceptedSessionId ?? sessionIdRef.current };
+        }
+        const accepted = await sendMessage(text, conversation.sessionId);
+        return { accepted, conversationKey: conversation.conversationKey };
+      }}
+      onStop={(conversation) => cancelAgentConversation(conversation.sessionId)}
+      onWorkspace={preparePresentationConversation} />
+  );
+
   if (isJiuwenMate) {
     return (
-      <>
+      <SidebarFooterProvider ready={webUIReady} sessionId={null}>
+        {applicationPresentation}
         <JiuwenMateApp
+          webUIReady={webUIReady}
           onExit={() => {
             setIsJiuwenMate(false);
             if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
@@ -5564,7 +5584,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           confirmDiscardSettings={confirmDiscardSettings}
         />
         <LoginDialog />
-      </>
+      </SidebarFooterProvider>
     );
   }
 
@@ -5579,8 +5599,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     ) : null;
 
   return (
+    <SidebarFooterProvider ready={webUIReady} sessionId={sidebarSessionId}>
+    {applicationPresentation}
     <WebUISlotProvider
-      sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
+      sessionId={sidebarSessionId}
       activePage={activeNav === 'webui' ? webUIPage : null}
       onOpenPage={(target) => {
         if (handleNavigate('webui')) setWebUIPage(target);
@@ -5592,21 +5614,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       data-session-id={sessionId}
     >
       <ApplicationConversationRuntimes sessionId={sessionId} />
-      <ApplicationPresentationHost sessionId={sessionId} connected={isConnected}
-        onSelect={preparePresentationConversation}
-        onSend={async (conversation, text) => {
-          if (conversation.sessionId === NEW_CONVERSATION_ID) {
-            const acceptedSessionId = await handleSendMessage(text);
-            return { accepted: typeof acceptedSessionId === 'string', conversationKey: acceptedSessionId ?? sessionIdRef.current };
-          }
-          const accepted = await sendMessage(text, conversation.sessionId);
-          return { accepted, conversationKey: conversation.conversationKey };
-        }}
-        onStop={(conversation) => cancelAgentConversation(conversation.sessionId)}
-        onWorkspace={preparePresentationConversation} />
       {/* Navigation Sidebar */}
       <SessionSidebar
-        webUIReady={(initialDataLoaded || configError !== null) && isConnected}
+        webUIReady={webUIReady}
         activeNav={activeNav}
         onNavigate={handleNavItemClick}
         onNewSession={handleNewSession}
@@ -6315,6 +6325,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       <LoginDialog />
     </div>
     </WebUISlotProvider>
+    </SidebarFooterProvider>
   );
 }
 

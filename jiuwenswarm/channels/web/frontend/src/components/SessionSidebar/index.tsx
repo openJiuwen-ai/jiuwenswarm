@@ -4,7 +4,7 @@
  * Redesigned sidebar with logo and navigation.
  */
 
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import './SessionSidebar.css';
 import PlusIcon from '../../assets/sidebar/plus.svg?react';
@@ -23,7 +23,8 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUIHost, WebUINavigationHost, useInitialWebUIReady, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import { SidebarFooter } from './SidebarFooter';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 const pluginNavigationStyles: WebUIStyleOverrides = {
@@ -176,9 +177,6 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
-  // Wait for initial readiness once; keep the mounted snapshot through later disconnects.
-  const applicationReady = useInitialWebUIReady(webUIReady);
-  const applicationMountOptions = useMemo(() => ({ notifyReady: applicationReady }), [applicationReady]);
 
   const handleNewSession = useCallback(() => {
     onNavigate('chat');
@@ -285,10 +283,7 @@ export function SessionSidebar({
         />
       ) : null}
       <EnterpriseContextSwitcher />
-      <WebUIHost slotId="application.sidebar.footer" sessionId=""
-        mountOptions={applicationMountOptions}
-        className="icon-rail-user-slot" instanceClassName="flex justify-center"
-      />
+      <SidebarFooter ready={webUIReady} />
     </aside>
   );
 }

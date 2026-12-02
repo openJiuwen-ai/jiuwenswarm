@@ -94,6 +94,7 @@ import {
 import './jiuwenmate.css';
 
 export interface JiuwenMateAppProps {
+  webUIReady: boolean;
   onExit: () => void;
   renderExistingPage: (nav: JiuwenMateExistingPage, settingsNavigation?: SettingsNavigationTarget) => ReactNode;
   /** Reused pages whose feature is switched off; they leave the rail and close if open. */
@@ -137,6 +138,7 @@ interface SkillInstallReply {
 }
 
 export function JiuwenMateApp({
+  webUIReady,
   onExit,
   renderExistingPage,
   hiddenExistingPages = NO_HIDDEN_PAGES,
@@ -1088,6 +1090,7 @@ export function JiuwenMateApp({
   return (
     <div className="jiuwenmate-shell" data-testid="jiuwenmate-shell" data-variant={state.view}>
       <JiuwenMateRail
+        webUIReady={webUIReady}
         activeView={activeRailView}
         activePublicLabel={publicLabel}
         hiddenPages={hiddenExistingPages}
