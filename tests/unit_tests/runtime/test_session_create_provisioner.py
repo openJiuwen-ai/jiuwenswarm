@@ -397,7 +397,7 @@ async def test_moa_create_persists_selection_and_bypasses_normal_warm_pool(monke
 
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
-    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {"experimental": {"multi_model_collaboration_enabled": True}})
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {"experimental": {"multi_model_collaboration_enabled": False}})
     monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.resolve_moa_settings", lambda *_: ({}, None, "fingerprint"))
     provisioner = _provisioner(state)
     original_claim = provisioner._agent_manager.claim_prewarmed_session
@@ -439,10 +439,10 @@ async def test_single_member_group_can_create_agent_session(monkeypatch, tmp_pat
                 "routes": [{"route_id": "primary", "model_id": "member"}],
             }],
         },
-        "experimental": {"multi_model_collaboration_enabled": True},
     }
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
 
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     provisioner = _provisioner(state)
     prepared = await provisioner.prepare_session_create(
         _input(model_selection={"type": "model_group", "id": "single-group"}),
@@ -484,14 +484,42 @@ async def test_cron_create_replaces_deleted_model_selection(monkeypatch, tmp_pat
     await provisioner.abort_session_provision(prepared)
 
 
+@pytest.mark.parametrize("mode, work_mode", [("agent", "work"), ("code", "code")])
 @pytest.mark.asyncio
-async def test_disabled_group_moa_rejected_before_claim(monkeypatch, tmp_path):
+async def test_moa_creation_without_jev_keeps_the_selected_model_group(monkeypatch, tmp_path, mode, work_mode):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
-    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {})
-    with pytest.raises(SessionProvisionError, match="ordinary model"):
-        await _provisioner(state).prepare_session_create(_input(model_selection={"type": "model_group", "id": "test-group"}))
-    assert "claim" not in state.events
+    config = {"models": {
+        "defaults": [{
+            "model_id": f"member-{index}", "is_default": index == 0,
+            "model_client_config": {
+                "model_name": f"member-model-{index}", "client_provider": "OpenAI",
+                "api_base": "https://example.test/v1", "api_key": "fixture-credential",
+            },
+        } for index in range(2)],
+        "groups": [{
+            "model_group_id": "test-group", "enabled": True,
+            "routes": [{"route_id": f"route-{index}", "model_id": f"member-{index}"} for index in range(2)],
+        }],
+    }}
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    provisioner = _provisioner(state)
+    selection = {"type": "model_group", "id": "test-group"}
+    prepared = await provisioner.prepare_session_create(_input(
+        mode=mode, work_mode=work_mode, model_selection=selection,
+    ))
+    try:
+        assert prepared.result.created is True
+        assert prepared.result.moa_enabled is True
+        assert get_session_metadata(prepared.result.session_id)["model_selection"] == {
+            **selection, "route_id": None,
+        }
+    finally:
+        await provisioner.abort_session_provision(prepared)
 
 
 @pytest.mark.asyncio

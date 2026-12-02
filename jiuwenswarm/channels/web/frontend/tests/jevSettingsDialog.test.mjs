@@ -35,6 +35,7 @@ await build({
   },
   outfile: 'node_modules/.cache/jev-settings-dialog.mjs',
   bundle: true, platform: 'node', format: 'esm', packages: 'external',
+  define: { 'import.meta.env.DEV': 'false' },
   loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
   plugins: [{
     name: 'settings-boundaries',
@@ -47,7 +48,7 @@ await build({
       }));
       builder.onLoad({ filter: /.*/, namespace: 'boundary' }, ({ path }) => ({
         contents: path === 'react-i18next'
-          ? 'const t = key => key; export const useTranslation = () => ({ t });'
+          ? 'const t = key => key; export const useTranslation = () => ({ t }); export const initReactI18next = { type: "3rdParty", init() {} };'
           : path.endsWith('assets/settings')
             ? `import { createElement } from 'react';
                export const settingsActionIcons = { edit: () => createElement('svg'), delete: () => createElement('svg') };
@@ -59,7 +60,7 @@ await build({
                export const getProviderLogoUrl = provider => 'provider-' + provider + '.svg';
                export const getVendorLogoUrl = vendor => 'vendor-' + vendor + '.svg';`
           : path === './ExperimentalSettings'
-            ? ['A2UISetting', 'ExternalCliCustomAgentsItem', 'RSISetting', 'TaskAsrSetting', 'TaskFullDuplexSetting', 'TrajectoryDiagnosisSetting', 'TrajectoryUiSetting']
+            ? ['A2UISetting', 'ExternalCliCustomAgentsItem', 'RSISetting', 'REASetting', 'TaskAsrSetting', 'TaskFullDuplexSetting', 'TrajectoryDiagnosisSetting', 'TrajectoryUiSetting']
               .map(name => `export const ${name} = () => null;`).join('\n')
           : path === './A4PSettings' ? 'export const A4PSettings = () => null;'
           : path.endsWith('SettingsServicesProvider')
@@ -98,7 +99,6 @@ async function mount(run, rejectSave = false, options = {}) {
   const calls = [];
   const config = {
     jev_openrouter_api_key: 'router-key', jev_typesafe_api_key: 'typesafe-key',
-    moa_jev_enabled: 'true',
     ...options.config,
   };
   let browser = {
@@ -231,7 +231,6 @@ for (const provider of ['openrouter', 'typesafe', 'custom']) {
       for (const [key, value] of Object.entries(credentials)) {
         assert.equal(config[key], key === preset.keyField ? '' : value);
       }
-      assert.equal(config.moa_jev_enabled, 'false');
       assert.equal(browser().decision_display_name, '');
       assert.ok(get('settings-models-jev-empty'));
       assert.equal(get('settings-models-jev-card'), null);
@@ -245,7 +244,7 @@ for (const provider of ['openrouter', 'typesafe', 'custom']) {
       assert.equal(writes[0].params.decision_display_name, '');
       assert.equal(writes[0].params.decision_model, undefined);
       assert.equal(writes[0].params.decision_api_base, undefined);
-      assert.deepEqual(writes[1].params.config, { [preset.keyField]: '', moa_jev_enabled: 'false' });
+      assert.deepEqual(writes[1].params.config, { [preset.keyField]: '' });
       await click('settings-models-jev-empty-add-btn');
       assert.equal(field('provider').textContent, 'settingsPanel.models.vendorPlaceholder');
       assert.equal(field('model').value, '');
@@ -264,7 +263,6 @@ for (const provider of ['openrouter', 'typesafe', 'custom']) {
       assert.equal(get('settings-browser-jev-dialog'), null);
       assert.equal(config[preset.keyField], 'new-provider-key');
       assert.equal(browser().decision_mode, 'llm');
-      assert.equal(config.moa_jev_enabled, 'false');
       assert.equal(get('settings-models-jev-card-title').textContent, nextModel);
     }, false, {
       config: credentials,
@@ -285,7 +283,6 @@ test('a failed browser clear does not clear credentials or collaboration setting
     assert.equal(browser().decision_provider, 'openrouter');
     assert.equal(browser().decision_display_name, 'Shared Jev');
     assert.equal(config.jev_openrouter_api_key, 'router-key');
-    assert.equal(config.moa_jev_enabled, 'true');
     assert.match(document.body.textContent, /settingsPanel.models.jevDeleteFailed/);
     assert.deepEqual(calls.filter(({ method }) => ['path.set', 'config.save_all'].includes(method)).map(({ method }) => method), ['path.set']);
   }, false, { rejectPathSet: true });
@@ -300,7 +297,6 @@ test('a failed credential clear reports failure and retains the already saved br
     assert.equal(browser().decision_display_name, '');
     assert.equal(browser().decision_provider, 'openrouter');
     assert.equal(config.jev_openrouter_api_key, 'router-key');
-    assert.equal(config.moa_jev_enabled, 'true');
     assert.ok(get('settings-models-jev-card'));
     assert.match(document.body.textContent, /settingsPanel.models.jevDeleteFailed/);
     assert.deepEqual(calls.filter(({ method }) => ['path.set', 'config.save_all'].includes(method)).map(({ method }) => method), ['path.set', 'config.save_all']);
@@ -311,10 +307,11 @@ test('one shared Jev configuration is shown; mode and switches stay in their ori
   const browserItems = browserModule.sections.flatMap(section => section.items);
   assert.deepEqual(browserItems.map(item => item.id), ['browser-path', 'browser-run-mode', 'browser-decision-mode']);
   const collaboration = experimentalModule.sections.find(section => section.id === 'multi-model-collaboration');
-  assert.deepEqual(collaboration.items[0].subItems.items[0], {
-    id: 'collaboration-jev-enabled', component: 'switch', key: 'moa_jev_enabled', errorDisplay: 'inline',
-  });
-  assert.equal(collaboration.items[0].subItems.items[1].render.name, 'CollaborationVerifierInterval');
+  assert.deepEqual(collaboration.items.map(item => item.id), [
+    'moa-execution-score-threshold', 'moa-proposal-score-threshold',
+    'moa-persist-reference-proposals', 'multi-model-verification',
+  ]);
+  assert.equal(collaboration.items[3].render.name, 'CollaborationVerifierInterval');
   await mount(async ({ calls, config, browser }) => {
     await click('settings-browser-jev-dialog-cancel-btn');
     assert.ok(get('settings-models-jev-panel'));
@@ -330,7 +327,6 @@ test('one shared Jev configuration is shown; mode and switches stay in their ori
     assert.equal(config.jev_openrouter_api_key, 'updated-shared-key');
     assert.equal(config.jev_typesafe_api_key, 'typesafe-key');
     assert.equal(config.multi_model_collaboration_enabled, undefined);
-    assert.equal(config.moa_jev_enabled, 'true');
     assert.equal(browser().decision_provider, 'openrouter');
     assert.equal(calls.filter(({ method }) => method === 'path.set').length, 1);
     await click('settings-models-jev-edit-btn');

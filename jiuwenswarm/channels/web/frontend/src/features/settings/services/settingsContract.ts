@@ -148,12 +148,17 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('permissions_enabled', 'security', 'boolean', 'permissions.enabled'),
 
   yamlField(
-    'multi_model_collaboration_enabled',
-    'experimental',
-    'boolean',
-    'experimental.multi_model_collaboration_enabled',
+    'moa_execution_score_threshold', 'experimental', 'text',
+    'experimental.multi_model_collaboration.execution_score_threshold',
   ),
-  yamlField('moa_jev_enabled', 'experimental', 'boolean', 'experimental.multi_model_collaboration.jev_enabled'),
+  yamlField(
+    'moa_proposal_score_threshold', 'experimental', 'text',
+    'experimental.multi_model_collaboration.proposal_score_threshold',
+  ),
+  yamlField(
+    'moa_persist_reference_proposals', 'experimental', 'boolean',
+    'experimental.multi_model_collaboration.persist_reference_proposals',
+  ),
   yamlField(
     'moa_verifier_interval',
     'experimental',
