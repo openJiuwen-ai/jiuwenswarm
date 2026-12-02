@@ -1042,6 +1042,49 @@ def _log_prepared_session_result(
     )
 
 
+def _validate_call_goal_rail_contract(rails: list) -> None:
+    """call_goal 门控 rail 执行序契约的显式校验（bugfix 留档 B_10）。
+
+    ProgressiveToolRail 与 StreamEventRail 依赖「同 priority + 注册序」
+    （rail 按 priority 降序、同值保序执行）：progressive 在前保证其
+    before_model_call 先把过滤后的可见工具集写回 ctx.inputs.tools，
+    _ensure_tool_call_goal_prompt 才能依据过滤后可见集门控团队条款。
+    错序或 priority 改动会让门控读到过滤前全量集——团队场景重新注入
+    幽灵工具引导且静默失败；本函数把该隐式契约固化为装配期报错。
+
+    只约束 deep/flash 装配链路（_build_agent_rails 末尾调用）：code 适配器
+    重写 _build_agent_rails 自建 rail_infos（_stream_event_rail 固定前段
+    注册、_progressive_tool_rail 仅 normal/plan 末尾追加），注册序与本
+    契约相反，但 code 模式工具面无团队工具（spawn_teammate / build_team
+    仅团队装配注册），门控 team_tools_present 恒 False、不受 progressive
+    执行序影响——code 链路不经本校验，否则 normal/plan 装配被误伤
+    （挂在共用的 _instantiate_rails 会让 code 实例化直接 RuntimeError）。
+    """
+    positions: dict = {}
+    priorities: dict = {}
+    for idx, rail in enumerate(rails):
+        if isinstance(rail, ProgressiveToolRail):
+            positions.setdefault("progressive", idx)
+            priorities.setdefault("progressive", rail.priority)
+        elif isinstance(rail, JiuSwarmStreamEventRail):
+            positions.setdefault("stream", idx)
+            priorities.setdefault("stream", rail.priority)
+    if len(positions) < 2:
+        # 单侧缺席（如 progressive 构建失败被跳过）无从谈错序，放行。
+        return
+    violated = priorities["progressive"] < priorities["stream"] or (
+        priorities["progressive"] == priorities["stream"]
+        and positions["progressive"] > positions["stream"]
+    )
+    if violated:
+        raise RuntimeError(
+            "rail order contract violated: ProgressiveToolRail must execute before "
+            "StreamEventRail (priority desc + stable order), otherwise call_goal "
+            "gating reads the unfiltered tool face and team clauses inject "
+            "ghost-tool guidance (B_10)"
+        )
+
+
 class JiuWenSwarmDeepAdapter:
 
     # auto_harness / agent_ws_server 通过 getattr(类, ...) 查找，拆分后需挂回类属性。
@@ -9205,6 +9248,18 @@ class JiuWenSwarmDeepAdapter:
                 "_deepresearch_execution_rail",
                 self._build_deepresearch_execution_rail,
             ),
+            # ProgressiveToolRail 与 StreamEventRail 同 priority=80：注册序须在
+            # _stream_event_rail 之前（rail 按 priority 降序 + 同值保序执行），
+            # 其 before_model_call 先把过滤后的可见工具集写回 ctx.inputs.tools，
+            # _ensure_tool_call_goal_prompt 才能依据过滤后可见集门控团队条款；
+            # 注册序在后时门控读到过滤前全量集，团队场景注入幽灵工具引导
+            # （spawn_teammate / send_message / build_team 等已被过滤的工具）。
+            # 契约由 _validate_call_goal_rail_contract 在装配期显式校验，错序即报错。
+            _RailBuildInfo(
+                "_progressive_tool_rail",
+                self._build_progressive_tool_rail,
+                {"config": config},
+            ),
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
             _RailBuildInfo(
                 "_tool_result_normalize_rail",
@@ -9376,14 +9431,6 @@ class JiuWenSwarmDeepAdapter:
             ),
         )
 
-        rail_infos.append(
-            _RailBuildInfo(
-                "_progressive_tool_rail",
-                self._build_progressive_tool_rail,
-                {"config": config},
-            )
-        )
-
         # 统一工具开关（黑名单）：在其它工具注册后注销被禁用的工具。
         # priority=1 确保最后执行，此时工具已全部注册。
         rail_infos.append(
@@ -9413,7 +9460,17 @@ class JiuWenSwarmDeepAdapter:
                 _RailBuildInfo("_work_plan_approval_rail", _build_work_plan_approval_rail)
             )
 
-        return self._instantiate_rails(rail_infos, config_base)
+        rails = self._instantiate_rails(rail_infos, config_base)
+        # 隐式契约显式校验（见 _validate_call_goal_rail_contract）：progressive /
+        # stream 同 priority=80 保序，注册序或 priority 被改动会让 call_goal
+        # 门控读到过滤前工具集（团队幽灵引导）——装配期 fail fast，不静默。
+        # 校验挂本方法而非共用的 _instantiate_rails：code 适配器重写
+        # _build_agent_rails 自建 rail_infos（_stream_event_rail 固定前段、
+        # _progressive_tool_rail 仅 normal/plan 末尾追加），注册序与本契约相反，
+        # 但 code 工具面无团队工具、门控不受该序影响，不得被误伤；flash 经
+        # _instantiate_rails 覆写装配后仍回到本方法，契约保护不丢。
+        _validate_call_goal_rail_contract(rails)
+        return rails
 
 
     def _make_deep_agent_config(
