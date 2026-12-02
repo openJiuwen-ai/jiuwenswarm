@@ -147,6 +147,7 @@ ERROR_SKILL_IMPORT_OVERWRITE_REQUIRED = "SKILL_IMPORT_OVERWRITE_REQUIRED"
 ERROR_SKILL_BUILTIN_READ_ONLY = "SKILL_BUILTIN_READ_ONLY"
 ERROR_SKILL_ALREADY_EXISTS = "SKILL_ALREADY_EXISTS"
 ERROR_SKILL_NAME_CONFLICT = "SKILL_NAME_CONFLICT"
+ERROR_SKILL_REMOVE_FAILED = "SKILL_REMOVE_FAILED"
 ERROR_SKILL_UNSAFE_PATH = "SKILL_UNSAFE_PATH"
 ERROR_SKILL_FILE_TOO_LARGE = "SKILL_FILE_TOO_LARGE"
 ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT = "SKILL_KNOWLEDGE_INPUT_CONFLICT"
@@ -5585,11 +5586,9 @@ class SkillManager:
             protected = self._referenced_member_uninstall_error(entity_name, logical_name)
             if protected is not None:
                 return protected
-            _safe_rmtree(dest)
-            for mirror_root in self._get_mirror_skills_dirs():
-                mirror_dest = _safe_child_path(mirror_root, dest.name, "skill")
-                if _is_dir_long(mirror_dest):
-                    _safe_rmtree(mirror_dest)
+            removed = self._remove_skill_copies(dest)
+            if not removed:
+                return self._skill_remove_failed_result(logical_name)
             origin = str(installation.get("origin") or raw_origin or "").strip() or None
             self._remove_installed_plugin(logical_name, origin=origin)
             self._remove_local_skill(logical_name, origin=origin)
@@ -5609,6 +5608,37 @@ class SkillManager:
             "success": False, "code": "SKILL_REFERENCED_BY_PACK",
             "detail": f"该 Skill 仍被 SkillPack 引用，不能卸载：{', '.join(protected_packs)}",
             "referencing_skillpacks": protected_packs,
+        }
+
+    def _remove_skill_copies(self, dest: Path) -> bool:
+        """Remove the primary skill directory and mirror copies.
+
+        The primary copy is authoritative: if it cannot be removed, the mirror
+        copies are left alone and the caller must report the uninstall as
+        failed. Mirror failures are logged but do not keep an already removed
+        primary skill registered.
+        """
+        if not _safe_rmtree(dest):
+            logger.warning("[SkillManager] failed to remove skill directory: %s", dest)
+            return False
+        failed: list[str] = []
+        for mirror_root in self._get_mirror_skills_dirs():
+            mirror_dest = _safe_child_path(mirror_root, dest.name, "skill")
+            if _is_dir_long(mirror_dest) and not _safe_rmtree(mirror_dest):
+                failed.append(str(mirror_dest))
+        if failed:
+            logger.warning("[SkillManager] failed to remove mirrored skill copies: %s", failed)
+        return True
+
+    @staticmethod
+    def _skill_remove_failed_result(skill_name: str) -> dict[str, Any]:
+        detail = "技能目录删除失败，文件可能正在被占用或权限不足。请关闭占用该技能文件的程序后重试。"
+        return {
+            "success": False,
+            "name": skill_name,
+            "error_code": ERROR_SKILL_REMOVE_FAILED,
+            "error_message": detail,
+            "detail": detail,
         }
 
     def _uninstall_skill_body(self, params: dict) -> dict:
@@ -5673,13 +5703,9 @@ class SkillManager:
         # 内置技能拒绝校验通过后才备份，避免拒绝路径留下无意义备份文件
         member_backup = self._capture_container_member_backup(name, dest)
 
-        _safe_rmtree(dest)
-
-        # 处理 mirror 根目录中的技能
-        for mirror_root in self._get_mirror_skills_dirs():
-            mirror_dest = _safe_child_path(mirror_root, dest.name, "skill")
-            if _is_dir_long(mirror_dest):
-                _safe_rmtree(mirror_dest)
+        removed = self._remove_skill_copies(dest)
+        if not removed:
+            return self._skill_remove_failed_result(name)
 
         origin = str(params.get("origin") or "").strip() or None
         self._remove_installed_plugin(str(name or raw_name), origin=origin)
