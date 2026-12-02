@@ -1204,8 +1204,9 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     findSettingDefinitionKeys(parseTsx('src/features/settings/modules/experimental/definition.ts')).sort(),
     [
       'cua_agent_enabled',
-      'moa_jev_enabled',
-      'multi_model_collaboration_enabled',
+      'moa_execution_score_threshold',
+      'moa_persist_reference_proposals',
+      'moa_proposal_score_threshold',
       'symphony_evolution_enabled',
       'kv_cache_affinity_enabled',
       'comfyui_workflow_enabled',
@@ -1235,9 +1236,10 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'external_cli_agent_codex_path_histories',
     'external_cli_agent_codex_use_builtin',
     'kv_cache_affinity_enabled',
-    'moa_jev_enabled',
+    'moa_execution_score_threshold',
+    'moa_persist_reference_proposals',
+    'moa_proposal_score_threshold',
     'moa_verifier_interval',
-    'multi_model_collaboration_enabled',
     'music_gen_api_base',
     'music_gen_api_key',
     'music_gen_enabled',
@@ -2125,7 +2127,7 @@ test('Jev browser settings preserve mode, independent provider credentials and r
   assert.match(keySettings, /createJevDraft\(\{ decision_provider: provider \}, config\)/);
   assert.match(keySettings, /decision_mode: 'llm'/);
   assert.match(keySettings, /decision_display_name: ''/);
-  assert.match(keySettings, /moa_jev_enabled: 'false'/);
+  assert.doesNotMatch(keySettings, /moa_jev_enabled/);
   assert.match(keySettings, /await saveConfigFields\([\s\S]*await save\(/);
   assert.doesNotMatch(keySettings, /name: '(?:protocol|context_window_tokens|alias)'/);
   assert.match(keySettings, /patchLocal\(await request<Record<string, unknown>>\('path\.get'\)\)/);

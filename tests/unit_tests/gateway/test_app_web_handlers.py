@@ -772,7 +772,7 @@ async def test_jev_clear_gateway_route_persists_and_reloads_in_agentserver(tmp_p
     )
     assert channel.responses[-1]["ok"] is True
     await channel.methods["config.save_all"](
-        object(), "clear-key", {"config": {"jev_openrouter_api_key": "", "moa_jev_enabled": "false"}},
+        object(), "clear-key", {"config": {"jev_openrouter_api_key": ""}},
         "session", user_id="user-one",
     )
     assert channel.responses[-1]["ok"] is True
@@ -787,7 +787,7 @@ async def test_jev_clear_gateway_route_persists_and_reloads_in_agentserver(tmp_p
         "decision": {**decision, "mode": "llm", "display_name": ""},
     }
     assert saved["experimental"]["multi_model_collaboration_enabled"] is True
-    assert saved["experimental"]["multi_model_collaboration"] == {"jev_enabled": False, "verifier_interval": 5}
+    assert saved["experimental"]["multi_model_collaboration"] == {"jev_enabled": True, "verifier_interval": 5}
     assert dotenv_values(env_path) == {"OPENROUTER_API_KEY": "", "TYPESAFE_API_KEY": "synthetic-typesafe"}
     reload.assert_awaited_once()
     restart.assert_awaited_once_with(client, previous_chrome_path="/custom/chrome", previous_headless=False)

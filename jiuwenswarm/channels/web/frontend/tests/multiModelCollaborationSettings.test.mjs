@@ -31,9 +31,8 @@ await build({
       'export { SettingsSaveQueue } from "./src/features/settings/services/SettingsSaveQueue";',
       'export { SettingsUnsavedChangesRegistry } from "./src/features/settings/services/SettingsUnsavedChangesRegistry";',
       'export * from "./src/features/settings/modules/experimental/multiModelCollaborationSettingsState";',
-      'export * from "./src/features/multiModelCollaboration/featureConfig";',
       'export const experimentalSectionIds = experimentalModule.sections.map(section => section.id);',
-      'export const SettingsFixture = () => { const section = experimentalModule.sections.find(section => section.id === (globalThis.collaborationFixture.section ?? "multi-model-collaboration")); return createElement(SettingsSourceProvider, {source:"config"}, createElement(SettingItemRenderer, {item:section.items[0], disabled:globalThis.collaborationFixture.disabled})); };',
+      'export const SettingsFixture = () => { const section = experimentalModule.sections.find(section => section.id === (globalThis.collaborationFixture.section ?? "multi-model-collaboration")); return createElement(SettingsSourceProvider, {source:"config"}, section.items.map((item) => createElement(SettingItemRenderer, {key:item.id, item, disabled:globalThis.collaborationFixture.disabled}))); };',
     ].join('\n'),
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -82,6 +81,7 @@ await build({
             'A2UISetting',
             'ExternalCliCustomAgentsItem',
             'RSISetting',
+            'REASetting',
             'TaskAsrSetting',
             'TaskFullDuplexSetting',
             'TrajectoryDiagnosisSetting',
@@ -121,10 +121,6 @@ const {
   SettingsSaveQueue,
   SettingsUnsavedChangesRegistry,
   parseCollaborationVerifierInterval,
-  isMultiModelCollaborationEnabled,
-  setMultiModelCollaborationEnabled,
-  getMultiModelCollaborationRevision,
-  applyMultiModelCollaborationSnapshot,
   experimentalSectionIds,
 } = await import('../node_modules/.cache/multi-model-collaboration-settings.mjs');
 
@@ -179,7 +175,6 @@ async function mount(options, run) {
   globalThis.collaborationFixture = {
     services, disabled: options.disabled ?? false, section: options.section, translate: options.translate,
   };
-  setMultiModelCollaborationEnabled(false);
   const root = createRoot(document.getElementById('root'));
   const render = () => act(async () => root.render(createElement(options.probe ? ConfigFixture : SettingsFixture)));
   const get = (id, variant) =>
@@ -200,7 +195,6 @@ async function mount(options, run) {
   };
   const key = async (id, value) =>
     act(async () => get(id).dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: value, bubbles: true })));
-  const main = () => get('settings-switch', 'multi-model-collaboration-enabled');
   const modalButton = async (text) => {
     const modal = [...document.querySelectorAll('dialog[open]')].at(-1);
     const button = [...modal.querySelectorAll('button')].find((element) => element.textContent === text);
@@ -214,7 +208,6 @@ async function mount(options, run) {
       click,
       input,
       key,
-      main,
       modalButton,
       calls,
       saves,
@@ -228,7 +221,6 @@ async function mount(options, run) {
   } finally {
     await act(async () => root.unmount());
     saveQueue.clear();
-    setMultiModelCollaborationEnabled(false);
     dom.window.close();
     for (const [key, descriptor] of old) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -237,9 +229,7 @@ async function mount(options, run) {
   }
 }
 
-const enabled = { multi_model_collaboration_enabled: 'true' };
 const configured = {
-  ...enabled,
   jev_typesafe_api_key: 'shared-synthetic-key',
 };
 
@@ -304,19 +294,11 @@ test('computer control localizes backend errors and falls back for unknown reaso
   }
 });
 
-test('feature flag defaults off and accepts backend booleans', () => {
-  setMultiModelCollaborationEnabled(undefined);
-  assert.equal(isMultiModelCollaborationEnabled(), false);
-  setMultiModelCollaborationEnabled('true');
-  assert.equal(isMultiModelCollaborationEnabled(), true);
-  setMultiModelCollaborationEnabled('false');
-  assert.equal(isMultiModelCollaborationEnabled(), false);
-});
-
 test('experimental sections retain their order with a single computer control section', () => {
   assert.deepEqual(experimentalSectionIds, [
     'external-cli-custom-agents',
     'rsi',
+    'rea',
     'a2ui',
     'a4p',
     'trajectory-ui',
@@ -331,164 +313,23 @@ test('experimental sections retain their order with a single computer control se
   ]);
 });
 
-test('registered main switch controls child visibility and preserves child config when disabled', async () => {
+test('legacy off flags do not gate parameter controls', async () => {
   await mount(
-    { config: { ...configured, moa_jev_enabled: 'true', moa_verifier_interval: '7' } },
-    async ({ main, get, click, saves }) => {
-      assert.equal(main().getAttribute('aria-checked'), 'true');
-      assert.equal(isMultiModelCollaborationEnabled(), true);
-      assert.equal(get('settings-collaboration-interval-input').value, '7');
-      await click('settings-switch', 'multi-model-collaboration-enabled');
-      assert.deepEqual(saves, [{ multi_model_collaboration_enabled: 'false' }]);
-      assert.equal(get('settings-collaboration-interval-input'), null);
+    { config: { multi_model_collaboration_enabled: false, moa_jev_enabled: false, moa_verifier_interval: 7 } },
+    async ({ get, click, saves }) => {
+      assert.equal(get('settings-switch', 'multi-model-collaboration-enabled'), null);
       assert.equal(get('settings-switch', 'collaboration-jev-enabled'), null);
-      assert.equal(isMultiModelCollaborationEnabled(), false);
-      await click('settings-switch', 'multi-model-collaboration-enabled');
-      assert.equal(get('settings-switch', 'collaboration-jev-enabled').getAttribute('aria-checked'), 'true');
       assert.equal(get('settings-collaboration-interval-input').value, '7');
+      assert.equal(get('settings-inline-input-field', 'moa-execution-score-threshold').value, '0.5');
+      await click('settings-switch', 'moa-persist-reference-proposals');
+      assert.deepEqual(saves, [{ moa_persist_reference_proposals: 'false' }]);
     },
   );
-});
-
-test('empty config defaults to disabled main and expands default verifier values after enabling', async () => {
-  await mount({}, async ({ get, main, click, saves }) => {
-    assert.equal(main().getAttribute('aria-checked'), 'false');
-    assert.equal(get('settings-collaboration-interval-input'), null);
-    assert.equal(get('settings-collaboration-jev-configure-btn'), null);
-    await click('settings-switch', 'multi-model-collaboration-enabled');
-    assert.deepEqual(saves, [{ multi_model_collaboration_enabled: 'true' }]);
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled').getAttribute('aria-checked'), 'false');
-    assert.equal(get('settings-collaboration-interval-input').value, '3');
-  });
-});
-
-for (const nextEnabled of [true, false]) {
-  test(`completed collaboration save remains ${nextEnabled ? 'enabled' : 'disabled'} after settings remount`, async () => {
-    await mount(
-      { config: { multi_model_collaboration_enabled: !nextEnabled } },
-      async ({ main, click, unmountFixture, render, config }) => {
-        await click('settings-switch', 'multi-model-collaboration-enabled');
-        assert.equal(config().multi_model_collaboration_enabled, String(nextEnabled));
-        await unmountFixture();
-        await render();
-        assert.equal(main().getAttribute('aria-checked'), String(nextEnabled));
-        assert.equal(isMultiModelCollaborationEnabled(), nextEnabled);
-      },
-    );
-  });
-}
-
-test('a pending collaboration save refreshes settings remounted before the save completes', async () => {
-  let resolveSave;
-  await mount(
-    {
-      config: { multi_model_collaboration_enabled: false },
-      save: () => new Promise((resolve) => { resolveSave = resolve; }),
-    },
-    async ({ main, click, unmountFixture, render, config, calls }) => {
-      await click('settings-switch', 'multi-model-collaboration-enabled');
-      assert.equal(main().getAttribute('aria-checked'), 'true');
-      await unmountFixture();
-      await render();
-      assert.equal(main().getAttribute('aria-checked'), 'false');
-      await act(async () => { resolveSave(); });
-      assert.equal(config().multi_model_collaboration_enabled, 'true');
-      assert.equal(main().getAttribute('aria-checked'), 'true');
-      assert.equal(isMultiModelCollaborationEnabled(), true);
-      assert.equal(calls.filter(({ method }) => method === 'config.get').length, 3);
-    },
-  );
-});
-
-test('a late remount read cannot overwrite the refresh triggered by a completed collaboration save', async () => {
-  let resolveSave;
-  let resolveReload;
-  let loads = 0;
-  await mount(
-    {
-      config: { multi_model_collaboration_enabled: false },
-      load: (config) => {
-        loads += 1;
-        if (loads === 2) return new Promise((resolve) => { resolveReload = resolve; });
-        return config;
-      },
-      save: () => new Promise((resolve) => { resolveSave = resolve; }),
-    },
-    async ({ main, click, unmountFixture, render }) => {
-      await click('settings-switch', 'multi-model-collaboration-enabled');
-      await unmountFixture();
-      await render();
-      await act(async () => { resolveSave(); });
-      assert.equal(main().getAttribute('aria-checked'), 'true');
-      await act(async () => { resolveReload({ multi_model_collaboration_enabled: false }); });
-      assert.equal(main().getAttribute('aria-checked'), 'true');
-      assert.equal(isMultiModelCollaborationEnabled(), true);
-      assert.equal(loads, 3);
-    },
-  );
-});
-
-test('successful collaboration saves broadcast after the confirmed feature state changes', async () => {
-  let resolveSave;
-  await mount(
-    {
-      config: { multi_model_collaboration_enabled: false },
-      save: () => new Promise((resolve) => { resolveSave = resolve; }),
-    },
-    async ({ click, dom, config, main }) => {
-      const notifications = [];
-      dom.window.addEventListener('jiuwen:settings-config-changed', () => {
-        notifications.push({
-          saved: config().multi_model_collaboration_enabled,
-          enabled: isMultiModelCollaborationEnabled(),
-        });
-      });
-      await click('settings-switch', 'multi-model-collaboration-enabled');
-      assert.deepEqual(notifications, []);
-      await act(async () => { resolveSave(); });
-      assert.deepEqual(notifications, [{ saved: 'true', enabled: true }]);
-      assert.equal(main().getAttribute('aria-checked'), 'true');
-    },
-  );
-});
-
-test('failed collaboration saves roll back the switch without broadcasting a config change', async () => {
-  await mount(
-    { config: { multi_model_collaboration_enabled: false }, rejectSave: true },
-    async ({ click, dom, config, main, calls }) => {
-      let notifications = 0;
-      dom.window.addEventListener('jiuwen:settings-config-changed', () => { notifications += 1; });
-      await click('settings-switch', 'multi-model-collaboration-enabled');
-      assert.equal(notifications, 0);
-      assert.equal(config().multi_model_collaboration_enabled, false);
-      assert.equal(main().getAttribute('aria-checked'), 'false');
-      assert.equal(isMultiModelCollaborationEnabled(), false);
-      assert.equal(calls.filter(({ method }) => method === 'config.get').length, 1);
-    },
-  );
-});
-
-test('JEV switch rejects a missing key without opening or saving model configuration', async () => {
-  await mount({ config: enabled, save: () => { throw new Error('JEV api_key is required'); } }, async ({ get, click, saves }) => {
-    await click('settings-switch', 'collaboration-jev-enabled');
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled').getAttribute('aria-checked'), 'false');
-    assert.equal(get('settings-collaboration-jev-dialog'), null);
-    assert.deepEqual(saves, [{ moa_jev_enabled: 'true' }]);
-  });
-});
-
-test('configured JEV switches directly without changing connection or browser settings', async () => {
-  await mount({ config: configured }, async ({ click, get, saves }) => {
-    await click('settings-switch', 'collaboration-jev-enabled');
-    assert.equal(get('settings-collaboration-jev-dialog'), null);
-    await click('settings-switch', 'collaboration-jev-enabled');
-    assert.deepEqual(saves, [{ moa_jev_enabled: 'true' }, { moa_jev_enabled: 'false' }]);
-  });
 });
 
 for (const raw of ['0', '-1', '1.5', '1e2', '', '9007199254740992']) {
   test(`invalid verification interval ${JSON.stringify(raw)} is never saved`, async () => {
-    await mount({ config: enabled }, async ({ click, input, get, saves }) => {
+    await mount({ config: {} }, async ({ click, input, get, saves }) => {
       await click('settings-collaboration-interval-modify-btn');
       await input('settings-collaboration-interval-input', raw);
       assert.equal(get('settings-collaboration-interval-save-btn').disabled, true);
@@ -499,7 +340,8 @@ for (const raw of ['0', '-1', '1.5', '1e2', '', '9007199254740992']) {
 }
 
 test('interval explicit save and Enter validate, Escape cancels, and no user turn count is persisted', async () => {
-  await mount({ config: enabled }, async ({ get, click, input, key, saves, unsavedChanges }) => {
+  await mount({ config: {} }, async ({ get, click, input, key, saves, unsavedChanges }) => {
+    assert.equal(get('settings-collaboration-interval-input').value, '10');
     await click('settings-collaboration-interval-modify-btn');
     await input('settings-collaboration-interval-input', '1');
     assert.equal(unsavedChanges.hasChanges(), true);
@@ -516,39 +358,32 @@ test('interval explicit save and Enter validate, Escape cancels, and no user tur
 });
 
 test('disconnect and read-only settings disable changes', async () => {
-  await mount({ config: configured }, async ({ get, main, render, services, saves }) => {
+  await mount({ config: configured }, async ({ get, render, services, saves }) => {
+    const historySwitch = () => get('settings-switch', 'moa-persist-reference-proposals');
     globalThis.collaborationFixture.disabled = true;
     await render();
-    assert.equal(main().disabled, true);
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled').disabled, true);
+    assert.equal(historySwitch().disabled, true);
     assert.equal(get('settings-collaboration-interval-modify-btn').disabled, true);
     globalThis.collaborationFixture.disabled = false;
     services.isConnected = false;
     await render();
-    assert.equal(main().disabled, true);
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled').disabled, true);
+    assert.equal(historySwitch().disabled, true);
     assert.deepEqual(saves, []);
   });
 });
 
-test('reconnect reloads confirmed feature flag and child config', async () => {
+test('reconnect reloads the verifier interval', async () => {
   let loadCount = 0;
   await mount(
-    {
-      load: () =>
-        ++loadCount === 1 ? enabled : { multi_model_collaboration_enabled: false, moa_verifier_interval: 7 },
-    },
-    async ({ render, services, get, main }) => {
-      assert.equal(isMultiModelCollaborationEnabled(), true);
+    { load: () => ({ moa_verifier_interval: ++loadCount === 1 ? 3 : 7 }) },
+    async ({ render, services, get }) => {
+      assert.equal(get('settings-collaboration-interval-input').value, '3');
       services.isConnected = false;
       await render();
       services.isConnected = true;
       await render();
       assert.equal(loadCount, 2);
-      assert.equal(main().getAttribute('aria-checked'), 'false');
-      assert.equal(isMultiModelCollaborationEnabled(), false);
-      assert.equal(get('settings-collaboration-interval-input'), null);
-      assert.equal(get('settings-collaboration-jev-configure-btn'), null);
+      assert.equal(get('settings-collaboration-interval-input').value, '7');
     },
   );
 });
@@ -559,57 +394,6 @@ test('independent MoA page and navigation entry are removed', () => {
   assert.doesNotMatch(definition, /moaModule|modules\/moa/);
   const contract = fs.readFileSync('src/features/settings/services/settingsContract.ts', 'utf8');
   assert.doesNotMatch(contract, /moa_model_group_id|moa_aggregator_route_id|moa_verifier_route_id|moa_verifier_type/);
-});
-
-test('reconnect response cannot overwrite a completed feature save, but a new reload respects external changes', async () => {
-  let resolveSave;
-  let resolveReload;
-  let loads = 0;
-  await mount(
-    {
-      probe: true,
-      load: (config) => {
-        loads += 1;
-        if (loads === 2)
-          return new Promise((resolve) => {
-            resolveReload = resolve;
-          });
-        return { multi_model_collaboration_enabled: false, ...config };
-      },
-      save: () =>
-        new Promise((resolve) => {
-          resolveSave = resolve;
-        }),
-    },
-    async ({ services, render, config }) => {
-      let saving;
-      await act(async () => {
-        saving = globalThis.collaborationFixture.controller.save(
-          { multi_model_collaboration_enabled: 'true' },
-          'feature-flag',
-        );
-      });
-      services.isConnected = false;
-      await render();
-      services.isConnected = true;
-      await render();
-      await act(async () => {
-        resolveSave();
-        await saving;
-      });
-      assert.equal(isMultiModelCollaborationEnabled(), true);
-      await act(async () => resolveReload({ multi_model_collaboration_enabled: false }));
-      assert.equal(globalThis.collaborationFixture.controller.config.multi_model_collaboration_enabled, 'true');
-      assert.equal(isMultiModelCollaborationEnabled(), true);
-      config().multi_model_collaboration_enabled = false;
-      await act(async () => {
-        await globalThis.collaborationFixture.controller.reload();
-      });
-      assert.equal(loads, 4);
-      assert.equal(isMultiModelCollaborationEnabled(), false);
-      assert.equal(globalThis.collaborationFixture.controller.config.multi_model_collaboration_enabled, false);
-    },
-  );
 });
 
 test('confirmed saves preserve shared JEV settings and notify recommendation changes', async () => {
@@ -685,7 +469,6 @@ test('shared JEV key save and clear survive stale config reloads', async () => {
           });
         return {
           jev_typesafe_api_key: '',
-          moa_jev_enabled: false,
           ...config,
         };
       },
@@ -699,7 +482,7 @@ test('shared JEV key save and clear survive stale config reloads', async () => {
       let saving;
       await act(async () => {
         saving = globalThis.collaborationFixture.controller.save(
-          { jev_typesafe_api_key: 'new-test-key', moa_jev_enabled: 'true' },
+          { jev_typesafe_api_key: 'new-test-key' },
           'jev-key',
         );
       });
@@ -711,15 +494,14 @@ test('shared JEV key save and clear survive stale config reloads', async () => {
         resolveSave();
         await saving;
       });
-      await act(async () => resolveReload({ jev_typesafe_api_key: '', moa_jev_enabled: false }));
+      await act(async () => resolveReload({ jev_typesafe_api_key: '' }));
       const config = globalThis.collaborationFixture.controller.config;
       assert.equal(config.jev_typesafe_api_key, 'new-test-key');
-      assert.equal(config.moa_jev_enabled, 'true');
       assert.equal('moa_jev_api_key' in config, false);
       let clearing;
       await act(async () => {
         clearing = globalThis.collaborationFixture.controller.save(
-          { jev_typesafe_api_key: '', moa_jev_enabled: 'false' }, 'clear-key',
+          { jev_typesafe_api_key: '' }, 'clear-key',
         );
       });
       await act(async () => {
@@ -728,7 +510,6 @@ test('shared JEV key save and clear survive stale config reloads', async () => {
       });
       const cleared = globalThis.collaborationFixture.controller.config;
       assert.equal(cleared.jev_typesafe_api_key, '');
-      assert.equal(cleared.moa_jev_enabled, 'false');
       assert.equal('moa_jev_api_key_clear' in cleared, false);
     },
   );
@@ -753,73 +534,53 @@ test('config notifications refresh collaboration controls after shared config ch
   );
 });
 
-test('shared feature revision rejects snapshots read before another writer confirmed a flag change', () => {
-  setMultiModelCollaborationEnabled(false);
-  const before = getMultiModelCollaborationRevision();
-  setMultiModelCollaborationEnabled(true);
-  assert.equal(getMultiModelCollaborationRevision(), before + 1);
-  assert.equal(applyMultiModelCollaborationSnapshot(false, before), false);
-  assert.equal(isMultiModelCollaborationEnabled(), true);
-  const latest = getMultiModelCollaborationRevision();
-  assert.equal(applyMultiModelCollaborationSnapshot(false, latest), true);
-  assert.equal(isMultiModelCollaborationEnabled(), false);
-  const confirmed = getMultiModelCollaborationRevision();
-  setMultiModelCollaborationEnabled(false);
-  assert.equal(getMultiModelCollaborationRevision(), confirmed);
-});
-
-test('settings read cannot override a flag changed by a separate writer while its request was pending', async () => {
-  let loads = 0;
-  let resolveReload;
-  await mount(
-    {
-      probe: true,
-      load: () => {
-        loads += 1;
-        if (loads === 2)
-          return new Promise((resolve) => {
-            resolveReload = resolve;
-          });
-        return { multi_model_collaboration_enabled: false };
-      },
-    },
-    async () => {
-      let reloading;
-      await act(async () => {
-        reloading = globalThis.collaborationFixture.controller.reload();
-      });
-      setMultiModelCollaborationEnabled(true);
-      await act(async () => {
-        resolveReload({ multi_model_collaboration_enabled: false });
-        await reloading;
-      });
-      assert.equal(isMultiModelCollaborationEnabled(), true);
-      assert.equal(globalThis.collaborationFixture.controller.config.multi_model_collaboration_enabled, true);
-      await act(async () => {
-        await globalThis.collaborationFixture.controller.reload();
-      });
-      assert.equal(isMultiModelCollaborationEnabled(), false);
-      assert.equal(globalThis.collaborationFixture.controller.config.multi_model_collaboration_enabled, false);
-    },
-  );
-});
-
-test('parent switch cannot discard an interval editor draft and unlocks after cancel or save', async () => {
-  await mount({ config: enabled }, async ({ get, main, click, input, saves, unsavedChanges }) => {
-    await click('settings-collaboration-interval-modify-btn');
-    await input('settings-collaboration-interval-input', '7');
-    assert.equal(main().disabled, true);
-    await click('settings-switch', 'multi-model-collaboration-enabled');
-    assert.equal(get('settings-collaboration-interval-input').value, '7');
-    assert.equal(unsavedChanges.hasChanges(), true);
-    assert.deepEqual(saves, []);
-    await click('settings-collaboration-interval-cancel-btn');
-    assert.equal(main().disabled, false);
-    assert.equal(unsavedChanges.hasChanges(), false);
-    await click('settings-collaboration-interval-modify-btn');
-    await input('settings-collaboration-interval-input', '5');
-    await click('settings-collaboration-interval-save-btn');
-    assert.equal(main().disabled, false);
-    assert.deepEqual(saves, [{ moa_verifier_interval: '5' }]);
+test('score and history values persist when settings reopen', async () => {
+  await mount({ config: {} }, async ({ get, click, input, saves, unmountFixture, render }) => {
+    assert.equal(get('settings-inline-input-field', 'moa-execution-score-threshold').value, '0.5');
+    assert.equal(get('settings-inline-input-field', 'moa-proposal-score-threshold').value, '0.7');
+    assert.equal(get('settings-switch', 'moa-persist-reference-proposals').getAttribute('aria-checked'), 'true');
+    await click('settings-inline-input-modify-btn', 'moa-execution-score-threshold');
+    await input('settings-inline-input-field', '0.4', 'moa-execution-score-threshold');
+    await click('settings-inline-input-save-btn', 'moa-execution-score-threshold');
+    await click('settings-inline-input-modify-btn', 'moa-proposal-score-threshold');
+    await input('settings-inline-input-field', '0.8', 'moa-proposal-score-threshold');
+    await click('settings-inline-input-save-btn', 'moa-proposal-score-threshold');
+    await click('settings-switch', 'moa-persist-reference-proposals');
+    await unmountFixture();
+    await render();
+    assert.equal(get('settings-inline-input-field', 'moa-execution-score-threshold').value, '0.4');
+    assert.equal(get('settings-inline-input-field', 'moa-proposal-score-threshold').value, '0.8');
+    assert.equal(get('settings-switch', 'moa-persist-reference-proposals').getAttribute('aria-checked'), 'false');
+    assert.deepEqual(saves.slice(0, 3), [
+      { moa_execution_score_threshold: '0.4' },
+      { moa_proposal_score_threshold: '0.8' },
+      { moa_persist_reference_proposals: 'false' },
+    ]);
   });
+});
+
+for (const value of ['', 'NaN', 'Infinity', '-0.1', '1.1', '0x1']) {
+  test(`invalid score ${JSON.stringify(value)} displays a field error without saving`, async () => {
+    await mount({ config: {} }, async ({ get, click, input, saves }) => {
+      await click('settings-inline-input-modify-btn', 'moa-proposal-score-threshold');
+      await input('settings-inline-input-field', value, 'moa-proposal-score-threshold');
+      await click('settings-inline-input-save-btn', 'moa-proposal-score-threshold');
+      assert.equal(saves.length, 0);
+      assert.match(document.body.textContent, /scoreInvalid/);
+      assert.equal(get('settings-inline-input-field', 'moa-proposal-score-threshold').readOnly, false);
+    });
+  });
+}
+
+test('threshold endpoints are saved and explicit false overrides defaults', async () => {
+  await mount({ config: { moa_persist_reference_proposals: false } },
+    async ({ get, click, input, saves }) => {
+      assert.equal(get('settings-switch', 'moa-persist-reference-proposals').getAttribute('aria-checked'), 'false');
+      for (const value of ['0', '1']) {
+        await click('settings-inline-input-modify-btn', 'moa-execution-score-threshold');
+        await input('settings-inline-input-field', value, 'moa-execution-score-threshold');
+        await click('settings-inline-input-save-btn', 'moa-execution-score-threshold');
+      }
+      assert.deepEqual(saves, [{ moa_execution_score_threshold: '0' }, { moa_execution_score_threshold: '1' }]);
+    });
 });

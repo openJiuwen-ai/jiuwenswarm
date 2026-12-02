@@ -53,10 +53,13 @@ def fields():
         "multi_model_collaboration_enabled": "true",
         "moa_jev_enabled": "false",
         "moa_verifier_interval": "3",
+        "moa_execution_score_threshold": "0.4",
+        "moa_proposal_score_threshold": "0.8",
+        "moa_persist_reference_proposals": "false",
     }
 
 
-@pytest.mark.parametrize("interval,expected_interval", [(None, "3"), (5, "5")])
+@pytest.mark.parametrize("interval,expected_interval", [(None, "10"), (3, "3"), (5, "5")])
 @pytest.mark.parametrize("through_adapter", [False, True], ids=["panel", "agentserver"])
 @pytest.mark.asyncio
 async def test_config_get_moa_interval_preserves_configuration(panel_config, interval, expected_interval, through_adapter):
@@ -138,10 +141,13 @@ async def test_moa_switches_round_trip_from_runtime_save_to_front_read(
         assert saved["ok"] is True
         assert set(saved["payload"]["updated"]) == set(fields)
         raw = yaml.safe_load(panel_config.read_text(encoding="utf-8"))
-        assert raw["experimental"] == {
-            "multi_model_collaboration_enabled": collaboration,
-            "multi_model_collaboration": {"jev_enabled": jev, "verifier_interval": interval},
-        }
+        assert raw["experimental"]["multi_model_collaboration_enabled"] is collaboration
+        settings = raw["experimental"]["multi_model_collaboration"]
+        assert settings["jev_enabled"] is jev
+        assert settings["verifier_interval"] == interval
+        assert settings["execution_score_threshold"] == 0.5
+        assert settings["proposal_score_threshold"] == 0.7
+        assert settings["persist_reference_proposals"] is True
         assert raw["unrelated"] == {"keep": "value"}
         before = panel_config.read_bytes()
 
@@ -164,7 +170,7 @@ def test_front_moa_defaults_without_experimental_settings(panel_config, content)
 
     assert public["multi_model_collaboration_enabled"] == "false"
     assert public["moa_jev_enabled"] == "false"
-    assert public["moa_verifier_interval"] == "3"
+    assert public["moa_verifier_interval"] == "10"
     assert panel_config.read_bytes() == before
 
 
@@ -180,7 +186,7 @@ def test_front_moa_defaults_when_config_read_fails(panel_config, monkeypatch):
 
     assert public["multi_model_collaboration_enabled"] == "false"
     assert public["moa_jev_enabled"] == "false"
-    assert public["moa_verifier_interval"] == "3"
+    assert public["moa_verifier_interval"] == "10"
     assert panel_config.read_bytes() == before
 
 
