@@ -4810,6 +4810,7 @@ async def _process_team_message_stream(
             bootstrap_mode=team_bootstrap_mode,
             model_selection=runtime_model_selection,
             config_base=team_runtime_config,
+            request=request,
         )
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"

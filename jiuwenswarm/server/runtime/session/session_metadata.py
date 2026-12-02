@@ -185,6 +185,20 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     return written
 
 
+def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str, Any]:
+    """Persist a named model and clear the stable selection in one write."""
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    try:
+        return patch_session_metadata(
+            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False},
+        )
+    except FileNotFoundError as exc:
+        # Preserve the protocol error for concurrent archive or deletion.
+        lifecycle.guard(session_id)
+        raise lifecycle.LifecycleError("NOT_FOUND", "session not found") from exc
+
+
 class SessionModeConflictError(ValueError):
     """The stored Session mode changed before an explicit mode switch."""
 

@@ -389,6 +389,7 @@ class SessionMessagingToolkit:
         target_session_id: str,
         message: str,
         input_mode: str = "steer",
+        expect_reply: bool = False,
     ) -> dict[str, Any]:
         try:
             service, route = self._service_and_route()
@@ -402,6 +403,8 @@ class SessionMessagingToolkit:
                 target_session_id=target_session_id,
                 message=message,
                 input_mode=input_mode,
+                # A model may write the boolean as a string or a number.
+                reply_requested=str(expect_reply).strip().lower() in ("true", "1"),
             )
         except SessionMessagingError as exc:
             return {"accepted": False, "code": exc.code, "error": str(exc)}
@@ -503,6 +506,7 @@ class SessionMessagingToolkit:
                             "默认 steer 补充目标当前任务；follow_up 显式选择独立任务排队。"
                             "但目标处于计划模式或活跃目标任务时仍会排队，等待任务释放后执行。"
                             "目标空闲时按普通消息执行。delivered 仅表示补充已送达，不代表任务成功。"
+                            "需要对方的结果时设 expect_reply=true。"
                         ),
                         input_params={
                             "type": "object",
@@ -523,6 +527,15 @@ class SessionMessagingToolkit:
                                         "默认 steer 在目标当前轮处理，空闲时启动新轮；"
                                         "follow_up 等待后独立执行。"
                                         "计划模式、活跃目标及暂不可注入时转为独立任务排队。"
+                                    ),
+                                },
+                                "expect_reply": {
+                                    "type": "boolean",
+                                    "default": False,
+                                    "description": (
+                                        "true 时对方这一轮结束后，平台把它的最终回复（或未完成的原因）"
+                                        "作为新消息发回本会话，本会话随后接着处理，不必请对方回传；"
+                                        "消息按独立任务排队。"
                                     ),
                                 },
                             },

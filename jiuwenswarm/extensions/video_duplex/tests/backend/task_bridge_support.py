@@ -83,7 +83,7 @@ def tool_proposal(name, arguments):
 
 
 def management_call(instruction="调整任务"):
-    from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+    from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
 
     return parse_qwen_omni_tool_call({
         "name": "jiuwen_queue_manage", "call_id": "manage-1",

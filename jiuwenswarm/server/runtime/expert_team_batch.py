@@ -75,6 +75,7 @@ async def _prepare_owner(
         bootstrap_mode=bootstrap_mode,
         swarmflow_config=swarmflow_config,
         config_base=config_base,
+        request=request,
     )
     if owner_id and spec.team_name != owner_id:
         raise ValueError("owner team identity changed during recovery")

@@ -9,7 +9,7 @@ a capability provider needs at build time. It extends openjiuwen's
 ``derive()`` while the platform attaches the per-team/per-process handles.
 
 It deliberately holds no parent DeepAgent: team members build from the shared
-config source (``config.yaml``), not by inheriting a pre-built single agent.
+config source (request policy or local YAML), not a pre-built single agent.
 """
 
 from __future__ import annotations
@@ -83,7 +83,9 @@ class SwarmBuildContext(BuildContext):
         heartbeat_job_service: Process-level AgentServer Heartbeat service.
             This live handle is intentionally omitted from serialized seeds and
             reacquired from the receiving JiuwenSwarm process.
-        config: The resolved ``config.yaml`` mapping (``get_config()``).
+        config: Resolved request configuration or local ``get_config()`` mapping.
+        config_is_enterprise_snapshot: True only for a live resolved enterprise
+            snapshot. Omitted from seeds because recovery injects local config.
         skill_retrieval_toolkit: Per-member, non-serializable Symphony
             discovery runtime shared by capability_search and its prompt rail.
 
@@ -136,6 +138,7 @@ class SwarmBuildContext(BuildContext):
     trajectory_span_processor: Any = None
     heartbeat_job_service: Any = None
     config: dict[str, Any] | None = None
+    config_is_enterprise_snapshot: bool = False
     skill_retrieval_toolkit: Any = None
 
     def __post_init__(self) -> None:
