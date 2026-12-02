@@ -9996,6 +9996,8 @@ class JiuWenSwarmDeepAdapter:
         """Resolve the model name this request should use.
 
         Stable explicit/session selections win over legacy display names.
+        AgentOS is the exception: its clients switch by display name, so an
+        explicit name there wins over a selection persisted in metadata.
         """
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -10021,7 +10023,11 @@ class JiuWenSwarmDeepAdapter:
             not is_team_mode(getattr(self, "_session_instance_mode", "agent"))
             and not self._is_cron_execution_session(session_id)
         )
-        if session_id:
+        # AgentOS clients select models by legacy name only. An explicit name
+        # must win over a selection left in metadata, otherwise the switch
+        # silently keeps resolving to the stored selection.
+        honor_session_selection = not (is_agentos_runtime() and explicit_legacy)
+        if session_id and honor_session_selection:
             try:
                 from jiuwenswarm.server.runtime.session.model_selection_store import get_session_model_selection
                 selection = get_session_model_selection(session_id)

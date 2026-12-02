@@ -675,6 +675,35 @@ async def test_cron_migration_scopes_user_and_uses_store(catalog_state):
     })
 
 
+@pytest.mark.asyncio
+async def test_legacy_model_migration_is_skipped_on_agentos(monkeypatch):
+    from jiuwenswarm.common import model_migration
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    assert model_migration.migrate_legacy_model_selections() == {
+        "sessions": 0, "cron": 0, "ambiguous": 0,
+    }
+    store = SimpleNamespace(list_jobs=AsyncMock(), update_job=AsyncMock())
+    assert await model_migration.migrate_legacy_cron_selections(store) == 0
+    store.list_jobs.assert_not_awaited()
+
+
+def test_agentos_explicit_name_beats_session_selection(catalog_state, monkeypatch):
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_agent_definition = None
+    monkeypatch.setattr(adapter, "_session_stored_model_name", lambda _sid: "")
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection",
+        lambda _sid: ModelSelection(type="model", id="mdl_a"),
+    )
+    request = AgentRequest(request_id="r", session_id="s", params={"model_name": "remote"})
+    assert adapter._requested_model_name(request) == "model:mdl_os"
+
+
 def test_migration_does_not_overwrite_newer_selection(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.session import session_metadata as metadata
 
