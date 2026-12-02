@@ -39,22 +39,25 @@ def _make_request(
 
 
 async def _call(server, handler_name, ws, request, send_lock=None):
-    """调用拆出去的处理函数。测试如果换了打码函数，这次调用也用换过的。"""
+    """调用统一 mcp 入口。``handler_name`` 保留仅为旧用例调用签名兼容。"""
     from contextlib import nullcontext
 
     from jiuwenswarm.server.context import build_ws_request_context
-    from jiuwenswarm.server.handlers import mcp_hub
+    from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
 
-    handler = getattr(mcp_hub, handler_name)
+    del handler_name
     ctx = build_ws_request_context(server, ws, request, send_lock or asyncio.Lock())
     mask = server.__dict__.get("_mask_sensitive_fields")
     patcher = (
-        patch.object(mcp_hub, "_mask_sensitive_fields", mask)
+        patch(
+            "jiuwenswarm.server.runtime.mcp.connection_ops._mask_sensitive_fields",
+            mask,
+        )
         if mask is not None
         else nullcontext()
     )
     with patcher:
-        await handler(ctx)
+        await handle_mcp_request(ctx)
 
 
 class _FakeWS:
@@ -177,8 +180,10 @@ class TestHandleMcpList:
             query: str = "",
             source_id: str | None = None,
             metadata: Any = None,
+            manager: Any = None,
+            request: Any = None,
         ) -> list[dict[str, Any]]:
-            del source_id, metadata
+            del source_id, metadata, manager, request
             captured.update(filter=filter, cache_mode=cache_mode, refresh=refresh, query=query)
             return [{"name": "github", "connection_state": "disconnected"}]
 

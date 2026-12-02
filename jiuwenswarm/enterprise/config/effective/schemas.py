@@ -28,11 +28,14 @@ EXECUTION_GUARD_SLOT = "execution_guard"
 EXECUTION_GUARD_ENTITY_TABLE = "execution_guard_template"
 ADVANCED_CONFIG_SLOT = "advanced_config"
 ADVANCED_CONFIG_ENTITY_TABLE = "advanced_config_template"
+SOURCE_CONFIG_SLOT = "source_config"
+SOURCE_CONFIG_ENTITY_TABLE = "source_config_template"
 DEFAULT_AGENT_LOAD_SLOTS = frozenset({
     *DEFAULT_AGENT_LOAD_SLOTS,
     REACT_SLOT,
     EXECUTION_GUARD_SLOT,
     ADVANCED_CONFIG_SLOT,
+    SOURCE_CONFIG_SLOT,
 })
 
 
@@ -66,6 +69,7 @@ class EffectiveEnterpriseConfig:
     embedding: list[dict[str, Any]] | None = None
     skill_prebuilt: list[dict[str, Any]] | None = None
     extension_config: list[dict[str, Any]] | None = None
+    source_config: list[dict[str, Any]] | None = None
     mcp: list[dict[str, Any]] | None = None
     permissions: list[dict[str, Any]] | None = None
     # react 运行策略（react_template.data 按键深度合并 config.react：
@@ -99,6 +103,7 @@ class EffectiveEnterpriseConfig:
             "embedding": self.embedding,
             "skill_prebuilt": self.skill_prebuilt,
             "extension_config": self.extension_config,
+            "source_config": self.source_config,
             "mcp": self.mcp,
             "permissions": self.permissions,
             "react": self.react,
@@ -117,6 +122,14 @@ __all__ = (
     "DEFAULT_AGENT_LOAD_SLOTS",
     "EffectiveEnterpriseConfig",
     "MODEL_SLOT_KEYS",
+    "REACT_SLOT",
+    "REACT_ENTITY_TABLE",
+    "EXECUTION_GUARD_SLOT",
+    "EXECUTION_GUARD_ENTITY_TABLE",
+    "ADVANCED_CONFIG_SLOT",
+    "ADVANCED_CONFIG_ENTITY_TABLE",
+    "SOURCE_CONFIG_SLOT",
+    "SOURCE_CONFIG_ENTITY_TABLE",
     "RoutingContext",
     "SLOT_ENTITY_TABLE",
     "TemplateRefSlot",

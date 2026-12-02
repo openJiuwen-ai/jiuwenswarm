@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import logging
-from contextvars import ContextVar, Token
 from typing import Any
 
 from jiuwenswarm.extensions.sdk.connector_source import (
@@ -36,12 +35,11 @@ def _is_enterprise() -> bool:
 class ConnectorSourceManager:
     """Owns a ConnectorSourceRegistry and config application.
 
-    Skill-side equivalent responsibilities live on ``SkillManager``. Hosts
-    currently use the process default from :func:`get_connector_source_manager`
-    with extension ``default_source_config()`` entries only.
-    :meth:`apply_connector_source_configs` remains for a future global
-    application_config reload (logging_config-style); effective-policy
-    ``custom_config.connector_sources`` is not wired.
+    Skill-side equivalent responsibilities live on ``SkillManager``. Enterprise
+    hosts hold an instance on the ``JiuWenSwarm`` facade and pass it explicitly
+    into marketplace SPI calls; DeepAdapter applies
+    ``custom_config.connector_sources`` onto that same instance via
+    :meth:`apply_connector_source_configs` in ``_load_enterprise_config``.
     """
 
     def __init__(self) -> None:
@@ -156,6 +154,11 @@ class ConnectorSourceManager:
             raise ConnectorSourceRegistryError(
                 "source_misconfigured", "verify_ssl must be a boolean"
             )
+        allow_insecure_http = raw.get("allow_insecure_http", False)
+        if not isinstance(allow_insecure_http, bool):
+            raise ConnectorSourceRegistryError(
+                "source_misconfigured", "allow_insecure_http must be a boolean"
+            )
         try:
             priority = int(raw.get("priority", 0))
         except (TypeError, ValueError) as exc:
@@ -221,6 +224,7 @@ class ConnectorSourceManager:
             download_policy=download_policy,
             options=dict(options),
             verify_ssl=verify_ssl,
+            allow_insecure_http=allow_insecure_http,
         )
 
     async def apply_connector_source_configs(
@@ -232,9 +236,6 @@ class ConnectorSourceManager:
         Distinguishes ``connector_sources`` absent (leave registry unchanged) from
         an explicit empty array (clear configured sources, keep defaults only).
         Non-enterprise editions ignore configured non-default sources.
-
-        Host paths do not call this from effective policy today; reserved for a
-        future global application_config reload.
         """
         raw_sources: list[dict[str, Any]] = []
         connector_sources_present = False
@@ -294,49 +295,3 @@ class ConnectorSourceManager:
         self._registry = candidate
         await previous.close()
         return {"applied": True, "source_count": len(candidate.list())}
-
-
-_MANAGER: ConnectorSourceManager | None = None
-
-# Optional task override (tests / future scoped reload). Production marketplace
-# uses the process default with extension defaults only.
-_CONTEXT_MANAGER: ContextVar[ConnectorSourceManager | None] = ContextVar(
-    "connector_source_manager",
-    default=None,
-)
-
-
-def get_connector_source_manager() -> ConnectorSourceManager:
-    """Return the request-bound manager when set, else the process default.
-
-    First construction registers extension ``default_source_config()`` entries
-    (same idea as SkillManager builtin skill sources).
-    """
-    bound = _CONTEXT_MANAGER.get()
-    if bound is not None:
-        return bound
-    global _MANAGER
-    if _MANAGER is None:
-        _MANAGER = ConnectorSourceManager()
-        _MANAGER.register_default_sources()
-    return _MANAGER
-
-
-def bind_connector_source_manager(manager: ConnectorSourceManager) -> Token:
-    """Bind ``manager`` for the current asyncio Task / context (tests / future)."""
-    return _CONTEXT_MANAGER.set(manager)
-
-
-def reset_connector_source_manager_binding(token: Token | None = None) -> None:
-    """Clear or restore the request-bound manager override."""
-    if token is not None:
-        _CONTEXT_MANAGER.reset(token)
-        return
-    _CONTEXT_MANAGER.set(None)
-
-
-def reset_connector_source_manager() -> None:
-    """Test helper: drop the process-local manager singleton and context binding."""
-    global _MANAGER
-    _MANAGER = None
-    _CONTEXT_MANAGER.set(None)

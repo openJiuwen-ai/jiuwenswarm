@@ -24,6 +24,7 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.server.context import RequestContext
+from jiuwenswarm.server.runtime.mcp.sanitize import _mask_sensitive_fields
 
 logger = logging.getLogger(__name__)
 
@@ -33,32 +34,6 @@ class McpUpsertTypes(NamedTuple):
 
     ok: str
     fail: str
-
-
-# 字段名里出现这些词，就当成密码、令牌一类敏感信息，回包时打码。
-_MCP_KEY_SENSITIVE_SUBSTRINGS = frozenset({
-    "api_key", "access_key", "secret_key", "project_id",
-    "auth_code", "auth_token", "amap_key", "map_ak",
-    "token", "authorization", "secret",
-})
-
-
-def _mask_sensitive_fields(payload: Any) -> Any:
-    if isinstance(payload, dict):
-        masked: dict[str, Any] = {}
-        for key, value in payload.items():
-            key_text = str(key).lower()
-            value_text = value.lower() if isinstance(value, str) else ""
-            key_sensitive = any(t in key_text for t in _MCP_KEY_SENSITIVE_SUBSTRINGS)
-            value_sensitive = any(t in value_text for t in ("bearer ", "api-key ", "secret-"))
-            if (key_sensitive or value_sensitive) and not isinstance(value, (dict, list)):
-                masked[key] = "***"
-            else:
-                masked[key] = _mask_sensitive_fields(value)
-        return masked
-    if isinstance(payload, list):
-        return [_mask_sensitive_fields(item) for item in payload]
-    return payload
 
 
 async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, str]:

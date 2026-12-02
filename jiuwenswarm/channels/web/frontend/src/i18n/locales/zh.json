@@ -6184,6 +6184,18 @@
       "pending": "待安装/连接",
       "available": "已连接"
     },
+    "filters": {
+      "all": "全部",
+      "installed": "已安装",
+      "uninstalled": "未安装",
+      "preset": "预置"
+    },
+    "mineSourceFilter": {
+      "all": "全部",
+      "preset": "预置",
+      "custom": "自定义",
+      "hub": "市场安装"
+    },
     "create": {
       "menuLabel": "创建",
       "manual": "手动创建",
@@ -6365,6 +6377,7 @@
       "type": "类型",
       "typeStdio": "STDIO",
       "typeHttp": "流式HTTP",
+      "typeSse": "SSE",
       "command": "启动命令",
       "args": "参数",
       "pleaseInput": "请输入",
@@ -6373,11 +6386,21 @@
       "value": "值",
       "bearerTokenEnvKey": "Bearer令牌环境变量",
       "headers": "标头",
+      "headersRequest": "请求头",
+      "headersHint": "可选。鉴权示例：键 Authorization，值 Bearer ${MCP_BEARER_TOKEN}。",
       "headersFromEnv": "来自环境变量的标头",
       "envPassthrough": "环境变量传递",
       "envVarName": "环境变量名",
+      "timeoutS": "超时（秒）",
+      "timeoutSHint": "可选",
+      "timeoutInvalid": "超时须为正数",
+      "customConfig": "自定义配置（JSON对象）",
+      "customConfigHint": "可选。填写运行时扩展参数，例如 {\"dynamic_token_url\": \"https://.../token\"}；勿填写上方已有字段。",
+      "customConfigInvalid": "自定义配置须为 JSON 对象。",
+      "customConfigReserved": "自定义配置不能包含基础字段。",
       "addJson": "添加JSON代码",
-      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。"
+      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。",
+      "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。"
     },
     "upload": {
       "hint": "支持 .zip 包，按 manifest.json 中的 package_type 自动识别：Agent 插件（plugin）与 系统插件（extension）。",
