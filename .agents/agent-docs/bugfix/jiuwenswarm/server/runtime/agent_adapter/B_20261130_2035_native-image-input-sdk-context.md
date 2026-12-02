@@ -48,7 +48,7 @@ design_note: 恢复已有原生图片输入契约，使用当前 SDK 的公开 R
 Windows、Python 3.12，分别固定候选基线及依赖：
 
 - develop：`4908055ae8e5d2548e3141c53ae20f560c8fb620`；Core `4f6a92b48f07da9b483f6eb3d6429c50aa1d3ca1`。
-- releases/0.2.10：`902da6a0374d455fac30545a7585e80f2f95cc3a`；Core `0d95413363aa9ce2c0426399d64c808daff80685`。
+- releases/0.2.10：`902da6a0374d455fac30545a7585e80f2f95cc3a`；Core `286f9a32692cf4807a623c961db207e2b2a2eb6a`。
 
 新增 SDK 集成测试使用真实 `Runner -> DeepAgent.start -> send_input -> Rail -> 模型消息`，仅外部模型使用记录输入的测试实现。supervisor 先于图片绑定启动，断言第一轮最终模型消息中的图片字节；覆盖单图/多图、同一会话连续换图后纯文本清空、并发会话隔离。配套单测覆盖映射和类型化 RunContext、SDK 内层桥接、原始数据不变、非图片元数据类型保持、空快照及工具降级。
 

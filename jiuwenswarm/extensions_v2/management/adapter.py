@@ -386,6 +386,7 @@ async def _dispatch(
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
         if record is not None and record.domain == DOMAIN_GATEWAY:
+            _ensure_gateway_host_requirement(record)
             store.mark(parsed.package_id, status="pending")
             return {"reports": [_success_report(parsed.package_id, "reload")]}
         report = await manager.reload(parsed.package_id)
@@ -409,6 +410,7 @@ async def _dispatch(
         record = store.get(parsed.package_id)
         if record is not None and record.domain == DOMAIN_GATEWAY:
             if parsed.enable is True:
+                _ensure_gateway_host_requirement(record)
                 store.switch_active_instance(
                     ActiveInstance(
                         package_id=parsed.package_id,
@@ -599,6 +601,19 @@ def _selected_bundle(
     if parsed.version:
         return store.get_bundle(parsed.package_id, parsed.version)
     return store.active_bundle(parsed.package_id) or store.get_bundle(parsed.package_id)
+
+
+def _ensure_gateway_host_requirement(record: Any) -> None:
+    """Check a stored Gateway copy's requires.host before handing it to the Gateway."""
+
+    install_dir = resolve_install_dir()
+    root = (
+        Path(record.install_path)
+        if record.install_path
+        else Path(install_dir) / record.package_id / record.version
+    )
+    if root.is_dir():
+        containers.ensure_stored_host_requirement(root, record.package_id)
 
 
 def _active_version(manager: ExtensionManager, package_id: str) -> str:
