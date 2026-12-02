@@ -29,7 +29,7 @@ def _load_backend() -> Any:
         for attribute in attributes:
             if not callable(getattr(module, attribute, None)):
                 raise ImportError(f"Required full-duplex capability unavailable: {name}.{attribute}")
-    tools = importlib.import_module(f"{backend}.qwen_omni_tools")
+    tools = importlib.import_module(f"{backend}.realtime_tools")
     try:
         inspect.signature(tools.qwen_omni_tools).bind(queue_manager=True)
     except (TypeError, ValueError) as exc:
@@ -167,17 +167,14 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
         )
 
     def websocket_routes(self) -> tuple[WebSocketRouteContribution, ...]:
-        from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
-            QWEN_OMNI_PROXY_PATH,
-            serve_qwen_omni_websocket,
-        )
+        from .backend.realtime_gateway import available_providers
 
-        return (
+        return tuple(
             WebSocketRouteContribution(
-                path=QWEN_OMNI_PROXY_PATH,
-                endpoint=serve_qwen_omni_websocket,
+                path=adapter.PROXY_PATH, endpoint=adapter.serve_websocket,
                 available_when_disabled=True,
-            ),
+            )
+            for adapter in available_providers().values()
         )
 
     def frontend_contributions(self) -> tuple[FrontendContribution, ...]:

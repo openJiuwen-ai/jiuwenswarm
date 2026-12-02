@@ -50,6 +50,41 @@ async def _render(rail, manager, agent):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_resumed_images_keep_current_media_prompt_consistent(runtime_state, language):
+    from openjiuwen.core.session import InteractiveInput
+    from jiuwenswarm.agents.harness.common.prompt import user_prompt_builder as prompts
+
+    rail, manager = _rail(language)
+    window = SimpleNamespace(_window_mutators=[])
+    prompts.ensure_multimodal_image_window_mutator(window, [{"type": "image", "path": "/pending.png"}])
+    resumed = prompts.prepare_image_tool_inputs(
+        {}, {"query": InteractiveInput()}, enable_read_image_multimodal=True, vision_tool_available=False,
+    )
+    ctx = AgentCallbackContext(
+        agent=SimpleNamespace(config=SimpleNamespace(model_name="GLM-5.3")), context=window,
+        session=SimpleNamespace(get_session_id=lambda: "shared-session"),
+        extra={"run_context": resumed["run"]["context"], "_original_query": "Describe the uploaded image"},
+    )
+    await rail.before_model_call(ctx)
+    notice = (
+        "本轮没有附带屏幕或摄像头画面" if language == "cn" else "No current screen/camera image attached"
+    )
+    attachments = await manager.collect_for_session("shared-session")
+    assert all(item.section != "runtime.current_media" for item in attachments)
+    assert notice not in manager.render(attachments)
+
+    fresh = prompts.prepare_image_tool_inputs(
+        {}, {"query": "New task"}, enable_read_image_multimodal=True, vision_tool_available=False,
+    )
+    ctx.extra["run_context"] = fresh["run"]["context"]
+    await rail.before_model_call(ctx)
+    attachments = await manager.collect_for_session("shared-session")
+    assert any(item.section == "runtime.current_media" for item in attachments)
+    assert notice in manager.render(attachments)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("language, label", [("cn", "当前模型："), ("en", "Current model: ")])
 @pytest.mark.parametrize("config_shape", ["live", "deep_agent", "react_agent"])
 async def test_member_model_overrides_session_and_outer_agent(runtime_state, language, label, config_shape):

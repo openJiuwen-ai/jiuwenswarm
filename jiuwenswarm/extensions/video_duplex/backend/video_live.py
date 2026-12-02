@@ -18,12 +18,10 @@ from jiuwenswarm.extensions.video_duplex.backend import (
     settings,
     video_search,
 )
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
-    QWEN_OMNI_PROXY_PATH,
-    QwenOmniRealtimeConfig,
-)
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import qwen_omni_tools
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+
+from .realtime_gateway import get_provider
 from .task_adapter import task_agent_query
 
 logger = logging.getLogger(__name__)
@@ -184,9 +182,11 @@ def register_video_live_handler(
             )
             return
         context_payload = {"context_restore": restored} if restored else {}
-        config = QwenOmniRealtimeConfig.from_environment()
+        provider = settings.realtime_provider()
         try:
-            config.validate()
+            adapter = get_provider(provider)
+            config = adapter.connection_settings()
+            url, model, voice = adapter.PROXY_PATH, config["model"], config["voice"]
         except ValueError as exc:
             await channel.send_response(
                 ws,
@@ -196,16 +196,17 @@ def register_video_live_handler(
                 code="VIDEO_CONFIG_ERROR",
             )
             return
+        tools = qwen_omni_tools(queue_manager=True)
         await channel.send_response(
             ws,
             req_id,
             ok=True,
             payload={
-                "provider": "qwen_omni",
-                "url": QWEN_OMNI_PROXY_PATH,
-                "model": config.model,
-                "voice": config.voice,
-                "tools": qwen_omni_tools(queue_manager=True),
+                "provider": provider,
+                "url": url,
+                "model": model,
+                "voice": voice,
+                "tools": tools,
                 "reply_language": settings.reply_language(),
                 **context_payload,
             },

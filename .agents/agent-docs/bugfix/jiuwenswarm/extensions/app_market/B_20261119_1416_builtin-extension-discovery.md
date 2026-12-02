@@ -21,6 +21,7 @@ files:
   - jiuwenswarm/resources/.env.template
   - tests/unit_tests/test_builtin_extension_dirs.py
   - tests/unit_tests/test_config.py
+  - tests/unit_tests/test_personal_deploy_init.py
 designs: []
 design_note: 本次为本地启动装配缺陷修复，依据现有应用市场扩展契约与 Gateway 扩展加载实现，无独立设计。
 ---
@@ -84,3 +85,11 @@ Electron 开发版原先直接运行 `agent_gateway.app_gateway`，打包版的 
 Windows 上 12 项定向测试通过，覆盖配置生成、两个配置文件并存、显式配置和启动传参。通过 `jiuwenswarm-init` 创建隔离数据根并启动 Gateway，实际调用 `/ws` 上的 `app_market.list` 成功返回空列表。验证范围为市场方法注册。
 
 同一修复移植至 develop 时，通过 `common/paths.py` 选定 `config/config-gateway.yaml`。以上运行结果来自 0.2.10，develop 移植仅核对了提交差异。
+
+## 2026-12-01 的 0.2.10 旧配置迁移遗漏
+
+旧正式发布的共享 `config.yaml` 使用 `extension_dirs: ${EXTENSION_DIRS:-}`。本地共享配置迁移只匹配了 `${EXTENSION_DIRS:-jiuwenswarm/extensions}`，而 Gateway 独立配置迁移只匹配了 `${EXTENSION_DIRS:-agent_gateway/extensions}`。旧值在新建 `config/config-gateway.yaml` 时也可能从共享配置继承，因此环境变量为空时，两条迁移路径都会漏扫 `jiuwenswarm/extensions`。
+
+本次在原有迁移入口精确识别这些旧默认值。共享配置改为 `${EXTENSION_DIRS:-};jiuwenswarm/extensions`；Gateway 已有配置和从旧共享配置生成的独立配置中，`${EXTENSION_DIRS:-}` 与 `${EXTENSION_DIRS:-agent_gateway/extensions}` 保留原表达式再追加包内目录，`${EXTENSION_DIRS:-jiuwenswarm/extensions}` 则规范化为 `${EXTENSION_DIRS:-};jiuwenswarm/extensions`，避免环境变量为空时重复扫描。显式空字符串、自定义目录、分布式配置和 AgentOS 配置不在本次匹配范围。
+
+Windows 项目 `.venv` 定向运行 `test_config.py`、`test_builtin_extension_dirs.py` 和 `test_personal_deploy_init.py` 的相关用例，23 项通过、191 项未选择；完整运行 `test_builtin_extension_dirs.py`，11 项通过。覆盖三个 Gateway 旧默认值、两个共享配置投影值及重复迁移幂等性；未做真实 Gateway 进程启动验证。当前契约见 [S_03_app-hub-distribution](../../../specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md)。

@@ -28,6 +28,32 @@ from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, buil
 logger = logging.getLogger(__name__)
 
 
+async def _validate_session_selection(selection: Any, *, agent_request: AgentRequest | None = None) -> None:
+    """Validate against the request's effective catalog before persistence."""
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.model_catalog import ModelCatalog
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        ModelSelectionResolver().resolve(selection)
+        return
+
+    config = None
+    if agent_request is not None:
+        from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+
+        result = await resolve_agent_config(get_config(), request=agent_request)
+        config = result.config if isinstance(getattr(result, "config", None), dict) else None
+    if not config:
+        raise ModelSelectionError(
+            MODEL_SELECTION_NOT_FOUND,
+            "enterprise model catalog unavailable; cannot validate model selection",
+        )
+    ModelSelectionResolver(ModelCatalog(config)).resolve(selection)
+
+
 def _append_zen_free_models(payload: dict[str, Any]) -> None:
     """Add AgentServer's Zen cache to a models.list payload."""
     models = payload.get("models")
@@ -330,6 +356,7 @@ class ConfigAdapter(GatewayAdapter):
                 on_config_saved=self._on_config_saved,
                 user_id=request.user_id,
                 agent_request=request,
+                selection_validator=_validate_session_selection,
             )
         handler = channel.methods.get(request.req_method.value)
         if handler is None:

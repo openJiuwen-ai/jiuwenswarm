@@ -245,6 +245,22 @@ class SessionAssembler:
                 if selection is not None and selection.type == "model_group" and owner._is_cron_execution_session(sid):
                     raise ValueError("Scheduled task sessions only support a single model")
                 mode = owner._session_instance_mode
+                previous_selection = metadata.get("model_selection")
+                previous_type = previous_selection.get("type") if isinstance(previous_selection, dict) else None
+                legacy_switch = (
+                    previous_type in ("model", "model_group")
+                    and selection is None
+                    and bool(model_name)
+                    and not is_team_mode(mode)
+                    and not owner._is_cron_execution_session(sid)
+                )
+                switches_from_group = legacy_switch and previous_type == "model_group"
+                switches_to_login_model = (
+                    legacy_switch
+                    and previous_type == "model"
+                    and not retain_moa_snapshot
+                    and owner._switches_to_login_model(execution_request, model_name, previous_selection)
+                )
                 moa_snapshot = None
                 moa_fingerprint = None
                 # Same-class children own their execution and permission lifetimes.
@@ -259,6 +275,7 @@ class SessionAssembler:
                     legacy_model_requested = selection is None and bool(model_name)
                     can_normalize_legacy_model = (
                         legacy_model_requested
+                        and not switches_to_login_model
                         and installed_selection is not None
                         and not getattr(existing, "_moa_enabled", False)
                     )
@@ -349,29 +366,12 @@ class SessionAssembler:
                     if model_selection is not None and selection is not None:
                         from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
                         update_session_model_selection(sid, selection.model_dump())
-                    elif model_name and selection is None:
-                        previous_selection = metadata.get("model_selection")
-                        had_group_selection = (
-                            isinstance(previous_selection, dict)
-                            and previous_selection.get("type") == "model_group"
+                    elif selection is None and (switches_from_group or switches_to_login_model):
+                        from jiuwenswarm.server.runtime.session.session_metadata import (
+                            switch_session_to_legacy_model,
                         )
-                        if (
-                            had_group_selection
-                            and not is_team_mode(mode)
-                            and not owner._is_cron_execution_session(sid)
-                        ):
-                            # Login/free choices use a legacy name rather than a stable
-                            # resource DTO. Clear the old group so it cannot override
-                            # that explicit ordinary choice or return after a refresh.
-                            from jiuwenswarm.server.runtime.session.session_metadata import (
-                                update_session_model_selection,
-                            )
-                            update_session_model_selection(sid, None)
-                            update_session_metadata(
-                                session_id=sid, model=model_name, moa_enabled=False,
-                                touch_last_message_at=False, sync_write=True,
-                            )
-                            metadata["moa_enabled"] = False
+
+                        metadata = switch_session_to_legacy_model(sid, model_name)
                 if existing is not None and not busy:
                     if (
                         effective_moa != getattr(existing, "_moa_enabled", False)

@@ -32,7 +32,7 @@ export class RealtimeVideoFrameScheduler {
   }
 }
 
-export type RealtimeVideoSource = 'camera' | 'file' | 'screen' | null;
+export type RealtimeVideoSource = 'screen' | null;
 
 export interface RealtimeScreenSource {
   id: string;
@@ -40,10 +40,8 @@ export interface RealtimeScreenSource {
 
 interface VideoSourceReadiness {
   source: RealtimeVideoSource;
-  cameraStream: MediaStream | null;
   screens: readonly RealtimeScreenSource[];
   screenStreams: ReadonlyMap<string, MediaStream>;
-  video: HTMLMediaElement | null;
 }
 
 interface FirstFrameWaitOptions {
@@ -59,17 +57,13 @@ function hasLiveVideoTrack(stream: MediaStream | null | undefined): boolean {
 
 export function isVideoSourceReady({
   source,
-  cameraStream,
   screens,
   screenStreams,
-  video,
 }: VideoSourceReadiness): boolean {
-  if (source === 'camera') return hasLiveVideoTrack(cameraStream);
   if (source === 'screen') {
     return screens.length > 0
       && screens.every((screen) => hasLiveVideoTrack(screenStreams.get(screen.id)));
   }
-  if (source === 'file') return Boolean(video && !video.paused);
   return true;
 }
 

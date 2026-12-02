@@ -75,6 +75,28 @@ async def test_consumer_owns_roster_order_and_commits_before_visible_output():
     assert (await consume("c", "running", 1))["index"] == 0
 
 
+def test_cancelled_roster_returns_the_same_projection_without_a_second_commit():
+    records = []
+    owner = SubagentProjectionService(write_history=lambda **record: records.append(record))
+    for child in ("a", "b"):
+        owner.consume(SubagentStreamEvent("subagent_updated", {
+            "subagent_id": child, "parent_session_id": "parent", "status": "running", "revision": 1,
+        }))
+    cancelled = {
+        "subagent_id": "a", "parent_session_id": "parent", "status": "idle",
+        "turn_outcome": "cancelled", "revision": 2,
+    }
+    written = owner.consume(SubagentStreamEvent("subagent_updated", cancelled))
+    replayed = owner.consume(SubagentStreamEvent("subagent_updated", {
+        **cancelled, "_persisted_roster": written,
+    }))
+
+    assert replayed == written
+    assert replayed["total"] == 2
+    assert len(records) == 3
+    assert records[-1]["extra"] == written
+
+
 @pytest.mark.asyncio
 async def test_silent_transcript_is_single_commit_off_loop_with_parent_child_scope():
     records = []

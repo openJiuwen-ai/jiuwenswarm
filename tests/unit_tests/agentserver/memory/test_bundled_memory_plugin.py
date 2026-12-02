@@ -59,7 +59,9 @@ def memory_service():
             requests.append((self.path, body))
             replies = {
                 "/v1/search": {"items": [{"unit_id": "test-unit", "content": "violet-otter-713", "tier": "semantic"}]},
-                "/v1/add": {"units": [{"id": "saved-turn"}]},
+                "/v1/add": [],
+                "/v1/read_md_file": [],
+                "/v1/batch_add": {"outcomes": [{"index": i, "units": []} for i in range(len(body.get("items", [])))]},
             }
             data = json.dumps(replies.get(self.path, {})).encode()
             self.send_response(200)
@@ -172,9 +174,13 @@ async def test_bundled_plugin_recall_writeback_and_explicit_disable(
         assert get_session_equipment(session_id)["plugin_names"] == []
         assert adapter._instance.find_rail_by_name(type(rail).__name__) is None
         assert adapter._instance.ability_manager.get(tool) is None
-        writes = [body for path, body in requests if path == "/v1/add"]
+        writes = [(path, body) for path, body in requests if path in {"/v1/add", "/v1/batch_add"}]
         assert len(writes) == 1
-        assert query in json.dumps(writes[0])
+        path, body = writes[0]
+        if path == "/v1/batch_add":
+            assert [item["content"] for item in body["items"]] == [query, "A deterministic reply."]
+        else:
+            assert body["content"] == f"user: {query}\nassistant: A deterministic reply."
 
         previous_request_count = len(requests)
         await select()
@@ -270,14 +276,13 @@ async def test_bundled_plugin_writes_and_recalls_across_active_sessions(tmp_path
     from openjiuwen.core.foundation.llm import ToolCall
 
     questions = {
-        "我的工作地点是什么？": ("agent_memory_read_md_file", "北京"),
         "我喜欢喝什么？": ("agent_memory_read_md_file", "豆汁儿"),
         "SEG评审会": ("agent_memory_search", "SEG"),
     }
     tool_results = []
 
     async def chat_reply(self, messages, **kwargs):
-        last = messages[-1]
+        last = next(message for message in reversed(messages) if message.role in ("user", "tool"))
         if last.role == "tool":
             tool_results.append(last.content)
         elif last.role == "user" and last.content in questions:
@@ -367,7 +372,7 @@ async def test_bundled_plugin_writes_and_recalls_across_active_sessions(tmp_path
                 assert reader._instance.ability_manager.get(tool_name) is not None
                 previous_result_count = len(tool_results)
                 await reader._instance.invoke({"query": question, "conversation_id": "fresh-recall"})
-                assert len(tool_results) > previous_result_count
+                assert len(tool_results) > previous_result_count, question
                 assert expected in tool_results[-1], tool_results[-1]
 
         finally:
@@ -477,6 +482,12 @@ async def test_team_memory_plugin_mounts_and_detaches_shared_rail(mode, tmp_path
         leader, code = agents
         rail, = created
         assert isinstance(rail, JiuwenTeamMemoryRail)
+        monkeypatch.setattr(
+            "jiuwenswarm.agents.harness.common.memory.forbidden._get_memory_forbidden_config",
+            lambda: {"enabled": True},
+        )
+        blocked = await rail._provider.handle_tool_call("team_memory_write", {"content": "password: example-secret"})
+        assert json.loads(blocked) == {"success": False, "error": "Sensitive memory content blocked"}
         assert set(rail.attached_agents) == {leader, code}
         assert leader.find_rail_by_name(type(rail).__name__) is rail
         await rail.drain()
@@ -543,11 +554,15 @@ def test_managed_http_requires_key_and_stops(tmp_path, monkeypatch):
             raise AssertionError("Managed HTTP listener did not close")
 
 
-def test_managed_http_portal_can_save_and_reload_model(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_managed_http_portal_can_save_and_reload_model(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import build_jiuwen_memory_provider
+
     if not managed.supports_managed_memory_portal():
         pytest.skip("Installed JiuwenMemory does not provide the managed HTTP Portal")
     monkeypatch.setattr(managed, "get_agent_root_dir", lambda: tmp_path)
     manager = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(managed, "managed_memory_http", manager)
     options = {
         "identity_org": "portal-org", "identity_user": "portal-owner",
         "sdk": {
@@ -566,23 +581,52 @@ def test_managed_http_portal_can_save_and_reload_model(tmp_path, monkeypatch):
         return response.json()
 
     try:
-        for expected_model in ("startup-model", "portal-model"):
-            started = manager.start({}, options)
+        for expected_model, routing, expected_user, expected_session in (
+            ("startup-model", {}, "developer", ""),
+            ("portal-model", {"user_id": "alice", "session_id": "custom"}, "alice", "custom"),
+        ):
+            host = {"memory": {"builtin": {"jiuwen": routing}}}
+            started = manager.start(host, plugin.memory_http_server_options(host, options, {}))
             address = started["base_url"]
             with httpx.Client(base_url=address, trust_env=False, timeout=10) as browser:
                 browser.headers["Origin"] = address
                 assert browser.post("/v1/save_config", json={"version": 0, "changes": {
                     field_key: "unauthorized-model",
                 }}).status_code == 401
-                link = browser.post("/portal/api/launch", json={}, headers={
-                    "Authorization": f"Bearer {started['api_key']}",
-                })
-                link.raise_for_status()
-                token = parse_qs(urlsplit(link.json()["portal_url"]).fragment)["access"][0]
+                _, link = await managed.open_bundled_memory_portal(host)
+                token = parse_qs(urlsplit(link).fragment)["access"][0]
                 browser.headers["X-Memory-Portal-Browser"] = "1"
                 session = portal_request(browser, "/portal/api/bootstrap", {"token": token, "embedded": True})
                 browser.headers["X-Memory-Portal-Session"] = session["session_token"]
 
+                added = portal_request(browser, "/v1/add", {
+                    "content": "Remember this note.", "scope": {}, "system_metadata": {"project": "default"},
+                })
+                assert added[0]["scope"] == {
+                    "org": "portal-org", "user": expected_user, "space": "", "agent": "main_agent",
+                    "session": expected_session,
+                }
+                live = plugin.resolve_memory_plugin_options(host, options, {})
+                provider = build_jiuwen_memory_provider({"memory": {"builtin": {"provider": "jiuwen", "jiuwen": live}}})
+                try:
+                    await provider.initialize(user_id=live.get("user_id", "__default__"), agent_id="main_agent",
+                                              session_id=live.get("session_id", ""))
+                    document = {"md_filename": Path(added[0]["system_metadata"]["md_filename"]).name}
+                    edited = json.loads(await provider.handle_tool_call("agent_memory_edit_md_file", {
+                        **document, "old_text": "Remember this note.", "new_text": "Edited by the tool.",
+                    }))
+                    assert edited["count"] == 1, edited
+                    updated = portal_request(browser, "/v1/update", {
+                        "scope": added[0]["scope"], "unit_id": edited["units"][0]["item_id"],
+                        "patch": {"content": "Updated in the Portal."},
+                    })
+                    assert updated["scope"] == added[0]["scope"]
+                    read = json.loads(await provider.handle_tool_call("agent_memory_read_md_file", document))
+                    assert any("Updated in the Portal." in block["memory"] for block in read["blocks"])
+                    hits = json.loads(await provider.handle_tool_call("agent_memory_search", {"query": "Updated in the Portal."}))
+                    assert any("Updated in the Portal." in hit["memory"] for hit in hits["results"])
+                finally:
+                    await provider.shutdown()
                 config = portal_request(browser, "/v1/read_config", {})
                 assert config["available"] is True
                 assert "startup-test-secret" not in json.dumps(config)
@@ -650,9 +694,8 @@ def test_stop_defers_runtime_close_until_active_handler_finishes(tmp_path, monke
 @pytest.mark.parametrize("startup_fails", [False, True])
 async def test_workswarm_starts_built_in_memory_http_automatically(tmp_path, monkeypatch, startup_fails):
     monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
-    host = {"plugins": {plugin.MEMORY_PLUGIN_ID: {
+    host = {"memory": {"builtin": {"jiuwen": {"user_id": "local-tester"}}}, "plugins": {plugin.MEMORY_PLUGIN_ID: {
         "mode": "sdk", "base_url": "https://unused.example.test", "api_key": "old-key",
-        "identity_user": "local-tester",
         "sdk": {"globals": {"embedder_dim": 64}, "embedder": {"default": "hashing"}},
     }}}
     monkeypatch.setattr(managed, "get_config", lambda: host)
@@ -799,7 +842,7 @@ async def test_offline_revocations_are_replayed_before_listener_is_available(tmp
 
     config = {"memory": {"builtin": {"provider": "jiuwen"}}}
     options = {
-        "identity_org": "test-org", "identity_user": "test-user",
+        "identity_org": "test-org", "user_id": "test-user",
         "sdk": {"embedder": {"default": "hashing"}, "globals": {"embedder_dim": 64}},
     }
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")

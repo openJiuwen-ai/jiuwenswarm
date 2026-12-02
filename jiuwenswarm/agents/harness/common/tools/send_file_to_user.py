@@ -871,7 +871,7 @@ class SendFileToolkit:
             msg["metadata"] = merged_meta
         return msg
 
-    def get_tools(self) -> list[Tool]:
+    def get_tools(self, language: str = "cn") -> list[Tool]:
         """Return tools for registration in Runner.
 
         Returns:
@@ -895,15 +895,12 @@ class SendFileToolkit:
             make_tool(
                 name="send_file_to_user",
                 description=(
-                    "【文件发送工具】当需要将生成的文件、导出的数据、创建的文档等发送给用户时使用此工具。"
-                    "使用场景包括：用户请求导出/下载文件、任务完成后需要交付文件、生成报告/文档后发送给用户。"
-                    "参数格式：abs_file_path_list 接受单个路径字符串或路径数组，路径必须是绝对路径。"
-                    "示例：'/tmp/report.pdf' 或 ['/tmp/file1.csv', '/tmp/file2.xlsx']。"
-                    "target_channels 可选：指定文件投递目标，每项可以是 channel id（如 'web'）"
-                    "或 team 人类席位名（如 'human-player-1'）。"
-                    "省略时默认投给最近发起请求的人类成员（按 session 记录的发起者）；web 发起或无人类成员时投 web。"
-                    "多 app 场景定向到指定 feishu 用户时，传入该用户的 member_name（不会误投其它 app）；"
-                    "跨端投递（如把文件发给飞书用户、或发给 web）时传入对应 member_name 或 'web'。"
+                    "Deliver files using server-accessible absolute paths. By default send to the"
+                    " human who initiated the request, or to web for web requests or when no human"
+                    " is recorded. Set target_channels for specific or cross-channel delivery."
+                    if language == "en"
+                    else "向用户交付服务端可访问的文件。默认投递给发起请求的人类成员，"
+                    "Web 发起或未记录人类成员时投递到 Web。定向或跨端投递用 target_channels。"
                 ),
                 input_params={
                     "type": "object",
@@ -911,20 +908,19 @@ class SendFileToolkit:
                         "abs_file_path_list": {
                             "type": "string",
                             "description": (
-                                "要发送的文件绝对路径。"
-                                "可以是单个路径字符串如 '/path/to/file.pdf'，"
-                                '或 JSON 数组字符串如 \'["/path/file1.csv", "/path/file2.xlsx"]\'。'
-                                "支持任意文件类型（pdf、xlsx、docx、png、zip等）。"
+                                "Absolute path string or a JSON-encoded array of absolute paths."
+                                if language == "en"
+                                else "一个绝对路径，或由多个绝对路径组成的 JSON 数组字符串。"
                             ),
                         },
                         "target_channels": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "可选：文件投递目标列表。每项可为 channel id（如 'web'）"
-                                "或 team 人类席位名（如 'human-player-1'）。"
-                                "省略时默认投给最近发起请求的人类成员；web 发起或无人类成员时投 web。"
-                                "定向到指定 feishu 用户传其 member_name；跨端投递传对应 member_name 或 'web'。"
+                                "Channel IDs such as web or exact human member_name values."
+                                " Use the user's member_name for targeted Feishu delivery."
+                                if language == "en"
+                                else "渠道 ID（如 web）或准确的人类席位名。定向发给飞书用户时用其 member_name。"
                             ),
                         },
                     },

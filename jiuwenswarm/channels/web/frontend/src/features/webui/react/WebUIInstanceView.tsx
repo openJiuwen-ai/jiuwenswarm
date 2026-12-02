@@ -14,6 +14,7 @@ import { browserClientCapabilities } from '../client/browserClient.ts';
 import { requestPanelOpen } from '../client/panelNavigation.ts';
 import { useClientPreference } from '../client/preferences.ts';
 import type { WebUINormalizedRenderFrame } from '../contracts/normalized.ts';
+import { allowsIframeMessageBridge } from '../iframeMessageBridge.ts';
 
 export interface WebUIInstanceViewProps {
   runtime: WebUIRuntime;
@@ -70,6 +71,7 @@ export function WebUIInstanceView({
           instanceKey,
           sessionId: frame.target.sessionId,
           packageId: frame.target.packageId,
+          messageBridge: allowsIframeMessageBridge(frame.target.packageId, frame.target.slotId),
           renderRevision: frame.revision,
           connected: instance.connected,
           componentState,

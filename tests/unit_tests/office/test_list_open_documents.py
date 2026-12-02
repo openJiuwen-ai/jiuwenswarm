@@ -43,5 +43,6 @@ async def test_a_conversation_whose_document_closed_sees_none(attach_pane):
     *((package / "persona" / f"{package.name}.md").read_text("utf-8")
       for package in (POWERPOINT_PACKAGE, WORD_PACKAGE, EXCEL_PACKAGE)),
 ], ids=["list_open_documents", "powerpoint", "word", "excel"])
-def test_a_task_sent_to_another_document_asks_for_its_result_back(guidance):
-    assert "send the result back with session_send_message to source_session.id" in guidance.replace("`", "")
+def test_a_task_sent_to_another_document_has_its_result_returned(guidance):
+    plain = guidance.replace("`", "")
+    assert "expect_reply: true" in plain or "expect_reply to true" in plain

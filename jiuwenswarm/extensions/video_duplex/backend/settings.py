@@ -16,15 +16,31 @@ SETTING_ENV_KEYS = {
     "qwen_omni_api_key": "QWEN_OMNI_API_KEY",
     "qwen_omni_model": "QWEN_OMNI_MODEL_NAME",
     "qwen_omni_voice": "QWEN_OMNI_VOICE",
+    "doubao_realtime_url": "DOUBAO_REALTIME_URL",
+    "doubao_model": "DOUBAO_REALTIME_MODEL",
+    "doubao_voice": "DOUBAO_REALTIME_VOICE",
+    "doubao_api_key": "DOUBAO_REALTIME_API_KEY",
     "reply_language": "VIDEO_DUPLEX_REPLY_LANGUAGE",
 }
-SECRET_SETTINGS = {"qwen_omni_api_key"}
+FIELD_DEFAULTS = {
+    "qwen_omni_realtime_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+    "qwen_omni_model": "qwen3.5-omni-flash-realtime",
+    "qwen_omni_voice": "Tina",
+    "doubao_realtime_url": "wss://openspeech.bytedance.com/api/v3/realtime",
+    "doubao_model": "1.3.0.0",  # NOSONAR: Seed model version identifier, not an IP address.
+    "doubao_voice": "zh_female_vv_jupiter_bigtts",
+}
+SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
     "qwen_omni_realtime_url": "",
     "qwen_omni_api_key": "",
     "qwen_omni_model": "",
     "qwen_omni_voice": "",
+    "doubao_realtime_url": "",
+    "doubao_model": "",
+    "doubao_voice": "",
+    "doubao_api_key": "",
     "reply_language": "match",
 }
 
@@ -63,8 +79,13 @@ def _persist_env_updates(updates: Mapping[str, str]) -> None:
     os.replace(temporary, path)
 
 
+def realtime_provider() -> str:
+    selected = (os.getenv("VIDEO_REALTIME_PROVIDER") or "").strip().casefold()
+    return "doubao" if selected == "doubao" else "qwen_omni"
+
+
 def _provider() -> str:
-    return "qwen_omni"
+    return realtime_provider()
 
 
 def settings_payload(*, enabled: bool) -> dict[str, Any]:
@@ -86,6 +107,7 @@ def settings_payload(*, enabled: bool) -> dict[str, Any]:
         "enabled": enabled,
         "values": values,
         "configured_secret_lengths": configured_secret_lengths,
+        "defaults": dict(FIELD_DEFAULTS),
         "restart_required": False,
     }
 
@@ -103,8 +125,8 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
         normalized[key] = value.strip()
 
     provider = normalized.get("video_live_provider", _provider())
-    if provider not in {"qwen_omni"}:
-        raise ValueError("video_live_provider must be qwen_omni")
+    if provider not in {"qwen_omni", "doubao"}:
+        raise ValueError("video_live_provider must be qwen_omni or doubao")
     if "reply_language" in normalized:
         if not normalized["reply_language"]:
             normalized["reply_language"] = DEFAULTS["reply_language"]

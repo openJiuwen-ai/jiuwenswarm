@@ -49,9 +49,10 @@ def _isolate_video_mode_environment(monkeypatch) -> None:
         "QWEN_OMNI_API_KEY",
         "QWEN_OMNI_MODEL_NAME",
         "QWEN_OMNI_VOICE",
-        "QWEN_OMNI_REALTIME_URL",
-        "QWEN_OMNI_API_KEY",
-        "QWEN_OMNI_MODEL_NAME",
+        "DOUBAO_REALTIME_API_KEY",
+        "DOUBAO_REALTIME_URL",
+        "DOUBAO_REALTIME_MODEL",
+        "DOUBAO_REALTIME_VOICE",
         "VIDEO_DUPLEX_REPLY_LANGUAGE",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -98,7 +99,10 @@ def test_unconfigured_duplex_settings_do_not_prefill_models_or_endpoints(monkeyp
     for env_key in (*settings.SETTING_ENV_KEYS.values(), "VIDEO_REALTIME_PROVIDER"):
         monkeypatch.delenv(env_key, raising=False)
 
-    values = settings.settings_payload(enabled=True)["values"]
+    payload = settings.settings_payload(enabled=True)
+    values = payload["values"]
+    assert payload["defaults"] == settings.FIELD_DEFAULTS
+    assert all(payload["defaults"].values())
     assert values["video_live_provider"] == "qwen_omni"
     assert not any(key.startswith("voice_") for key in values)
     assert values["reply_language"] == "match"
@@ -395,13 +399,33 @@ async def test_video_config_selects_qwen_gateway_without_reference_audio(
 
 
 @pytest.mark.asyncio
-async def test_realtime_context_restore_requires_conversation_ownership(monkeypatch):
+async def test_video_config_selects_doubao_without_exposing_credentials(monkeypatch):
+    from jiuwenswarm.extensions.video_duplex.backend.doubao_realtime import DOUBAO_MODEL
+
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "doubao")
+    monkeypatch.setenv("DOUBAO_REALTIME_API_KEY", "test-seed-secret")
+    channel = _video_channel()
+    await channel.handlers["video.realtime.config"](object(), "config-request", {}, "web-session")
+    payload = channel.responses[-1][1]["payload"]
+    assert payload["provider"] == "doubao"
+    assert payload["url"] == "/ws/video/doubao"
+    assert payload["model"] == DOUBAO_MODEL
+    assert payload["tools"] == video_live.qwen_omni_tools(queue_manager=True)
+    assert "test-seed-secret" not in json.dumps(payload)
+    settings_data = settings.settings_payload(enabled=True)
+    assert settings_data["values"]["doubao_api_key"] == ""
+    assert settings_data["configured_secret_lengths"]["doubao_api_key"] == len("test-seed-secret")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao"])
+async def test_realtime_context_restore_requires_conversation_ownership(monkeypatch, provider):
     from unittest.mock import AsyncMock
     from jiuwenswarm.extensions.video_duplex.backend import realtime_context
     from jiuwenswarm.extensions.video_duplex.backend.task_adapter import VideoSearchManager
 
-    monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "https://example.test/v1")
-    monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "qwen-test")
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", provider)
+    monkeypatch.setenv("DOUBAO_REALTIME_API_KEY", "test-secret")
     monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "wss://example.test/realtime")
     monkeypatch.setenv("QWEN_OMNI_API_KEY", "test-secret")
     monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "qwen-test")
@@ -429,9 +453,11 @@ async def test_realtime_context_restore_requires_conversation_ownership(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_qwen_tool_rpc_delegates_original_instruction_to_core_agent(
-    monkeypatch,
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao"])
+async def test_realtime_tool_rpc_delegates_original_instruction_to_core_agent(
+    monkeypatch, provider,
 ) -> None:
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", provider)
     requests = []
 
     class FakeAgentClient:
@@ -461,7 +487,7 @@ async def test_qwen_tool_rpc_delegates_original_instruction_to_core_agent(
     job = response["payload"]["search_job"]
     assert response["payload"]["call_id"] == "call-weather"
     assert job["title"] == "查询香港天气与出行建议"
-    from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+    from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
     lookup = await channel.manager.operate("test-user", "qwen-search-session", parse_qwen_omni_tool_call({
         "name": "jiuwen_task_query", "call_id": "find-title", "arguments": {"query": "出行建议"},
     }))
@@ -1380,7 +1406,7 @@ async def test_wrong_resource_id_recovers_via_query_and_correct_core_followup(mo
 
 
 async def test_missing_task_recovery_never_discloses_or_changes_another_conversation():
-    from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+    from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
 
     channel = _video_channel()
     foreign = await channel.manager.start(

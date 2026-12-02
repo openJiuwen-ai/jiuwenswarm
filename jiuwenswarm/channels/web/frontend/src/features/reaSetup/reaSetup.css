@@ -678,26 +678,6 @@ button.rea-step-card:hover img {
   background: url("../../assets/rea/status-needs-action.svg") center / contain no-repeat;
 }
 
-.rea-status.is-detected {
-  color: #191919;
-}
-
-.rea-status.is-detected i {
-  border-color: #3c86ef;
-  background: #eaf2ff;
-}
-
-.rea-status.is-detected i::after {
-  position: absolute;
-  top: 3px;
-  left: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #3c86ef;
-  content: "";
-}
-
 .rea-status.is-failed {
   color: #191919;
 }
@@ -710,12 +690,7 @@ button.rea-step-card:hover img {
   color: #191919;
 }
 
-.rea-status.is-unsupported i {
-  border: 0;
-  border-radius: 0;
-  background: url("../../assets/rea/status-card-unsupported.png") center / contain no-repeat;
-}
-
+.rea-status.is-unsupported i,
 .rea-status.is-notInstalled i {
   border: 0;
   border-radius: 0;
@@ -730,26 +705,6 @@ button.rea-step-card:hover img {
   border: 0;
   border-radius: 0;
   background: url("../../assets/rea/status-card-partial.png") center / contain no-repeat;
-}
-
-.rea-status.is-downloaded {
-  color: #191919;
-}
-
-.rea-status.is-downloaded i {
-  border-color: #6b8fc7;
-}
-
-.rea-status.is-downloaded i::after {
-  position: absolute;
-  top: 3px;
-  left: 6px;
-  width: 2px;
-  height: 6px;
-  border-right: 1.5px solid #6b8fc7;
-  border-bottom: 1.5px solid #6b8fc7;
-  content: "";
-  transform: rotate(45deg);
 }
 
 @keyframes rea-spin {
@@ -1055,6 +1010,42 @@ button.rea-step-card:hover img {
 
 .rea-explanation-modal__hint {
   color: #191919 !important;
+}
+
+.rea-explanation-guide {
+  display: grid;
+  gap: 6px;
+}
+
+.rea-explanation-guide h3 {
+  margin: 0;
+  color: var(--rea-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.rea-explanation-guide ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--rea-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.rea-explanation-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rea-explanation-modal__error {
+  margin: -4px 0 0;
+  color: var(--rea-red) !important;
+  font-size: 12px;
+  text-align: right;
 }
 
 .rea-explanation-members {

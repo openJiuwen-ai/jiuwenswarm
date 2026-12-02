@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -79,28 +80,71 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
     return resolver
 
 
+def merge_selected_mcp_servers(
+    config_base: dict[str, Any], selected_names: list[str],
+) -> dict[str, Any]:
+    """Add this session's selected connectors, with policy names taking priority.
+
+    Explicit selection enables a Web connector independently of its TUI
+    default-enabled flag. Name lookup retains the existing connected/stale
+    filtering in get_mcp_server_config. Unselected local entries stay out.
+    """
+    # The returned snapshot is mutable; isolate all sections from the caller,
+    # including when no additional connectors are selected.
+    merged = copy.deepcopy(config_base)
+    section = merged.get("mcp")
+    if not isinstance(section, dict):
+        section = {}
+        merged["mcp"] = section
+    servers = list(section.get("servers") or [])
+    seen = {
+        str(item.get("name") or "").strip()
+        for item in servers if isinstance(item, dict)
+    }
+    for name in selected_names:
+        name = str(name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        try:
+            entry = get_mcp_server_config(name)
+        except Exception as exc:  # noqa: BLE001 - optional connector lookup
+            logger.warning(
+                "Skipping selected MCP %s: local configuration lookup failed (%s)",
+                name, type(exc).__name__,
+            )
+            continue
+        if entry is not None:
+            servers.append({**copy.deepcopy(entry), "enabled": True})
+    section["servers"] = servers
+    return merged
+
+
 def extract_enabled_mcp_server_entries(
     config_base: dict[str, Any] | None = None,
+    *,
+    use_config_snapshot: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return enabled MCP server entries from the merged source.
+    """Return enabled entries from the selected configuration source.
 
-    ``config_base`` is accepted for callers that pass a resolved snapshot, but
-    the authoritative source is the merged ``get_mcp_servers()`` list
-    (config.yaml ∪ state.json) — config_base's mcp.servers would miss
-    state.json MCPs (the dynamic-loading feature writes connected/registered
-    custom MCPs there).
+    An explicitly selected snapshot is authoritative, including an empty MCP
+    table. Enterprise callers use it to preserve the routed Agent policy and
+    must never fall back to another Agent's local MCPs. The default retains
+    the live YAML/state.json merge used by personal and connector callers.
     """
-    from jiuwenswarm.common.config import get_mcp_servers
-    try:
-        servers = get_mcp_servers()
-    except Exception:  # noqa: BLE001
-        # Fallback to the passed config_base if the store read fails (e.g.
-        # during early bootstrap before workspace is set up).
-        servers = []
-        if isinstance(config_base, dict):
-            mcp_cfg = config_base.get("mcp", {})
-            if isinstance(mcp_cfg, dict):
-                servers = mcp_cfg.get("servers", []) or []
+    servers = []
+    if isinstance(config_base, dict):
+        mcp_cfg = config_base.get("mcp", {})
+        if isinstance(mcp_cfg, dict):
+            servers = mcp_cfg.get("servers", []) or []
+    if not use_config_snapshot:
+        from jiuwenswarm.common.config import get_mcp_servers
+
+        try:
+            servers = get_mcp_servers()
+        except Exception:  # noqa: BLE001
+            # Early bootstrap may not have a local store yet.
+            pass
 
     result: list[dict[str, Any]] = []
     for item in servers:
@@ -245,8 +289,9 @@ def build_enabled_mcp_server_configs(
     *,
     server_id_scope: str | None = None,
     resolve_credentials: bool = False,
+    use_config_snapshot: bool = False,
 ) -> list[McpServerConfig]:
-    """Build all enabled MCP server configs, skipping invalid entries.
+    """Build enabled MCPs from the merged store or an authoritative snapshot.
 
     When ``resolve_credentials`` is True, ``${VAR}`` placeholders are resolved
     via :func:`build_mcp_credential_resolver` — used by team assembly so
@@ -254,7 +299,9 @@ def build_enabled_mcp_server_configs(
     the single-agent path.
     """
     configs: list[McpServerConfig] = []
-    for entry in extract_enabled_mcp_server_entries(config_base):
+    for entry in extract_enabled_mcp_server_entries(
+        config_base, use_config_snapshot=use_config_snapshot,
+    ):
         resolver = (
             build_mcp_credential_resolver(str(entry.get("name", "") or "").strip())
             if resolve_credentials

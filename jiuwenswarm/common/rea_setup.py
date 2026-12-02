@@ -52,6 +52,7 @@ _NODE_RUNTIME_MANIFEST = Path(__file__).resolve().parent.parent / "resources" / 
 _CAPABILITY_CARD_MANIFEST = (
     Path(__file__).resolve().parent.parent / "resources" / "rea" / "capability-cards.json"
 )
+_MACOS_SYSTEM_APPLICATIONS = Path("/Applications")
 _CUTTER_BRIDGE_BOOTSTRAP = (
     Path(__file__).resolve().parent.parent
     / "resources"
@@ -1146,7 +1147,17 @@ def _platform_id() -> str:
     return f"{system}-{machine_name}"
 
 
+def _macos_version_supported() -> bool:
+    if sys.platform != "darwin":
+        return True
+    version = platform.mac_ver()[0]
+    match = re.match(r"^(\d+)", version)
+    return bool(match and int(match.group(1)) >= 12)
+
+
 def _platform_supported(component: dict[str, Any]) -> bool:
+    if _platform_id().startswith("macos-") and not _macos_version_supported():
+        return False
     values = component.get("platforms")
     return not isinstance(values, list) or _platform_id() in {str(item) for item in values}
 
@@ -1695,6 +1706,8 @@ def _preferred_download_sources(sources: list[str]) -> list[str]:
     """Try verified domestic mirrors and proxies before foreign origins."""
 
     ranked_prefixes = (
+        ("https://mirrors.aliyun.com/", 0),
+        ("https://mirror.nju.edu.cn/", 0),
         ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
         ("https://mirrors.cloud.tencent.com/", 1),
         ("https://mirrors.huaweicloud.com/", 1),
@@ -1731,7 +1744,10 @@ def _download_component_artifact(
     workspace: Path,
     artifact: dict[str, Any] | None = None,
     progress_callback: DownloadProgressCallback | None = None,
+    *,
+    cancel_check: CancelCheck | None = None,
 ) -> Path:
+    _raise_if_cancelled(cancel_check)
     artifact = artifact or component.get("artifact")
     if not isinstance(artifact, dict):
         raise RuntimeError("组件安装清单缺少 artifact")
@@ -1786,6 +1802,9 @@ def _download_component_artifact(
                 if proxied not in sources:
                     sources.append(proxied)
                     source_timeouts[proxied] = fallback_timeout
+    retry_attempts = max(1, int(artifact.get("retry_attempts") or 1))
+    if retry_attempts > 1:
+        sources = sources * retry_attempts
     sources = _preferred_download_sources(sources)
     curl = shutil.which("curl.exe") or shutil.which("curl")
     if curl:
@@ -1857,6 +1876,7 @@ def _download_component_artifact(
                 )
                 last_report = 0.0
                 while process.poll() is None:
+                    _raise_if_cancelled(cancel_check)
                     now = time.monotonic()
                     downloaded = temp.stat().st_size if temp.is_file() else 0
                     if progress_callback and now - last_report >= 0.5:
@@ -1919,6 +1939,7 @@ def _download_component_artifact(
 
     last_error = "组件下载失败"
     for source_index, source in enumerate(sources):
+        _raise_if_cancelled(cancel_check)
         digest = hashlib.new(hash_name)
         total = 0
         started_at = time.monotonic()
@@ -1944,6 +1965,7 @@ def _download_component_artifact(
             with urllib.request.urlopen(request, timeout=15) as response, temp.open("wb") as output:
                 content_length = int(response.headers.get("Content-Length") or expected_size or 0)
                 while True:
+                    _raise_if_cancelled(cancel_check)
                     chunk = response.read(1024 * 1024)
                     if not chunk:
                         break
@@ -3653,11 +3675,10 @@ def _with_component_inventory(
     if inventory.get("detected"):
         enriched["detected"] = True
     if inventory.get("state") in {"discovered", "partial", "cached"}:
+        enriched["available"] = False
         enriched["detected"] = bool(inventory.get("state") == "discovered")
         if not enriched.get("reason"):
             enriched["reason"] = inventory.get("reason")
-        if enriched.get("available") is None:
-            enriched["available"] = False
         if inventory.get("state") == "discovered":
             enriched["status"] = "discovered"
             enriched["code"] = "not_configured"
@@ -3676,7 +3697,20 @@ def _with_component_inventory(
     return enriched
 
 
-def _install_macos_hopper(workspace: Path) -> dict[str, str]:
+def _macos_hopper_install_root() -> Path:
+    """Prefer the indexed system Applications directory when it is writable."""
+
+    system_applications = _MACOS_SYSTEM_APPLICATIONS
+    if system_applications.is_dir() and os.access(system_applications, os.W_OK):
+        return system_applications
+    return Path.home() / "Applications"
+
+
+def _install_macos_hopper(
+    workspace: Path,
+    *,
+    cancel_check: CancelCheck | None = None,
+) -> dict[str, str]:
     request = urllib.request.Request(
         _HOPPER_RELEASES_URL,
         headers={"User-Agent": _HOPPER_USER_AGENT},
@@ -3708,24 +3742,27 @@ def _install_macos_hopper(workspace: Path) -> dict[str, str]:
         "size_bytes": expected_size,
         "destination": f"rea/cache/Hopper-{version}-demo.dmg",
         "max_bytes": 100 * 1024 * 1024,
-        "primary_timeout_seconds": 1800,
-        "fallback_timeout_seconds": 1800,
+        "primary_timeout_seconds": 3600,
+        "fallback_timeout_seconds": 3600,
         "user_agent": _HOPPER_USER_AGENT,
         "resume": False,
         "http1_1": True,
+        "retry_attempts": 3,
     }
     package = _download_component_artifact(
         {"artifact": artifact},
         workspace,
         artifact,
+        cancel_check=cancel_check,
     )
+    _raise_if_cancelled(cancel_check)
     temporary = Path(tempfile.mkdtemp(prefix="workswarm-hopper-"))
     mount = temporary / "mounted"
     mount.mkdir()
     attached = False
     stage_root: Path | None = None
     backup: Path | None = None
-    destination = Path.home() / "Applications" / "Hopper Disassembler.app"
+    destination = _macos_hopper_install_root() / "Hopper Disassembler.app"
     try:
         mounted = _run(
             [
@@ -3810,7 +3847,6 @@ def _install_macos_hopper(workspace: Path) -> dict[str, str]:
         if stage_root is not None:
             shutil.rmtree(stage_root, ignore_errors=True)
     launcher = destination / "Contents" / "MacOS" / "hopper"
-    _run(["open", str(destination)], timeout=30)
     return {"HOPPER_LAUNCHER_PATH": str(launcher)}
 
 
@@ -3822,6 +3858,7 @@ def _install_rea_hopper(
     component_start: float,
     component_end: float,
     label: str,
+    cancel_check: CancelCheck | None = None,
 ) -> dict[str, str]:
     _report_progress(
         progress_callback,
@@ -3838,7 +3875,7 @@ def _install_rea_hopper(
         {"component_id": "hopper", "component_label": label, "phase": "downloading"},
     )
     if _platform_id() in {"macos-x64", "macos-arm64"}:
-        return _install_macos_hopper(workspace)
+        return _install_macos_hopper(workspace, cancel_check=cancel_check)
     preferred_node = shutil.which("node", path=extra_env.get("PATH"))
     runtime = resolve_node_runtime(preferred_node)
     if runtime is None:
@@ -4098,7 +4135,7 @@ def install_managed_enhancements(
             )
             continue
         if not platform_ok or not auto_platform_ok or not requirement_ok:
-            state = "unsupported" if not platform_ok or not auto_platform_ok else "needs_action"
+            state = "unsupported" if not platform_ok or not auto_platform_ok else "failed"
             reason = (
                 "当前平台不支持此能力"
                 if not platform_ok
@@ -4209,6 +4246,7 @@ def install_managed_enhancements(
                         component_start=component_start,
                         component_end=component_end,
                         label=label,
+                        cancel_check=cancel_check,
                     )
                 )
             elif _component_install_mode(component) == "package_manager":
@@ -4241,6 +4279,7 @@ def install_managed_enhancements(
                     workspace_path,
                     artifact,
                     report_download,
+                    cancel_check=cancel_check,
                 )
                 primary_download_source = download_source
                 primary_download_fallback = download_fallback
@@ -4253,6 +4292,7 @@ def install_managed_enhancements(
                         workspace_path,
                         companion,
                         report_download,
+                        cancel_check=cancel_check,
                     )
                     companion_artifacts.append(
                         (
@@ -4466,6 +4506,23 @@ def _verify_component(
                 else version_text[-1000:]
             ),
             "version": match.group(1) if match else None,
+        }
+
+    if component_id == "hopper" and _platform_id() in {"macos-x64", "macos-arm64"}:
+        launcher = str(extra_env.get("HOPPER_LAUNCHER_PATH") or "").strip()
+        if launcher and Path(launcher).expanduser().is_file():
+            return {
+                "ok": True,
+                "code": None,
+                "detail": (
+                    "Hopper 已自动安装并配置；首次使用时请手动打开 Hopper "
+                    "选择 Demo 或激活商业许可证"
+                ),
+            }
+        return {
+            "ok": False,
+            "code": "hopper_launcher_missing",
+            "detail": "未找到自动配置的 Hopper 启动器",
         }
 
     if runtime is None:
@@ -4786,11 +4843,14 @@ def enhanced_component_plan(
         if not supported:
             state = "unsupported"
             reason = "当前操作系统或架构不支持此能力"
-        elif mode in {"manual", "manual_license", "system"}:
-            state = "needs_action"
+        elif mode in {"manual", "manual_license"}:
+            state = "planned"
             reason = str(component.get("install_hint") or "需要用户安装并完成授权或配置")
+        elif mode == "system":
+            state = "planned"
+            reason = str(component.get("install_hint") or "需要用户安装或复用本机程序")
         elif not auto_supported:
-            state = "needs_action"
+            state = "planned"
             reason = str(component.get("install_hint") or "当前平台尚未提供自动安装适配器")
         else:
             state = "planned"
@@ -4803,7 +4863,11 @@ def enhanced_component_plan(
                 "install_mode": mode,
                 "state": state,
                 "reason": reason,
-                "auto_install": state == "planned",
+                "auto_install": (
+                    state == "planned"
+                    and auto_supported
+                    and mode not in {"manual", "manual_license", "system"}
+                ),
                 "platforms": component.get("platforms"),
                 "default_selected": bool(component.get("default_selected")),
             }
@@ -4827,6 +4891,42 @@ def _persist_rea_env(
         record["env"] = _record_env(record) | component_env
 
     _update_state(workspace_path, update)
+
+
+def persist_detected_component_env(
+    component_id: str,
+    workspace: str | Path | None = None,
+) -> dict[str, str]:
+    """Persist a discovered local component for the next MCP verification."""
+
+    component = _manifest_components().get(component_id)
+    if (
+        component is None
+        or not _platform_supported(component)
+        or not _auto_install_supported(component)
+    ):
+        return {}
+    record = rea_mcp_record(workspace)
+    if not record:
+        return {}
+    record_env = _record_env(record)
+    configured, configured_env, _configured_path = _configured_component(
+        component_id,
+        record_env,
+    )
+    if configured:
+        return configured_env
+    reused = _reuse_existing_component(component_id, record_env, workspace)
+    if reused is None:
+        return {}
+    component_env = {
+        str(key): str(value)
+        for key, value in reused[0].items()
+        if value is not None
+    }
+    if component_env:
+        _persist_rea_env(_workspace_path(workspace), component_env)
+    return component_env
 
 
 def install_enhanced_components(
@@ -5057,7 +5157,7 @@ def _install_enhanced_components(
                         or component_id
                     ),
                     "ok": False,
-                    "state": "needs_action",
+                    "state": "failed",
                     "verified": False,
                     "error": reason,
                     "reason": reason,
@@ -5247,6 +5347,8 @@ def _install_enhanced_components(
             )
             continue
         if managed_result is None:
+            if item.get("auto_install") is not True:
+                continue
             results.append(
                 {
                     **item,
@@ -5470,6 +5572,64 @@ def configure_component(
     return scan_rea_setup(workspace)
 
 
+def open_rea_component(
+    component_id: str,
+    workspace: str | Path | None = None,
+) -> dict[str, Any]:
+    """Open one configured, manifest-authorized desktop component."""
+
+    component = _manifest_components().get(component_id)
+    if component is None or component.get("open_supported") is not True:
+        raise ValueError(f"{component_id} 不支持从 Workswarm 打开")
+    if not _platform_supported(component):
+        raise ValueError(f"{component_id} 当前平台不可用")
+    record_env = _record_env(rea_mcp_record(workspace))
+    configured, values, path = _configured_component(component_id, record_env)
+    if not configured or not path:
+        reused = _reuse_existing_component(component_id, record_env, workspace)
+        if reused is not None:
+            reused_env, _version = reused
+            path = next(iter(reused_env.values()), None)
+    if not path:
+        raise RuntimeError(f"{component_id} 尚未安装或配置")
+    launcher = Path(path).expanduser().resolve()
+    if not launcher.is_file():
+        raise RuntimeError(f"{component_id} 启动器不存在: {launcher}")
+
+    if sys.platform == "darwin":
+        app_bundle = next(
+            (
+                parent
+                for parent in launcher.parents
+                if parent.suffix.casefold() == ".app"
+            ),
+            None,
+        )
+        target = app_bundle or launcher
+        result = _run(["open", str(target)], timeout=30)
+        if result.returncode != 0:
+            raise RuntimeError(
+                (result.stderr or result.stdout or f"{component_id} 启动失败").strip()
+            )
+    elif sys.platform.startswith("linux"):
+        target = launcher
+        subprocess.Popen(  # noqa: S603 - fixed manifest-configured executable
+            [str(target)],
+            cwd=str(target.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    else:
+        raise ValueError(f"{component_id} 当前平台不支持桌面启动")
+    return {
+        "opened": True,
+        "component_id": component_id,
+        "path": str(target),
+    }
+
+
 def install_rea_base(
     workspace: str | Path | None = None,
     progress_callback: ProgressCallback | None = None,
@@ -5478,6 +5638,8 @@ def install_rea_base(
     """Install/cache the fixed REA package and write the Workswarm MCP record."""
 
     _raise_if_cancelled(cancel_check)
+    if _platform_id().startswith("macos-") and not _macos_version_supported():
+        raise RuntimeError("REA 要求 macOS 12 或更高版本")
     _report_progress(progress_callback, "node_npx", 3, "检查或准备兼容的 Node.js")
     workspace_path = _workspace_path(workspace)
     record = rea_mcp_record(workspace_path)
@@ -5519,21 +5681,16 @@ def install_rea_base(
         f"{REA_PACKAGE_NAME}@{REA_PACKAGE_VERSION}",
         "--version",
     ]
-    if _platform_id() in _REA_FRIDA_PREBUILDS:
-        bootstrap = _npx_command(
-            runtime,
-            package_args,
-            timeout=300,
-            extra_env={"npm_config_ignore_scripts": "true"},
-        )
-        if bootstrap.returncode != 0:
-            detail = (bootstrap.stderr or bootstrap.stdout or "REA 依赖下载失败").strip()
-            raise RuntimeError(detail[-2000:])
-        _install_rea_macos_frida_prebuild(workspace_path)
+    install_env = (
+        {"npm_config_ignore_scripts": "true"}
+        if _platform_id() in _REA_FRIDA_PREBUILDS
+        else None
+    )
     result = _npx_command(
         runtime,
         package_args,
         timeout=300,
+        extra_env=install_env,
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "REA 下载失败").strip()
@@ -5599,6 +5756,8 @@ __all__ = [
     "install_managed_enhancements",
     "load_component_manifest",
     "mark_rea_mcp_state",
+    "open_rea_component",
+    "persist_detected_component_env",
     "rea_mcp_record",
     "reset_rea_setup",
     "resolve_node_runtime",
