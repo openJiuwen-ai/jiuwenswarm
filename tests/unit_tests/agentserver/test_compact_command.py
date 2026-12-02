@@ -79,6 +79,7 @@ def _patch_compact_side_effects(
     return recorded, compact_recorded
 
 
+@pytest.mark.asyncio
 async def test_handle_command_compact_busy_returns_before_processor_lock_released(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -118,6 +119,7 @@ async def test_handle_command_compact_busy_returns_before_processor_lock_release
     assert resp.payload["result"] == "busy"
 
 
+@pytest.mark.asyncio
 async def test_handle_command_compact_failed_skips_usage_snapshot_rebuild(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -140,6 +142,7 @@ async def test_handle_command_compact_failed_skips_usage_snapshot_rebuild(
     assert resp.payload["result"] == "failed"
 
 
+@pytest.mark.asyncio
 async def test_handle_command_compact_records_history_and_pushes_usage_on_noop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -169,6 +172,7 @@ async def test_handle_command_compact_records_history_and_pushes_usage_on_noop(
     assert resp.payload["result"] == "noop"
 
 
+@pytest.mark.asyncio
 async def test_handle_command_compact_records_history_and_pushes_state_and_usage_on_compressed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -247,6 +251,7 @@ def _build_ws_server_for_compact(
     return server, wire_sent, recorded, compact_recorded, request
 
 
+@pytest.mark.asyncio
 async def test_ws_server_handle_command_compact_busy_returns_before_processor_lock_released(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -288,6 +293,7 @@ async def test_ws_server_handle_command_compact_busy_returns_before_processor_lo
     assert wire_sent[0]["body"]["result"]["result"] == "busy"
 
 
+@pytest.mark.asyncio
 async def test_ws_server_handle_command_compact_failed_skips_usage_snapshot_rebuild(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
