@@ -458,13 +458,19 @@ class DeepResearchExecutionRail(DeepAgentRail):
         self.system_prompt_builder = None
 
     def _followup_binding(
-        self, session_id: str | None,
+        self, ctx: AgentCallbackContext, session_id: str | None,
     ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
-        # Pooled runners can inherit the preceding request's ContextVars.
-        # When hosted by the adapter, use its current per-session snapshot.
         if self._request_route_provider is not None:
+            # The adapter passes the request ID with the invocation. A reused
+            # runner's ContextVar or a concurrent request's route may be stale.
+            run_context = ctx.extra.get("run_context")
+            run_extra = getattr(run_context, "extra", None)
+            request_id = run_extra.get("request_id") if isinstance(run_extra, Mapping) else None
             route = self._request_route_provider()
-            if not session_id or route.get("session_id") != session_id:
+            if (
+                not session_id or route.get("session_id") != session_id
+                or not request_id or route.get("request_id") != request_id
+            ):
                 return None, {}
             followup = route.get("deepresearch_followup")
         else:
@@ -484,7 +490,7 @@ class DeepResearchExecutionRail(DeepAgentRail):
         if builder is not None:
             builder.remove_section(_BRIEF_REFRESH_SECTION)
         session_id = extract_session_id_from_callback(ctx)
-        followup, route = self._followup_binding(session_id)
+        followup, route = self._followup_binding(ctx, session_id)
         if followup is None:
             return
         if followup.get("action") == "upgrade_latest_brief":
@@ -506,10 +512,13 @@ class DeepResearchExecutionRail(DeepAgentRail):
         route: dict[str, Any],
         followup: Mapping[str, Any],
     ) -> None:
+        agent = getattr(ctx, "agent", None)
+        ability_manager = getattr(agent, "ability_manager", None)
+        inputs = getattr(ctx, "inputs", None)
         if (
-            not session_id or ctx.session is None or ctx.context is None
+            not session_id or ctx.session is None or ctx.context is None or ability_manager is None
             or ctx.has_force_finish_request or ctx.extra.get(_UPGRADE_SKILL_ATTEMPTED)
-            or ctx.inputs.react_iteration != 1
+            or getattr(inputs, "react_iteration", None) != 1
             or route.get("session_id") != session_id or not route.get("request_id")
             or get_session_active_skill(session_id) == "deepresearch"
         ):
@@ -529,7 +538,7 @@ class DeepResearchExecutionRail(DeepAgentRail):
             id=f"deepresearch-upgrade-{uuid4().hex}", type="function", name="skill_tool",
             arguments='{"skill_name":"deepresearch","relative_file_path":"SKILL.md"}',
         )
-        results = await ctx.agent.ability_manager.execute(ctx=ctx, tool_call=call, session=ctx.session)
+        results = await ability_manager.execute(ctx=ctx, tool_call=call, session=ctx.session)
         if ctx.has_force_finish_request:
             return
         result, tool_message = results[0] if results else (None, None)
@@ -537,9 +546,9 @@ class DeepResearchExecutionRail(DeepAgentRail):
         if isinstance(result, ToolInterruptException):
             # Commit regular tool HITL state so an approval resumes this call.
             await ctx.context.add_messages(assistant)
-            handler = ToolInterruptHandler(ctx.agent)
+            handler = ToolInterruptHandler(agent)
             query = next(
-                (message.content for message in reversed(ctx.inputs.messages)
+                (message.content for message in reversed(getattr(inputs, "messages", None) or ())
                  if message.role == "user" and isinstance(message.content, str)),
                 "",
             )
@@ -570,7 +579,7 @@ class DeepResearchExecutionRail(DeepAgentRail):
         states = _load_states(ctx.session)
         session_id = extract_session_id_from_callback(ctx)
         request_context = get_request_context(session_id=session_id)
-        deepresearch_followup, route = self._followup_binding(session_id)
+        deepresearch_followup, route = self._followup_binding(ctx, session_id)
         args = _tool_args(ctx)
         is_upgrade = deepresearch_followup is not None or args.get("upgrade_from_brief") is True
         if workflow_id not in states and not is_upgrade:

@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_06 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-01 |
+| 修订日期 | 2026-11-24 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/tools/deepresearch/todo_progress.py`（落盘件：路径解析 + 安全校验 + 原子写，313 行）<br>`jiuwenswarm/agents/harness/common/tools/deepresearch/tools.py`（两处 send 通道调用点：~3230 race-completed 通道、~3476 主 push 通道）<br>`jiuwenswarm/agents/harness/common/tools/deepresearch/stream_router.py`（`DEEPRESEARCH_STAGES` 四阶段常量 ~94、节点→阶段映射 `_NODE_STAGE`、task.update 生产侧） |
 | 消费点 | 落盘文件即 [[S_01]] 布局的标准 `{workspace}/todo/{session_id}/todo.json`——`TaskExecutionRail._load_todo_from_json` / `_format_tasks_for_update`（[[S_02]]）可直接读，供历史 / 恢复视图展示 |
 | 测试锚点 | `tests/unit_tests/agentserver/test_deepresearch_todo_progress.py`（全量）；`test_deepresearch_stream_tool.py`（~1913 路径异常容忍、~4468/~5153 persist mock） |
@@ -15,7 +15,7 @@
 
 - DeepResearch 本身不注册另一套 Todo 工具：回写复用所属宿主引擎，进度仍通过原 task.update 推送，不新增事件协议
 - 落盘的意义：**会话结束后**历史 / 恢复视图仍能看到"这次研究完成了哪四个阶段"——落盘的是**最终成就快照**，不是过程状态
-- 独立研究的落盘发生在 push 通道内：有捕获目标时，在 `task.update` 推给网关**之前**先尝试持久化
+- 落盘发生在 push 通道内：每个 `task.update` payload 推给网关**之前**先尝试持久化
 
 **不管**（指向其它 spec / 域）：
 
@@ -39,7 +39,7 @@
 已有清单只更新同 ID、同标题的研究阶段，保留其他行、扩展字段及 createdAt，更新阶段的 updatedAt。普通研究仅在捕获的文件未变化时回写，空清单可保存完成阶段；Flash 只更新已有完整标准阶段，不由回调创建或重建计划。
 
 **N5 落盘先于 push，同 payload 两处通道**
-`tools.py` 的两个 send 闭包（`_deliver_race_completed_report` 与 `_consume_stream`）先用 `_redact_json_value` 脱敏，再处理要发送的事件。独立研究的 `task.update` 有捕获目标时先调用 `persist_deepresearch_task_update(safe_payload, todo_path, target=todo_target)`，再 `push.send_push`。主 Agent 模式的发送条件见 N11。
+`tools.py` 的两个 send 闭包（race-completed 通道 ~3230 与主通道 ~3476）都是：`_redact_json_value` 脱敏 → `task.update` 则先 `persist_deepresearch_task_update(safe_payload, todo_path)` → 再 `push.send_push`。两处行为一致，无第三条旁路。
 
 **N6 落盘 fail-open，不牺牲主链路**
 普通模式缺少所属目标时跳过持久化，报告继续；Flash 启动前不能确认目标时沿原工具错误通路返回。回写阶段异常记录类型并保持报告推送，不能把回写失败说成保存成功。
@@ -70,8 +70,6 @@ Flash 宿主通过现有研究上下文显式传递内部 `todo_owner_required=T
 
 **N11 主 Agent 停止续跑保留外层待办**
 主 Agent 模式下，四阶段 `task.update` 不替换外层清单。确认从 stopped 快照续跑时，可以从本次捕获的同一计划读取仍为 in_progress 的父待办标题，在子节点前发送父级 `task.start`。节点标题和完成边界继续通过 `stream_source_id` 归入父段下的节点，父任务完成由外层待办更新决定。读取或发射失败不阻断研究，轮首外层快照补发见 [[S_20]]。
-
-工作流启动时固定父待办归属，包括未绑定的情况，交互续跑沿用该归属。绑定父待办时，主通道和停止竞速通道均抑制四阶段快照。未绑定时，两处通道向当前请求推送 `source="deepresearch_main_agent"` 的四阶段快照，主通道同时用 `dr_outline` 透传大纲开始和真实完成边界。主 Agent 模式的阶段快照不回写 `todo.json`。全部阶段完成表示研究产物已准备，Relay 继续接收主 Agent 的文件和会话终帧。独立研究的快照保持原有终态语义。
 
 ## 3. 接口契约
 
@@ -133,7 +131,7 @@ deepresearch 编排节点按 `_NODE_STAGE` 映射推进 `state.current_stage` �
 3. **改存储布局** → 必须同步 [[S_01]] 与 `TaskExecutionRail._load_todo_from_json` 读侧——这是双向契约
 4. **动安全写代码** → 跑 test_deepresearch_todo_progress.py 全量——symlink / swap / identity 系列是安全回归网，删任何一道校验前先看 N8/N9 对应测试
 5. **新增需要落盘的事件类型** → 复用已捕获目标与 Core 条件事务，保留安全路径及最终状态校验，勿另起裸写路径
-6. **两处 send 通道的行为必须保持一致** → 修改阶段快照的发送或回写条件时，同步核对 `_deliver_race_completed_report` 与 `_consume_stream`。
+6. **两处 send 通道的行为必须保持一致** → 改一处必须同步另一处（race-completed ~3230 与主通道 ~3476 是复制粘贴式对称）
 
 ## 9. 与其它 spec 的关系
 

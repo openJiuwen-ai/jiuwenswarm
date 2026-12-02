@@ -2947,7 +2947,8 @@ class AutoHarnessService:
                 for member in zf.namelist():
                     if not _is_safe_zip_path(extract_target, member):
                         raise ValueError(f"Unsafe path in zip file: {member}")
-                zf.extractall(extract_target)
+                from jiuwenswarm.common.utils import safe_extractall
+                safe_extractall(zf, extract_target)
         except Exception as exc:
             logger.exception("[AutoHarnessService] Failed to extract zip: %s", exc)
             raise RuntimeError(f"Failed to extract zip file: {exc}") from exc

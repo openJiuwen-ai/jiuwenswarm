@@ -472,7 +472,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
 
 # skill_turbo 专用 ContextVar 的绑定/复位收口（8 个 token 单一进出）。
 # 详细机制与条件语义见 context_binding 模块；新增通道在该模块加一行即可。
-from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
+from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped, was_skipped
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import (  # noqa: E402
     bind_skill_turbo_context,
     reset_skill_turbo_context,
@@ -1254,6 +1254,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # "default" sentinel as a conversation_id value — after_tool_call uses
         # truthiness to decide whether to emit todo.updated, and a literal
         # "default" would trigger _emit_todo_updated with a bogus session key.
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import remember_request
+        from jiuwenswarm.agents.harness.common.rails.skill_active_state import _is_interrupt_resume_invoke
+        if self._skill_turbo_adapter is not None and not _is_interrupt_resume_invoke(ctx):
+            remember_request(ctx.session, ctx.inputs.query, self._skill_turbo_request_metadata)
         raw_conv_id = ctx.inputs.conversation_id or ""
         sid = raw_conv_id or "default"
         if raw_conv_id:
@@ -1342,7 +1346,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._rebind_runtime_cwd(replace=False)
 
         self._inject_tool_call_goal_schema(ctx)
-        self._ensure_tool_call_goal_prompt()
+        # 传 ctx：_ensure_tool_call_goal_prompt 依据本轮可见工具集决定
+        # 是否注入团队工具条款（不可见则不引导，避免幽灵调用）。
+        self._ensure_tool_call_goal_prompt(ctx)
 
         if ctx.context is not None:
             await self._fix_incomplete_tool_context(ctx)
@@ -1457,12 +1463,29 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     exc,
                 )
 
-    def _ensure_tool_call_goal_prompt(self) -> None:
+    def _ensure_tool_call_goal_prompt(self, ctx: AgentCallbackContext | None = None) -> None:
         builder = getattr(self._deep_agent, "system_prompt_builder", None)
         if builder is None:
             return
         try:
             from openjiuwen.harness.prompts import PromptSection
+            # 团队条款只在该轮送入 LLM 的工具集里确有团队工具时注入；否则
+            # 会引导模型调用不可见的 spawn_member / send_message 等幽灵工具
+            # （trace 回流里「未声明但被调用」的主要来源之一）。
+            tools_field = getattr(getattr(ctx, "inputs", None), "tools", None)
+            # 「工具面未知」（ctx / inputs.tools 读不到，非 list）才保守注入维持
+            # 旧行为；真实空集（如 ProgressiveToolRail 过滤后为空）不注入团队
+            # 条款——过滤后为空仍注入 spawn_teammate / send_message 条款即幽灵
+            # 引导。ProgressiveToolRail 写回 ctx.inputs.tools 的恒为 list。
+            tools_known = isinstance(tools_field, list)
+            tool_names: set[str] = set()
+            for tool in tools_field or []:
+                name = getattr(tool, "name", None)
+                if isinstance(name, str):
+                    tool_names.add(name)
+            team_tools_present = (not tools_known) or bool(
+                tool_names & {"spawn_member", "spawn_teammate", "send_message", "build_team"}
+            )
             cn_text = (
                 "# 工具 call_goal\n\n"
                 "每次调用工具时，请填写参数 `call_goal`：用一句简短中文说明"
@@ -1470,13 +1493,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 "不要只写工具名或裸 URL。"
                 "该字段仅用于界面展示，不影响工具实际执行。\n"
                 "若工具参数里已有 `description`：`call_goal` 必须与 `description` 使用同一句，"
-                "禁止再写一句近义复述（避免同一信息输出两遍）。\n"
-                "团队工具也必须填 `call_goal`，且不能用其它字段代替：\n"
-                "- `spawn_member` / `spawn_teammate`：`call_goal` 写「为何创建该成员」；"
-                "`display_name` 仍是成员展示名，两者都要填。\n"
-                "- `send_message`：`call_goal` 写「这次消息的目的」；"
-                "`summary` 可继续填，但不能省略 `call_goal`。\n"
-                "- `build_team`：`call_goal` 写建队目标；`display_name` 仍是团队名。"
+                "禁止再写一句近义复述（避免同一信息输出两遍）。"
             )
             en_text = (
                 "# Tool call_goal\n\n"
@@ -1484,14 +1501,52 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 "(e.g. \"Research openJiuwen official site\", \"Create tic-tac-toe team\"). "
                 "Do not just repeat the tool name or raw URL. UI only; does not affect execution.\n"
                 "If the tool already has a `description` parameter: set `call_goal` to the exact same "
-                "string — do not invent a second near-duplicate phrase.\n"
-                "Team tools must also set `call_goal`; do not substitute other fields:\n"
-                "- `spawn_member` / `spawn_teammate`: `call_goal` = why spawn this member; "
-                "`display_name` remains the member label — fill both.\n"
-                "- `send_message`: `call_goal` = purpose of this message; "
-                "`summary` may still be set, but `call_goal` is required too.\n"
-                "- `build_team`: `call_goal` = team goal; `display_name` remains the team name."
+                "string — do not invent a second near-duplicate phrase."
             )
+            if team_tools_present:
+                # 逐工具门控：只点名本轮真实可见的团队工具。spawn_member 在两仓
+                # 均无注册（团队模式真名为 spawn_teammate）——工具面未知的保守
+                # 回退也只点名 spawn_teammate，回退分支同样不注入未注册名，
+                # 与去幽灵目标保持一致。
+                if tools_known:
+                    spawn_names = [
+                        t for t in ("spawn_member", "spawn_teammate") if t in tool_names
+                    ]
+                else:
+                    spawn_names = ["spawn_teammate"]
+                spawn_names_str = " / ".join(f"`{t}`" for t in spawn_names)
+                cn_parts = ["\n团队工具也必须填 `call_goal`，且不能用其它字段代替："]
+                if spawn_names:
+                    cn_parts.append(
+                        f"- {spawn_names_str}：`call_goal` 写「为何创建该成员」；"
+                        "`display_name` 仍是成员展示名，两者都要填。"
+                    )
+                if (not tools_known) or ("send_message" in tool_names):
+                    cn_parts.append(
+                        "- `send_message`：`call_goal` 写「这次消息的目的」；"
+                        "`summary` 可继续填，但不能省略 `call_goal`。"
+                    )
+                if (not tools_known) or ("build_team" in tool_names):
+                    cn_parts.append(
+                        "- `build_team`：`call_goal` 写建队目标；`display_name` 仍是团队名。"
+                    )
+                cn_text += "\n".join(cn_parts)
+                en_parts = ["\nTeam tools must also set `call_goal`; do not substitute other fields:"]
+                if spawn_names:
+                    en_parts.append(
+                        f"- {spawn_names_str}: `call_goal` = why spawn this member; "
+                        "`display_name` remains the member label — fill both."
+                    )
+                if (not tools_known) or ("send_message" in tool_names):
+                    en_parts.append(
+                        "- `send_message`: `call_goal` = purpose of this message; "
+                        "`summary` may still be set, but `call_goal` is required too."
+                    )
+                if (not tools_known) or ("build_team" in tool_names):
+                    en_parts.append(
+                        "- `build_team`: `call_goal` = team goal; `display_name` remains the team name."
+                    )
+                en_text += "\n".join(en_parts)
             builder.add_section(
                 PromptSection(
                     name="tool_call_goal",
@@ -1711,8 +1766,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         # SkillTurbo 专用 ContextVar 统一绑定（adapter / metadata / workspace /
         # interactive_ask / outer_todo / outer_todo_pending /
-        # outer_todo_completed_before / subagent_parent / resume_answers
-        # 共 9 个，条件语义与绑定实现见
+        # outer_todo_completed_before / subagent_parent / resume_answers / execution_turn
+        # 共 10 个，条件语义与绑定实现见
         # context_binding.bind_skill_turbo_context）
         try:
             _resume_answers = None
@@ -1732,8 +1787,15 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 _outer_todo_completed_before = extra.get(
                     SKILL_TURBO_OUTER_TODO_COMPLETED_BEFORE_EXTRA_KEY
                 )
+            from jiuwenswarm.server.runtime.skill_turbo.execution_contract import restore_turn
+            execution_turn = None
+            try:
+                execution_turn = await restore_turn(session, self._skill_turbo_request_metadata)
+            except Exception:
+                logger.warning("[StreamEventRail] restore execution contract failed", exc_info=True)
             bind_skill_turbo_context(
                 ctx,
+                execution_turn=execution_turn,
                 adapter=self._skill_turbo_adapter,
                 request_metadata=self._skill_turbo_request_metadata,
                 parent_session=session,
@@ -1742,6 +1804,17 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 outer_todo_pending=_outer_todo_pending,
                 outer_todo_completed_before=_outer_todo_completed_before,
             )
+            if session is not None and isinstance(ctx.inputs, ToolCallInputs) and tool_name == 'skill_complete':
+                from jiuwenswarm.server.runtime.skill_turbo.execution_contract import check_completion
+                progress = await check_completion(session, skill=ctx.inputs.tool_args.get('skill_name')
+                    if isinstance(ctx.inputs.tool_args, dict) else None)
+                if progress:
+                    from openjiuwen.harness.tools.base_tool import ToolOutput
+                    message = '[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False)
+                    mark_skipped(ctx)
+                    ctx.inputs.tool_result = ToolOutput(success=False, error=message)
+                    ctx.inputs.tool_msg = ToolMessage(
+                        content=message, tool_call_id=str(getattr(ctx.inputs.tool_call, 'id', '') or ''))
         except Exception:
             # metadata / resume_answers 绑定失败意味着 HITL 作答注入静默失效，
             # 升为 warning 保证可观测（debug 会被淹没）。

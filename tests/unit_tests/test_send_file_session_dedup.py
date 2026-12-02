@@ -224,7 +224,11 @@ def test_send_file_fails_when_send_push_delivers_zero(tmp_path, monkeypatch):
     assert mock_server.send_push.await_count == 1
 
 
-def test_send_file_succeeds_when_append_history_raises(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure_target", [
+    "jiuwenswarm.server.runtime.session.session_history.append_history_record",
+    "jiuwenswarm.server.runtime.skill_turbo.execution_contract.record_delivery",
+])
+def test_send_file_succeeds_when_post_delivery_recording_raises(tmp_path, monkeypatch, caplog, failure_target):
     # 文件已通过 send_push 送达后，append_history_record 抛异常不得伪装成
     # 「提交文件失败」；且 _mark_files_sent 必须已执行，重试时被去重跳过。
     file_path = tmp_path / "export.csv"
@@ -251,13 +255,15 @@ def test_send_file_succeeds_when_append_history_raises(tmp_path, monkeypatch):
 
     with patch(
         "jiuwenswarm.server.runtime.session.session_history.append_history_record",
-        side_effect=RuntimeError("db timeout"),
-    ) as append_history:
+    ), patch(failure_target, side_effect=RuntimeError("db timeout")) as recording:
         result = asyncio.run(toolkit.send_file(str(file_path)))
+        repeated = asyncio.run(toolkit.send_file(str(file_path)))
 
     assert "成功发送" in result
     assert "提交文件失败" not in result
-    append_history.assert_called_once()
+    recording.assert_called_once()
+    assert "跳过重复投递" in repeated
+    assert "db timeout" in caplog.text
     # 去重标记已先于历史写入执行：重试同一文件应被跳过而非重复投递
     new_paths, skipped = _partition_sent_files("sess-hist", [str(file_path)])
     assert new_paths == []

@@ -784,6 +784,9 @@ class SkillSleepRail(DeepAgentRail):
             return
 
         if tool_name == "skill_complete":
+            from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
+            if normalize_tool_result(inputs.tool_result)["status"] == "error":
+                return
             raw = _resolve_skill_name_from_tool(ctx)
             skill_name = self._normalize_skill_identity(
                 raw, _tool_output_text(ctx), getattr(inputs, "tool_result", None)

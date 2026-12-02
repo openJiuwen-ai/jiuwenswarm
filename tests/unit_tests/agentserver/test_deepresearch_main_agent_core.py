@@ -128,18 +128,19 @@ async def test_real_core_continues_to_document_skill_after_research(tmp_path, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("action", "source_id", "initial_count", "load_ok", "requires_approval", "expected_error"),
+    ("action", "source_id", "initial_count", "load_ok", "requires_approval", "expected_error", "route_matches"),
     [
-        ("upgrade_latest_brief", "brief-1", 5, True, False, None),
-        ("upgrade_latest_brief", "brief-1", 4, True, False, None),
-        ("upgrade_latest_brief", "brief-1", 5, True, True, None),
-        ("upgrade_latest_brief", "brief-old", 5, True, False, "brief_upgrade_target_changed"),
-        ("upgrade_latest_brief", "brief-1", 5, False, False, "brief_upgrade_skill_unavailable"),
-        (None, "brief-1", 5, True, False, None),
+        ("upgrade_latest_brief", "brief-1", 5, True, False, None, True),
+        ("upgrade_latest_brief", "brief-1", 4, True, False, None, True),
+        ("upgrade_latest_brief", "brief-1", 5, True, True, None, True),
+        ("upgrade_latest_brief", "brief-old", 5, True, False, "brief_upgrade_target_changed", True),
+        ("upgrade_latest_brief", "brief-1", 5, False, False, "brief_upgrade_skill_unavailable", True),
+        (None, "brief-1", 5, True, False, None, True),
+        (None, "brief-1", 5, True, False, None, False),
     ],
 )
 async def test_brief_upgrade_restores_expired_skill_before_first_model_call(
-    tmp_path, monkeypatch, action, source_id, initial_count, load_ok, requires_approval, expected_error,
+    tmp_path, monkeypatch, action, source_id, initial_count, load_ok, requires_approval, expected_error, route_matches,
 ):
     session_id = f"officeclaw_{uuid.uuid4().hex}"
     sessions = tmp_path / "sessions"
@@ -201,6 +202,10 @@ async def test_brief_upgrade_restores_expired_skill_before_first_model_call(
         metadata={"brief_outline": {"sections": [{"title": "研究大纲"}]}},
     )
     latest_followup = {"v": 1, "action": action, "source_report_id": source_id} if action else None
+    if not route_matches:
+        route = {**route, "request_id": "overlapping-request"}
+        latest_followup = {"v": 1, "action": "upgrade_latest_brief", "source_report_id": source_id}
+    run = {"context": {"extra": {"request_id": request_id}}}
     # A warmed Flash worker can retain the preceding request's ContextVars.
     stale_request_id = "previous-request"
     stale_route_token = dt.push_deepresearch_route(stale_request_id, "officeclaw", session_id, agent_id="office")
@@ -232,14 +237,18 @@ async def test_brief_upgrade_restores_expired_skill_before_first_model_call(
         enable_security_rail=False, enable_llm_retry_rail=False, agent_ras=False,
     )
     try:
-        result = await asyncio.wait_for(core.invoke({"query": "生成完整报告"}, session=session), timeout=30)
+        result = await asyncio.wait_for(
+            core.invoke({"query": "生成完整报告", "run": run}, session=session), timeout=30,
+        )
         if requires_approval:
             assert result["result_type"] == "interrupt"
             assert not model.calls and not loads
             sdk.assert_not_awaited()
             resume = InteractiveInput()
             resume.update(result["interrupt_ids"][0], {"approved": True})
-            result = await asyncio.wait_for(core.invoke(resume, session=session), timeout=30)
+            result = await asyncio.wait_for(
+                core.invoke({"query": resume, "run": run}, session=session), timeout=30,
+            )
         if expected_error:
             assert result["result_type"] == "error"
             assert result["error_code"] == expected_error

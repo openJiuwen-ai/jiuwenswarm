@@ -4,11 +4,16 @@
 |---|---|
 | Spec ID | S_03 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-11-28 |
+| 修订日期 | 2026-12-01 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（与 [[S_02]] 同文件的另一机制面：`_todo_close_nudge_message` / `_attach_todo_close_nudge` / `_arm/_finish/_retry/_mark/_write_todo_close_control` / `_reject_todo_close_nudge` / `_is_last_react_iteration` / `_started_in_progress_tasks`）<br>`jiuwenswarm/server/runtime/agent_adapter/todo_close_text_hold.py`（117 行，adapter 侧缓冲状态机）<br>消费点：`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py` stream() 主循环（实例创建 ~21056、first_chunk 判定 ~21121、decide 分派 ~21206、buffer push ~21298、`_parse_stream_chunk` 剔除 ~22402）<br>配合面（不展开）：`skill_turbo/rails/skill_prompt_rail.py` 的 guide 文本与 `_PPT_DELIVERY_SUMMARY_POST_TOOL_HINT`、`JiuSwarmStreamEventRail` 对 nudge 的静默处理 |
 | 装配点 | rail 侧随 [[S_02]]（config `enable_task_execution_rail`，默认 False）一并装配，无独立开关；adapter 侧在每条用户请求的 stream() 循环内新建 `TodoCloseTextHold()` 实例（per-request 生命周期） |
 
 ## 1. 范围与边界
+
+混合标准/加速任务另受 `server/runtime/skill_turbo/docs/specs/S_14_task-execution-contract.md` 约束。
+有待完成的任务契约时，nudge 内容为实际剩余标准/加速工作，不能要求直接标记 completed。
+最后一个活动 todo 和技能完成入口在交付目标未满足时拒绝收口；普通阶段 todo 仍可完成。
+同一任务进度只补一次接续；有新的工具执行进展后才允许再次接续，避免无进展循环。
 
 本 spec 管 **"纯文本收尾时已开始的 todo 仍未收口的拦截与缓冲"**——为什么与怎么做：
 
@@ -28,8 +33,9 @@
 
 ## 2. 核心不变量
 
-**N1 同一 invoke 至多一次 nudge**
-`_todo_close_nudge_used` 挂接成功即置 True；`before_invoke` 重置为 False（跨请求预算刷新）。第二次纯文本收尾直接放行——避免"收口-重写-又被拦"死循环。
+**N1 普通任务同一 invoke 至多一次 nudge**
+`_todo_close_nudge_used` 挂接成功即置 True；`before_invoke` 重置为 False（跨请求预算刷新）。普通任务第二次纯文本收尾直接放行。
+存在 S_14 未完成契约时，业务工具执行后刷新一次接续预算；无进展的再次收尾及最后一轮改为真实未完成报告，不能放行成功结论。
 
 **N2 真假 todo_modify 的唯一区分是 tool_call_id 前缀**
 nudge 假调用 `name="todo_modify"`（`TODO_CLOSE_NUDGE_TOOL_NAME`，与真工具**同名**），id 形如 `todo-close-nudge-{uuid12}`（`TODO_CLOSE_NUDGE_ID_PREFIX`）。`is_todo_close_nudge` 只认 id 前缀。nudge 的 `before_tool_call` 走 `_reject_todo_close_nudge`：`mark_skipped(ctx)` 拦截执行（否决标记 per-call：新 core 落 `AgentCallbackContext` 的 marker，旧 core 回落 `extra["_skip_tool"]`，见 [B_14](../bugfix/B_14_skip-tool-per-call-marker.md)），tool_result/tool_msg = 中文收口指令（含"上一轮正文视为作废、必须完整重写"）；**不改 todo.json、不触发 auto_advance、`after_tool_call` 直接 return**。流式侧 `JiuSwarmStreamEventRail` 对 nudge 同样不发 tool_call/tool_update/tool_result 帧（用户全程不可见）。
@@ -41,6 +47,7 @@ nudge 假调用 `name="todo_modify"`（`TODO_CLOSE_NUDGE_TOOL_NAME`，与真工�
 attach 成功时 `response.content = ""` 且 `response.tool_calls = [nudge]`——历史里留下原文会让下一轮误以为"已送达"（适配器此刻还没下发挂起的流式块）。
 
 **N5 hold 布防先于流式输出，条件与 nudge 判定同源**
+S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作废错误成功正文并输出未完成状态；普通任务保持下述原行为。
 `before_model_call` → `_arm_todo_close_text_hold`：先重试未送达帧（N7），再按"未用 nudge + 非最后迭代 + 有 started in_progress"发 hold 帧。`finish_reason=length` 在调用返回前不可知，截断轮同样被 hold、事后 release——这是设计允许的（多缓冲一轮，正确放行）。armed 期间外层 `llm_output` 全部入缓冲（`should_buffer`）。
 
 **N6 drop 永不重写为 release**
@@ -204,3 +211,9 @@ attach 成功时 `response.content = ""` 且 `response.tool_calls = [nudge]`—�
 回归入口：`test_flash_todo_close_nudge.py`、`test_todo_close_text_hold.py`，普通模式兼容入口为 `rails/test_task_execution_todo_close_nudge.py`。故障与验证边界见 [B_05](../bugfix/B_05_flash-todo-pending-completion.md)。
 - `server/runtime/skill_turbo/AGENTS.md`：guide 文本与 PPT 交付 hint 的"先单独 todo_modify"是 prompt 层配合，减少 nudge 触发概率；机制本体在本 spec
 - `server/runtime/agent_adapter/AGENTS.md`：`TodoCloseTextHold` 的消费循环、first_chunk 排除、parse 剔除落在 adapter 侧（接缝登记处）
+
+## 业务完成判定的归属
+
+原 TaskExecutionRail / FlashTodoRail 的展示、提醒和待办管理继续使用上述流程。SkillTurbo 的阶段/整项任务完成
+判断归 CompatibleTodoModifyTool 的保存前共用入口；不在 TaskExecutionRail 添加业务完成拦截、初始化执行上下文
+或专用调度。skill_complete 调用同一判定函数。详见 [[S_01]] 及 SkillTurbo 的 S_14。

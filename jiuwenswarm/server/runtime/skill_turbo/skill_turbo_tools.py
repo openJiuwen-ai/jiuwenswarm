@@ -914,6 +914,13 @@ def _wrap_skill_turbo_result(
     """
     artifact_text = _build_artifact_summary(artifact_holder or {})
     ppt_summary = _ppt_delivery_summary(artifact_holder)
+    if result_dict.get('task_progress', {}).get('task_complete') is False:
+        clear_pending_ppt_delivery_summary()
+        parts = ['所选加速流程执行结束，原始任务尚未完成，请按 next_action 继续。']
+        if artifact_text:
+            parts.append(artifact_text)
+        result_dict['result'] = '\n\n'.join(parts)
+        return result_dict
     if result_dict.get("success"):
         lang = _resolve_stop_hint_language()
         parts = [result_dict.get("result") or ""]
@@ -1130,9 +1137,12 @@ def _wrap_segment_result(result, holder):
     clear_pending_ppt_delivery_summary()
     result = copy.deepcopy(result)
     result['outer_work_remaining'] = (
-        bool(get_skill_turbo_outer_todo_active())
+        result.get('task_progress', {}).get('task_complete') is False
+        or bool(get_skill_turbo_outer_todo_active())
         or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
     )
+    if result.get('task_progress', {}).get('task_complete') is False:
+        return result
     delivery_complete = (
         result.get('delivery_confirmed') is True and result.get('success') is True and result.get('status') == 'ok'
     )
@@ -1208,6 +1218,23 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         if auto_batch is None:
             use_auto_batch = use_auto_batch and config.get('skill_turbo', config).get('batch_enabled', True) is True
         instance = SkillTurbo(config)
+        inputs['execution_auto_explicit'] = auto_batch is True
+        if accelerator or accelerators is not None:
+            from .execution_contract import prepare_contract
+            from .segment_inputs import SegmentInputError
+            from .accelerator_registry import AcceleratorRegistry
+            try:
+                policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
+            except SegmentInputError as exc:
+                return mode_result(exc.status, error=str(exc))
+            if policy and auto_batch is None:
+                if use_auto_batch and resume_ctx is None:
+                    spec = AcceleratorRegistry(instance.environment).get(skill, accelerator)
+                    allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
+                    if spec is not None and spec.batch.auto_next not in allowed:
+                        use_auto_batch = False
+                if accelerators is None and resume_ctx is not None:
+                    use_auto_batch = isinstance(resume_ctx.get('segment', {}).get('batch'), dict)
         method = (
             instance.run_batch_stream
             if accelerators is not None or use_auto_batch else instance.run_accelerator_stream
@@ -1254,6 +1281,8 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                 )
                 continue
         result = instance.segment_result()
+        from .execution_contract import finish_call
+        result = await finish_call(result, inputs.get('execution_contract'))
         return _wrap_segment_result(result, instance.artifact_holder)
     except AbortError as exc:
         tic = extract_tool_interrupt(exc)
@@ -1693,8 +1722,14 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
                 {"success": False, "error": ppt_fail},
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
+        from .execution_contract import finish_call
+        full_policy = inputs.get('execution_contract')
+        completed = await finish_call({"success": True, "status": "ok",
+            "result": "流程执行结束" if full_policy else "任务已完成",
+            'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
+                       if full_policy else []}, full_policy)
         return _wrap_skill_turbo_result(
-            {"success": True, "result": "任务已完成"},
+            completed,
             artifact_holder=skill_turbo_inst.artifact_holder,
         )
 

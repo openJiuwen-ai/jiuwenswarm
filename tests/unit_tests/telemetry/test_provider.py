@@ -7,7 +7,7 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.resources import Resource, SERVICE_NAME
 from opentelemetry.sdk.trace import TracerProvider
 
-from jiuwenswarm.telemetry.attributes import JIUWENCLAW_CLAW_ID
+from jiuwenswarm.telemetry.attributes import JIUWENCLAW_CLAW_ID, JIUWENCLAW_CLAW_VERSION
 from jiuwenswarm.telemetry.config import TelemetryConfig
 from jiuwenswarm.telemetry.provider import (
     ProviderBundle,
@@ -324,6 +324,33 @@ def test_none_exporters_create_shutdown_safe_owned_providers() -> None:
         assert not bundle.meter_provider._sdk_config.metric_readers
     finally:
         _shutdown_bundle(bundle)
+
+
+def test_claw_version_written_into_resource_and_absent_when_unset() -> None:
+    bundle = build_default_providers(
+        TelemetryConfig(
+            enabled=True,
+            claw_id="claw-123",
+            claw_version="1.9.0",
+            traces_exporter="none",
+            metrics_exporter="none",
+        )
+    )
+    try:
+        assert bundle.resource.attributes[JIUWENCLAW_CLAW_ID] == "claw-123"
+        # 配置值（OTEL_CLAW_VERSION / telemetry yaml claw_version）写入 Resource，
+        # 键与 relay 写入 OTEL_RESOURCE_ATTRIBUTES 的 claw_version 对齐。
+        assert bundle.resource.attributes[JIUWENCLAW_CLAW_VERSION] == "1.9.0"
+    finally:
+        _shutdown_bundle(bundle)
+
+    bundle_without_version = build_default_providers(
+        TelemetryConfig(enabled=True, traces_exporter="none", metrics_exporter="none")
+    )
+    try:
+        assert JIUWENCLAW_CLAW_VERSION not in bundle_without_version.resource.attributes
+    finally:
+        _shutdown_bundle(bundle_without_version)
 
 
 def test_console_exporters_create_shutdown_safe_processors_and_readers() -> None:

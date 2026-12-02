@@ -724,7 +724,7 @@ class TestSkillActiveLifecycle(unittest.TestCase):
     def _rail(self):
         return SkillActiveStateRail(session_id=self.sid)
 
-    def _activate(self, rail, skill_name="hwocr"):
+    def _activate(self, rail, skill_name="hwocr", *, tool_result=None):
         ctx = AgentCallbackContext(agent=MagicMock())
         tool_call = MagicMock()
         tool_call.arguments = {"skill_name": skill_name}
@@ -734,7 +734,7 @@ class TestSkillActiveLifecycle(unittest.TestCase):
             tool_call=tool_call,
             tool_name="skill_tool",
             tool_args={"skill_name": skill_name},
-            tool_result=None,
+            tool_result=tool_result,
             tool_msg=tool_msg,
         )
         ctx.extra = {}
@@ -775,6 +775,14 @@ class TestSkillActiveLifecycle(unittest.TestCase):
         assert get_session_active_skill(self.sid) == "hwocr"
         self._activate(rail, "ppt-creation")
         assert get_session_active_skill(self.sid) == "ppt-creation"
+
+    def test_failed_skill_tool_dict_does_not_replace_active_skill(self):
+        rail = self._rail()
+        self._activate(rail)
+        self._activate(
+            rail, "deepresearch", tool_result={"status": "error", "success": False},
+        )
+        assert get_session_active_skill(self.sid) == "hwocr"
 
     def test_session_teardown_clears_active(self):
         # 会话结束：clear_session_skill_state（adapter 淘汰 / teardown）清空。
