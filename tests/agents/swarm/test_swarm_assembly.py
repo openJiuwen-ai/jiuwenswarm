@@ -82,10 +82,7 @@ from jiuwenswarm.agents.swarm.providers.code_subagents import (
     _browser_key,
     build_swarm_browser_agent,
 )
-from jiuwenswarm.common.coding_memory_paths import (
-    resolve_project_coding_memory_dir,
-    resolve_project_coding_memory_workspace_path,
-)
+from jiuwenswarm.common.coding_memory_paths import resolve_project_coding_memory_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
@@ -2405,9 +2402,7 @@ def test_code_coding_memory_provider_mounts_workspace_node(
         {
             "name": "coding_memory",
             "description": "Coding Agent memory",
-            "path": resolve_project_coding_memory_workspace_path(
-                project_dir=str(project_dir),
-            ),
+            "path": str(workspace_root / "coding_memory" / project_dir.name),
             "children": [
                 {
                     "name": "MEMORY.md",
@@ -2435,6 +2430,10 @@ def test_code_member_builds_declaratively_without_post_processing(
     """
     register_swarm_providers()
     config = get_config()
+    project_dir = tmp_path / "sites" / "site-id"
+    member_workspace = tmp_path / "member-workspace"
+    project_dir.mkdir(parents=True)
+    member_workspace.mkdir()
     base = DeepAgentSpec(
         model=TeamModelConfig(
             model_client_config=ModelClientConfig(
@@ -2444,7 +2443,7 @@ def test_code_member_builds_declaratively_without_post_processing(
                 verify_ssl=False,
             )
         ),
-        workspace=WorkspaceSpec(root_path=str(tmp_path), language="en"),
+        workspace=WorkspaceSpec(root_path=str(member_workspace), language="en"),
     )
     spec = build_member_deep_agent_spec(config, "code.team", "leader", base)
 
@@ -2465,7 +2464,7 @@ def test_code_member_builds_declaratively_without_post_processing(
         session_id="s",
         channel="web",
         team_id="t",
-        project_dir=str(tmp_path),
+        project_dir=str(project_dir),
         team_ws_root=str(tmp_path),
         team_skill_visibility_path=str(tmp_path / "skills"),
         global_skills_dir=str(tmp_path / "global"),
@@ -2494,20 +2493,18 @@ def test_code_member_builds_declaratively_without_post_processing(
     # CodingMemoryRail materializes through the derived build context.
     assert "CodingMemoryRail" in rail_types
     coding_memory_dir = resolve_project_coding_memory_dir(
-        agent_workspace_dir=str(tmp_path),
-        project_dir=str(tmp_path),
-    )
-    coding_memory_workspace_path = resolve_project_coding_memory_workspace_path(
-        project_dir=str(tmp_path),
+        agent_workspace_dir=str(member_workspace),
+        project_dir=str(project_dir),
     )
     coding_memory_node = next(
         node
         for node in agent.deep_config.workspace.directories
         if node.get("name") == "coding_memory"
     )
-    assert coding_memory_node["path"] == coding_memory_workspace_path
-    assert Path(coding_memory_node["path"]).is_absolute() is False
+    assert coding_memory_node["path"] == coding_memory_dir
+    assert agent.deep_config.workspace.get_node_path("coding_memory") == Path(coding_memory_dir)
     assert Path(coding_memory_dir).is_dir()
+    assert not (project_dir / "coding_memory").exists()
     assert coding_memory_node["children"] == [
         {
             "name": "MEMORY.md",

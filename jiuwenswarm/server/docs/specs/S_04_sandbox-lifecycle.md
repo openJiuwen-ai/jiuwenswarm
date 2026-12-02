@@ -7,9 +7,9 @@
 | 类型 | spec |
 | 编号 / slug | S_04 / sandbox-lifecycle |
 | 关联模块 | jiuwenswarm/server/{sandbox_lifecycle.py, sandbox_config_rpc.py, sandbox_policy_render.py, sandbox/jiuwenbox_runner.py, sandbox/port_util.py, handlers/sandbox.py, agent_ws_server.py（_bootstrap_internal_jiuwenbox）} |
-| 最近一次修订日期 | 2026-12-01 |
+| 最近一次修订日期 | 2026-12-02 |
 | 关联 feature | F_01_sandbox-backend-plugin.md（N9–N18）、F_04_session-scoped-sandbox-isolation.md（N23） |
-| 关联 bugfix | B_09_remote-cwd-rebind-and-enabled-gate.md（N22(e)/N24：重绑透传 remote + enabled 门控）；B_10_plugin-launcher-config-rpc-policy-set-silent-noop.md（N17：配置 RPC 写入口同口径拒绝） |
+| 关联 bugfix | B_09_remote-cwd-rebind-and-enabled-gate.md（N22(e)/N24：重绑透传 remote + enabled 门控）；B_10_plugin-launcher-config-rpc-policy-set-silent-noop.md（N17：配置 RPC 写入口同口径拒绝）；B_12_jiuwenbox-health-auth.md（N25） |
 
 ## 范围 / 边界
 
@@ -57,6 +57,7 @@
 22. **远端工作区（形态 2）**：插件载体且配置 `sandbox.<launcher>.sandbox_workspace`（沙箱内部路径，如 `/workspace`）时：(a) platform 组卡时 policy 置空——**不写 bind_mounts**，因为 `bind_mounts.host_path`（载体上的数据目录）是**插件在 launch() 时才确定的、插件自己的事**，框架不知道也不该替它定；不做宿主机（本地 Windows）文件上传；(b) agent 的 cwd/workspace 直接注入 `sandbox_workspace`（`_remote_sandbox_workspace()` + `_seed_runtime_cwd` 远端短路，跳过宿主 `os.path.isdir`；**判定含 `sandbox.enabled`**——`enabled=false` 时返回 None、维持宿主语义，与 `use_sandbox_sysop` 的 `runtime.get("enabled")` 同口径；enabled 是运行时可切换开关，**不进** `_remote_sandbox_workspace` 的实例缓存，静态 launcher 参数部分才缓存）；(c) 插件 launch 时自己确定 host_path、写 `bind_mounts = [{host_path, sandbox_path: sandbox_workspace, mode: rw}]`、建载体并返回 base_url；(d) system prompt 环境身份（platform 字段、静态 identity 段、RuntimePromptRail 的 shell/cwd）随沙箱切为 Linux/`/workspace`，见 context 模块 [[S_07]] N6；(e) 轮任务重绑通道存同一套远端路径并透传 remote 标记——`StreamEventRail.set_runtime_cwd_paths(remote=)` 与 `RuntimePromptRail.set_execution_paths(remote=)`，远端模式下 `project_root` 一并为 `sandbox_workspace`（**不回落宿主 project_dir**，避免 remote cwd + host project_root 撕裂）；请求任务的 `init_cwd` 不随 ContextVar 传播到交互轮任务，remote 丢失会让 N24 守卫在工具执行上下文失效（deep 与 code 适配器同一契约）。不配置 `sandbox_workspace` 时维持宿主 bind mount 语义（本机/外部载体）。
 23. **会话级隔离键 per-launcher 可配**：`sandbox.<launcher_type>.isolation_scope` 仅在插件路径由框架解释（其余插件键仍不解释、只透传）。值为 `session` 时组卡用 `ContainerScope.SESSION`——isolation key 用 openjiuwen 的 `{session_id}` 占位符、**每次 invoke 时**经 `get_session_id()` 动态解析成真实 session_id（gateway client 携带 resolver，不缓存解析结果——同一 `SysOperation` 被 adapter 复用 / 注册表按模板去重复用时，key 仍随当前会话变化），且**跳过项目目录 hash**（`custom_id` 置空，不调 `_sandbox_isolation_custom_id`）；缺省 / `custom` / 非法值一律回落 `ContainerScope.CUSTOM` + 项目目录 hash（现有 N20 语义不变），非法值记 warning。pre_deploy / yuanrong 路径不读此键、不受影响。
 24. **本地工具远端隔离**：远端工作区模式下（N22），agent cwd 经 `init_cwd(..., remote=True)` 打标（`CwdState.remote`，随 CwdState 既有隔离机制走，非新全局态）；标记经 N22(e) 的两条重绑通道在轮任务重建 CwdState 时保持——remote kwarg 仅远端模式传递，本地模式不传以兼容尚未合入该参数的旧 agent-core。**本地执行类工具**（宿主 Popen，如 `mcp_exec_command`）读到 `get_cwd_remote()` 为 True 时必须在入口明确拒绝并引导改用 bash——禁止拿沙箱路径在宿主机执行：Windows 宿主会解析成不存在的 `<盘符>:\workspace`（响亮失败），Linux 宿主若恰有同名目录则**静默写穿宿主文件系统**。信号缺失（旧版 agent-core 无该函数）fail-open 保持兼容。本地 / pre_deploy / 本地 jiuwenbox 路径 remote 恒 False，行为不变。
+25. **Windows 托管 Box 的鉴权**：内部启动时，Runner 复用显式配置的 Bearer token，缺省时为本次 Box 子进程生成随机 token。凭据只注入 Box 子进程环境。健康检查和 SDK 请求仅在托管进程仍存活且协议、主机、端口一致时使用该凭据。external 模式的健康检查不改变存活进程的归属。外部服务从部署环境获取凭据。只有 HTTP 200 表示就绪。
 
 ## 接口契约
 

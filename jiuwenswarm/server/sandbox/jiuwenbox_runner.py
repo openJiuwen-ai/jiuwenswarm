@@ -25,6 +25,7 @@ import atexit
 import contextlib
 import logging
 import os
+import secrets
 import signal
 import sys
 import time
@@ -37,6 +38,7 @@ import httpx
 from jiuwenswarm.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
+_API_TOKEN_ENV = "JIUWENBOX_API_TOKEN"
 
 # Linux ``prctl`` PR_SET_PDEATHSIG 选项常量 (来自 ``<linux/prctl.h>``);
 # 模块级常量, 避免在 ``_try_set_pdeathsig`` 函数内出现 UPPER_CASE 局部变量。
@@ -295,6 +297,7 @@ class JiuwenBoxRunner:
 
     def __init__(self) -> None:
         self.process: Optional[asyncio.subprocess.Process] = None
+        self._managed_service: tuple[httpx.URL, str, asyncio.subprocess.Process] | None = None
         self.host: str = "127.0.0.1"
         self.port: int = 8321
         self._lock = asyncio.Lock()
@@ -306,8 +309,6 @@ class JiuwenBoxRunner:
         self._stdout_pump_task: Optional[asyncio.Task] = None
         self._stderr_pump_task: Optional[asyncio.Task] = None
         self._stderr_tail: list[str] = []
-        # 记录最近一次 ensure_running 用到的 startup_mode, 便于诊断 / 日志透出。
-        self._last_startup_mode: str = "internal"
         # 上次 spawn 注入的 JIUWENBOX_POLICY_PATH; 下次 ensure_running 发现不一致则停旧重启,
         # 避免老进程用旧 policy 服务新 sandbox.
         self.spawned_policy_path: Optional[Path] = None
@@ -387,29 +388,44 @@ class JiuwenBoxRunner:
         except OSError:
             return None
 
-    async def health_check(self, host: str | None = None, port: int | None = None) -> bool:
+    def _managed_token_for(self, endpoint: str) -> str | None:
+        service = self._managed_service
+        if service is None:
+            return None
+        base_url, token, process = service
+        if process.returncode is not None:
+            return None
+
+        candidate = httpx.URL(endpoint)
+        if (candidate.scheme, candidate.host, candidate.port) == (base_url.scheme, base_url.host, base_url.port):
+            return token
+        return None
+
+    async def _get_health_response(self, host: str | None, port: int | None) -> httpx.Response:
         target_host = host or self.host
         target_port = port or self.port
-        url = f"http://{target_host}:{target_port}/health"
+        endpoint = f"http://{target_host}:{target_port}"
+        url = f"{endpoint}/health"
+        token = self._managed_token_for(endpoint) or os.environ.get(_API_TOKEN_ENV, "").strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        async with httpx.AsyncClient(timeout=2.0, trust_env=False, headers=headers) as client:
+            return await client.get(url)
+
+    async def health_check(self, host: str | None = None, port: int | None = None) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-                resp = await client.get(url)
-                return resp.status_code == 200
+            resp = await self._get_health_response(host, port)
+            return resp.status_code == 200
         except Exception:
             return False
 
     async def fetch_health(self, host: str | None = None, port: int | None = None) -> dict[str, Any] | None:
         """Return parsed jiuwenbox ``/health`` JSON, or ``None`` on failure."""
-        target_host = host or self.host
-        target_port = port or self.port
-        url = f"http://{target_host}:{target_port}/health"
         try:
-            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    return None
-                data = resp.json()
-                return data if isinstance(data, dict) else None
+            resp = await self._get_health_response(host, port)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
         except Exception:
             return None
 
@@ -446,7 +462,6 @@ class JiuwenBoxRunner:
             normalized_mode = (startup_mode or "internal").strip().lower()
             if normalized_mode not in ("internal", "external"):
                 normalized_mode = "internal"
-            self._last_startup_mode = normalized_mode
 
             # external 模式: 只做健康检查, 不 spawn / 不 kill 任何进程。
             # 用户负责保证 jiuwenbox-server 使用合适的 JIUWENBOX_POLICY_PATH 启动。
@@ -575,8 +590,17 @@ class JiuwenBoxRunner:
                 )
             else:
                 env.pop("JIUWENBOX_POLICY_PATH", None)
+            token = env.get(_API_TOKEN_ENV, "").strip()
             if sys.platform == "win32":
+                token = token or secrets.token_urlsafe(32)
+                env[_API_TOKEN_ENV] = token
                 _apply_soft_delete_env(env)
+            if token:
+                from openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox import (
+                    set_jiuwenbox_service_token_resolver,
+                )
+
+                set_jiuwenbox_service_token_resolver(self._managed_token_for)
 
             logger.info("[JiuwenBoxRunner] spawning: %s", " ".join(cmd))
             try:
@@ -600,6 +624,8 @@ class JiuwenBoxRunner:
                     **spawn_kwargs,
                 )
                 self.owns_process = True
+                if token:
+                    self._managed_service = (httpx.URL(f"http://{host}:{port}"), token, self.process)
                 self.spawned_policy_path = policy_path
                 self._spawned_policy_fingerprint = new_fp
                 # 同步退出兜底: 即便没走 stop() 也尽可能 terminate 子进程
@@ -615,6 +641,7 @@ class JiuwenBoxRunner:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.error("[JiuwenBoxRunner] spawn failed: %s", exc)
+                self._managed_service = None
                 self.process = None
                 self.owns_process = False
                 self.spawned_policy_path = None
@@ -769,6 +796,7 @@ class JiuwenBoxRunner:
         被 ``ensure_running`` 复用: 监测到 policy_path 变更, 需要重启子进程以让
         新的 ``JIUWENBOX_POLICY_PATH`` 生效。
         """
+        self._managed_service = None
         for task_attr in ("_stdout_pump_task", "_stderr_pump_task"):
             task = getattr(self, task_attr, None)
             if task is not None and not task.done():

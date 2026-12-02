@@ -98,7 +98,7 @@ from jiuwenswarm.common.task_loop_config import resolve_task_loop_completion_tim
 from jiuwenswarm.common.tool_ownership import mark_stateless, register_tool
 from jiuwenswarm.common.coding_memory_paths import (
     prepare_project_coding_memory_dir,
-    resolve_project_coding_memory_workspace_path,
+    resolve_project_coding_memory_dir,
 )
 from jiuwenswarm.server.runtime.agent_adapter.code_agent_rail import CodeAgentRail
 from jiuwenswarm.common.utils import (
@@ -370,7 +370,8 @@ def _set_workspace_coding_memory_directory(
     if not callable(set_directory):
         return
 
-    coding_memory_path = resolve_project_coding_memory_workspace_path(
+    coding_memory_path = resolve_project_coding_memory_dir(
+        agent_workspace_dir=agent_workspace_dir,
         project_dir=project_dir,
     )
     set_directory(
