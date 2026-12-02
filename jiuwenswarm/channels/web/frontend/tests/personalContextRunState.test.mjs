@@ -202,15 +202,17 @@ test('a genuinely completed empty run still displays completion', async () => {
   assert.equal((await renderStatus({ runState: 'succeeded' })).card, 'personalContext.services.stateCompleted');
 });
 
-test('capacity results remain visible for unchanged collection and do not overwrite collection status', async () => {
+test('unchanged collections hide capacity results without overwriting collection status', async () => {
   const result = {
     no_new_content: true,
     capacity_maintenance: { status: 'succeeded', removed_count: 3 },
   };
   const card = await renderStatus({ runState: 'succeeded', result });
   assert.equal(card.card, 'personalContext.services.stateCompleted');
-  assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:3');
+  assert.equal(card.result, 'personalContext.services.noNewContent');
   for (const status of ['failed', 'over_limit']) {
+    const unchanged = await renderStatus({ runState: 'succeeded', result: { no_new_content: true, capacity_maintenance: { status } } });
+    assert.equal(unchanged.result, 'personalContext.services.noNewContent');
     const incomplete = await renderStatus({ runState: 'succeeded', result: { capacity_maintenance: { status } } });
     assert.equal(incomplete.card, 'personalContext.services.stateCompleted');
     assert.equal(incomplete.result, 'personalContext.services.capacityIncomplete');
@@ -349,6 +351,7 @@ test('successful and partially successful runs append their token usage to the e
   };
   const usage = { total_tokens: 12_430, has_estimate: false, incomplete: false };
   for (const runState of ['succeeded', 'partial_succeeded']) {
+    result.capacity_maintenance.status = runState === 'succeeded' ? 'failed' : 'over_limit';
     const completed_items = runState === 'partial_succeeded' ? 19 : 20;
     const failed_items = 20 - completed_items;
     const card = await renderStatus({ runState, result,
@@ -399,7 +402,7 @@ test('unchanged successful runs hide token amounts and unavailable messages', as
     const result = { created_node_count: 0, updated_node_count: 0, no_new_content: true, token_usage: usage, capacity_maintenance };
     for (const currentRun of [undefined, { run_state: 'idle' }]) {
       const card = await renderStatus({ runState: 'succeeded', result, currentRun });
-      assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:2');
+      assert.equal(card.result, 'personalContext.services.noNewContent');
     }
   }
 });
