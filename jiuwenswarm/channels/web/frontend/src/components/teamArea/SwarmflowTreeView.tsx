@@ -60,6 +60,9 @@ import {
   compactTokenLabel,
   sessionMembersAcrossPhases,
   workflowAgentFullName,
+  workflowAgentProgressPercent,
+  workflowAgentProgressLabel,
+  workflowPhaseDisplayStatus,
 } from './workflowTypes';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -131,8 +134,13 @@ function statusText(status: WorkflowStatus, t: (k: string) => string): string {
 
 // ── 进度条 ────────────────────────────────────────────────
 
-function ProgressBar({ completed, total }: { completed: number; total: number }) {
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+function ProgressBar({ completed, total, status, runStatus }: {
+  completed: number;
+  total: number;
+  status: WorkflowStatus;
+  runStatus?: WorkflowStatus;
+}) {
+  const pct = workflowAgentProgressPercent(completed, total, status, runStatus);
   return (
     <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
       <div className="swarmflow-run-progress-track w-16 h-1.5 shrink-0 rounded-full bg-secondary overflow-hidden">
@@ -142,7 +150,7 @@ function ProgressBar({ completed, total }: { completed: number; total: number })
         />
       </div>
       <span className="text-xs text-text-muted tabular-nums">
-        {completed}/{total} ({pct}%)
+        {workflowAgentProgressLabel(completed, total, status, runStatus)}
       </span>
     </div>
   );
@@ -368,19 +376,23 @@ function PhaseLoopNode({
                 data-variant={i}
               >
                 <div className="w-[18px] shrink-0" />
-                <StatusIcon status={phase.status} className="w-3.5 h-3.5" />
+                <StatusIcon status={workflowPhaseDisplayStatus(phase, workflow.status)} className="w-3.5 h-3.5" />
                 <span className="text-xs text-text-muted">
                   {t('swarmflow.iterationRound', { index: phase.iteration ?? i + 1 })}
                 </span>
                 <span className="text-xs text-text-muted/70 shrink-0">
-                  {phase.completed_agent_count ??
-                    (phase.agents ?? []).filter(
-                      (a) =>
-                        a.status === 'completed' ||
-                        a.status === 'failed' ||
-                        a.status === 'stopped',
-                    ).length}/
-                  {phase.agent_count ?? (phase.agents ?? []).length}
+                  {workflowAgentProgressLabel(
+                    phase.completed_agent_count ??
+                      (phase.agents ?? []).filter(
+                        (a) =>
+                          a.status === 'completed' ||
+                          a.status === 'failed' ||
+                          a.status === 'stopped',
+                      ).length,
+                    phase.agent_count ?? (phase.agents ?? []).length,
+                    phase.status,
+                    workflow.status,
+                  )}
                 </span>
               </div>
             ),
@@ -1393,7 +1405,7 @@ function PhaseNode({
         ) : (
           <div className="w-4 shrink-0" />
         )}
-        <StatusIcon status={phase.status} />
+        <StatusIcon status={workflowPhaseDisplayStatus(phase, workflow.status)} />
         <span className="text-sm font-medium text-text break-words flex-1" title={phase.name} data-testid="team-area-swarmflow-phase-name" data-variant={phase.id}>
           {phase.name}
         </span>
@@ -1402,7 +1414,7 @@ function PhaseNode({
             {t('swarmflow.subWorkflow')}
           </span>
         )}
-        <ProgressBar completed={completedCount} total={totalCount} />
+        <ProgressBar completed={completedCount} total={totalCount} status={phase.status} runStatus={workflow.status} />
       </div>
 
       {expanded && hasChildren && (
@@ -1623,7 +1635,7 @@ function RunNode({
               {t('swarmflow.waitingForHuman', { count: waitingCount })}
             </span>
           )}
-          <ProgressBar completed={completedCount} total={totalCount} />
+          <ProgressBar completed={completedCount} total={totalCount} status={run.status} />
           {/* 两个预算徽章成组，避免被拆到两行 */}
           <div className="swarmflow-run-budgets">
             {run.budget && (

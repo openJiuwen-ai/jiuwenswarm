@@ -21,6 +21,30 @@ export type WorkflowStatus =
 
 export type WorkflowNodeType = 'agent' | 'agent_session' | 'agent_session_fork' | 'human' | 'human_session';
 
+/** Empty agent work becomes complete only when its phase or run is terminal. */
+export function workflowAgentProgressPercent(
+  completed: number,
+  total: number,
+  status?: WorkflowStatus,
+  runStatus?: WorkflowStatus,
+): number {
+  if (total > 0) return Math.round((completed / total) * 100);
+  const terminal = (value?: WorkflowStatus) =>
+    value === 'completed' || value === 'failed' || value === 'stopped';
+  return terminal(status) || terminal(runStatus) ? 100 : 0;
+}
+
+/** Avoid displaying an empty denominator while keeping its terminal progress visible. */
+export function workflowAgentProgressLabel(
+  completed: number,
+  total: number,
+  status?: WorkflowStatus,
+  runStatus?: WorkflowStatus,
+): string {
+  const percent = workflowAgentProgressPercent(completed, total, status, runStatus);
+  return total > 0 ? `${completed}/${total} (${percent}%)` : `${percent}%`;
+}
+
 export interface WorkflowAgentActivity {
   timestamp: string;
   type: 'tool_call' | 'tool_result';
@@ -217,6 +241,14 @@ export interface WorkflowRun {
   has_more?: boolean;
   /** 冷启动恢复的 run（无进程内 controller 句柄）；true 时控制按钮应置灰。 */
   recovered?: boolean;
+}
+
+/** A successful run settles an empty, never-started phase as complete in the UI. */
+export function workflowPhaseDisplayStatus(phase: WorkflowPhase, runStatus: WorkflowStatus): WorkflowStatus {
+  const total = phase.agent_count ?? phase.agents?.length ?? 0;
+  return runStatus === 'completed' && phase.status === 'planned' && total === 0
+    ? 'completed'
+    : phase.status;
 }
 
 const SPLITTABLE_AGENT_FIELDS = [
