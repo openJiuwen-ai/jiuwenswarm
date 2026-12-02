@@ -737,9 +737,12 @@ async def test_stream_end_forced_suppressed_when_pause_starts_during_settle_read
 
 
 @pytest.mark.asyncio
-async def test_iteration_exhausted_clean_terminal_no_cascade() -> None:
-    """迭代预算耗尽=干净完成帧，无 error、无级联（级联已在
-    agent-core 收尾序列内完成），scope 进提案。"""
+async def test_iteration_exhausted_clean_terminal_cascades_pause() -> None:
+    """迭代预算耗尽=干净完成帧（无 error），但终态后必须级联 park。
+
+    收尾序列的「停成员」只取消在途轮，不 park 运行时；
+    不级联会让 EventBus 轮询在回合结束后继续空转。
+    """
     h = _Harness()
     arb = h.build()
     outcome = await arb.propose(
@@ -748,7 +751,7 @@ async def test_iteration_exhausted_clean_terminal_no_cascade() -> None:
     assert outcome == Outcome.EMITTED_CLEAN
     terminal = h.terminals()[0]
     assert not terminal.get("error")
-    assert h.cascades == []
+    assert h.cascades == ["iteration-exhausted"]
     assert h.terminal_marked
 
 

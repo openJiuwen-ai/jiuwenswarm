@@ -374,9 +374,10 @@ class RoundTerminalArbiter:
 
         if source == ProposalSource.ITERATION_EXHAUSTED:
             # 迭代预算耗尽：agent-core 收尾序列已完成
-            # （停成员/回池/总结轮），此处只发干净完成帧——无 error、
-            # 无级联（级联在收尾序列内已做）；scope=leader|total 进日志。
-            # 错误史刻意不携带（拍板：耗尽事实只进日志，用户可见面保持
+            # （停成员/回池/总结轮），此处发干净完成帧（无 error）；
+            # scope=leader|total 进日志。终态后必须级联 pause park
+            # 运行时。pause 可续跑，追问走 RESUME_FROM_PAUSE。
+            # 错误史刻意不携带（耗尽事实只进日志，用户可见面保持
             # 正常完成形态——交付总结本身即对"做完/没做完"的表达）。
             if self._ledger.unrecovered_error:
                 logger.warning(
@@ -398,7 +399,7 @@ class RoundTerminalArbiter:
                 error=None,
                 stats=None,
                 soft=False,
-                cascade_source=None,
+                cascade_source="iteration-exhausted",
                 log_reason=f"iteration_exhausted:{proposal.get('scope', 'leader')}",
             )
 

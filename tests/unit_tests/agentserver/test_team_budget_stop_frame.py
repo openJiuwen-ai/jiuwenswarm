@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwenswarm.server.runtime.agent_adapter import team_helpers
-from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+from jiuwenswarm.server.runtime.agent_adapter import team_budget_guard
+from jiuwenswarm.server.runtime.agent_adapter.team_budget_guard import (
     _cancel_member_exhaustion_fallbacks,
     _handle_budget_stop_frame,
 )
@@ -21,6 +21,14 @@ class _Arbiter:
     async def propose(self, proposal: dict) -> str:
         self.proposals.append(proposal)
         return "emitted_clean"
+
+
+@pytest.fixture(autouse=True)
+def _reset_total_wrap_up_state():
+    """模块级 total 收尾态在用例间隔离。"""
+    team_budget_guard._round_total_wrap_up.clear()
+    yield
+    team_budget_guard._round_total_wrap_up.clear()
 
 
 @pytest.mark.asyncio
@@ -66,7 +74,7 @@ async def test_member_frame_arms_fallback_not_finish(monkeypatch) -> None:
         armed.append((channel_id, session_id, member_name, round_id))
 
     monkeypatch.setattr(
-        team_helpers, "_arm_member_exhaustion_fallback", _fake_arm,
+        team_budget_guard, "_arm_member_exhaustion_fallback", _fake_arm,
     )
     arb = _Arbiter()
     finish = await _handle_budget_stop_frame(
@@ -107,7 +115,7 @@ async def test_leader_frame_cancels_member_fallbacks(monkeypatch) -> None:
     """
     cancelled: list[tuple] = []
     monkeypatch.setattr(
-        team_helpers,
+        team_budget_guard,
         "_cancel_member_exhaustion_fallbacks",
         lambda session_id, round_id=None: cancelled.append(
             (session_id, round_id)
@@ -126,18 +134,20 @@ async def test_leader_frame_cancels_member_fallbacks(monkeypatch) -> None:
     assert finish is True
     assert cancelled == [("s1", 7)]
     assert arb.proposals[0]["source"] == "iteration_exhausted"
+    # total 收尾态随 leader 帧建立（成员链后段/迟到帧据此吞止）。
+    assert team_budget_guard._in_round_total_wrap_up("s1", 7)
 
 
 @pytest.mark.asyncio
 async def test_member_frame_does_not_cancel_fallbacks(monkeypatch) -> None:
     cancelled: list[str] = []
     monkeypatch.setattr(
-        team_helpers,
+        team_budget_guard,
         "_cancel_member_exhaustion_fallbacks",
         lambda session_id, round_id=None: cancelled.append(session_id),
     )
     monkeypatch.setattr(
-        team_helpers,
+        team_budget_guard,
         "_arm_member_exhaustion_fallback",
         lambda *_args, **_kwargs: None,
     )
@@ -161,17 +171,17 @@ async def test_cancel_member_exhaustion_fallbacks() -> None:
 
     task = asyncio.create_task(_sleep_forever())
     other = asyncio.create_task(_sleep_forever())
-    team_helpers._member_exhaustion_timers["s1:m1"] = task
-    team_helpers._member_exhaustion_timers["s2:m2"] = other
+    team_budget_guard._member_exhaustion_timers["s1:m1"] = task
+    team_budget_guard._member_exhaustion_timers["s2:m2"] = other
     try:
         _cancel_member_exhaustion_fallbacks("s1")
         await asyncio.sleep(0)
         assert task.cancelled()
         assert not other.cancelled()
-        assert "s1:m1" not in team_helpers._member_exhaustion_timers
-        assert "s2:m2" in team_helpers._member_exhaustion_timers
+        assert "s1:m1" not in team_budget_guard._member_exhaustion_timers
+        assert "s2:m2" in team_budget_guard._member_exhaustion_timers
     finally:
-        team_helpers._member_exhaustion_timers.pop("s2:m2", None)
+        team_budget_guard._member_exhaustion_timers.pop("s2:m2", None)
         other.cancel()
 
 
@@ -185,21 +195,21 @@ async def test_cancel_member_exhaustion_fallbacks_is_round_scoped() -> None:
     old_round = asyncio.create_task(_sleep_forever())
     new_round = asyncio.create_task(_sleep_forever())
     other_session = asyncio.create_task(_sleep_forever())
-    team_helpers._member_exhaustion_timers["s1:1:m1"] = old_round
-    team_helpers._member_exhaustion_timers["s1:2:m1"] = new_round
-    team_helpers._member_exhaustion_timers["s2:1:m1"] = other_session
+    team_budget_guard._member_exhaustion_timers["s1:1:m1"] = old_round
+    team_budget_guard._member_exhaustion_timers["s1:2:m1"] = new_round
+    team_budget_guard._member_exhaustion_timers["s2:1:m1"] = other_session
     try:
         _cancel_member_exhaustion_fallbacks("s1", round_id=1)
         await asyncio.sleep(0)
         assert old_round.cancelled()
         assert not new_round.cancelled()
         assert not other_session.cancelled()
-        assert "s1:1:m1" not in team_helpers._member_exhaustion_timers
-        assert "s1:2:m1" in team_helpers._member_exhaustion_timers
-        assert "s2:1:m1" in team_helpers._member_exhaustion_timers
+        assert "s1:1:m1" not in team_budget_guard._member_exhaustion_timers
+        assert "s1:2:m1" in team_budget_guard._member_exhaustion_timers
+        assert "s2:1:m1" in team_budget_guard._member_exhaustion_timers
     finally:
-        team_helpers._member_exhaustion_timers.pop("s1:2:m1", None)
-        team_helpers._member_exhaustion_timers.pop("s2:1:m1", None)
+        team_budget_guard._member_exhaustion_timers.pop("s1:2:m1", None)
+        team_budget_guard._member_exhaustion_timers.pop("s2:1:m1", None)
         new_round.cancel()
         other_session.cancel()
 
@@ -210,7 +220,7 @@ async def test_member_fallback_fires_and_proposes(monkeypatch) -> None:
     import jiuwenswarm.server.runtime.agent_adapter.team_stall_watchdog as watchdog
 
     monkeypatch.setattr(
-        team_helpers, "_MEMBER_EXHAUSTED_KILL_FALLBACK_SEC", 0.01,
+        team_budget_guard, "_MEMBER_EXHAUSTED_KILL_FALLBACK_SEC", 0.01,
     )
 
     async def _count(_channel_id, _session_id):
@@ -220,11 +230,11 @@ async def test_member_fallback_fires_and_proposes(monkeypatch) -> None:
         watchdog, "team_unassigned_pending_count_db", _count,
     )
     arb = _Arbiter()
-    team_helpers._arm_member_exhaustion_fallback(
+    team_budget_guard._arm_member_exhaustion_fallback(
         "ch", "s1", "m1", propose=arb.propose, round_id=7,
     )
     key = "s1:7:m1"
-    assert key in team_helpers._member_exhaustion_timers
+    assert key in team_budget_guard._member_exhaustion_timers
     for _ in range(200):
         if arb.proposals:
             break
@@ -234,7 +244,7 @@ async def test_member_fallback_fires_and_proposes(monkeypatch) -> None:
         "error": "成员 m1 耗尽后任务无人接棒",
     }]
     await asyncio.sleep(0.05)
-    assert key not in team_helpers._member_exhaustion_timers
+    assert key not in team_budget_guard._member_exhaustion_timers
     assert len(arb.proposals) == 1
 
 
@@ -247,7 +257,7 @@ async def test_member_fallback_silent_without_unassigned(
     import jiuwenswarm.server.runtime.agent_adapter.team_stall_watchdog as watchdog
 
     monkeypatch.setattr(
-        team_helpers, "_MEMBER_EXHAUSTED_KILL_FALLBACK_SEC", 0.01,
+        team_budget_guard, "_MEMBER_EXHAUSTED_KILL_FALLBACK_SEC", 0.01,
     )
 
     async def _count(_channel_id, _session_id):
@@ -257,32 +267,132 @@ async def test_member_fallback_silent_without_unassigned(
         watchdog, "team_unassigned_pending_count_db", _count,
     )
     arb = _Arbiter()
-    team_helpers._arm_member_exhaustion_fallback(
+    team_budget_guard._arm_member_exhaustion_fallback(
         "ch", "s1", "m1", propose=arb.propose, round_id=7,
     )
     await asyncio.sleep(0.1)
     assert arb.proposals == []
-    assert "s1:7:m1" not in team_helpers._member_exhaustion_timers
+    assert "s1:7:m1" not in team_budget_guard._member_exhaustion_timers
 
 
 def test_cancel_fallbacks_only_on_terminal_emitted(monkeypatch) -> None:
     calls: list[tuple] = []
     monkeypatch.setattr(
-        team_helpers,
+        team_budget_guard,
         "_cancel_member_exhaustion_fallbacks",
         lambda session_id, round_id=None: calls.append(
             (session_id, round_id)
         ),
     )
     for outcome in ("deferred", "suppressed", None):
-        team_helpers._cancel_member_exhaustion_fallbacks_if_terminal(
+        team_budget_guard._cancel_member_exhaustion_fallbacks_if_terminal(
             outcome, "s1", 7,
         )
     assert calls == []
-    team_helpers._cancel_member_exhaustion_fallbacks_if_terminal(
+    team_budget_guard._cancel_member_exhaustion_fallbacks_if_terminal(
         "emitted_clean", "s1", 7,
     )
-    team_helpers._cancel_member_exhaustion_fallbacks_if_terminal(
+    team_budget_guard._cancel_member_exhaustion_fallbacks_if_terminal(
         "emitted_error", "s1", 7,
     )
     assert calls == [("s1", 7), ("s1", 7)]
+
+
+@pytest.mark.asyncio
+async def test_member_total_frame_enters_wrap_up_without_arming(
+        monkeypatch,
+) -> None:
+    """任一次 budget_total（含成员源）= 回合级终局：
+    撤全部个人兜底、置收尾态、不武装、不提案。"""
+    cancelled: list[tuple] = []
+    armed: list[tuple] = []
+    monkeypatch.setattr(
+        team_budget_guard,
+        "_cancel_member_exhaustion_fallbacks",
+        lambda session_id, round_id=None: cancelled.append(
+            (session_id, round_id)
+        ),
+    )
+    monkeypatch.setattr(
+        team_budget_guard,
+        "_arm_member_exhaustion_fallback",
+        lambda *_args, **_kwargs: armed.append(True),
+    )
+    arb = _Arbiter()
+    finish = await _handle_budget_stop_frame(
+        parsed={"stop_reason": "budget_total"},
+        is_leader=False,
+        chunk=SimpleNamespace(source_member="budget"),
+        channel_id="ch",
+        session_id="s1",
+        arbiter=arb,
+        round_id=7,
+    )
+    assert finish is False
+    assert cancelled == [("s1", 7)]
+    assert armed == []
+    assert arb.proposals == []
+    assert team_budget_guard._in_round_total_wrap_up("s1", 7)
+    # 回合维度隔离：别的回合不受影响
+    assert not team_budget_guard._in_round_total_wrap_up("s1", 8)
+
+
+@pytest.mark.asyncio
+async def test_member_max_rounds_skipped_during_total_wrap_up() -> None:
+    """收尾态内迟到的成员 max_rounds 帧不再武装个人兜底。
+
+    闸在 ``_arm_member_exhaustion_fallback`` 单点入口，走真实函数验证：
+    收尾态内调用不产生定时器注册。
+    """
+    team_budget_guard._mark_round_total_wrap_up("s1", 7)
+    arb = _Arbiter()
+    finish = await _handle_budget_stop_frame(
+        parsed={"stop_reason": "max_rounds"},
+        is_leader=False,
+        chunk=SimpleNamespace(source_member="m1"),
+        channel_id="ch",
+        session_id="s1",
+        arbiter=arb,
+        round_id=7,
+    )
+    assert finish is False
+    assert "s1:7:m1" not in team_budget_guard._member_exhaustion_timers
+    assert arb.proposals == []
+
+
+@pytest.mark.asyncio
+async def test_member_fallback_silent_in_total_wrap_up(monkeypatch) -> None:
+    """兜底 fire 时复查收尾态：total 收尾中不得判死。
+
+    覆盖 cancel 与 fire 的异步竞态窗口：武装后才进入收尾态，
+    定时器已跨过 sleep 进入执行段，必须由 fire 前复查拦下。
+    """
+    import jiuwenswarm.server.runtime.agent_adapter.team_stall_watchdog as watchdog
+
+    monkeypatch.setattr(
+        team_budget_guard, "_MEMBER_EXHAUSTED_KILL_FALLBACK_SEC", 0.01,
+    )
+
+    async def _count(_channel_id, _session_id):
+        return 3
+
+    monkeypatch.setattr(
+        watchdog, "team_unassigned_pending_count_db", _count,
+    )
+    arb = _Arbiter()
+    team_budget_guard._arm_member_exhaustion_fallback(
+        "ch", "s1", "m1", propose=arb.propose, round_id=7,
+    )
+    # 武装之后、fire 之前进入 total 收尾态（模拟竞态窗口）。
+    team_budget_guard._mark_round_total_wrap_up("s1", 7)
+    await asyncio.sleep(0.1)
+    assert arb.proposals == []
+    assert "s1:7:m1" not in team_budget_guard._member_exhaustion_timers
+
+
+def test_clear_round_total_wrap_up() -> None:
+    team_budget_guard._mark_round_total_wrap_up("s1", 7)
+    team_budget_guard._clear_round_total_wrap_up("s1", 7)
+    assert not team_budget_guard._in_round_total_wrap_up("s1", 7)
+    # 幂等
+    team_budget_guard._clear_round_total_wrap_up("s1", 7)
