@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 from pathlib import Path
 from shutil import copytree
 from types import SimpleNamespace
@@ -14,6 +16,7 @@ from jiuwenswarm.extensions_v2.management.catalog import (
     build_state_index,
     entry_from_root,
     find_entry,
+    list_mine,
     project_detail,
 )
 from jiuwenswarm.extensions_v2.management.hub_catalog import (
@@ -23,6 +26,7 @@ from jiuwenswarm.extensions_v2.management.hub_catalog import (
     hub_file_tree,
 )
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+    ActiveInstance,
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
@@ -42,9 +46,10 @@ from .support import write_package
 
 
 def _state() -> SimpleNamespace:
-    installed = Path("extension_pkgs") / "webui.login-demo" / "1.0.0"
+    installed = Path(tempfile.mkdtemp()) / "extension_pkgs" / "webui.login-demo" / "1.0.0"
+    installed.mkdir(parents=True)
     return SimpleNamespace(
-        active=[SimpleNamespace(package_id="webui.login-demo")],
+        active=[SimpleNamespace(package_id="webui.login-demo", root=installed)],
         installed=[installed],
     )
 
@@ -80,7 +85,7 @@ def test_hub_card_marks_the_matching_package_installed() -> None:
 @pytest.mark.parametrize(
     ("status", "record_enabled", "expected"),
     [
-        ("standby", True, True),
+        ("standby", True, False),
         ("standby", False, False),
         ("failed", True, False),
     ],
@@ -293,6 +298,45 @@ def test_install_state_prefers_the_active_record(tmp_path: Path) -> None:
     )
 
     assert store.get("webui.demo").version == "1.0.1"
+
+
+def test_gateway_detail_uses_the_active_record_version(tmp_path: Path) -> None:
+    import json
+
+    from jiuwenswarm.extensions_v2.management.catalog import list_mine
+
+    package_id = "webui.application-forms"
+    install_dir = tmp_path / "installed"
+    roots: list[Path] = []
+    for version in ("1.8.4", "1.8.8", "1.8.9"):
+        source = write_package(tmp_path / version, package_id=package_id, version=version)
+        document = json.loads((source / "manifest.json").read_text())
+        document["package"]["domain"] = "gateway"
+        (source / "manifest.json").write_text(json.dumps(document))
+        root = install_dir / package_id / version
+        copytree(source, root)
+        roots.append(root)
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id=package_id, version="1.8.8", origin="user",
+        active=True, enabled=True, domain="gateway", status="active",
+    ))
+    store.upsert(ExtensionInstallRecord(
+        package_id=package_id, version="1.8.9", origin="user",
+        active=False, enabled=True, domain="gateway", status="standby",
+    ))
+    state = SimpleNamespace(active=[], installed=roots)
+
+    entry = find_entry(package_id, tmp_path / "examples", state, install_dir=install_dir)
+    detail = project_detail(entry, state, install_dir=install_dir)
+    card = next(
+        item for item in list_mine(tmp_path / "examples", state, install_dir=install_dir)
+        if item["id"] == package_id
+    )
+
+    assert detail["installedVersion"] == "1.8.8"
+    assert detail["active"] is True
+    assert card["installedVersion"] == "1.8.8"
 
 
 def test_hub_detail_uses_the_runtime_active_version(tmp_path: Path) -> None:
@@ -551,3 +595,198 @@ def test_hub_cards_follow_a_disabled_bundle_container(tmp_path: Path) -> None:
         assert result["active"] is False
         assert result["enabled"] is False
         assert result["overallStatus"] == "disabled"
+
+
+def test_missing_copy_drops_runtime_facts(tmp_path: Path) -> None:
+    package_id = "webui.gone"
+    install_dir = tmp_path / "installed"
+    missing = install_dir / package_id / "1.0.0"
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id=package_id, version="1.0.0", origin="hub",
+        active=True, enabled=True, domain="agentserver", status="active",
+        install_path=str(missing),
+    ))
+    state = SimpleNamespace(
+        active=[SimpleNamespace(package_id=package_id, root=missing)],
+        installed=[missing],
+    )
+
+    card = hub_card(
+        HubAssetSummary(
+            kind="system_plugin",
+            asset_id="asset-gone",
+            display_name="Gone",
+            short_description="",
+            public_latest_version="1.0.0",
+            icon_uri="",
+            tags=(),
+            package_name=package_id,
+        ),
+        build_state_index(state, store),
+        store,
+        install_dir,
+    )
+    mine = list_mine(tmp_path / "examples", state, install_dir=install_dir)
+
+    assert card["installed"] is False
+    assert mine == []
+
+
+def test_standby_copy_leaves_the_switch_off(tmp_path: Path) -> None:
+    package_id = "webui.application-forms"
+    install_dir = tmp_path / "installed"
+    source = write_package(tmp_path / "source", package_id=package_id, version="1.8.8")
+    document = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    document["package"]["domain"] = "gateway"
+    (source / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
+    installed = install_dir / package_id / "1.8.8"
+    copytree(source, installed)
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id=package_id, version="1.8.8", origin="hub",
+        active=False, enabled=True, domain="gateway", status="standby",
+        install_path=str(installed),
+    ))
+    state = SimpleNamespace(active=[], installed=[installed])
+
+    card = next(
+        item for item in list_mine(tmp_path / "examples", state, install_dir=install_dir)
+        if item["id"] == package_id
+    )
+    hub = hub_card(
+        HubAssetSummary(
+            kind="system_plugin",
+            asset_id="asset-forms",
+            display_name="Forms",
+            short_description="",
+            public_latest_version="1.8.8",
+            icon_uri="",
+            tags=(),
+            package_name=package_id,
+        ),
+        build_state_index(state, store),
+        store,
+        install_dir,
+    )
+    detail = project_detail(
+        find_entry(package_id, tmp_path / "examples", state, install_dir=install_dir),
+        state,
+        install_dir=install_dir,
+    )
+
+    assert card["enabled"] is False
+    assert hub["enabled"] is False
+    assert detail["enabled"] is False
+
+
+def test_cards_and_detail_open_the_last_active_version(tmp_path: Path) -> None:
+    package_id = "webui.application-forms"
+    install_dir = tmp_path / "installed"
+    roots: list[Path] = []
+    for version in ("1.8.8", "1.8.9"):
+        source = write_package(tmp_path / version, package_id=package_id, version=version)
+        document = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+        document["package"]["domain"] = "gateway"
+        (source / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
+        root = install_dir / package_id / version
+        copytree(source, root)
+        roots.append(root)
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    for version in ("1.8.8", "1.8.9"):
+        store.upsert(ExtensionInstallRecord(
+            package_id=package_id, version=version, origin="hub",
+            active=False, enabled=False, domain="gateway", status="disabled",
+            install_path=str(install_dir / package_id / version),
+        ))
+    store.switch_active_instance(ActiveInstance(package_id, "1.8.8", "standalone"))
+    store.disable_instance(package_id, kind="standalone")
+    state = SimpleNamespace(active=[], installed=list(roots))
+
+    card = next(
+        item for item in list_mine(tmp_path / "examples", state, install_dir=install_dir)
+        if item["id"] == package_id
+    )
+    detail = project_detail(
+        find_entry(package_id, tmp_path / "examples", state, install_dir=install_dir),
+        state,
+        install_dir=install_dir,
+    )
+    hub = hub_card(
+        HubAssetSummary(
+            kind="system_plugin",
+            asset_id="asset-forms",
+            display_name="Forms",
+            short_description="",
+            public_latest_version="1.8.9",
+            icon_uri="",
+            tags=(),
+            package_name=package_id,
+        ),
+        build_state_index(state, store),
+        store,
+        install_dir,
+    )
+    hub_view = hub_detail(
+        HubAssetDetail(
+            kind="system_plugin",
+            asset_id="asset-forms",
+            version="1.8.9",
+            display_name="Forms",
+            short_description="",
+            detail_description="",
+            icon_uri="",
+            tags=(),
+            package_name=package_id,
+        ),
+        state,
+        store,
+        install_dir,
+    )
+
+    assert card["installedVersion"] == "1.8.8"
+    assert detail["installedVersion"] == "1.8.8"
+    assert hub["installedVersion"] == "1.8.8"
+    assert hub_view["installedVersion"] == "1.8.8"
+
+
+def test_stale_active_record_does_not_override_the_surviving_version(tmp_path: Path) -> None:
+    package_id = "webui.application-forms"
+    install_dir = tmp_path / "installed"
+    source = write_package(tmp_path / "source", package_id=package_id, version="1.8.8")
+    document = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    document["package"]["domain"] = "gateway"
+    (source / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
+    root = install_dir / package_id / "1.8.8"
+    copytree(source, root)
+    missing = install_dir / package_id / "1.8.9"
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id=package_id, version="1.8.8", origin="hub",
+        active=False, enabled=False, domain="gateway", status="disabled",
+        install_path=str(root),
+    ))
+    store.upsert(ExtensionInstallRecord(
+        package_id=package_id, version="1.8.9", origin="hub",
+        active=True, enabled=True, domain="gateway", status="active",
+        install_path=str(missing),
+    ))
+    state = SimpleNamespace(
+        active=[SimpleNamespace(package_id=package_id, root=missing)],
+        installed=[root],
+    )
+
+    card = next(
+        item for item in list_mine(tmp_path / "examples", state, install_dir=install_dir)
+        if item["id"] == package_id
+    )
+    detail = project_detail(
+        find_entry(package_id, tmp_path / "examples", state, install_dir=install_dir),
+        state,
+        install_dir=install_dir,
+    )
+
+    assert card["installedVersion"] == "1.8.8"
+    assert card["enabled"] is False
+    assert detail["installedVersion"] == "1.8.8"
+    assert detail["enabled"] is False

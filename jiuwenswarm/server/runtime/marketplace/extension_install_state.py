@@ -251,6 +251,61 @@ class ExtensionInstallState:
         root = Path(install_dir).expanduser().resolve()
         return cls(root.parent / "extension" / "system_plugin_install_state.json")
 
+    # ── last active versions ──────────────────────────────────────────────
+    #
+    # The shared ledger cannot carry this hint: the Gateway rewrites the file
+    # with only ``packages`` and ``bundles``, so a per-package marker lives in
+    # its own sidecar file next to the ledger.
+
+    @property
+    def _last_active_path(self) -> Path:
+        return self.path.with_name("system_plugin_last_active.json")
+
+    def last_active_version(self, package_id: str) -> str:
+        """Return the version this host last activated for ``package_id``."""
+
+        if not package_id:
+            return ""
+        payload = self._read_last_active()
+        version = payload.get(package_id)
+        return version if isinstance(version, str) else ""
+
+    def _read_last_active(self) -> dict[str, str]:
+        try:
+            payload = json.loads(self._last_active_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(key): value
+            for key, value in payload.items()
+            if isinstance(value, str) and value
+        }
+
+    def _remember_last_active(self, package_id: str, version: str) -> None:
+        if not package_id or not version:
+            return
+        path = self._last_active_path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = path.with_suffix(path.suffix + ".lock")
+            with portalocker.Lock(
+                str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
+            ):
+                payload = self._read_last_active()
+                if payload.get(package_id) == version:
+                    return
+                payload[package_id] = version
+                staging = path.with_name(f".{path.name}.{time.time_ns()}.tmp")
+                staging.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                )
+                staging.replace(path)
+        except OSError:
+            # Remembering the hint must never fail the state mutation.
+            return
+
     # ── file access ───────────────────────────────────────────────────────
 
     def _load(self) -> tuple[dict[str, ExtensionInstallRecord], dict[str, ExtensionBundleRecord]]:
@@ -332,6 +387,12 @@ class ExtensionInstallState:
     # ── package records ───────────────────────────────────────────────────
 
     def get(self, package_id: str, version: str = "") -> ExtensionInstallRecord | None:
+        """Return the record that represents a package id.
+
+        Preference: the loaded copy, the enabled copy, the version this host
+        activated last (see ``last_active_version``), then the highest version.
+        """
+
         records = [
             record
             for record in self._load()[0].values()
@@ -339,7 +400,16 @@ class ExtensionInstallState:
         ]
         if not records:
             return None
-        return max(records, key=_record_preference)
+        last_active = self.last_active_version(package_id)
+        return max(
+            records,
+            key=lambda record: (
+                record.active,
+                record.enabled,
+                record.version == last_active,
+                _version_text_key(record.version),
+            ),
+        )
 
     def packages(self) -> list[ExtensionInstallRecord]:
         """Return every package record, including both host domains."""
@@ -409,6 +479,7 @@ class ExtensionInstallState:
             return None, True
 
         self._transaction(change)
+        self._remember_last_active(record.package_id, record.version)
 
     def mark(self, package_id: str, *, version: str = "", active: bool | None = None,
              enabled: bool | None = None, status: str = "", error: str = "") -> None:
@@ -721,6 +792,7 @@ class ExtensionInstallState:
             return None, True
 
         self._transaction(change)
+        self._remember_last_active(claim.package_id, claim.version)
 
     def disable_instance(
         self,
