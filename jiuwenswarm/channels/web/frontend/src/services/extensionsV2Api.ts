@@ -1,6 +1,7 @@
 import { webRequest } from './webClient';
 import { withCatalogCache, type CatalogCacheMetadata, type CatalogItems } from '../features/catalogCache';
 import { browserClientCapabilities } from '../features/webui/client/browserClient';
+import { notifyPluginPackagesChanged } from '../features/settings/registry/pluginSettingsCatalog';
 import type { SystemPluginDetail, SystemPluginSummary } from '../types/systemPlugin';
 import {
   normalizeAgentFileContent,
@@ -139,16 +140,22 @@ export const systemPluginApi = {
     return normalizeAgentFileContent(result ?? { path });
   },
 
+  // Every management action ends with notifyPluginPackagesChanged(), even a failed one: a failure reply can
+  // still have changed what is installed or enabled, and the settings catalog reloads from the host's state.
   async install(packageId: string, version?: string): Promise<void> {
-    const result = (await webRequest(
-      'extensions.v2.install',
-      {
-        package_ids: [packageId],
-        ...(version ? { version } : {}),
-      },
-      { timeoutMs: INSTALL_TIMEOUT_MS },
-    )) as SystemPluginReportPayload | null;
-    throwReportFailure(result, 'INSTALL_FAILED');
+    try {
+      const result = (await webRequest(
+        'extensions.v2.install',
+        {
+          package_ids: [packageId],
+          ...(version ? { version } : {}),
+        },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as SystemPluginReportPayload | null;
+      throwReportFailure(result, 'INSTALL_FAILED');
+    } finally {
+      notifyPluginPackagesChanged();
+    }
   },
 
   async inspectImportPath(path: string): Promise<string | null> {
@@ -159,38 +166,54 @@ export const systemPluginApi = {
   },
 
   async importPath(path: string): Promise<void> {
-    const result = (await webRequest(
-      'extensions.v2.import',
-      { path },
-      { timeoutMs: INSTALL_TIMEOUT_MS },
-    )) as SystemPluginReportPayload | null;
-    throwReportFailure(result, 'IMPORT_FAILED');
+    try {
+      const result = (await webRequest(
+        'extensions.v2.import',
+        { path },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as SystemPluginReportPayload | null;
+      throwReportFailure(result, 'IMPORT_FAILED');
+    } finally {
+      notifyPluginPackagesChanged();
+    }
   },
 
   async uninstall(packageId: string, version?: string): Promise<void> {
-    const result = (await webRequest(
-      'extensions.v2.uninstall',
-      { package_id: packageId, ...(version ? { version } : {}) },
-      { timeoutMs: INSTALL_TIMEOUT_MS },
-    )) as SystemPluginReportPayload | null;
-    throwReportFailure(result, 'UNINSTALL_FAILED');
+    try {
+      const result = (await webRequest(
+        'extensions.v2.uninstall',
+        { package_id: packageId, ...(version ? { version } : {}) },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as SystemPluginReportPayload | null;
+      throwReportFailure(result, 'UNINSTALL_FAILED');
+    } finally {
+      notifyPluginPackagesChanged();
+    }
   },
 
   async reload(packageId: string, version?: string): Promise<void> {
-    const result = (await webRequest(
-      'extensions.v2.reload',
-      { package_id: packageId, ...(version ? { version } : {}) },
-      { timeoutMs: INSTALL_TIMEOUT_MS },
-    )) as SystemPluginReportPayload | null;
-    throwReportFailure(result, 'RELOAD_FAILED');
+    try {
+      const result = (await webRequest(
+        'extensions.v2.reload',
+        { package_id: packageId, ...(version ? { version } : {}) },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as SystemPluginReportPayload | null;
+      throwReportFailure(result, 'RELOAD_FAILED');
+    } finally {
+      notifyPluginPackagesChanged();
+    }
   },
 
   async setEnabled(packageId: string, enable: boolean, version?: string): Promise<void> {
-    const result = (await webRequest(
-      'extensions.v2.set_enabled',
-      { package_id: packageId, enable, ...(version ? { version } : {}) },
-      { timeoutMs: INSTALL_TIMEOUT_MS },
-    )) as SystemPluginReportPayload | null;
-    throwReportFailure(result, 'SET_ENABLED_FAILED');
+    try {
+      const result = (await webRequest(
+        'extensions.v2.set_enabled',
+        { package_id: packageId, enable, ...(version ? { version } : {}) },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as SystemPluginReportPayload | null;
+      throwReportFailure(result, 'SET_ENABLED_FAILED');
+    } finally {
+      notifyPluginPackagesChanged();
+    }
   },
 };

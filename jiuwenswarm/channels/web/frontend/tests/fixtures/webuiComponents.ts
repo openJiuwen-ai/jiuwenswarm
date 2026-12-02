@@ -46,7 +46,11 @@ export { createComponentState } from '../../src/features/webui/renderer/componen
 export { orderSettingsNodes, composePluginSettings } from '../../src/features/settings/registry/pluginLocations.ts';
 export { readSettingsCatalog } from '../../src/features/settings/registry/usePluginSettings.tsx';
 export { readPreference, writePreference } from '../../src/features/webui/client/preferences.ts';
-export { usePluginSettings } from '../../src/features/settings/registry/usePluginSettings.tsx';
+export { usePluginSettings, usePluginSettingsCatalogWarmup } from '../../src/features/settings/registry/usePluginSettings.tsx';
+export {
+  notifyPluginPackagesChanged,
+  pluginSettingsCatalogStore,
+} from '../../src/features/settings/registry/pluginSettingsCatalog.ts';
 export { SettingsServicesProvider } from '../../src/features/settings/services/SettingsServicesProvider.tsx';
 export {
   clearPanelNavigationSession,
