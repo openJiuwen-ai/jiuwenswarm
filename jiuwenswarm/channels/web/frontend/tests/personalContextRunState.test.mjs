@@ -158,6 +158,9 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
       card: dom.window.document.querySelector('.pc-services__status-text')?.textContent,
       activeCount: dom.window.document.querySelector('.pc-services__stat-card:last-child .pc-services__stat-number')?.textContent,
       result: dom.window.document.querySelector('[data-testid="personal-context-service-result"]')?.textContent,
+      failure: dom.window.document.querySelector('[data-testid="personal-context-service-failure"]')?.textContent,
+      failureHint: dom.window.document.querySelector('.pc-services__status-text')?.getAttribute('title') ?? undefined,
+      failureIconHint: dom.window.document.querySelector('.pc-services__status-hint')?.getAttribute('aria-label'),
       failureStage: dom.window.document.querySelector('[data-testid="personal-context-service-failure-stage"]')?.textContent,
       failureCode: dom.window.document.querySelector('[data-testid="personal-context-service-failure-code"]')?.textContent,
       failureMessage: dom.window.document.querySelector('[data-testid="personal-context-service-failure-message"]')?.textContent,
@@ -215,14 +218,50 @@ test('capacity results remain visible for unchanged collection and do not overwr
 });
 
 test('a partial run reports completed and failed item counts', async () => {
-  assert.equal(
-    (await renderStatus({ runState: 'partial_succeeded', completed: 1, failed: 1 })).card,
-    'personalContext.services.statePartial:1/2/1',
-  );
+  const item_errors = Array.from({ length: 7 }, (_, index) => ({
+    item_ref: `file-${index}.md`, code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z',
+  }));
+  const result = { item_errors, omitted_item_errors: 3, quarantined_items: 10, created_node_count: 7, updated_node_count: 2 };
+  const card = await renderStatus({ runState: 'partial_succeeded', completed: 19, failed: 1, result });
+  assert.equal(card.card, 'personalContext.services.statePartial:19/20/1');
+  const hint = item_errors.slice(0, 5).map((item) => `“${item.item_ref}” ${item.message}`).join('\n');
+  assert.equal(card.failureHint, hint);
+  assert.equal(card.failureIconHint, hint);
+  assert.ok(card.failure);
+  assert.ok(card.result.includes('personalContext.services.createdNodes:7/7'));
+  assert.ok(card.result.includes('personalContext.services.updatedNodes:2'));
+  for (const runState of ['running', 'stopping', 'cancelled']) {
+    const inactive = await renderStatus({ runState, result });
+    assert.equal(inactive.failureHint, undefined);
+    assert.equal(inactive.failureIconHint, undefined);
+    if (runState !== 'cancelled') assert.equal(inactive.failure, undefined);
+    assert.equal(inactive.activeCount, runState === 'cancelled' ? '0' : '1');
+    if (runState === 'cancelled') {
+      assert.equal(inactive.card, 'personalContext.services.stateCancelled');
+      assert.ok(inactive.result.includes('personalContext.services.createdNodes:7/7'));
+    }
+  }
+  const pending = await renderStatus({ runState: 'partial_succeeded', result, pending: true });
+  assert.equal(pending.failureHint, undefined);
+  assert.equal(pending.card, 'personalContext.services.stateCollecting');
+  assert.equal(pending.result, undefined);
+  assert.equal((await renderStatus({ runState: 'partial_succeeded', result: { item_errors: [], omitted_item_errors: 2 } })).failureHint,
+    undefined);
 });
 
 test('a system failure still displays failure', async () => {
-  assert.equal((await renderStatus({ runState: 'failed', failed: 1 })).card, 'personalContext.services.stateFailed');
+  const card = await renderStatus({ runState: 'failed', failed: 1 });
+  assert.equal(card.card, 'personalContext.services.stateFailed');
+  assert.equal(card.failureHint, 'failed to fetch');
+  assert.equal(card.failureIconHint, 'failed to fetch');
+  assert.ok(card.failure);
+  const detail = { item_ref: 'failed.md', code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z' };
+  for (const last_error of [null, 'failed to fetch']) {
+    const failed = await renderStatus({ runState: 'failed', failed: 1, result: { last_error, item_errors: [detail] } });
+    const hint = [last_error, '“failed.md” Could not read the file.'].filter(Boolean).join('\n');
+    assert.equal(failed.failureHint, hint);
+    assert.equal(failed.failureIconHint, hint);
+  }
 });
 
 test('a failed run explains the stages, business code, counts and failed items', async () => {

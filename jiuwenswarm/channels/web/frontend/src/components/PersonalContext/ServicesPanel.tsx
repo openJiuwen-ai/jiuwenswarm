@@ -582,7 +582,6 @@ const ServiceCard = memo(function ServiceCard({
   const lastRunCancelled = lastRunState === 'cancelled';
   const errorText = resultRun?.last_error ?? lastError;
   // 失败提示只在非采集/非停止时展示：采集中旧失败标记不应残留（与 statusKey 优先级一致）
-  const showFailedHint = !isStopping && !isCollecting && lastRunFailed && !!errorText;
   // #7008：失败不能只留一个悬停提示。阶段标识、业务错误码、扫描明细和逐项失败原因
   // 都来自后端已本地化的运行记录，这里只负责展示，不回显内部原始错误文本。
   const failureStageRaw = resultRun?.last_error_stage ?? '';
@@ -592,6 +591,12 @@ const ServiceCard = memo(function ServiceCard({
   const omittedItemErrors = resultRun
     ? Math.max(resultRun.omitted_item_errors ?? 0, (resultRun.item_errors?.length ?? 0) - MAX_VISIBLE_ITEM_ERRORS)
     : 0;
+  const failureHintText = [
+    lastRunFailed ? errorText : null,
+    ...(lastRunState === 'failed' || lastRunPartial ? itemErrors : [])
+      .map((item) => `“${item.item_ref}” ${item.message}`),
+  ].filter(Boolean).join('\n');
+  const showFailedHint = !isStopping && !isCollecting && !!failureHintText;
   const showFailureDetail = !isStopping && !isCollecting
     && (showFailedHint || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
 
@@ -700,7 +705,7 @@ const ServiceCard = memo(function ServiceCard({
           <StatusIcon statusKey={statusKey} />
           <span
             className={`pc-services__status-text pc-services__status-text--${statusKey}`}
-            title={showFailedHint ? errorText : undefined}
+            title={showFailedHint ? failureHintText : undefined}
             data-testid="personal-context-service-status"
             data-variant={statusKey}
           >
@@ -713,8 +718,8 @@ const ServiceCard = memo(function ServiceCard({
               : t(`personalContext.services.${statusKey}`)}
           </span>
           {showFailedHint ? (
-            <svg className="pc-services__status-hint" viewBox="0 0 16 16" width="14" height="14" fill="none" role="img" aria-label={errorText}>
-              <title>{errorText}</title>
+            <svg className="pc-services__status-hint" viewBox="0 0 16 16" width="14" height="14" fill="none" role="img" aria-label={failureHintText}>
+              <title>{failureHintText}</title>
               <path d="M8 1.5C4.41 1.5 1.5 4.41 1.5 8C1.5 11.59 4.41 14.5 8 14.5C11.59 14.5 14.5 11.59 14.5 8C14.5 4.41 11.59 1.5 8 1.5Z" fill="#F23030" />
               <path d="M8 4.5L8 8.5" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
               <path d="M8 11L8 11.01" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
