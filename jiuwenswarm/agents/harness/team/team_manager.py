@@ -3222,11 +3222,9 @@ class TeamManager:
         """Apply the leader policy without bypassing an outstanding answer."""
         live_rails = self._team_live_rails.get(session_id, [])
         leader = next((owner for owner, live_rail in live_rails if live_rail is rail), None)
-        if auto_save and (
-            has_pending_skill_evolution_approval(leader)
-            or (not getattr(rail, "auto_save", False) and self.is_round_active(session_id))
-        ):
-            auto_save = False
+        if auto_save:
+            round_requires_approval = not getattr(rail, "auto_save", False) and self.is_round_active(session_id)
+            auto_save = not (round_requires_approval or has_pending_skill_evolution_approval(leader))
         rail.auto_save = auto_save
         for owner, live_rail in live_rails:
             if owner is leader and isinstance(live_rail, EvolutionInterruptRail):

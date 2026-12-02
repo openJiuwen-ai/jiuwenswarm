@@ -255,7 +255,7 @@ async def test_full_access_preserves_rejection_of_pending_evolution_approval(lif
         resumed = await interrupt.resolve_interrupt(context, tool, {"action": "reject"})
         assert isinstance(resumed, RejectResult)
 
-    await adapter._ensure_active_evolution_rails_registered()
+    await h.request()
     fresh = await interrupt.resolve_interrupt(context, tool, None)
     assert isinstance(fresh, ApproveResult)
 

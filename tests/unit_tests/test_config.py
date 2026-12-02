@@ -1170,7 +1170,9 @@ class TestConfigFunctions:
             ({"enabled": True, "mode": "manual"}, True, False),
             ({"enabled": True, "mode": "auto"}, True, False),
             ({"enabled": False, "mode": "manual"}, False, True),
-            ({}, False, True),
+            ({}, False, False),
+            (None, True, False),
+            ({"enabled": "false"}, True, False),
         ],
     )
     def test_evolution_auto_save_follows_permission_profile(self, monkeypatch, permissions, stored, expected):
@@ -1186,7 +1188,7 @@ class TestConfigFunctions:
 
         monkeypatch.setattr("jiuwenswarm.common.config.get_config", _raise)
         assert get_evolution_auto_save_enabled() is False
-        assert get_evolution_auto_save_enabled({}) is True
+        assert get_evolution_auto_save_enabled({}) is False
 
     @pytest.mark.parametrize(
         ("config", "expected"),
@@ -1622,7 +1624,7 @@ react:
         # no-op: no structural changes, no version to write -> returns False.
         assert migrate_config_from_template(template_path, user_config_path) is False
         assert get_skill_evolution_enabled(migrated) is True
-        assert get_evolution_auto_save_enabled(migrated) is True
+        assert get_evolution_auto_save_enabled(migrated) is False
 
     @staticmethod
     @pytest.mark.parametrize(

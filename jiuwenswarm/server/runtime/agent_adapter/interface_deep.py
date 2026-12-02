@@ -2829,6 +2829,7 @@ class JiuWenSwarmDeepAdapter:
         self._plugin_runtime_manager: PluginRuntimeManager | None = None
         self._skill_evolution_rail: SkillEvolutionRail | None = None
         self._evolution_interrupt_rail: EvolutionInterruptRail | None = None
+        self._evolution_auto_save_deferred = False
         self._ttse_rail: Any | None = None
         self._skill_create_rail: SkillCreateRail | None = None
         self._symphony_graph_evolution_rail: Any = None
@@ -12160,9 +12161,7 @@ class JiuWenSwarmDeepAdapter:
             return
 
         resolved_language = self._resolve_runtime_language()
-        evolution_auto_save = get_evolution_auto_save_enabled(
-            self._config_base_cache or self._config_cache
-        )
+        evolution_auto_save = get_evolution_auto_save_enabled(self._config_base_cache)
         if (
             self._skill_evolution_rail is not None
             and getattr(self._skill_evolution_rail, "_language", None) != resolved_language
@@ -12200,14 +12199,16 @@ class JiuWenSwarmDeepAdapter:
         # Core clears the pending state before replay and checks auto-save
         # before the user's answer. Keep approval required through replay.
         interrupt = self._evolution_interrupt_rail
-        if auto_save and (
-            has_pending_skill_evolution_approval(self._instance)
-            or (
+        self._evolution_auto_save_deferred = False
+        if auto_save:
+            replay_requires_approval = (
                 interrupt is not None and not interrupt.auto_save
                 and getattr(self._instance, "is_invoke_active", False) is True
             )
-        ):
-            auto_save = False
+            self._evolution_auto_save_deferred = replay_requires_approval or has_pending_skill_evolution_approval(
+                self._instance
+            )
+            auto_save = not self._evolution_auto_save_deferred
         for rail in (self._skill_evolution_rail, self._evolution_interrupt_rail):
             if rail is not None:
                 rail.auto_save = auto_save
@@ -14188,6 +14189,8 @@ class JiuWenSwarmDeepAdapter:
     @asynccontextmanager
     async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):
         """Guard cached child references at the last supported Host execution entry."""
+        if self._evolution_auto_save_deferred and not isinstance(inputs.get("query"), InteractiveInput):
+            self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(self._config_base_cache))
         if not self._is_session_scoped_adapter:
             yield
             return
