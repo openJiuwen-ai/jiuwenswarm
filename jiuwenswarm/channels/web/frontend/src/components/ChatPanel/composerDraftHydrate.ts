@@ -66,6 +66,13 @@ export function materializeComposerSkills(
   return `${skills.map((skill) => `{{skill:${skill}}}`).join('')}${remainder}`;
 }
 
+export function normalizeComposerSkillOrder(content: string): string {
+  const skills = [...content.matchAll(/\{\{skill:([^}]+)\}\}/g)]
+    .map((match) => match[1].trim())
+    .filter(Boolean);
+  return skills.length > 0 ? materializeComposerSkills(content, skills) : content;
+}
+
 /** Capture skill locations in the same plain-text coordinate system as inputValue. */
 export function readComposerSkillPositions(editor: HTMLElement): { name: string; offset: number }[] {
   const positions: { name: string; offset: number }[] = [];

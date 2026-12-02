@@ -100,6 +100,7 @@
       "id": "ida",
       "label": "IDA",
       "description": "商业反编译与交互分析",
+      "missing_state": "needs_action",
       "members": [
         {"id": "ida", "label": "IDA 与上游 MCP", "kind": "component", "component_id": "ida"}
       ],
@@ -153,6 +154,7 @@
       "id": "jeb",
       "label": "JEB Android",
       "description": "商业 Android 反编译与交互分析",
+      "missing_state": "needs_action",
       "members": [
         {"id": "jeb", "label": "JEB 与外部 MCP", "kind": "component", "component_id": "jeb"}
       ],
@@ -282,7 +284,17 @@
       "label": "网络与固件",
       "description": "PCAP、代理抓包、固件与信号证据",
       "members": [
-        {"id": "pcap", "label": "PCAP / TShark", "kind": "component", "component_id": "pcap"},
+        {
+          "id": "pcap",
+          "label": "PCAP / TShark",
+          "kind": "component",
+          "component_id": "pcap",
+          "tool_names": [
+            "inspect_pcap_client",
+            "inspect_pcap_capture",
+            "inspect_packet_capture"
+          ]
+        },
         {"id": "mitmproxy", "label": "mitmproxy", "kind": "component", "component_id": "mitmproxy"},
         {"id": "firmware", "label": "Binwalk / Unblob", "kind": "component", "component_id": "firmware"},
         {"id": "sigrok", "label": "sigrok", "kind": "component", "component_id": "sigrok"}
@@ -305,7 +317,13 @@
       "description": "pwntools、WASM、JavaScript 恢复与底层格式",
       "members": [
         {"id": "pwntools", "label": "pwntools Python", "kind": "component", "component_id": "pwntools"},
-        {"id": "wabt", "label": "WABT", "kind": "component", "component_id": "wabt"},
+        {
+          "id": "wabt",
+          "label": "WABT",
+          "kind": "component",
+          "component_id": "wabt",
+          "tool_names": ["inspect_wasm_artifact"]
+        },
         {"id": "wakaru", "label": "Wakaru", "kind": "component", "component_id": "wakaru"},
         {
           "id": "objdump",

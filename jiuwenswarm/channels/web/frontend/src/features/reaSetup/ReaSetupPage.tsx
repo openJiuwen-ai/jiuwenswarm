@@ -24,6 +24,7 @@ import {
   isEnhancedResultReady,
   mergeReaSetupScan,
   messageWithoutEta,
+  normalizeCapabilityMemberVisualState,
   persistActiveJob,
   pollReaSetupJob,
   readCachedReaSetupScan,
@@ -31,6 +32,7 @@ import {
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
+  shouldShowReaCapabilityGuide,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
@@ -171,6 +173,8 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const [configuring, setConfiguring] = useState<ReaSetupEnhancedItem | null>(null);
   const [configureValues, setConfigureValues] = useState<Record<string, string>>({});
   const [configureSaving, setConfigureSaving] = useState(false);
+  const [configPathPicking, setConfigPathPicking] = useState(false);
+  const configPathPickingRef = useRef(false);
   const [openingComponent, setOpeningComponent] = useState(false);
   const [openComponentError, setOpenComponentError] = useState('');
   const [copiedCommand, setCopiedCommand] = useState('');
@@ -245,6 +249,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       const previous = scanRef.current;
       const merged = mergeReaSetupScan(previous, next, scope);
       const previousReady = previous?.rea_inventory_diagnostics?.hopper_ready;
+      const previousProbeError = previous?.rea_inventory_diagnostics?.hopper_probe_error;
       const nextDiagnostics = merged.rea_inventory_diagnostics;
       if (
         !options.probeHopper
@@ -254,6 +259,7 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
         merged.rea_inventory_diagnostics = {
           ...nextDiagnostics,
           hopper_ready: previousReady,
+          hopper_probe_error: nextDiagnostics?.hopper_probe_error ?? previousProbeError,
         };
       }
       applyScan(merged);
@@ -305,10 +311,14 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     if (completion === 'cancelled') {
       setError('');
       setCancelNotice(t('reaSetup.installCancelled'));
-      await refresh('all', {
-        preserveCancelNotice: true,
-        timeoutMs: 45000,
-      });
+      if (current.result?.scan) {
+        applyScan(current.result.scan);
+      } else {
+        await refresh('all', {
+          preserveCancelNotice: true,
+          timeoutMs: 45000,
+        });
+      }
     } else if (current.result?.scan) {
       applyScan(current.result.scan);
       if (current.kind === 'base' && current.result.base_ready) {
@@ -457,6 +467,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   }, []);
 
   const chooseInputPath = useCallback(async (input: ReaAssistedInput) => {
+    if (configPathPickingRef.current) return;
+    configPathPickingRef.current = true;
+    setConfigPathPicking(true);
     try {
       const selected =
         input.type === 'directory'
@@ -467,6 +480,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      configPathPickingRef.current = false;
+      setConfigPathPicking(false);
     }
   }, []);
 
@@ -613,11 +629,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
           : liveMember
             ? capabilityCardState(liveMember.state)
             : item?.visualState || 'notInstalled';
+      const normalizedMemberState = normalizeCapabilityMemberVisualState(memberState);
       return {
         id,
         label: liveMember?.label || item?.label || MEMBER_FALLBACK_LABELS[id] || id,
-        visualState: memberState,
-        reason: t(`reaSetup.memberState.${memberState}`),
+        visualState: normalizedMemberState,
+        reason: liveMember?.reason || t(`reaSetup.memberState.${normalizedMemberState}`),
       };
     });
     let visualState: VisualState;
@@ -649,7 +666,10 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     const guideActions = spec.id === 'hopper'
       ? hopperReady
         ? [t('reaSetup.hopperDemoComplete'), t('reaSetup.hopperReady')]
-        : [t('reaSetup.hopperSelectDemo'), t('reaSetup.hopperCheckAgain')]
+        : [
+            t('reaSetup.hopperSelectDemo'),
+            t('reaSetup.hopperCheckAgain'),
+          ]
       : liveCard?.manual_actions ?? [];
     return {
       id: spec.id,
@@ -821,20 +841,18 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   };
 
   const renderCapabilityCard = (item: CapabilityCardView, compact: boolean) => {
-    const singleMember = item.members.length <= 1;
     const showConfigure = canConfigureReaCapability({
       state: item.visualState,
       memberCount: item.members.length,
       hasAssistedSetup: Boolean(item.actionItem),
     });
-    const showGuide =
-      item.guideActions.length > 0
-      || item.visualState === 'partial'
-      || (!singleMember && (
-        item.visualState === 'needsAction'
-      ))
-      || item.visualState === 'unsupported'
-      || item.visualState === 'failed';
+    const showGuide = shouldShowReaCapabilityGuide({
+      configureVisible: showConfigure,
+      guideActionCount: item.guideActions.length,
+      id: item.id,
+      state: item.visualState,
+      memberCount: item.members.length,
+    });
     return (
       <article
         className={`rea-component-card${compact ? ' rea-component-card--compact' : ''}`}
@@ -1402,7 +1420,16 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                         }
                         data-testid={`rea-setup-input-${configuring.id}-${input.id}`}
                       />
-                      <button type="button" className="rea-config-path-button" onClick={() => void chooseInputPath(input)} aria-label={input.label}>▱</button>
+                      <button
+                        type="button"
+                        className="rea-config-path-button"
+                        disabled={configPathPicking}
+                        aria-busy={configPathPicking}
+                        onClick={() => void chooseInputPath(input)}
+                        aria-label={input.label}
+                      >
+                        ▱
+                      </button>
                     </div>
                   ) : (
                     <textarea
