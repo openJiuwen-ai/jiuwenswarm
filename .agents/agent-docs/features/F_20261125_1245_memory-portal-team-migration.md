@@ -4,8 +4,8 @@ title: 共享文档 Runtime 下的记忆 Portal 接入迁移
 type: F
 author: Wang Tao
 author_email: zzyyww0808@gmail.com
-modules: [jiuwenswarm/agents/harness/common/memory, jiuwenswarm/server/runtime, jiuwenswarm/common/config_panel, jiuwenswarm/channels/web/frontend, agent-gateway/agent_gateway/channel_manager/web]
-files: [jiuwenswarm/agents/harness/common/memory/portal_registry.py, jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/common/config_panel/memory_config.py, jiuwenswarm/channels/web/frontend/src/features/memory/MemoryPage.tsx]
+modules: [jiuwenswarm/agents/harness/common/memory, jiuwenswarm/server/runtime, jiuwenswarm/common/config_panel, jiuwenswarm/channels/web/frontend, jiuwenswarm/channels/web, agent-gateway/agent_gateway/channel_manager/web]
+files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memory_portal_endpoint.py, jiuwenswarm/agents/harness/common/memory/portal_registry.py, jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/common/config_panel/memory_config.py, jiuwenswarm/channels/web/frontend/src/features/memory/MemoryPage.tsx]
 designs: []
 design_note: 无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。
 ---
@@ -23,7 +23,23 @@ Memory 提供内嵌页面、记忆业务、权限校验和模型配置管理；G
 Work/Code 的模式开关和 Team 的 Provider 选择保持既有语义；关闭管理页不停止记忆读写，也不删除数据。
 不采用统一记忆总开关，避免页面操作改变会话记忆行为或重建运行中的 Agent/团队。
 
+## 同源页面访问
+
+个人版默认托管 Portal 统一经 Swarm Web 转发，使远程浏览器只需访问 Swarm 端口。
+Gateway 保持链接签发的消息转发职责，Portal 业务接口继续由 Memory 定义和鉴权。
+采用私有实例运行目录登记动态端口，避免 Web 进程依赖 AgentServer 的进程内单例或固定 Memory 端口。
+不通过修改 Memory HTML、公开服务密钥或按本地/远程区分链接来解决访问问题。
+页面和 API 分别采用 30 秒、300 秒网络等待，连接等待 5 秒；写入超时不自动重试。
+明确部署边界为 Web 与托管 Memory 同机，显式独立 Provider 和企业版保持原连接方式。
+
+端口登记属于管理页发现能力，文件占用、权限或登记锁异常不应扩大为记忆服务启动失败。
+登记失败保留监听器，由打开或重新连接页面补登记；在工作线程中执行有界等待，
+用生命周期锁和实例凭据校验避免旧请求在停机或实例替换后重新发布端口。
+文件原子替换沿用恢复页面的有限重试方式，不为每次代理读取增加文件锁，也不重试记忆业务操作。
+
 ## 实例和身份
+
+个人版默认路径复用托管 HTTP 服务；下列 SDK Provider 规则适用于旧入口和显式独立连接。
 
 - 构建时启用 Portal 且绑定身份匹配的普通 Work/Code Provider 初始化成功后登记；按宿主配置指纹和配置 Agent 身份选择并保持稳定绑定。
 - Team 成员 Provider 不参与页面自动选择，保留团队成员的原有身份和访问边界。
@@ -61,9 +77,16 @@ Portal 模型配置是否可写及生效范围由 Memory 决定；已有浏览�
 
 ## 验证范围
 
+- 同源代理：实际 Web HTTP 入口转发、浏览器凭据隔离、拒绝 launch 与跨站请求、上游业务状态透传、网络等待超时、动态端口替换和代次清理。
+- 登记恢复：文件占用故障注入、有限重试与旧记录保留、登记异常下服务继续运行、重新打开补登记，以及补登记与停止和实例替换的交错执行；故障注入不替代 Windows 文件系统实机验证。
+
 - 后端：配置读写、身份绑定、并发复用、跨循环调用、关闭清理，以及锁等待和配置切换超时后的恢复；HTTP 明文环境变量回退及解密失败兼容、初始化期间配置保存的响应与后续重绑定、Portal 异常下两个配置入口的重载结果。
 - 前端：开关与导航联动、过期快照处理、跨标签页表单刷新、无效通知过滤、iframe 卸载和重新连接，以及 JiuwenMate 侧栏实际渲染、图标映射、记忆入口点击和 Portal 挂载与关闭。
 - 集成：SDK/HTTP 授权链接获取、SDK 反复开关后监听地址复用和新链接授权；关闭页面不影响 Work/Code/Team 原有记忆装配与读写。
 - Gateway：协议登记、目标 AgentServer 转发及可信连接身份透传。
 
-回归入口由接口规约统一列出；这些检查不替代各模式完整的真实 LLM 业务验收。
+真实浏览器验证覆盖仅允许访问 Swarm 端口时的页面、菜单、新增、查询、纠正、遗忘、配置保存与恢复、
+剪贴板内容及 Markdown/JSON 下载文件。连续重新连接和页面开关后重新打开均需重新完成浏览器授权。
+两个实例互相提交页面会话令牌返回 401，无令牌访问同样拒绝；31 秒上游响应不受普通代理 30 秒等待限制。
+
+回归入口由接口规约统一列出；这些检查不替代各模式完整的真实 LLM 业务验收，也不代表 Windows EXE 原生窗口验收。

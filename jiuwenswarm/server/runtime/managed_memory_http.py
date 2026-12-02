@@ -1,5 +1,6 @@
 """The personal edition's local, authenticated Agent Memory HTTP listener."""
 
+import asyncio
 import logging
 import os
 import sqlite3
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.common.utils import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -241,6 +243,14 @@ def _initial_model_defaults(server: Any, settings: dict[str, Any], org: str, use
     return {}
 
 
+def _try_publish_portal_endpoint(port: int) -> PortalEndpoint | None:
+    try:
+        return publish_portal_endpoint(port)
+    except OSError as exc:
+        logger.warning("Memory Portal endpoint registration failed (%s)", type(exc).__name__)
+        return None
+
+
 @dataclass(frozen=True)
 class _Listener:
     server: Any
@@ -268,6 +278,7 @@ class ManagedMemoryHttp:
         self._pending_model: tuple[_Listener, dict[str, Any]] | None = None
         self._model_worker: Thread | None = None
         self._listener: _Listener | None = None
+        self._portal_endpoint: PortalEndpoint | None = None
         self._closing: Future[None] | None = None
 
     def status(self) -> dict[str, Any]:
@@ -289,6 +300,19 @@ class ManagedMemoryHttp:
             "identity_org": listener.identity_org,
             "identity_user": listener.identity_user,
         }
+
+    def ensure_portal_endpoint(self, base_url: str, api_key: str) -> None:
+        """Retry discovery for the expected live listener, serialized with stop."""
+        with self._lock:
+            listener = self._listener
+            if listener is None or not listener.thread.is_alive():
+                raise ValueError("Built-in memory HTTP service is not running")
+            if listener.url != base_url or listener.api_key != api_key:
+                raise ValueError("Built-in memory HTTP service has changed")
+            if self._portal_endpoint is None:
+                self._portal_endpoint = _try_publish_portal_endpoint(listener.httpd.server_port)
+            if self._portal_endpoint is None:
+                raise ValueError("Memory Portal endpoint is unavailable")
 
     def collective_owner(self) -> tuple[str, str, str] | None:
         """Resolve the personal listener's identity without exposing its token."""
@@ -461,6 +485,7 @@ class ManagedMemoryHttp:
         org, user = _memory_identity(options)
         server = _build_server(host_config, options, root, key)
         httpd = None
+        thread = None
         try:
             inherits = _inherits_default_model(options)
             published_defaults = _initial_model_defaults(
@@ -471,10 +496,14 @@ class ManagedMemoryHttp:
             httpd = _MemoryHTTPServer((_HOST, 0), _listener_handler(server, org, user))
             thread = Thread(target=httpd.serve_forever, name="managed-memory-http", daemon=True)
             thread.start()
+            self._portal_endpoint = _try_publish_portal_endpoint(httpd.server_port)
             return _Listener(server, httpd, thread, key, org, user, inherits,
                              published_defaults)
         except BaseException:
             if httpd is not None:
+                if thread is not None and thread.is_alive():
+                    httpd.shutdown()
+                    thread.join()
                 httpd.server_close()
             server.close()
             raise
@@ -482,6 +511,12 @@ class ManagedMemoryHttp:
     def _stop_locked(self) -> None:
         listener = self._listener
         if listener is not None:
+            if self._portal_endpoint is not None:
+                try:
+                    self._portal_endpoint.remove()
+                except OSError as exc:
+                    logger.warning("Memory Portal endpoint cleanup failed (%s)", type(exc).__name__)
+            self._portal_endpoint = None
             shutdown_future: Future[None] = Future()
             Thread(target=self._close_listener, args=(listener, shutdown_future),
                    name="managed-memory-http-close", daemon=True).start()
@@ -557,6 +592,7 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
 
     options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
     base_url = options["base_url"]
+    await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
     agent = str(options.get("agent_id") or "main_agent")
     user = str(options.get("user_id") or "__default__")
     async with httpx.AsyncClient(trust_env=False) as client:

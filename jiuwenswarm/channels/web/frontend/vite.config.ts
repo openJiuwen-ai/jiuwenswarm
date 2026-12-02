@@ -1966,6 +1966,8 @@ const webTarget = `http://127.0.0.1:${webPort}`
 // In Vite development, reuse the Python OAuth receiver instead of maintaining
 // a second in-memory handoff implementation.
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
+// Reuse the production Portal proxy when the frontend runs separately under Vite.
+const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
 
 export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
@@ -2008,6 +2010,9 @@ export default defineConfig({
     port: frontendPort,
     strictPort: true,
     proxy: {
+      ...(portalWebTarget ? Object.fromEntries(['/portal', '/v1'].map((prefix) => [
+        prefix, { target: portalWebTarget, changeOrigin: false, proxyTimeout: 310_000 },
+      ])) : {}),
       // Gateway platform routes: package assets, file imports and one-time exports (Gateway S_06, S_10).
       ...Object.fromEntries(['/extension-assets', '/extension-uploads', '/extension-downloads'].map((prefix) => [
         prefix, { target: webTarget, changeOrigin: true },
