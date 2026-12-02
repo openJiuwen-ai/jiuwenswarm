@@ -51,6 +51,18 @@ for (const [language, label] of [['zh', '构建于'], ['en', 'Built on']]) {
   });
 }
 
+test('download progress sizes carry into the next unit at the boundary, not 1024 KB', async () => {
+  await withPanel({
+    state: 'downloading', has_update: true, platform_supported: true,
+    downloaded_bytes: 1048575, total_bytes: 10485759,
+  }, 'zh', async container => {
+    const progress = container.querySelector('[data-testid="update-panel-progress-value"]');
+    assert.ok(progress);
+    assert.equal(progress.textContent.includes('1024'), false);
+    assert.match(progress.textContent, /1\.0 MB \/ 10\.0 MB/);
+  });
+});
+
 test('older servers and source checkouts omit the build date without extra separators', async () => {
   for (const current_build_date of [undefined, '', null, 42]) {
     await withPanel({ current_version: '0.2.8', current_build_date }, 'zh', container => {
