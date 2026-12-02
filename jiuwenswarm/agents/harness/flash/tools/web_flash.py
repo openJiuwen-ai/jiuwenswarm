@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
@@ -32,8 +33,11 @@ def _description(language: str) -> str:
             "Usually search first, then fetch relevant result pages, and call images "
             "when the task needs real pictures. "
             'Arguments example: {"search": {"query": "...", "max_results": 8}}. '
-            "The fields of search/fetch may also be written at the top level "
-            '(e.g. {"query": "...", "max_results": 8}), but still only one action per call.'
+            "The search fields (query, max_results, search_source) and the fetch fields "
+            "(url, max_chars, timeout_seconds, use_cache) may also be written directly at "
+            'the top level (e.g. {"query": "...", "max_results": 8} or {"url": "https://..."}); '
+            "a top-level query always means search. images must stay nested. "
+            "Every call is still exactly one action."
         )
     return (
         "Flash 模式联网工具。只填一个操作对象：search 返回 URL 和摘要；"
@@ -42,8 +46,11 @@ def _description(language: str) -> str:
         "通常先搜索，再抓取相关结果页；需要真实图片时调用 images。"
         "用户明确指定搜索引擎时，请在 search 中填写 search_source。"
         '参数示例：{"search": {"query": "...", "max_results": 8}}。'
-        'search/fetch 的字段也允许直接写在顶层（如 {"query": "...", "max_results": 8}），'
-        "但每次调用仍然只能是一个操作。"
+        "search 的字段（query、max_results、search_source）和 fetch 的字段"
+        "（url、max_chars、timeout_seconds、use_cache）也允许直接写在顶层"
+        '（如 {"query": "...", "max_results": 8} 或 {"url": "https://..."}）；'
+        "顶层 query 一律表示 search；images 必须嵌套填写。"
+        "每次调用仍然只能是一个操作。"
     )
 
 
@@ -188,7 +195,7 @@ def _input_params(language: str) -> dict[str, Any]:
             # fields at the top level instead of nesting them. Without these
             # keys ``additionalProperties: false`` rejects the call before it
             # reaches the tool (pydantic ``extra_forbidden``). They are
-            # normalised back into the nested action in ``_collect_actions``.
+            # normalised back into the nested action in ``normalize_web_action``.
             "query": {
                 **search["properties"]["search"]["properties"]["query"],
                 "description": f"{query_desc} (shorthand for search.query)",
@@ -211,8 +218,16 @@ def _input_params(language: str) -> dict[str, Any]:
                 **fetch["properties"]["fetch"]["properties"]["max_chars"],
                 "description": "Max chars per page (shorthand for fetch.max_chars).",
             },
+            "timeout_seconds": {
+                **fetch["properties"]["fetch"]["properties"]["timeout_seconds"],
+                "description": "Fetch timeout in seconds (shorthand for fetch.timeout_seconds).",
+            },
+            "use_cache": {
+                **fetch["properties"]["fetch"]["properties"]["use_cache"],
+                "description": "Whether cached page text may be used (shorthand for fetch.use_cache).",
+            },
         },
-        # "Exactly one action" is enforced at runtime by ``_collect_actions``:
+        # "Exactly one action" is enforced at runtime by ``normalize_web_action``:
         # a top-level ``maxProperties`` would clash with the injected optional
         # ``call_goal`` and with the flattened shortcuts above.
         "minProperties": 1,
@@ -220,37 +235,99 @@ def _input_params(language: str) -> dict[str, Any]:
     }
 
 
-def _collect_actions(kwargs: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Merge nested action objects and flattened shortcuts into one map.
+_SEARCH_SHORTCUTS = ("query", "max_results", "search_source")
+_FETCH_SHORTCUTS = ("url", "max_chars", "timeout_seconds", "use_cache")
+_SHORTCUTS = {"search": _SEARCH_SHORTCUTS, "fetch": _FETCH_SHORTCUTS}
 
-    SchemaUtils fills a value for every top-level property before ``_invoke``
-    (``None`` for absent optionals, schema defaults otherwise), so a shortcut
-    only counts when its identifying field is present: ``query`` for search and
-    ``url`` for fetch. A nested action object always wins over shortcuts of the
-    same action; shortcuts for a *different* action still produce a second
-    entry so the caller can reject the ambiguous call.
+
+@functools.lru_cache(maxsize=1)
+def _shortcut_defaults() -> dict[str, Any]:
+    """Schema defaults of the shortcut keys (mirror the backend defaults)."""
+    properties = _input_params("cn")["properties"]
+    return {key: properties[key].get("default") for keys in _SHORTCUTS.values() for key in keys}
+
+
+def _flattened_action(
+    action: str, kwargs: dict[str, Any], *, merge_into_nested: bool
+) -> dict[str, Any] | None:
+    """Return the flattened shortcut fields of ``action``, or ``None`` if absent.
+
+    Flattened shortcuts on their own only form an action when the *identifying*
+    field is present (``query`` for search, ``url`` for fetch). SchemaUtils fills
+    every top-level property before ``_invoke`` (``None`` for absent optionals,
+    schema defaults otherwise), so a value equal to the schema default is
+    treated as "not written" (the backend applies the same default anyway) and
+    a filled-in ``max_results=8`` alone must not be read as an action. This
+    keeps the dispatcher (schema-filled kwargs) and the permission projection
+    (raw model arguments) on identical inputs.
+
+    When the identifying field is absent but other shortcut keys are present,
+    the fields are only meaningful if a nested object of the same action exists
+    (``merge_into_nested``); they are merged into it instead of being dropped.
+    """
+    defaults = _shortcut_defaults()
+    fields = {
+        key: kwargs[key]
+        for key in _SHORTCUTS[action]
+        if kwargs.get(key) is not None and kwargs[key] != defaults.get(key)
+    }
+    identifying = "query" if action == "search" else "url"
+    if action == "search":
+        identified = isinstance(fields.get("query"), str) and bool(fields["query"].strip())
+    else:
+        url = fields.get("url")
+        if isinstance(url, str) and url.strip():
+            identified = True
+            fields["url"] = [url]
+        else:
+            identified = isinstance(url, list) and bool(url)
+    if not identified:
+        fields.pop(identifying, None)
+        if not merge_into_nested or not fields:
+            return None
+        return fields
+    return fields
+
+
+def normalize_web_action(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Normalise nested action objects and flattened shortcuts to ``(action, inputs)``.
+
+    Shared by the tool dispatcher (``_invoke``) and the Flash permission
+    projection (``tool_policy_projection.project_operations``), so both see the
+    same action for the same arguments. ``kwargs`` is never mutated.
+
+    Rules:
+    - A nested object (``search`` / ``fetch`` / ``images``) is an action.
+    - Flattened shortcuts identify an action by ``query`` (search) or ``url``
+      (fetch); ``images`` has no shortcuts.
+    - Nested + flattened shortcuts of the *same* action are merged: the
+      shortcuts only fill keys the nested object does not carry, so nothing the
+      model wrote is silently dropped and explicit nested values always win.
+    - Nested + flattened shortcuts of a *different* action, or two nested
+      objects, are ambiguous.
+    - Exactly one action is required, otherwise ``ValueError``.
     """
     actions: dict[str, dict[str, Any]] = {
-        name: kwargs[name]
+        name: dict(kwargs[name])
         for name in ("search", "fetch", "images")
         if isinstance(kwargs.get(name), dict)
     }
-    query = kwargs.get("query")
-    if "search" not in actions and isinstance(query, str) and query.strip():
-        search: dict[str, Any] = {"query": query}
-        for key in ("max_results", "search_source"):
-            if kwargs.get(key) is not None:
-                search[key] = kwargs[key]
-        actions["search"] = search
-    url = kwargs.get("url")
-    if "fetch" not in actions and (
-        (isinstance(url, str) and url.strip()) or (isinstance(url, list) and url)
-    ):
-        fetch: dict[str, Any] = {"url": [url] if isinstance(url, str) else url}
-        if kwargs.get("max_chars") is not None:
-            fetch["max_chars"] = kwargs["max_chars"]
-        actions["fetch"] = fetch
-    return actions
+    for name in ("search", "fetch"):
+        fields = _flattened_action(name, kwargs, merge_into_nested=name in actions)
+        if fields is None:
+            continue
+        if name in actions:
+            for key, value in fields.items():
+                if actions[name].get(key) is None:
+                    actions[name][key] = value
+        else:
+            actions[name] = fields
+    if len(actions) != 1:
+        raise ValueError("fill exactly one web action object: search, fetch or images")
+    action, inputs = next(iter(actions.items()))
+    if not inputs:
+        raise ValueError(f"{action} must be a non-empty object")
+    return action, inputs
 
 
 def build_web_flash_tool(
@@ -272,12 +349,7 @@ def build_web_flash_tool(
     )
 
     async def _invoke(**kwargs: Any) -> Any:
-        action_map = _collect_actions(kwargs)
-        if len(action_map) != 1:
-            raise ValueError("fill exactly one web action object: search, fetch or images")
-        action, inputs = next(iter(action_map.items()))
-        if not isinstance(inputs, dict) or not inputs:
-            raise ValueError(f"{action} must be a non-empty object")
+        action, inputs = normalize_web_action(kwargs)
         if action == "search":
             return await search_tool.invoke(inputs)
         if action == "fetch":
@@ -313,4 +385,4 @@ def build_web_flash_tool(
     return LocalFunction(card=card, func=_invoke)
 
 
-__all__ = ["build_web_flash_tool"]
+__all__ = ["build_web_flash_tool", "normalize_web_action"]

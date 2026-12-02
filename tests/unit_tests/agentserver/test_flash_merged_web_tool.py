@@ -5,6 +5,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from jiuwenswarm.agents.harness.flash.tools import web_flash
+from jiuwenswarm.common.tool_display import inject_call_goal_schema
 
 
 class _ChildTool:
@@ -72,6 +73,7 @@ def test_web_flash_schema_accepts_flattened_search_and_fetch_args() -> None:
     validate({"query": "current news", "search_source": "bocha", "max_results": 10})
     validate({"url": ["https://example.com"]})
     validate({"url": "https://example.com", "max_chars": 6000})
+    validate({"url": "https://example.com", "timeout_seconds": 30, "use_cache": False})
 
     invalid = [
         {"query": ""},
@@ -80,10 +82,40 @@ def test_web_flash_schema_accepts_flattened_search_and_fetch_args() -> None:
         {"query": "q", "provider": "paid"},
         {"url": []},
         {"url": "https://example.com", "max_chars": -1},
+        {"url": "https://example.com", "timeout_seconds": 0},
+        {"url": "https://example.com", "use_cache": "yes"},
+        {"max_images": 3, "query": "cat"},
     ]
     for inputs in invalid:
         with pytest.raises(ValidationError):
             validate(inputs)
+
+
+def test_web_flash_schema_with_injected_call_goal_accepts_goal_plus_action() -> None:
+    """Regression (OfficeAce 1.10.0 fact-check, "finished without output"):
+    ``inject_call_goal_schema`` is applied to every tool; with the former
+    top-level ``maxProperties: 1`` the model could not emit ``call_goal`` next
+    to the real action and sometimes emitted ``call_goal`` alone. The schema
+    must accept the goal together with a nested *or* flattened action."""
+    schema = web_flash._input_params("cn")
+    inject_call_goal_schema(schema)
+    validate = Draft202012Validator(schema).validate
+
+    validate({"call_goal": "核实新闻来源", "search": {"query": "q"}})
+    validate({"call_goal": "核实新闻来源", "query": "q", "max_results": 8})
+    validate({"call_goal": "核实新闻来源", "url": "https://example.com"})
+
+
+def test_web_flash_schema_keeps_images_nested_only() -> None:
+    """Top-level ``query`` means search; images fields have no shortcuts."""
+    schema = web_flash._input_params("cn")
+    validate = Draft202012Validator(schema).validate
+
+    validate({"images": {"query": "cat", "max_images": 3}})
+    with pytest.raises(ValidationError):
+        validate({"query": "cat", "max_images": 3})
+    with pytest.raises(ValidationError):
+        validate({"query": "cat", "output_dir": "workspace/img"})
 
 
 @pytest.mark.asyncio
@@ -163,9 +195,32 @@ async def test_web_flash_flattened_url_is_normalized_to_fetch_backend(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_web_flash_flattened_fetch_options_are_normalized_to_fetch_backend(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessFetchWebpageTool",
+        lambda **_kwargs: _ChildTool("fetch", calls),
+    )
+    tool = web_flash.build_web_flash_tool(agent_id="agent", language="cn")
+
+    await tool.invoke(
+        {"url": "https://example.com", "timeout_seconds": 30, "use_cache": False}
+    )
+
+    (_action, inputs), = calls
+    assert inputs["url"] == ["https://example.com"]
+    assert inputs["timeout_seconds"] == 30
+    assert inputs["use_cache"] is False
+
+
+@pytest.mark.asyncio
 async def test_web_flash_nested_action_wins_over_flattened_shortcuts(monkeypatch) -> None:
-    """A nested action object takes precedence; unrelated flattened defaults
-    (auto-filled by SchemaUtils) must not turn one action into two."""
+    """A nested action object without any top-level identifying field stays
+    as-is; unrelated flattened defaults (auto-filled by SchemaUtils) must not
+    turn one action into two."""
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(
         web_flash,
@@ -182,6 +237,80 @@ async def test_web_flash_nested_action_wins_over_flattened_shortcuts(monkeypatch
     await tool.invoke({"search": {"query": "q"}})
 
     assert calls == [("search", {"query": "q"})]
+
+
+@pytest.mark.asyncio
+async def test_web_flash_nested_and_flattened_same_action_are_merged(monkeypatch) -> None:
+    """``{"search": {"query": ...}, "max_results": 3}`` is one search whose
+    max_results is 3 - the flattened value must not be dropped silently."""
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessWebSearchTool",
+        lambda **_kwargs: _ChildTool("search", calls),
+    )
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessFetchWebpageTool",
+        lambda **_kwargs: _ChildTool("fetch", calls),
+    )
+    tool = web_flash.build_web_flash_tool(agent_id="agent", language="cn")
+
+    await tool.invoke({"search": {"query": "nested"}, "max_results": 3})
+    await tool.invoke({"fetch": {"max_chars": 500}, "url": "https://example.com"})
+    await tool.invoke(
+        {"search": {"query": "nested", "max_results": 5}, "query": "flat", "max_results": 3}
+    )
+    # SchemaUtils fills the top-level defaults before ``_invoke``; a value equal
+    # to the default is "not written" and must not leak into the nested object.
+    await tool.invoke({"fetch": {"url": ["https://example.com"]}})
+    # A non-default shortcut of another action carries no identifying field and
+    # is ignored rather than creating a second (ambiguous) action.
+    await tool.invoke({"search": {"query": "q"}, "use_cache": False})
+
+    assert calls == [
+        ("search", {"query": "nested", "max_results": 3}),
+        ("fetch", {"max_chars": 500, "url": ["https://example.com"]}),
+        # Explicit nested values win over flattened shortcuts.
+        ("search", {"query": "nested", "max_results": 5}),
+        ("fetch", {"url": ["https://example.com"]}),
+        ("search", {"query": "q"}),
+    ]
+
+
+def test_web_flash_normalize_does_not_mutate_arguments() -> None:
+    kwargs = {"search": {"query": "q"}, "max_results": 3, "url": None}
+    action, inputs = web_flash.normalize_web_action(kwargs)
+
+    assert (action, inputs) == ("search", {"query": "q", "max_results": 3})
+    assert kwargs == {"search": {"query": "q"}, "max_results": 3, "url": None}
+
+
+def test_web_flash_normalize_is_identical_for_raw_and_schema_filled_args() -> None:
+    """The permission projection sees the raw model arguments, the dispatcher
+    sees SchemaUtils-filled kwargs (``None`` + schema defaults). Both must
+    normalise to the same action, otherwise a call is denied or routed
+    differently depending on which path looks at it."""
+    raw = {"url": "https://example.com"}
+    filled = {
+        "search": None,
+        "fetch": None,
+        "images": None,
+        "query": None,
+        "max_results": 8,
+        "search_source": None,
+        "url": "https://example.com",
+        "max_chars": 20000,
+        "timeout_seconds": 45,
+        "use_cache": True,
+    }
+
+    assert web_flash.normalize_web_action(filled) == web_flash.normalize_web_action(raw)
+    assert web_flash.normalize_web_action(raw) == ("fetch", {"url": ["https://example.com"]})
+    # Defaults alone are not an action.
+    filled_without_url = {**filled, "url": None}
+    with pytest.raises(ValueError, match="exactly one web action object"):
+        web_flash.normalize_web_action(filled_without_url)
 
 
 @pytest.mark.asyncio
@@ -383,9 +512,11 @@ async def test_web_flash_runtime_rejects_nested_and_flattened_different_actions(
 
 @pytest.mark.asyncio
 async def test_web_flash_runtime_rejects_call_goal_only_arguments(monkeypatch) -> None:
-    """Regression (OfficeAce 1.10.0 fact-check): the model emitted only
-    ``call_goal``; after the harness strips it the tool receives ``{}``, which
-    must fail loudly instead of silently picking an action."""
+    """Behaviour seen in OfficeAce 1.10.0: the model emitted only ``call_goal``;
+    after the harness strips it the tool receives ``{}``, which must fail
+    loudly instead of silently picking an action. (Not a regression guard for
+    this change - the baseline rejects ``{}`` the same way; the guard for the
+    root cause is ``test_web_flash_schema_with_injected_call_goal_accepts_goal_plus_action``.)"""
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(
         web_flash,

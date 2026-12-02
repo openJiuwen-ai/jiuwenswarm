@@ -40,9 +40,14 @@ def project_operations(name: str, args: dict, config: dict) -> list[Operation]:
     """Return every operation that must pass before the outer tool executes."""
     _, args = extract_call_goal(args)
     if name == "web_flash":
-        if len(args) != 1:
-            raise ValueError("fill exactly one web action object")
-        action, inner = next(iter(args.items()))
+        # Same normalisation as the tool dispatcher (nested action objects and
+        # flattened shortcuts such as {"query": ..., "max_results": 8}), so a
+        # call the tool would execute is projected here instead of being denied
+        # as an invalid action. Lazy import: web_flash pulls the harness web
+        # tools and must not become an import-time dependency of permissions.
+        from ..tools.web_flash import normalize_web_action
+
+        action, inner = normalize_web_action(args)
         if (
             action not in {"search", "fetch"}
             or not isinstance(inner, dict)
