@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
+from openjiuwen.core.common.utils.schema_utils import SchemaUtils
 
 from jiuwenswarm.agents.harness.flash.tools import web_flash
 from jiuwenswarm.common.tool_display import inject_call_goal_schema
@@ -32,8 +33,8 @@ def test_web_flash_schema_validates_nested_actions() -> None:
     validate({"search": {"query": "current news"}})
     validate({"search": {"query": "current news", "search_source": "bocha"}})
     validate({"fetch": {"url": ["https://example.com"]}})
-    validate({"images": {"query": "签约现场"}})
-    validate({"images": {"query": "签约现场", "max_images": 2, "search_mode": "paid"}})
+    validate({"images": {"query": "绛剧害鐜板満"}})
+    validate({"images": {"query": "绛剧害鐜板満", "max_images": 2, "search_mode": "paid"}})
 
     invalid = [
         {},
@@ -60,6 +61,40 @@ def test_web_flash_top_level_schema_has_no_max_properties() -> None:
 
     assert "maxProperties" not in schema
     assert schema["additionalProperties"] is False
+
+
+def test_web_flash_flattened_shortcuts_declare_no_schema_default() -> None:
+    """Guardrail: SchemaUtils fills every top-level property before ``_invoke``
+    (schema default when declared, ``None`` otherwise). With a default the
+    dispatcher cannot tell an explicit ``max_results=8`` from "absent" and the
+    explicit value is lost (the backend default is configuration-driven)."""
+    schema = web_flash._input_params("cn")
+    shortcuts = ("query", "max_results", "search_source", "url", "max_chars", "timeout_seconds", "use_cache")
+
+    for key in shortcuts:
+        assert "default" not in schema["properties"][key], key
+    # The nested action fields keep their defaults (the backend schema for them).
+    assert schema["properties"]["search"]["properties"]["max_results"]["default"] == 8
+
+
+def test_web_flash_explicit_flattened_values_survive_schema_filling() -> None:
+    """Regression: an explicit flattened ``max_results=8`` used to be dropped
+    because it equals the nested schema default, so the backend fell back to its
+    configured default (e.g. 3) although the model asked for 8. Absent values are
+    filled with ``None`` and must stay absent."""
+    schema = web_flash._input_params("cn")
+
+    filled = SchemaUtils.format_with_schema({"query": "q", "max_results": 8}, schema)
+    assert web_flash.normalize_web_action(filled) == ("search", {"query": "q", "max_results": 8})
+
+    filled = SchemaUtils.format_with_schema({"query": "q"}, schema)
+    assert web_flash.normalize_web_action(filled) == ("search", {"query": "q"})
+
+    filled = SchemaUtils.format_with_schema({"url": "https://example.com", "use_cache": False}, schema)
+    assert web_flash.normalize_web_action(filled) == (
+        "fetch",
+        {"url": ["https://example.com"], "use_cache": False},
+    )
 
 
 def test_web_flash_schema_accepts_flattened_search_and_fetch_args() -> None:
@@ -101,9 +136,9 @@ def test_web_flash_schema_with_injected_call_goal_accepts_goal_plus_action() -> 
     inject_call_goal_schema(schema)
     validate = Draft202012Validator(schema).validate
 
-    validate({"call_goal": "核实新闻来源", "search": {"query": "q"}})
-    validate({"call_goal": "核实新闻来源", "query": "q", "max_results": 8})
-    validate({"call_goal": "核实新闻来源", "url": "https://example.com"})
+    validate({"call_goal": "鏍稿疄鏂伴椈鏉ユ簮", "search": {"query": "q"}})
+    validate({"call_goal": "鏍稿疄鏂伴椈鏉ユ簮", "query": "q", "max_results": 8})
+    validate({"call_goal": "鏍稿疄鏂伴椈鏉ユ簮", "url": "https://example.com"})
 
 
 def test_web_flash_schema_keeps_images_nested_only() -> None:
@@ -161,8 +196,8 @@ async def test_web_flash_flattened_search_args_are_normalized_to_search_backend(
     )
     tool = web_flash.build_web_flash_tool(agent_id="agent", language="cn")
 
-    # Full path through LocalFunction.invoke: SchemaUtils fills defaults for every
-    # top-level property (``url=None``, ``max_chars=20000`` ...), so the dispatcher
+    # Full path through LocalFunction.invoke: SchemaUtils fills every top-level
+    # property the model did not write with ``None`` (``url=None`` ...), so the dispatcher
     # must key on the presence of ``query``, not on "any flattened key present".
     await tool.invoke({"query": "current news", "max_results": 5, "search_source": "bocha"})
 
@@ -219,7 +254,7 @@ async def test_web_flash_flattened_fetch_options_are_normalized_to_fetch_backend
 @pytest.mark.asyncio
 async def test_web_flash_nested_action_wins_over_flattened_shortcuts(monkeypatch) -> None:
     """A nested action object without any top-level identifying field stays
-    as-is; unrelated flattened defaults (auto-filled by SchemaUtils) must not
+    as-is; unrelated flattened ``None`` fills (auto-filled by SchemaUtils) must not
     turn one action into two."""
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(
@@ -261,8 +296,8 @@ async def test_web_flash_nested_and_flattened_same_action_are_merged(monkeypatch
     await tool.invoke(
         {"search": {"query": "nested", "max_results": 5}, "query": "flat", "max_results": 3}
     )
-    # SchemaUtils fills the top-level defaults before ``_invoke``; a value equal
-    # to the default is "not written" and must not leak into the nested object.
+    # SchemaUtils fills the top-level shortcuts with ``None`` before ``_invoke``
+    # when the model did not write them; nothing must leak into the nested object.
     await tool.invoke({"fetch": {"url": ["https://example.com"]}})
     # A non-default shortcut of another action carries no identifying field and
     # is ignored rather than creating a second (ambiguous) action.
@@ -288,27 +323,19 @@ def test_web_flash_normalize_does_not_mutate_arguments() -> None:
 
 def test_web_flash_normalize_is_identical_for_raw_and_schema_filled_args() -> None:
     """The permission projection sees the raw model arguments, the dispatcher
-    sees SchemaUtils-filled kwargs (``None`` + schema defaults). Both must
+    sees SchemaUtils-filled kwargs (``None`` for every absent shortcut). Both must
     normalise to the same action, otherwise a call is denied or routed
     differently depending on which path looks at it."""
-    raw = {"url": "https://example.com"}
-    filled = {
-        "search": None,
-        "fetch": None,
-        "images": None,
-        "query": None,
-        "max_results": 8,
-        "search_source": None,
-        "url": "https://example.com",
-        "max_chars": 20000,
-        "timeout_seconds": 45,
-        "use_cache": True,
-    }
-
-    assert web_flash.normalize_web_action(filled) == web_flash.normalize_web_action(raw)
-    assert web_flash.normalize_web_action(raw) == ("fetch", {"url": ["https://example.com"]})
-    # Defaults alone are not an action.
-    filled_without_url = {**filled, "url": None}
+    schema = web_flash._input_params("cn")
+    for raw in (
+        {"url": "https://example.com"},
+        {"query": "q", "max_results": 8},
+        {"url": "https://example.com", "use_cache": False, "max_chars": 20000},
+    ):
+        filled = SchemaUtils.format_with_schema(raw, schema)
+        assert web_flash.normalize_web_action(filled) == web_flash.normalize_web_action(raw)
+    # Nothing written at all is not an action.
+    filled_without_url = SchemaUtils.format_with_schema({}, schema)
     with pytest.raises(ValueError, match="exactly one web action object"):
         web_flash.normalize_web_action(filled_without_url)
 
@@ -339,7 +366,7 @@ async def test_web_flash_passes_explicit_search_source_to_mainline_backend(
     await tool.invoke(
         {
             "search": {
-                "query": "华为技术有限公司 工商登记信息",
+                "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
                 "search_source": "bocha",
             }
         }
@@ -347,7 +374,7 @@ async def test_web_flash_passes_explicit_search_source_to_mainline_backend(
 
     assert calls == [
         {
-            "query": "华为技术有限公司 工商登记信息",
+            "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
             "search_source": "bocha",
         }
     ]
@@ -386,7 +413,7 @@ async def test_web_flash_explicit_search_source_reaches_web_search_impl(
     result = await tool.invoke(
         {
             "search": {
-                "query": "华为技术有限公司 工商登记信息",
+                "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
                 "search_source": "bocha",
                 "max_results": 10,
             }
@@ -396,12 +423,40 @@ async def test_web_flash_explicit_search_source_reaches_web_search_impl(
     assert result == "ok"
     assert calls == [
         {
-            "query": "华为技术有限公司 工商登记信息",
+            "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
             "search_mode": "default",
             "search_source": "bocha",
             "max_results": 10,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_web_flash_explicit_flattened_max_results_reaches_backend(monkeypatch) -> None:
+    """Regression (PR review R2): the real backend resolves ``max_results=None``
+    from configuration (``web_search.max_results``, which may be 3 or 20, not
+    8). A flattened ``max_results=8`` therefore must reach the backend as 8 and
+    never be dropped as "equals the schema default"; only an absent value is
+    ``None``. Full path: LocalFunction.invoke -> SchemaUtils -> web_flash ->
+    JiuwenHarnessWebSearchTool -> web_search_impl -> run_web_search."""
+    seen: list[int | None] = []
+
+    async def fake_run(query, *, max_results=None, **_kwargs):
+        seen.append(max_results)
+        return "ok"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.tools.web_search.tool.run_web_search",
+        fake_run,
+    )
+    tool = web_flash.build_web_flash_tool(agent_id="agent", language="cn")
+
+    await tool.invoke({"query": "explicit eight", "max_results": 8})
+    await tool.invoke({"search": {"query": "nested eight", "max_results": 8}})
+    await tool.invoke({"query": "implicit"})
+    await tool.invoke({"search": {"query": "nested implicit"}})
+
+    assert seen == [8, 8, None, None]
 
 
 @pytest.mark.asyncio
@@ -428,7 +483,7 @@ async def test_web_flash_images_action_returns_image_paths(monkeypatch) -> None:
     result = await tool.invoke(
         {
             "images": {
-                "query": "签约现场",
+                "query": "绛剧害鐜板満",
                 "max_images": 2,
                 "output_dir": "D:/slides/images",
             }
@@ -438,7 +493,7 @@ async def test_web_flash_images_action_returns_image_paths(monkeypatch) -> None:
     assert result.data["content"] == "downloaded 1 image"
     assert result.data["images"] == [{"local_path": "/tmp/a.png"}]
     assert "multimodal" not in result.data
-    assert captured["query"] == "签约现场"
+    assert captured["query"] == "绛剧害鐜板満"
     assert captured["max_images"] == 2
     assert captured["output_dir"] == "D:/slides/images"
 
@@ -462,7 +517,7 @@ async def test_web_flash_images_action_reports_failure_when_outcome_has_error(
     monkeypatch.setattr(web_flash, "search_images", _fake_search_images)
     tool = web_flash.build_web_flash_tool(agent_id="agent", language="cn")
 
-    result = await tool.invoke({"images": {"query": "签约现场"}})
+    result = await tool.invoke({"images": {"query": "绛剧害鐜板満"}})
 
     assert result.success is False
     assert result.error == "no search results"

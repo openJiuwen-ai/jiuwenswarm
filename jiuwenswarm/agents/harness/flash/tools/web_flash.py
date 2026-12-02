@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import functools
 from typing import Any
 
 from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
@@ -196,36 +195,41 @@ def _input_params(language: str) -> dict[str, Any]:
             # keys ``additionalProperties: false`` rejects the call before it
             # reaches the tool (pydantic ``extra_forbidden``). They are
             # normalised back into the nested action in ``normalize_web_action``.
-            "query": {
-                **search["properties"]["search"]["properties"]["query"],
-                "description": f"{query_desc} (shorthand for search.query)",
-            },
-            "max_results": {
-                **search["properties"]["search"]["properties"]["max_results"],
-                "description": "Max search results (shorthand for search.max_results).",
-            },
-            "search_source": {
-                **search["properties"]["search"]["properties"]["search_source"],
-                "description": f"{search_source_desc} (shorthand for search.search_source).",
-            },
+            # They deliberately carry NO ``default``: SchemaUtils fills every
+            # top-level property before ``_invoke`` (schema default when
+            # present, ``None`` otherwise) and the dispatcher must be able to
+            # tell "the model wrote max_results=8" from "absent" - the backend
+            # default is configuration-driven and may differ from 8.
+            "query": _shortcut(
+                search["properties"]["search"]["properties"]["query"],
+                f"{query_desc} (shorthand for search.query)",
+            ),
+            "max_results": _shortcut(
+                search["properties"]["search"]["properties"]["max_results"],
+                "Max search results (shorthand for search.max_results).",
+            ),
+            "search_source": _shortcut(
+                search["properties"]["search"]["properties"]["search_source"],
+                f"{search_source_desc} (shorthand for search.search_source).",
+            ),
             "url": {
                 "type": ["string", "array"],
                 "items": {"type": "string", "minLength": 1},
                 "minItems": 1,
                 "description": f"{urls_desc} (shorthand for fetch.url; one URL or a list).",
             },
-            "max_chars": {
-                **fetch["properties"]["fetch"]["properties"]["max_chars"],
-                "description": "Max chars per page (shorthand for fetch.max_chars).",
-            },
-            "timeout_seconds": {
-                **fetch["properties"]["fetch"]["properties"]["timeout_seconds"],
-                "description": "Fetch timeout in seconds (shorthand for fetch.timeout_seconds).",
-            },
-            "use_cache": {
-                **fetch["properties"]["fetch"]["properties"]["use_cache"],
-                "description": "Whether cached page text may be used (shorthand for fetch.use_cache).",
-            },
+            "max_chars": _shortcut(
+                fetch["properties"]["fetch"]["properties"]["max_chars"],
+                "Max chars per page (shorthand for fetch.max_chars).",
+            ),
+            "timeout_seconds": _shortcut(
+                fetch["properties"]["fetch"]["properties"]["timeout_seconds"],
+                "Fetch timeout in seconds (shorthand for fetch.timeout_seconds).",
+            ),
+            "use_cache": _shortcut(
+                fetch["properties"]["fetch"]["properties"]["use_cache"],
+                "Whether cached page text may be used (shorthand for fetch.use_cache).",
+            ),
         },
         # "Exactly one action" is enforced at runtime by ``normalize_web_action``:
         # a top-level ``maxProperties`` would clash with the injected optional
@@ -235,16 +239,21 @@ def _input_params(language: str) -> dict[str, Any]:
     }
 
 
+def _shortcut(field: dict[str, Any], description: str) -> dict[str, Any]:
+    """Top-level copy of a nested action field, without its ``default``.
+
+    See ``_input_params``: the dispatcher tells "written" from "absent" by
+    ``None`` (what SchemaUtils fills for an optional property without a
+    default), so the shortcut must not declare one.
+    """
+    shortcut = {key: value for key, value in field.items() if key != "default"}
+    shortcut["description"] = description
+    return shortcut
+
+
 _SEARCH_SHORTCUTS = ("query", "max_results", "search_source")
 _FETCH_SHORTCUTS = ("url", "max_chars", "timeout_seconds", "use_cache")
 _SHORTCUTS = {"search": _SEARCH_SHORTCUTS, "fetch": _FETCH_SHORTCUTS}
-
-
-@functools.lru_cache(maxsize=1)
-def _shortcut_defaults() -> dict[str, Any]:
-    """Schema defaults of the shortcut keys (mirror the backend defaults)."""
-    properties = _input_params("cn")["properties"]
-    return {key: properties[key].get("default") for keys in _SHORTCUTS.values() for key in keys}
 
 
 def _flattened_action(
@@ -254,22 +263,21 @@ def _flattened_action(
 
     Flattened shortcuts on their own only form an action when the *identifying*
     field is present (``query`` for search, ``url`` for fetch). SchemaUtils fills
-    every top-level property before ``_invoke`` (``None`` for absent optionals,
-    schema defaults otherwise), so a value equal to the schema default is
-    treated as "not written" (the backend applies the same default anyway) and
-    a filled-in ``max_results=8`` alone must not be read as an action. This
-    keeps the dispatcher (schema-filled kwargs) and the permission projection
-    (raw model arguments) on identical inputs.
+    every top-level property with ``None`` before ``_invoke`` when the model did
+    not write it (the shortcuts declare no schema default, so a non-``None``
+    value is exactly "the model wrote it"). A filled-in ``max_results=8`` alone
+    must not be read as an action. This keeps the dispatcher (schema-filled
+    kwargs) and the permission projection (raw model arguments) on identical
+    inputs.
 
     When the identifying field is absent but other shortcut keys are present,
     the fields are only meaningful if a nested object of the same action exists
     (``merge_into_nested``); they are merged into it instead of being dropped.
     """
-    defaults = _shortcut_defaults()
     fields = {
         key: kwargs[key]
         for key in _SHORTCUTS[action]
-        if kwargs.get(key) is not None and kwargs[key] != defaults.get(key)
+        if kwargs.get(key) is not None
     }
     identifying = "query" if action == "search" else "url"
     if action == "search":
