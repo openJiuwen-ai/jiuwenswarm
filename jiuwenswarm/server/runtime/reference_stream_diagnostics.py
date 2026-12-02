@@ -48,6 +48,13 @@ _USAGE = {
 }
 
 
+def record_diagnostic_failure(data: dict[str, Any], operation: str) -> None:
+    """Count failures by a fixed caller-supplied stage without I/O or error payloads."""
+    failures = dict(data.get("diagnostic_failures", {}))
+    failures[operation] = min(failures.get(operation, 0) + 1, 128)
+    data["diagnostic_failures"] = failures
+
+
 def _get(value: Any, name: str, default: Any = None) -> Any:
     try:
         return value.get(name, default) if isinstance(value, Mapping) else getattr(value, name, default)
@@ -65,7 +72,11 @@ def _tag(value: Any) -> str | None:
     try:
         if _sanitize_log_text(redact(value)) != value:
             return None
-        return value if all(character.isascii() and (character.isalnum() or character in "_.:/-") for character in value) else None
+        safe_characters = all(
+            character.isascii() and (character.isalnum() or character in "_.:/-")
+            for character in value
+        )
+        return value if safe_characters else None
     except Exception:
         return None
 
@@ -120,7 +131,7 @@ class ReferenceStreamDiagnostics:
                     "http_status": snapshot["http_status"],
                 })
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "stream_emit")
 
     def observe(self, event: Any) -> None:
         try:
@@ -154,7 +165,10 @@ class ReferenceStreamDiagnostics:
                     else:
                         self.data[name] = value
             for name in _TAGS:
-                if kind.startswith("close_") and name in {"failure_phase", "error_type"} and self.data[name] is not None:
+                if (
+                    kind.startswith("close_") and name in {"failure_phase", "error_type"}
+                    and self.data[name] is not None
+                ):
                     continue
                 value = _tag(_get(event, name))
                 if value is not None:
@@ -183,7 +197,7 @@ class ReferenceStreamDiagnostics:
                 self._pending.append((kind, self.snapshot(), max(0, self._clock() - self._started)))
                 self._changed.set()
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "stream_observe")
 
     def flush(self) -> None:
         """Write queued lifecycle observations outside the SDK observer callback."""
@@ -193,7 +207,7 @@ class ReferenceStreamDiagnostics:
                 self._record(event, snapshot, elapsed)
             self._changed.clear()
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "stream_flush")
 
     def progress(self) -> None:
         try:
@@ -205,7 +219,7 @@ class ReferenceStreamDiagnostics:
             self._last_periodic = now
             self._record("periodic_progress")
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "stream_progress")
 
     def finish(self) -> None:
         self._active = False

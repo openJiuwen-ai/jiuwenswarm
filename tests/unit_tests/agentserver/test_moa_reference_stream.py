@@ -419,6 +419,16 @@ async def test_complete_close_error_does_not_regenerate(records, monkeypatch):
     assert "private-close-body" not in json.dumps(records)
 
 
+def test_observer_failure_stays_memory_only_and_its_counter_is_bounded():
+    writes = []
+    observer = stream_diagnostics.ReferenceStreamDiagnostics(lambda *a, **kw: writes.append(kw))
+    malformed = SimpleNamespace(event="message_start", usage_fields=None)
+    for _ in range(200):
+        observer.observe(malformed)
+    assert writes == []
+    assert observer.snapshot()["diagnostic_failures"] == {"stream_observe": 128}
+
+
 def test_observer_is_memory_only_and_progress_logging_is_bounded():
     writes = []
     now = [0.0]

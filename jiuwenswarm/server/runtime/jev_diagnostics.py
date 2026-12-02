@@ -14,6 +14,7 @@ from openjiuwen.core.common.logging.events import EventStatus
 
 from jiuwenswarm.server.runtime.moa_retry import retry_delay, retry_reason
 from jiuwenswarm.server.runtime.reference_diagnostics import _error_details, _identifiers
+from jiuwenswarm.server.runtime.reference_stream_diagnostics import record_diagnostic_failure
 
 
 def _request_size(state: Any, questions: dict[str, Any], model: str | None) -> int | None:
@@ -46,7 +47,7 @@ def _emit(data: dict[str, Any], event: str, outcome: str | None = None) -> None:
             "MoA JEV call", event_type=event_type, status=status, metadata=metadata,
         )
     except Exception:
-        pass
+        record_diagnostic_failure(data, "jev_emit")
 
 
 async def invoke_jev(
@@ -71,7 +72,7 @@ async def invoke_jev(
         })
         data.update(_identifiers())
     except Exception:
-        pass
+        record_diagnostic_failure(data, "jev_initialization")
     _emit(data, "start")
     deadline = asyncio.timeout(budget)
     try:
@@ -85,7 +86,7 @@ async def invoke_jev(
                     data.update({"attempt_id": None, "attempt_count": attempt, "remaining_seconds": remaining})
                     data["attempt_id"] = uuid4().hex
                 except Exception:
-                    pass
+                    record_diagnostic_failure(data, "jev_attempt")
                 _emit(data, "attempt_start")
                 try:
                     response = await invoke(
@@ -104,7 +105,7 @@ async def invoke_jev(
                     try:
                         details = _error_details(error)
                     except Exception:
-                        pass
+                        record_diagnostic_failure(data, "jev_attempt_error")
                     _emit({
                         **data, **details, "attempt_elapsed_seconds": time.monotonic() - attempt_started,
                         "retry_reason": reason, "retry_scheduled": retrying, "remaining_seconds": max(0, remaining),
@@ -134,7 +135,7 @@ async def invoke_jev(
         try:
             details = _error_details(error)
         except Exception:
-            pass
+            record_diagnostic_failure(data, "jev_terminal_error")
         _emit({**data, **details, "elapsed_seconds": time.monotonic() - started}, "terminal",
               "deadline_exceeded" if deadline.expired() else "error")
         raise

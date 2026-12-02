@@ -308,11 +308,11 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
         ) for member in members[1:]
     )
     verifier = candidate["verifier"]
-    runtime = MoARuntime(
-        aggregator.model, None, fingerprint, aggregator.model_name,
-        progress=progress, model_group_id=candidate["model_group_id"],
-    )
     if verifier["type"] == "group_model":
+        runtime = MoARuntime(
+            aggregator.model, None, fingerprint, aggregator.model_name,
+            progress=progress, model_group_id=candidate["model_group_id"],
+        )
         scorer = ProgressLlmVerifierScorer(model=aggregator.model)
         scorer.progress = progress
         runtime.config = MoAConfig(
@@ -329,7 +329,10 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
             **candidate["jev"], transient_max_attempts=candidate["transient_max_attempts"],
         )
         client.progress = progress
-        runtime._jev_client = client
+        runtime = MoARuntime(
+            aggregator.model, None, fingerprint, aggregator.model_name, _jev_client=client,
+            progress=progress, model_group_id=candidate["model_group_id"],
+        )
 
         async def close_on_failure(exc_type, _exc, _traceback):
             try:

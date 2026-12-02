@@ -75,10 +75,11 @@ def _tool_arguments(arguments: Any) -> str:
 
 
 def _evidence(snapshot: Any) -> list[_Evidence]:
-    consultation_ids = {
-        call.id for message in snapshot.messages for call in (getattr(message, "tool_calls", None) or [])
-        if call.name == _CONSULT_TOOL
-    }
+    consultation_ids = set()
+    for message in snapshot.messages:
+        for call in (getattr(message, "tool_calls", None) or []):
+            if call.name == _CONSULT_TOOL:
+                consultation_ids.add(call.id)
     result = []
     for message in snapshot.messages:
         metadata = getattr(message, "metadata", None) or {}
@@ -90,7 +91,10 @@ def _evidence(snapshot: Any) -> list[_Evidence]:
         if message.role == "tool" and (message.name == _CONSULT_TOOL or result_id in consultation_ids):
             continue
         text, non_text = _visible_text(message.content)
-        is_original = snapshot.input_message_id is not None and metadata.get("context_message_id") == snapshot.input_message_id
+        is_original = (
+            snapshot.input_message_id is not None
+            and metadata.get("context_message_id") == snapshot.input_message_id
+        )
         if is_original and text == snapshot.user_input and non_text == 0:
             continue
         calls = tuple(
@@ -295,11 +299,13 @@ class ConversationReferenceContextBuilder:
 
     async def build(self, snapshot: Any, model: Any) -> ReferenceContextBuildResult:
         window = getattr(getattr(model, "model_config", None), "context_window", None)
-        if window is not None and (isinstance(window, bool) or not isinstance(window, int) or window <= 0):
-            raise ReferenceContextError("invalid_reference_context_window", metadata={
-                "policy": "conversation", "policy_version": REFERENCE_CONTEXT_POLICY_VERSION,
-                "pinned_retained": False,
-            })
+        if window is not None:
+            invalid_window = isinstance(window, bool) or not isinstance(window, int) or window <= 0
+            if invalid_window:
+                raise ReferenceContextError("invalid_reference_context_window", metadata={
+                    "policy": "conversation", "policy_version": REFERENCE_CONTEXT_POLICY_VERSION,
+                    "pinned_retained": False,
+                })
         configured = window is not None
         context_window = window if configured else self.fallback_window
         budget = math.floor(context_window * self.budget_ratio) - self.max_output_tokens

@@ -33,7 +33,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _MAX_TRAJECTORY_BYTES = 256_000
 _MAX_PENDING_TASKS = 64
-_PRIVATE_MARKUP = re.compile(r"(?is)<(?:think|thinking|reasoning|analysis)>.*?(?:</(?:think|thinking|reasoning|analysis)>|\Z)")
+_PRIVATE_MARKUP = re.compile(
+    r"(?is)<(?:think|thinking|reasoning|analysis)>.*?(?:</(?:think|thinking|reasoning|analysis)>|\Z)"
+)
 _PRIVATE_KEYS = {"analysis", "reasoning", "reasoning_content", "internal_reasoning", "thinking", "thought"}
 _IDENTITY_KEYS = {
     "userid", "tenantid", "sessionid", "accountid", "workspaceid", "requestid", "username",
@@ -205,10 +207,10 @@ class PolicyTaskOwner(MoAProposalOwner):
         continuing: bool = False,
     ) -> None:
         binding = self.resolve(identity)
-        if binding is not None and result is not None and (
-            result.get("truncated_by_max_iterations") or result.get("stop_reason")
-        ):
-            self._records.pop(binding.scope_id, None)
+        if binding is not None and result is not None:
+            interrupted = result.get("truncated_by_max_iterations") or result.get("stop_reason")
+            if interrupted:
+                self._records.pop(binding.scope_id, None)
         super().finish_work(identity, result=result, succeeded=succeeded, continuing=continuing)
 
     def close_scope(self, scope_id: str, reason: str) -> None:
@@ -293,11 +295,10 @@ class PolicyCaptureRail(DeepAgentRail):
         if not isinstance(baseline, list):
             return
         for index, entry in enumerate(baseline):
-            if (
-                isinstance(entry, dict) and entry.get("name") == SKILL_NAME
-                and isinstance(entry.get("directory"), str)
-                and is_legacy_policy_directory(Path(entry["directory"]))
-            ):
+            if not isinstance(entry, dict) or entry.get("name") != SKILL_NAME:
+                continue
+            directory = entry.get("directory")
+            if isinstance(directory, str) and is_legacy_policy_directory(Path(directory)):
                 updated = list(baseline)
                 updated[index] = {**entry, "directory": str(self._skill_dir)}
                 session.update_state({"skill_use": {**state, "baseline_skills": updated}})
