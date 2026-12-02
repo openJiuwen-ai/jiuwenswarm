@@ -20,6 +20,7 @@ body:
     attributes:
       label: 模块选择
       options:
+        - 未知
         - Agent Core harness
         - AutoHarness
         - 集群模式
@@ -48,8 +49,7 @@ body:
         - channel-WharsApp
         - 自演进
         - 安全
-        - 未知
-      default: 28
+      default: 0
     validations:
       required: true
   - type: textarea
