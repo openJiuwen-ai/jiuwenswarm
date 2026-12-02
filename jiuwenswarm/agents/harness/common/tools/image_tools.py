@@ -160,7 +160,11 @@ async def _invoke_openai_vision(src: str, q: str) -> str:
 
         async def _call():
             cli = OpenAI(api_key=api_key, base_url=api_base)
-            r = cli.chat.completions.create(model=model, messages=msgs)
+            r = await asyncio.to_thread(
+                cli.chat.completions.create,
+                model=model,
+                messages=msgs,
+            )
             content = r.choices[0].message.content
             if not content or not content.strip():
                 raise Exception("Response text is empty or None")
@@ -228,7 +232,8 @@ async def _invoke_gemini_vision(src: str, q: str) -> str:
     while retries <= max_r:
         try:
             cli = genai.Client(api_key=gemini_key)
-            resp = cli.models.generate_content(
+            resp = await asyncio.to_thread(
+                cli.models.generate_content,
                 model="gemini-2.5-pro",
                 contents=[part, types.Part(text=q)],
             )
