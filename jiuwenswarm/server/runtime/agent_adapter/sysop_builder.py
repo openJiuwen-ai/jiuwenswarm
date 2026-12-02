@@ -42,6 +42,9 @@ logger = logging.getLogger(__name__)
 
 PreserveFileSharingMode = Literal["mount"]
 _PRESERVE_FILE_SHARING_MODE: PreserveFileSharingMode = "mount"
+# Bump when auto bind mounts / filesystem_policy shape changes so idle
+# sandboxes with the previous mount set are not reused.
+_SANDBOX_MOUNT_POLICY_SUFFIX = "cron_ro_sessions_ro"
 
 
 def _normalize_fs_entry(entry: Any) -> dict[str, str] | None:
@@ -159,6 +162,12 @@ def _resolve_workspace_dir() -> Path | None:
             workspace,
         )
         return None
+    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
+
+    # Personal/dev: AS may be root while jiuwenbox stays app/1000 (!11058).
+    # Enterprise also injects process policy; chown remains a cheap no-op when
+    # already aligned or when not running as root.
+    ensure_sandbox_writable(workspace)
     return workspace
 
 
@@ -843,6 +852,9 @@ def build_filesystem_policy(
                 exc,
             )
             continue
+        from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
+
+        ensure_sandbox_writable(intent_path)
         _mount_rw_dir(intent_path)
 
     if effective_startup_mode == "internal":
@@ -1100,7 +1112,7 @@ def create_sandbox_sysop_card(
 
         isolation_custom_id = _entry_custom_id(isolation_custom_id, project_dir)
         # Do not reattach to a pre-upgrade sandbox using the old mount policy.
-        isolation_custom_id = f"{isolation_custom_id}_cron_ro"
+        isolation_custom_id = f"{isolation_custom_id}_{_SANDBOX_MOUNT_POLICY_SUFFIX}"
         gateway_config = SandboxGatewayConfig(
             isolation=SandboxIsolationConfig(
                 container_scope=ContainerScope.CUSTOM,
