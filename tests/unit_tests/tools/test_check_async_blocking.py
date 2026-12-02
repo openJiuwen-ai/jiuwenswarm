@@ -142,6 +142,98 @@ def test_chain_run_in_executor_passes() -> None:
     assert "NEW " not in result.stdout
 
 
+def test_awaited_open_passes() -> None:
+    """An awaited custom open() is a coroutine, not sync IO."""
+    result = _run("--no-baseline", str(FIXTURES / "await_open_sample.py"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "NEW " not in result.stdout
+
+
+def test_non_executor_submit_scans_lambda() -> None:
+    """Only executor/pool .submit exempts the lambda body."""
+    result = _run("--no-baseline", str(FIXTURES / "submit_lambda_sample.py"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    new_lines = [line for line in result.stdout.splitlines() if line.startswith("NEW ")]
+    assert any("coalescer_submit" in line for line in new_lines), result.stdout
+    assert all("executor_submit" not in line for line in new_lines), result.stdout
+
+
+def test_classify_known_open_receivers() -> None:
+    """os/tarfile opens keep their module name; zipfile is in-memory."""
+    module = _load_gate_module()
+    assert module._classify("os.open") == "os.open"
+    assert module._classify("tarfile.open") == "tarfile.open"
+    assert module._classify("zipfile.ZipFile.open") is None
+    assert module._classify("pkg.path.open") == "Path.open"
+
+
+def test_submit_offload_requires_executor_receiver() -> None:
+    """A generic .submit is not trusted as a thread-pool offload."""
+    module = _load_gate_module()
+    assert module._is_offload("executor.submit") is True
+    assert module._is_offload("self._thread_pool.submit") is True
+    assert module._is_offload("coalescer.submit") is False
+    assert module._is_offload("delta_coalescer.submit") is False
+
+
+def test_write_baseline_preserves_unscanned_entries(tmp_path: Path) -> None:
+    """A partial --write-baseline keeps entries for files not scanned."""
+    module = _load_gate_module()
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "file": "keep.py",
+                        "function": "kept",
+                        "call": "open",
+                        "count": 1,
+                        "reason": "keep me",
+                    },
+                    {
+                        "file": "scan.py",
+                        "function": "stale",
+                        "call": "open",
+                        "count": 1,
+                        "reason": "drop me",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    violations = [module.Violation("scan.py", 1, "current", "Path.read_text", "x")]
+    module._write_baseline(violations, baseline, {"scan.py"})
+    entries = json.loads(baseline.read_text(encoding="utf-8"))["entries"]
+    keys = {(entry["file"], entry["function"], entry["call"]) for entry in entries}
+    assert ("keep.py", "kept", "open") in keys
+    assert ("scan.py", "current", "Path.read_text") in keys
+    assert ("scan.py", "stale", "open") not in keys
+
+
+def test_repository_gate_passes() -> None:
+    """The checked-in hot paths match the baseline; runs in the pytest job."""
+    probe = subprocess.run(
+        [sys.executable, "-m", "ruff", "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("ruff is not installed")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "new=0" in result.stdout
+
+
 def test_baseline_allows_existing_and_blocks_new(tmp_path: Path) -> None:
     """The baseline allows its recorded count and blocks an extra call."""
     baseline = tmp_path / "baseline.json"

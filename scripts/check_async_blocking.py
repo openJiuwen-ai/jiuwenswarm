@@ -220,26 +220,33 @@ def _classify(target: str | None) -> str | None:
         return None
     if target in {"open", "builtins.open", "io.open"}:
         return "open"
-    if target.startswith(("gzip.", "requests.")):
-        return target
-    if target == "time.sleep":
-        return target
-    if (
-        target.startswith("subprocess.")
-        and target.rsplit(".", 1)[-1] in SUBPROCESS_BLOCKING
-    ):
-        return target
     attr = target.rsplit(".", 1)[-1]
+    if target in {"os.open", "time.sleep"} or target.startswith(("gzip.", "requests.")):
+        return target
+    if target.startswith("subprocess.") and attr in SUBPROCESS_BLOCKING:
+        return target
+    if attr == "open" and target.startswith(("tarfile.", "zipfile.")):
+        # zipfile member access is in-memory; it does not touch the filesystem.
+        return None if target.startswith("zipfile.") else target
     return f"Path.{attr}" if attr in PATH_METHODS else None
 
 
+def _is_executor_submit(target: str | None) -> bool:
+    """True when a .submit receiver looks like a thread/process pool."""
+    if not target or not target.endswith(".submit"):
+        return False
+    receiver = target[: -len(".submit")]
+    leaf = receiver.rsplit(".", 1)[-1].lower()
+    return any(hint in leaf for hint in ("executor", "pool"))
+
+
 def _is_offload(target: str | None) -> bool:
-    """True for thread-pool helpers that move the callable off the loop."""
+    """True for helpers that move the callable off the event loop."""
     if not target:
         return False
-    return target == "asyncio.to_thread" or target.endswith(
-        (".run_in_executor", ".submit")
-    )
+    if target == "asyncio.to_thread" or target.endswith(".run_in_executor"):
+        return True
+    return _is_executor_submit(target)
 
 
 def _exemption_reason(line: str) -> tuple[bool, str]:
@@ -256,7 +263,7 @@ def _exemption_reason(line: str) -> tuple[bool, str]:
     return True, rest
 
 
-class _Checker(ast.NodeVisitor):
+class _Checker(ast.NodeVisitor):  # pylint: disable=too-many-instance-attributes
     """Collect blocking calls that are directly reachable from async def."""
 
     def __init__(self, file: str, source: str, aliases: dict[str, str]) -> None:
@@ -266,6 +273,7 @@ class _Checker(ast.NodeVisitor):
         self.aliases = aliases
         self.async_depth = 0
         self.offload_depth = 0
+        self.await_call = False
         self.func_stack: list[str] = []
         self.violations: list[Violation] = []
 
@@ -280,6 +288,8 @@ class _Checker(ast.NodeVisitor):
             self._visit_async_function(node)
         elif isinstance(node, ast.FunctionDef):
             self._visit_function(node)
+        elif isinstance(node, ast.Await):
+            self._visit_await(node)
         elif isinstance(node, ast.Call):
             self._visit_call(node)
         else:
@@ -302,13 +312,25 @@ class _Checker(ast.NodeVisitor):
         self.async_depth = saved
         self.func_stack.pop()
 
+    def _visit_await(self, node: ast.Await) -> None:
+        """An awaited call returns a coroutine, so it is not sync blocking IO."""
+        value = node.value
+        if isinstance(value, ast.Call):
+            self.await_call = True
+            self.visit(value)
+            self.await_call = False
+        else:
+            self.visit(value)
+
     def _visit_call(self, node: ast.Call) -> None:
         """Record a blocking call in async context unless it is offloaded."""
+        awaited = self.await_call
+        self.await_call = False
         target = _call_target(node.func, self.aliases)
         if _is_offload(target):
             self._visit_offload_args(node, target)
             return
-        if self.async_depth and not self.offload_depth:
+        if not awaited and self.async_depth and not self.offload_depth:
             call = _classify(target)
             if call:
                 start = node.lineno - 1
@@ -483,13 +505,36 @@ def _load_baseline(
     return counts, reasons
 
 
-def _write_baseline(violations: list[Violation], path: Path) -> None:
-    """Write current non-exempt violations, preserving existing reasons."""
+def _load_baseline_entries(path: Path) -> list[dict[str, object]]:
+    """Load raw baseline entries, tolerating a missing or invalid file."""
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data.get("entries", []) if isinstance(data, dict) else []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def _write_baseline(
+    violations: list[Violation],
+    path: Path,
+    scanned_files: set[str] | None = None,
+) -> None:
+    """Write current non-exempt violations, preserving existing reasons.
+
+    When only a subset of files was scanned, entries for files outside that
+    subset are preserved so a partial refresh cannot shrink the baseline.
+    """
     _, existing_reasons = _load_baseline(path)
     grouped: dict[tuple[str, str, str], int] = defaultdict(int)
     for item in violations:
         grouped[item.key] += 1
     entries: list[dict[str, object]] = []
+    if scanned_files is not None:
+        entries.extend(
+            entry
+            for entry in _load_baseline_entries(path)
+            if str(entry.get("file", "")) not in scanned_files
+        )
     for key, count in sorted(grouped.items()):
         file, function, call = key
         reason = existing_reasons.get(key)
@@ -507,6 +552,13 @@ def _write_baseline(violations: list[Violation], path: Path) -> None:
                 "reason": reason,
             }
         )
+    entries.sort(
+        key=lambda entry: (
+            str(entry.get("file", "")),
+            str(entry.get("function", "")),
+            str(entry.get("call", "")),
+        )
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2)
@@ -614,7 +666,7 @@ def main() -> int:
     parser.add_argument(
         "--write-baseline",
         action="store_true",
-        help="write current violations as baseline",
+        help="write violations as baseline, preserving entries for unscanned files",
     )
     parser.add_argument("--no-ruff", action="store_true", help="skip the ruff pass")
     parser.add_argument(
@@ -627,6 +679,7 @@ def main() -> int:
 
     try:
         violations = _collect_violations(paths, args.no_ruff)
+        scanned_files = {_rel(file) for file in _collect_files(paths)}
     except GateError as exc:
         logger.error("%s", exc)
         return 2
@@ -644,6 +697,7 @@ def main() -> int:
                 if (item.file, item.line) not in local_exemptions
             ],
             args.baseline,
+            scanned_files,
         )
         return 0
 
