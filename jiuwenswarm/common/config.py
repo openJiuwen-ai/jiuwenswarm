@@ -34,7 +34,6 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     set_affinity_enabled,
 )
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
-from jiuwenswarm.common.permission_mode import permission_profile
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
 from jiuwenswarm.common.utils import (
@@ -736,7 +735,8 @@ def get_evolution_review_feedback_min_confidence(config: dict[str, Any] | None) 
 
 def get_evolution_auto_save_enabled(config: dict[str, Any] | None = None) -> bool:
     """Return the evolution auto-save policy implied by the permission profile."""
-    return isinstance(config, dict) and permission_profile(config.get("permissions")) == "full_access"
+    permissions = config.get("permissions") if isinstance(config, dict) else None
+    return isinstance(permissions, dict) and permissions.get("enabled") is False
 
 
 def _ensure_evolution_config(data: dict[str, Any]) -> dict[str, Any]:
