@@ -1169,9 +1169,13 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
 
 def _include_swarm_gateway_extensions(config: Any) -> bool:
     extensions = config.get("extensions") if isinstance(config, dict) else None
-    if not isinstance(extensions, dict) or extensions.get("extension_dirs") != _STOCK_GATEWAY_EXTENSION_DIRS:
+    extension_dirs = extensions.get("extension_dirs") if isinstance(extensions, dict) else None
+    if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+        extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+    elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+        extensions["extension_dirs"] = f"{extension_dirs};jiuwenswarm/extensions"
+    else:
         return False
-    extensions["extension_dirs"] = f"{_STOCK_GATEWAY_EXTENSION_DIRS};jiuwenswarm/extensions"
     return True
 
 

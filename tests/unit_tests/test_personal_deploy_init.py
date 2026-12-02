@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from jiuwenswarm.common import utils
@@ -199,6 +200,26 @@ def test_ensure_gateway_config_creates_missing_file(
     )
     assert generated["gateway"]["agent_client"]["type"] == "websocket"
     assert generated["extensions"]["extension_dirs"] == f"{stock_dirs};jiuwenswarm/extensions"
+
+
+@pytest.mark.parametrize("legacy_dirs", [
+    "${EXTENSION_DIRS:-}",
+    "${EXTENSION_DIRS:-jiuwenswarm/extensions}",
+])
+def test_ensure_gateway_config_migrates_legacy_extension_dirs(
+    tmp_path: Path, monkeypatch, legacy_dirs,
+) -> None:
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {"extensions": {"extension_dirs": "${EXTENSION_DIRS:-agent_gateway/extensions}"}})
+    workspace = tmp_path / "workspace"
+    _write_yaml(workspace / "config" / "config.yaml", {"extensions": {"extension_dirs": legacy_dirs}})
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+
+    assert utils.ensure_gateway_config(workspace) is True
+    generated = yaml.safe_load(
+        (workspace / "infra" / "config" / "config.yaml").read_text(encoding="utf-8")
+    )
+    assert generated["extensions"]["extension_dirs"] == "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
 
 
 def test_ensure_gateway_config_merges_existing_file(
