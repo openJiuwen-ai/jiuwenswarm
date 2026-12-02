@@ -20,6 +20,7 @@ files:
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/channels/web/frontend/src/types/index.ts
   - tests/unit_tests/agentserver/test_worker_failure_history.py
+  - tests/unit_tests/server/jiuwenmate/test_session_scheduler.py
   - tests/unit_tests/agentserver/test_supervisor_forwarding.py
   - jiuwenswarm/channels/web/frontend/tests/historyRestorePagination.test.mjs
 designs: []
@@ -106,3 +107,17 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 
 
 本轮证据位于 `D:\work_space\issue6794-ut-20261202\evidence`：原附件、原 head 的 `*-before.xml`、CI 合并候选反例 `ci-merge-before.xml`、新依赖同步日志、扩大回归及四组进程结果。两次本地差异检查均执行；相对新目标的 PR 差异没有空白问题，暂存合并相对旧 head 的检查指出上游已有 `app-market-implementation.md` 文件末尾空行，未将其作为本 PR 的无关修改。新提交的远端全量 CI 仍须按实际 head 另行确认。
+
+### 2026-12-02 第二轮 UT：调度测试隔离与索引收口
+
+附件 `c63aa412-6702-40c8-a880-5da2f7fa07f7.zip` 的 `j_j2LIPas4` 对 PR head `28a8792096` 与目标 `5e9ec13d1a` 的合并候选执行后，14584 passed、49 skipped，唯一失败变为 `test_dispatch_is_reported_running_before_start_execution_returns[True]`。上一轮分层用例已通过。本次超时发生在 `scheduler.drain()` 等待执行驱动准备钉钉工具的 `asyncio.to_thread(service.is_available, scope)`，调度器单测的 Host 意外发现了宿主真实的钉钉 provider。
+
+修订仅在共用测试辅助类 Host 中，通过已有构造参数默认注入无绑定的 `DingTalkCliRuntimeService()`；显式传入测试运行时仍可覆盖该默认值。原调度状态断言、并发交错步骤与 2 秒 drain 上限保留，生产代码与钉钉默认装配不变。共享 Host 的其他调用方也纳入回归，钉钉工具、本地 provider 和生产装配通过各自既有用例验证。
+
+受控反例让自动发现的钉钉 provider 在可用性检查中延迟 3 秒：两分支修订前均在相同调用链触发原 2 秒 TimeoutError；修订后两种参数场景均通过，自动发现和可用性检查调用均为零。该实验验证测试依赖泄漏及修复，不将 3 秒延迟当作 CI 实际环境耗时的测量。原附件无法区分 CI 当时的线程池排队与 provider 内部延迟。
+
+最终六个相关文件回归为 develop 433 passed、3 skipped，release 430 passed、3 skipped；共享 Host 的调用方分别为 103、102 passed，合计 536、532 passed，无失败或错误。初次两分支同时扩大扫测各有一项 Windows 失败：develop 的钉钉缓存并发用例报路径越界，release 的真实 Worker 用例在 10 秒启动等待中超时。两个用例在候选和原提交上独立重跑均通过，随后按分支依次完成相关文件的整组重跑。保留初次失败、基线对照及最终结果，不将单例通过解释为已彻底消除这两项平台不稳定性。
+
+本轮同时核实 release 检视项 `CR-11357-R3-01`：合并保留了旧索引中指向不存在的 `B_20261126_1055_file-size-unit-rounding.md` 条目。使用文档生成器后，相对各自已合入目标仅保留本工单条目与必要模块导航，移除 release 误恢复的无关条目；新增相对链接按实际仓库文件核对。既有上游索引问题不在本次清理范围。
+
+证据位于 `D:\work_space\issue6794-ut-followup-20261202\evidence`，包括原日志、受控修前/修后 JUnit、相关回归与共享测试辅助类调用方回归。生产功能补丁保持上一轮内容；前端构建与真实 Worker 的既有证据仍限定为上一轮已验证版本，不将本次测试修订描述为新的完整产品验收。远端全量 UT 以新 head 的流水线结果为准。
