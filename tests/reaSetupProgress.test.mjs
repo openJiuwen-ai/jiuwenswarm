@@ -28,6 +28,7 @@ import {
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
   shouldShowReaCapabilityGuide,
+  shouldShowContinueInstallCompletionHint,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
@@ -510,6 +511,74 @@ test('uses verifying while a completed component awaits live MCP validation', ()
     aggregateCapabilityVisualState(['available', 'verifying']),
     'verifying',
   );
+});
+
+test('shows the continue-install completion hint only when all card work is terminal', () => {
+  const card = (visualState, memberStates = []) => ({
+    visualState,
+    members: memberStates.map((state) => ({ visualState: state })),
+  });
+
+  assert.equal(
+    shouldShowContinueInstallCompletionHint([
+      card('needsAction'),
+      card('unsupported'),
+    ]),
+    true,
+  );
+  assert.equal(
+    shouldShowContinueInstallCompletionHint([
+      card('available'),
+      card('needsAction'),
+      card('unsupported'),
+    ]),
+    true,
+  );
+  assert.equal(shouldShowContinueInstallCompletionHint([]), false);
+  assert.equal(shouldShowContinueInstallCompletionHint([card('available')]), true);
+  assert.equal(
+    shouldShowContinueInstallCompletionHint([
+      card('partial', ['available', 'unsupported']),
+      card('needsAction'),
+    ]),
+    true,
+  );
+  assert.equal(
+    shouldShowContinueInstallCompletionHint([
+      card('partial', ['available', 'needsAction']),
+    ]),
+    true,
+  );
+  assert.equal(
+    shouldShowContinueInstallCompletionHint([card('partial')]),
+    false,
+  );
+  for (const state of [
+    'installing',
+    'verifying',
+    'detected',
+    'notInstalled',
+    'downloaded',
+    'partial',
+    'failed',
+  ]) {
+    assert.equal(
+      shouldShowContinueInstallCompletionHint([
+        card('available'),
+        card(state),
+        card('needsAction'),
+      ]),
+      false,
+      state,
+    );
+    assert.equal(
+      shouldShowContinueInstallCompletionHint([
+        card('partial', ['available', state]),
+      ]),
+      false,
+      `partial:${state}`,
+    );
+  }
 });
 
 test('component installation state follows only that component steps', () => {
