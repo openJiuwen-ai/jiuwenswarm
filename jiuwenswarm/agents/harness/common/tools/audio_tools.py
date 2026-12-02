@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -289,7 +290,8 @@ async def audio_metadata(audio_path_or_url: str) -> str:
             "signature_version": "1",
         }
 
-        r = requests.post(
+        r = await asyncio.to_thread(
+            requests.post,
             ACR_BASE_URL,
             files=files_payload,
             data=form_data,

@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 _SANDBOX_MARKER = "home/user"
 
+# Remote image downloads happen inside async tools, so they must be bounded and
+# run off the event loop; without a timeout a stalled peer blocks every session.
+_IMAGE_DOWNLOAD_TIMEOUT_SECONDS = 60.0
+
 
 def __getattr__(name):
     # The exported tool cards are ordinary SDK tools. Their registration does
@@ -195,7 +199,13 @@ async def _invoke_gemini_vision(src: str, q: str) -> str:
             data = None
             for attempt in range(4):
                 try:
-                    r = requests.get(src, headers={"User-Agent": ua}, verify=get_requests_verify())
+                    r = await asyncio.to_thread(
+                        requests.get,
+                        src,
+                        headers={"User-Agent": ua},
+                        verify=get_requests_verify(),
+                        timeout=_IMAGE_DOWNLOAD_TIMEOUT_SECONDS,
+                    )
                     r.raise_for_status()
                     data = r.content
                     break
@@ -431,7 +441,12 @@ async def _invoke_model_image_generation(prompt: str, size: str = "1024x1024", q
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
             )
-            response = requests.get(image_url, headers={"User-Agent": ua})
+            response = await asyncio.to_thread(
+                requests.get,
+                image_url,
+                headers={"User-Agent": ua},
+                timeout=_IMAGE_DOWNLOAD_TIMEOUT_SECONDS,
+            )
             response.raise_for_status()
 
             with open(output_path, "wb") as f:

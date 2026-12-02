@@ -327,7 +327,8 @@ class ProcessSupervisor:
                 taskkill = os.path.join(
                     os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"
                 )
-                subprocess.run(
+                await asyncio.to_thread(
+                    subprocess.run,
                     [taskkill, "/F", "/T", "/PID", str(pid)],
                     capture_output=True,
                 )
