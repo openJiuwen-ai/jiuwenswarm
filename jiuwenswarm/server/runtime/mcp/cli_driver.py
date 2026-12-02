@@ -58,14 +58,32 @@ _AUTH_URL_WAIT_S = 8.0
 _AUTH_URL_WAIT_DOMAIN_S = 120.0
 
 
+def _track_auth_proc(proc: Any) -> None:
+    """Remember a login process so Worker exit can stop it."""
+    from jiuwenswarm.common.owned_subprocess import register_owned_killer, register_popen
+
+    pid = getattr(proc, "pid", None)
+    if isinstance(proc, subprocess.Popen):
+        register_popen(proc, process_group=False, label="mcp-cli-auth")
+        return
+    if isinstance(pid, int) and not isinstance(pid, bool) and callable(getattr(proc, "kill", None)):
+        register_owned_killer(pid, proc.kill, label="mcp-cli-auth")
+
+
 def _cleanup_stale_auth_proc(name: str) -> None:
     """Kill a prior pending auth process for *name* (idempotent)."""
     old = _PENDING_AUTH_PROCS.pop(name, None)
-    if old is not None:
-        try:
-            old.kill()
-        except Exception:  # noqa: BLE001
-            pass
+    if old is None:
+        return
+    from jiuwenswarm.common.owned_subprocess import stop_owned_process
+
+    pid = getattr(old, "pid", None)
+    if isinstance(pid, int) and not isinstance(pid, bool) and stop_owned_process(pid):
+        return
+    try:
+        old.kill()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def cancel_pending_auth_proc(name: str) -> None:
@@ -742,6 +760,7 @@ class CliDriver:
             proc, out = self._proc_runner(cmd)
             _cleanup_stale_auth_proc(self.name)
             _PENDING_AUTH_PROCS[self.name] = proc
+            _track_auth_proc(proc)
             url = _extract_url(out, domain) if domain else None
             return AuthStepResult(
                 name=self.name, step_index=index, command=cmd,
@@ -771,6 +790,7 @@ class CliDriver:
             )
         _cleanup_stale_auth_proc(self.name)
         _PENDING_AUTH_PROCS[self.name] = proc
+        _track_auth_proc(proc)
         chunks: list[str] = []
 
         def _drain() -> None:
@@ -839,6 +859,7 @@ class CliDriver:
         proc = cli_sandbox.DetachedAuthProcess(pid, log_path)
         _cleanup_stale_auth_proc(self.name)
         _PENDING_AUTH_PROCS[self.name] = proc
+        _track_auth_proc(proc)
         url: str | None = None
         out = ""
         exited = False
@@ -864,7 +885,10 @@ class CliDriver:
             # login is already gone and the log only holds "command not found".
             # Report the same binary_not_found the host Popen path gets from
             # ENOENT, otherwise the frontend shows an OAuth step with no URL.
-            _PENDING_AUTH_PROCS.pop(self.name, None)
+            popped = _PENDING_AUTH_PROCS.pop(self.name, None)
+            from jiuwenswarm.common.owned_subprocess import forget_owned_process
+
+            forget_owned_process(getattr(popped, "pid", 0))
             return AuthStepResult(
                 name=self.name, step_index=index, command=cmd,
                 succeeded=False, needs_user_action=False,
@@ -887,6 +911,9 @@ class CliDriver:
         if rc is None:
             return False
         _PENDING_AUTH_PROCS.pop(self.name, None)
+        from jiuwenswarm.common.owned_subprocess import forget_owned_process
+
+        forget_owned_process(getattr(proc, "pid", 0))
         return True
 
     def auth_steps_count(self) -> int:

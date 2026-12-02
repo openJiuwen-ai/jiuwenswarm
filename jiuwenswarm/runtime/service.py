@@ -227,6 +227,34 @@ async def _acquire_process_runtime_dependencies() -> None:
         _PROCESS_RUNTIME_DEPENDENCY_USERS += 1
 
 
+_RUNNER_STOP_TIMEOUT_SECONDS = 5.0
+_RUNNER_STOP_REAP_TIMEOUT_SECONDS = 2.0
+
+
+async def _stop_runner_for_exit(stop: Any) -> Any:
+    """Stop the shared Runner without waiting out a stuck MCP process.
+
+    User-initiated connector disconnect does not use this deadline. After the
+    first wait, registered stdio processes are reaped so ``wait()`` can return
+    and release its thread slot.
+    """
+    task = asyncio.create_task(stop())
+    done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_TIMEOUT_SECONDS)
+    if task not in done:
+        await asyncio.to_thread(_reap_owned_subprocesses_for_exit)
+        done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_REAP_TIMEOUT_SECONDS)
+    if task not in done:
+        task.cancel()
+        return False
+    return task.result()
+
+
+def _reap_owned_subprocesses_for_exit() -> None:
+    from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+    stop_owned_subprocesses()
+
+
 async def _release_process_runtime_dependencies() -> None:
     """Release shared dependencies after the final Runtime owner closes."""
     global _PROCESS_RUNTIME_DEPENDENCY_USERS
@@ -242,7 +270,7 @@ async def _release_process_runtime_dependencies() -> None:
         from openjiuwen.core.runner import Runner
 
         try:
-            runner_stopped = await Runner.stop()
+            runner_stopped = await _stop_runner_for_exit(Runner.stop)
             if runner_stopped is False:
                 cleanup_errors.append(RuntimeError("Runner failed to stop"))
         except BaseException as exc:

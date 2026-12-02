@@ -166,7 +166,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # MCP Apps: patch MCPTool.invoke before any request can create MCP
         # tools (openjiuwen binds invoke per instance at construction).
         from jiuwenswarm.server.runtime.mcp.apps import apply_mcp_apps_patch
+        from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
+
         apply_mcp_apps_patch()
+        install_stdio_ownership_tracking()
         self._host = host
         self._port = port
         self._server: Any = None

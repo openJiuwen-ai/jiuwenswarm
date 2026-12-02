@@ -241,6 +241,13 @@ def _run_worker() -> int:
             logging.shutdown()
         # A cancelled to_thread load may still own non-daemon executor threads.
         # SystemExit waits for those threads and can exceed the shared deadline.
+        # Kill registered children first so a stuck wait() is not left behind.
+        try:
+            from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+            stop_owned_subprocesses()
+        except Exception:  # noqa: BLE001 - exit must not wait on cleanup failures
+            logging.getLogger(__name__).warning("owned subprocess reap failed before force exit", exc_info=True)
         exit_process(1)
     except Exception as exc:
         write_worker_failure(exc)
