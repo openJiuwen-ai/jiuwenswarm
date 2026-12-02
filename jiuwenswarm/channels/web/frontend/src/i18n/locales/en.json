@@ -1512,7 +1512,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "Automatic Skill Retrieval",
-        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills."
+        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills. Start a new session after enabling this setting."
       },
       "topic_recommendation_enabled": {
         "title": "Topic recommendations",
@@ -1873,6 +1873,7 @@
         "notePlaceholder": "Describe issues in the selected range (optional). e.g. answer missed the point; tool failure not retried; expected file missing",
         "cancel": "Cancel",
         "start": "Start",
+        "confirmPluginGeneration": "Confirm range and generate SwarmSkill",
         "starting": "Starting…",
         "summary": "{{count}} Agent(s) selected · {{spans}} node(s)",
         "emptyNodes": "The selection has no complete trajectory record to diagnose. Records that are not fully covered (start and end) were left out.",
@@ -4923,6 +4924,7 @@
       "expandReasonRequired": "Please provide a reason",
       "expandMustIncrease": "Target quota must be greater than the current limit",
       "expandPendingExists": "A pending expansion request already exists. Wait for it to finish, or cancel it before submitting again.",
+      "expandPendingExistsWithOrder": "A pending expansion request already exists ({{orderNum}}). Wait for it to finish, or cancel it before submitting again.",
       "expandFailed": "Failed to submit expansion request",
       "expandSubmittedTitle": "Request submitted",
       "expandSubmittedBody": "Your expansion request was submitted. The new quota takes effect after approval. Track progress under <approvals>My Requests</approvals>.",
@@ -6445,6 +6447,9 @@
       "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
       "versionUnavailable": "This version failed to load and cannot be selected",
       "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
+      "hostVersionTooLow": "This WorkSwarm version is too low for the plugin. Upgrade WorkSwarm or install a compatible plugin version.",
+      "hostVersionTooLowWithVersions": "This WorkSwarm version is too low for the plugin: it needs WorkSwarm {{required}}, but this is {{current}}. Upgrade WorkSwarm and try again.",
+      "hostVersionUnknown": "The current WorkSwarm version could not be determined, so plugin compatibility cannot be verified.",
       "publish": "Publish",
       "uninstallConfirm": "Choose how to uninstall: \"Uninstall v{{version}}\" removes only the active version and keeps other installed versions (inactive); \"Uninstall all\" deletes every version of \"{{name}}\" from the workspace and cannot be undone.",
       "uninstallSingleConfirm": "Uninstall \"{{name}}\"? v{{version}} is the only version in the workspace, so uninstalling deletes all of its files and cannot be undone.",
@@ -7434,10 +7439,12 @@
       },
       "approval": {
         "title": "The employee requests permission for these tool calls",
+        "waiting": "Waiting for approval",
         "expires": "Approve before {{time}}. The request is denied after it expires.",
         "truncated": "Arguments are truncated. Approval still applies only to this complete call.",
-        "approveOne": "Allow this call once",
-        "rejectAll": "Reject all calls",
+        "approveOne": "Allow this operation once",
+        "rejectAll": "Reject the operations above",
+        "approveHint": "Only the selected operation will be allowed. The other operations will be rejected.",
         "status": {
           "approved": "Approved; resuming",
           "rejected": "Rejected",

@@ -291,7 +291,7 @@ class TrafficRuntime:
 
 def configure(mode: str) -> None:
     """Inject traffic faults while retaining the production Worker entrypoint."""
-    async def load_runtime(host, port, signals, dispatcher, loaded):
+    async def load_runtime(host, port, signals, dispatcher, loaded, trace_state=None):
         runtime = TrafficRuntime(mode)
         await dispatcher.bind_runtime(runtime)
         loaded["runtime"] = runtime

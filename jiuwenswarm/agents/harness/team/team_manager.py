@@ -45,6 +45,7 @@ from agent_gateway.common.model_selection import ModelSelection as SwarmModelSel
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
+from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
 
 configure_agent_teams_home()
 
@@ -393,6 +394,7 @@ class _ActiveTeamRound:
     release_admission: Callable[[], Awaitable[None]] | None = None
     defer_terminal_release: bool = False
     terminal_armed: bool = False
+    mcp_turn: TeamMcpTurn | None = field(default=None, repr=False)
     # 本回合见证过 swarmflow 终态事件（workflow.updated 转入 completed/failed/
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
     # 的终态 run」；标记随回合对象生灭，不跨回合。
@@ -1286,6 +1288,7 @@ class TeamManager:
             request_id=request_id,
             generation=generation or self._session_generations.get(session_id, 0),
             release_admission=release_admission,
+            mcp_turn=current_team_mcp_turn(),
             defer_terminal_release=defer_terminal_release,
             terminal_armed=terminal_armed,
         )
@@ -1295,6 +1298,16 @@ class TeamManager:
                 self._active_rounds[session_id].generation,
                 True,
             )
+
+    def round_mcp_turn(
+        self, session_id: str, generation: int | None, tenant: str | None,
+    ) -> TeamMcpTurn | None:
+        """Look up the admitted owner for an already-running member or leader."""
+        current = self._active_rounds.get(session_id)
+        if current is None or (generation is not None and current.generation != generation):
+            return None
+        turn = current.mcp_turn
+        return turn if turn is not None and turn.tenant == tenant else None
 
     async def finish_round(self, session_id: str) -> None:
         """Finish the current round on a runtime terminal event."""

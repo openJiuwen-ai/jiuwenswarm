@@ -7,7 +7,7 @@ import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DefinitionFilePreview, findDefaultDefinitionFile } from '../AgentManagementPanel/DefinitionFilePreview';
 import type { AgentFileContent, DefinitionFileEntry, RequestStatus } from '../../features/agentManagement';
-import { EXTENSION_PACKAGE_BUSY, systemPluginApi } from '../../services/extensionsV2Api';
+import { systemPluginApi } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
@@ -17,6 +17,7 @@ import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react'
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { SystemPluginSwitch } from './SystemPluginSwitch';
 import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
+import { systemPluginFailureText } from './systemPluginErrors';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import './ConnectorMarket.css';
 
@@ -292,9 +293,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     }));
 
   const failureText = (failure: { error?: string; code?: string }) =>
-    failure.code === EXTENSION_PACKAGE_BUSY
-      ? t('connectorMarket.systemPlugin.busyMessage')
-      : failure.error ?? t('connectorMarket.common.loadFailed');
+    systemPluginFailureText(failure.code, failure.error, t);
 
   async function runAction(
     action: () => Promise<{ ok: boolean; error?: string; code?: string }>,
@@ -431,7 +430,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       content: t('connectorMarket.systemPlugin.versionLoadFailed', {
         version,
         previous,
-        error: result.error || t('connectorMarket.common.loadFailed'),
+        error: failureText(result),
       }),
       variant: 'error',
       duration: 6,

@@ -1129,11 +1129,11 @@ _COMPAT_EXPORTS = {
     ),
     "_build_agent_detail": ("jiuwenswarm.server.wire_truncate", "_build_agent_detail"),
     "_reset_active_browser_runtimes_if_available": (
-        "jiuwenswarm.server.management.agents",
+        "jiuwenswarm.server.handlers.ops",
         "_reset_active_browser_runtimes_if_available",
     ),
     "_reset_requested_browser_runtime_if_available": (
-        "jiuwenswarm.server.management.agents",
+        "jiuwenswarm.server.handlers.ops",
         "_reset_requested_browser_runtime_if_available",
     ),
     "_AGENT_CREATION_SYSTEM_PROMPT": (

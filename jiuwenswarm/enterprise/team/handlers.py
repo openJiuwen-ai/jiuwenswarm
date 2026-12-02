@@ -16,7 +16,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from jiuwenswarm.common.request_identity import web_routing_identity
+from jiuwenswarm.common.request_identity import (
+    normalize_routing_identity,
+    web_routing_identity,
+)
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.context import RequestContext
@@ -63,13 +66,75 @@ def _params(ctx: RequestContext) -> dict[str, Any]:
 
 
 def request_identity(request: AgentRequest) -> OwnerIdentity:
-    """Routing identity of the caller (``user_id`` + ``metadata.routing``)."""
+    """Routing identity of the caller (``user_id`` + ``metadata.routing``).
+
+    ``group_id``/``bot_id`` fall back to the metadata top level and the Web
+    query bag the same way ``user_id`` does, so the org-team quota check is not
+    silently skipped when ``metadata.routing`` is absent but the routing fields
+    are carried at the top level (issue #110).
+    """
     metadata = request.metadata if isinstance(request.metadata, dict) else {}
     identity = web_routing_identity(metadata)
     params = request.params if isinstance(request.params, dict) else {}
-    user_id = str(identity.get("user_id") or params.get("user_id") or metadata.get("user_id") or "").strip()
-    group_id = str(identity.get("group_id") or params.get("group_id") or "").strip()
-    bot_id = str(identity.get("bot_id") or params.get("bot_id") or "").strip()
+    owner = owner_from_metadata(metadata, identity, params)
+    # agent_id resolution (issue #7427, CR-11164-01/02): prefer the display
+    # identity (metadata.agent_identity.agent_id, set by gateway from
+    # X-Agent-Identity-Id header) which carries the user-facing agent_name
+    # that quota ``agent_id in ('agent1')`` expressions match against; fall
+    # back to metadata.routing.agent_id (WEB_ROUTING_ID_FIELDS) for
+    # deployments where the display identity is absent.
+    # The gateway's X-Agent-Id header (→ top-level metadata.agent_id) carries
+    # an MD5-hashed invoke id, NOT the agent_name — top-level metadata.agent_id
+    # and params.agent_id are intentionally not read (untrusted / client-
+    # controlled). Same contract as tenant_identity.extract_agent_id and
+    # bootstrap._reject_session_create_if_quota_blocked.
+    agent_identity = metadata.get("agent_identity") or {}
+    if not isinstance(agent_identity, dict):
+        agent_identity = {}
+    agent_id = str(
+        agent_identity.get("agent_id") or identity.get("agent_id") or ""
+    ).strip()
+    return OwnerIdentity(
+        user_id=owner.user_id,
+        group_id=owner.group_id,
+        bot_id=owner.bot_id,
+        agent_id=agent_id,
+    )
+
+
+def owner_from_metadata(
+    metadata: dict[str, Any],
+    identity: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    *,
+    user_id: str | None = None,
+) -> OwnerIdentity:
+    """Build an ``OwnerIdentity`` from session/request metadata with full fallback.
+
+    Resolution reuses :func:`normalize_routing_identity` so list/empty values are
+    handled with the same contract as ``tenant_identity.extract_triple``: a
+    list-typed field takes its first element and empty strings count as unset,
+    avoiding the ``str(['g1'])`` scope split. Sources are consulted in priority
+    order — ``identity`` (the routing bag), ``params``, the ``metadata`` top
+    level, then ``metadata['query']`` (the Web HTTP entry bag) — so
+    ``group_id``/``bot_id`` are recovered even when ``metadata.routing`` is
+    absent and the routing fields are carried at the top level or in the query
+    bag (issue #110). Used by ``request_identity`` and by session-metadata owner
+    reconstruction in member_limits / team_helpers.
+
+    ``user_id`` is an explicit top-level override used by the session rebuild
+    paths: there the ``metadata`` argument is ``channel_metadata``, but the
+    authoritative owner is the session metadata top-level ``user_id`` written at
+    creation time (issue #110 / CR-11166-01). It takes priority so the owner is
+    resolved on sessions whose ``channel_metadata`` carries no ``user_id``
+    (e.g. TUI-created sessions), matching the dual-level fallback of
+    ``interface_deep`` cron owner lookup.
+    """
+    query = metadata.get("query") if isinstance(metadata.get("query"), dict) else None
+    resolved = normalize_routing_identity(identity, params, metadata, query)
+    user_id = str(user_id or resolved.get("user_id") or "").strip()
+    group_id = str(resolved.get("group_id") or "").strip()
+    bot_id = str(resolved.get("bot_id") or "").strip()
     return OwnerIdentity(user_id=user_id, group_id=group_id, bot_id=bot_id)
 
 

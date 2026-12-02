@@ -92,6 +92,7 @@ import { PersonalContextPanel } from './components/PersonalContext';
 import { Button, LoadingSpinner, ToastStack, toast } from './components/ui';
 import { SettingsPage } from './features/settings/SettingsPage';
 import type { SettingsPageDefinition } from './features/settings/registry/types';
+import { usePluginSettingsCatalogWarmup } from './features/settings/registry/usePluginSettings';
 import type { SettingsRequest } from './features/settings/services/settingsContract';
 import {
   SETTINGS_MODULE_NAVIGATION_EVENT,
@@ -293,6 +294,7 @@ import {
   SingleAgentSurface,
   type ChatSurfaceView,
 } from './features/trajectory/SingleAgentSurface';
+import { usePluginTrajectorySelection } from './features/trajectory/usePluginTrajectorySelection';
 import {
   shouldInsetTrajectoryForFloatingTasks,
   trajectoryComposerClearance,
@@ -1212,6 +1214,11 @@ function AppContent({
   const leaveDiagnosisView = useCallback(() => {
     selectChatSurfaceView('chat');
   }, [selectChatSurfaceView]);
+  const { selection: pluginTrajectorySelection, complete: completePluginTrajectorySelection } = usePluginTrajectorySelection(
+    sessionId,
+    diagnosisEntryAvailable,
+    selectChatSurfaceView,
+  );
   const returnToChatAfterFill = useCallback(() => {
     selectChatSurfaceView('chat');
     setComposerFocusNonce((nonce) => nonce + 1);
@@ -1720,6 +1727,13 @@ function AppContent({
   const applicationPlugins = applicationPluginState.plugins;
   const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins);
   const settingsRequest = useMemo(() => resolveSettingsRequest(request), [request, resolveSettingsRequest]);
+  // Plugin settings menus are loaded once the connection is ready and kept for the whole page, so Settings
+  // shows them at once, on the first visit and after switching back from another page (#7257).
+  const subscribeInstalledPackages = useCallback(
+    (listener: () => void) => webClient.on('extensions.v2.installed', listener),
+    [],
+  );
+  usePluginSettingsCatalogWarmup(settingsRequest, isConnected, subscribeInstalledPackages);
 
   useEffect(() => {
     if (!isConnected || !window.jiuwenDesktop?.isElectron) return;
@@ -6086,6 +6100,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                           onBack={leaveDiagnosisView}
                           onComposerPolicyChange={setDiagnosisComposerPolicy}
                           onComposerFilled={returnToChatAfterFill}
+                          pluginGenerationSelection={pluginTrajectorySelection}
+                          onPluginGenerationSelectionComplete={completePluginTrajectorySelection}
                         />
                       </Suspense>
                     )}

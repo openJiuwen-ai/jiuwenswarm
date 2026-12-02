@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { DocumentId } from './documentIdentity';
-import { documentWithId, type WpsObject } from './wpsDocument';
+import { documentWithId, isDocumentOpen, whenDocument, type WpsObject } from './wpsDocument';
 
 /** Each WPS app's shell folder: the surface it edits, its open documents and the active one, and its pane. */
 const APPS = {
@@ -187,5 +187,46 @@ describe('the WPS shell', () => {
     host.click(locked);
     expect(host.panes).toEqual([]);
     expect(host.alerts).toEqual(['WorkSwarm 无法在这份演示文稿中打开：The document is read-only']);
+  });
+});
+
+describe('a pane whose WPS document closes', () => {
+  it('finds its document gone once it closes, and back once it opens again', () => {
+    const plan = presentation('Plan.pptx');
+    const host = wps('wpp', plan);
+    host.click(plan);
+    const id = new URL(host.panes[0].url).searchParams.get('doc') as DocumentId;
+    const open = host.application.Presentations as { Item: (index: number) => WpsObject; Count: number };
+    expect(isDocumentOpen(host.application, 'presentation', id)).toBe(true);
+
+    host.application.Presentations = collection([]);
+    expect(isDocumentOpen(host.application, 'presentation', id)).toBe(false);
+    expect(() => presentationWithId(host.application, id)).toThrow(/已经关闭/);
+
+    host.application.Presentations = open;
+    expect(isDocumentOpen(host.application, 'presentation', id)).toBe(true);
+  });
+
+  it('acts once on the first check that finds the document closed, past checks that fail', () => {
+    vi.useFakeTimers();
+    try {
+      const checks = [true, 'busy', false, false];
+      let closed = 0;
+      whenDocument(false, () => {
+        const next = checks.shift();
+        if (next === 'busy') throw new Error('WPS is busy');
+        return next as boolean;
+      }, () => { closed += 1; }, 2_000);
+
+      vi.advanceTimersByTime(4_000);
+      expect(closed).toBe(0);
+      vi.advanceTimersByTime(2_000);
+      expect(closed).toBe(1);
+      vi.advanceTimersByTime(10_000);
+      expect(closed).toBe(1);
+      expect(checks).toEqual([false]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

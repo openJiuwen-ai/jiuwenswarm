@@ -789,3 +789,72 @@ async def test_stopped_supervisor_cannot_forward_after_revision_read(sessions, m
         pending.cancel()
         loop.cancel()
         await asyncio.gather(pending, loop, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_and_durable_failure_survive_default_pool_saturation(sessions, monkeypatch):
+    loop = asyncio.get_running_loop()
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blocked-default-history")
+    loop.set_default_executor(pool)
+    entered, release = threading.Event(), threading.Event()
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+
+    def block():
+        entered.set()
+        assert release.wait(10), "test did not release the default executor"
+
+    async def send(frame):
+        await supervisor._fail_pending("runtime worker closed")
+
+    monkeypatch.setattr(supervisor, "_published_ipc", lambda worker_id: SimpleNamespace(send=send))
+    blocker = loop.run_in_executor(None, block)
+    gateway = Gateway()
+    try:
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.005)
+        await asyncio.wait_for(supervisor.dispatch_parsed_request(gateway, request(), asyncio.Lock()), 2)
+        assert not blocker.done()
+        assert history.load_history_records("failed-session")[-1]["id"] == "turn:worker-error"
+        assert metadata.get_session_metadata("failed-session", cache_bust=True)["last_turn_error"]
+        assert parse_agent_server_wire_unary(gateway.frames[-1]).payload["code"] == "WORKER_CLOSED"
+    finally:
+        release.set()
+        await blocker
+        writes = [task for pending in supervisor._failure_history.values() for task in pending]
+        if writes:
+            await asyncio.gather(*writes)
+
+
+@pytest.mark.asyncio
+async def test_slow_failure_writes_do_not_block_revision_reads(sessions, monkeypatch):
+    release = threading.Event()
+    entered = []
+    original = history.persist_worker_failure
+
+    def blocked(**kwargs):
+        entered.append(kwargs["request_id"])
+        assert release.wait(5), "test did not release the failure writers"
+        return original(**kwargs)
+
+    monkeypatch.setattr(history, "persist_worker_failure", blocked)
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    emissions = [asyncio.create_task(supervisor._emit_error(
+        Gateway(), request(request_id=f"write-{i}"), asyncio.Lock(), "runtime worker closed",
+    )) for i in range(4)]
+    try:
+        async with asyncio.timeout(2):
+            while len(entered) < 4:
+                await asyncio.sleep(0.005)
+        emissions[0].cancel()
+        await asyncio.gather(emissions[0], return_exceptions=True)
+        assert await asyncio.wait_for(supervisor._capture_failure_history_revision(request()), 1) == 0
+        assert all(not task.done() for task in emissions[1:])
+    finally:
+        release.set()
+        await asyncio.gather(*emissions, return_exceptions=True)
+        writes = [task for pending in supervisor._failure_history.values() for task in pending]
+        if writes:
+            await asyncio.gather(*writes)
+    assert {row["request_id"] for row in history.load_history_records("failed-session")
+            if row.get("supervisor_failure_record")} == {f"write-{i}" for i in range(4)}

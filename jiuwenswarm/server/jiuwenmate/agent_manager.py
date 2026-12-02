@@ -83,6 +83,7 @@ from jiuwenswarm.server.jiuwenmate.recovery_service import (
 from jiuwenswarm.server.jiuwenmate.scheduled_requests import DEFAULT_SCHEDULE_INTERVAL, ScheduleService
 from jiuwenswarm.common.paths import get_jiuwenmate_dir
 from jiuwenswarm.server.jiuwenmate.service import PersistentAgentService
+from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningEvent
 from jiuwenswarm.server.jiuwenmate.session_scheduler import SchedulerLimits, SessionScheduler
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,8 @@ class RequestView:
     replies: tuple[str, ...]
     reason: str | None
     draft: ReplyDraft | None = None
+    reasoning: tuple[dict[str, Any], ...] = ()
+    tools: tuple[dict[str, Any], ...] = ()
     conversation_key: str | None = None
     control: RequestControl | None = None
     deliveries: tuple[dict[str, object], ...] = ()
@@ -175,6 +178,8 @@ class RequestView:
             "approval": None if self.approval is None else dict(self.approval),
             "reason": self.reason,
             "draft": None if self.draft is None else self.draft.to_dict(),
+            "reasoning": [dict(segment) for segment in self.reasoning],
+            "tools": [dict(tool) for tool in self.tools],
             "control": None if self.control is None else self.control.to_dict(),
             "deliveries": [
                 {
@@ -240,6 +245,7 @@ class AgentManager:
         self._schedules_enabled = schedules_enabled
         self._clock = clock
         self._external_event_observer = on_event
+        self._private_reasoning_observer: Callable[[PrivateReasoningEvent], None] | None = None
         self._delivery_service = delivery_service
         self._swarmchat = None
         self._thinking_notice_sender = thinking_notice_sender
@@ -291,6 +297,7 @@ class AgentManager:
             permission_approvals=self._permission_approvals,
             group_sharing=self.group_sharing,
             swarmchat_service=service,
+            private_reasoning_observer=self._observe_private_reasoning,
         )
         self._permission_cleanup_fingerprint = driver.permission_cleanup_fingerprint
         self._scheduler = SessionScheduler(
@@ -934,6 +941,14 @@ class AgentManager:
             replies=replies,
             reason=reason,
             draft=draft,
+            reasoning=tuple(
+                {**segment, "closed": segment["closed"] or not running}
+                for segment in self._sessions.private_reasoning(state.record.namespace_id, state.record.request_id)
+            ),
+            tools=tuple(
+                {**tool, "status": "unknown" if tool["status"] == "pending" and not running else tool["status"]}
+                for tool in self._sessions.private_tools(state.record.namespace_id, state.record.request_id)
+            ),
             conversation_key=conversation_key,
             control=control,
             deliveries=tuple(deliveries),
@@ -941,6 +956,14 @@ class AgentManager:
             files=files,
             approval=None if approval is None else approval.to_view(),
         )
+
+    def set_private_reasoning_observer(self, observer: Callable[[PrivateReasoningEvent], None]) -> None:
+        """Attach the Web display observer without changing core event subscribers."""
+        self._private_reasoning_observer = observer
+
+    def _observe_private_reasoning(self, event: PrivateReasoningEvent) -> None:
+        if self._private_reasoning_observer is not None:
+            self._private_reasoning_observer(event)
 
     def _observe_event(self, event: core.AgentEvent) -> None:
         try:

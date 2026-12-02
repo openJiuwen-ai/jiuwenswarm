@@ -248,7 +248,7 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
         await refresh();
         return { ok: true };
       } catch (error) {
-        return { ok: false, error: messageOf(error) };
+        return { ok: false, error: messageOf(error), code: errorCodeOf(error) };
       } finally {
         set({ loading: false });
       }

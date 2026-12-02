@@ -20,8 +20,11 @@ from jiuwenswarm.agents.harness.common.rails.cron_storage_rail import CronStorag
     ("cron", "mode", "options", "tool_name", "blocked"),
     [
         (False, OperationMode.LOCAL, {}, "bash", False),
-        (True, OperationMode.LOCAL, {}, "bash", True),
-        (True, OperationMode.LOCAL, {}, "write_file", True),
+        (True, OperationMode.LOCAL, {}, "bash", False),
+        (True, OperationMode.LOCAL, {}, "write_file", False),
+        (True, OperationMode.LOCAL, {}, "edit_file", False),
+        (True, OperationMode.LOCAL, {}, "create_terminal", False),
+        (True, OperationMode.LOCAL, {}, "apply_patch", False),
         (True, OperationMode.LOCAL, {}, "read_file", False),
         (True, OperationMode.SANDBOX, {}, "bash", False),
         (True, OperationMode.SANDBOX, {"policy": {}}, "bash", True),

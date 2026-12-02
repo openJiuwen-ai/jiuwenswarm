@@ -243,7 +243,7 @@ from jiuwenswarm.agents.harness.team.a2x.a2x_registry_runtime import (
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
-from jiuwenswarm.agents.harness.common.electron_sideview import apply_session_sideview_target
+from jiuwenswarm.agents.harness.common.session_browser import apply_session_browser_settings
 from jiuwenswarm.agents.harness.common.cua_defaults import (
     DEFAULT_CUA_AGENT_MAX_ITERATIONS,
     build_cua_agent_card,
@@ -5871,6 +5871,25 @@ class JiuWenSwarmDeepAdapter:
                 egress_guard_failure_reason="egress_guard_unverified",
             )
 
+    def _prepare_session_browser_runtime(self, browser_spec: Any) -> bool:
+        # Validate the original launch config before assigning the conversation's MCP identity.
+        self._prepare_browser_runtime_security(browser_spec)
+        session_id = (getattr(self, "_parent_session_id", "") or "").strip()
+        if not session_id:
+            return True
+        factory_kwargs = getattr(browser_spec, "factory_kwargs", None)
+        settings = factory_kwargs.get("settings") if isinstance(factory_kwargs, dict) else None
+        if settings is None:
+            return True
+        bound = apply_session_browser_settings(settings, session_id)
+        if bound is None:
+            self._browser_runtime_settings = None
+            return False
+        factory_kwargs["settings"] = bound
+        if self._browser_runtime_settings is settings:
+            self._browser_runtime_settings = bound
+        return True
+
     @staticmethod
     def _is_subagent_enabled(subagent_cfg: Any) -> bool:
         """Treat only explicit `enabled: true` as enabled."""
@@ -6138,20 +6157,8 @@ class JiuWenSwarmDeepAdapter:
             )
 
             apply_browser_decision_config(browser_spec, config_base)
-            self._prepare_browser_runtime_security(browser_spec)
-            # Electron 每会话隔离：把本会话 sideview 的 CDP TargetID 注入 browser
-            # subagent 的 MCP env（与 swarm.browser_agent 同一契约；放在安全加固
-            # 之后，注入的 env 落在最终 guarded settings 之上。resolver 不可用时
-            # 返回原 settings，回退 openjiuwen 默认行为）。
-            _electron_session_id = str(getattr(self, "_parent_session_id", "") or "").strip()
-            if (
-                _electron_session_id
-                and (browser_spec.factory_kwargs or {}).get("settings") is not None
-            ):
-                browser_spec.factory_kwargs["settings"] = apply_session_sideview_target(
-                    browser_spec.factory_kwargs["settings"], _electron_session_id
-                )
-            subagents.append(browser_spec)
+            if self._prepare_session_browser_runtime(browser_spec):
+                subagents.append(browser_spec)
         elif (
             isinstance(subagents_cfg, dict)
             and isinstance(browser_agent_cfg, dict)
@@ -7369,7 +7376,7 @@ class JiuWenSwarmDeepAdapter:
     def _create_skill_retrieval_tools(self) -> list[Any]:
         """Create the session's capability search tool."""
         if not self._skill_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
+            self._skill_retrieval_config_snapshot()
         ):
             logger.info("[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit skipped: disabled")
             return []
@@ -7469,7 +7476,7 @@ class JiuWenSwarmDeepAdapter:
             disabled_skills=self._live_skill_retrieval_disabled_skills,
             source_by_name=lambda: skill_sources_from_directories(self._skill_scan_dirs()),
             session_scope=self._skill_retrieval_session_scope(),
-            config_base=self._config_base_cache,
+            config_base=self._skill_retrieval_config_snapshot(),
             settings=getattr(self, "_skill_retrieval_settings", None),
             model=getattr(self, "_model", None),
             auto_build_index=True,
@@ -7486,18 +7493,32 @@ class JiuWenSwarmDeepAdapter:
     ) -> bool:
         return is_skill_retrieval_enabled(config_base)
 
+    def _skill_retrieval_config_snapshot(self) -> dict[str, Any] | None:
+        """Return the configuration used by the retrieval tool and prompt."""
+        return self._config_base_cache
+
+    def _freeze_skill_retrieval_session_enabled(
+        self,
+        config_base: dict[str, Any] | None,
+    ) -> bool:
+        """Reuse the saved choice or capture it from the initial configuration."""
+        if self._skill_retrieval_session_enabled is None:
+            profile = self._restored_skill_retrieval_profile
+            self._skill_retrieval_session_enabled = (
+                bool(profile.get("enabled"))
+                if profile is not None
+                else self._resolve_skill_retrieval_session_enabled(config_base)
+            )
+        return self._skill_retrieval_session_enabled
+
     def _skill_retrieval_tools_enabled_for_runtime(
         self,
         config_base: dict[str, Any] | None = None,
     ) -> bool:
         """Return the session profile under the current global kill switch."""
-
-        if self._skill_retrieval_session_enabled is None:
-            self._skill_retrieval_session_enabled = (
-                self._resolve_skill_retrieval_session_enabled(config_base)
-            )
-        return self._skill_retrieval_session_enabled and is_skill_retrieval_enabled(
-            config_base
+        return (
+            self._freeze_skill_retrieval_session_enabled(config_base)
+            and is_skill_retrieval_enabled(config_base)
         )
 
     def _sync_skill_retrieval_tools_for_runtime(
@@ -10135,14 +10156,11 @@ class JiuWenSwarmDeepAdapter:
         sees connected MCP skills immediately.
         """
         try:
+            config_base = self._skill_retrieval_config_snapshot()
             skill_mode = self._resolve_skill_mode(
                 config,
-                self._config_base_cache,
-                retrieval_enabled=(
-                    self._skill_retrieval_tools_enabled_for_runtime(
-                        self._config_base_cache
-                    )
-                ),
+                config_base,
+                retrieval_enabled=self._skill_retrieval_tools_enabled_for_runtime(config_base),
             )
             logger.info("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
             skills_dirs = self._skill_scan_dirs()
@@ -11368,16 +11386,16 @@ class JiuWenSwarmDeepAdapter:
 
     def _build_skill_retrieval_prompt_rail(self) -> SkillRetrievalPromptRail | None:
         """Build Skill directory guidance and per-session reminders."""
-        if not self._skill_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
-        ):
+        config_base = self._skill_retrieval_config_snapshot()
+        if not self._skill_retrieval_tools_enabled_for_runtime(config_base):
             return None
         try:
             toolkit = self._get_or_create_skill_retrieval_toolkit()
             return SkillRetrievalPromptRail(
                 toolkit=toolkit,
                 session_scope=self._skill_retrieval_session_scope(),
-                config_base=self._config_base_cache,
+                config_base=config_base,
+                owns_toolkit=False,  # The adapter shares it with the registered tool across rail replacements.
             )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] SkillRetrievalPromptRail create failed: %s", exc)
@@ -13317,13 +13335,7 @@ class JiuWenSwarmDeepAdapter:
             prompt_factory=lambda language: build_agent_identity_prompt(
                 language=language, localize_progress=self._is_personal_work_mode()))
         self._session_instance_agent_definition = self._agent_kernel.definition_snapshot()
-        if self._skill_retrieval_session_enabled is None:
-            restored_profile = self._restored_skill_retrieval_profile
-            self._skill_retrieval_session_enabled = (
-                bool(restored_profile.get("enabled"))
-                if restored_profile is not None
-                else self._resolve_skill_retrieval_session_enabled(config_base)
-            )
+        self._freeze_skill_retrieval_session_enabled(config_base)
         self._refresh_multimodal_configs(config_base)
         recipe_config = self._agent_kernel.rail_configuration()
         config = recipe_config if recipe_config is not None else config_base.get("react", {}).copy()

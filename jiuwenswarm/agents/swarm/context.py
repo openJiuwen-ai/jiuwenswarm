@@ -237,6 +237,11 @@ class SwarmBuildContext(BuildContext):
         Returns:
             A plain mapping of serializable primitives.
         """
+        metadata = self.request_metadata
+        if metadata and isinstance(metadata.get("ext"), dict):
+            # Seeds can be persisted or sent to another process. MCP user tokens belong to a live turn.
+            ext = {key: value for key, value in metadata["ext"].items() if str(key).lower() != "x-user-token"}
+            metadata = {**metadata, "ext": ext}
         return {
             "execution_settings_managed": self.execution_settings_managed,
             "session_id": self.session_id,
@@ -244,7 +249,7 @@ class SwarmBuildContext(BuildContext):
             "user_id": self.user_id,
             "channel_id": self.channel_id,
             "channel": self.channel,
-            "request_metadata": self.request_metadata,
+            "request_metadata": metadata,
             "mode": self.mode,
             "project_dir": self.project_dir,
             "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs else None,

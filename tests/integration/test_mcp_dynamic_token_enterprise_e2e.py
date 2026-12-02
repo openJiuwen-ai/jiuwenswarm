@@ -723,6 +723,157 @@ async def _scenario_full_chain():
 # ---------------------------------------------------------------------------
 
 
+async def _scenario_team_rounds(transport: str, *, url_path: str | None = None):
+    from openjiuwen.agent_teams.schema.blueprint import LeaderSpec, TeamAgentSpec
+    from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+    from openjiuwen.harness import DeepAgent
+    from openjiuwen.harness.schema.config import DeepAgentConfig
+
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.agents.swarm.assembly import preflight_team_mcps
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+    from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
+
+    authority = TokenAuthority("agent-A", "fixture-A")
+    authority.registrations["agent-B"] = "fixture-B"
+    state = GatewayState("team-gateway", authority, "team", accepted_users={"Bearer user-A", "Bearer user-B"})
+    serve_gateway = build_sse_gateway if transport == "sse" else build_streamable_gateway
+    async with _serve(build_keycloak_app(authority)) as issuer, _serve(serve_gateway(state)) as gateway:
+        path = "/sse" if transport == "sse" else "/mcp"
+        entry = _entry(
+            name="team-gateway", transport=transport, url=gateway + (url_path or path),
+            dynamic_token_url=issuer + "/token/team",
+        )
+        from jiuwenswarm.common.mcp_config import build_enabled_mcp_server_configs
+
+        sid = "mcp-session"
+        cfg, = build_enabled_mcp_server_configs(
+            {"mcp": {"servers": [entry]}}, server_id_scope="team:mcp-team",
+            use_config_snapshot=True, team_session_id=sid, resolve_credentials=True,
+        )
+        assert cfg.server_path == gateway + path
+        spec = TeamAgentSpec(team_name="mcp-team", leader=LeaderSpec(member_name="leader"),
+                             agents={role: DeepAgentSpec(mcps=[cfg]) for role in ("leader", "teammate")})
+        manager = TeamManager()
+
+        def admit(label):
+            policy = _enterprise("agent-" + label, "fixture-" + label)
+            policy.mcp = [{"mcp_entry": entry}]
+            from jiuwenswarm.enterprise.config.effective.apply_mcp import apply_enterprise_mcp_to_config
+
+            merged, _ = apply_enterprise_mcp_to_config({}, policy)
+            resolved = config_provider.AgentConfigResult(config=merged, policy=policy)
+            turn = team_mcp_turn_from_config(
+                resolved, {"ext": {"X-User-Token": "Bearer user-" + label}}, tenant_key=None,
+            )
+            with team_mcp_worker(lambda: turn):
+                manager.begin_round(sid, label, generation=1)
+
+        commands = asyncio.Queue()
+        async def serve_members(*args, **kwargs):
+            while True:
+                action, done = await commands.get()
+                try:
+                    done.set_result(await action())
+                except Exception as exc:
+                    done.set_exception(exc)
+
+        async def submit(action):
+            done = asyncio.get_running_loop().create_future()
+            await commands.put((action, done))
+            return await done
+
+        async def register_members():
+            for role, member in spec.agents.items():
+                card = AgentCard(id=role, name=role, description=role)
+                agent = DeepAgent(card).configure(DeepAgentConfig(card=card, mcps=member.mcps))
+                await agent._register_pending_mcps()
+
+        async def call(role):
+            tool, = await Runner.resource_mgr.get_mcp_tool(name="whoami", server_id=cfg.server_id, tag=role)
+            result = await tool.invoke({}, timeout=5)
+            return result["result"]
+
+        with team_mcp_worker(lambda: manager.round_mcp_turn(sid, 1, None)):
+            admit("A")
+            assert await preflight_team_mcps(spec) == []
+            assert state.records[-1]["authorized"]
+            # Keep the production task/round boundary, substituting deterministic
+            # tool actions for model decisions in the persistent stream producer.
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(team_helpers, "_consume_stream_with_query", serve_members)
+                await team_helpers._start_team_stream_round(
+                    channel_id="web", session_id=sid, request_id="A", team_manager=manager,
+                    team_name=spec.team_name, team_spec=spec, query="whoami", hide_dm=False,
+                    debug=False, generation=1, attach_waiter=False,
+                )
+            worker = manager.get_stream_task(sid)
+            assert worker is not None
+            try:
+                await submit(register_members)
+                for role in spec.agents:
+                    assert await submit(lambda: call(role)) == "user-A"
+
+                await manager.release_round(sid, "A")
+                admit("B")
+                for role in spec.agents:
+                    assert await submit(lambda: call(role)) == "user-B"
+                client = Runner.resource_mgr._get_mcp_client(cfg.server_id)
+                assert await submit(lambda: client.reconnect(timeout=10))
+                assert await submit(lambda: call("teammate")) == "user-B"
+                calls = [r for r in state.records if r["jsonrpc_method"] == "tools/call"]
+                actual = [(r["authorization"], authority.token_clients[r["actor"].removeprefix("Bearer ")])
+                          for r in calls]
+                assert actual == [("Bearer user-A", "agent-A")] * 2 + [("Bearer user-B", "agent-B")] * 3
+                assert not state.rejections
+                assert {r["authorization"] for r in state.records if r["jsonrpc_method"] == "initialize"} == {
+                    "Bearer user-A", "Bearer user-B",
+                }
+
+                await manager.release_round(sid, "B")
+                count = len(authority.fetches)
+                # Observe the outgoing headers even when the caller has no live round.
+                state.require_actor = False
+                state.accepted_users.add("Bearer static")
+                await submit(lambda: call("leader"))
+                assert len(authority.fetches) == count
+                final_call = _last_tool_call(state)
+                assert not final_call["actor"]
+                assert final_call["authorization"] == "Bearer static"
+
+                # Reconnecting a quiet Team must not freeze it in static mode.
+                assert await submit(lambda: client.reconnect(timeout=10))
+                if transport == "streamable-http":
+                    closed = [r for r in state.records if r["method"] == "DELETE"][-1]
+                    assert closed["authorization"] == "Bearer user-B"
+                    assert authority.token_clients[closed["actor"].removeprefix("Bearer ")] == "agent-B"
+                    assert len(authority.fetches) == count + 1
+                else:
+                    assert len(authority.fetches) == count
+                state.require_actor = True
+                admit("A")
+                assert await submit(lambda: call("leader")) == "user-A"
+                resumed = _last_tool_call(state)
+                assert authority.token_clients[resumed["actor"].removeprefix("Bearer ")] == "agent-A"
+                await manager.release_round(sid, "A")
+            finally:
+                await Runner.resource_mgr.remove_mcp_server(cfg.server_id)
+                worker.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker
+
+
+async def _scenario_team_placeholder(transport: str):
+    from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+
+    path = "sse" if transport == "sse" else "mcp"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(CredentialStore, "get_all", lambda self, name: {"MCP_ROUTE": path})
+        await _scenario_team_rounds(transport, url_path="/${MCP_ROUTE}")
+
+
 async def _scenario_multiturn():
     from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
         StreamableHttpClient,
@@ -1328,7 +1479,8 @@ def _scenario_config_wiring():
     merged = config_provider._apply_enterprise_policy(
         {"mcp": {"servers": []}}, _enterprise("agent-merge", "secret-merge")
     )
-    assert merged == {"mcp": {"servers": []}}
+    assert merged["mcp"] == {"servers": []}
+    assert "secret-merge" not in json.dumps(merged)
     creds = dt.read_instance_credentials()
     assert creds is not None
     assert (creds.client_id, creds.client_secret) == ("agent-merge", "secret-merge")
@@ -1557,6 +1709,10 @@ _E2E_ROOT = str(Path(__file__).resolve().parents[2])
 
 SCENARIOS: dict[str, tuple[Any, bool]] = {
     "full_chain_registration": (_scenario_full_chain, True),
+    "team_rounds_http": (partial(_scenario_team_rounds, "streamable-http"), True),
+    "team_rounds_sse": (partial(_scenario_team_rounds, "sse"), True),
+    "team_placeholder_http": (partial(_scenario_team_placeholder, "streamable-http"), True),
+    "team_placeholder_sse": (partial(_scenario_team_placeholder, "sse"), True),
     "multiturn_user_switch": (_scenario_multiturn, True),
     "concurrent_sessions": (_scenario_concurrent, True),
     "actor_token_refresh": (_scenario_expiry, True),

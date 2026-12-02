@@ -72,6 +72,8 @@ await build({
       builder.onLoad({ filter: /.*/, namespace: 'action-api' }, ({ path }) => ({
         contents: path === 'extensionsV2Api'
           ? `export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+          export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
+          export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
           export const systemPluginApi = {
             catalog: (...args) => globalThis.systemPluginActionApi.catalog(...args),
             inspectImportPath: (...args) => globalThis.systemPluginActionApi.inspectImportPath(...args),
@@ -918,6 +920,31 @@ test('system plugin detail disables a version that failed to load', async () => 
     assert.equal(active.disabled, false);
   });
 });
+
+for (const [language, question, effect] of [
+  ['zh', '将「主题壁纸」从 v2.2.2 切换到 v2.0.0？', /之后可随时切回/],
+  ['en', 'Switch "Theme" from v2.2.2 to v2.0.0?', /you can switch back later/],
+]) {
+  test(`version confirmation explains the switch and allows cancellation (${language})`, async () => {
+    await i18next.changeLanguage(language);
+    const calls = resetState();
+    globalThis.systemPluginActionState.detailCache['theme.pkg'] = themeDetail([
+      { version: '2.0.0', status: 'standby' },
+      { version: '2.2.2', status: 'active' },
+    ]);
+    await render(SystemPluginDetailPage, { id: 'theme.pkg', onBack() {} }, async host => {
+      await act(async () => host.querySelector('[data-testid="connector-market-system-plugin-detail-versions"]').click());
+      await act(async () => document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]').click());
+      const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+      const message = dialog.querySelector('p').textContent;
+      assert.ok(message.startsWith(question));
+      assert.match(message, effect);
+      await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-cancel"]').click());
+      assert.equal(document.body.contains(dialog), false);
+      assert.deepEqual(calls.systemInstall, []);
+    });
+  });
+}
 
 test('system plugin detail returns to the installed version when a switch fails', async () => {
   await i18next.changeLanguage('zh');

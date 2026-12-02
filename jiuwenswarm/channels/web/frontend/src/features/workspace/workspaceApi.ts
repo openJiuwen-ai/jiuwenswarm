@@ -162,23 +162,36 @@ interface ManagerEnvelope<T> {
 export const PENDING_WORKSPACE_EXPAND_EXISTS =
   'a pending workspace expansion request already exists';
 
+/** 与 manager PendingWorkspaceExpandExistsError.code 对齐。 */
+export const PENDING_WORKSPACE_EXPAND_EXISTS_CODE = 'pending_workspace_expand_exists';
+
 export const WORKSPACE_EXPAND_ERROR_PENDING = 'PENDING_WORKSPACE_EXPAND_EXISTS';
 
 export class WorkspaceExpandRequestError extends Error {
   readonly code: string;
+  readonly orderNum?: string;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, orderNum?: string) {
     super(message);
     this.name = 'WorkspaceExpandRequestError';
     this.code = code;
+    this.orderNum = orderNum?.trim() || undefined;
   }
 }
 
-function extractManagerErrorText(body: unknown, fallback: string): string {
-  if (!body || typeof body !== 'object') return fallback;
+type ManagerErrorDetail = {
+  text: string;
+  code?: string;
+  orderNum?: string;
+};
+
+function extractManagerErrorDetail(body: unknown, fallback: string): ManagerErrorDetail {
+  if (!body || typeof body !== 'object') return { text: fallback };
   const value = body as Record<string, unknown>;
   const detail = value.detail;
-  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (typeof detail === 'string' && detail.trim()) {
+    return { text: detail.trim() };
+  }
   if (Array.isArray(detail)) {
     const parts = detail
       .map((item) => {
@@ -189,22 +202,41 @@ function extractManagerErrorText(body: unknown, fallback: string): string {
         return '';
       })
       .filter(Boolean);
-    if (parts.length) return parts.join('; ');
+    if (parts.length) return { text: parts.join('; ') };
   }
-  if (detail && typeof detail === 'object' && 'message' in detail) {
-    const nested = String((detail as { message?: unknown }).message || '').trim();
-    if (nested) return nested;
+  if (detail && typeof detail === 'object') {
+    const nested = detail as Record<string, unknown>;
+    const message = String(nested.message || nested.detail || '').trim();
+    const code = String(nested.code || '').trim() || undefined;
+    const orderNum = String(nested.order_num || nested.orderNum || '').trim() || undefined;
+    if (message || code || orderNum) {
+      return {
+        text: message || fallback,
+        code,
+        orderNum,
+      };
+    }
   }
-  if (typeof value.message === 'string' && value.message.trim()) return value.message.trim();
-  return fallback;
+  if (typeof value.message === 'string' && value.message.trim()) {
+    return { text: value.message.trim() };
+  }
+  return { text: fallback };
 }
 
-function looksLikePendingExpandExists(text: string): boolean {
+function looksLikePendingExpandExists(text: string, code?: string): boolean {
+  const normalizedCode = String(code || '').toLowerCase();
+  if (
+    normalizedCode === PENDING_WORKSPACE_EXPAND_EXISTS_CODE ||
+    normalizedCode === WORKSPACE_EXPAND_ERROR_PENDING.toLowerCase()
+  ) {
+    return true;
+  }
   const normalized = text.toLowerCase();
   return (
     normalized.includes(PENDING_WORKSPACE_EXPAND_EXISTS) ||
     normalized.includes('pending workspace expansion') ||
-    normalized.includes(WORKSPACE_EXPAND_ERROR_PENDING.toLowerCase())
+    normalized.includes(WORKSPACE_EXPAND_ERROR_PENDING.toLowerCase()) ||
+    normalized.includes(PENDING_WORKSPACE_EXPAND_EXISTS_CODE)
   );
 }
 
@@ -216,16 +248,41 @@ export function isPendingWorkspaceExpandExistsError(error: unknown): boolean {
   return looksLikePendingExpandExists(message);
 }
 
+function pendingExpandExistsMessage(orderNum?: string): string {
+  if (orderNum) {
+    return i18n.t('agent.quota.expandPendingExistsWithOrder', { orderNum });
+  }
+  return i18n.t('agent.quota.expandPendingExists');
+}
+
 /** 按当前页面语言解析扩容提交错误文案。 */
 export function resolveWorkspaceExpandSubmitError(
   error: unknown,
-  translate: (key: string) => string = (key) => i18n.t(key),
+  translate: (key: string, options?: Record<string, unknown>) => string = (key, options) =>
+    i18n.t(key, options),
 ): string {
   if (isPendingWorkspaceExpandExistsError(error)) {
+    const orderNum =
+      error instanceof WorkspaceExpandRequestError ? error.orderNum : undefined;
+    if (orderNum) {
+      return translate('agent.quota.expandPendingExistsWithOrder', { orderNum });
+    }
     return translate('agent.quota.expandPendingExists');
   }
   if (error instanceof Error && error.message.trim()) return error.message;
   return translate('agent.quota.expandFailed');
+}
+
+class ManagerRequestError extends Error {
+  readonly detail: ManagerErrorDetail;
+  readonly status: number;
+
+  constructor(status: number, detail: ManagerErrorDetail) {
+    super(detail.text);
+    this.name = 'ManagerRequestError';
+    this.status = status;
+    this.detail = detail;
+  }
 }
 
 async function managerJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -244,11 +301,17 @@ async function managerJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     // keep null
   }
   if (!response.ok) {
-    throw new Error(extractManagerErrorText(body, `HTTP ${response.status}`));
+    throw new ManagerRequestError(
+      response.status,
+      extractManagerErrorDetail(body, `HTTP ${response.status}`),
+    );
   }
   const envelope = body as ManagerEnvelope<T>;
   if (!envelope || envelope.code !== 200) {
-    throw new Error(extractManagerErrorText(body, envelope?.message || 'manager request failed'));
+    throw new ManagerRequestError(
+      response.status,
+      extractManagerErrorDetail(body, envelope?.message || 'manager request failed'),
+    );
   }
   return envelope.data;
 }
@@ -283,11 +346,24 @@ export async function createWorkspaceExpandRequest(input: {
       status: String(payload?.status || 'pending'),
     };
   } catch (error) {
+    if (error instanceof ManagerRequestError) {
+      const { text, code, orderNum } = error.detail;
+      if (looksLikePendingExpandExists(text, code)) {
+        throw new WorkspaceExpandRequestError(
+          WORKSPACE_EXPAND_ERROR_PENDING,
+          pendingExpandExistsMessage(orderNum),
+          orderNum,
+        );
+      }
+      throw error;
+    }
     if (isPendingWorkspaceExpandExistsError(error)) {
-      // 在 API 层按当前 i18n 语言抛出，调用方直接展示即可。
+      const orderNum =
+        error instanceof WorkspaceExpandRequestError ? error.orderNum : undefined;
       throw new WorkspaceExpandRequestError(
         WORKSPACE_EXPAND_ERROR_PENDING,
-        i18n.t('agent.quota.expandPendingExists'),
+        pendingExpandExistsMessage(orderNum),
+        orderNum,
       );
     }
     throw error;
