@@ -72,6 +72,13 @@
       "reason": "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
     },
     {
+      "file": "jiuwenswarm/agents/harness/common/tools/deepresearch/materials.py",
+      "function": "extract_attachment",
+      "call": "Path.open",
+      "count": 1,
+      "reason": "deepresearch 附件提取同步读写文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
       "file": "jiuwenswarm/agents/harness/common/tools/deepresearch/tools.py",
       "function": "_generate_report_html",
       "call": "Path.read_bytes",
@@ -303,6 +310,20 @@
       "reason": "agent_adapter 版本合并改写同步读写文件；本次只加门禁不修存量，后续单独评估 to_thread"
     },
     {
+      "file": "jiuwenswarm/server/runtime/marketplace/hub_publish_client.py",
+      "function": "publish",
+      "call": "Path.open",
+      "count": 1,
+      "reason": "marketplace 发布客户端同步读写 zip 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
+      "function": "_download_remote_archive_and_verify",
+      "call": "Path.open",
+      "count": 1,
+      "reason": "技能管理/TeamSkillsHub 同步读写状态与 zip；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
       "file": "jiuwenswarm/server/runtime/skill/skill_manager.py",
       "function": "_teamskills_hub_publish_request",
       "call": "Path.read_bytes",
@@ -399,6 +420,13 @@
       "call": "Path.write_text",
       "count": 1,
       "reason": "skilldev 状态存取同步读写 state 文件；本次只加门禁不修存量，后续单独评估 to_thread"
+    },
+    {
+      "file": "jiuwenswarm/server/runtime/skill_turbo/segment_execution.py",
+      "function": "run_segment_stream",
+      "call": "Path.open",
+      "count": 1,
+      "reason": "skill_turbo 分段执行同步读写文件；本次只加门禁不修存量，后续单独评估 to_thread"
     }
   ]
 }

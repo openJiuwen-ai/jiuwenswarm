@@ -59,7 +59,9 @@ BASELINE_PATHS = HOT_PATHS + (
 RUFF_SELECT = "ASYNC210,ASYNC221,ASYNC230,ASYNC251"
 DEFAULT_BASELINE = REPO_ROOT / "config/async_blocking_baseline.json"
 SUBPROCESS_BLOCKING = frozenset({"run", "call", "check_call", "check_output", "Popen"})
-PATH_METHODS = frozenset({"read_text", "read_bytes", "write_text", "write_bytes"})
+PATH_METHODS = frozenset(
+    {"open", "read_text", "read_bytes", "write_text", "write_bytes"}
+)
 EXEMPT_RE = re.compile(r"#\s*sync-io-exempt\b(.*)$", re.IGNORECASE | re.MULTILINE)
 
 logger = logging.getLogger("async_blocking_gate")
@@ -118,12 +120,13 @@ def _rel(path: Path) -> str:
 
 def _configure_logging() -> None:
     """Emit gate messages to stdout in the plain format CI expects."""
-    if not logging.getLogger().handlers:
-        logging.basicConfig(
-            stream=sys.stdout,
-            level=logging.INFO,
-            format="%(message)s",
-        )
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if logger.handlers:
+        return
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
 
 
 def _collect_files(paths: list[str]) -> list[Path]:
@@ -415,22 +418,21 @@ def _ruff_violations(
         message = f"ruff JSON parse failed: {exc}"
         logger.error("%s", message)
         raise GateError(message) from exc
-    violations: list[Violation] = []
-    for item in parsed if isinstance(parsed, list) else []:
-        violation = _ruff_item_to_violation(item, function_map, file_lines)
-        if violation is not None:
-            violations.append(violation)
-    return violations
+    if not isinstance(parsed, list):
+        message = "ruff JSON is not a list"
+        logger.error("%s", message)
+        raise GateError(message)
+    return [_ruff_item_to_violation(item, function_map, file_lines) for item in parsed]
 
 
 def _ruff_item_to_violation(
     item: object,
     function_map: dict[str, list[tuple[int, int, str]]],
     file_lines: dict[str, list[str]],
-) -> Violation | None:
-    """Convert one ruff JSON item, keeping the whole call span for exemptions."""
+) -> Violation:
+    """Convert one ruff JSON item; malformed entries are fatal."""
     if not isinstance(item, dict):
-        return None
+        raise GateError(f"ruff JSON item is not an object: {item!r}")
     filename = item.get("filename")
     code = item.get("code")
     location = item.get("location")
@@ -440,12 +442,15 @@ def _ruff_item_to_violation(
         or not isinstance(code, str)
         or not isinstance(row, int)
     ):
-        return None
+        raise GateError(f"ruff JSON item missing filename/code/location.row: {item!r}")
     end_location = item.get("end_location")
     end_row = end_location.get("row") if isinstance(end_location, dict) else row
     if not isinstance(end_row, int) or end_row < row:
         end_row = row
-    file = _rel(Path(filename))
+    path = Path(filename)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    file = _rel(path)
     lines = file_lines.get(file, [])
     start = row - 1
     snippet = "\n".join(lines[start:end_row]).strip() if 0 < row <= len(lines) else ""
@@ -581,7 +586,9 @@ def _report(result: GateResult, show_baseline: bool) -> int:
 def _collect_violations(paths: list[str], no_ruff: bool) -> list[Violation]:
     """Run the AST pass and (unless disabled) ruff, then merge by file+line."""
     ast_violations, function_map, file_lines = _scan_ast(paths)
-    ruff_paths = [path for path in paths if _is_under(path, HOT_PATHS)]
+    # Derive ruff inputs from the files the AST actually scanned, so passing a
+    # parent directory (e.g. jiuwenswarm/server) still covers the hot paths.
+    ruff_paths = [file for file in function_map if _is_under(file, HOT_PATHS)]
     ruff_violations = (
         [] if no_ruff else _ruff_violations(ruff_paths, function_map, file_lines)
     )
