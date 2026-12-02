@@ -92,19 +92,19 @@ async def test_record_replaces_same_source_session(memory_store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_cron_runs_do_not_replace_each_other(memory_store) -> None:
-    """cron_run 一趟一会话：不同会话互不覆盖，各自成条。"""
-    for run in ("run-1", "run-2"):
+async def test_record_cron_runs_of_different_jobs_do_not_merge(memory_store) -> None:
+    """不同任务各自成条：按 job 合并不跨任务。"""
+    for job in ("job-1", "job-2"):
         await _record(
             user_id="u1",
             source="cron_run",
             result="completed",
-            title=f"定时任务「报表」已完成 {run}",
-            session_id=f"cron-sess-{run}",
-            request_id=run,
-            run_id=run,
-            job_id="job-1",
-            job_name="报表",
+            title=f"定时任务「{job}」已完成",
+            session_id=f"cron-sess-{job}",
+            request_id=f"run-{job}",
+            run_id=f"run-{job}",
+            job_id=job,
+            job_name=job,
         )
     out = await notification_store.list_notifications(user_id="u1", limit=20)
     assert len(out["items"]) == 2
@@ -276,8 +276,9 @@ async def test_delete_notifications_for_job(memory_store) -> None:
         session_id="sess-1",
         request_id="req-1",
     )
+    # 同任务三趟已按 job 合并为一条最新通知。
     removed = await notification_store.delete_notifications_for_job(job_id="job-a")
-    assert removed == 3
+    assert removed == 1
     out = await notification_store.list_notifications(user_id="u1", limit=20)
     titles = {item["title"] for item in out["items"]}
     assert titles == {"定时任务「乙」已完成", "会话任务已完成"}
@@ -302,8 +303,8 @@ async def test_delete_notifications_for_session(memory_store) -> None:
     )
     await _record(
         user_id="u1", source="cron_run", result="completed",
-        title="定时任务「甲」已完成", session_id="cron-s3", request_id="r3",
-        run_id="r3", job_id="job-a", job_name="甲",
+        title="定时任务「乙」已完成", session_id="cron-s3", request_id="r3",
+        run_id="r3", job_id="job-b", job_name="乙",
     )
     removed = await notification_store.delete_notifications_for_session(session_id="cron-s2")
     assert removed == 1
@@ -312,6 +313,93 @@ async def test_delete_notifications_for_session(memory_store) -> None:
     # 幂等 + 空 session_id 直接返回。
     assert await notification_store.delete_notifications_for_session(session_id="cron-s2") == 0
     assert await notification_store.delete_notifications_for_session(session_id="") == 0
+
+
+@pytest.mark.asyncio
+async def test_cron_run_merges_by_job_latest_wins(memory_store) -> None:
+    """cron_run 按任务合并：多趟执行只留最新一条。"""
+    for run in ("run-1", "run-2"):
+        await _record(
+            user_id="u1", source="cron_run", result="completed",
+            title="定时任务「甲」已完成", session_id=f"cron-sess-{run}",
+            request_id=run, run_id=run, job_id="job-a", job_name="甲",
+        )
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert len(out["items"]) == 1
+    assert out["items"][0]["run_id"] == "run-2"
+
+
+@pytest.mark.asyncio
+async def test_cron_unread_failure_pins_against_success(memory_store) -> None:
+    """未读失败钉住：后续成功不覆盖（两行并存）；看过后自然归位。"""
+    await _record(
+        user_id="u1", source="cron_run", result="failed",
+        title="定时任务「甲」执行失败", session_id="cron-sess-f1",
+        request_id="run-f1", run_id="run-f1", job_id="job-a", job_name="甲",
+    )
+    await _record(
+        user_id="u1", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-sess-ok1",
+        request_id="run-ok1", run_id="run-ok1", job_id="job-a", job_name="甲",
+    )
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert sorted(item["result"] for item in out["items"]) == ["completed", "failed"]
+    assert out["unread_count"] == 2
+    # 看过失败（标已读）后，再一趟成功把两行归并成最新一条。
+    failed = next(item for item in out["items"] if item["result"] == "failed")
+    await notification_store.mark_read(user_id="u1", ids=[failed["nid"]])
+    await _record(
+        user_id="u1", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-sess-ok2",
+        request_id="run-ok2", run_id="run-ok2", job_id="job-a", job_name="甲",
+    )
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert [item["result"] for item in out["items"]] == ["completed"]
+    assert out["items"][0]["run_id"] == "run-ok2"
+
+
+@pytest.mark.asyncio
+async def test_cron_consecutive_failures_merge(memory_store) -> None:
+    """连续失败合并：新失败顶旧失败（同信号不堆积），仍是一条。"""
+    for run in ("run-f1", "run-f2"):
+        await _record(
+            user_id="u1", source="cron_run", result="failed",
+            title="定时任务「甲」执行失败", session_id=f"cron-sess-{run}",
+            request_id=run, run_id=run, job_id="job-a", job_name="甲",
+        )
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert len(out["items"]) == 1
+    assert out["items"][0]["run_id"] == "run-f2"
+    assert out["unread_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cron_waiting_replaced_by_own_final(memory_store) -> None:
+    """同趟生命周期：等待确认被该趟终态覆盖。"""
+    await _record(
+        user_id="u1", source="cron_run", result="awaiting_approval",
+        title="定时任务「甲」等待确认", session_id="cron-sess-w1",
+        request_id="run-w1:waiting", run_id="run-w1", job_id="job-a", job_name="甲",
+    )
+    await _record(
+        user_id="u1", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-sess-w1",
+        request_id="run-w1", run_id="run-w1", job_id="job-a", job_name="甲",
+    )
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert [item["result"] for item in out["items"]] == ["completed"]
+
+
+@pytest.mark.asyncio
+async def test_session_turn_merge_unchanged(memory_store) -> None:
+    """session_turn 仍按会话覆盖，不受 cron 按任务合并影响。"""
+    for req in ("r1", "r2"):
+        await _record(
+            user_id="u1", source="session_turn", result="completed",
+            title=f"会话「x」已完成 {req}", session_id="sess-1", request_id=req,
+        )
+    out = await notification_store.list_notifications(user_id="u1", limit=20)
+    assert len(out["items"]) == 1
 
 
 @pytest.mark.asyncio

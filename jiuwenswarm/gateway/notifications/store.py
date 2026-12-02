@@ -99,6 +99,32 @@ def _cleanup_due(now_ts: float) -> bool:
     return True
 
 
+# cron 通知按任务合并时的读取窗口（正常态+钉住的异常态，行数天然有界）。
+_JOB_MERGE_SCAN_LIMIT = 20
+# 未读时钉住（不被后续成功覆盖）的异常态。
+_PINNED_RESULTS = frozenset({"failed", "aborted", "awaiting_approval"})
+
+
+def _superseded_by(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """同任务旧通知是否可被新通知覆盖（铃铛按任务合并的取舍规则）。
+
+    - 同一趟生命周期（等待确认→终态，run_id 相同）互相覆盖；
+    - 已读的旧通知可覆盖（用户看过，最新状态顶上）；
+    - "已完成"可覆盖（高频任务的噪音收敛）；
+    - 未读异常撞新异常：覆盖（连续失败合并为最新一条失败）；
+    - 其余（未读的失败/中止/等待撞上正常态）：钉住，两行并存——
+      失败信号不可被成功冲掉，看过之后自然归位。
+    """
+    old_run = str(old.get("run_id") or "").strip()
+    if old_run and old_run == str(new.get("run_id") or "").strip():
+        return True
+    if old.get("read_at") is not None:
+        return True
+    if str(old.get("result") or "") not in _PINNED_RESULTS:
+        return True
+    return str(new.get("result") or "") in _PINNED_RESULTS
+
+
 async def record_notification(
     *,
     user_id: str,
@@ -112,11 +138,12 @@ async def record_notification(
     job_name: str | None = None,
     artifacts: list[dict[str, Any]] | None = None,
 ) -> None:
-    """落一条通知（幂等）。
+    """落一条通知（覆盖式）。
 
-    同一来源同一会话只保留最新一条（后覆盖前，旧的删掉、新的顶上）——
-    会话每轮都产生通知时铃铛里只看到最新状态，不堆积历史轮次。
-    cron_run 来源的会话即该趟 cron_*，一 job 多趟＝多会话，天然不叠。
+    - session_turn：按 (source, session_id) 只留最新一条（会话轮次不堆积）；
+    - cron_run：按 (source, job_id) 合并——"已完成"只留最新一趟，未读的
+      失败/中止/等待钉住不被后续成功覆盖（失败信号不可被成功冲掉），
+      连续失败合并为最新一条，同趟"等待确认→终态"互相覆盖。
     """
     uid = str(user_id or "").strip()
     sid = str(session_id or "").strip()
@@ -125,6 +152,7 @@ async def record_notification(
     source = str(source or "").strip()
     result = str(result or "").strip() or "completed"
     request_id = str(request_id or "").strip()
+    jid = str(job_id or "").strip()
     now = _utc_now()
     record = {
         "nid": uuid.uuid4().hex,
@@ -135,7 +163,7 @@ async def record_notification(
         "session_id": sid,
         "request_id": request_id or None,
         "run_id": str(run_id or "").strip() or None,
-        "job_id": str(job_id or "").strip() or None,
+        "job_id": jid or None,
         "job_name": str(job_name or "").strip()[:256] or None,
         # 产物只落条数：列表仅展示数量，明细走运行历史接口
         "artifact_count": len(artifacts or []),
@@ -145,15 +173,27 @@ async def record_notification(
     }
     try:
         store = await _get_store()
-        # 同 (source, session_id) 的旧通知覆盖（删旧→建新，nid 变更前端
-        # 无残留引用，未读态回到"新通知"）。
-        existing = await store.list(
-            _TABLE,
-            filters={"source": source, "session_id": sid},
-            order_by="id DESC",
-            limit=1,
-        )
+        merge_by_job = source == "cron_run" and jid
+        if merge_by_job:
+            # 按任务合并（取舍规则见 _superseded_by），查询键用 job。
+            existing = await store.list(
+                _TABLE,
+                filters={"source": source, "job_id": jid},
+                order_by="id DESC",
+                limit=_JOB_MERGE_SCAN_LIMIT,
+            )
+        else:
+            # 同 (source, session_id) 的旧通知覆盖（删旧→建新，nid 变更前端
+            # 无残留引用，未读态回到"新通知"）。
+            existing = await store.list(
+                _TABLE,
+                filters={"source": source, "session_id": sid},
+                order_by="id DESC",
+                limit=1,
+            )
         for old in existing:
+            if merge_by_job and not _superseded_by(old, record):
+                continue
             await store.delete(_TABLE, {"nid": old.get("nid")})
         await store.create(_TABLE, record)
     except Exception:  # noqa: BLE001
