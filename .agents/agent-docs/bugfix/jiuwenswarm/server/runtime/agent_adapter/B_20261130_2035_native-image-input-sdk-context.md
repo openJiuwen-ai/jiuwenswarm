@@ -134,3 +134,9 @@ develop 最后一次真实验收主模型入图数为 `[1, 1, 1, 1]`，release �
 白名单清理提交 `aee2f287f7bfffaf5ba03709bb13a7312b791b9d` 后整合 release 目标 `7ee09bdefbd8697d8f262454bc9db1affa5469ef`，无冲突，Core/Gateway/E2A 依赖保持本分支锁定版本。整合后目标 UT、原生图片 SDK 与本次上游配置装配相关检查 **199 passed / 2 skipped**，跳过为 Windows 平台条件。
 
 额外运行 `tests/agents/swarm/test_swarm_assembly.py` 有 **210 passed / 16 failed**；使用未修改的目标 `7ee09bdef`、相同 SDK 独立对照，210/16 和逐项失败集合完全一致，相关源码及测试与目标相同。该额外基线问题独立记录，不计为本次引入，也不把全部检查宣称为通过。配对 develop PR 已整合目标 `7b849744c` 及其新 Core/E2A，结果 1054 passed、一项 Windows 路径断言在原目标同样复现；原始分层 UT 与图片 SDK 均通过。
+
+## 2026-12-02 目标分支同步
+
+以本 PR 原 head `84e17de0d053f5e2e5e7289f9379a102b6965059` 整合 release 目标 `89f472c07208f13cd332095e4f79fffaf91de782`，自动合并，无文本冲突。配对 develop PR 的唯一冲突为分层脚本中的企业依赖白名单：继续按合并后实际引用保持依赖反转，移除已经消除的两条依赖的白名单。
+
+本分支实际 Core/Gateway/E2A 与 uv.lock 对齐，定向回归 **567 passed / 0 failed / 0 skipped**；配对 develop 使用目标的新 Gateway pin 后 **619 passed / 0 failed / 0 skipped**。检查包括分层 UT、模型资源与配置面板、选择存储迁移、图片热更新、暂停持久化、原生图片和补充图片 SDK；两个分支各九项原生图片 SDK 场景均通过。测试前后核对源码与测试指纹，PR 相对目标的差异通过 `git diff --check`。本轮未重新调用外部模型，历史基线问题保留原验证范围，新 HEAD 全量 CI 单独确认。

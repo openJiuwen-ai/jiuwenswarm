@@ -130,7 +130,12 @@ export async function sendDesignerLeaderMessage(params: {
     content: prompt,
     timestamp: new Date().toISOString(),
   });
-  chat.setProcessing(sessionId, true);
+  const previous = chat.getRuntime(sessionId);
+  chat.setProcessing(sessionId, true, { newTurn: true });
+  const turnRevision = chat.getRuntime(sessionId)?.turnRevision;
+  if (previous?.isPaused) {
+    chat.setPaused(sessionId, false);
+  }
   chat.setThinking(sessionId, true);
   try {
     await useDesignerStore.getState().flushSave();
@@ -147,10 +152,25 @@ export async function sendDesignerLeaderMessage(params: {
         selectedModelSelection: modelChoice.selection,
       }),
     });
+    // An accepted query supersedes the old questions. A newer card may
+    // already have arrived while the request was in flight.
+    for (const question of previous?.pendingQuestions ?? []) {
+      if (chat.getRuntime(sessionId)?.pendingQuestions.includes(question)) {
+        chat.consumePendingQuestion(sessionId, question);
+      }
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    chat.setProcessing(sessionId, false);
-    chat.setThinking(sessionId, false);
+    const current = chat.getRuntime(sessionId);
+    if (current && current.turnRevision === turnRevision) {
+      // A rejected send cannot resume the previous task. A later pause or
+      // cancel may already have settled this turn while the RPC was pending.
+      if (previous?.isPaused && current.foregroundIsProcessing && !current.isPaused) {
+        chat.setPaused(sessionId, true, previous.pausedTask);
+      }
+      chat.setProcessing(sessionId, false);
+      chat.setThinking(sessionId, false);
+    }
     chat.addMessage(sessionId, {
       id: `designer-error-${Date.now()}`,
       role: 'assistant',

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -8,11 +9,9 @@ import {
 } from '../node_modules/.cache/interrupt-settle/interruptSettleGuard.mjs';
 import { useChatStore } from '../node_modules/.cache/interrupt-settle/chatStore.mjs';
 
-// bug1112 regression: after a successful pause/cancel ack, a lagging
-// session.get_metadata snapshot (status=processing, is_processing=true) must
-// not relight foreground processing. run2 evidence: ack(has_active_task=false)
-// settled the turn, the metadata poll 80ms later still said processing, and
-// the writeback loop kept the stop button stuck for 11 minutes.
+// bug1112 / Goal regression: after an authoritative pause/cancel/Goal terminal,
+// a lagging session.get_metadata snapshot (status=processing,
+// is_processing=true) must not relight foreground processing.
 
 test('snapshot relight guard: interrupt-settled window blocks busy snapshot, others pass', () => {
   // Normal case: no settle window — a busy snapshot may relight (page refresh).
@@ -98,4 +97,76 @@ test('wire processing_status(true) ends the settle window even without a user se
   } finally {
     useChatStore.getState().removeRuntime(sessionId);
   }
+});
+
+test('Goal terminal shares the settle barrier with pause and cancel', () => {
+  const sessionId = 'goal-terminal-settle';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  try {
+    store.setProcessing(sessionId, true);
+    // useWebSocket marks the barrier before applying the terminal false.
+    store.markInterruptSettled(sessionId);
+    store.setProcessing(sessionId, false);
+
+    const settled = store.getRuntime(sessionId).interruptSettledEpoch != null;
+    assert.equal(settled, true);
+    assert.equal(maySnapshotRelightProcessing(true, settled, false), false);
+    assert.equal(mayProcessingTrueFrameRelight(false, settled), false);
+    assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+  } finally {
+    useChatStore.getState().removeRuntime(sessionId);
+  }
+});
+
+test('App filters a settled busy snapshot before writing either session store', () => {
+  const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const callbackStart = source.indexOf('const fetchSessionMetadata = useCallback(');
+  const guard = source.indexOf(
+    '!maySnapshotRelightProcessing(true, interruptSettled, allowDowngrade)',
+    callbackStart,
+  );
+  const recoveryGuard = source.indexOf('&& !recoveringExecution', callbackStart);
+  const currentTurnGuard = source.indexOf('&& snapshotMatchesCurrentTurn', callbackStart);
+  const forcedIdle = source.indexOf('session.is_processing = false;', guard);
+  const sessionWrite = source.indexOf('upsertSessionMetadata(session,', callbackStart);
+  const workspaceWrite = source.indexOf('useWorkspaceStore.getState().upsertSession(session);', callbackStart);
+  const optionalActivityGuard = source.indexOf(
+    'const allowDowngrade = hasProcessingSnapshot && !recoveryPending',
+    callbackStart,
+  );
+
+  assert.ok(guard > callbackStart, 'the stale-busy guard exists inside fetchSessionMetadata');
+  assert.ok(
+    recoveryGuard > callbackStart && recoveryGuard < guard,
+    'cursor recovery busy metadata is not rewritten by an old settle barrier',
+  );
+  assert.ok(
+    currentTurnGuard > callbackStart && currentTurnGuard < guard,
+    'a newer turn busy snapshot is not rewritten by an old settle barrier',
+  );
+  assert.ok(forcedIdle > guard, 'the guarded busy snapshot is rewritten to idle');
+  assert.ok(forcedIdle < sessionWrite, 'the rewrite happens before the session list write');
+  assert.ok(guard < sessionWrite, 'the session list never receives the stale busy value');
+  assert.ok(guard < workspaceWrite, 'the workspace/sidebar never receives the stale busy value');
+  assert.ok(
+    optionalActivityGuard > callbackStart,
+    'metadata without is_processing cannot consume the reconnect allowance',
+  );
+});
+
+test('an immediate cron run clears the previous settle barrier before becoming busy', () => {
+  const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const comment = source.indexOf('// mark 开启宽限期：');
+  const branch = source.indexOf('if (seedUserMessage?.trim()) {', comment);
+  const clear = source.indexOf(
+    'useChatStore.getState().clearInterruptSettled(targetSessionId);',
+    branch,
+  );
+  const mark = source.indexOf('markCronOptimisticProcessing(targetSessionId);', branch);
+  const processing = source.indexOf('setProcessing(targetSessionId, true);', branch);
+
+  assert.ok(comment >= 0 && branch > comment, 'the immediate-run branch exists');
+  assert.ok(clear > branch, 'the previous settle barrier is cleared');
+  assert.ok(clear < mark && mark < processing, 'barrier clear precedes cron busy state');
 });
