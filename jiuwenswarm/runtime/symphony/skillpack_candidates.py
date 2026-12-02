@@ -277,16 +277,17 @@ class ScopedCandidateStore(FlowStore):
             # Reuse the preflight scan for Flow.start's initial emptiness check.
             evidence, self._initial_evidence = self._initial_evidence, None
             return evidence
-        return self.read_eligible_evidence(self.source, self.scope, self.skills_root, self.disabled_for())
+        return self.read_eligible_evidence(self.source, self.scope, self.skills_root, self.disabled_for)
 
     @staticmethod
     def read_eligible_evidence(
-        source: FlowStore, scope: CandidateEvidenceScope, skills_root: Path, disabled: list[str],
+        source: FlowStore, scope: CandidateEvidenceScope, skills_root: Path, disabled_for: Callable[[], list[str]],
     ) -> list[RecipeEvidence]:
         """Read the authorized evidence without opening a candidate directory."""
         ownership = CandidateScopeStore(source.root).trace_ownership()
         workspaces: dict[str, str] = {}
         snapshots: dict[tuple[str, ...], dict[str, str] | None] = {}
+        disabled = disabled_for()
         result = []
         for evidence in source.read_evidence():
             record = ownership.get(evidence.trace_id, {})

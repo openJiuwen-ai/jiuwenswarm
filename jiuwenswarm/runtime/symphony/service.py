@@ -962,31 +962,36 @@ class SwarmSymphonyService:
         if self._closing:
             raise RuntimeError("Symphony service is closing")
         skills_root = require_graph_skill_root(config)
+        source_store = source.store
         storage_key = storage_key if storage_key is not None else scope.storage_key
-        key = (str(source.store.root.resolve()), storage_key)
+        key = (str(source_store.root.resolve()), storage_key)
         cached = self._skillpack_candidate_flows.get(key)
         if cached is not None:
             self._skillpack_candidate_flows.move_to_end(key)
             return cached
-        candidate_root = source.store.root / "skillpack_candidates" / storage_key
+        candidate_root = source_store.root / "skillpack_candidates" / storage_key
 
         def disabled_for() -> list[str]:
             return load_execution_disabled_skills(skills_dir=skills_root)
 
         initial_evidence = None
-        if not candidate_root.is_dir():
-            initial_evidence = ScopedCandidateStore.read_eligible_evidence(
-                source.store, scope, skills_root, disabled_for(),
-            )
-            if not initial_evidence:
-                return None
+        try:
+            if not candidate_root.is_dir():
+                initial_evidence = await asyncio.to_thread(
+                    ScopedCandidateStore.read_eligible_evidence, source_store, scope, skills_root, disabled_for,
+                )
+                if not initial_evidence:
+                    return None
+        except (OSError, ValueError) as exc:
+            logger.info("SkillPack candidate preflight evidence read failed (%s)", type(exc).__name__)
+            return None
         if len(self._skillpack_candidate_flows) >= 8:
             retired_key = next(iter(self._skillpack_candidate_flows))
             retired = self._skillpack_candidate_flows[retired_key]
             await retired.close()
             del self._skillpack_candidate_flows[retired_key]
         store = ScopedCandidateStore(
-            source.store, scope, skills_root, disabled_for, root=candidate_root, initial_evidence=initial_evidence,
+            source_store, scope, skills_root, disabled_for, root=candidate_root, initial_evidence=initial_evidence,
         )
         flow = source.create_scope(store=store)
         self._skillpack_candidate_flows[key] = flow

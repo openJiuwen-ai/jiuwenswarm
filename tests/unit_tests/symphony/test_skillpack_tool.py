@@ -755,6 +755,96 @@ async def test_empty_skillpack_query_does_not_create_candidate_store(environment
     await service.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [OSError, ValueError])
+async def test_first_skillpack_query_handles_unreadable_evidence(environment, local_web_sessions, monkeypatch, error):
+    service, source, _ = environment
+    monkeypatch.setattr(source.store, "read_evidence", Mock(side_effect=error("evidence read failed")))
+
+    result = await service.prepare_skillpack_candidates(session_id="local-a")
+
+    assert result == {"success": True, "candidates": [], "scope": "current_user"}
+    assert not (source.store.root / "skillpack_candidates").exists()
+    assert not service._skillpack_candidate_flows
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_first_skillpack_query_reads_and_hashes_evidence_off_event_loop(
+    environment, local_web_sessions, monkeypatch,
+):
+    from threading import current_thread
+
+    from jiuwenswarm.runtime.symphony import skillpack_candidates, service as service_module
+
+    service, source, skills = environment
+    snapshot = member_snapshot(skills, ["search", "writer"], [])
+    CandidateScopeStore(source.store.root).record_trace("trace-0", "local-a", snapshot)
+    await source.submit(annotate_member_types(_execution("trace-0"), skills))
+    event_loop_thread = current_thread()
+    disabled_threads = []
+    read_threads = []
+    hash_threads = []
+    read_evidence = source.store.read_evidence
+    hash_members = skillpack_candidates.member_snapshot
+
+    def read_disabled(*, skills_dir):
+        assert skills_dir == skills
+        disabled_threads.append(current_thread())
+        return []
+
+    def read_source_evidence():
+        read_threads.append(current_thread())
+        return read_evidence()
+
+    def read_member_snapshot(root, members, disabled):
+        hash_threads.append(current_thread())
+        return hash_members(root, members, disabled)
+
+    monkeypatch.setattr(service_module, "load_execution_disabled_skills", read_disabled)
+    monkeypatch.setattr(source.store, "read_evidence", read_source_evidence)
+    monkeypatch.setattr(skillpack_candidates, "member_snapshot", read_member_snapshot)
+
+    result = await service.prepare_skillpack_candidates(session_id="local-b")
+
+    assert result["candidates"] == []
+    assert list((source.store.root / "skillpack_candidates").glob("*/recipes/*/v1.json"))
+    assert disabled_threads[0] is read_threads[0] is hash_threads[0]
+    assert read_threads[0] is not event_loop_thread
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_install_with_missing_candidate_store_and_unreadable_evidence_requires_reconfirmation(
+    environment, local_web_sessions, monkeypatch, tmp_path,
+):
+    service, source, _ = environment
+    await _collect(service, "local-a")
+    candidate = (await service.prepare_skillpack_candidates(session_id="local-b"))["candidates"][0]
+    request = await service.request_skillpack_candidate(
+        recipe_id=candidate["recipe_id"], recipe_version=candidate["recipe_version"],
+        session_id="local-b", channel_id="web",
+    )
+    approval = CandidateScopeStore(source.store.root).approval(request["request_id"])
+    directory = source.store.root / "skillpack_candidates" / approval["candidate_store_key"]
+    await service.close()
+    directory.rename(tmp_path / "unavailable-candidate-store")
+    restarted = SwarmSymphonyService()
+    monkeypatch.setattr(restarted, "_runtime_for", lambda _config: SimpleNamespace(flow=source))
+    monkeypatch.setattr(source.store, "read_evidence", Mock(side_effect=OSError("evidence read failed")))
+    manager = Mock()
+
+    result = await restarted.install_candidate(
+        request_id=request["request_id"], recipe_id=candidate["recipe_id"], recipe_version=candidate["recipe_version"],
+        package_id=None, integrity=None, skill_manager=manager, session_id="local-b",
+    )
+
+    assert result == {"installed": False, "reason": "evidence_changed_reconfirm"}
+    assert not directory.exists()
+    manager.install_symphony_skill_artifact.assert_not_called()
+    await restarted.close()
+
+
 def _personal_evidence_scope(session_id, user_id, scope, source_refs):
     from jiuwenswarm.common.utils import get_agent_workspace_dir
 
