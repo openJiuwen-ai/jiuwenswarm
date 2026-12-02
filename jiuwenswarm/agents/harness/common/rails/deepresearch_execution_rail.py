@@ -467,10 +467,9 @@ class DeepResearchExecutionRail(DeepAgentRail):
             run_extra = getattr(run_context, "extra", None)
             request_id = run_extra.get("request_id") if isinstance(run_extra, Mapping) else None
             route = self._request_route_provider()
-            if (
-                not session_id or route.get("session_id") != session_id
-                or not request_id or route.get("request_id") != request_id
-            ):
+            if not session_id or route.get("session_id") != session_id:
+                return None, {}
+            if not request_id or route.get("request_id") != request_id:
                 return None, {}
             followup = route.get("deepresearch_followup")
         else:
@@ -515,13 +514,17 @@ class DeepResearchExecutionRail(DeepAgentRail):
         agent = getattr(ctx, "agent", None)
         ability_manager = getattr(agent, "ability_manager", None)
         inputs = getattr(ctx, "inputs", None)
+        if not session_id or ctx.session is None or ctx.context is None:
+            return
+        if ability_manager is None or ctx.has_force_finish_request or ctx.extra.get(_UPGRADE_SKILL_ATTEMPTED):
+            return
         if (
-            not session_id or ctx.session is None or ctx.context is None or ability_manager is None
-            or ctx.has_force_finish_request or ctx.extra.get(_UPGRADE_SKILL_ATTEMPTED)
-            or getattr(inputs, "react_iteration", None) != 1
-            or route.get("session_id") != session_id or not route.get("request_id")
-            or get_session_active_skill(session_id) == "deepresearch"
+            getattr(inputs, "react_iteration", None) != 1
+            or route.get("session_id") != session_id
+            or not route.get("request_id")
         ):
+            return
+        if get_session_active_skill(session_id) == "deepresearch":
             return
         ctx.extra[_UPGRADE_SKILL_ATTEMPTED] = True
         failure = _brief_upgrade_failure(
