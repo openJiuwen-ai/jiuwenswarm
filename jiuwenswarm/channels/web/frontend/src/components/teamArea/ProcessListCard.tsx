@@ -175,7 +175,7 @@ function ProcessIcon({ item }: { item: ProcessItem }) {
       />
     );
   }
-  return <StatusIcon status={item.status as TaskStatus} />;
+  return <StatusIcon status={item.status as TaskStatus} frozen={item.progressFrozen} />;
 }
 
 function ProcessDetail({ item }: { item: ProcessItem }) {

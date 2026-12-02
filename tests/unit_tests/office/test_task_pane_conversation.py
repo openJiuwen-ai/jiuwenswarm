@@ -202,14 +202,32 @@ async def test_turns_that_start_together_on_a_new_agent_load_the_template_once(
     attach_pane("deck-a", SUPPORTED)
 
     async with SessionAdapter(tmp_path, monkeypatch, "deck-a", CLIENT_APP) as pane:
-        # The task pane's message and another conversation's message arrive together.
-        # Only one of them can hold the output lease; the other is refused as busy
-        # instead of being accepted and then silently dropped.
-        results = await asyncio.gather(pane.send(), pane.send(**FROM_ANOTHER_CONVERSATION))
-        assert sorted(len(errors) for errors in results) == [0, 1]
-        assert "仍在处理" in next(errors for errors in results if errors)[0]
+        # Keep the first round active until the competing input is refused.
+        entered, release = asyncio.Event(), asyncio.Event()
+        invoke = pane.model.invoke
+
+        async def blocked_invoke(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await invoke(*args, **kwargs)
+
+        monkeypatch.setattr(pane.model, "invoke", blocked_invoke)
+        first = asyncio.create_task(pane.send())
+        try:
+            async with asyncio.timeout(10):
+                await entered.wait()
+                errors = await pane.send(**FROM_ANOTHER_CONVERSATION)
+            assert len(errors) == 1 and "仍在处理" in errors[0]
+        finally:
+            release.set()
+            await asyncio.gather(first, return_exceptions=True)
+        assert first.result() == []
+        assert len(pane.model.seen) == 1
         assert len(pane.rails()) == 1
-        assert_has_the_powerpoint_template(*await pane.turn())
+        assert_has_the_powerpoint_template(pane.model.seen[0][1], pane.model.system_prompt(0))
+        assert_has_the_powerpoint_template(*await pane.turn(**FROM_ANOTHER_CONVERSATION))
+        assert len(pane.rails()) == 1
+
 
 
 async def test_a_task_pane_conversation_takes_no_expert(tmp_path, monkeypatch, attach_pane) -> None:

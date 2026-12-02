@@ -4,7 +4,7 @@ import { StatusIcon, type MemberTask, type TaskStatus } from './shared';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import TaskExpandIcon from '../../assets/work-mode/task-expand.svg?react';
 
-export type MemberTaskListItem = Pick<MemberTask, 'id' | 'title' | 'detail' | 'status' | 'raw' | 'updatedAt'> & {
+export type MemberTaskListItem = Pick<MemberTask, 'id' | 'title' | 'detail' | 'status' | 'progressFrozen' | 'raw' | 'updatedAt'> & {
   statusHistory?: Array<{ status: string; atMs?: number; source?: string }>;
 };
 
@@ -37,7 +37,7 @@ export function MemberTaskListBar({
         <span className="shrink-0 text-sm font-semibold text-text">{t('team.memberTasks')}</span>
         {latestTask && (
           <div className="flex min-w-0 items-center gap-2">
-            <StatusIcon status={latestTask.status as TaskStatus} />
+            <StatusIcon status={latestTask.status as TaskStatus} frozen={latestTask.progressFrozen} />
             <span className="truncate text-sm text-muted-strong">{latestTask.title}</span>
           </div>
         )}
@@ -97,7 +97,7 @@ export function MemberTaskListPanel({
             data-testid="team-area-member-detail-task-list-item"
             data-variant={task.id}
           >
-            <StatusIcon status={task.status as TaskStatus} />
+            <StatusIcon status={task.status as TaskStatus} frozen={task.progressFrozen} />
             <span
               className="min-w-0 flex-1 truncate text-sm text-text-meta leading-[22px]"
               data-testid="team-area-member-detail-task-list-item-title"

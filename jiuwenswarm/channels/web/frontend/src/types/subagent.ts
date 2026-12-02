@@ -45,6 +45,7 @@ export interface SubagentActivity {
   sequence: number;
   kind: SubagentActivityKind;
   summary: string;
+  todo_snapshot?: unknown[];
   at_ms: number;
   phase_id?: number;
   tool_name?: string;

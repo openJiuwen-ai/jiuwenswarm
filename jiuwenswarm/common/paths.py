@@ -1684,7 +1684,8 @@ def _do_migrate_profile_data_root_layout() -> None:
                 _absorb_tree(entry, bucket)
             else:
                 _migrate_absorb_file(entry, get_logs_dir() / entry.name)
-        _prune_empty_tree(stray_logs)
+        # This is also the live log root. Other processes can be between
+        # mkdir and FileHandler.open, so never prune its prepared buckets.
 
     # 5) 老路径兼容软链（降级兼容，见 _ensure_legacy_compat_symlinks）
     _ensure_legacy_compat_symlinks(root)

@@ -23,6 +23,9 @@ class ClientAttachErrorCode(StrEnum):
     DISPLACED = "DISPLACED"
     APP_UNAVAILABLE = "APP_UNAVAILABLE"
     UNAVAILABLE = "UNAVAILABLE"
+    # A history page asked for with a cursor that is not one, or with one the rewritten history no longer reads.
+    INVALID_HISTORY_CURSOR = "INVALID_HISTORY_CURSOR"
+    HISTORY_SNAPSHOT_CHANGED = "HISTORY_SNAPSHOT_CHANGED"
 
 
 class ClientAttachError(Exception):
