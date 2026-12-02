@@ -314,6 +314,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 ### Switches, models and sessions
 
 - `retrieval.enabled` controls tree retrieval. Discover SkillPack enables experience collection and supplies its required orchestration setting at runtime. Swarm defaults these switches to `false`, and `null` inherits the default.
+- Automatic Skill Retrieval enables `capability_search` in both Work and Code modes. Start a new session after enabling it. When retrieval is disabled, both modes use `react.skill_mode` for skill discovery.
 - The Discover SkillPack switch saves `orchestration.experience.enabled`. Set `orchestration.plan.dynamic_graph_enabled` independently to use existing dynamic observations in planning.
 - Tree and graph builds use the host default model. Online planning uses the current session model. There is no retrieval-specific `llm` configuration. Fingerprint `max_output_tokens: null` inherits the host model output budget.
 - Discovery derives `retrieval.prompt.context_window_tokens` from the actual session model unless explicitly configured. Saved settings affect new sessions; existing sessions retain their frozen budget and index version. The tool and prompt Rail share the same capability view bound to the agent's Runtime.

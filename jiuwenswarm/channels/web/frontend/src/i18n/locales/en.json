@@ -1512,7 +1512,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "Automatic Skill Retrieval",
-        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills."
+        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills. Start a new session after enabling this setting."
       },
       "topic_recommendation_enabled": {
         "title": "Topic recommendations",
