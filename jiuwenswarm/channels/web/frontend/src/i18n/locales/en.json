@@ -5115,6 +5115,7 @@
       "tagScrollNext": "View domain tags to the right",
       "removeTag": "Remove domain tag {{name}}",
       "customTagPlaceholder": "Enter a custom domain tag",
+      "customTagTooLong": "These custom domain tags exceed {{max}} characters: {{tags}}. Legacy tags are preserved in display and data, but shorten or remove the over-long tags before saving your edits.",
       "addCustomTag": "Add",
       "removeCustomTag": "Remove custom domain tag {{name}}",
       "tagOptions": {

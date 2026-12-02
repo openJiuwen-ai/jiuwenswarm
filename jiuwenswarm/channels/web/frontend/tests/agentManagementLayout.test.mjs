@@ -71,7 +71,10 @@ const agentEditorSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/AgentEditor.tsx', import.meta.url),
   'utf8',
 );
-
+const agentTagPickerSource = readFileSync(
+  new URL('../src/components/AgentManagementPanel/AgentTagPicker.tsx', import.meta.url),
+  'utf8',
+);
 const pageCardSource = readFileSync(new URL('../src/components/ui/PageCard/PageCard.tsx', import.meta.url), 'utf8');
 const pickerDrawerSource = readFileSync(
   new URL('../src/components/ui/PickerDrawer/PickerDrawer.tsx', import.meta.url),
@@ -1482,4 +1485,39 @@ test('expert catalog appends the next batch when the list is scrolled to the bot
 test('expert selection matches Hub identity or runtime package without clearing a missing catalog entry', () => {
   assert.match(inputAreaSource, /item\.id === selectedId \|\| item\.runtimePackageName === selectedId/);
   assert.match(inputAreaSource, /selectedItem &&\s*\(selectedItem\.enabled === false/);
+});
+test('custom domain tag input enforces a max length (#7061)', () => {
+  assert.match(
+    agentTagPickerSource,
+    /import \{ AGENT_CUSTOM_TAG_MAX_LENGTH \} from '\.\.\/\.\.\/features\/agentManagement\/limits';/,
+  );
+  assert.match(agentTagPickerSource, /maxLength=\{AGENT_CUSTOM_TAG_MAX_LENGTH\}/);
+  // Defense in depth: even a programmatic over-long value is rejected on add.
+  assert.match(
+    agentTagPickerSource,
+    /if \(!value \|\| value\.length > AGENT_CUSTOM_TAG_MAX_LENGTH \|\| customTags\.includes\(value\)\) return;/,
+  );
+});
+
+test('legacy over-long custom tags are preserved on display but rejected on edit save (#7061)', () => {
+  // Existing over-long tags render unchanged in the chips (no truncation).
+  assert.match(
+    agentTagPickerSource,
+    /\{customTags\.map\(\(tag\) => \([\s\S]*<span>\{tag\}<\/span>/,
+  );
+  // Edit-save path validates legacy over-long tags before calling updateAgent;
+  // the create path is untouched (new tags already capped by maxLength).
+  assert.match(
+    panelSource,
+    /const overlongTags = draft\.customTags\.filter\(tag => tag\.length > AGENT_CUSTOM_TAG_MAX_LENGTH\);/,
+  );
+  assert.match(
+    panelSource,
+    /if \(overlongTags\.length > 0\) \{\s*setCreateError\(t\('agentManagement\.form\.customTagTooLong',[\s\S]*return;\s*\}\s*await client\.updateAgent/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{max\}\}/);
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{tags\}\}/);
+  }
 });

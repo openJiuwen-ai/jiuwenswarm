@@ -57,6 +57,7 @@ import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessD
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
 import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
+import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
@@ -1207,6 +1208,17 @@ export function AgentManagementPanel({
     let installOutcome: InstallOutcome | undefined;
     try {
       if (editingId) {
+        // 历史兼容：已创建的超长自定义领域标签在展示与数据中继续保留，
+        // 但再次编辑保存时必须满足长度限制（需缩短或删除超长标签）；
+        // 新建表单的标签已由 AgentTagPicker 输入框 maxLength 限制
+        const overlongTags = draft.customTags.filter(tag => tag.length > AGENT_CUSTOM_TAG_MAX_LENGTH);
+        if (overlongTags.length > 0) {
+          setCreateError(t('agentManagement.form.customTagTooLong', {
+            tags: overlongTags.join('、'),
+            max: AGENT_CUSTOM_TAG_MAX_LENGTH,
+          }));
+          return;
+        }
         await client.updateAgent({ ...draft, id: editingId });
       } else {
         const existingAgents = await client.listCatalog({ filter: 'mine' });
