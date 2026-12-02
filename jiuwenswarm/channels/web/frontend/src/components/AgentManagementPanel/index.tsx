@@ -370,6 +370,19 @@ export function AgentManagementPanel({
       showActionNotice(message, true);
     }
   }, [showActionNotice]);
+  const showActionSuccess = useCallback((message: string) => {
+    toast.open({
+      id: 'agent-management-action-success',
+      content: message,
+      variant: 'success',
+      position: 'right',
+      // Match the established resource-action success toast surface (skill
+      // install/uninstall, settings save): light-green semantic background.
+      style: { backgroundColor: 'var(--color-feedback-success-toast)' },
+      testId: 'agent-management-action-notice',
+      dataVariant: 'success',
+    });
+  }, []);
   const markBusy = useCallback((id: string) => {
     setBusyIds((current) => {
       if (current.has(id)) return current;
@@ -1254,13 +1267,14 @@ export function AgentManagementPanel({
 
   const confirmDeleteAgent = async () => {
     if (!pendingDeleteAgent) return;
-    const { id } = pendingDeleteAgent;
+    const { id, name } = pendingDeleteAgent;
     markBusy(id);
     setActionNotice(null);
     try {
       await client.deleteDefinition(id);
       await loadCatalog();
       setView('mine');
+      showActionSuccess(t('agentManagement.states.deleteSuccess', { name }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
