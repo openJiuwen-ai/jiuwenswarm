@@ -133,3 +133,18 @@ async def test_update_job_error_contract(tmp_path):
         await store.update_job("", {"name": "x"})
     with pytest.raises(KeyError):
         await store.update_job("no-such-job", {"name": "x"})
+
+
+
+async def test_expired_cron_commands_do_not_modify_file_store(tmp_path):
+    store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    params = {
+        "name": "daily", "description": "reminder", "cron_expr": "0 9 * * *",
+        "timezone": "UTC", "targets": "web",
+    }
+    job = await store.create_job(**params)
+    with pytest.raises(TimeoutError, match="cron command expired before saving"):
+        await store.create_job(**params, write_deadline_at=0.0)
+    with pytest.raises(TimeoutError, match="cron command expired before saving"):
+        await store.update_job(job.id, {"name": "late update"}, write_deadline_at=0.0)
+    assert [(saved.id, saved.name) for saved in await store.list_jobs()] == [(job.id, "daily")]

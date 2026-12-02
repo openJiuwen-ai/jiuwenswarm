@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import asyncio
 import os
 import re
@@ -3733,6 +3734,12 @@ class MessageHandler(ABC):
             return job
 
         try:
+            write_deadline_at = None
+            deadline = payload.get("write_deadline_at")
+            if command_id and action in {"create", "update"} and deadline is not None:
+                if type(deadline) not in (int, float) or not math.isfinite(deadline):
+                    raise ValueError("invalid cron write deadline")
+                write_deadline_at = float(deadline)
             if action == "list":
                 data = await cc.list_jobs(user_id=owner_user_id or None)
             elif action == "get":
@@ -3776,7 +3783,7 @@ class MessageHandler(ABC):
                 # 与用户目录隔离时，允许 controller 跳过其本地反查。
                 if is_agentos:
                     params["_agentos_project_binding_verified"] = True
-                data = await cc.create_job(params)
+                data = await cc.create_job(params, write_deadline_at=write_deadline_at)
             elif action == "update":
                 job_id = str(params.get("job_id") or "")
                 if await _get_owned_job(job_id) is None:
@@ -3787,7 +3794,7 @@ class MessageHandler(ABC):
                     patch["_auth_session"] = auth_session
                 if is_agentos:
                     patch["_agentos_project_binding_verified"] = True
-                data = await cc.update_job(job_id, patch)
+                data = await cc.update_job(job_id, patch, write_deadline_at=write_deadline_at)
             elif action == "delete":
                 job_id = str(params.get("job_id") or "")
                 if await _get_owned_job(job_id) is None:

@@ -349,6 +349,22 @@ def test_inherit_session_model_validation_failure_keeps_payload(monkeypatch: pyt
     assert "model_name" not in payload
 
 
+def test_invalid_session_selection_keeps_legacy_model_inheritance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *args, **kwargs: {"model": "mimo-v2.5-free", "model_selection": {}},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.cron.models.validate_cron_model", lambda raw: raw,
+    )
+    payload = _CronToolsCronBackend._inherit_session_model(
+        {"name": "legacy-fallback"},
+        context=CronToolContext(channel_id="web", session_id="web_legacy_model"),
+    )
+    assert payload["model_name"] == "mimo-v2.5-free"
+    assert "model_selection" not in payload
+
+
 def test_inherit_session_model_without_context() -> None:
     payload = _CronToolsCronBackend._inherit_session_model(
         {"name": "x", "cron_expr": "0 9 * * *"},
@@ -403,3 +419,27 @@ async def test_update_job_does_not_inherit_session_model(monkeypatch: pytest.Mon
     _job_id, payload = fake_tools.update_payloads[0]
     # patch 未显式传 model_name → payload 不应出现 model_name，cron 落库的模型保持不变
     assert "model_name" not in payload, "update 不应继承/覆盖 cron 的模型配置"
+
+
+def test_cron_execution_reports_deleted_model_instead_of_using_default(monkeypatch):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    config = {"models": {"defaults": [{
+        "model_id": "mdl_default", "is_default": True,
+        "model_client_config": {"model_name": "default-model", "client_provider": "OpenAI"},
+    }]}}
+    monkeypatch.setattr("jiuwenswarm.common.model_catalog.get_config", lambda: config)
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._moa_runtime = None
+    monkeypatch.setattr(adapter, "_is_cron_execution_session", lambda session_id: True)
+    request = SimpleNamespace(session_id="cron-session", params={
+        "model_selection": {"type": "model", "id": "mdl_deleted"},
+    })
+
+    code, message = adapter._model_config_error(request)
+    assert code == "model_selection_not_found"
+    assert "请编辑任务并重新选择模型" in message
+    request.params["model_selection"]["id"] = "mdl_default"
+    assert adapter._requested_model_name(request) == "model:mdl_default"

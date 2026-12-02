@@ -206,7 +206,9 @@ class _RecordingStore:
             user_id=None,
         )
 
-    async def update_job(self, job_id: str, patch: dict):
+    async def update_job(
+        self, job_id: str, patch: dict, *, model_selection_verified=False, write_deadline_at=None,
+    ):
         self.update_calls.append((job_id, patch))
         return SimpleNamespace(id=job_id, **patch, to_dict=lambda: {"id": job_id, **patch})
 

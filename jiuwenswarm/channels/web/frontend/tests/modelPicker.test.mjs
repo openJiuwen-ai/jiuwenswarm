@@ -81,6 +81,7 @@ const initialForm = {
   name: 'Existing scheduled task',
   description: 'Draft description',
   modelName: 'configured-a',
+  modelSelection: null,
   mode: 'agent',
   cronExpr: '0 0 2 * * ? *',
   timezone: 'Asia/Shanghai',
@@ -271,6 +272,9 @@ test('限时免费模型：活动没在跑时，这一栏整个不出现', async
 test('selecting a scheduled-task model submits its ID and leaves the active chat unchanged', async () => {
   await withFixture(async ({ mount, click, byId }) => {
     let submitted;
+    const entries = catalog.map((model) => model.model_name === 'configured-b'
+      ? { ...model, model_id: 'mdl_configured_b' } : model);
+    await act(async () => useSessionStore.getState().setAvailableModels(entries, 'configured-a'));
     await mount(
       createElement(ChatModelSelector),
       cronDrawer({
@@ -280,13 +284,17 @@ test('selecting a scheduled-task model submits its ID and leaves the active chat
       }),
     );
     await click(byId('cron-model-picker-trigger'));
-    await click(byId('cron-model-picker-menu').querySelector('[data-variant="configured-b"]'));
+    await click(byId('cron-model-picker-menu').querySelector('[data-variant="mdl_configured_b"]'));
     assert.equal(byId('cron-model-picker-menu'), null);
     assert.equal(byId('cron-model-picker-trigger').textContent, 'Configured B');
     assert.equal(byId('chat-panel-model-selector-trigger').textContent, 'Configured A');
     assert.equal(useSessionStore.getState().getEffectiveModelName(sessionId), 'configured-a');
     await click(byId('cron-drawer-submit-btn'));
-    assert.deepEqual(submitted, { ...initialForm, modelName: 'configured-b' });
+    assert.deepEqual(submitted, {
+      ...initialForm,
+      modelName: 'configured-b',
+      modelSelection: { type: 'model', id: 'mdl_configured_b' },
+    });
   });
 });
 
@@ -322,12 +330,13 @@ test('a historical chat alias still resolves to the selected model after extract
   });
 });
 
-test('opening a stored team task from the list preserves its mode and model', async (t) => {
+test('editing a stored team task sends the ID of the selected same-name model', async (t) => {
   const job = {
     id: 'stored-team-task',
     name: 'Stored team task',
     description: 'Keep its model and execution mode when editing',
     model_name: 'configured-a',
+    model_selection: { type: 'model', id: 'mdl_secondary' },
     mode: 'team.work.normal',
     cron_expr: '0 0 2 * * ? *',
     timezone: 'Asia/Shanghai',
@@ -337,10 +346,14 @@ test('opening a stored team task from the list preserves its mode and model', as
     expired: false,
     project_id: 'default',
   };
-  t.mock.method(webClient, 'request', async (method) => {
+  let savedPatch;
+  t.mock.method(webClient, 'request', async (method, params) => {
     switch (method) {
       case 'cron.job.list':
         return { jobs: [job] };
+      case 'cron.job.update':
+        savedPatch = params.patch;
+        return { job };
       case 'project.list':
         return { projects: [] };
       case 'channel.get':
@@ -352,14 +365,23 @@ test('opening a stored team task from the list preserves its mode and model', as
     }
   });
   await withFixture(async ({ mount, click, byId }) => {
+    const entries = catalog.map((model) => {
+      if (model.alias === 'Configured A') return { ...model, model_id: 'mdl_primary' };
+      if (model.alias === 'Secondary connection') return { ...model, model_id: 'mdl_secondary' };
+      return model;
+    });
+    await act(async () => useSessionStore.getState().setAvailableModels(entries, 'configured-a'));
     await mount(createElement(CronPanel, { sessionId, onCreateViaChat() {}, onSelectSession() {} }));
     await click(byId('cron-job-edit-btn'));
     assert.equal(byId('cron-mode-trigger').dataset.variant, 'team');
-    assert.equal(byId('cron-model-picker-trigger').textContent, 'Configured A');
+    assert.equal(byId('cron-model-picker-trigger').textContent, 'Secondary connection');
     await click(byId('cron-model-picker-trigger'));
-    await click(byId('cron-model-picker-menu').querySelector('[data-variant="configured-b"]'));
-    assert.equal(byId('cron-mode-trigger').dataset.variant, 'team');
-    assert.equal(byId('cron-model-picker-trigger').textContent, 'Configured B');
+    await click(byId('cron-model-picker-menu').querySelector('[data-variant="mdl_primary"]'));
+    assert.equal(byId('cron-model-picker-trigger').textContent, 'Configured A');
+    await click(byId('cron-drawer-submit-btn'));
+    assert.equal(savedPatch.mode, 'team');
+    assert.equal(savedPatch.model_name, 'configured-a');
+    assert.deepEqual(savedPatch.model_selection, { type: 'model', id: 'mdl_primary' });
   });
 });
 

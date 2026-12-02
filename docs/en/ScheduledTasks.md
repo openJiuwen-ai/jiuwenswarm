@@ -258,7 +258,7 @@ Tips:
 
 ### Q2: How to modify an existing scheduled task?
 
-In the scheduled task list on the Web interface, click the **"Edit"** button on the right side of the task, modify the configuration and save. The scheduler will automatically update after modification.
+In the scheduled task list on the Web interface, click the **"Edit"** button on the right side of the task, modify the configuration and save. The scheduler automatically applies your changes. If multiple model configurations share a name, choose the intended configuration in the model picker. A task whose selected model has been removed reports an error. Open the task and choose an available model before running it again. If a creation or update times out while waiting for confirmation, check the task list before retrying.
 
 ### Q3: Are scheduled task results saved?
 
