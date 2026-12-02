@@ -153,7 +153,7 @@ export function CliAuthModal({ name, initial, onCancel, onConnected }: CliAuthMo
   // （bug 2026091001-001）。
   return createPortal(
     <div data-connector-auth-modal="true" data-testid="connector-market-cli-auth-modal" className="fixed inset-0 z-[10100] flex items-center justify-center bg-overlay-cron-dialog">
-      <div className="relative w-[420px] rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-[420px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <button type="button" onClick={handleCancel} className="absolute right-5 top-5 text-text-muted hover:text-text" data-testid="connector-market-cli-auth-modal-close">
           <X size={18} />
         </button>

@@ -123,7 +123,7 @@ export function ConnectTokenModal({ name, displayName, iconUrl, response, onCanc
   // （bug 2026091001-001），挂到 body 下同时解决这两点。
   return createPortal(
     <div data-connector-auth-modal="true" data-testid="connector-market-token-modal" className="fixed inset-0 z-[10100] flex items-center justify-center bg-overlay-cron-dialog">
-      <div className="relative w-[400px] rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-[400px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <button type="button" onClick={handleClose} className="absolute right-5 top-5 text-text-muted hover:text-text" data-testid="connector-market-token-modal-close">
           <X size={18} />
         </button>

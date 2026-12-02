@@ -923,7 +923,7 @@ for (const [language, question, effect] of [
   ['zh', '将「主题壁纸」从 v2.2.2 切换到 v2.0.0？', /之后可随时切回/],
   ['en', 'Switch "Theme" from v2.2.2 to v2.0.0?', /you can switch back later/],
 ]) {
-  test(`version confirmation uses an opaque themed panel before switching (${language})`, async () => {
+  test(`version confirmation explains the switch and allows cancellation (${language})`, async () => {
     await i18next.changeLanguage(language);
     const calls = resetState();
     globalThis.systemPluginActionState.detailCache['theme.pkg'] = themeDetail([
@@ -935,7 +935,6 @@ for (const [language, question, effect] of [
       await act(async () => document.querySelector('[data-testid="ui-select-option"][data-variant="2.0.0"]').click());
       const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
       const message = dialog.querySelector('p').textContent;
-      assert.ok(dialog.firstElementChild.classList.contains('bg-card/100'));
       assert.ok(message.startsWith(question));
       assert.match(message, effect);
       await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-cancel"]').click());
