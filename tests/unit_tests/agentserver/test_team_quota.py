@@ -1144,6 +1144,54 @@ def test_zero_org_limit_and_empty_group_do_not_cap(tmp_path: Path) -> None:
     assert "org" not in svc.snapshot_user(_ident("u2", ""))
 
 
+def test_org_cap_configured_but_group_missing_warns(tmp_path: Path, caplog: "pytest.LogCaptureFixture") -> None:
+    """An org cap configured but a missing group identity warns (issue #110 silent-skip).
+
+    When ``max_teams_per_org > 0`` is configured (so an org check is expected) but
+    the identity carries no ``group_id`` (identity resolution dropped the group
+    scope), the org-team quota check is silently skipped; the skip is surfaced as
+    a WARNING so it is observable.
+    """
+    import logging
+
+    svc = _svc(tmp_path)
+    svc.upsert_policy({
+        "policy_id": "org-cap",
+        "match_expr": [],
+        "max_teams_per_user": 5,
+        "max_teammates_per_team": 5,
+        "max_teams_per_org": 2,
+    })
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.enterprise.team.quota"):
+        held = svc.reserve_team_create(_ident("u1", ""), "s1")
+    svc.commit_lease(held, team_id="t1")
+    assert any(
+        "org check skipped" in rec.message and "org_limit=2" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_zero_org_limit_does_not_warn(tmp_path: Path, caplog: "pytest.LogCaptureFixture") -> None:
+    """A zero org cap is a valid config and stays quiet (no per-request WARNING).
+
+    ``max_teams_per_org == 0`` means the org-level cap is intentionally disabled;
+    that in-design case must not emit a WARNING on every ``team.create``.
+    """
+    import logging
+
+    svc = _svc(tmp_path)
+    svc.upsert_policy({
+        "policy_id": "z0",
+        "match_expr": [],
+        "max_teams_per_user": 5,
+        "max_teammates_per_team": 5,
+        "max_teams_per_org": 0,
+    })
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.enterprise.team.quota"):
+        svc.reserve_team_create(_ident("u1", "g1"), "s1")
+    assert not any("org check" in rec.message for rec in caplog.records)
+
+
 def test_release_team_frees_org_slot(tmp_path: Path) -> None:
     svc = _svc(tmp_path)
     svc.upsert_policy({

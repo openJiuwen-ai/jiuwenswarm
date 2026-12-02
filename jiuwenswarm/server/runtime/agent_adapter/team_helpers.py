@@ -3000,10 +3000,18 @@ async def _apply_enterprise_runtime_ready_hooks(
                             if isinstance(channel_metadata, dict)
                             else {}
                         ) or {}
-                        candidate = OwnerIdentity(
-                            user_id=str(metadata.get("user_id") or "").strip(),
-                            group_id=str(routing.get("group_id") or "").strip(),
-                            bot_id=str(routing.get("bot_id") or "").strip(),
+                        # Reuse the central helper so group_id/bot_id fall back
+                        # to the channel metadata top level when routing is
+                        # absent (issue #110). Pass the session metadata
+                        # top-level user_id explicitly so the owner is resolved
+                        # on sessions whose channel_metadata carries no user_id
+                        # (e.g. TUI-created sessions) (CR-11166-01).
+                        from jiuwenswarm.enterprise.team.handlers import owner_from_metadata
+
+                        candidate = owner_from_metadata(
+                            channel_metadata if isinstance(channel_metadata, dict) else {},
+                            routing,
+                            user_id=metadata.get("user_id"),
                         )
                         if candidate.user_id:
                             owner = candidate
