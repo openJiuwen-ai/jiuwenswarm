@@ -38,6 +38,7 @@ design_note: 按 Issue #7476 的已确认实施计划修复既有构建接口，
 ## 发布验证
 
 - releases/0.2.10 使用该分支的 Core pin 0d9541336 叠加本修复运行相同范围，480 项通过。唯一失败为该分支已有的 Docker 默认参数与 Python Core pin 不一致。
+- Core [!4106](https://gitcode.com/openJiuwen/agent-core/merge_requests/4106) 合入 `release/v0.1.22` 后，Swarm `releases/0.2.10` 的 Python 依赖、锁文件及两个容器配置统一使用合入提交 `8938c6869`。macOS 上用该提交源码运行相同范围，484 项全部通过，包含 Core pin 一致性检查。Core 的分类树和图谱双向并发及指纹复用用例共 3 项通过。
 - `storage.artifact_root` 末级目录为 `runtime` 时继续读取原路径的构建日志。显式配置其他目录名时，日志和锁进入 `runtime_jobs/graph/<目录哈希>/`，互相隔离。升级后页面从新位置读取进度，旧的构建历史日志保留在原位置。已发布的技能图谱继续从配置的图谱目录读取。
 
-Swarm 依赖 pin 和锁文件在 Core 补丁合入后更新。Windows 集群模式的 `test_work_team_131` 需要在实际测试环境复跑。
+Windows 集群模式的 `test_work_team_131` 需要在实际测试环境复跑。
