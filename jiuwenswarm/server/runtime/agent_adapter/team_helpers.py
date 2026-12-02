@@ -1503,31 +1503,12 @@ def _resolve_request_language(request: Any) -> str:
     （需求：会话跟随请求 query 的语言）。``resolve_preferred_language()``
     读取本请求绑定的 memo —— adapter 入口已按 query 检测写入。
     """
-    from jiuwenswarm.common.i18n import (
-        detect_query_language,
-        try_normalize_preferred_language,
-    )
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
+        resolve_turn_language,
     )
 
-    params = getattr(request, "params", None)
-    if isinstance(params, dict):
-        explicit = try_normalize_preferred_language(
-            params.get("preferred_response_language")
-        )
-        if explicit is not None:
-            return explicit
-        content = (
-            params.get("content")
-            or params.get("query")
-            or params.get("message")
-            or ""
-        )
-        detected = detect_query_language(content)
-        if detected is not None:
-            return detected
-    return resolve_preferred_language()
+    return resolve_turn_language(request, resolve_preferred_language())
 
 
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:
