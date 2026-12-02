@@ -70,6 +70,33 @@ def _email_mcp_cleanup_exit_code() -> int:
 
 _ENTRY_ARGV = tuple(sys.argv)
 
+
+def _dispatch_core_posix_command() -> None:
+    """Handle Core's isolated exec helper before changing the command's cwd."""
+    if os.name != "posix" or not getattr(sys, "frozen", False):
+        return
+    if sys.argv[1:3] != ["-I", "-S"] or len(sys.argv) < 4:
+        return
+
+    helper = Path(sys._MEIPASS) / "openjiuwen" / "core" / "sys_operation" / "_posix_command.py"
+    if Path(sys.argv[3]).name != helper.name:
+        return
+    helper = helper.resolve()
+    if sys.argv[3] != str(helper) or not helper.is_file():
+        raise SystemExit("Invalid or missing bundled Core POSIX command helper")
+    if len(sys.argv) < 5 or not sys.argv[4]:
+        raise SystemExit("Core POSIX command helper requires an executable")
+
+    import runpy
+
+    sys.argv[:] = sys.argv[3:]
+    runpy.run_path(str(helper), run_name="__main__")
+    raise SystemExit("Core POSIX command helper returned without executing the command")
+
+
+if __name__ == "__main__":
+    _dispatch_core_posix_command()
+
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
 # 在任何业务 import 之前，将 cwd 切换到用户数据目录 ~/.jiuwenswarm，
