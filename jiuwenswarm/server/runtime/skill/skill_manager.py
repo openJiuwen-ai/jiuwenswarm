@@ -7443,6 +7443,22 @@ class SkillManager:
     # -----------------------------------------------------------------------
 
     @staticmethod
+    def _coerce_scalar(val: Any) -> str:
+        """Coerce a scalar frontmatter field to a string.
+
+        YAML allows scalar fields like ``description`` to be written as a
+        mapping or list; such values must never reach the frontend as-is or
+        React rendering crashes with "Objects are not valid as a React child".
+        Mappings and lists carry no single meaningful text, so they collapse
+        to an empty string.
+        """
+        if isinstance(val, str):
+            return val
+        if isinstance(val, (dict, list)) or val is None:
+            return ""
+        return str(val)
+
+    @staticmethod
     def _coerce_str_list(val: Any) -> list[str]:
         """frontmatter 里 tags/allowed_tools 可能是逗号分隔字符串，统一为 list[str]."""
         if val is None:
@@ -7541,10 +7557,15 @@ class SkillManager:
         if "name" not in meta:
             meta["name"] = path.stem
 
-        # 默认字段
-        meta.setdefault("description", "")
-        meta.setdefault("version", "")
-        meta.setdefault("author", "")
+        # 默认字段；标量字段统一规整为字符串，避免 YAML 把标量写成 mapping/list 后
+        # 原样下发前端导致 React 渲染崩溃（Objects are not valid as a React child）。
+        if not isinstance(meta.get("name"), str):
+            meta["name"] = SkillManager._coerce_scalar(meta.get("name")) or path.stem
+        meta["description"] = SkillManager._coerce_scalar(meta.get("description"))
+        meta["version"] = SkillManager._coerce_scalar(meta.get("version"))
+        meta["author"] = SkillManager._coerce_scalar(meta.get("author"))
+        if "display_name" in meta:
+            meta["display_name"] = SkillManager._coerce_scalar(meta.get("display_name"))
         meta["tags"] = SkillManager._coerce_str_list(meta.get("tags"))
         meta["allowed_tools"] = SkillManager._coerce_str_list(meta.get("allowed_tools"))
 
