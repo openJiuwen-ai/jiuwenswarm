@@ -60,7 +60,7 @@ def _write_legacy_skill_graph(graph_dir):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("layout", ["default", "custom", "already-copied"])
+@pytest.mark.parametrize("layout", ["default", "custom", "already-copied", "snapshot-residue"])
 @pytest.mark.parametrize("previous_version", ["0.2.9.beta5", "0.2.9.beta5 · 2026-11-17"])
 async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch, tmp_path, layout, previous_version):
     skills = tmp_path / "skills"
@@ -81,6 +81,9 @@ async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch
     graph_dir = runtime_root / "graph"
     if layout == "already-copied":
         legacy_dir = graph_dir
+    elif layout == "snapshot-residue":
+        graph_dir.mkdir(parents=True)
+        (graph_dir / ".publish.lock").touch()
     prior_graph = _write_legacy_skill_graph(legacy_dir)
     service = SwarmSymphonyService()
 
@@ -401,9 +404,12 @@ symphony:
     runtime = service.runtime()
     toolkit = None
     try:
-        assert (await runtime.retrieval.build())["success"]
+        with pytest.raises(FileNotFoundError, match="static graph must be published"):
+            runtime.capture_graph_snapshot()
+        assert not (tmp_path / "runtime").exists()
         built = await service.refresh_graph()
         assert built["success"] and built["edge_count"] >= 1
+        assert (await runtime.retrieval.build())["success"]
         assert session_model.calls == []
         toolkit = SkillRetrievalToolkit(skill_directories=[skills], config_base=raw, model=session_model,
                                         session_scope="cross-repo", auto_build_index=False)
