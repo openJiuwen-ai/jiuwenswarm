@@ -1847,6 +1847,16 @@ def _fire_session_notify_cleanup(session_id: str) -> None:
     task.add_done_callback(_session_delete_notify_tasks.discard)
 
 
+def _notification_scope(ws: Any, params: dict[str, Any]) -> tuple[str | None, str | None]:
+    """通知读写身份 scope：连接级路由权威，REST 无连接身份时取 params 兜底。"""
+    group_id, bot_id = _ws_identity_scope(ws)
+    if not group_id:
+        group_id = str(params.get("group_id") or "").strip() or None
+    if not bot_id:
+        bot_id = str(params.get("bot_id") or "").strip() or None
+    return group_id, bot_id
+
+
 def _pg_row_to_session_meta(row: dict[str, Any]) -> dict[str, Any]:
     """PG sessions 行 → 会话元数据投影（供 project.get_sessions /
     project.get_cron_sessions 复用 ``_attribute_session_project`` /
@@ -7402,6 +7412,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
         if not user_id:
             await channel.send_response(ws, req_id, ok=False, error="user_id is required", code="BAD_REQUEST")
             return
+        group_id, bot_id = _notification_scope(ws, params)
         since = str(params.get("since") or "").strip()
         unread_raw = params.get("unread_only")
         unread_only = unread_raw is True or str(unread_raw or "").strip().lower() in ("1", "true", "yes", "on")
@@ -7416,6 +7427,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             since=since,
             unread_only=unread_only,
             limit=limit,
+            group_id=group_id,
+            bot_id=bot_id,
         )
         await channel.send_response(ws, req_id, ok=True, payload=payload)
 
@@ -7428,6 +7441,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
         if not user_id:
             await channel.send_response(ws, req_id, ok=False, error="user_id is required", code="BAD_REQUEST")
             return
+        group_id, bot_id = _notification_scope(ws, params)
         raw_ids = params.get("ids")
         ids = [str(x).strip() for x in raw_ids if str(x or "").strip()] if isinstance(raw_ids, list) else []
         mark_all = params.get("all") is True or (
@@ -7438,7 +7452,9 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             return
         from jiuwenswarm.gateway.notifications.store import mark_read
 
-        marked = await mark_read(user_id=user_id, ids=ids, mark_all=mark_all)
+        marked = await mark_read(
+            user_id=user_id, ids=ids, mark_all=mark_all, group_id=group_id, bot_id=bot_id,
+        )
         await channel.send_response(ws, req_id, ok=True, payload={"marked": marked})
 
     async def _notification_delete(ws, req_id, params, session_id, user_id=None):
@@ -7450,6 +7466,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
         if not user_id:
             await channel.send_response(ws, req_id, ok=False, error="user_id is required", code="BAD_REQUEST")
             return
+        group_id, bot_id = _notification_scope(ws, params)
         raw_ids = params.get("ids")
         ids = [str(x).strip() for x in raw_ids if str(x or "").strip()] if isinstance(raw_ids, list) else []
         delete_all = params.get("all") is True or (
@@ -7460,7 +7477,9 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             return
         from jiuwenswarm.gateway.notifications.store import delete_notifications
 
-        deleted = await delete_notifications(user_id=user_id, ids=ids, delete_all=delete_all)
+        deleted = await delete_notifications(
+            user_id=user_id, ids=ids, delete_all=delete_all, group_id=group_id, bot_id=bot_id,
+        )
         await channel.send_response(ws, req_id, ok=True, payload={"deleted": deleted})
 
     async def _cron_job_meta(ws, req_id, params, session_id):

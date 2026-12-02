@@ -2513,8 +2513,10 @@ class CronSchedulerService:
                 file_items=state.file_items,
                 error_text=state.error,
             )
-            # 完成通知：写给任务创建者（仅 owner 可见）；待审批/跳过不打扰。
-            if status in ("completed", "aborted", "timeout", "failed"):
+            # 完成通知：写给任务创建者（仅 owner 可见）；等待确认单独成一条
+            # （request_id 加 :waiting 后缀，与续跑后的终态通知各自独立）；
+            # 跳过不打扰。
+            if status in ("completed", "aborted", "timeout", "failed", "awaiting_approval"):
                 await self._notify_run_finished(job, state, status, artifacts)
         except Exception:  # noqa: BLE001
             logger.warning(
@@ -2531,15 +2533,17 @@ class CronSchedulerService:
         status: str,
         artifacts: list[dict[str, Any]],
     ) -> None:
-        """任务终态通知（best-effort，归属人为任务创建者）。"""
+        """任务终态/等待确认通知（best-effort，归属人为任务创建者）。"""
         owner = str(getattr(job, "user_id", None) or "").strip()
         if not owner or not (state.exec_session_id or "").strip():
             return
+        waiting = status == "awaiting_approval"
         label = {
             "completed": "已完成",
             "aborted": "已中止",
             "timeout": "执行超时",
             "failed": "执行失败",
+            "awaiting_approval": "等待确认",
         }.get(status, "已完成")
         try:
             from jiuwenswarm.gateway.notifications import store as notification_store
@@ -2548,15 +2552,22 @@ class CronSchedulerService:
                 user_id=owner,
                 source="cron_run",
                 result="aborted" if status == "aborted" else (
-                    "failed" if status in ("failed", "timeout") else "completed"
+                    "failed" if status in ("failed", "timeout") else (
+                        "awaiting_approval" if waiting else "completed"
+                    )
                 ),
                 title=f"定时任务「{job.name}」{label}",
                 session_id=state.exec_session_id or "",
-                request_id=state.run_id,
+                # 等待确认与续跑后的终态是两条独立生命周期事件，
+                # 幂等键以后缀区分，避免终态通知被去重吞掉。
+                request_id=f"{state.run_id}:waiting" if waiting else state.run_id,
                 run_id=state.run_id,
                 job_id=job.id,
                 job_name=job.name,
                 artifacts=artifacts,
+                # 身份三元组随任务路由：跨租户同名用户的通知互不可见。
+                group_id=getattr(job, "group_id", None),
+                bot_id=getattr(job, "bot_id", None),
             )
         except Exception:  # noqa: BLE001
             logger.warning(

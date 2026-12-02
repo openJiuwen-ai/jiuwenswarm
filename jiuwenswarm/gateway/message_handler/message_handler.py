@@ -3648,6 +3648,9 @@ class MessageHandler(FileTransferMixin, ABC):
                 title=title,
                 session_id=sid,
                 request_id=rid,
+                # 身份随连接路由：跨租户同名用户的通知互不可见。
+                group_id=routing.get("group_id"),
+                bot_id=routing.get("bot_id"),
             )
         except Exception:  # noqa: BLE001
             logger.warning(

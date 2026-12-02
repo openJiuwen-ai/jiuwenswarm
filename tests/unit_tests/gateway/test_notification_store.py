@@ -403,6 +403,82 @@ async def test_session_turn_merge_unchanged(memory_store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_identity_scopes_isolate_same_named_users(memory_store) -> None:
+    """跨租户同名用户互不可见：行身份非空严格隔离，行身份空通配。"""
+    # 租户 A 的 admin：带身份写入。
+    await _record(
+        user_id="admin", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-a", request_id="ra",
+        run_id="ra", job_id="job-a", job_name="甲",
+        group_id="group-a", bot_id="bot-1",
+    )
+    # 租户 B（无 group 上下文，即任务路由 __none__）的同名 admin。
+    await _record(
+        user_id="admin", source="cron_run", result="completed",
+        title="定时任务「乙」已完成", session_id="cron-b", request_id="rb",
+        run_id="rb", job_id="job-b", job_name="乙",
+        group_id="__none__", bot_id="bot-1",
+    )
+    # 身份缺失行（通配）。
+    await _record(
+        user_id="admin", source="session_turn", result="completed",
+        title="会话任务已完成", session_id="sess-w", request_id="rw",
+    )
+    # 租户 A 视角：只见甲 + 通配行。
+    out_a = await notification_store.list_notifications(
+        user_id="admin", limit=20, group_id="group-a", bot_id="bot-1",
+    )
+    assert {item["title"] for item in out_a["items"]} == {"定时任务「甲」已完成", "会话任务已完成"}
+    assert out_a["unread_count"] == 2
+    # 租户 B（__none__）视角：只见乙 + 通配行。
+    out_b = await notification_store.list_notifications(
+        user_id="admin", limit=20, group_id="__none__", bot_id="bot-1",
+    )
+    assert {item["title"] for item in out_b["items"]} == {"定时任务「乙」已完成", "会话任务已完成"}
+    # 查询不带身份：退化为仅按 user（兼容内部调用）。
+    out_plain = await notification_store.list_notifications(user_id="admin", limit=20)
+    assert len(out_plain["items"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_identity_scoped_mark_and_delete(memory_store) -> None:
+    """标已读/删除按身份口径校验归属：跨租户同名的 nid 不动。"""
+    await _record(
+        user_id="admin", source="cron_run", result="completed",
+        title="定时任务「甲」已完成", session_id="cron-a", request_id="ra",
+        run_id="ra", job_id="job-a", job_name="甲",
+        group_id="group-a", bot_id="bot-1",
+    )
+    await _record(
+        user_id="admin", source="cron_run", result="completed",
+        title="定时任务「乙」已完成", session_id="cron-b", request_id="rb",
+        run_id="rb", job_id="job-b", job_name="乙",
+        group_id="__none__", bot_id="bot-1",
+    )
+    plain = await notification_store.list_notifications(user_id="admin", limit=20)
+    nid_b = next(i["nid"] for i in plain["items"] if i["title"].startswith("定时任务「乙」"))
+    # 租户 A 拿租户 B 的 nid：标记不到、删不掉。
+    marked = await notification_store.mark_read(
+        user_id="admin", ids=[nid_b], group_id="group-a", bot_id="bot-1",
+    )
+    assert marked == 0
+    removed = await notification_store.delete_notifications(
+        user_id="admin", ids=[nid_b], group_id="group-a", bot_id="bot-1",
+    )
+    assert removed == 0
+    out_b = await notification_store.list_notifications(
+        user_id="admin", limit=20, group_id="__none__", bot_id="bot-1",
+    )
+    assert len(out_b["items"]) == 1
+    assert out_b["unread_count"] == 1
+    # 租户 B 自己标已读：正常。
+    marked_b = await notification_store.mark_read(
+        user_id="admin", ids=[nid_b], group_id="__none__", bot_id="bot-1",
+    )
+    assert marked_b == 1
+
+
+@pytest.mark.asyncio
 async def test_cleanup_removes_expired_rows(memory_store) -> None:
     backend = memory_store
     old = datetime.now(dt_timezone.utc) - timedelta(days=30)

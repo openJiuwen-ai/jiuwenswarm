@@ -33,6 +33,9 @@ _COUNT_SCAN_LIMIT = 1000
 _CLEANUP_THROTTLE_SECONDS = 3600
 # 单次清理扫描上限。
 _CLEANUP_SCAN_LIMIT = 1000
+# 条目读取的余量：身份过滤在取回后做（协议等值过滤表达不了"空值通配"），
+# 多取一倍避免跨租户同名行挤掉本人条目。
+_FETCH_MARGIN_FACTOR = 2
 
 _last_cleanup_ts = 0.0
 # 后台清理任务强引用集合（asyncio 仅弱引用裸任务）。
@@ -41,6 +44,28 @@ _cleanup_tasks: set["asyncio.Task[None]"] = set()
 
 def _utc_now() -> datetime:
     return datetime.now(dt_timezone.utc)
+
+
+def _scoped_rows(
+    rows: list[dict[str, Any]],
+    group_id: str | None,
+    bot_id: str | None,
+) -> list[dict[str, Any]]:
+    """按平台身份口径过滤行（行身份为空通配；查询无身份退化为不过滤）。
+
+    语义与会话侧 ``scope_matches`` 一致：跨租户同名用户互不可见，
+    身份缺失的行任何同名查询可见。
+    """
+    from jiuwenswarm.channels.web.history_store.identity import (
+        normalize_identity_value,
+        scope_matches,
+    )
+
+    q_group = normalize_identity_value(group_id)
+    q_bot = normalize_identity_value(bot_id)
+    if not q_group and not q_bot:
+        return rows
+    return [row for row in rows if scope_matches(row, q_group, q_bot)]
 
 
 def _retention_days() -> int:
@@ -137,6 +162,8 @@ async def record_notification(
     job_id: str | None = None,
     job_name: str | None = None,
     artifacts: list[dict[str, Any]] | None = None,
+    group_id: str | None = None,
+    bot_id: str | None = None,
 ) -> None:
     """落一条通知（覆盖式）。
 
@@ -144,11 +171,17 @@ async def record_notification(
     - cron_run：按 (source, job_id) 合并——"已完成"只留最新一趟，未读的
       失败/中止/等待钉住不被后续成功覆盖（失败信号不可被成功冲掉），
       连续失败合并为最新一条，同趟"等待确认→终态"互相覆盖。
+    - 身份：group_id/bot_id 随行落库（任务取路由三元组、会话取连接
+      路由），读取按平台身份口径过滤——跨租户同名用户互不可见。
     """
     uid = str(user_id or "").strip()
     sid = str(session_id or "").strip()
     if not uid or not sid or not str(title or "").strip():
         return
+    from jiuwenswarm.channels.web.history_store.identity import (
+        normalize_identity_value,
+    )
+
     source = str(source or "").strip()
     result = str(result or "").strip() or "completed"
     request_id = str(request_id or "").strip()
@@ -157,6 +190,8 @@ async def record_notification(
     record = {
         "nid": uuid.uuid4().hex,
         "user_id": uid,
+        "group_id": normalize_identity_value(group_id),
+        "bot_id": normalize_identity_value(bot_id),
         "source": source,
         "result": result,
         "title": str(title).strip()[:512],
@@ -234,6 +269,8 @@ async def list_notifications(
     since: str = "",
     unread_only: bool = False,
     limit: int = _DEFAULT_LIST_LIMIT,
+    group_id: str | None = None,
+    bot_id: str | None = None,
 ) -> dict[str, Any]:
     """读当前用户的通知（新→旧）。返回 ``{items, unread_count}``。
 
@@ -244,6 +281,9 @@ async def list_notifications(
     ``_COUNT_SCAN_LIMIT``，受保留期约束的量级），不随展示条目截断——
     列表外的未读也计入角标；展示条目按调用方 ``limit`` 下沉到存储层
     读取，不再整读计数窗口。
+
+    身份：``group_id``/``bot_id`` 按平台口径过滤（行身份为空通配），
+    跨租户同名用户互不可见；查询不带身份退化为仅按 user 过滤。
     """
     uid = str(user_id or "").strip()
     if not uid:
@@ -258,6 +298,8 @@ async def list_notifications(
             order_by="id DESC",
             limit=_COUNT_SCAN_LIMIT,
         )
+        # 身份过滤在取回后做（等值过滤表达不了"空值通配"），先滤再计数。
+        unread_rows = _scoped_rows(unread_rows, group_id, bot_id)
         unread_count = len(unread_rows)
         if unread_only:
             rows = unread_rows[:limit]
@@ -266,8 +308,10 @@ async def list_notifications(
                 _TABLE,
                 filters={"user_id": uid},
                 order_by="id DESC",
-                limit=limit,
+                limit=limit * _FETCH_MARGIN_FACTOR,
             )
+            # 多取余量后再滤身份并截断，避免跨租户同名行挤掉本人条目。
+            rows = _scoped_rows(rows, group_id, bot_id)[:limit]
     except Exception:  # noqa: BLE001
         logger.warning("[Notify] list failed user=%s", uid, exc_info=True)
         return {"items": [], "unread_count": 0}
@@ -295,8 +339,10 @@ async def mark_read(
     user_id: str,
     ids: list[str] | None = None,
     mark_all: bool = False,
+    group_id: str | None = None,
+    bot_id: str | None = None,
 ) -> int:
-    """标记已读（按 nid 列表或全部）。返回标记条数。"""
+    """标记已读（按 nid 列表或全部，身份口径内）。返回标记条数。"""
     uid = str(user_id or "").strip()
     if not uid:
         return 0
@@ -312,21 +358,33 @@ async def mark_read(
                 order_by="id DESC",
                 limit=_CLEANUP_SCAN_LIMIT,
             )
+            rows = _scoped_rows(rows, group_id, bot_id)
             for row in rows:
                 await store.update(
                     _TABLE, {"nid": row.get("nid"), "user_id": uid}, {"read_at": now, "updated_at": now}
                 )
                 marked += 1
             return marked
-        for nid in ids or []:
-            raw = str(nid or "").strip()
-            if not raw:
-                continue
-            updated = await store.update(
-                _TABLE, {"nid": raw, "user_id": uid}, {"read_at": now, "updated_at": now}
+        wanted = {str(x or "").strip() for x in (ids or []) if str(x or "").strip()}
+        if not wanted:
+            return 0
+        # 按身份口径校验归属后再逐条标已读：跨租户同名的 nid 不动。
+        rows = await store.list(
+            _TABLE,
+            filters={"user_id": uid},
+            order_by="id DESC",
+            limit=_CLEANUP_SCAN_LIMIT,
+        )
+        rows = [
+            row
+            for row in _scoped_rows(rows, group_id, bot_id)
+            if str(row.get("nid") or "") in wanted
+        ]
+        for row in rows:
+            await store.update(
+                _TABLE, {"nid": row.get("nid"), "user_id": uid}, {"read_at": now, "updated_at": now}
             )
-            if updated is not None:
-                marked += 1
+            marked += 1
     except Exception:  # noqa: BLE001
         logger.warning("[Notify] mark read failed user=%s", uid, exc_info=True)
     return marked
@@ -337,31 +395,27 @@ async def delete_notifications(
     user_id: str,
     ids: list[str] | None = None,
     delete_all: bool = False,
+    group_id: str | None = None,
+    bot_id: str | None = None,
 ) -> int:
-    """删除通知（按 nid 列表或全部）。删除前校验归属，返回删除条数。"""
+    """删除通知（按 nid 列表或全部，身份口径内）。返回删除条数。"""
     uid = str(user_id or "").strip()
     if not uid:
         return 0
     removed = 0
     try:
         store = await _get_store()
-        if delete_all:
-            rows = await store.list(
-                _TABLE,
-                filters={"user_id": uid},
-                order_by="id DESC",
-                limit=_CLEANUP_SCAN_LIMIT,
-            )
-        else:
-            wanted = {str(x or "").strip() for x in (ids or []) if str(x or "").strip()}
-            if not wanted:
-                return 0
-            rows = await store.list(
-                _TABLE,
-                filters={"user_id": uid},
-                order_by="id DESC",
-                limit=_CLEANUP_SCAN_LIMIT,
-            )
+        wanted = {str(x or "").strip() for x in (ids or []) if str(x or "").strip()}
+        if not delete_all and not wanted:
+            return 0
+        rows = await store.list(
+            _TABLE,
+            filters={"user_id": uid},
+            order_by="id DESC",
+            limit=_CLEANUP_SCAN_LIMIT,
+        )
+        rows = _scoped_rows(rows, group_id, bot_id)
+        if not delete_all:
             rows = [row for row in rows if str(row.get("nid") or "") in wanted]
         for row in rows:
             await store.delete(_TABLE, {"nid": row.get("nid")})

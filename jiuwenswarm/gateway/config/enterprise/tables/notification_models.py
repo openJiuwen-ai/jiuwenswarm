@@ -24,6 +24,10 @@ USER_NOTIFICATION_TABLE_DEF = TableDefinition(
         # nid（uuid hex）为本表业务主键：读写与删除按它定位。
         ColumnDefinition("nid", "string", length=64, nullable=False),
         ColumnDefinition("user_id", "string", length=256, nullable=False),
+        # 身份三元组后两维（与会话/任务同口径）：跨租户同名用户隔离，
+        # 行身份为空时按通配语义可见（见 history_store.identity.scope_matches）
+        ColumnDefinition("group_id", "string", length=128, nullable=True),
+        ColumnDefinition("bot_id", "string", length=128, nullable=True),
         # cron_run / session_turn
         ColumnDefinition("source", "string", length=32, nullable=False),
         # completed / aborted / failed
