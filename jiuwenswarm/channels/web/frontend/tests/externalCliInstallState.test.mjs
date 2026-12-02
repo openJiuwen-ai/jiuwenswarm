@@ -289,7 +289,7 @@ test('installed cards keep the detect+install pair and not-installed ones show t
   assert.doesNotMatch(sectionSource, /manualDetectAgents/);
   // Built-in mode shows the actual built-in CLI path from detection instead of
   // the generic placeholder text.
-  assert.match(sectionSource, /useBuiltin && detectedPath \? \(/);
+  assert.match(sectionSource, /useBuiltin && detectedPath && !agentInstalling \? \(/);
   // The path dropdown merges the persisted backend history between the saved
   // path and the PATH-detected candidate, so switching addresses never loses
   // the previous ones; explicit actions prune stale entries via
