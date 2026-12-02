@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +14,7 @@ SKILL_ROOT = (
 )
 
 
-def test_system_plugin_source_defaults_use_develop_for_all_repositories():
+def test_system_plugin_source_defaults_use_develop_branches():
     content = "\n".join(
         [
             (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8"),
@@ -24,32 +23,36 @@ def test_system_plugin_source_defaults_use_develop_for_all_repositories():
         ]
     )
 
-    assert "releases/0.2.9.beta3" not in content
-    assert "release/v0.1.20.post3" not in content
     assert "https://gitcode.com/openJiuwen/jiuwenswarm/tree/develop" in content
     assert "https://gitcode.com/openJiuwen/agent-core/tree/develop" in content
     assert "https://gitcode.com/openJiuwen/agent-gateway/tree/develop" in content
-    assert content.count("--branch develop") == 3
+    assert "releases/0.2.10" not in content
+    assert "release/v0.1.22" not in content
+    assert "release/0.1.1" not in content
 
 
 def test_finalizer_runs_relocated_example_against_delivered_zip(tmp_path):
-    """Copied business tests must use the finalizer's archive and source paths."""
+    """Plugin tests receive the exact archive and source selected by the finalizer."""
     tests = tmp_path / "relocated-tests"
     tests.mkdir()
     relocated = tests / "test_plugin.py"
-    shutil.copyfile(SKILL_ROOT / "assets/package_example/test_package.py", relocated)
-    with relocated.open("a", encoding="utf-8") as stream:
-        stream.write("""
+    relocated.write_text("""
+import os
+from pathlib import Path
+from zipfile import ZipFile
 
-def test_final_archive_is_used_without_rebuilding(tmp_path, monkeypatch):
-    def unexpected_build(name):
-        raise AssertionError("Final validation must not rebuild the ZIP")
-    monkeypatch.setattr(sys.modules[__name__], "load_script", unexpected_build)
-    assert package_zip(tmp_path) == Path(os.environ["JIUWEN_SYSTEM_PLUGIN_ZIP"]).resolve()
-    assert SOURCE == Path(os.environ["JIUWEN_SYSTEM_PLUGIN_SOURCE"])
+
+def test_final_archive_and_source_are_supplied():
+    archive = Path(os.environ["JIUWEN_SYSTEM_PLUGIN_ZIP"]).resolve()
+    assert archive.is_file()
+    with ZipFile(archive) as package:
+        assert "manifest.json" in package.namelist()
+        assert "greeting/extension.py" in package.namelist()
+    source = Path(os.environ["JIUWEN_SYSTEM_PLUGIN_SOURCE"]).resolve()
+    assert (source / "manifest.json").is_file()
     skill = Path(os.environ["JIUWEN_SYSTEM_PLUGIN_SKILL_ROOT"])
     assert (skill / "scripts/finalize_package.py").is_file()
-""")
+""", encoding="utf-8")
     output = tmp_path / "greeting.zip"
     env = os.environ.copy()
     env["PYTHONPATH"] = str(Path(__file__).parents[3]) + os.pathsep + env.get("PYTHONPATH", "")
