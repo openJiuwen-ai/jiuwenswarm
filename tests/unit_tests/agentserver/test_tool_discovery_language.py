@@ -67,6 +67,50 @@ def test_work_runtime_language_is_independent_of_ui_language(monkeypatch, mode, 
     assert adapter._resolve_runtime_language() == expected
 
 
+@pytest.mark.parametrize("mode", ["agent", "agent.plan", "agent.work.normal", "agent.work.plan"])
+@pytest.mark.parametrize("ui,runtime,normalized,busy", [
+    ("zh", "en", "cn", "仍在处理"),
+    ("en", "zh", "en", "still processing another request"),
+])
+def test_work_user_messages_follow_ui_while_model_language_is_independent(
+    monkeypatch, mode, ui, runtime, normalized, busy,
+):
+    config = {
+        "preferred_language": ui,
+        "work_runtime_language": runtime,
+        "execution_guard": {"circuit_breaker": {"enabled": True}},
+    }
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config", lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    assert adapter._resolve_runtime_language() == ("cn" if runtime == "zh" else "en")
+    assert adapter._input_guard_language() == normalized
+    assert busy in adapter._output_busy_payload()["error"]
+    assert adapter._resolve_user_facing_runtime_language() == normalized
+    assert adapter._build_structured_ask_user_rail()._language == normalized
+    assert adapter._build_circuit_breaker_rail()._language == normalized
+
+
+def test_permission_group_receives_user_facing_language(monkeypatch):
+    from unittest.mock import Mock
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as module
+
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = {"preferred_language": "zh", "work_runtime_language": "en"}
+    adapter._session_instance_mode = "agent.work.normal"
+    group = SimpleNamespace(stream_event_rail=None)
+    builder = Mock(return_value=group)
+    monkeypatch.setattr(module, "build_permission_group", builder)
+    adapter._build_session_permission_group(
+        {}, smart=False, installed_permissions=None, model_name="model", workspace_root=None, prepare_only=True,
+    )
+    assert builder.call_args.kwargs["language"] == "cn"
+    assert adapter._resolve_runtime_language() == "en"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode, runtime, ui, goal_rule, progress_rule", [
     ("agent.work.normal", None, "zh", "请用中文写", "Write progress updates"),

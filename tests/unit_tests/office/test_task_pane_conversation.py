@@ -217,7 +217,7 @@ async def test_turns_that_start_together_on_a_new_agent_load_the_template_once(
             async with asyncio.timeout(10):
                 await entered.wait()
                 errors = await pane.send(**FROM_ANOTHER_CONVERSATION)
-            assert len(errors) == 1 and "still processing another request" in errors[0]
+            assert len(errors) == 1 and "仍在处理" in errors[0]
         finally:
             release.set()
             await asyncio.gather(first, return_exceptions=True)

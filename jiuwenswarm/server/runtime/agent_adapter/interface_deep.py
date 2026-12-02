@@ -5471,6 +5471,12 @@ class JiuWenSwarmDeepAdapter:
             localize_progress=self._is_personal_work_mode(),
         )
 
+    def _resolve_user_facing_runtime_language(self) -> str:
+        """Normalize the user-facing locale for rails and error messages."""
+        from jiuwenswarm.common.i18n import to_runtime_language
+
+        return resolve_language(to_runtime_language(self._resolve_user_facing_prompt_language()))
+
     def _resolve_configured_prompt_language(self) -> str:
         """Resolve configured prompt language for builder input.
 
@@ -10763,7 +10769,7 @@ class JiuWenSwarmDeepAdapter:
         """Build StructuredAskUserRail for agent mode clarification."""
         try:
             return StructuredAskUserRail(
-                language=self._resolve_runtime_language(),
+                language=self._resolve_user_facing_runtime_language(),
             )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] StructuredAskUserRail create failed: %s", exc)
@@ -11258,7 +11264,7 @@ class JiuWenSwarmDeepAdapter:
                     "unknown_tool_threshold", defaults.unknown_tool_threshold
                 ),
             )
-            rail = CircuitBreakerRail(config, language=self._resolve_runtime_language())
+            rail = CircuitBreakerRail(config, language=self._resolve_user_facing_runtime_language())
             logger.info("[JiuWenSwarmDeepAdapter] CircuitBreakerRail create success")
             return rail
         except Exception as exc:
@@ -12239,7 +12245,7 @@ class JiuWenSwarmDeepAdapter:
             },
             queue=self._root_permission_queue, answer_claimed=self._permission_dispatch.close_claimed,
             sandboxed=getattr(self._sys_operation_card, "mode", None) == OperationMode.SANDBOX,
-            language=self._resolve_runtime_language(),
+            language=self._resolve_user_facing_runtime_language(),
         )
         if group.stream_event_rail is not None:
             group.stream_event_rail.project_interruption_snapshots = True
@@ -16508,7 +16514,7 @@ class JiuWenSwarmDeepAdapter:
         return parse_input_guard_config(react_config.get("input_guard_config"))
 
     def _input_guard_language(self) -> str:
-        return self._resolve_prompt_language()
+        return self._resolve_user_facing_runtime_language()
 
     async def _input_guard_budget(
         self,
@@ -16918,7 +16924,7 @@ class JiuWenSwarmDeepAdapter:
         return getattr(self._instance, "active_round", None) is None
 
     def _output_busy_payload(self) -> dict[str, str]:
-        language = self._resolve_runtime_language()
+        language = self._resolve_user_facing_runtime_language()
         return {
             "code": "SESSION_BUSY",
             "error": (

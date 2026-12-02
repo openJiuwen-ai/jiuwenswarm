@@ -229,7 +229,9 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final message with no tool calls; '
                 'do not replace it with "done"/"see above". Notify the user after system tasks. Prefer '
-                'explicitly requested language, otherwise follow `preferred_response_language`: `en` for English, `zh` for Simplified Chinese, `match` or a missing field for the same language as this turn\'s `content`; keep '
+                'explicitly requested language, otherwise follow `preferred_response_language`: '
+                '`en` for English, `zh` for Simplified Chinese, `match` or a missing field for '
+                'the same language as this turn\'s `content`; keep '
                 'identifiers/paths/tool names unchanged.\n- Deliver requested/generated files with '
                 'send_file_to_user using server-accessible absolute paths; honor target_channels and '
                 'its schema/default routing.\n- Render vector cards as complete self-contained '

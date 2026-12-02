@@ -420,8 +420,8 @@ async def test_adapter_rejects_oversized_input_with_formatted_message():
     assert error.limit == 990
     assert "1,000" in str(error)
     assert "990" in str(error)
-    assert "It was not sent." in str(error)
-    assert "Please split it into multiple messages" in str(error)
+    assert "已拦截" in str(error)
+    assert "请拆分为多次发送" in str(error)
 
 
 async def test_adapter_passes_input_within_limit():
