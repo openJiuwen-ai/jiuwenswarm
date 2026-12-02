@@ -273,8 +273,13 @@ const AgentGraphNode = ({ data }: NodeProps) => {
 const LoopGraphNode = ({ data }: NodeProps) => {
   const { t } = useTranslation();
   const loop = data.loop as PhaseLoopGroup;
+  const run = data.run as WorkflowRun;
   const activeIdx = findActiveIterationIndex(loop.members);
-  const loopStatus = computeLoopStatus(loop.members);
+  const displayMembers = loop.members.map((member) => ({
+    ...member,
+    status: workflowPhaseDisplayStatus(member, run.status),
+  }));
+  const loopStatus = computeLoopStatus(displayMembers);
 
   return (
     <div className="px-2.5 py-1.5 rounded-md border-2 border-purple-500/40 bg-purple-500/5 shadow-sm min-w-[100px]" data-testid="team-area-swarmflow-graph-node" data-variant="loopNode">
@@ -286,7 +291,7 @@ const LoopGraphNode = ({ data }: NodeProps) => {
         <span className="text-[10px] text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: loop.members.length })}</span>
       </div>
       <div className="flex items-center gap-0.5 mt-0.5">
-        {loop.members.map((m, i) => (
+        {displayMembers.map((m, i) => (
           <div
             key={i}
             className={`w-1.5 h-1.5 rounded-full ${statusDotColor(m.status)} ${i === activeIdx ? 'ring-1 ring-blue-400' : ''}`}
@@ -645,7 +650,11 @@ function addPhaseChildren(
       if (drawnAgentLoops.has(loop.name)) continue;
       drawnAgentLoops.add(loop.name);
       const loopId = `${phaseId}:loop:${loop.name}`;
-      const loopStatus = computeLoopStatus(loop.members);
+      const displayMembers = loop.members.map((member) => ({
+        ...member,
+        status: workflowPhaseDisplayStatus(member, run.status),
+      }));
+      const loopStatus = computeLoopStatus(displayMembers);
       nodes.push({
         id: loopId,
         type: 'loopNode',
