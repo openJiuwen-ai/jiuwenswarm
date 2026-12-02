@@ -214,10 +214,17 @@ class CandidateEvidenceScope:
 
     @property
     def key(self) -> str:
-        # Include the session even for user scope: only this session's anonymous
-        # evidence can be admitted alongside authenticated same-user evidence.
+        """Keep the session-bound identity used by existing confirmations."""
         encoded = json.dumps(self.to_dict(), sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(encoded.encode()).hexdigest()
+
+    @property
+    def storage_key(self) -> str:
+        """Share only the default view of a trusted personal Web workspace."""
+        if self.local_workspace and self.source_refs is None:
+            value = f"personal-skillpack-candidates-v1:{self.local_workspace}"
+            return hashlib.sha256(value.encode()).hexdigest()
+        return self.key
 
     def allows(
         self, trace_id: str, record: dict[str, Any], *, workspaces: dict[str, str] | None = None,
@@ -252,33 +259,45 @@ class ScopedCandidateStore(FlowStore):
 
     def __init__(
         self, source: FlowStore, scope: CandidateEvidenceScope, skills_root: Path,
-        disabled_for: Callable[[], list[str]],
+        disabled_for: Callable[[], list[str]], *,
+        root: Path, initial_evidence: list[RecipeEvidence] | None = None,
     ) -> None:
-        super().__init__(source.root / "skillpack_candidates" / scope.key)
+        super().__init__(root)
         self.source = source
         self.scope = scope
         self.skills_root = skills_root
         self.disabled_for = disabled_for
+        self._initial_evidence = initial_evidence
 
     def append_evidence(self, evidence: RecipeEvidence) -> bool:
         raise ValueError("Scoped candidates cannot create or modify execution evidence")
 
     def read_evidence(self) -> list[RecipeEvidence]:
-        ownership = CandidateScopeStore(self.source.root).trace_ownership()
+        if self._initial_evidence is not None:
+            # Reuse the preflight scan for Flow.start's initial emptiness check.
+            evidence, self._initial_evidence = self._initial_evidence, None
+            return evidence
+        return self.read_eligible_evidence(self.source, self.scope, self.skills_root, self.disabled_for())
+
+    @staticmethod
+    def read_eligible_evidence(
+        source: FlowStore, scope: CandidateEvidenceScope, skills_root: Path, disabled: list[str],
+    ) -> list[RecipeEvidence]:
+        """Read the authorized evidence without opening a candidate directory."""
+        ownership = CandidateScopeStore(source.root).trace_ownership()
         workspaces: dict[str, str] = {}
         snapshots: dict[tuple[str, ...], dict[str, str] | None] = {}
-        disabled = self.disabled_for()
         result = []
-        for evidence in self.source.read_evidence():
+        for evidence in source.read_evidence():
             record = ownership.get(evidence.trace_id, {})
-            if not isinstance(record, dict) or not self.scope.allows(
+            if not isinstance(record, dict) or not scope.allows(
                 evidence.trace_id, record, workspaces=workspaces,
             ):
                 continue
             members = tuple(sorted(evidence.graph.get("nodes", {})))
             if members not in snapshots:
                 try:
-                    snapshots[members] = member_snapshot(self.skills_root, list(members), disabled)
+                    snapshots[members] = member_snapshot(skills_root, list(members), disabled)
                 except (OSError, ValueError):
                     snapshots[members] = None
             snapshot = snapshots[members]

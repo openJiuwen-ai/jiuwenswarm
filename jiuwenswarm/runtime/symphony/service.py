@@ -932,7 +932,12 @@ class SwarmSymphonyService:
         flow: Any,
         recipe_id: str,
         recipe_version: int,
+        *,
+        shared_storage: bool,
     ) -> None:
+        if shared_storage:
+            # The request's persisted receipt acknowledges only its own session.
+            return
         try:
             flow.acknowledge_candidate(recipe_id, recipe_version)
         except Exception as exc:  # noqa: BLE001
@@ -951,25 +956,37 @@ class SwarmSymphonyService:
         return {"success": False, "reason": "scoped_skillpack_tool_required", "candidates": []}
 
     async def _skillpack_candidate_flow(
-        self, source: Any, config: Any, scope: CandidateEvidenceScope,
-    ) -> Any:
+        self, source: Any, config: Any, scope: CandidateEvidenceScope, *, storage_key: str | None = None,
+    ) -> Any | None:
         """Reuse at most eight idle/active scope workers under the candidate lock."""
         if self._closing:
             raise RuntimeError("Symphony service is closing")
         skills_root = require_graph_skill_root(config)
-        key = (str(source.store.root.resolve()), scope.key)
+        storage_key = storage_key if storage_key is not None else scope.storage_key
+        key = (str(source.store.root.resolve()), storage_key)
         cached = self._skillpack_candidate_flows.get(key)
         if cached is not None:
             self._skillpack_candidate_flows.move_to_end(key)
             return cached
+        candidate_root = source.store.root / "skillpack_candidates" / storage_key
+
+        def disabled_for() -> list[str]:
+            return load_execution_disabled_skills(skills_dir=skills_root)
+
+        initial_evidence = None
+        if not candidate_root.is_dir():
+            initial_evidence = ScopedCandidateStore.read_eligible_evidence(
+                source.store, scope, skills_root, disabled_for(),
+            )
+            if not initial_evidence:
+                return None
         if len(self._skillpack_candidate_flows) >= 8:
             retired_key = next(iter(self._skillpack_candidate_flows))
             retired = self._skillpack_candidate_flows[retired_key]
             await retired.close()
             del self._skillpack_candidate_flows[retired_key]
         store = ScopedCandidateStore(
-            source.store, scope, skills_root,
-            disabled_for=lambda: load_execution_disabled_skills(skills_dir=skills_root),
+            source.store, scope, skills_root, disabled_for, root=candidate_root, initial_evidence=initial_evidence,
         )
         flow = source.create_scope(store=store)
         self._skillpack_candidate_flows[key] = flow
@@ -1006,6 +1023,8 @@ class SwarmSymphonyService:
         identity = CandidateEvidenceScope.resolve(session_id, user_id, scope, source_refs, flow_root=source.store.root)
         effective_scope = identity.scope
         flow = await self._skillpack_candidate_flow(source, config, identity)
+        if flow is None:
+            return {"success": True, "candidates": [], "scope": effective_scope}
         await flow.start()
         scope_store = CandidateScopeStore(source.store.root)
         previews: list[dict[str, Any]] = []
@@ -1017,15 +1036,22 @@ class SwarmSymphonyService:
             installed_count = sum(tuple(sorted(item.structure)) in installed_structures for item in candidates)
             if installed_count:
                 logger.info("SkillPack automatic discovery suppressed %s installed combinations", installed_count)
+            storage_key = identity.storage_key
+            shared_storage = storage_key != identity.key
             pending_candidates = []
             for item in candidates:
                 if tuple(sorted(item.structure)) in installed_structures:
                     continue
-                if flow.store.is_candidate_acknowledged(item.recipe_id, item.version):
+                request_id = candidate_request_id(item.recipe_id, item.version, session_id, storage_key)
+                if (item.recipe_id, item.version, request_id) in self._notified_candidates:
                     continue
-                request_id = candidate_request_id(item.recipe_id, item.version, session_id, identity.key)
-                if (item.recipe_id, item.version, request_id) not in self._notified_candidates:
-                    pending_candidates.append(item)
+                if shared_storage:
+                    receipt = _read_install_receipt(flow.store.root, request_id)
+                    if receipt is not None and receipt["installed"]:
+                        continue
+                elif flow.store.is_candidate_acknowledged(item.recipe_id, item.version):
+                    continue
+                pending_candidates.append(item)
             candidates = tuple(pending_candidates)
         # One preview batch must not rescan all evidence for every candidate.
         # Confirmation and installation still read fresh ownership/evidence.
@@ -1129,6 +1155,8 @@ class SwarmSymphonyService:
             return {"success": False, "reason": "flow_disabled"}
         recipe_id, recipe_version = preview["recipe_id"], preview["recipe_version"]
         flow = await self._skillpack_candidate_flow(source, load_symphony_config(), identity)
+        if flow is None:
+            return {"success": False, "reason": "candidate_not_available_in_session"}
         # Review validates the current recipe version. Its grade can advance
         # from draft to verified without replacing the historical snapshot.
         candidate = flow.get_candidate(recipe_id)
@@ -1152,7 +1180,8 @@ class SwarmSymphonyService:
         )
         if identity.key != current_identity.key:
             return {"success": False, "reason": "evidence_scope_changed_reconfirm"}
-        request_id = candidate_request_id(recipe_id, recipe_version, session_id, identity.key)
+        storage_key = identity.storage_key
+        request_id = candidate_request_id(recipe_id, recipe_version, session_id, storage_key)
         if not force and (recipe_id, recipe_version, request_id) in self._notified_candidates:
             return {"success": True, "request_id": request_id, "awaiting_user_confirmation": True}
         if not load_symphony_config().orchestration.experience.enabled:
@@ -1161,6 +1190,7 @@ class SwarmSymphonyService:
         approval["session_id"] = session_id
         approval["evidence_scope"] = identity.to_dict()
         approval["evidence_scope_key"] = identity.key
+        approval["candidate_store_key"] = storage_key
         CandidateScopeStore(source.store.root).grant(request_id, approval)
         await self._notify_candidate(
             candidate,
@@ -1169,15 +1199,15 @@ class SwarmSymphonyService:
         )
         return {"success": True, "request_id": request_id, "awaiting_user_confirmation": True}
 
+    @staticmethod
     async def request_experience_candidate(
-        self,
         *,
         recipe_id: str,
         recipe_version: int,
         session_id: str,
         channel_id: str | None,
     ) -> dict[str, Any]:
-        """Re-send one retained candidate through the existing Host question flow."""
+        """Reject unscoped confirmation requests through the legacy entry point."""
 
         config = load_symphony_config()
         if not config.orchestration.experience_enabled:
@@ -1220,6 +1250,7 @@ class SwarmSymphonyService:
             if flow is None:
                 return {"installed": False, "reason": "flow_disabled"}
             source_flow = flow
+            shared_storage = False
             if from_tool:
                 skills_root = require_graph_skill_root(config)
                 approval = CandidateScopeStore(flow.store.root).approval(request_id)
@@ -1247,7 +1278,14 @@ class SwarmSymphonyService:
                     return {"installed": False, "reason": "evidence_scope_changed_reconfirm"}
                 if identity.key != approval.get("evidence_scope_key"):
                     return {"installed": False, "reason": "evidence_scope_changed_reconfirm"}
-                if request_id != candidate_request_id(recipe_id, recipe_version, session_id, identity.key):
+                # Approvals written before sharing use the original session directory.
+                storage_key = identity.key
+                if "candidate_store_key" in approval:
+                    storage_key = identity.storage_key
+                    if approval["candidate_store_key"] != storage_key:
+                        return {"installed": False, "reason": "evidence_scope_changed_reconfirm"}
+                    shared_storage = storage_key != identity.key
+                if request_id != candidate_request_id(recipe_id, recipe_version, session_id, storage_key):
                     return {"installed": False, "reason": "invalid_request_id"}
                 try:
                     snapshot = member_snapshot(
@@ -1259,7 +1297,9 @@ class SwarmSymphonyService:
                     return {"installed": False, "reason": "members_changed_reconfirm"}
                 package_id = approval["package_id"]
                 integrity = approval["integrity"]
-                flow = await self._skillpack_candidate_flow(flow, config, identity)
+                flow = await self._skillpack_candidate_flow(flow, config, identity, storage_key=storage_key)
+                if flow is None:
+                    return {"installed": False, "reason": "evidence_changed_reconfirm"}
                 await flow.start()
                 if not flow.store.contains_evidence(approval.get("evidence_trace_ids", [])):
                     return {"installed": False, "reason": "evidence_changed_reconfirm"}
@@ -1267,14 +1307,16 @@ class SwarmSymphonyService:
             if previous is not None and previous.get("installed") is True:
                 if flow is not None:
                     self._acknowledge_installed_candidate(
-                        flow, recipe_id, recipe_version
+                        flow, recipe_id, recipe_version, shared_storage=shared_storage,
                     )
                 return {**previous, "newly_installed": False, "replayed": True}
             self._install_receipts.pop(request_id, None)
             persisted = _read_install_receipt(flow.store.root.resolve(), request_id)
             if persisted is not None and persisted.get("installed") is True:
                 self._install_receipts[request_id] = dict(persisted)
-                self._acknowledge_installed_candidate(flow, recipe_id, recipe_version)
+                self._acknowledge_installed_candidate(
+                    flow, recipe_id, recipe_version, shared_storage=shared_storage,
+                )
                 return {**persisted, "newly_installed": False, "replayed": True}
             preparation = await flow.review_and_prepare_install(
                 recipe_id,
@@ -1389,7 +1431,9 @@ class SwarmSymphonyService:
             if receipt["installed"]:
                 _save_install_receipt(flow_root, receipt)
                 self._install_receipts[request_id] = dict(receipt)
-                self._acknowledge_installed_candidate(flow, recipe_id, recipe_version)
+                self._acknowledge_installed_candidate(
+                    flow, recipe_id, recipe_version, shared_storage=shared_storage,
+                )
             return receipt
 
     async def close(self) -> None:
