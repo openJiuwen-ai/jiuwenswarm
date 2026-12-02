@@ -552,6 +552,32 @@ def test_constructor_does_not_read_or_write_yaml(tmp_path: Path) -> None:
     assert host._config is None
 
 
+@pytest.mark.parametrize("supports_model_factory", [False, True])
+def test_personal_context_constructor_is_core_version_compatible(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    supports_model_factory: bool,
+) -> None:
+    received: dict[str, object] = {}
+
+    if supports_model_factory:
+        class CompatibleCore:
+            def __init__(self, *, home: Path, model_factory: object) -> None:
+                received.update(home=home, model_factory=model_factory)
+    else:
+        class CompatibleCore:
+            def __init__(self, *, home: Path) -> None:
+                received["home"] = home
+
+    monkeypatch.setattr(host_module, "PersonalContext", CompatibleCore)
+
+    instance = host_module._create_personal_context(tmp_path)
+
+    assert isinstance(instance, CompatibleCore)
+    assert received["home"] == tmp_path
+    assert ("model_factory" in received) is supports_model_factory
+
+
 @pytest.mark.asyncio
 async def test_capacity_patch_is_persistent_hot_update_during_fetch(fake_host, tmp_path):
     host, core = fake_host
