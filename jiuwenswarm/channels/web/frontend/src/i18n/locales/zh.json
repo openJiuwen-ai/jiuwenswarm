@@ -2647,6 +2647,8 @@
     "addAttachment": "添加附件",
     "removeImage": "移除图片",
     "sendTask": "发送消息，但不打断模型运行",
+    "taskDeliveryFailed": "发送失败：{{error}}",
+    "taskDeliveryUnknown": "发送结果尚未确认，请等待，暂勿重发。",
     "editTask": "编辑",
     "dragTask": "拖动排序",
     "queueModeEnabled": "开启队列模式",
