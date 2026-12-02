@@ -1,11 +1,11 @@
 import type { PptBrief, PptBriefQuestionItem } from './pptBriefForm';
 /**
  * Presentation RSI API：workbench / version / render + HTTP URL helpers。
- * 后端未就绪或 `rsi_use_mock=true` 时回落静态 slides，保证 Workbench 布局可预览。
+ * `rsi_use_mock=true` 时使用示意页，真实请求直接返回后端结果。
  */
 
 import { webRequest } from '../../services/webClient';
-import { buildPptLocalSimWorkbench, isPptLocalSimTask } from './pptLocalSim';
+import { buildPptLocalSimWorkbench } from './pptLocalSim';
 
 const RSI_MOCK_STORAGE_KEY = 'rsi_use_mock';
 const RSI_SESSION_STORAGE_KEY = 'jiuwenswarm.rsi.session_id';
@@ -281,20 +281,6 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
   };
 }
 
-function shouldFallbackToMock(error: unknown): boolean {
-  const rec = asRecord(error);
-  const code = asString(rec?.code).toUpperCase();
-  if (code === 'RENDER_NOT_READY' || code === 'METHOD_NOT_FOUND' || code === 'NOT_IMPLEMENTED') return true;
-  if (code === 'INTERNAL_ERROR' || code === 'TASK_NOT_FOUND') return true;
-  const message = asString(rec?.message ?? (error instanceof Error ? error.message : error)).toLowerCase();
-  return (
-    message.includes('not found') ||
-    message.includes('not implemented') ||
-    message.includes('unknown method') ||
-    message.includes('ppt.rsi')
-  );
-}
-
 export function pptThumbnailUrl(taskId: string, artifactId: string, slideIndex: number): string {
   const session = encodeURIComponent(getRsiSessionId());
   return `/api/ppt-rsi/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/slides/${slideIndex}/thumb?session_id=${session}`;
@@ -315,83 +301,48 @@ export async function pptWorkbenchGet(params: {
   task_id: string;
   artifact_id?: string;
 }): Promise<PptWorkbenchResult> {
-  if (isPptLocalSimTask(params.task_id)) {
-    return (
-      buildPptLocalSimWorkbench(params.task_id, params.artifact_id) ??
-      buildPptMockWorkbench(params.task_id, params.artifact_id)
-    );
-  }
   if (isMockEnabled()) {
-    return buildPptMockWorkbench(params.task_id, params.artifact_id);
+    return buildPptLocalSimWorkbench(params.task_id, params.artifact_id) ??
+      buildPptMockWorkbench(params.task_id, params.artifact_id);
   }
-  try {
-    const value = await webRequest<unknown>(
-      METHOD.workbenchGet,
-      withRsiSession({
-        task_id: params.task_id,
-        ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
-      }),
-    );
-    const normalized = normalizeWorkbench(value, params.task_id);
-    // 没有页列表时保留服务端状态。生成中也会先返回 download_url，文件还没写出来，
-    // 不能据此把 pending 改成 ready，否则预览会去下载并显示失败。
-    if (!normalized.slides.length) {
-      const status =
-        normalized.render_status === 'failed'
-          ? 'failed'
-          : normalized.render_status === 'ready'
-            ? 'ready'
-            : 'pending';
-      return {
-        ...normalized,
-        artifact_id: normalized.artifact_id || params.artifact_id || 'art_v0',
-        versions: normalized.versions.length
-          ? normalized.versions
-          : [{ version: 'V0', artifact_id: normalized.artifact_id || 'art_v0', label: '生成中', score: null }],
-        slides: [],
-        render_status: status,
-      };
-    }
-    return normalized;
-  } catch (error) {
-    // 仅 METHOD_NOT_FOUND 等「接口未上线」才回落 mock；业务错误直接抛出。
-    if (shouldFallbackToMock(error)) {
-      const code = asString(asRecord(error)?.code).toUpperCase();
-      if (code === 'METHOD_NOT_FOUND' || code === 'NOT_IMPLEMENTED') {
-        return {
-          task_id: params.task_id,
-          artifact_id: params.artifact_id || 'art_v0',
-          versions: [{ version: 'V0', artifact_id: params.artifact_id || 'art_v0', label: '等待后端', score: null }],
-          slides: [],
-          evaluation_summary: null,
-          open_issue_count: 0,
-          render_status: 'pending',
-          download_url: null,
-        };
-      }
-    }
-    throw error;
+  const value = await webRequest<unknown>(
+    METHOD.workbenchGet,
+    withRsiSession({
+      task_id: params.task_id,
+      ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
+    }),
+  );
+  const normalized = normalizeWorkbench(value, params.task_id);
+  // 没有页列表时保留服务端状态。生成中也会先返回 download_url，文件还没写出来，
+  // 不能据此把 pending 改成 ready，否则预览会去下载并显示失败。
+  if (!normalized.slides.length) {
+    const status =
+      normalized.render_status === 'failed'
+        ? 'failed'
+        : normalized.render_status === 'ready'
+          ? 'ready'
+          : 'pending';
+    return {
+      ...normalized,
+      artifact_id: normalized.artifact_id || params.artifact_id || 'art_v0',
+      versions: normalized.versions.length
+        ? normalized.versions
+        : [{ version: 'V0', artifact_id: normalized.artifact_id || 'art_v0', label: '生成中', score: null }],
+      slides: [],
+      render_status: status,
+    };
   }
+  return normalized;
 }
 
 export async function pptVersionList(taskId: string): Promise<PptVersionInfo[]> {
-  if (isPptLocalSimTask(taskId)) {
+  if (isMockEnabled()) {
     return (buildPptLocalSimWorkbench(taskId) ?? buildPptMockWorkbench(taskId)).versions;
   }
-  if (isMockEnabled()) {
-    return buildPptMockWorkbench(taskId).versions;
-  }
-  try {
-    const value = await webRequest<unknown>(METHOD.versionList, withRsiSession({ task_id: taskId }));
-    const raw = asRecord(value) ?? {};
-    const list = Array.isArray(raw.versions) ? raw.versions : Array.isArray(value) ? value : [];
-    return list.map((item, i) => normalizeVersion(item, i));
-  } catch (error) {
-    if (shouldFallbackToMock(error)) {
-      return buildPptMockWorkbench(taskId).versions;
-    }
-    throw error;
-  }
+  const value = await webRequest<unknown>(METHOD.versionList, withRsiSession({ task_id: taskId }));
+  const raw = asRecord(value) ?? {};
+  const list = Array.isArray(raw.versions) ? raw.versions : Array.isArray(value) ? value : [];
+  return list.map((item, i) => normalizeVersion(item, i));
 }
 
 export async function pptWorkbenchRender(params: {
@@ -401,22 +352,15 @@ export async function pptWorkbenchRender(params: {
   if (isMockEnabled()) {
     return { accepted: true };
   }
-  try {
-    const value = await webRequest<unknown>(
-      METHOD.workbenchRender,
-      withRsiSession({
-        task_id: params.task_id,
-        ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
-      }),
-    );
-    const raw = asRecord(value) ?? {};
-    return { accepted: raw.accepted !== false };
-  } catch (error) {
-    if (shouldFallbackToMock(error)) {
-      return { accepted: true };
-    }
-    throw error;
-  }
+  const value = await webRequest<unknown>(
+    METHOD.workbenchRender,
+    withRsiSession({
+      task_id: params.task_id,
+      ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
+    }),
+  );
+  const raw = asRecord(value) ?? {};
+  return { accepted: raw.accepted !== false };
 }
 
 export async function pptBriefAnswer(params: {
@@ -427,7 +371,7 @@ export async function pptBriefAnswer(params: {
   content_pages?: PptContentPage[];
   brief_revision?: number;
 }): Promise<{ status: string }> {
-  if (isMockEnabled() || isPptLocalSimTask(params.task_id)) {
+  if (isMockEnabled()) {
     return { status: 'RUNNING' };
   }
   const value = await webRequest<unknown>(

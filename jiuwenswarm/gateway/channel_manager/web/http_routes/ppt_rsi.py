@@ -84,7 +84,12 @@ def _tasks_root() -> Path:
 
 
 def _run_dir(task_id: str) -> Path:
-    return _tasks_root() / task_id / "run"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
+        raise FileNotFoundError("invalid task id")
+    run_dir = _tasks_root().resolve() / task_id / "run"
+    if run_dir.resolve() != run_dir:
+        raise FileNotFoundError("invalid task directory")
+    return run_dir
 
 
 def _load_workbench(task_id: str) -> dict[str, Any]:
@@ -99,7 +104,8 @@ def _load_workbench(task_id: str) -> dict[str, Any]:
 
 
 def _slide_title(task_id: str, artifact_id: str, index: int) -> str:
-    del artifact_id
+    if not re.fullmatch(r"art_v[0-9]+", artifact_id, flags=re.IGNORECASE):
+        raise FileNotFoundError("invalid artifact id")
     workbench = _load_workbench(task_id)
     for item in workbench.get("slides") or []:
         if isinstance(item, dict) and int(item.get("index", -1)) == index:
@@ -108,22 +114,30 @@ def _slide_title(task_id: str, artifact_id: str, index: int) -> str:
 
 
 def _locate_deck(task_id: str, artifact_id: str | None) -> Path:
+    run_dir = _run_dir(task_id)
     workbench = _load_workbench(task_id)
     wanted = str(artifact_id or workbench.get("artifact_id") or "art_v0").strip()
-    deck = _run_dir(task_id) / "artifacts" / wanted / "deck.pptx"
-    if deck.is_file():
+    match = re.fullmatch(r"art_v([0-9]+)", wanted, flags=re.IGNORECASE)
+    if not match:
+        raise FileNotFoundError("invalid artifact id")
+    published_root = run_dir / "artifacts" / wanted
+    deck = _deck_under(published_root, published_root / "deck.pptx")
+    if deck is not None:
         return deck
     # Map art_vN → ppt-vN.pptx under ppt_flow (versions not yet published).
-    match = re.fullmatch(r"art_v(\d+)", wanted, flags=re.IGNORECASE)
-    if match:
-        live = _run_dir(task_id) / "ppt_flow" / "artifacts" / f"ppt-v{match.group(1)}.pptx"
-        if live.is_file():
-            return live
+    live_root = run_dir / "ppt_flow" / "artifacts"
+    live = _deck_under(live_root, live_root / f"ppt-v{match.group(1)}.pptx")
+    if live is not None:
+        return live
+    if artifact_id and wanted != workbench.get("artifact_id"):
+        raise FileNotFoundError(f"deck not found for {task_id}/{wanted}")
     deck_path = str(workbench.get("deck_path") or "").strip()
-    if deck_path and Path(deck_path).is_file():
-        return Path(deck_path)
-    # Mid-flight draft lives under ppt_flow until Provider finalizes workbench.
-    flow_task = _run_dir(task_id) / "ppt_flow" / "task.json"
+    if deck_path:
+        deck = _deck_under(run_dir, Path(deck_path))
+        if deck is not None:
+            return deck
+    # Some in-flight snapshots only record the current version in task.json.
+    flow_task = run_dir / "ppt_flow" / "task.json"
     if flow_task.is_file():
         try:
             data = json.loads(flow_task.read_text(encoding="utf-8"))
@@ -132,11 +146,18 @@ def _locate_deck(task_id: str, artifact_id: str | None) -> Path:
         current = data.get("current_artifact") if isinstance(data, dict) else None
         if isinstance(current, dict):
             art_id = str(current.get("artifact_id") or "").strip()
-            if art_id:
-                live = _run_dir(task_id) / "ppt_flow" / "artifacts" / f"{art_id}.pptx"
-                if live.is_file():
+            if re.fullmatch(r"ppt-v[0-9]+", art_id):
+                live = _deck_under(live_root, live_root / f"{art_id}.pptx")
+                if live is not None:
                     return live
     raise FileNotFoundError(f"deck not found for {task_id}/{wanted}")
+
+
+def _deck_under(root: Path, candidate: Path) -> Path | None:
+    resolved = candidate.resolve()
+    if root.resolve() == root and resolved.is_relative_to(root) and resolved.is_file():
+        return resolved
+    return None
 
 
 def _placeholder_svg(title: str, index: int) -> bytes:

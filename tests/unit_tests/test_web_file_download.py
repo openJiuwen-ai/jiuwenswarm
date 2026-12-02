@@ -134,6 +134,68 @@ def test_expired_token_rejected_when_checking_expiry() -> None:
     assert manager.validate_token(token, check_expiry=False) is not None
 
 
+def test_download_route_enforces_expiration_when_present(tmp_path, monkeypatch) -> None:
+    file_path = tmp_path / "deck.pptx"
+    file_path.write_bytes(b"deck")
+    monkeypatch.setenv("JIUWENSWARM_WEB_RECEIVED_FILES", str(tmp_path))
+    manager = WebFileDownloadManager(secret="s" * 32)
+    monkeypatch.setattr(web_file_download, "validate_file_download_token", manager.validate_token)
+    client = _download_client()
+
+    expired = manager.generate_token(str(file_path), expires_in=-10)
+    permanent = manager.generate_token(str(file_path))
+    assert client.get("/file-api/download", params={"token": expired}).status_code == 403
+    assert client.get("/file-api/download", params={"token": permanent}).content == b"deck"
+
+
+def test_ppt_download_returns_only_the_requested_task_version(tmp_path, monkeypatch) -> None:
+    from fastapi import FastAPI
+    from jiuwenswarm.gateway.channel_manager.web.http_routes import ppt_rsi
+
+    monkeypatch.setattr(ppt_rsi, "_tasks_root", lambda: tmp_path)
+    run_dir = tmp_path / "rsi-abcd1234" / "run"
+    published = run_dir / "artifacts" / "art_v0" / "deck.pptx"
+    published.parent.mkdir(parents=True)
+    published.write_bytes(b"published")
+    live = run_dir / "ppt_flow" / "artifacts" / "ppt-v1.pptx"
+    live.parent.mkdir(parents=True)
+    live.write_bytes(b"live")
+    outside = tmp_path / "outside.pptx"
+    outside.write_bytes(b"outside")
+    (run_dir / "ppt_workbench.json").write_text(json.dumps({
+        "artifact_id": "art_v0", "deck_path": str(outside),
+    }), encoding="utf-8")
+    app = FastAPI()
+    ppt_rsi.register_ppt_rsi_http_routes(app, None)
+    client = TestClient(app)
+    url = "/api/ppt-rsi/rsi-abcd1234/download"
+
+    assert client.get(url).content == b"published"
+    assert client.get(url, params={"artifact_id": "art_v1"}).content == b"live"
+    for requested in ("art_v9", "invalid-version", str(tmp_path)):
+        assert client.get(url, params={"artifact_id": requested}).status_code == 404
+    published.unlink()
+    assert client.get(url).status_code == 404
+
+
+def test_ppt_material_folder_upload_keeps_relative_paths(tmp_path, monkeypatch) -> None:
+    from jiuwenswarm.server.rsi import ppt_brief
+
+    monkeypatch.setattr(ppt_brief, "_draft_workspace", lambda session: tmp_path / session)
+    response = _download_client().post(
+        "/file-api/ppt-asset",
+        data={"conversation_id": "session-1", "kind": "material", "directory": "true"},
+        files=[
+            ("file", ("reports/year/data.csv", b"numbers")),
+            ("file", ("reports/notes.txt", b"notes")),
+        ],
+    )
+    assert response.status_code == 200
+    folder = Path(response.json()["path"])
+    assert (folder / "reports" / "year" / "data.csv").read_bytes() == b"numbers"
+    assert (folder / "reports" / "notes.txt").read_bytes() == b"notes"
+
+
 def test_tampered_token_is_rejected() -> None:
     manager = WebFileDownloadManager(secret="s" * 32)
     token = manager.generate_token("/tmp/report.xlsx", expires_in=60)

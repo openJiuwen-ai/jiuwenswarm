@@ -1,8 +1,4 @@
-/**
- * PRESENTATION 本地模拟：后端拒绝 PRESENTATION 或联调开关打开时，
- * 创建失败回落为浏览器内任务，Workbench 用基线 PPTX 元数据生成示意页。
- */
-
+/** Explicit mock-mode presentation tasks. */
 import type {
   RsiArtifactTaskCreateParams,
   RsiReportGetResult,
@@ -13,25 +9,6 @@ import type {
   RsiUsageGetResult,
 } from './types';
 import type { PptWorkbenchResult } from './pptRsiApi';
-
-export const DEFAULT_PRESENTATION_PPTX = 'E:\\jiuwen\\officeclaw\\rsi\\黄仁勋-一页简介.pptx';
-
-/** 前端 public 静态副本，绕过 file-api 沙箱，供 PresentationPreview 直接 fetch。 */
-export const DEMO_PRESENTATION_PUBLIC_URL = '/rsi-demo/huang-renxun.pptx';
-
-export function resolvePresentationPreviewUrl(artifactPath: string | null | undefined): string {
-  const path = (artifactPath ?? '').trim();
-  if (!path) return '';
-  const name = path.split(/[\\/]/).pop() ?? '';
-  if (
-    path === DEFAULT_PRESENTATION_PPTX ||
-    name.includes('黄仁勋') ||
-    name === 'huang-renxun.pptx'
-  ) {
-    return DEMO_PRESENTATION_PUBLIC_URL;
-  }
-  return `/file-api/raw-file?path=${encodeURIComponent(path)}`;
-}
 
 const STORAGE_KEY = 'jiuwenswarm.rsi.ppt_local_sim_tasks';
 
@@ -76,7 +53,7 @@ function persist(): void {
 
 export function isPptLocalSimTask(taskId: string): boolean {
   loadFromStorage();
-  return memory.has(taskId) || taskId.startsWith('ppt-sim-');
+  return memory.has(taskId);
 }
 
 export function getPptLocalSimTask(taskId: string): PptLocalSimTask | null {
@@ -97,7 +74,7 @@ export function createPptLocalSimTask(params: RsiArtifactTaskCreateParams): {
   loadFromStorage();
   const taskId = `ppt-sim-${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const createdAt = new Date().toISOString();
-  const artifactPath = params.artifact_path?.trim() || DEFAULT_PRESENTATION_PPTX;
+  const artifactPath = params.artifact_path?.trim() || '';
   const record: PptLocalSimTask = {
     task_id: taskId,
     name: params.name.trim() || '演示文稿模拟',

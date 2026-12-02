@@ -10,7 +10,7 @@ from typing import Any
 
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiBadRequest
 from jiuwenswarm.agents.harness.common.rsi.model_resolver import RsiModelConfigResolver
-from jiuwenswarm.server.rsi.ppt_brief import _draft_workspace
+from jiuwenswarm.server.rsi.ppt_brief import _draft_workspace, resolve_ppt_asset
 
 
 async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
@@ -24,6 +24,12 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
     if not model_ref:
         raise RsiBadRequest("model 必填")
 
+    try:
+        materials = resolve_ppt_asset(conversation_id, str(params.get("materials_path") or "").strip(), "material")
+        templates = resolve_ppt_asset(conversation_id, str(params.get("template_path") or "").strip(), "template")
+    except ValueError as exc:
+        raise RsiBadRequest(str(exc)) from exc
+
     from openjiuwen.rsi.artifact_rsi.ppt_opt.flow import run_rounds
     from openjiuwen.rsi.artifact_rsi.ppt_opt.versions import resolve_artifact
 
@@ -31,8 +37,6 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
     workspace = _draft_workspace(conversation_id)
     workspace.mkdir(parents=True, exist_ok=True)
     _queue_reply(workspace, message)
-    materials = str(params.get("materials_path") or "").strip()
-    templates = str(params.get("template_path") or "").strip()
     result = await run_rounds(
         message,
         workspace=workspace,

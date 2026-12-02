@@ -281,8 +281,8 @@ def register_file_compat_routes(app: FastAPI) -> None:
         except ImportError:
             return _json(500, {"error": "download_module_unavailable"})
 
-        # 交付产物（含历史带 exp 的旧令牌）仍可下载/预览，对齐 develop。
-        payload = validate_file_download_token(token, check_expiry=False)
+        # 无 exp 的交付令牌长期有效，显式设置 exp 的令牌到期后拒绝。
+        payload = validate_file_download_token(token)
         if payload is None:
             return _json(403, {"error": "invalid_or_expired_token"})
 
@@ -420,25 +420,34 @@ def register_file_compat_routes(app: FastAPI) -> None:
     @app.post(
         "/file-api/ppt-asset",
         tags=[_OPENAPI_TAG],
-        summary="试跑页上传素材或模板，返回本机绝对路径",
+        summary="暂存当前会话的 PPT 素材或模板",
     )
     async def ppt_asset(
-        file: UploadFile = File(...),
+        file: list[UploadFile] = File(...),
         conversation_id: str = Form(""),
         kind: str = Form("material"),
+        directory: bool = Form(False),
     ) -> JSONResponse:
-        from jiuwenswarm.server.rsi.ppt_brief import save_ppt_asset
+        from jiuwenswarm.server.rsi.ppt_brief import save_ppt_asset, save_ppt_material_directory
 
         try:
-            raw = await file.read()
-            if len(raw) > _max_push_upload_bytes():
-                return _json(413, {"error": "file_too_large"})
-            path = save_ppt_asset(
-                conversation_id or "ppt-brief",
-                file.filename or "upload.bin",
-                raw,
-                (kind or "material").strip(),
-            )
+            session = conversation_id.strip() or "ppt-brief"
+            kind = (kind or "material").strip()
+            if (directory and kind != "material") or (not directory and len(file) != 1):
+                raise ValueError("invalid_upload")
+            remaining = _max_push_upload_bytes()
+            parts = []
+            for upload in file:
+                raw = await upload.read(remaining + 1)
+                remaining -= len(raw)
+                if remaining < 0:
+                    return _json(413, {"ok": False, "error": "file_too_large"})
+                parts.append((upload.filename or "upload.bin", raw))
+            if directory:
+                path = save_ppt_material_directory(session, parts)
+            else:
+                filename, raw = parts[0]
+                path = save_ppt_asset(session, filename, raw, kind)
         except ValueError as exc:
             code = str(exc)
             status = 413 if code == "file_too_large" else 400

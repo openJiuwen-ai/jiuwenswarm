@@ -22,7 +22,6 @@ import {
 } from '../../pptRsiApi';
 import { rsiTrainingResume } from '../../rsiApi';
 import { formatPresentationScore } from '../../rsiPresentation';
-import { resolvePresentationPreviewUrl } from '../../pptLocalSim';
 import { usePptRsiEvents } from '../../usePptRsiEvents';
 import { BriefConfirmDialog } from './BriefConfirmDialog';
 import { serverStep, stepRank, StepRail, type PptStep } from './StepRail';
@@ -344,7 +343,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     if (task.status !== 'RUNNING') return;
     let cancelled = false;
     let timer = 0;
-    const intervalMs = insightPending || preparing ? 1500 : 4000;
+    const intervalMs = insightPending || preparing ? 2000 : 4000;
     const tick = async () => {
       try {
         // 已钉住则继续看当前 tab；未钉住才跟随最新产物。
@@ -353,7 +352,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         if (!cancelled) timer = window.setTimeout(tick, intervalMs);
       }
     };
-    timer = window.setTimeout(tick, insightPending || preparing ? 600 : 4000);
+    timer = window.setTimeout(tick, intervalMs);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -489,8 +488,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
     const download = state.downloadUrl?.trim();
     if (download) return download;
     const path = pptxPath?.trim();
-    if (path) return resolvePresentationPreviewUrl(path);
-    return '';
+    return path ? `/file-api/raw-file?path=${encodeURIComponent(path)}` : '';
   }, [pptxPath, state.downloadUrl]);
   const pptxTitle = useMemo(() => {
     const version = activeVersion?.version;
