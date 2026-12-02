@@ -142,6 +142,11 @@ async def _ensure_server_initialized_async() -> None:
     logger = logging.getLogger(__name__)
     logger.info("[clawee] initializing AgentWebSocketServer (faas mode)")
 
+    # agent-core spawn 出口剥离 Track B 业务键（printenv 泄露问题）：faas 入口不经
+    # app_agentserver，须在此独立安装；fail-soft，core 符号漂移仅告警不阻断启动。
+    from jiuwenswarm.server.runtime.spawn_env_strip_patch import apply_spawn_env_strip_patch
+    apply_spawn_env_strip_patch()
+
     # ---------- 扩展系统初始化（必须先执行）----------
     from openjiuwen.core.runner import Runner
     from jiuwenswarm.extensions.manager import ExtensionManager
