@@ -32,6 +32,7 @@ import {
   amountUnitFromBytes,
   bytesFromAmountUnit,
   formatQuotaBytes,
+  sanitizeQuotaAmountInput,
   type QuotaUnit,
 } from '../../features/workspace/quotaUnits';
 import { WorkspaceUsageBar } from './WorkspaceUsageBar';
@@ -597,17 +598,20 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
               <input
                 type="number"
                 min="0"
-                step="any"
+                step="0.01"
                 className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
                 value={expandAmount}
-                onChange={(e) => setExpandAmount(e.target.value)}
+                onChange={(e) => setExpandAmount(sanitizeQuotaAmountInput(e.target.value))}
                 disabled={expandBusy}
                 aria-label={t('agent.quota.expandLimitLabel')}
               />
               <select
                 className="w-24 shrink-0 rounded-md border border-border bg-background px-2 py-2 text-sm text-text"
                 value={expandUnit}
-                onChange={(e) => setExpandUnit(e.target.value as QuotaUnit)}
+                onChange={(e) => {
+                  setExpandUnit(e.target.value as QuotaUnit);
+                  setExpandAmount('');
+                }}
                 disabled={expandBusy}
                 aria-label={t('agent.quota.expandUnitLabel')}
               >

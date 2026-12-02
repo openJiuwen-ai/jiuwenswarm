@@ -162,7 +162,7 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
   // 被 index.css 里 `.detail-body > * / .page-scroll > *` 的限宽规则压窄（bug 2026091001-001）。
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay-cron-dialog" data-testid="connector-market-upload-modal">
-      <div className="relative w-[520px] rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-[520px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-[16px] font-semibold leading-6 text-text">{t('connectorMarket.create.withUpload')}</h2>
           <button type="button" onClick={onCancel} disabled={locked} className="text-text-muted hover:text-text" data-testid="connector-market-upload-modal-close">

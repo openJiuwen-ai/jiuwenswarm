@@ -28,6 +28,7 @@ dom.window.matchMedia = () => ({
 class ResizeObserver { observe() {} unobserve() {} disconnect() {} }
 for (const [name, value] of Object.entries({
   window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+  CustomEvent: dom.window.CustomEvent,
   Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, SVGElement: dom.window.SVGElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   ShadowRoot: dom.window.ShadowRoot, Node: dom.window.Node, MutationObserver: dom.window.MutationObserver,
@@ -57,6 +58,10 @@ const {
   createWebUIRuntime, createWebUIAppRuntime, createMockTransport, WebUIHost, WebUIEntryHost, WebUIProvider, WebUIThemeProvider,
   WebUISlotProvider, WebUIContentActivity, resolveWebUITheme, i18n, buttonIcon, browserClientCapabilities, GatewayImage,
   usePluginSettings,
+  bindIframeMessageBridge, publishWebUIIframeMessage, sendWebUIIframeMessage,
+  TRAJECTORY_SWARMSKILL_PACKAGE_ID, TRAJECTORY_SWARMSKILL_SOURCE,
+  TRAJECTORY_SELECT_RANGES, TRAJECTORY_SELECTION_RESULT, WEBUI_IFRAME_MESSAGE_EVENT, WEBUI_IFRAME_SEND_EVENT,
+  usePluginTrajectorySelection,
   SettingsServicesProvider,
   clearPanelNavigationSession,
   panelNavigation,
@@ -2178,6 +2183,153 @@ test('Text renders antd typography modifiers and ellipsis from normalized props'
     const plain = app.container.querySelector('[data-testid="webui-text"]');
     assert.equal(plain.querySelector('code'), null);
     assert.doesNotMatch(plain.className, /ant-typography-ellipsis/);
+  } finally { await app.close(); }
+});
+
+for (const packageId of ['pkg.demo', TRAJECTORY_SWARMSKILL_PACKAGE_ID]) {
+  test(`Iframe registers the message bridge only for SwarmSkill: ${packageId}`, async (context) => {
+    const addListener = context.mock.method(window, 'addEventListener');
+    const removeListener = context.mock.method(window, 'removeEventListener');
+    const sendEvent = WEBUI_IFRAME_SEND_EVENT;
+    const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+      ...target, package_id: packageId, slot_id: 'conversation.panel.right',
+    });
+    try {
+      assert.ok(app.container.querySelector('iframe'));
+      const registrations = addListener.mock.calls.filter(({ arguments: args }) => args[0] === sendEvent);
+      assert.equal(registrations.length, packageId === 'pkg.demo' ? 0 : 1);
+      if (registrations.length) {
+        const callback = registrations[0].arguments[1];
+        await app.activity(false);
+        assert.ok(removeListener.mock.calls.some(({ arguments: args }) => args[0] === sendEvent && args[1] === callback));
+      }
+    } finally { await app.close(); }
+  });
+}
+
+test('Iframe bridge checks the current source origin and targets replies to that origin', async (context) => {
+  const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+    ...target, slot_id: 'conversation.panel.right',
+  });
+  const frame = app.container.querySelector('iframe');
+  const send = context.mock.method(frame.contentWindow, 'postMessage', () => {});
+  const received = [];
+  const listener = (event) => received.push(event.detail);
+  const scope = { packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: 'sess-1', sourceOrigin: 'https://plugin.example', opaqueToken: null };
+  const release = bindIframeMessageBridge(frame, scope);
+  window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener);
+  try {
+    for (const origin of ['https://third-party.example', 'null', scope.sourceOrigin]) {
+      window.dispatchEvent(new window.MessageEvent('message', { source: frame.contentWindow, origin, data: { request_id: 'r1' } }));
+    }
+    assert.equal(received.length, 1);
+    assert.equal(received[0].sessionId, 'sess-1');
+    sendWebUIIframeMessage({ ...scope, sessionId: 'another-session', message: { request_id: 'r1' } });
+    assert.equal(send.mock.calls.length, 0);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r1', ranges: [] } });
+    assert.equal(send.mock.calls.length, 1);
+    assert.equal(send.mock.calls[0].arguments[1], scope.sourceOrigin);
+  } finally {
+    release(); window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener); await app.close();
+  }
+});
+
+test('Iframe opaque bridge authenticates requests and replies only over the transferred document port', async (context) => {
+  const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+    ...target, slot_id: 'conversation.panel.right',
+  });
+  const frame = app.container.querySelector('iframe');
+  const send = context.mock.method(frame.contentWindow, 'postMessage', () => {});
+  const received = [];
+  const listener = (event) => received.push(event.detail);
+  const scope = { packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: 'sess-1', sourceOrigin: null, opaqueToken: 'document-token' };
+  const release = bindIframeMessageBridge(frame, scope);
+  const port = { messages: [], closed: false, postMessage(message) { this.messages.push(message); }, close() { this.closed = true; } };
+  const request = { request_id: 'r1', bridge_token: scope.opaqueToken };
+  const deliver = (data, ports = []) => window.dispatchEvent(new window.MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data, ports,
+  }));
+  window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener);
+  try {
+    deliver({ ...request, bridge_token: 'wrong' }, [port]);
+    deliver(request);
+    assert.equal(received.length, 0);
+    deliver(request, [port]);
+    assert.equal(received.length, 1);
+    assert.equal('bridge_token' in received[0].message, false);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r1', ranges: [] } });
+    assert.equal(port.messages.length, 1);
+    assert.equal(port.closed, true);
+    assert.equal(send.mock.calls.length, 0, 'no opaque reply is broadcast to a WindowProxy');
+    const pendingPort = { ...port, messages: [], closed: false };
+    deliver({ ...request, request_id: 'r2' }, [pendingPort]);
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    assert.equal(pendingPort.closed, true);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r2', ranges: ['private'] } });
+    assert.equal(pendingPort.messages.length, 0);
+    deliver({ request_id: 'third-party' }, [pendingPort]);
+    assert.equal(received.length, 2, 'a navigated document without the token cannot request data');
+  } finally {
+    release(); window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener); await app.close();
+  }
+});
+
+async function selectionHarness(sessionId = 'sess-1', available = true) {
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const views = [];
+  const responses = [];
+  const select = (view) => views.push(view);
+  let current;
+  const receive = (event) => responses.push(event.detail);
+  window.addEventListener(WEBUI_IFRAME_SEND_EVENT, receive);
+  function Probe(props) { current = usePluginTrajectorySelection(props.sessionId, props.available, select); return null; }
+  const render = async (id, enabled) => act(async () => root.render(createElement(Probe, { sessionId: id, available: enabled })));
+  await render(sessionId, available);
+  return {
+    views, responses, render, current: () => current,
+    async request(requestId, id = sessionId) {
+      await act(async () => publishWebUIIframeMessage({ packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: id,
+        message: { source: TRAJECTORY_SWARMSKILL_SOURCE, type: TRAJECTORY_SELECT_RANGES, request_id: requestId } }));
+    },
+    async close() { await act(async () => root.unmount()); window.removeEventListener(WEBUI_IFRAME_SEND_EVENT, receive); container.remove(); },
+  };
+}
+
+test('plugin selection immediately settles unavailable entries and cancels when availability changes', async () => {
+  const app = await selectionHarness('sess-1', false);
+  try {
+    await app.request('blocked');
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses[0].message.cancelled, true);
+    assert.deepEqual(app.views, []);
+    await app.render('sess-1', true);
+    await app.request('active');
+    assert.equal(app.current().selection.requestId, 'active');
+    await app.render('sess-1', false);
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses[1].message.request_id, 'active');
+    assert.equal(app.responses[1].message.cancelled, true);
+  } finally { await app.close(); }
+});
+
+test('plugin selection cannot return new-session ranges through a stale completion', async () => {
+  const app = await selectionHarness();
+  try {
+    await app.request('old');
+    const staleComplete = app.current().complete;
+    await app.render('sess-2', true);
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses.length, 1);
+    assert.equal(app.responses[0].sessionId, 'sess-1');
+    assert.equal(app.responses[0].message.cancelled, true);
+    await act(async () => staleComplete({ requestId: 'old', ranges: [{ subject_id: 'sess-2-private' }] }));
+    assert.equal(app.responses.length, 1);
+    await app.request('new', 'sess-2');
+    await act(async () => app.current().complete({ requestId: 'new', ranges: [] }));
+    assert.equal(app.responses[1].sessionId, 'sess-2');
+    assert.equal(app.responses[1].message.type, TRAJECTORY_SELECTION_RESULT);
+    assert.equal(app.responses[1].message.cancelled, false);
   } finally { await app.close(); }
 });
 

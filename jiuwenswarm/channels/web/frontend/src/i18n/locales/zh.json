@@ -762,8 +762,6 @@
     },
     "errors": {
       "startFailed": "Full-duplex 会话启动失败。",
-      "joyaiTextNotAccepted": "文字输入未进入 JoyAI 会话",
-      "doubaoVoiceOnly": "豆包实时会话目前使用语音输入。文字消息请在普通聊天中发送。",
       "qwenTextNotAccepted": "文字输入未进入千问 Realtime 会话",
       "textSendFailed": "文字输入发送失败"
     },
@@ -1360,7 +1358,6 @@
       "notConfigured": "尚未配置全双工模型",
       "dialogTitle": "配置全双工模型",
       "providerLabel": "模型通道",
-      "joyaiModelLabel": "JoyAI 模型",
       "voiceSectionTitle": "语音转写与语音播报",
       "voiceProtocolLabel": "语音通道",
       "voiceApiKeyLabel": "语音 API 密钥",
@@ -1493,7 +1490,7 @@
       },
       "asr_api_key": {
         "title": "语音转写 API 密钥",
-        "description": "用于通用语音转写；JoyAI 使用独立配置。",
+        "description": "用于普通聊天的语音转写。",
         "placeholder": "例如：sk-..."
       },
       "asr_model": {
@@ -1876,6 +1873,7 @@
         "notePlaceholder": "对已选轨迹补充问题描述（可选）。例：答非所问；工具失败后未重试；未产出预期文件",
         "cancel": "取消",
         "start": "开始执行",
+        "confirmPluginGeneration": "确认范围并生成 SwarmSkill",
         "starting": "启动中…",
         "summary": "已选择 {{count}} 个 Agent · {{spans}} 个节点",
         "emptyNodes": "选中范围内没有完整可诊断的节点（起止未都被覆盖的记录已被剔除）",
@@ -2650,6 +2648,8 @@
     "addAttachment": "添加附件",
     "removeImage": "移除图片",
     "sendTask": "发送消息，但不打断模型运行",
+    "taskDeliveryFailed": "发送失败：{{error}}",
+    "taskDeliveryUnknown": "发送结果尚未确认，请等待，暂勿重发。",
     "editTask": "编辑",
     "dragTask": "拖动排序",
     "queueModeEnabled": "开启队列模式",
@@ -4921,6 +4921,7 @@
       "expandReasonRequired": "请填写申请说明",
       "expandMustIncrease": "目标配额必须大于当前生效配额",
       "expandPendingExists": "已有待审批的扩容申请，请等待处理完成后再提交，或先撤回原申请",
+      "expandPendingExistsWithOrder": "已有待审批的扩容申请（单号 {{orderNum}}），请等待处理完成后再提交，或先撤回原申请",
       "expandFailed": "提交扩容申请失败",
       "expandSubmittedTitle": "申请已提交",
       "expandSubmittedBody": "扩容申请已提交，审批通过后配额将自动生效。可在<approvals>我的申请</approvals>查看进度。",

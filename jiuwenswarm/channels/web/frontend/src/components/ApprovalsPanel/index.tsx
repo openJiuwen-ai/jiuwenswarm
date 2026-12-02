@@ -25,6 +25,7 @@ import {
   amountUnitFromBytes,
   bytesFromAmountUnit,
   formatQuotaBytes,
+  sanitizeQuotaAmountInput,
   type QuotaUnit,
 } from '../../features/workspace/quotaUnits';
 import { isEnterprise } from '../../edition';
@@ -785,17 +786,20 @@ export function ApprovalsPanel() {
               <input
                 type="number"
                 min="0"
-                step="any"
+                step="0.01"
                 className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
                 value={resubmitAmount}
-                onChange={(e) => setResubmitAmount(e.target.value)}
+                onChange={(e) => setResubmitAmount(sanitizeQuotaAmountInput(e.target.value))}
                 disabled={resubmitBusy}
                 aria-label={t('agent.quota.expandLimitLabel')}
               />
               <select
                 className="w-24 shrink-0 rounded-md border border-border bg-background px-2 py-2 text-sm text-text"
                 value={resubmitUnit}
-                onChange={(e) => setResubmitUnit(e.target.value as QuotaUnit)}
+                onChange={(e) => {
+                  setResubmitUnit(e.target.value as QuotaUnit);
+                  setResubmitAmount('');
+                }}
                 disabled={resubmitBusy}
                 aria-label={t('agent.quota.expandUnitLabel')}
               >

@@ -461,6 +461,36 @@ async def restore_chat_send_equipment_params(
     )
 
 
+def _resolve_session_language(session_id: str | None, turn_language: str) -> str:
+    """Return the session's fixed conversation language (read-only).
+
+    团队实例在首轮按 ``spec.language`` 固化 rails / 工具描述 / persona，
+    后续回合重建成本高且会造成同一轮新旧文案混排，所以语言按「会话级」
+    处理。单 agent 也复用同一取值，保证两种模式行为一致（会话内换语言
+    需新开会话）。
+
+    只读解析：有存值用存值，无存值退回 ``turn_language``，不落盘。
+    持久化由 chat 回合的 history 记录写入路径搭车完成
+    （``_update_history_record_metadata``），请求入口与无状态 RPC 因此
+    不产生 metadata 副作用（不建会话）。
+    """
+    if not session_id:
+        return turn_language
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+
+    try:
+        stored = try_normalize_preferred_language(
+            (get_session_metadata(session_id) or {}).get("session_language")
+        )
+    except Exception:  # noqa: BLE001 — 元数据不可读时退回本轮解析值
+        logger.debug("[Language] read session_language failed", exc_info=True)
+        stored = None
+    if stored:
+        return stored
+    return turn_language
+
+
 def _permission_card_ids_from_answers(answers: list[dict]) -> list[str]:
     """Normalize the single opaque permission-card locator."""
 
@@ -2201,6 +2231,21 @@ class JiuWenSwarm:
             ``(inputs, memory_mode, turn)`` — ``turn`` is the rendered user turn;
             ``turn.text`` keeps the user's own words for callers that parse them.
         """
+        # 会话语言跟随 query：这里独立解析，不依赖调用方是否 bind 过 memo。
+        # retry / control-input / management 等路径也会直接进 _build_inputs，
+        # 只读 memo 会让它们拿到旧值。fallback 用配置偏好（系统回合语义）。
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            configured_preferred_language,
+            resolve_turn_language,
+            session_turn_language,
+        )
+
+        system_language = configured_preferred_language()
+        turn_language = resolve_turn_language(request, system_language)
+        # 会话级语言：团队建队按它固化文案；单 agent 也用它保持同会话一致。
+        conversation_language = session_turn_language() or _resolve_session_language(
+            request.session_id, turn_language
+        )
         from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
         from jiuwenswarm.server.runtime.agent_adapter.request_context import RequestContext
         from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
@@ -2226,7 +2271,11 @@ class JiuWenSwarm:
                 "conversation_id": request.session_id, "query": query,
                 "enable_memory": False, "supports_user_interaction": False,
             }, "off", turn
-        context = RequestContext.from_request(request, strip_debug=strip_debug_directive)
+        context = RequestContext.from_request(
+            request,
+            strip_debug=strip_debug_directive,
+            turn_language=conversation_language,
+        )
         params, query, metadata = context.params, context.query, context.metadata
         starter_context = _starter_interaction_context(params, query)
         if starter_context:
@@ -2270,6 +2319,7 @@ class JiuWenSwarm:
             channel=channel,
             language=language,
             files=files,
+            system_language=system_language,
             trusted_dirs=trusted_dirs,
             skills=skills,
             metadata=metadata,
@@ -3143,16 +3193,20 @@ class JiuWenSwarm:
             bind_preferred_language,
             bind_preferred_language_memo,
             current_preferred_language_user_id,
-            framework_language_from_params,
+            resolve_turn_language,
         )
 
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
+                # 会话语言跟随请求 query（界面语言只控制 Web 界面本身）。
+                turn_language = resolve_turn_language(request, preferred_lang)
+                session_language = _resolve_session_language(
+                    request.session_id, turn_language
+                )
                 with bind_preferred_language_memo(
                     user_id=current_preferred_language_user_id(),
-                    language=framework_language_from_params(
-                        request.params, preferred_lang
-                    ),
+                    language=turn_language,
+                    session_language=session_language,
                 ):
                     return await self._process_message(
                         request, schedule_session=True
@@ -3165,16 +3219,19 @@ class JiuWenSwarm:
             bind_preferred_language,
             bind_preferred_language_memo,
             current_preferred_language_user_id,
-            framework_language_from_params,
+            resolve_turn_language,
         )
 
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
+                turn_language = resolve_turn_language(request, preferred_lang)
+                session_language = _resolve_session_language(
+                    request.session_id, turn_language
+                )
                 with bind_preferred_language_memo(
                     user_id=current_preferred_language_user_id(),
-                    language=framework_language_from_params(
-                        request.params, preferred_lang
-                    ),
+                    language=turn_language,
+                    session_language=session_language,
                 ):
                     return await self._process_message(
                         request, schedule_session=False
@@ -3736,14 +3793,16 @@ class JiuWenSwarm:
             bind_preferred_language,
             bind_preferred_language_memo,
             current_preferred_language_user_id,
-            framework_language_from_params,
+            resolve_turn_language,
         )
 
         # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
-            framework_lang = framework_language_from_params(
-                request.params, preferred_lang
+            # 会话语言跟随请求 query（界面语言只控制 Web 界面本身）。
+            turn_language = resolve_turn_language(request, preferred_lang)
+            session_language = _resolve_session_language(
+                request.session_id, turn_language
             )
 
         stream = self._process_message_stream(request)
@@ -3752,7 +3811,8 @@ class JiuWenSwarm:
                 with bind_request_subject(request.metadata):
                     with bind_preferred_language_memo(
                         user_id=preferred_user_id,
-                        language=framework_lang,
+                        language=turn_language,
+                        session_language=session_language,
                     ):
                         try:
                             chunk = await anext(stream)

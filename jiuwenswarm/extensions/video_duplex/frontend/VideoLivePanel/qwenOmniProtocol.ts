@@ -68,14 +68,6 @@ export function createQwenOmniToolResultEvents(
   ];
 }
 
-export function createQwenOmniCancelResponseEvent(): Record<string, unknown> {
-  return { type: 'response.cancel' };
-}
-
-export function createQwenOmniFinishSessionEvent(): Record<string, unknown> {
-  return { type: 'session.finish' };
-}
-
 export class QwenOmniProtocol extends OmniModelProtocol {
   readonly name = '千问';
   readonly capabilities = {

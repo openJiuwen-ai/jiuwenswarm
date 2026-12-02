@@ -342,15 +342,15 @@ async def test_runtime_prompt_describes_projectless_agent_task_dirs(
 
     prompt = await _prompt_and_runtime_state(agent, builder)
     assert "# Directory and File-Operation Boundaries" in prompt
-    assert "## Current Task Directories" in prompt
+    assert "Task root, temporary workdir and final outputs: see runtime.setting." in prompt
     assert f"Current task root: `{task_root}`" in prompt
     assert f"Temporary working directory: `{work_dir}`" in prompt
     assert f"Final deliverables directory: `{outputs_dir}`" in prompt
     assert (
-        "Resolve relative paths against the temporary working directory."
+        "Resolve relative paths and default bash workdir to the temporary workdir;"
         in prompt
     )
-    assert "## Current Project Directory" not in prompt
+    assert "Project/workspace and cwd paths:" not in prompt
     assert str(agent_dir) in prompt
 
 

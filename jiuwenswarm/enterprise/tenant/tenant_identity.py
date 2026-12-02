@@ -62,6 +62,34 @@ def extract_triple(request: Any) -> tuple[str, str, str]:
     )
 
 
+def extract_agent_id(request: Any) -> str:
+    """Resolve the user-facing ``agent_id`` from request metadata (issue #7427).
+
+    Prefers the display identity (``metadata.agent_identity.agent_id``, set by
+    gateway from ``X-Agent-Identity-Id`` header) which carries the agent_name
+    that quota ``agent_id in ('...')`` expressions match against. Falls back to
+    ``metadata.routing.agent_id`` (``WEB_ROUTING_ID_FIELDS``) for deployments
+    where the display identity is absent.
+
+    The gateway's ``X-Agent-Id`` header (→ top-level ``metadata.agent_id``)
+    carries an MD5-hashed invoke id, NOT the agent_name — it is intentionally
+    not read here. Same contract as ``team/handlers.request_identity``
+    (CR-11164-01).
+    """
+    from jiuwenswarm.common.request_identity import web_routing_identity
+
+    meta = getattr(request, "metadata", None)
+    meta = meta if isinstance(meta, dict) else {}
+    agent_identity = meta.get("agent_identity") or {}
+    if not isinstance(agent_identity, dict):
+        agent_identity = {}
+    return str(
+        agent_identity.get("agent_id")
+        or web_routing_identity(meta).get("agent_id")
+        or ""
+    ).strip()
+
+
 def extract_tenant_key(request: Any) -> str:
     """从请求三元组拼出 tenant_key（有则用、无则 default）.
 
@@ -94,7 +122,9 @@ def bind_control_tenant(request: Any) -> Iterator[str]:
     """
     tenant_key = extract_tenant_key(request)
     group_id, bot_id, user_id = extract_triple(request)
+    agent_id = extract_agent_id(request)
     with TenantContext.scoped(
-        tenant_key, group_id=group_id, bot_id=bot_id, user_id=user_id
+        tenant_key, group_id=group_id, bot_id=bot_id, user_id=user_id,
+        agent_id=agent_id,
     ):
         yield tenant_key
