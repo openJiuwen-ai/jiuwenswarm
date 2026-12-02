@@ -34,12 +34,12 @@ const MarkdownPlainLinkContext = createContext<MarkdownRendererProps['plainLink'
 
 function MarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>): JSX.Element {
   const plainLink = useContext(MarkdownPlainLinkContext);
+  const onLinkClick = useContext(MarkdownLinkClickContext);
   if (href && plainLink?.(href)) {
     return <span>{children}</span>;
   }
   const isFragmentLink = href?.startsWith('#');
   const isExternalLink = /^https?:/i.test(href ?? '');
-  const onLinkClick = useContext(MarkdownLinkClickContext);
 
   const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!href || isFragmentLink || isExternalLink || !onLinkClick) {
