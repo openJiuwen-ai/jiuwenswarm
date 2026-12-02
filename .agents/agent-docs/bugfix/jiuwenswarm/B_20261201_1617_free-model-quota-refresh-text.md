@@ -6,6 +6,7 @@ author: weixin_44262710
 author_email: waiti518@163.com
 modules:
   - jiuwenswarm/channels/web/frontend/src/features/settings/modules/models
+  - jiuwenswarm/channels/web/frontend/src/i18n/locales
 files:
   - jiuwenswarm/channels/web/frontend/src/features/settings/modules/models/FreeModelsSettings.tsx
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
@@ -44,9 +45,9 @@ design_note: 恢复已约定的“按额度接口 reset_period/reset_at 展示�
 - 修复后同一用例 3 项通过：`1d` 显示“每天 08:00 刷新积分，包含多个模型”；
   `7d` 显示“每周一 08:00 刷新积分，包含多个模型”；空周期回退为
   “包含多个模型，额度按实际用量扣减”，不再声明任何刷新节奏。
-- `npm run test:free-model-quota-description` 3 项通过；
-  `node --test tests/quotaReset.test.mjs tests/i18nLocales.test.mjs` 14 项通过；
-  `npm run build`（tsc + vite）通过。
+- `npm run test:free-model-quota-description` 4 项通过，其中英文 locale 用例覆盖
+  周期句子拼接，断言不出现「. ,」双标点；`node --test tests/quotaReset.test.mjs
+  tests/i18nLocales.test.mjs` 15 项通过；`npm run build`（tsc + vite）通过。
 - 未启动 PR 服务，未在真实 Windows 客户端截图；展示逻辑由组件级测试覆盖。
 
 # 资料与后续

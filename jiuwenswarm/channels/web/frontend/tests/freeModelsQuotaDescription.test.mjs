@@ -75,6 +75,7 @@ await i18n.init({
   showSupportNotice: false,
   resources: {
     zh: { translation: JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8')) },
+    en: { translation: JSON.parse(readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8')) },
   },
 });
 
@@ -93,7 +94,8 @@ function quota(resetPeriod, resetAt) {
   };
 }
 
-async function renderCard(value) {
+async function renderCard(value, language = 'zh') {
+  await i18n.changeLanguage(language);
   globalThis.fetch = async () => new Response(JSON.stringify({ available: true, quota: value }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
@@ -151,6 +153,18 @@ test('without a reset period the card does not claim any cadence', async () => {
     const text = card.description()?.textContent ?? '';
     assert.doesNotMatch(text, /每周一|每天/);
     assert.match(text, /包含多个模型/);
+  } finally {
+    await card.unmount();
+  }
+});
+
+test('English cadence copy does not join a sentence period with a comma', async () => {
+  const card = await renderCard(quota('1d', localIso(2026, 11, 1, 8)), 'en');
+  try {
+    const text = card.description()?.textContent ?? '';
+    assert.match(text, /Credits refresh daily at .*includes multiple models/);
+    assert.match(text, /, and includes multiple models/);
+    assert.doesNotMatch(text, /\.\s*,/);
   } finally {
     await card.unmount();
   }

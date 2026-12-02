@@ -63,8 +63,11 @@ export function FreeModelsSettings({ onSaved }: { onSaved?: () => void }) {
     const reset = quota
       ? describeQuotaReset(quota.reset_period, quota.reset_at, i18n.resolvedLanguage ?? i18n.language)
       : null;
+    // The reset copy is a full sentence. Strip its final period before embedding
+    // it as a clause, otherwise English renders "08:00., and includes ...".
+    const resetText = reset ? t(reset.key, reset.params).replace(/[.。]+\s*$/, '') : '';
     const quotaDescription = reset
-      ? t('settingsPanel.freeModels.quotaResetDescription', { reset: t(reset.key, reset.params) })
+      ? t('settingsPanel.freeModels.quotaResetDescription', { reset: resetText })
       : t('settingsPanel.freeModels.quotaDescription');
 
     return (
