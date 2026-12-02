@@ -31,6 +31,8 @@ tools.cron.proactive_protected_reason: "由主动推荐开关自动维护，不�
 tools.cron.proactive_cannot_delete: "主动推荐定时任务由设置→主动推荐开关控制，不能删除；请到设置关闭开关。"
 tools.cron.proactive_cannot_toggle: "主动推荐定时任务由设置→主动推荐开关控制，不能手动启停；请到设置→主动推荐操作。"
 
+symphony.graph.cancel_other_worker: "另一个 Worker 正在构建技能图谱，你可以继续查看构建进度。"
+
 enterprise.team.create_user_full: "创建失败，一个用户最多有{limit}个团队"
 enterprise.team.create_org_full: "创建失败，一个组织最多有{limit}个团队"
 enterprise.team.teammate_full: "人数已满：该团队最多{limit}人（含 Leader），无法再添加队员"

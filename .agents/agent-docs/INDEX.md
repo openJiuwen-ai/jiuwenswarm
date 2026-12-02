@@ -15,6 +15,7 @@ generated: true
 | 模块 |
 |---|
 | [agent-core/openjiuwen/agent_teams](#module-agent-core-openjiuwen-agent_teams) |
+| [agent-core/openjiuwen/symphony](#module-agent-core-openjiuwen-symphony) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [agent-gateway/channel_manager/web](#module-agent-gateway-channel_manager-web) |
 | [agent-gateway/extensions/runtime_management_extension](#module-agent-gateway-extensions-runtime_management_extension) |
@@ -90,6 +91,7 @@ generated: true
 | [jiuwenswarm/resources/rea](#module-jiuwenswarm-resources-rea) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
 | [jiuwenswarm/runtime/session](#module-jiuwenswarm-runtime-session) |
+| [jiuwenswarm/runtime/symphony](#module-jiuwenswarm-runtime-symphony) |
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
 | [jiuwenswarm/server/control/store](#module-jiuwenswarm-server-control-store) |
@@ -127,6 +129,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](designs/proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | D | SwarmChat 群成员自动判断是否回复设计方案 | weichenhao | — |
+
+<a id="module-agent-core-openjiuwen-symphony"></a>
+
+## agent-core/openjiuwen/symphony
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_1125_graph-build-lock-contention](bugfix/jiuwenswarm/runtime/symphony/B_20261202_1125_graph-build-lock-contention.md) | B | Symphony 技能图谱构建遇到指纹锁竞争 | lin-xiaoyu | 无独立 D：按 Issue |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
 
@@ -1050,6 +1060,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_1009_approval-resume-session-input](bugfix/jiuwenswarm/runtime/session/B_20261201_1009_approval-resume-session-input.md) | B | 审批恢复期间队列补充输入被拒绝且没有失败提示 | 刘瑜 | 无独立 D：对既有补充输入和审批恢复契约的局部修复，无独立设计。 |
+
+<a id="module-jiuwenswarm-runtime-symphony"></a>
+
+## jiuwenswarm/runtime/symphony
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_1125_graph-build-lock-contention](bugfix/jiuwenswarm/runtime/symphony/B_20261202_1125_graph-build-lock-contention.md) | B | Symphony 技能图谱构建遇到指纹锁竞争 | lin-xiaoyu | 无独立 D：按 Issue |
 
 <a id="module-jiuwenswarm-server"></a>
 

@@ -188,6 +188,8 @@ On startup after an upgrade, the application imports the last published legacy S
 
 Configuration upgrades are saved even if the graph import fails. An interrupted import retries on the next startup. Incompatible storage is logged and skipped.
 
+Build requests for the same skill graph share the active build and its progress. When the skill index and graph need the same fingerprint directory, the second build waits for the first fingerprint write to finish. Cancelling from the worker that started the graph build also cancels this wait. If another worker owns the build, the page reports that the build is still running.
+
 #### How to read the skill graph
 
 | Element | Description |

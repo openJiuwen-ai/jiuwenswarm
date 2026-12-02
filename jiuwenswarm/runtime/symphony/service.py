@@ -14,12 +14,16 @@ import logging
 import os
 import tempfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, TypeAlias
 
+from filelock import AsyncFileLock, FileLock, Timeout as FileLockTimeout
+
 import openjiuwen.symphony as core_symphony  # type: ignore[import-untyped]
 
+from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
@@ -200,8 +204,33 @@ def _save_install_receipt(flow_root: Path, receipt: dict[str, Any]) -> None:
 
 
 def _build_log_path(graph_dir: Path) -> Path:
-    # Job logs precede Core artifact binding and live outside the versioned runtime layout.
-    return graph_dir.parent.parent / "runtime_jobs" / "graph" / "build_log.jsonl"
+    # Job files precede Core artifact binding and live outside the runtime layout.
+    runtime = graph_dir.resolve().parent
+    jobs = runtime.parent / "runtime_jobs" / "graph"
+    if os.path.normcase(runtime.name) != "runtime":
+        scope = hashlib.sha256(os.fsencode(os.path.normcase(runtime))).hexdigest()
+        jobs /= scope
+    return jobs / "build_log.jsonl"
+
+
+def _try_acquire_graph_build_lock(graph_dir: Path) -> FileLock | None:
+    lock = FileLock(str(_build_log_path(graph_dir).with_name(".build.lock")))
+    try:
+        lock.acquire(timeout=0)
+    except FileLockTimeout:
+        return None
+    return lock
+
+
+async def _claim_graph_build_lock(graph_dir: Path) -> FileLock | None:
+    build_lock = _try_acquire_graph_build_lock(graph_dir)
+    if build_lock is not None:
+        return build_lock
+
+    # Wait out a short orphan-log repair before treating contention as a live build.
+    repair_path = _build_log_path(graph_dir).with_name(".repair.lock")
+    async with AsyncFileLock(str(repair_path), run_in_executor=False):
+        return _try_acquire_graph_build_lock(graph_dir)
 
 
 class _PlanningPreparationError(RuntimeError):
@@ -218,6 +247,7 @@ class SwarmSymphonyService:
     def __init__(self) -> None:
         self._build_guard = asyncio.Lock()
         self._active_build_task: asyncio.Task | None = None
+        self._active_build_dir: Path | None = None
         self._runtime: SymphonyRuntimeType | None = None
         self._runtime_key: tuple[Any, ...] | None = None
         self._flow_started = False
@@ -235,10 +265,12 @@ class SwarmSymphonyService:
         self._closing = False
         self._active_build_progress: _OrderedProgressDispatcher | None = None
 
-    async def graph_status(self) -> dict[str, Any]:
+    @staticmethod
+    async def graph_status() -> dict[str, Any]:
         config = load_symphony_config()
         graph_dir = Path(config.storage.artifact_root) / "graph"
-        await self._repair_interrupted_build_state(graph_dir)
+        if _build_log_path(graph_dir).is_file():
+            await asyncio.to_thread(_repair_interrupted_build_log, graph_dir)
         try:
             status = await asyncio.to_thread(graph_status, config, llm_config=None)
             graph_payload = status.to_dict()
@@ -263,7 +295,7 @@ class SwarmSymphonyService:
         *,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Start or reuse a process-local background graph build."""
+        """Start a background graph build or report the existing build."""
 
         config = load_symphony_config()
         skills_root = require_graph_skill_root(config)
@@ -272,7 +304,14 @@ class SwarmSymphonyService:
             if self._closing:
                 return {"success": False, "reason": "service_closing", "detail": "Symphony 服务正在关闭。"}
             task = self._active_build_task
-            if task is not None and not task.done():
+            build_lock = None
+            if task is None or task.done():
+                build_lock = await _claim_graph_build_lock(graph_dir)
+            if self._closing:
+                if build_lock is not None:
+                    build_lock.release()
+                return {"success": False, "reason": "service_closing", "detail": "Symphony 服务正在关闭。"}
+            if build_lock is None:
                 payload = {
                     "success": True,
                     "background": True,
@@ -288,27 +327,30 @@ class SwarmSymphonyService:
                 ):
                     payload.update({"build_progress": _starting_build_progress()})
                 return payload
-            if task is not None:
-                self._active_build_task = None
-            build_logger = _BuildProcessLogger(_build_log_path(graph_dir))
-            build_logger.reset()
-            build_logger.record(
-                "update.start",
-                skills_root=str(skills_root),
-                out_dir=str(graph_dir),
-                force=force,
-            )
-            task = asyncio.create_task(
-                self._build_graph(
+            try:
+                build_logger = _BuildProcessLogger(_build_log_path(graph_dir))
+                build_logger.reset()
+                build_logger.record(
+                    "update.start",
+                    skills_root=str(skills_root),
+                    out_dir=str(graph_dir),
                     force=force,
-                    progress=None,
-                    prestarted=True,
-                    config=config,
-                ),
-                name="symphony-graph-build",
-            )
+                )
+                task = asyncio.create_task(
+                    self._build_graph(
+                        force=force,
+                        progress=None,
+                        build_lock=build_lock,
+                        config=config,
+                    ),
+                    name="symphony-graph-build",
+                )
+            except BaseException:
+                build_lock.release()
+                raise
             self._active_build_task = task
-            task.add_done_callback(self._consume_background_build_result)
+            self._active_build_dir = graph_dir
+            task.add_done_callback(partial(self._finish_background_graph_build, graph_dir, build_lock))
 
         payload = {
             "success": True,
@@ -328,10 +370,16 @@ class SwarmSymphonyService:
         build_logger = _BuildProcessLogger(_build_log_path(graph_dir))
         async with self._build_guard:
             task = self._active_build_task
-            if task is None or task.done():
-                if task is not None:
-                    self._active_build_task = None
-                _repair_interrupted_build_log(graph_dir)
+            if task is None or task.done() or self._active_build_dir != graph_dir:
+                if await asyncio.to_thread(_repair_interrupted_build_log, graph_dir, probe_live=True) is None:
+                    return {
+                        **_build_log_payload(graph_dir),
+                        "success": False,
+                        "graph_dir": str(graph_dir),
+                        "cancelled": False,
+                        "build_status": "running",
+                        "detail": t("symphony.graph.cancel_other_worker", language=resolve_preferred_language()),
+                    }
                 payload = {
                     "success": False,
                     "graph_dir": str(graph_dir),
@@ -359,8 +407,6 @@ class SwarmSymphonyService:
         except asyncio.CancelledError:
             pass
         completed = committed or (isinstance(result, dict) and result.get("success") is True)
-        if not completed and _build_progress(_read_build_log(graph_dir)).get("status") != "cancelled":
-            build_logger.record("update.cancelled")
         payload = {
             "success": True,
             "graph_dir": str(graph_dir),
@@ -377,7 +423,8 @@ class SwarmSymphonyService:
         config = load_symphony_config()
         skills_root = require_graph_skill_root(config)
         graph_dir = (Path(config.storage.artifact_root) / "graph")
-        await self._repair_interrupted_build_state(graph_dir)
+        if _build_log_path(graph_dir).is_file():
+            await asyncio.to_thread(_repair_interrupted_build_log, graph_dir)
         try:
             artifact = self._read_graph_artifact(graph_dir)
         except (FileNotFoundError, ValueError) as exc:
@@ -516,22 +563,24 @@ class SwarmSymphonyService:
         *,
         force: bool,
         progress: ProgressCallback | None,
-        prestarted: bool = False,
+        build_lock: FileLock | None = None,
         config: SymphonyConfig | None = None,
     ) -> dict[str, Any]:
         config = config or load_symphony_config()
         skills_root = require_graph_skill_root(config)
-        graph_dir = (Path(config.storage.artifact_root) / "graph")
+        graph_dir = Path(config.storage.artifact_root) / "graph"
         current_task = asyncio.current_task()
+        prestarted = build_lock is not None
         async with self._build_guard:
-            if self._closing:
-                return {"success": False, "reason": "service_closing", "detail": "Symphony 服务正在关闭。"}
             active_task = self._active_build_task
-            if (
-                active_task is not None
-                and active_task is not current_task
-                and not active_task.done()
-            ):
+            if not prestarted:
+                if not self._closing and (active_task is None or active_task.done()):
+                    build_lock = await _claim_graph_build_lock(graph_dir)
+                if self._closing:
+                    if build_lock is not None:
+                        build_lock.release()
+                    return {"success": False, "reason": "service_closing", "detail": "Symphony 服务正在关闭。"}
+            if build_lock is None:
                 payload = {
                     "success": False,
                     "graph_dir": str(graph_dir),
@@ -543,16 +592,17 @@ class SwarmSymphonyService:
                 payload.update(_build_log_payload(graph_dir))
                 return payload
             self._active_build_task = current_task
+            self._active_build_dir = graph_dir
         progress_dispatcher = _OrderedProgressDispatcher(progress)
-        progress_dispatcher.start()
-        self._active_build_progress = progress_dispatcher
         result: dict[str, Any] | None = None
-        build_logger = _BuildProcessLogger(
-            _build_log_path(graph_dir),
-            progress=progress_dispatcher,
-        )
         abort_progress = False
         try:
+            progress_dispatcher.start()
+            self._active_build_progress = progress_dispatcher
+            build_logger = _BuildProcessLogger(
+                _build_log_path(graph_dir),
+                progress=progress_dispatcher,
+            )
             if not prestarted:
                 build_logger.reset()
                 build_logger.record(
@@ -650,7 +700,8 @@ class SwarmSymphonyService:
                         if result is None or result.get("success") is not True:
                             raise
             finally:
-                await self._clear_active_build_task(current_task)
+                self._clear_active_build_task(current_task)
+                build_lock.release()
 
     def _runtime_for(
         self,
@@ -1169,8 +1220,8 @@ class SwarmSymphonyService:
         )
         return {"success": True, "request_id": request_id, "awaiting_user_confirmation": True}
 
+    @staticmethod
     async def request_experience_candidate(
-        self,
         *,
         recipe_id: str,
         recipe_version: int,
@@ -1459,32 +1510,26 @@ class SwarmSymphonyService:
             raise ValueError("Graph directory does not match the configured Symphony runtime")
         return SymphonyRuntime(None, config).orchestration.read().to_dict()
 
-    async def _clear_active_build_task(self, task: asyncio.Task | None) -> None:
-        async with self._build_guard:
-            if self._active_build_task is task:
-                self._active_build_task = None
-                self._active_build_progress = None
+    def _clear_active_build_task(self, task: asyncio.Task | None) -> None:
+        if self._active_build_task is task:
+            self._active_build_task = None
+            self._active_build_dir = None
+            self._active_build_progress = None
 
-    @staticmethod
-    def _consume_background_build_result(task: asyncio.Task) -> None:
-        """Consume unexpected task failures so background builds never leak them."""
-
+    def _finish_background_graph_build(
+        self, graph_dir: Path, build_lock: FileLock, task: asyncio.Task,
+    ) -> None:
         try:
             task.result()
         except asyncio.CancelledError:
-            return
+            if build_lock.is_locked:
+                # A task cancelled before its coroutine starts cannot record its own terminal state.
+                _BuildProcessLogger(_build_log_path(graph_dir)).record("update.cancelled")
         except Exception:  # noqa: BLE001
             logger.exception("Background Skill Graph build failed")
-
-    async def _repair_interrupted_build_state(self, graph_dir: Path) -> bool:
-        async with self._build_guard:
-            task = self._active_build_task
-            if task is not None and not task.done():
-                return False
-            if task is not None:
-                self._active_build_task = None
-            repaired = await asyncio.to_thread(_repair_interrupted_build_log, graph_dir)
-            return repaired
+        finally:
+            self._clear_active_build_task(task)
+            build_lock.release()
 
 
 _SHARED_SERVICE: SwarmSymphonyService | None = None
@@ -1865,18 +1910,23 @@ def _read_build_log(graph_dir: Path, *, limit: int = 80) -> list[dict[str, Any]]
     return entries
 
 
-def _repair_interrupted_build_log(graph_dir: Path) -> bool:
-    """Close an orphaned running log after its owning process has disappeared.
-
-    Callers must hold the extension build guard and first rule out a live task.
-    """
-    if _build_progress(_read_build_log(graph_dir)).get("status") != "running":
+def _repair_interrupted_build_log(graph_dir: Path, *, probe_live: bool = False) -> bool | None:
+    """Close an orphaned log, or return None if a live build owns it."""
+    if not probe_live and _build_progress(_read_build_log(graph_dir)).get("status") != "running":
         return False
-    _BuildProcessLogger(_build_log_path(graph_dir)).record(
-        "update.cancelled",
-        reason="process_interrupted",
-    )
-    return True
+
+    log_path = _build_log_path(graph_dir)
+    with FileLock(str(log_path.with_name(".repair.lock"))):
+        build_lock = _try_acquire_graph_build_lock(graph_dir)
+        if build_lock is None:
+            return None
+        try:
+            if _build_progress(_read_build_log(graph_dir)).get("status") != "running":
+                return False
+            _BuildProcessLogger(log_path).record("update.cancelled", reason="process_interrupted")
+            return True
+        finally:
+            build_lock.release()
 
 
 def _normalize_build_log_entry(payload: dict[str, Any]) -> dict[str, Any]:
