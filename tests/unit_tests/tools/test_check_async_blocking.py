@@ -93,6 +93,13 @@ def test_baseline_allows_existing_and_blocks_new(tmp_path: Path) -> None:
     assert all("existing_call" not in line for line in new_lines), result.stdout
 
 
+def test_invalid_path_fails() -> None:
+    """A nonexistent scan path is a fatal input error, not a silent pass."""
+    result = _run("--no-baseline", str(FIXTURES / "does_not_exist.py"))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "invalid scan path" in result.stdout
+
+
 def test_exemption_requires_reason() -> None:
     """A sync-io-exempt marker without reason= is an error."""
     result = _run("--no-baseline", str(FIXTURES / "noqa_sample.py"))

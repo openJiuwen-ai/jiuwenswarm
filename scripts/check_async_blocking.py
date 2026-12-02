@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -60,6 +61,14 @@ DEFAULT_BASELINE = REPO_ROOT / "config/async_blocking_baseline.json"
 SUBPROCESS_BLOCKING = frozenset({"run", "call", "check_call", "check_output", "Popen"})
 PATH_METHODS = frozenset({"read_text", "read_bytes", "write_text", "write_bytes"})
 EXEMPT_RE = re.compile(r"#\s*sync-io-exempt\b(.*)$", re.IGNORECASE | re.MULTILINE)
+
+logger = logging.getLogger("async_blocking_gate")
+
+
+class GateError(RuntimeError):
+    """Fatal gate input or execution error, converted to exit code 2."""
+
+    # pylint: disable=too-few-public-methods
 
 
 @dataclass(frozen=True)
@@ -107,9 +116,20 @@ def _rel(path: Path) -> str:
         return path.as_posix()
 
 
-def _iter_py_files(paths: list[str]) -> list[Path]:
-    """Expand files and directories into a sorted list of Python files."""
+def _configure_logging() -> None:
+    """Emit gate messages to stdout in the plain format CI expects."""
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            stream=sys.stdout,
+            level=logging.INFO,
+            format="%(message)s",
+        )
+
+
+def _collect_files(paths: list[str]) -> list[Path]:
+    """Expand files/dirs, failing closed on invalid inputs or an empty scan."""
     files: list[Path] = []
+    invalid: list[str] = []
     for raw in paths:
         path = Path(raw) if Path(raw).is_absolute() else REPO_ROOT / raw
         if path.is_file() and path.suffix == ".py":
@@ -120,6 +140,12 @@ def _iter_py_files(paths: list[str]) -> list[Path]:
                 for item in sorted(path.rglob("*.py"))
                 if "__pycache__" not in item.parts
             )
+        else:
+            invalid.append(raw)
+    if invalid:
+        raise GateError(f"invalid scan path(s): {', '.join(invalid)}")
+    if not files:
+        raise GateError(f"no Python files matched: {', '.join(paths)}")
     return files
 
 
@@ -222,15 +248,13 @@ def _exemption_reason(line: str) -> tuple[bool, str]:
     if rest.startswith(":"):
         rest = rest[1:].strip()
     if rest.lower().startswith("reason="):
-        rest = rest[len("reason=") :].strip()
+        prefix_len = len("reason=")
+        rest = rest[prefix_len:].strip()
     return True, rest
 
 
 class _Checker(ast.NodeVisitor):
     """Collect blocking calls that are directly reachable from async def."""
-
-    # ast.NodeVisitor dispatches to visit_<NodeType>; those names are required.
-    # pylint: disable=invalid-name
 
     def __init__(self, file: str, source: str, aliases: dict[str, str]) -> None:
         """Store per-file source and import aliases."""
@@ -247,7 +271,18 @@ class _Checker(ast.NodeVisitor):
         """Name of the innermost function being visited."""
         return self.func_stack[-1] if self.func_stack else "<module>"
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+    def visit(self, node: ast.AST) -> None:
+        """Dispatch AST nodes while tracking async and offload scopes."""
+        if isinstance(node, ast.AsyncFunctionDef):
+            self._visit_async_function(node)
+        elif isinstance(node, ast.FunctionDef):
+            self._visit_function(node)
+        elif isinstance(node, ast.Call):
+            self._visit_call(node)
+        else:
+            self.generic_visit(node)
+
+    def _visit_async_function(self, node: ast.AsyncFunctionDef) -> None:
         """Track async scopes; blocking calls directly inside are gated."""
         self.func_stack.append(node.name)
         self.async_depth += 1
@@ -255,7 +290,7 @@ class _Checker(ast.NodeVisitor):
         self.async_depth -= 1
         self.func_stack.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def _visit_function(self, node: ast.FunctionDef) -> None:
         """A plain def is not on the event loop; calls inside it are allowed."""
         self.func_stack.append(node.name)
         saved = self.async_depth
@@ -264,7 +299,7 @@ class _Checker(ast.NodeVisitor):
         self.async_depth = saved
         self.func_stack.pop()
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def _visit_call(self, node: ast.Call) -> None:
         """Record a blocking call in async context unless it is offloaded."""
         target = _call_target(node.func, self.aliases)
         if _is_offload(target):
@@ -273,8 +308,9 @@ class _Checker(ast.NodeVisitor):
         if self.async_depth and not self.offload_depth:
             call = _classify(target)
             if call:
+                start = node.lineno - 1
                 end_line = getattr(node, "end_lineno", None) or node.lineno
-                snippet = "\n".join(self.lines[node.lineno - 1 : end_line]).strip()
+                snippet = "\n".join(self.lines[start:end_line]).strip()
                 self.violations.append(
                     Violation(self.file, node.lineno, self.function, call, snippet)
                 )
@@ -323,12 +359,16 @@ def _scan_ast(
     violations: list[Violation] = []
     function_map: dict[str, list[tuple[int, int, str]]] = {}
     file_lines: dict[str, list[str]] = {}
-    for file_path in _iter_py_files(paths):
+    for file_path in _collect_files(paths):
         try:
             source = file_path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=str(file_path))
         except (OSError, SyntaxError) as exc:
-            print(f"SKIP {_rel(file_path)}: {exc}")
+            file = _rel(file_path)
+            message = f"failed to parse {file}: {exc}"
+            if _is_under(file, HOT_PATHS):
+                raise GateError(message) from exc
+            logger.warning("SKIP %s: %s", file, exc)
             continue
         file = _rel(file_path)
         checker = _Checker(file, source, _import_aliases(tree))
@@ -359,20 +399,22 @@ def _ruff_violations(
         RUFF_SELECT,
         *paths,
     ]
-    print("ruff:", " ".join(cmd[2:]))
+    logger.info("ruff: %s", " ".join(cmd[2:]))
     result = subprocess.run(
         cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False
     )
     if result.returncode not in (0, 1) or (
         not result.stdout.strip() and result.returncode
     ):
-        print(result.stderr.strip() or "ruff failed")
-        raise SystemExit(2)
+        message = result.stderr.strip() or "ruff failed"
+        logger.error("%s", message)
+        raise GateError(message)
     try:
         parsed = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as exc:
-        print(f"ruff JSON parse failed: {exc}")
-        raise SystemExit(2) from exc
+        message = f"ruff JSON parse failed: {exc}"
+        logger.error("%s", message)
+        raise GateError(message) from exc
     violations: list[Violation] = []
     for item in parsed if isinstance(parsed, list) else []:
         violation = _ruff_item_to_violation(item, function_map, file_lines)
@@ -405,9 +447,8 @@ def _ruff_item_to_violation(
         end_row = row
     file = _rel(Path(filename))
     lines = file_lines.get(file, [])
-    snippet = (
-        "\n".join(lines[row - 1 : end_row]).strip() if 0 < row <= len(lines) else ""
-    )
+    start = row - 1
+    snippet = "\n".join(lines[start:end_row]).strip() if 0 < row <= len(lines) else ""
     return Violation(
         file,
         row,
@@ -438,16 +479,20 @@ def _load_baseline(
 
 
 def _write_baseline(violations: list[Violation], path: Path) -> None:
-    """Write current non-exempt violations as the ratchet baseline."""
+    """Write current non-exempt violations, preserving existing reasons."""
+    _, existing_reasons = _load_baseline(path)
     grouped: dict[tuple[str, str, str], int] = defaultdict(int)
     for item in violations:
         grouped[item.key] += 1
     entries: list[dict[str, object]] = []
-    for (file, function, call), count in sorted(grouped.items()):
-        if file.startswith(("jiuwenswarm/agents/harness", "jiuwenswarm/gateway")):
-            reason = "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
-        else:
-            reason = "存量：本次只加门禁，不修改现有热路径代码；后续按文件清理"
+    for key, count in sorted(grouped.items()):
+        file, function, call = key
+        reason = existing_reasons.get(key)
+        if not reason:
+            if file.startswith(("jiuwenswarm/agents/harness", "jiuwenswarm/gateway")):
+                reason = "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+            else:
+                reason = "存量：本次只加门禁，不修改现有热路径代码；后续按文件清理"
         entries.append(
             {
                 "file": file,
@@ -463,7 +508,7 @@ def _write_baseline(violations: list[Violation], path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
-    print(f"baseline written: {_rel(path)} ({len(entries)} entries)")
+    logger.info("baseline written: %s (%d entries)", _rel(path), len(entries))
 
 
 def _apply_policy(
@@ -490,32 +535,45 @@ def _apply_policy(
 
 
 def _report(result: GateResult, show_baseline: bool) -> int:
-    """Print the gate result and return the process exit code."""
+    """Log the gate result and return the process exit code."""
     for file, line, call in result.missing:
-        print(f"MISSING-REASON {file}:{line} {call}  # sync-io-exempt needs reason=...")
+        logger.error(
+            "MISSING-REASON %s:%d %s  # sync-io-exempt needs reason=...",
+            file,
+            line,
+            call,
+        )
     for item in result.new:
-        print(f"NEW {item.file}:{item.line} {item.function} {item.call}")
+        logger.info("NEW %s:%d %s %s", item.file, item.line, item.function, item.call)
         if item.snippet:
-            print(f"    {item.snippet}")
+            logger.info("    %s", item.snippet)
     if show_baseline:
         for key, count in sorted(result.baseline_counts.items()):
             file, function, call = key
-            print(
-                f"BASELINE {file} {function} {call} x{count}: "
-                f"{result.baseline_reasons.get(key, '')}"
+            logger.info(
+                "BASELINE %s %s %s x%d: %s",
+                file,
+                function,
+                call,
+                count,
+                result.baseline_reasons.get(key, ""),
             )
     for (file, function, call), count in sorted(result.remaining.items()):
         if count > 0:
-            print(
-                f"STALE-BASELINE {file} {function} {call} x{count} "
-                "(no longer found; remove from baseline)"
+            logger.info(
+                "STALE-BASELINE %s %s %s x%d (no longer found; remove from baseline)",
+                file,
+                function,
+                call,
+                count,
             )
     if result.exemptions:
-        print(f"exemptions with reason: {len(result.exemptions)}")
-    print(
-        "summary: "
-        f"new={len(result.new)} missing_reason={len(result.missing)} "
-        f"baseline_allowed={result.baseline_allowed}"
+        logger.info("exemptions with reason: %d", len(result.exemptions))
+    logger.info(
+        "summary: new=%d missing_reason=%d baseline_allowed=%d",
+        len(result.new),
+        len(result.missing),
+        result.baseline_allowed,
     )
     return 1 if result.new or result.missing else 0
 
@@ -535,6 +593,7 @@ def _collect_violations(paths: list[str], no_ruff: bool) -> list[Violation]:
 
 def main() -> int:
     """CLI entry point."""
+    _configure_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "paths",
@@ -559,7 +618,11 @@ def main() -> int:
     args = parser.parse_args()
     paths = list(args.paths) if args.paths else list(BASELINE_PATHS)
 
-    violations = _collect_violations(paths, args.no_ruff)
+    try:
+        violations = _collect_violations(paths, args.no_ruff)
+    except GateError as exc:
+        logger.error("%s", exc)
+        return 2
 
     if args.write_baseline:
         local_exemptions = {
