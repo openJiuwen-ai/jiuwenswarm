@@ -7017,6 +7017,7 @@
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
     "installComplete": "适用增强能力已全部安装",
+    "continueInstallCompleteHint": "自动可安装的能力已处理完成；其余能力需要手动配置，或在当前系统不适用。",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
