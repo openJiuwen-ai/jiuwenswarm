@@ -3,6 +3,8 @@ import type { ComponentType, SVGProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import MemoryIcon from '../../../assets/memory.svg?react';
 import logo from '../../../assets/jiuwenmate/icons/logo.svg';
+import { SidebarFooter } from '../../../components/SessionSidebar/SidebarFooter';
+import '../../../components/SessionSidebar/SessionSidebar.css';
 import { visibleJiuwenMatePublicPages } from '../publicNav';
 import type { JiuwenMateExistingPage } from '../types';
 import { JiuwenMateModeSwitch } from './JiuwenMateModeSwitch';
@@ -10,6 +12,7 @@ import { JiuwenMateModeSwitch } from './JiuwenMateModeSwitch';
 export type JiuwenMateRailView = 'messages' | 'office';
 
 interface JiuwenMateRailProps {
+  webUIReady: boolean;
   activeView: JiuwenMateRailView;
   activePublicLabel: string | null;
   hiddenPages?: readonly JiuwenMateExistingPage[];
@@ -33,6 +36,7 @@ const existingIcons: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 };
 
 export function JiuwenMateRail({
+  webUIReady,
   activeView,
   activePublicLabel,
   hiddenPages = [],
@@ -42,46 +46,50 @@ export function JiuwenMateRail({
 }: JiuwenMateRailProps) {
   const { t } = useTranslation();
   return (
-    <aside className="jiuwenmate-rail" data-testid="jiuwenmate-rail">
-      <div className="jiuwenmate-rail__logo" aria-label="JiuwenMate">
+    <aside className="sidebar sidebar--icon-rail" data-testid="jiuwenmate-rail">
+      <div className="icon-rail-logo" aria-label="JiuwenMate" data-testid="jiuwenmate-rail-logo">
         <img src={logo} alt="" width={28} height={28} />
       </div>
-      <nav aria-label="JiuwenMate" data-testid="jiuwenmate-rail-nav">
+      <nav className="icon-rail-scroll" aria-label="JiuwenMate" data-testid="jiuwenmate-rail-nav">
         {localItems.map((item) => {
           const Icon = item.icon;
+          const active = activePublicLabel == null && activeView === item.value;
           return (
             <button
               key={item.value}
               type="button"
-              aria-pressed={activePublicLabel == null && activeView === item.value}
+              className={`icon-rail-nav-item${active ? ' icon-rail-nav-item--active' : ''}`}
+              aria-pressed={active}
               onClick={() => onViewChange(item.value)}
               data-testid="jiuwenmate-rail-local-item"
               data-variant={item.value}
             >
-              <Icon aria-hidden />
-              <span>{t(item.labelKey)}</span>
+              <span className="icon-rail-nav-item__icon"><Icon aria-hidden /></span>
+              <span className="icon-rail-nav-item__label">{t(item.labelKey)}</span>
             </button>
           );
         })}
         {visibleJiuwenMatePublicPages(hiddenPages).map((item) => {
           const Icon = existingIcons[item.labelKey];
+          const active = activePublicLabel === item.labelKey;
           return (
             <button
               key={item.labelKey}
               type="button"
-              aria-pressed={activePublicLabel === item.labelKey}
+              className={`icon-rail-nav-item${active ? ' icon-rail-nav-item--active' : ''}`}
+              aria-pressed={active}
               onClick={() => onOpenExistingPage(item.nav, item.labelKey)}
               data-testid="jiuwenmate-rail-existing-item"
               data-variant={item.labelKey}
             >
-              <Icon aria-hidden />
-              <span>{t(item.labelKey)}</span>
+              <span className="icon-rail-nav-item__icon"><Icon aria-hidden /></span>
+              <span className="icon-rail-nav-item__label">{t(item.labelKey)}</span>
             </button>
           );
         })}
       </nav>
-      <div className="jiuwenmate-rail__spacer" />
       <JiuwenMateModeSwitch active label={t('jiuwenmate.mode.personal')} onToggle={onExit} />
+      <SidebarFooter ready={webUIReady} />
     </aside>
   );
 }
