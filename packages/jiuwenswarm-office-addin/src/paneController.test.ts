@@ -554,7 +554,7 @@ describe('undoing a turn', () => {
 });
 
 describe('approvals', () => {
-  it('answers the backend\'s approval card with the chosen option, as the web chat does', async () => {
+  it('answers the backend\'s approval card with the chosen option on the picked model, as the web chat does', async () => {
     const controller = pane();
     await controller.open();
     await settle();
@@ -563,8 +563,8 @@ describe('approvals', () => {
 
     await controller.answer([{ selected: [allow] }]);
     expect(gateway.sent('chat.send')).toEqual([{
-      session_id: 's1', query: '', mode: 'agent.work.normal', work_mode: 'work', request_id: 'call_7',
-      interrupt_id: 'int_7', source: 'permission_interrupt',
+      session_id: 's1', query: '', mode: 'agent.work.normal', work_mode: 'work', model_name: 'm-active',
+      request_id: 'call_7', interrupt_id: 'int_7', source: 'permission_interrupt',
       answers: [{ question: '允许发送任务吗？', selected_options: ['allow_once'], card_id: 'call_7' }],
     }]);
     expect(controller.state().conversation.prompt).toBeUndefined();

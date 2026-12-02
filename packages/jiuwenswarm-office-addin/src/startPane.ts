@@ -78,6 +78,7 @@ export async function openPane(app: OfficeApp, { documentId: id, displayName, ho
       documentId: id, displayName: await displayName(), host, implemented: runtime.tools,
     }),
     createSession: async () => sessions.create(await sessions.defaultModel()),
+    model: (): string | undefined => controller.state().model,
   });
   const controller = new TaskPaneController(
     { attachment, sessions, documentId: id, connection: gateway, contract: app.contract, snapshots });
