@@ -85,6 +85,8 @@ function reportFailure(
 
 /** Report codes the UI maps to its own copy instead of showing the raw message. */
 export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
+export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
 
 function failureError(failure: { message: string; code?: string }): Error {
   const error = new Error(failure.message);
