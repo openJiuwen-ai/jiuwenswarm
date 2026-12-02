@@ -15,7 +15,7 @@ export function AutoReplySettings({ group, disabled, onSaved, onError }: {
   const { t } = useTranslation();
   const models = useSessionStore((state) => state.chatAvailableModels);
   const [saving, setSaving] = useState(false);
-  const settings = group.auto_reply ?? { enabled: true, model_selection: null };
+  const settings = group.auto_reply ?? { enabled: false, model_selection: null };
   const locked = disabled || saving;
 
   async function save(patch: Parameters<typeof groupChatClient.update>[1]) {

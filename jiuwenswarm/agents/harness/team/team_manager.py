@@ -2648,8 +2648,12 @@ class TeamManager:
 
     def commit_runtime_ready(self, session_id: str, team_name: str) -> None:
         self._active_team_names[session_id] = team_name
-        self._pending_team_names.pop(session_id, None)
+        pending_team_name = self._pending_team_names.pop(session_id, None)
         self._initialized_sessions.add(session_id)
+        if pending_team_name == team_name:
+            # A newly activated runtime supersedes the previous runtime's pause.
+            # Replayed ready events must not clear a subsequent pause.
+            _persist_session_paused_flag(session_id, is_paused=False)
         logger.info(
             "[TeamManager] commit_runtime_ready session_id=%s team_name=%s active=%s pending=%s",
             session_id,

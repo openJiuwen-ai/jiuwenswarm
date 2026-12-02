@@ -116,6 +116,12 @@ const menuText = async (testId, id = 'gomoku') => {
   return text;
 };
 
+const openMyApps = async () => {
+  const tab = find('app-market-tab-my-apps');
+  assert.ok(tab, 'My Apps tab is rendered');
+  await click(tab);
+};
+
 const deferred = () => {
   let resolve;
   let reject;
@@ -126,7 +132,9 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-async function mount(handler, props = {}) {
+// The panel opens on the plaza, so tests that exercise My Apps explicitly switch
+// to it after mount; the default-tab test opts out with `{ myApps: false }`.
+async function mount(handler, props = {}, { myApps = true } = {}) {
   const calls = [];
   const opened = [];
   const previous = webClient.request;
@@ -149,6 +157,7 @@ async function mount(handler, props = {}) {
   await act(async () => root.render(
     React.createElement(React.Fragment, null, React.createElement(AppMarketPanel, props), React.createElement(ToastStack))
   ));
+  if (myApps) await openMyApps();
   let mounted = true;
   const unmount = async () => {
     if (mounted) await act(async () => root.unmount());
@@ -476,7 +485,9 @@ test('market detail returns to the plaza when a pending refresh removes its app'
   let marketRequests = 0;
   const ctx = await mount(method => {
     if (method === 'app_market.market_list') {
-      return marketRequests++ === 0 ? { total: 1, items: [item] } : refreshed.promise;
+      // The first fetch fills the plaza on mount, the second refills it when the
+      // tab is reselected, and the refresh after that is the pending one.
+      return marketRequests++ < 2 ? { total: 1, items: [item] } : refreshed.promise;
     }
     if (method === 'app_market.market_detail') return { version: item.public_latest_version };
     return response(method);
@@ -815,6 +826,7 @@ test('app market page places refresh in the header and search next to the tabs',
   const root = createRoot(document.getElementById('root'));
   try {
     await act(async () => root.render(React.createElement(AppMarketPage)));
+    await openMyApps();
     const title = find('app-market-page-title');
     assert.ok(title, 'page title is rendered');
     assert.equal(title.textContent, i18next.t('appMarket.title'));
@@ -842,6 +854,7 @@ test('opening app details hides page chrome and keeps run and more actions', asy
   const root = createRoot(document.getElementById('root'));
   try {
     await act(async () => root.render(React.createElement(AppMarketPage)));
+    await openMyApps();
     await tick();
     assert.ok(find('app-market-page-title'));
     assert.ok(find('app-market-tabs'));
@@ -877,6 +890,7 @@ test('opening the running app page hides the page title until My Apps is selecte
     await tick();
     await tick();
     assert.ok(find('app-market-page-title'));
+    await openMyApps();
     await click(card('gomoku'));
     await tick();
     assert.ok(find('app-market-browser-pane'));
@@ -1060,14 +1074,22 @@ test('application cards reuse market layout and display metadata with an accessi
   }
 });
 
-test('App Plaza appears before My Apps, which opens by default', async () => {
-  const ctx = await mount((method) => response(method));
+test('App Plaza appears before My Apps and opens by default', async () => {
+  const plazaApp = { asset_id: 'plaza-app', display_name: 'Plaza App', public_latest_version: '1.0.0', tags: [] };
+  const ctx = await mount((method) => (method === 'app_market.market_list'
+    ? { total: 1, items: [plazaApp] }
+    : response(method)), {}, { myApps: false });
   try {
     const tabs = [...document.querySelectorAll('button[data-testid^="app-market-tab-"]')]
       .map(button => [button.dataset.testid, button.textContent.trim()]);
     assert.deepEqual(tabs, [['app-market-tab-plaza', 'App Plaza'], ['app-market-tab-my-apps', 'My Apps']]);
+    assert.equal(find('app-market-tab-plaza').getAttribute('aria-selected'), 'true');
+    assert.ok(ctx.calls.some(({ method }) => method === 'app_market.market_list'));
+    await tick();
+    assert.match(find('app-market-market-card').textContent, /Plaza App/);
+    assert.equal(card('gomoku'), null);
+    await openMyApps();
     assert.ok(card('gomoku'));
-    assert.equal(ctx.calls.some(({ method }) => method === 'app_market.market_list'), false);
   } finally {
     await ctx.close();
   }
@@ -1097,6 +1119,7 @@ test('My Apps shows both sources and searches both by name and description', asy
     assert.ok(card('gomoku'));
     assert.ok(card('second'));
     assert.equal(find('app-market-source-filter'), null);
+    const marketCalls = ctx.calls.filter(({ method }) => method === 'app_market.market_list').length;
     await typeSearch('five in a row');
     assert.ok(card('gomoku'));
     assert.equal(card('second'), null);
@@ -1108,7 +1131,7 @@ test('My Apps shows both sources and searches both by name and description', asy
     await click(find('app-market-search-clear'));
     assert.ok(card('gomoku'));
     assert.ok(card('second'));
-    assert.equal(ctx.calls.some(({ method }) => method === 'app_market.market_list'), false,
+    assert.equal(ctx.calls.filter(({ method }) => method === 'app_market.market_list').length, marketCalls,
       'local filtering never queries the plaza');
   } finally {
     await ctx.close();

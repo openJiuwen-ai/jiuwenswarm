@@ -1141,7 +1141,7 @@ async def test_handle_command_mcp_add_probe_fails_rolls_back(server, fake_ws, mo
 
     rolled_back = {"name": None}
 
-    def _rollback(name):
+    def _rollback(name, **_kwargs):
         rolled_back["name"] = name
 
     monkeypatch.setattr(registry_mod, "rollback_failed_connect", _rollback)
@@ -1174,8 +1174,8 @@ async def test_handle_command_mcp_add_probe_fails_rolls_back(server, fake_ws, mo
             "payload": {
                 "type": "add_failed",
                 "name": "demo",
-                "error": "stdio spawn failed: handshake timeout",
-                "code": "MCP_UNREACHABLE",
+                "error": "Connect timed out; check the server",
+                "code": "MCP_CONNECT_TIMEOUT",
             },
             "ok": False,
         }

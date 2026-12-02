@@ -305,7 +305,11 @@ async def _run_mcp_connect_flow(
     services, name: str, *, rollback_on_probe_failure: bool = True
 ) -> dict[str, Any]:
     """Run the shared connect flow and return a frontend payload."""
-    from jiuwenswarm.common.mcp_config import discard_probed_mcp
+    from jiuwenswarm.common.mcp_config import (
+        PROBE_AUTH_REJECTED,
+        classify_probe_failure,
+        discard_probed_mcp,
+    )
     from jiuwenswarm.server.runtime.mcp.registry import (
         connect_mcp,
         was_connect_cancelled,
@@ -333,23 +337,22 @@ async def _run_mcp_connect_flow(
         return {"type": "cancelled", "name": name}
     if not probe_ok:
         logger.warning("[mcp] probe failed for '%s': %s", name, probe_reason)
+        failure = classify_probe_failure(probe_reason)
         if rollback_on_probe_failure:
             try:
                 from jiuwenswarm.server.runtime.mcp.registry import (
                     rollback_failed_connect,
                 )
-                rollback_failed_connect(name)
+                rollback_failed_connect(
+                    name,
+                    wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+                )
             except Exception as rollback_exc:  # noqa: BLE001
                 logger.warning(
                     "[mcp] rollback failed-probe entry '%s' failed: %s",
                     name, rollback_exc,
                 )
-        return {
-            "type": "connect_failed",
-            "error": "MCP live-connect probe failed",
-            "code": "MCP_UNREACHABLE",
-            "name": name,
-        }
+        return {"type": "connect_failed", **failure, "name": name}
     # Promote connecting state and sync skill-only credentials.
     try:
         from jiuwenswarm.server.runtime.mcp.state_store import (
@@ -510,7 +513,8 @@ async def handle_mcp_wait_auth(ctx: RequestContext) -> None:
                 channel_id=request.channel_id,
                 ok=False,
                 payload={"type": "connect_failed", "name": name,
-                         "error": str(result.get("error", "")), "code": "MCP_AUTH_FAILED"},
+                         "error": str(result.get("error", "")),
+                         "code": result.get("code") or "MCP_AUTH_FAILED"},
             )
         else:
             resp = AgentResponse(

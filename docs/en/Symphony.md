@@ -138,6 +138,8 @@ Cards for installed experts show the package's display name and avatar. The name
 
 ---
 
+For an ordinary browser task, a mounted Browser Agent can be called directly with `task_tool(subagent_type="browser_agent", task_description=...)`. It does not need an expert plan. A call with only `plan_id` and `node_id` runs a plan node; a successful node alone does not establish that the Browser Agent ran.
+
 ## Operation Guide
 
 ### 1. Prepare installed skills

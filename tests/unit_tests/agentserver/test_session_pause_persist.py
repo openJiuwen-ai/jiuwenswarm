@@ -39,6 +39,24 @@ def test_persist_session_paused_flag_writes_metadata(monkeypatch) -> None:
     assert calls[0]["is_paused"] is False
 
 
+def test_cold_runtime_ready_supersedes_the_durable_pause(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    manager = TeamManager()
+    sid = "design_paused_cold_start"
+    _persist_session_paused_flag(sid, is_paused=True)
+    assert get_session_metadata(sid, cache_bust=True)["is_paused"]
+    manager._pending_team_names[sid] = "design-team"
+    manager.commit_runtime_ready(sid, "design-team")
+    assert not get_session_metadata(sid, cache_bust=True)["is_paused"]
+
+    # A duplicate ready notification must not undo a later genuine pause.
+    _persist_session_paused_flag(sid, is_paused=True)
+    manager.commit_runtime_ready(sid, "design-team")
+    assert get_session_metadata(sid, cache_bust=True)["is_paused"]
+
+
 @pytest.mark.asyncio
 async def test_broadcast_running_task_freeze_history_includes_session_id(
     monkeypatch,
