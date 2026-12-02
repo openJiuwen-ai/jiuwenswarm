@@ -190,6 +190,8 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 
 Build requests for the same skill graph share the active build and its progress. When the skill index and graph need the same fingerprint directory, the second build waits for the first fingerprint write to finish. Cancelling from the worker that started the graph build also cancels this wait. If another worker owns the build, the page reports that the build is still running.
 
+If `storage.artifact_root` is explicitly set to a directory whose name differs from `runtime`, new build logs are written to a directory dedicated to that root. Earlier build history stays at its previous location. The published skill graph remains available from the configured root.
+
 #### How to read the skill graph
 
 | Element | Description |

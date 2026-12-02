@@ -76,6 +76,7 @@ VERDICT_APPROVED = core_symphony.flow.VERDICT_APPROVED
 
 
 ProgressCallback = Callable[[dict[str, Any]], Any]
+_GRAPH_REPAIR_LOCK_TIMEOUT = 5.0
 
 
 def experience_request_id(recipe_id: str, version: int) -> str:
@@ -208,6 +209,7 @@ def _build_log_path(graph_dir: Path) -> Path:
     # Job files precede Core artifact binding and live outside the runtime layout.
     runtime = graph_dir.resolve().parent
     jobs = runtime.parent / "runtime_jobs" / "graph"
+    # Keep the default layout and isolate custom roots that share its parent.
     if os.path.normcase(runtime.name) != "runtime":
         scope = hashlib.sha256(os.fsencode(os.path.normcase(runtime))).hexdigest()
         jobs /= scope
@@ -230,8 +232,11 @@ async def _claim_graph_build_lock(graph_dir: Path) -> FileLock | None:
 
     # Wait out a short orphan-log repair before treating contention as a live build.
     repair_path = _build_log_path(graph_dir).with_name(".repair.lock")
-    async with AsyncFileLock(str(repair_path), run_in_executor=False):
-        return _try_acquire_graph_build_lock(graph_dir)
+    try:
+        async with AsyncFileLock(str(repair_path), timeout=_GRAPH_REPAIR_LOCK_TIMEOUT, run_in_executor=False):
+            return _try_acquire_graph_build_lock(graph_dir)
+    except FileLockTimeout:
+        return None
 
 
 class _PlanningPreparationError(RuntimeError):
@@ -1963,22 +1968,26 @@ def _read_build_log(graph_dir: Path, *, limit: int = 80) -> list[dict[str, Any]]
 
 
 def _repair_interrupted_build_log(graph_dir: Path, *, probe_live: bool = False) -> bool | None:
-    """Close an orphaned log, or return None if a live build owns it."""
+    """Close an orphaned log, or return None if a build or repair holds the lock."""
     if not probe_live and _build_progress(_read_build_log(graph_dir)).get("status") != "running":
         return False
 
     log_path = _build_log_path(graph_dir)
-    with FileLock(str(log_path.with_name(".repair.lock"))):
-        build_lock = _try_acquire_graph_build_lock(graph_dir)
-        if build_lock is None:
-            return None
-        try:
-            if _build_progress(_read_build_log(graph_dir)).get("status") != "running":
-                return False
-            _BuildProcessLogger(log_path).record("update.cancelled", reason="process_interrupted")
-            return True
-        finally:
-            build_lock.release()
+    repair_path = log_path.with_name(".repair.lock")
+    try:
+        with FileLock(str(repair_path), timeout=_GRAPH_REPAIR_LOCK_TIMEOUT):
+            build_lock = _try_acquire_graph_build_lock(graph_dir)
+            if build_lock is None:
+                return None
+            try:
+                if _build_progress(_read_build_log(graph_dir)).get("status") != "running":
+                    return False
+                _BuildProcessLogger(log_path).record("update.cancelled", reason="process_interrupted")
+                return True
+            finally:
+                build_lock.release()
+    except FileLockTimeout:
+        return None
 
 
 def _normalize_build_log_entry(payload: dict[str, Any]) -> dict[str, Any]:
