@@ -2557,7 +2557,7 @@ def test_code_adapter_skill_retrieval_sync_freezes_spec_snapshot():
                 "symphony": {"retrieval": {"enabled": True}},
             }
         )
-        is False
+        is True
     )
     adapter = JiuwenSwarmCodeAdapter()
     assert (

@@ -426,41 +426,6 @@ def _is_session_prewarm_model_eligible(
     return requested in default_identifiers
 
 
-async def _reset_active_browser_runtimes_if_available(browser_move: Any) -> int:
-    """Reset active browser runtimes when supported by the installed SDK."""
-    reset_runtimes = getattr(
-        browser_move,
-        "reset_active_browser_runtimes",
-        None,
-    )
-    if not callable(reset_runtimes):
-        logger.warning(
-            "[AgentWebSocketServer] installed openjiuwen does not support "
-            "reset_active_browser_runtimes; restarting the local browser "
-            "runtime server only"
-        )
-        return 0
-    return await reset_runtimes()
-
-
-async def _reset_requested_browser_runtime_if_available(
-    browser_move: Any,
-    params: dict[str, Any],
-) -> int:
-    """Prefer an identity-scoped reset and retain compatibility with older SDKs."""
-    reset_runtime = getattr(browser_move, "reset_managed_browser_runtime", None)
-    display_mode = str(params.get("display_mode") or "").strip().lower()
-    profile_name = str(params.get("profile_name") or "").strip()
-    if callable(reset_runtime) and display_mode and profile_name:
-        return await reset_runtime(
-            browser_key=str(params.get("browser_key") or "").strip(),
-            profile_name=profile_name,
-            display_mode=display_mode,
-            browser_binary=str(params.get("browser_binary") or "").strip(),
-        )
-    return await _reset_active_browser_runtimes_if_available(browser_move)
-
-
 def _log_background_session_kvc_failure(task: asyncio.Task) -> None:
     """Log optional post-response KVC failures without changing session state."""
     if task.cancelled():
@@ -3666,6 +3631,12 @@ class AgentWebSocketServer:
             if request.req_method == ReqMethod.SESSION_SWITCH:
                 await self._handle_session_switch(ws, request, send_lock)
                 return
+            if request.req_method == ReqMethod.MODE_SET:
+                await self._handle_mode_set(ws, request, send_lock)
+                return
+            if request.req_method == ReqMethod.MODE_GET:
+                await self._handle_mode_get(ws, request, send_lock)
+                return
             if request.req_method == ReqMethod.SESSION_DETACH:
                 await self._handle_session_detach(ws, request, send_lock)
                 return
@@ -5101,6 +5072,7 @@ class AgentWebSocketServer:
             "chain_id": record.chain_id,
             "parent_message_id": record.parent_message_id,
             "hop_count": record.hop_count,
+            "reply_requested": record.reply_requested,
             "language": preferred_lang,
         }
         params: dict[str, Any] = {
@@ -6322,6 +6294,91 @@ class AgentWebSocketServer:
                             abort_exc,
                         )
 
+    async def _handle_mode_set(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
+    ) -> None:
+        """Commit a Session's explicit execution mode."""
+        await self._answer_mode_request(ws, request, send_lock, commit=True)
+
+    async def _handle_mode_get(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
+    ) -> None:
+        """Read the authoritative mode after an uncertain switch."""
+        await self._answer_mode_request(ws, request, send_lock, commit=False)
+
+    async def _answer_mode_request(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, *, commit: bool,
+    ) -> None:
+        """Validate one mode request, run it, and send its single response."""
+        from jiuwenswarm.runtime.service import SessionModeSwitchError
+        from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+        from jiuwenswarm.server.runtime.session.session_metadata import MODE_SWITCH_CHANNELS
+
+        method = "mode.set" if commit else "mode.get"
+        params = request.params if isinstance(request.params, dict) else {}
+        session_id = str(request.session_id or "").strip()
+        user_id = str(request.user_id or "").strip()
+        try:
+            if request.channel_id not in MODE_SWITCH_CHANNELS:
+                raise SessionModeSwitchError(
+                    f"{method} is not available to channel {request.channel_id!r}",
+                    code="BAD_REQUEST",
+                )
+            if not session_id or str(params.get("session_id") or "").strip() != session_id:
+                raise SessionModeSwitchError("session_id is required", code="BAD_REQUEST")
+            if commit:
+                # A switch names the mode it replaces, so a client acting on a
+                # stale view gets MODE_CONFLICT instead of overwriting silently.
+                expected_mode = params.get("expected_mode")
+                if not isinstance(expected_mode, str) or not expected_mode.strip():
+                    raise SessionModeSwitchError("expected_mode is required", code="BAD_REQUEST")
+                mode = params.get("mode")
+                if not isinstance(mode, str):
+                    raise SessionModeSwitchError("mode is required", code="BAD_REQUEST")
+                async with self._mode_request_lock(session_id):
+                    runtime = self._execution_runtime()
+                    await runtime.start()
+                    payload = runtime.switch_session_mode(
+                        session_id=session_id,
+                        target_mode=mode,
+                        expected_mode=expected_mode,
+                        channel_id=request.channel_id,
+                        user_id=user_id,
+                    )
+            else:
+                async with self._mode_request_lock(session_id):
+                    payload = AgentRuntime.get_session_mode(
+                        session_id=session_id,
+                        channel_id=request.channel_id,
+                        user_id=user_id,
+                    )
+            ok = True
+        except (SessionModeSwitchError, LifecycleError) as exc:
+            ok, payload = False, {"error": str(exc), "code": exc.code}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[AgentWebSocketServer] %s failed: session=%s", method, session_id)
+            ok, payload = False, {"error": str(exc), "code": "INTERNAL_ERROR"}
+        response = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=ok,
+            payload=payload,
+            metadata=request.metadata,
+        )
+        async with send_lock:
+            await send_wire_payload(ws, encode_agent_response_for_wire(response, response_id=request.request_id))
+
+    def _mode_request_lock(self, session_id: str) -> asyncio.Lock:
+        """Serialize mode reads after in-flight writes for one Session."""
+        locks = getattr(self, "_mode_request_locks", None)
+        if locks is None:
+            locks = WeakValueDictionary()
+            self._mode_request_locks = locks
+        lock = locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[session_id] = lock
+        return lock
 
     async def _find_team_session_ids(self, team_name: str) -> list[str]:
         sessions_dir = get_agent_sessions_dir()
@@ -13210,6 +13267,8 @@ class AgentWebSocketServer:
             await send_wire_payload(ws, wire)
 
     async def _handle_browser_runtime_restart(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+        from jiuwenswarm.server.handlers.ops import _reset_requested_browser_runtime_if_available
+
         try:
             from openjiuwen.harness.tools import browser_move
 

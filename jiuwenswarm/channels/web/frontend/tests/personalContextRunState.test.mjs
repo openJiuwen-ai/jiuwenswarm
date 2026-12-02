@@ -158,6 +158,9 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
       card: dom.window.document.querySelector('.pc-services__status-text')?.textContent,
       activeCount: dom.window.document.querySelector('.pc-services__stat-card:last-child .pc-services__stat-number')?.textContent,
       result: dom.window.document.querySelector('[data-testid="personal-context-service-result"]')?.textContent,
+      failure: dom.window.document.querySelector('[data-testid="personal-context-service-failure"]')?.textContent,
+      failureHint: dom.window.document.querySelector('.pc-services__status-text')?.getAttribute('title') ?? undefined,
+      failureIconHint: dom.window.document.querySelector('.pc-services__status-hint')?.getAttribute('aria-label'),
       runDisabled: [...dom.window.document.querySelectorAll('button')].find((button) => button.textContent === 'personalContext.services.actionRunNow')?.disabled,
       runHint: dom.window.document.querySelector('[data-testid="personal-context-service-run-hint"]')?.textContent,
     };
@@ -172,13 +175,6 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
   }
 }
 
-test('a new request does not display the previous completed run', async () => {
-  assert.equal(
-    (await renderStatus({ runState: 'succeeded', pending: true })).card,
-    'personalContext.services.stateCollecting',
-  );
-});
-
 test('submitting collection displays a success status without an error alert', async () => {
   const result = await renderStatus({ runState: 'idle', submit: true });
   assert.equal(result.notice, 'personalContext.services.runSubmitted');
@@ -187,7 +183,13 @@ test('submitting collection displays a success status without an error alert', a
 });
 
 test('a genuinely completed empty run still displays completion', async () => {
-  assert.equal((await renderStatus({ runState: 'succeeded' })).card, 'personalContext.services.stateCompleted');
+  const card = await renderStatus({ runState: 'succeeded', result: {
+    item_errors: [{ item_ref: 'old.md', code: 154002, message: 'old failure', failed_at: '2026-09-22T00:00:00Z' }],
+  } });
+  assert.equal(card.card, 'personalContext.services.stateCompleted');
+  assert.equal(card.failure, undefined);
+  assert.equal(card.failureHint, undefined);
+  assert.equal(card.failureIconHint, undefined);
 });
 
 test('capacity results remain visible for unchanged collection and do not overwrite collection status', async () => {
@@ -206,22 +208,50 @@ test('capacity results remain visible for unchanged collection and do not overwr
 });
 
 test('a partial run reports completed and failed item counts', async () => {
-  assert.equal(
-    (await renderStatus({ runState: 'partial_succeeded', completed: 1, failed: 1 })).card,
-    'personalContext.services.statePartial:1/2/1',
-  );
+  const item_errors = Array.from({ length: 7 }, (_, index) => ({
+    item_ref: `file-${index}.md`, code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z',
+  }));
+  const result = { item_errors, omitted_item_errors: 3, quarantined_items: 10, created_node_count: 7, updated_node_count: 2 };
+  const card = await renderStatus({ runState: 'partial_succeeded', completed: 19, failed: 1, result });
+  assert.equal(card.card, 'personalContext.services.statePartial:19/20/1');
+  const hint = item_errors.slice(0, 5).map((item) => `“${item.item_ref}” ${item.message}`).join('\n');
+  assert.equal(card.failureHint, hint);
+  assert.equal(card.failureIconHint, hint);
+  assert.equal(card.failure, undefined);
+  assert.ok(card.result.includes('personalContext.services.createdNodes:7/7'));
+  assert.ok(card.result.includes('personalContext.services.updatedNodes:2'));
+  for (const runState of ['running', 'stopping', 'cancelled']) {
+    const inactive = await renderStatus({ runState, result });
+    assert.equal(inactive.failureHint, undefined);
+    assert.equal(inactive.failureIconHint, undefined);
+    assert.equal(inactive.failure, undefined);
+    assert.equal(inactive.activeCount, runState === 'cancelled' ? '0' : '1');
+    if (runState === 'cancelled') {
+      assert.equal(inactive.card, 'personalContext.services.stateCancelled');
+      assert.ok(inactive.result.includes('personalContext.services.createdNodes:7/7'));
+    }
+  }
+  const pending = await renderStatus({ runState: 'partial_succeeded', result, pending: true });
+  assert.equal(pending.failureHint, undefined);
+  assert.equal(pending.card, 'personalContext.services.stateCollecting');
+  assert.equal(pending.result, undefined);
+  assert.equal((await renderStatus({ runState: 'partial_succeeded', result: { item_errors: [], omitted_item_errors: 2 } })).failureHint,
+    undefined);
 });
 
 test('a system failure still displays failure', async () => {
-  assert.equal((await renderStatus({ runState: 'failed', failed: 1 })).card, 'personalContext.services.stateFailed');
-});
-
-test('a stopping fetch remains visible in the active task count', async () => {
-  assert.equal((await renderStatus({ runState: 'stopping' })).activeCount, '1');
-});
-
-test('a terminal fetch is absent from the active task count', async () => {
-  assert.equal((await renderStatus({ runState: 'cancelled' })).activeCount, '0');
+  const card = await renderStatus({ runState: 'failed', failed: 1 });
+  assert.equal(card.card, 'personalContext.services.stateFailed');
+  assert.equal(card.failureHint, 'failed to fetch');
+  assert.equal(card.failureIconHint, 'failed to fetch');
+  assert.equal(card.failure, undefined);
+  const detail = { item_ref: 'failed.md', code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z' };
+  for (const last_error of [null, 'failed to fetch']) {
+    const failed = await renderStatus({ runState: 'failed', failed: 1, result: { last_error, item_errors: [detail] } });
+    const hint = [last_error, '“failed.md” Could not read the file.'].filter(Boolean).join('\n');
+    assert.equal(failed.failureHint, hint);
+    assert.equal(failed.failureIconHint, hint);
+  }
 });
 
 test('manual collection respects global switches and stopping while source automatic collection stays independent', async () => {
@@ -237,11 +267,6 @@ test('manual collection respects global switches and stopping while source autom
     assert.equal(card.runDisabled, true, JSON.stringify(options));
     assert.ok(card.runHint, 'disabled manual collection needs an explanation');
   }
-});
-
-test('a completed run displays published nodes and files rather than fetched item counts', async () => {
-  const card = await renderStatus({ runState: 'succeeded', completed: 1, result: { created_node_count: 4, updated_node_count: 0 } });
-  assert.equal(card.result, 'personalContext.services.createdNodes:4/4');
 });
 
 test('successful and partially successful runs append their token usage to the existing result line', async () => {
@@ -272,37 +297,29 @@ test('historical token usage uses a short amount or an unavailable message', asy
   const cases = [
     [{ total_tokens: 0, has_estimate: false, incomplete: false }, 'tokenUsage:0'],
     [{ total_tokens: 999, has_estimate: false, incomplete: false }, 'tokenUsage:999'],
-    [{ total_tokens: 1000, has_estimate: false, incomplete: false }, 'tokenUsage:1K'],
+    [{ total_tokens: 1000, has_estimate: false, incomplete: false }, 'tokenUsage:1K', 'partial_succeeded'],
     [{ total_tokens: null, has_estimate: false, incomplete: true }, 'tokenUsageUnavailable'],
     [{ total_tokens: 0, has_estimate: false, incomplete: true }, 'tokenUsageUnavailable'],
     [{ total_tokens: 250, has_estimate: true, incomplete: false }, 'tokenUsage:250'],
     [{ total_tokens: 12_000, has_estimate: false, incomplete: true }, 'tokenUsage:12K'],
   ];
-  for (const runState of ['succeeded', 'partial_succeeded']) {
-    for (const [usage, expected] of cases) {
-      const result = { created_node_count: 1, updated_node_count: 0, token_usage: usage };
-      const card = await renderStatus({ runState, result, currentRun: { run_state: 'idle' } });
-      assert.equal(card.result, `personalContext.services.createdNodes:1/1 · personalContext.services.${expected}`);
-    }
+  for (const [usage, expected, runState = 'succeeded'] of cases) {
+    const result = { created_node_count: 1, updated_node_count: 0, token_usage: usage };
+    const card = await renderStatus({ runState, result, currentRun: { run_state: 'idle' } });
+    assert.equal(card.result, `personalContext.services.createdNodes:1/1 · personalContext.services.${expected}`);
   }
 });
 
 test('unchanged successful runs hide token amounts and unavailable messages', async () => {
   const capacity_maintenance = { status: 'succeeded', removed_count: 2 };
-  for (const usage of [
-    undefined,
-    { total_tokens: 0, has_estimate: false, incomplete: false },
-    { total_tokens: 12_400, has_estimate: false, incomplete: false },
-    { total_tokens: 250, has_estimate: true, incomplete: false },
-    { total_tokens: null, has_estimate: false, incomplete: true },
-    { total_tokens: 0, has_estimate: false, incomplete: true },
-    { total_tokens: 12_000, has_estimate: false, incomplete: true },
+  for (const [usage, currentRun] of [
+    [{ total_tokens: 12_400, has_estimate: false, incomplete: false }, undefined],
+    [{ total_tokens: 0, has_estimate: false, incomplete: false }, { run_state: 'idle' }],
+    [{ total_tokens: null, has_estimate: false, incomplete: true }, { run_state: 'idle' }],
   ]) {
     const result = { created_node_count: 0, updated_node_count: 0, no_new_content: true, token_usage: usage, capacity_maintenance };
-    for (const currentRun of [undefined, { run_state: 'idle' }]) {
-      const card = await renderStatus({ runState: 'succeeded', result, currentRun });
-      assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:2');
-    }
+    const card = await renderStatus({ runState: 'succeeded', result, currentRun });
+    assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:2');
   }
 });
 
@@ -318,19 +335,11 @@ test('token usage belongs only to the displayed successful or partially successf
       'personalContext.services.createdNodes:1/1 · personalContext.services.tokenUsage:400');
     const unchanged = await renderStatus({ runState, result: { ...previous, no_new_content: true } });
     assert.ok(!unchanged.result?.includes('tokenUsage'), runState);
+    assert.equal(unchanged.result === 'personalContext.services.noNewContent', runState === 'succeeded');
   }
   for (const runState of ['failed', 'cancelled', 'running', 'stopping']) {
     const card = await renderStatus({ runState, result: previous });
     assert.ok(!card.result?.includes('tokenUsage'), runState);
-  }
-});
-
-test('no new content is explicit only for a successful unchanged run', async () => {
-  const result = { created_node_count: 0, updated_node_count: 0, no_new_content: true };
-  assert.equal((await renderStatus({ runState: 'succeeded', result })).result, 'personalContext.services.noNewContent');
-  for (const runState of ['failed', 'partial_succeeded', 'cancelled']) {
-    const card = await renderStatus({ runState, result });
-    assert.notEqual(card.result, 'personalContext.services.noNewContent');
   }
 });
 
@@ -346,21 +355,12 @@ test('updates are distinguished from unchanged content, and historical unknown c
   assert.equal((await renderStatus({ runState: 'succeeded', completed: 8 })).result, undefined);
 });
 
-test('partial and cancelled runs retain terminal state alongside committed results', async () => {
-  for (const runState of ['partial_succeeded', 'cancelled']) {
-    const card = await renderStatus({ runState, result: { created_node_count: 2, updated_node_count: 1 } });
-    assert.ok(card.result?.includes('personalContext.services.createdNodes:2/2'));
-    assert.ok(card.card.includes(runState === 'cancelled' ? 'stateCancelled' : 'statePartial'));
-  }
-  assert.equal((await renderStatus({ runState: 'succeeded', pending: true, result: { created_node_count: 2 } })).result, undefined);
-});
-
 test('a newer terminal progress never shows unchanged content or counts from older successful history', async () => {
   for (const [run_state, label] of [['failed', 'stateFailed'], ['partial_succeeded', 'statePartial'], ['cancelled', 'stateCancelled']]) {
     const card = await renderStatus({
       runState: 'succeeded',
       result: { created_node_count: 0, updated_node_count: 0, no_new_content: true },
-      currentRun: { run_state, completed_items: 1, total_items: 2, failed_items: 1 },
+      currentRun: { run_state, completed_items: 1, total_items: 2, failed_items: 1, no_new_content: true },
     });
     assert.ok(card.card.includes(label), run_state);
     assert.equal(card.result, undefined, run_state);

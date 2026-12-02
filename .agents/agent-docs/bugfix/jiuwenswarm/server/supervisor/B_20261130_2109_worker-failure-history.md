@@ -11,6 +11,7 @@ modules:
   - jiuwenswarm/server/runtime/session
   - jiuwenswarm/channels/web/frontend
 files:
+  - jiuwenswarm/server/supervisor/failure_history_io.py
   - jiuwenswarm/agents/harness/common/session_ops_service.py
   - docs/zh/runtime-worker-lifecycle.md
   - docs/en/runtime-worker-lifecycle.md
@@ -149,3 +150,17 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 验证过程中目标继续推进，本轮再次合入 develop `f3610720dfaf3e5e1b694eed575039468d1e4719`、0.2.10 `4d6ffec3c1866798c69f2dc44f5e58d8e613c799`。保留上游语言随轮次写回、CUA 父历史取消记录与模型切换能力；依赖锁未改变。最终证据记录在 `D:\work_space\issue6794-rewind-fix-20261202\evidence`。中英文生命周期文档同步回退语义；生成索引仅保留本工单条目及必要导航。
 
 最终合并候选的定向验证：develop 844 passed、release 759 passed，无失败、错误或跳过；各显式排除一项已在未修改目标复现的 Windows 文件路径断言。故障持久化文件现有 66 项回归全部通过。两分支前端各 13 + 24 项通过，产品构建通过。四组真实 Worker 实验覆盖 resident/JSONL 与 front_loopback/旧 JSON，分别验证故障历史/摘要、下一轮保留历史、回退清理、第二次真实 Worker 终止后迟到 Front 写入与回退竞争、回退后重试成功；12 个跟踪的 Worker 身份均确认退出，四个生产源文件指纹与最终候选一致。Chromium 挂载现有 ConversationSidebar/MessageList，使用本轮实际落盘数据，验证冷侧栏、切换、刷新、下一轮、回退和回退后刷新，两分支页面无异常；这是受控组件与确定性业务 Runtime 的证据，不扩大解释为原始每日 WHL、完整产品或真实模型验收。本地遵循仓库约束未运行格式化或独立静态检查，最终提交的远端 UT/CodeCheck 需按实际 SHA 单独核对。
+
+### 2026-12-02 默认线程池饱和 UT 与 0.2.10 模式切换冲突
+
+用户附件 `709b0b5b-b40f-4808-b87a-8a52126c4243.zip` 对应 develop PR !11358 的 `04f9fe50f5`，CI 合并目标为 `be58e44fac`。Linux / Python 3.11.5 运行结果为 14934 passed、49 skipped、1 failed、8 subtests passed；唯一失败是 `test_real_worker_survives_busy_pools_timeout_and_reconnect`。新增的历史版本读取使用默认 `asyncio.to_thread`，在该测试主动占满默认线程池时排队五秒，延迟了请求转发，因此网关锁等待尚未触发原十秒超时，十一秒处的诊断断言失败。这是本 PR 引入的调度回归。
+
+读取和写入改用 Front 专用的受限 I/O 线程池，各最多四个操作，分别隔离慢写与请求版本读取；保留调用方 ContextVars、请求租户、超时与持久化版本围栏。调用取消仅停止等待，正在执行的操作仍占有容量，直到实际结束；不与普通业务任务和 Front 查询共用默认线程池。实时通知、当前会话读取屏障及回退阻止迟到写入的行为不变。
+
+新增“默认池全部阻塞时请求转发与错误持久化仍完成”和“四个慢写及调用取消不阻塞版本读取”两个行为回归。前者在修改前因版本读取等待超时而失败。首次本地原始实时用例未进入业务阶段，在十秒 Worker 冷启动门槛失败，未用它代替原 CI 故障证据；最终保持原用例的启动、十一秒诊断、三十六秒心跳、原 Worker 不重启、420 帧及重连断言，两分支均通过。故障历史 68 项加原始用例共每分支 69 passed。
+
+本轮合入 develop `c13c7206d0faa247d73b1209276f30e2037cfd8e`、0.2.10 `a373bb885ef86959e552946cb04a4464f28490ae`。0.2.10 唯一内容冲突位于 metadata 新增会话模式切换段，完整保留上游类与函数和本 PR 的两个错误摘要函数。按 AST 核对，除既有错误字段保护的 `_write_metadata_unfenced` 外，两分支分别 73/67 个上游 metadata 符号与其目标完全一致。依赖以两目标锁文件重新同步。
+
+本轮日志、反例、JUnit、来源指纹及 PR 回读结果保存在 `D:\work_space\issue6794-ut-conflicts-followup-20261202\evidence`。仅将对应候选的实际通过范围记为通过；不以旧 PR 的 CI 汇总标记代替最终提交的远端完整 UT/CodeCheck。
+
+相邻回归结果为 develop 599 passed；release 563 passed、1 failed，失败是 Windows 并发原子替换的 `WinError 5`。在未修改目标 `a373bb885e` 的独立进程重复运行时，第二次原样复现同一 `os.replace` 错误；候选独立连续五次通过。保留第一次扩大运行和基线失败证据，不据重跑将其记为全部通过。两分支前端各 37 项与产品构建通过；两种 IPC / 两种历史格式共四组真实 Worker 终止、替换、持久化、回退拒绝迟到写入及后续重试通过，12 个跟踪 Worker 均确认退出，五个相关生产文件指纹与最终候选一致。未运行本地独立静态检查或格式化工具；最终提交的远端完整 UT/CodeCheck 按相应 SHA 另行确认。

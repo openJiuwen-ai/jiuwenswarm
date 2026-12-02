@@ -242,7 +242,7 @@ async def _install_bundle(
                 overall_status="failed",
                 error=error.message,
             )
-    await asyncio.to_thread(_reject_host_version_mismatch, spec)
+    await asyncio.to_thread(_reject_host_version_mismatch, root, spec)
     _cancel_retry(f"{spec.bundle_id}@{spec.version}")
     levels = dependency_levels(spec)
     install_dir = Path(manager.install_dir)
@@ -660,6 +660,10 @@ async def _install_single(
             StatusCode.EXTENSION_DOMAIN_MISMATCH,
             reason=f"unsupported package domain: {domain}",
         )
+    if domain == DOMAIN_GATEWAY:
+        # AgentServer copies go through Core's resolve step, which applies the
+        # same rule; Gateway copies skip it and would otherwise load unchecked.
+        _ensure_host_requirement(package_id, manifest.requires_host)
     requires = tuple((item.package_id, item.version) for item in manifest.requires_packages)
     _reject_single_cycle(package_id, requires, store, Path(manager.install_dir))
     if store.get_bundle(package_id) is not None:
@@ -2238,33 +2242,52 @@ def _requirements(root: Path) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _reject_host_version_mismatch(spec: BundleSpec) -> None:
-    """Apply Core's requires.host rule to container members.
+def _ensure_host_requirement(package_id: str, specifier: str | None) -> None:
+    """Apply Core's ``requires.host`` rule to one package manifest."""
 
-    The bundle install path activates members directly, so the resolve step
-    that rejects an incompatible standalone install never runs for them.
+    if specifier is None:
+        return
+    host_version = get_runtime_version()
+    try:
+        matched = specifier_matches(host_version, specifier)
+    except ValueError as exc:
+        matched, reason = False, str(exc)
+    else:
+        reason = f"requires host {specifier}, current host is {host_version}"
+    if not matched:
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_HOST_VERSION_TOO_LOW,
+            package_id=package_id,
+            reason=reason,
+        )
+
+
+def ensure_stored_host_requirement(root: Path, package_id: str = "") -> None:
+    """Check one stored copy's ``requires.host`` before the host loads it.
+
+    Gateway-domain packages skip Core's resolve step, so management actions
+    check the stored manifest with the same rule the loader applies.
     """
 
-    host_version = get_runtime_version()
-    for member in spec.members:
-        document = read_bundle_json(member.root)
-        if document is None:
-            continue
-        manifest = parse_manifest_mapping(document, member.root, require_domain=False)
-        if manifest.requires_host is None:
-            continue
-        try:
-            matched = specifier_matches(host_version, manifest.requires_host)
-        except ValueError as exc:
-            matched, reason = False, str(exc)
-        else:
-            reason = f"requires host {manifest.requires_host}, current host is {host_version}"
-        if not matched:
-            raise ExtensionFailure(
-                StatusCode.EXTENSION_HOST_VERSION_TOO_LOW,
-                package_id=member.package_id,
-                reason=reason,
-            )
+    document = read_bundle_json(root)
+    if document is None:
+        return
+    manifest = parse_manifest_mapping(document, root, require_domain=False)
+    _ensure_host_requirement(package_id or manifest.package_id, manifest.requires_host)
+
+
+def _reject_host_version_mismatch(bundle_root: Path, spec: BundleSpec) -> None:
+    """Apply Core's requires.host rule to the container root and its members.
+
+    The bundle install path activates members directly, so the resolve step
+    that rejects an incompatible standalone install never runs for them; the
+    container root has no activation step of its own either.
+    """
+
+    targets = [(Path(bundle_root), spec.bundle_id)]
+    targets.extend((member.root, member.package_id) for member in spec.members)
+    for root, package_id in targets:
+        ensure_stored_host_requirement(root, package_id)
 
 
 def _reject_single_cycle(

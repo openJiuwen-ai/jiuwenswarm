@@ -326,6 +326,8 @@ function incomingId(messageId: string): string {
 
 interface KnownFailure { text: string; action: FailureAction }
 
+const UNKNOWN_COMMAND = 'COMMAND_UNKNOWN';
+
 const busy: KnownFailure = { text: copy.failureBusy, action: 'retry' };
 const ended: KnownFailure = { text: copy.failureEnded, action: 'newConversation' };
 
@@ -346,6 +348,11 @@ function failureNotice(payload: JsonObject): NewEntry {
   const message = payload.error ?? payload.message;
   const text = typeof message === 'string' && message ? message : copy.turnErrorFallback;
   const code = typeof payload.code === 'string' ? payload.code : '';
+  // A slash command the backend does not run here, such as the web composer's own /plan and /fork; the error
+  // carries the code as its text.
+  if (code === UNKNOWN_COMMAND || message === UNKNOWN_COMMAND) {
+    return { kind: 'notice', tone: 'info', text: copy.commandUnsupported };
+  }
   const known = KNOWN_FAILURES.get(code);
   return {
     kind: 'notice', tone: 'error', text: known?.text ?? copy.turnError(text),

@@ -1493,7 +1493,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "技能自动检索",
-        "description": "基于已安装技能数量，动态选择智能体的技能发现策略"
+        "description": "基于已安装技能数量，动态选择智能体的技能发现策略。开启后请新建会话。"
       },
       "topic_recommendation_enabled": {
         "title": "话题推荐",
@@ -1854,6 +1854,7 @@
         "notePlaceholder": "对已选轨迹补充问题描述（可选）。例：答非所问；工具失败后未重试；未产出预期文件",
         "cancel": "取消",
         "start": "开始执行",
+        "confirmPluginGeneration": "确认范围并生成 SwarmSkill",
         "starting": "启动中…",
         "summary": "已选择 {{count}} 个 Agent · {{spans}} 个节点",
         "emptyNodes": "选中范围内没有完整可诊断的节点（起止未都被覆盖的记录已被剔除）",
@@ -2665,6 +2666,12 @@
       "noBreakdown": "后端未返回分类明细"
     },
     "modeSwitchDisabledProcessing": "当前对话运行中，请新建对话后选择模式",
+    "sessionModeSwitch": {
+      "busy": "当前对话仍在执行，请停止后再切换模式。",
+      "conflict": "未切换：该对话的模式已在其他地方更改。",
+      "uncertain": "无法确认模式是否已切换，请检查连接后重试。",
+      "failed": "切换模式失败：{{error}}"
+    },
     "teamSelect": {
       "unavailable": "不可用",
       "unavailableHint": "该专家团已不可用，请重新安装专家团后继续；历史记录仍可查看。",
@@ -6314,6 +6321,9 @@
       "versionLoadFailed": "版本 v{{version}} 加载失败，已恢复到 v{{previous}}，原因：{{error}}",
       "versionUnavailable": "该版本加载失败，无法切换",
       "busyMessage": "存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。",
+      "hostVersionTooLow": "当前 WorkSwarm 版本过低，无法使用该插件。请升级 WorkSwarm 或安装兼容的插件版本。",
+      "hostVersionTooLowWithVersions": "该插件要求 WorkSwarm {{required}}，当前版本为 {{current}}，无法使用。请升级 WorkSwarm 后再试。",
+      "hostVersionUnknown": "无法获取当前 WorkSwarm 版本，暂时无法校验插件兼容性。",
       "publish": "发布",
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
@@ -6872,6 +6882,7 @@
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
     "installComplete": "适用增强能力已全部安装",
+    "continueInstallCompleteHint": "自动可安装的能力已处理完成；其余能力需要手动配置，或在当前系统不适用。",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
@@ -7294,10 +7305,12 @@
       },
       "approval": {
         "title": "员工请求执行以下工具操作",
+        "waiting": "等待审批",
         "expires": "请在 {{time}} 前确认；超时会自动拒绝。",
         "truncated": "参数内容已截断，批准仍适用于完整的这次调用。",
-        "approveOne": "允许这一次调用",
-        "rejectAll": "拒绝全部调用",
+        "approveOne": "允许本次操作",
+        "rejectAll": "拒绝以上操作",
+        "approveHint": "仅允许选中的操作，其余操作将被拒绝。",
         "status": {
           "approved": "已确认，正在继续",
           "rejected": "已拒绝",

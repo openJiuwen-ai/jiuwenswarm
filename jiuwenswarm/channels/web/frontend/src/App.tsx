@@ -92,6 +92,7 @@ import { PersonalContextPanel } from './components/PersonalContext';
 import { LoadingSpinner, ToastStack, toast } from './components/ui';
 import { SettingsPage } from './features/settings/SettingsPage';
 import type { SettingsPageDefinition } from './features/settings/registry/types';
+import { usePluginSettingsCatalogWarmup } from './features/settings/registry/usePluginSettings';
 import type { SettingsRequest } from './features/settings/services/settingsContract';
 import {
   SETTINGS_MODULE_NAVIGATION_EVENT,
@@ -123,7 +124,15 @@ import {
   canApplyHistoryCursorBatch,
   prefetchHistoryBatches,
 } from './features/historyPagination';
-import { isPlanWireMode, resolvePlanWireMode } from './features/planMode/wireMode';
+import { isPlanWireMode, resolvePlanWireMode, stripPlanSuffix } from './features/planMode/wireMode';
+import { commitSessionMode, type SessionModeCommitOutcome } from './features/sessionMode/commitSessionMode';
+import { canSwitchSessionModeInPlace } from './features/sessionMode/inPlaceModeSwitch';
+import { isPromptSubmitInFlight, queueActionAfterModeCommit } from './features/sessionMode/modeSwitchGate';
+import {
+  rememberSessionExecutionMode,
+  sessionExecutionMode,
+} from './features/sessionMode/sessionExecutionMode';
+import { getWebTransport } from './utils/env';
 import { resolveRestoredPlanActive, enforceSwarmflowPlanPrecedence } from './features/planMode/planModeGate';
 import { queueOrAddGoalObjectiveMessage } from './features/goalPendingObjectiveBubble';
 import {
@@ -133,7 +142,7 @@ import {
 import { readAgentTemplateName } from './features/agentIdentity';
 import { normalizeTeamLeaderIdentity } from './features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from './features/teamGroupIdentity';
-import { useWebSocket, mergePersistedGoalCompletionMessages, stampGoalObjectiveMessages, useResponsiveLayout, useResponsivePanelResize } from './hooks';
+import { useWebSocket, mergePersistedGoalCompletionMessages, resolveOutgoingMode, stampGoalObjectiveMessages, useResponsiveLayout, useResponsivePanelResize } from './hooks';
 import { webClient, webRequest } from './services/webClient';
 import { attachTeamSession, resetTeamAttachments } from './services/teamAttach';
 import type { WorkflowRun } from './components/teamArea/workflowTypes';
@@ -288,6 +297,7 @@ import {
   SingleAgentSurface,
   type ChatSurfaceView,
 } from './features/trajectory/SingleAgentSurface';
+import { usePluginTrajectorySelection } from './features/trajectory/usePluginTrajectorySelection';
 import {
   shouldInsetTrajectoryForFloatingTasks,
   trajectoryComposerClearance,
@@ -1191,6 +1201,11 @@ function AppContent({
   const leaveDiagnosisView = useCallback(() => {
     selectChatSurfaceView('chat');
   }, [selectChatSurfaceView]);
+  const { selection: pluginTrajectorySelection, complete: completePluginTrajectorySelection } = usePluginTrajectorySelection(
+    sessionId,
+    diagnosisEntryAvailable,
+    selectChatSurfaceView,
+  );
   const returnToChatAfterFill = useCallback(() => {
     selectChatSurfaceView('chat');
     setComposerFocusNonce((nonce) => nonce + 1);
@@ -1699,6 +1714,13 @@ function AppContent({
   const applicationPlugins = applicationPluginState.plugins;
   const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins);
   const settingsRequest = useMemo(() => resolveSettingsRequest(request), [request, resolveSettingsRequest]);
+  // Plugin settings menus are loaded once the connection is ready and kept for the whole page, so Settings
+  // shows them at once, on the first visit and after switching back from another page (#7257).
+  const subscribeInstalledPackages = useCallback(
+    (listener: () => void) => webClient.on('extensions.v2.installed', listener),
+    [],
+  );
+  usePluginSettingsCatalogWarmup(settingsRequest, isConnected, subscribeInstalledPackages);
 
   useEffect(() => {
     if (!isConnected || !window.jiuwenDesktop?.isElectron) return;
@@ -3949,18 +3971,114 @@ function AppContent({
     enterNewConversation(mode, options);
   }, [enterNewConversation, mode]);
 
-  // 切换模式
-  const handleSwitchMode = useCallback((targetMode: AgentMode) => {
+  // 会话内切换模式：经 mode.set 提交，以服务端返回的模式为准。
+  // Resolves true only when the Session now runs the target mode.
+  const sessionModeCommitsRef = useRef<Set<string>>(new Set());
+  const switchSessionModeInPlace = useCallback(async (
+    targetSessionId: string,
+    currentMode: AgentMode,
+    targetMode: AgentMode,
+  ): Promise<boolean> => {
+    const inFlight = sessionModeCommitsRef.current;
+    if (inFlight.has(targetSessionId)) return false;
+    inFlight.add(targetSessionId);
+    // Prompts submitted from now on wait in the queue until the switch settles.
+    useChatStore.getState().setModeSwitchPending(targetSessionId, true);
+    let outcome: SessionModeCommitOutcome;
+    try {
+      // The CAS names the route it expects to replace. Prefer the mode the server
+      // last reported: merging the base mode with the project's work mode can name
+      // a route this Session never had (a legacy `agent` Session in a code project
+      // is stored as `agent.work.normal`).
+      let expectedMode = sessionExecutionMode(targetSessionId);
+      if (!expectedMode) {
+        try {
+          const payload = await request<{ mode?: unknown }>('mode.get', { session_id: targetSessionId });
+          if (typeof payload?.mode === 'string' && payload.mode.trim()) {
+            expectedMode = payload.mode.trim();
+            rememberSessionExecutionMode(targetSessionId, expectedMode);
+          }
+        } catch {
+          // Fall back to the project-derived route below; a real conflict is
+          // still read back and remembered by commitSessionMode.
+        }
+      }
+      outcome = await commitSessionMode(request, {
+        sessionId: targetSessionId,
+        mode: resolveOutgoingMode(targetSessionId, targetMode),
+        expectedMode: expectedMode ?? resolveOutgoingMode(targetSessionId, currentMode),
+      });
+    } finally {
+      inFlight.delete(targetSessionId);
+      useChatStore.getState().setModeSwitchPending(targetSessionId, false);
+    }
+    if (outcome.status === 'committed' || outcome.status === 'not_applied') {
+      rememberSessionExecutionMode(targetSessionId, outcome.mode);
+      const committedMode = stripPlanSuffix(outcome.mode) as AgentMode;
+      setMode(targetSessionId, committedMode);
+      useSessionStore.getState().updateSession(targetSessionId, { mode: committedMode });
+      // The sidebar reopens a Session with this list's mode.
+      useWorkspaceStore.getState().patchSession(targetSessionId, { mode: committedMode });
+    }
+    const queueAction = queueActionAfterModeCommit(
+      outcome.status,
+      useChatStore.getState().getRuntime(targetSessionId)?.taskQueue.length ?? 0,
+    );
+    if (queueAction === 'drain') {
+      // A drained prompt reads selectedSkills synchronously. Drop the skills
+      // picked in the previous mode before it is sent in the new one.
+      if (outcome.status === 'committed') {
+        useSessionStore.getState().clearSelectedSkills(targetSessionId);
+      }
+      drainTaskQueueIfIdle(targetSessionId);
+    }
+    // Prompts that waited for a switch that did not happen are not sent in the old mode.
+    if (queueAction === 'pause') useChatStore.getState().setQueuePaused(targetSessionId, true);
+    if (outcome.status === 'committed') return true;
+    const content = outcome.status === 'not_applied'
+      ? t('chat.sessionModeSwitch.conflict')
+      : outcome.status === 'busy'
+        ? t('chat.sessionModeSwitch.busy')
+        : outcome.status === 'uncertain'
+          ? t('chat.sessionModeSwitch.uncertain')
+          : t('chat.sessionModeSwitch.failed', {
+            error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+          });
+    toast.open({
+      content,
+      variant: 'error',
+      testId: 'app-session-mode-switch-toast',
+      dataVariant: outcome.status,
+    });
+    return false;
+  }, [drainTaskQueueIfIdle, request, setMode, t]);
+
+  // 切换模式。Resolves true only when the current Session itself switched (a draft,
+  // or a saved Session whose mode.set committed); opening a fresh conversation or a
+  // refused switch leaves this Session, and its draft, as they were.
+  const handleSwitchMode = useCallback(async (targetMode: AgentMode): Promise<boolean> => {
     const currentId = sessionIdRef.current;
-    if (useChatStore.getState().getRuntime(currentId)?.isProcessing) return;
+    const chatRuntime = useChatStore.getState().getRuntime(currentId);
+    // A prompt already sent (including one still being prepared) keeps the mode it was sent in.
+    if (chatRuntime?.isProcessing || chatRuntime?.modeSwitchPending || isPromptSubmitInFlight(currentId)) return false;
     const currentSessionRuntime = useSessionStore.getState().getRuntime(currentId);
-    if ((currentSessionRuntime?.agentGroupBinding || currentSessionRuntime?.agentGroupBindingPending) && targetMode !== 'team') return;
+    if ((currentSessionRuntime?.agentGroupBinding || currentSessionRuntime?.agentGroupBindingPending) && targetMode !== 'team') return false;
     if (currentId === NEW_CONVERSATION_ID) {
       setMode(NEW_CONVERSATION_ID, targetMode);
-      return;
+      return true;
+    }
+    const currentMode = currentSessionRuntime?.mode;
+    const inPlace = canSwitchSessionModeInPlace(
+      { enterprise: isEnterprise(), transport: getWebTransport() },
+      currentMode,
+      targetMode,
+    );
+    if (inPlace && currentMode) {
+      return switchSessionModeInPlace(currentId, currentMode, targetMode);
     }
     enterNewConversation(targetMode);
-  }, [enterNewConversation, setMode]);
+    return false;
+  }, [enterNewConversation, setMode, switchSessionModeInPlace]);
 
   const handleSessionInputIntent = useCallback((targetSessionId: string) => {
     if (!targetSessionId || targetSessionId === NEW_CONVERSATION_ID) return;
@@ -4499,7 +4617,7 @@ function AppContent({
   useEffect(() => setMcpAppMessageHandler(async (targetSessionId, content) => {
     if (!targetSessionId || targetSessionId === NEW_CONVERSATION_ID) return false;
     const runtime = useChatStore.getState().getRuntime(targetSessionId);
-    if (runtime?.isProcessing || runtime?.queuePaused) return false;
+    if (runtime?.isProcessing || runtime?.queuePaused || runtime?.modeSwitchPending) return false;
     return sendMessage(content, targetSessionId);
   }), [sendMessage]);
 
@@ -4528,6 +4646,12 @@ function AppContent({
     // （paused/blocked/completed/无目标）下，停止只结束会话，不碰目标本身。
     const isGoalActive = useGoalStore.getState().runtimes[currentSessionId]?.goal?.status === 'active';
     if (mode === 'team') {
+      // Stop must not let the queue send its next prompt: the stopped round
+      // ends with an ordinary processing_status(false).
+      const runtime = useChatStore.getState().getRuntime(currentSessionId);
+      if (runtime && runtime.taskQueue.length > 0) {
+        useChatStore.getState().setQueuePaused(currentSessionId, true);
+      }
       // 与个人版一致：输入框「停止」对临时团队走 pause（可同会话续跑）。
       // 组织 Owner 停整队仍走 cancel。pause 成功后由 interrupt_result 立刻
       // freeze 任务板进度，避免右侧 in_progress 继续转圈（issue #90）。
@@ -4721,6 +4845,9 @@ function AppContent({
       }
       if (resolvedMode) {
         setMode(targetSessionId, resolvedMode as AgentMode);
+        // The mode list/runtime keeps only Agent/Team; remember the canonical
+        // route so the next mode.set names the mode the server actually stores.
+        rememberSessionExecutionMode(targetSessionId, resolvedMode);
         // 恢复会话时同步 Plan 开关：后端回传的 mode 可能是三段命名
         // `agent.{work|code}.plan` / `team.{work|code}.plan`，而 setMode 会把
         // 它归一成基础模式（normalizeAgentMode 折叠成 `agent` / `team`）。若不
@@ -5875,6 +6002,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                           onBack={leaveDiagnosisView}
                           onComposerPolicyChange={setDiagnosisComposerPolicy}
                           onComposerFilled={returnToChatAfterFill}
+                          pluginGenerationSelection={pluginTrajectorySelection}
+                          onPluginGenerationSelectionComplete={completePluginTrajectorySelection}
                         />
                       </Suspense>
                     )}

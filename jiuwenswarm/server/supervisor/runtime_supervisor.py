@@ -2133,6 +2133,8 @@ class RuntimeSupervisor:
 
     async def _capture_failure_history_revision(self, request: AgentRequest) -> int | None:
         """Capture lineage before dispatch, away from the error delivery path."""
+        from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
+
         if not self._should_persist_worker_error(request, "WORKER_CLOSED"):
             return None
 
@@ -2145,7 +2147,7 @@ class RuntimeSupervisor:
 
         try:
             async with asyncio.timeout(5.0):
-                return await asyncio.to_thread(read_revision)
+                return await run_failure_history_io(read_revision)
         except Exception:  # noqa: BLE001 - unavailable storage must not reject execution
             logger.warning("[Supervisor] Failure history revision unavailable; request_id=%s",
                            request.request_id, exc_info=True)
@@ -2167,8 +2169,10 @@ class RuntimeSupervisor:
                 )
 
         try:
+            from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
+
             async with asyncio.timeout(5.0):
-                await asyncio.to_thread(persist_failure)
+                await run_failure_history_io(persist_failure, write=True)
         except Exception:  # noqa: BLE001 - live failure delivery must survive storage errors
             logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s",
                            request.request_id, exc_info=True)

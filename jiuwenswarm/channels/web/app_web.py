@@ -519,6 +519,11 @@ def _inject_user_web_runtime_config(document: str) -> str:
     )
 
 
+_AUTH_SESSION_COOKIE = "jiuwenswarm_auth"
+# Login session ids are URL-safe tokens; anything else could not be relayed as a header value.
+_AUTH_SESSION_PATTERN = re.compile(r"[A-Za-z0-9_.~-]+")
+
+
 class _SpaStaticHandler(SimpleHTTPRequestHandler):
     """Static file handler with SPA fallback to index.html."""
 
@@ -568,6 +573,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     # Set only in desktop mode, where the office add-in routes exist.
     office_addins: OfficeAddins | None = None
     _OFFICE_ADDINS_PATH = "/desktop-api/office-addins"
+    # The login the desktop window's latest /ws handshake carried; task panes borrow it.
+    desktop_login_session = ""
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
@@ -1075,6 +1082,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 ctx = ssl.create_default_context() if _get_ssl_verify() else _get_insecure_ssl_context()
                 upstream = ctx.wrap_socket(upstream, server_hostname=upstream_host)
             request_lines = [f"{self.command} {self.path} HTTP/1.1"]
+            pane_login = self._pane_login()
+            if pane_login:
+                request_lines.append(f"X-Auth-Session: {pane_login}")
             for key, value in self.headers.items():
                 # Optional debug mode: disable websocket compression so frames stay
                 # plain text and can be parsed for req/res/event logging.
@@ -1337,6 +1347,48 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return self._has_desktop_cookie()
         host = urlparse(f"//{self.headers.get('Host', '')}").hostname or ""
         return _is_loopback_address(self.client_address[0]) and _is_loopback_name(host)
+
+    def _pane_login(self) -> str:
+        """The login a task pane's /ws handshake borrows from the desktop window; empty for any other handshake.
+
+        The gateway reads the login from the handshake. Signing in gives it to the desktop window, but a task pane
+        runs in the Office or WPS app's own browser and never has it, so its conversations would lack the signed-in
+        account's models. The desktop window's handshakes record their login here, and those of the panes borrow
+        it. A pane connected before the sign-in keeps no login until it reconnects.
+        """
+        listener_origin = getattr(self.server, "pane_origin", None)
+        own_login = self._handshake_login()
+        origin = self.headers.get("Origin")
+        if listener_origin is None and origin and self._is_this_machines_page():
+            type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
+            return ""
+        if own_login or not origin or origin != (listener_origin or self._wps_pane_origin()):
+            return ""
+        return type(self).desktop_login_session
+
+    def _wps_pane_origin(self) -> str | None:
+        """The origin of a WPS task pane: this desktop server's own, over a loopback name.
+
+        WPS loads its panes from this server over HTTP, outside the desktop window, so they hold no desktop cookie.
+        No other page of this origin runs there: a document this server serves inline is sandboxed to an opaque
+        origin, and the Host check keeps out a site that points its own name at 127.0.0.1.
+        """
+        if not self.desktop_token:
+            return None
+        host = self.headers.get("Host", "")
+        hostname = urlparse(f"//{host}").hostname or ""
+        if not (_is_loopback_address(self.client_address[0]) and _is_loopback_name(hostname)):
+            return None
+        return f"http://{host}"
+
+    def _handshake_login(self) -> str:
+        """The login session a /ws handshake carries, read in the gateway's order: header, cookie, query."""
+        query = parse_qs(urlparse(self.path).query).get("auth_session", [""])[0]
+        return (
+            self.headers.get("X-Auth-Session", "").strip()
+            or self._get_auth_cookie(_AUTH_SESSION_COOKIE).strip()
+            or query.strip()
+        )
 
     def _has_desktop_cookie(self) -> bool:
         cookie_token = self._get_auth_cookie(self.desktop_cookie_name)

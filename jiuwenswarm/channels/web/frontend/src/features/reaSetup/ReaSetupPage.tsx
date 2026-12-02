@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LoadingSpinner } from '../../components/ui';
+import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
+import installEnvironmentArt from '../../assets/rea/install-environment.svg';
 import stepInstallArt from '../../assets/rea/step-install.png';
 import stepEnhanceArt from '../../assets/rea/step-enhance.png';
 import stepCallArt from '../../assets/rea/step-call.png';
@@ -33,6 +35,7 @@ import {
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
   shouldShowReaCapabilityGuide,
+  shouldShowContinueInstallCompletionHint,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
@@ -144,6 +147,10 @@ function statusLabel(state: VisualState, t: (key: string) => string): string {
 
 export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const { t } = useTranslation();
+  const {
+    tooltip: continueInstallCompletionTooltip,
+    handlers: continueInstallCompletionTooltipHandlers,
+  } = useAdaptiveTooltip({ placement: 'top', maxWidth: 360 });
   const activeJobStorage = typeof window === 'undefined' ? null : window.localStorage;
   const initialActiveJobRef = useRef<ReaSetupJob | null | undefined>(undefined);
   if (initialActiveJobRef.current === undefined) {
@@ -692,6 +699,9 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     true,
   );
   const enhancedInstallComplete = !installing && isReaSetupCardsComplete(capabilityCards);
+  const showContinueInstallCompletionHint = shouldShowContinueInstallCompletionHint(
+    capabilityCards,
+  );
   const componentSteps = (job?.steps ?? []).filter((step) => (step.id || '').startsWith('component_'));
   const componentStepGroups = new Map<string, ReaSetupStep[]>();
   componentSteps.forEach((step) => {
@@ -807,7 +817,10 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
   const showEnhancedContinue =
     !showProgress
     && !enhancedInstallComplete
-    && hasPendingReaCapabilityInstall(capabilityCards);
+    && (
+      hasPendingReaCapabilityInstall(capabilityCards)
+      || showContinueInstallCompletionHint
+    );
   const showWorkspace = Boolean(!loading && scan && (baseReady || job?.status === 'succeeded'));
   const assistedInputs = configuring?.assisted_setup?.inputs ?? [];
   const assistedRequiredMissing = assistedInputs.some(
@@ -1045,12 +1058,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
           <section className="rea-progress-card" aria-live="polite" data-testid="rea-setup-progress">
             <div className="rea-progress-card__head">
               <div className="rea-progress-card__identity">
-                <span className="rea-progress-card__icon">
-                  <svg viewBox="0 0 32 32" aria-hidden>
-                    <path d="M9 8.5 13.5 6l6 3.5v7L14 20l-5-3.5v-8Z" fill="#fff" />
-                    <path d="m13 13 3 4 5-6" fill="none" stroke="#222" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
-                </span>
+                <img
+                  className="rea-progress-card__icon"
+                  src={installEnvironmentArt}
+                  alt=""
+                  aria-hidden
+                />
                 <div>
                   <strong>{t('reaSetup.preparingEnvironment')}</strong>
                   <span>{progressHint}</span>
@@ -1130,9 +1143,16 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
                   type="button"
                   className="rea-button rea-button--outline rea-button--small"
                   onClick={promptEnhancedInstall}
+                  data-tooltip={
+                    showContinueInstallCompletionHint
+                      ? t('reaSetup.continueInstallCompleteHint')
+                      : undefined
+                  }
+                  {...continueInstallCompletionTooltipHandlers}
                 >
                   {t('reaSetup.continueInstall')}
                 </button>
+                {continueInstallCompletionTooltip}
               </div>
             )}
             {!showProgress && enhancedInstallComplete && (
