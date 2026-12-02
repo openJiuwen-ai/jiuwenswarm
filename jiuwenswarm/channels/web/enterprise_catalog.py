@@ -164,10 +164,10 @@ class Catalog:
     ) -> tuple[list[dict[str, Any]], int]:
         """Return ``(contexts, matched)`` for the user.
 
-        ``matched`` counts the admitted agent/group combinations before the Agent
-        template gate, so the caller can distinguish ``no_agent_template`` from
-        ``no_grant``. Agent names come from the configured Agent template; pairs
-        missing there are not exposed to the user plane.
+        Agent names come from the configured Agent template when the pair is
+        defined there, otherwise they fall back to the resource name. Every
+        admitted agent/group combination is exposed so grants alone decide what
+        the user plane can see.
         """
         admitted = await self._admitted(db, user)
         if not admitted:
@@ -190,15 +190,17 @@ class Catalog:
                     scopes.get(row.jiuwenclaw_id, []), user, group, row.resource_id,
                 )
                 agent_template_id = (row.ref_template_id or "").strip()
-                configured_name = names.get((agent_template_id, runtime_template_id))
-                if not configured_name:
-                    continue
+                agent_name = (
+                    names.get((agent_template_id, runtime_template_id))
+                    or (row.resource_name or "").strip()
+                    or row.resource_id
+                )
                 context = {
                     "bot_id": row.resource_id, "group_id": group, "user_id": user.user_id,
                     "jiuwenclaw_id": row.jiuwenclaw_id,
                     "runtime_template_id": runtime_template_id,
                     "agent_template_id": agent_template_id,
-                    "agent_name": configured_name,
+                    "agent_name": agent_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
                     "group_name": name, "jiuwenclaw_name": row.jiuwenclaw_name or row.jiuwenclaw_id,
                 }
