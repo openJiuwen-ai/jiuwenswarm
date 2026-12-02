@@ -638,4 +638,9 @@ def _is_trusted_browser_mcp_tool(tool_name: str) -> bool:
         if tool_name.startswith(prefix):
             suffix = tool_name.removeprefix(prefix)
             return suffix in _TRUSTED_BROWSER_MCP_TOOL_SUFFIXES
+    if tool_name.startswith("mcp_pwc"):
+        from jiuwenswarm.agents.harness.common.session_browser import is_managed_session_key
+
+        server, _, suffix = tool_name.removeprefix("mcp_").partition("_browser_")
+        return is_managed_session_key(server) and suffix in _TRUSTED_BROWSER_MCP_TOOL_SUFFIXES
     return False
