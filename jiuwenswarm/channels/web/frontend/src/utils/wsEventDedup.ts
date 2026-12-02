@@ -28,6 +28,16 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     typeof payload.event_type === 'string' ? payload.event_type : '';
   const payloadRequestId =
     typeof payload.request_id === 'string' ? payload.request_id : '';
+  const runtimeEvent =
+    payload.runtime_event && typeof payload.runtime_event === 'object' && !Array.isArray(payload.runtime_event)
+      ? (payload.runtime_event as Record<string, unknown>)
+      : undefined;
+  const runtimeWorkerInstance =
+    typeof runtimeEvent?.worker_instance === 'string' ? runtimeEvent.worker_instance : '';
+  const runtimeSequence =
+    typeof runtimeEvent?.sequence === 'number' && Number.isFinite(runtimeEvent.sequence)
+      ? String(runtimeEvent.sequence)
+      : '';
   const nestedToolCall =
     eventName === 'chat.tool_call' &&
     payload.tool_call &&
@@ -62,6 +72,18 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     eventName === 'chat.processing_status'
       ? `::proc:${payload.is_processing === true ? '1' : '0'}`
       : '';
+  const goalTerminalFlag =
+    payload.goal_stream_terminal === true
+      ? '::goal-terminal'
+      : '';
+  // A Goal stream may legitimately emit more than one chat.final for the same
+  // request: one closes a rendered segment, another closes the stream. Runtime
+  // markers distinguish those frames while keeping an exact replay idempotent.
+  // Older servers without runtime markers retain the request-id-only key.
+  const finalFrameKey =
+    eventName === 'chat.final' && runtimeWorkerInstance && runtimeSequence
+      ? `::frame:${runtimeWorkerInstance}:${runtimeSequence}`
+      : '';
   // A retry notice updates one status message throughout the request. Do not
   // mistake a new attempt or another member's retry for a duplicate delivery.
   const modelRetryKey =
@@ -83,5 +105,5 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     eventName === 'chat.error' && typeof payload.error === 'string'
       ? `::err:${payload.error}`
       : '';
-  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${modelRetryKey}${chatErrorKey}`;
+  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${finalFrameKey}${modelRetryKey}${chatErrorKey}`;
 }

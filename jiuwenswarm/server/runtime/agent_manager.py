@@ -695,6 +695,7 @@ class AgentManager:
             await asyncio.to_thread(
                 importlib.import_module,
                 "jiuwenswarm.server.runtime.agent_adapter.interface_code" if mode_key == "code"
+                else "jiuwenswarm.server.runtime.agent_adapter.interface_minimal" if mode_key == "minimal"
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
             )
         # 用并轨后的子模式装配实例，和缓存键保持同一套语义。
@@ -1891,6 +1892,15 @@ class AgentManager:
                     effective_config = get_config()
                 except Exception:
                     effective_config = None
+            if not scope_set or "model" in scope_set:
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    managed_memory_http,
+                )
+
+                try:
+                    managed_memory_http.schedule_default_model(effective_config or {})
+                except Exception as exc:
+                    logger.warning("Memory default model update failed (%s)", type(exc).__name__)
             fingerprint = self._reload_fingerprint(
                 effective_config,
                 self._latest_env_overrides,

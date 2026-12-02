@@ -213,17 +213,17 @@ async def _dispatch(
                 detail = await get_hub_system_plugin(
                     bundle_record.asset_id or bundle_record.bundle_id, parsed.version,
                 )
-                return {"package": hub_detail(detail, state, store)}
+                return {"package": hub_detail(detail, state, store, install_dir=install_dir)}
             record = store.get(parsed.package_id) or store.by_asset(parsed.package_id)
             hub_key = record.asset_id if record is not None and record.asset_id else parsed.package_id
             detail = await get_hub_system_plugin(hub_key, parsed.version)
-            return {"package": hub_detail(detail, state, store)}
+            return {"package": hub_detail(detail, state, store, install_dir=install_dir)}
         detail = project_detail(entry, state, install_dir=install_dir)
         if entry.is_bundle:
             if bundle_record is not None and bundle_record.asset_id:
                 try:
                     hub = await get_hub_system_plugin(bundle_record.asset_id, "")
-                    hub_projected = hub_detail(hub, state, store)
+                    hub_projected = hub_detail(hub, state, store, install_dir=install_dir)
                     detail["versions"] = merge_versions(
                         detail.get("versions") or [], hub_projected.get("versions") or [],
                     )
@@ -240,10 +240,10 @@ async def _dispatch(
             return {"package": detail}
         if parsed.version and parsed.version != detail.get("installedVersion"):
             hub = await get_hub_system_plugin(record.asset_id, parsed.version)
-            return {"package": hub_detail(hub, state, store)}
+            return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
         try:
             hub = await get_hub_system_plugin(record.asset_id, "")
-            hub_projected = hub_detail(hub, state, store)
+            hub_projected = hub_detail(hub, state, store, install_dir=install_dir)
             detail["versions"] = merge_versions(
                 detail.get("versions") or [], hub_projected.get("versions") or [],
             )
@@ -547,7 +547,9 @@ async def _resolve_container_source(
             asset_id = current.asset_id if current is not None else ""
             return stored, origin, asset_id
     try:
-        source = resolve_install_source(requested_id, examples_dir=examples_dir, install_dir=install_dir)
+        source = resolve_install_source(
+            requested_id, examples_dir=examples_dir, install_dir=install_dir, version=version,
+        )
         entry = entry_from_root(source)
         if version and (entry is None or entry.version != version):
             raise PackageNotFound(requested_id)
@@ -870,12 +872,7 @@ def _encode(value: object) -> Any:
         state = {field.name: _encode(getattr(value, field.name)) for field in fields(value)}
         state["package_ids"] = sorted(record.package_id for record in value.packages if record.successful)
         state["installed_packages"] = [
-            {
-                "package_id": root.parent.name,
-                "version": root.name,
-                "domain": _installed_package_domain(root),
-                "install_path": str(root),
-            }
+            _installed_package_entry(root)
             for root in value.installed
             if not _is_bundle_root(root)
         ]
@@ -928,12 +925,33 @@ def _agentserver_query_result(state: QueryResult) -> QueryResult:
     )
 
 
-def _installed_package_domain(root: Path) -> str | None:
-    """Read one installed package domain for the slash-command presentation."""
+def _installed_package_entry(root: Path) -> dict[str, str | None]:
+    """Return one installed copy's identity, read from its manifest.
+
+    Bundle members have no per-package version directory
+    (``<store>/<bundle>/<version>/plugins/<member>``), so the copied layout
+    cannot name them; the manifest owns the package id and version. The path
+    segments remain the fallback for an unreadable manifest.
+    """
+
+    package_id, version = root.parent.name, root.name
+    domain: str | None = None
     try:
-        return package_domain(read_manifest_document(root))
+        document = read_manifest_document(root)
     except (OSError, ValueError):
-        return None
+        document = None
+    if document is not None:
+        package = document.get("package")
+        if isinstance(package, dict):
+            package_id = str(package.get("id") or "").strip() or package_id
+            version = str(package.get("version") or "").strip() or version
+        domain = package_domain(document)
+    return {
+        "package_id": package_id,
+        "version": version,
+        "domain": domain,
+        "install_path": str(root),
+    }
 
 
 def _is_bundle_root(root: Path) -> bool:

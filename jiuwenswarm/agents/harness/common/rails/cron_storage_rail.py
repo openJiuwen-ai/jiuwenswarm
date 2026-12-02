@@ -6,7 +6,11 @@ from collections.abc import Callable
 from typing import Any
 
 from openjiuwen.core.foundation.llm import ToolMessage
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
+from openjiuwen.core.single_agent.rail.base import (
+    AgentCallbackContext,
+    AgentRail,
+    ToolCallInputs,
+)
 from openjiuwen.core.sys_operation import OperationMode
 
 # These built-ins delegate to the session SysOperation; a supported sandbox
@@ -66,8 +70,9 @@ class CronStorageRail(AgentRail):
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         inputs = ctx.inputs
-        name = inputs.get("tool_name") if isinstance(inputs, dict) else getattr(inputs, "tool_name", None)
-        name = str(name or "").lower()
+        if not isinstance(inputs, ToolCallInputs):
+            return
+        name = str(inputs.tool_name or "").lower()
         external = _matches_tool(name, _EXTERNAL_TOOLS)
         if not (external or _matches_tool(name, _SYSOP_TOOLS)):
             return
@@ -78,12 +83,7 @@ class CronStorageRail(AgentRail):
 
         error = "Cron execution sessions require a protected sandbox for this tool."
         ctx.extra["_skip_tool"] = True
-        result = {"success": False, "error": error}
-        if isinstance(inputs, dict):
-            inputs["tool_result"] = result
-        else:
-            inputs.tool_result = result
-            if hasattr(inputs, "tool_msg"):
-                inputs.tool_msg = ToolMessage(
-                    content=error, tool_call_id=getattr(inputs.tool_call, "id", ""),
-                )
+        inputs.tool_result = {"success": False, "error": error}
+        inputs.tool_msg = ToolMessage(
+            content=error, tool_call_id=getattr(inputs.tool_call, "id", ""),
+        )

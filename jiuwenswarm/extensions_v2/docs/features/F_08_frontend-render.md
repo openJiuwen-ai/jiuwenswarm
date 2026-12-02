@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-08 前端槽位渲染与复杂面板 |
 | 所属模块 | `jiuwenswarm/channels/web/frontend/src/features/webui/` |
 | 设计依据 | [F_06 渲染服务](F_06_render-service.md)、[F_07 界面项与上行交互](F_07_ui-contributions.md) |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-11-30 |
 | 方案状态 | 新链路已接入生产页面并承接全部 15 个已登记槽位，同时支持会话与全局槽位范围；旧链路与旧 action 组件已删除；真实插件联调与浏览器验收待整批验证 |
 
 ## 1. 问题与目标
@@ -95,14 +95,14 @@ flowchart LR
 | 槽位 | 模式 | 页面位置 |
 | --- | --- | --- |
 | `conversation.input.above` | `list` | `ChatPanel` 消息列表下方、输入区上方 |
-| `conversation.input.below` | `single` | 输入区下方 |
+| `conversation.input.below` | `list` | 输入区下方，最多显示 2 个实例 |
 | `conversation.panel.right` | `list` | `App` 主区域右侧工作区，插件经加号空白页签选择后成为页签 |
 | `conversation.header.title.after` | `list` | 会话标题之后，最多显示 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，最多显示 3 个实例 |
 | `message.assistant.meta` | `list` | `MessageItem` 的助手消息 meta 行，消息级宿主按实例键过滤 |
 
 - `list` 槽位展示范围内全部实例，每个实例对应一个独立的 `WebUIInstanceView`；声明 `maxVisible` 时只保留先挂载的 N 个。
-- `single` 槽位按 `localFrameId` 选择最新实例，不跨实例比较 `revision`；`maxVisible` 与后端 `SlotSpec.max_instances` 同源维护。
+- `single` 槽位按 `localFrameId` 选择最新实例，不跨实例比较 `revision`；受后端容量限制的槽位，其 `maxVisible` 与 `SlotSpec.max_instances` 保持一致。`conversation.input.above` 的 3 个和 `conversation.input.below` 的 2 个上限只约束前端展示。
 - 不传 `instanceKey` 的消费者覆盖整个槽位，传入时只覆盖该实例；可用 `packageId` 进一步限定所属包。
 - 头部两个槽位由宿主限制最大宽度，超出区域的内容可横向滚动。键盘焦点进入溢出的控件时，槽位随焦点滚动，原生操作按钮保留各自的宽度。
 
@@ -335,6 +335,12 @@ Chrome 本地运行实际组件，同一地址的三个 iframe 分别省略权�
 
 2026-11-23 验证弹框前的设备声明检查。桌面定向测试 26 项、WebUI 组件测试 384 项通过。macOS Electron 43.7.6 加载实际 V2 Iframe，使用模拟设备验证省略设备声明、只声明麦克风却同时申请摄像头、同域页面尝试使用另一实例的声明，以及地址相同且候选权限冲突时直接拒绝。已声明设备的页面仍能通过桌面确认批准或拒绝本次请求。
 
+2026-11-30 输入区下方槽位对齐。`conversation.input.below` 的后端容量改为 `list`，与前端已有的 `list`、`maxVisible: 2` 一致；空包 `ui.ready` 因此按贡献包定向派发，带 `target.package_id` 过滤的 Handler 可以恢复实例。前端 `npm run test:webui-contracts` 179 项通过；真实浏览器与跨进程页面恢复未验证。
+
+2026-11-30 `application.menu` 刷新恢复修复。`WebUIAppRoot` 在 `useLayoutEffect` 中启动运行时，避免子槽位在 transport 订阅前上报 ready；`WebUINavigationHost` 透传 `mountOptions`，菜单与 footer 共用 `webUIReady` 门控。`npm run test:webui-components` 474 项通过，覆盖菜单 ready 门控和启动顺序约束；真实浏览器刷新/重连未验证。
+
+2026-11-30 复查补充：菜单及 footer 只在首次就绪前等待，断线保留快照并在重连后重新 ready；运行时订阅完成后才挂载 Splash Gate，以覆盖其 layout effect 中的外观 ready。此前候选的输入区下方后端上限已在检视后取消，以保留既有插件兼容性；配置加载明确失败时也允许已连接的菜单初始化。真实浏览器与跨进程刷新仍待验证。
+
 ## 9. 风险与遗留
 
 - **真实联调范围**：本次 Chrome 联调覆盖任务入口发帧、主页面 iframe 和应用操作。其他槽位和事件回执的完整跨进程验证仍待补充。
@@ -410,3 +416,7 @@ WebUI 组件测试在 Node 和 JSDOM 下通过 379 项，其中 3 项经右侧�
 `application.menu` 与 `application.menu.main` 改为 `application` 作用域后，前端 `WebUINavigationHost` / `WebUIHost` 以 `sessionId = ''` 绑定当前连接，切换会话或进入新建空对话时不再触发 `handle.release()` 与 `return null` 闪烁窗口，`App` 切回聊天时通过 `.app-section.is-hidden` 保留已打开菜单主页面实例。
 
 验证：前端 WebUI 10 组测试套件（`test:webui-contracts` 179、`test:webui-protocol` 14、`test:webui-runtime` 28、`test:webui-events` 93、`test:webui-renderer` 19、`test:webui-components` 467、`test:webui-plugin-panels` 29、`test:webui-transport` 9、`test:plugin-settings` 17、`test:webui-client` 44）及 `npm run build`（`tsc && vite build`）全部通过；后端 `.venv/bin/pytest tests/unit_tests/extensions_v2/webui/ -q --no-cov` 614 项通过；`git diff --check` 通过。尚未在真实跨进程服务与浏览器中加载外部菜单插件包做端到端实测。
+
+### 2026-11-29 宿主主动打开右侧插件页签与阶段信号自动唤起
+
+`UiRenderInput` 与 `RenderFrame` 新增仅限 `conversation.panel.right` `replace` 帧的可选信封声明 `open_when`（保存于 `RenderInstance` 并在状态自动刷新时保留，不污染组件 `props`，契约见 [S_17 §2.5](../specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件)）。前端 `panelNavigation` 抽出免源实例限制的 `requestHostPanelOpen`、按会话维护 64 会话上限 LRU 队列，并在 `useWebUIPluginPanelTabs` 实际挂入页签后提交自动打开记录；`useWebUIPanels` 暴露 `openPanel`、订阅 `useWebSocket` 实时阶段信号池（`tool.call:*`、`tool.done:*`、`file`、`subagent:*`、`mode:*`，覆盖单 Agent / Code / Team 隐藏队友并排除 HTTP 历史回放），且在已打开页签命中 `tool.done:*` / `file` 时通过 `runtime.refreshPackage` 定向重发 `ui.ready` 刷新。详细规则见 [F_03](../../../channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md)。

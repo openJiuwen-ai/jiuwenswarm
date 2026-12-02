@@ -133,10 +133,10 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
         assert defaults["description"] == "Local app description"
         assert "requires_project" not in defaults
         metadata = defaults
-        with pytest.raises(PublishAPIError, match="APP_VERSION_MISMATCH"):
-            await server.call(
-                "prepare", params(**ref, metadata={**metadata, "version": "2.0"}), gateway_user=owner,
-            )
+        overridden = await server.call(
+            "prepare", params(**ref, metadata={**metadata, "version": "2.0"}), gateway_user=owner,
+        )
+        assert overridden["version"] == "1.2-beta.1"
         if declares_roles:
             role_file.write_text('{"schema_version": 1, "session_groups": []}', encoding="utf-8")
             with pytest.raises(PublishAPIError, match="INVALID_PACKAGE") as exc:
@@ -176,6 +176,81 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
             assert set(archive.namelist()) == set(draft["files"]) == expected_files
             assert archive.read("demo--app/demo--app/index.html").decode() == html
         assert not (app_dir / "index.html").exists()
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
+async def test_app_publish_uses_registered_version_and_aligns_entry_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.marketplace.asset_publish_api.get_user_workspace_dir",
+        lambda: tmp_path,
+    )
+    app_dir = tmp_path / "demo"
+    app_dir.mkdir()
+    html = '<html><head><meta name="application-version" content="1.0.0"></head><body>Demo</body></html>'
+    entry = app_dir / "index.html"
+    entry.write_text(html, encoding="utf-8")
+    storage = MarketStorage(str(tmp_path / "app_market"))
+    storage.save_manifest("demo", AppManifest(
+        app_id="demo", name="demo-app", version="2.1.0", run_type="static",
+        page_entry_path="index.html", work_dir=str(app_dir), owner_id="browser-user",
+    ))
+    server = AssetPublishAPI(tmp_path / "state", hub_url="https://example.invalid")
+    try:
+        defaults = (
+            await server.call("describe", {"kind": "app", "local_id": "demo"}, gateway_user="browser-user")
+        )["defaults"]
+        assert defaults["version"] == "2.1.0"
+        draft = await server.call(
+            "prepare",
+            params(kind="app", local_id="demo", metadata={**defaults, "version": "9.9.9"}),
+            gateway_user="browser-user",
+        )
+        assert draft["version"] == "2.1.0"
+        assert "index.html: application-version 1.0.0 -> 2.1.0" in draft["normalizations"]
+        package_dir = tmp_path / "state" / "packages"
+        archives = set(package_dir.rglob("artifact.zip"))
+        first_archive, = archives
+        with zipfile.ZipFile(first_archive) as archive:
+            packaged = archive.read("demo-app/demo-app/index.html").decode("utf-8")
+        assert 'content="2.1.0"' in packaged
+        assert entry.read_text(encoding="utf-8") == html
+
+        entry.write_text("<html><body>no declaration</body></html>", encoding="utf-8")
+        undeclared = await server.call(
+            "prepare",
+            params(kind="app", local_id="demo", metadata={**defaults, "version": "9.9.9"}),
+            gateway_user="browser-user",
+        )
+        assert undeclared["version"] == "2.1.0"
+        assert not any("application-version" in item for item in undeclared["normalizations"])
+        new_archive, = set(package_dir.rglob("artifact.zip")) - archives
+        with zipfile.ZipFile(new_archive) as archive:
+            assert archive.read("demo-app/demo-app/index.html").decode("utf-8") == (
+                "<html><body>no declaration</body></html>"
+            )
+
+        prefix = b'<html><head><meta name="application-version" content="1"><!--'
+        end_head = b"--></head>"
+        near_limit = prefix + b"x" * (65536 - len(prefix) - len(end_head)) + end_head + b"<body>demo</body>"
+        entry.write_bytes(near_limit)
+        with pytest.raises(PublishAPIError, match="APP_ENTRY_HEAD_TOO_LARGE") as overflow:
+            await server.call(
+                "prepare", params(kind="app", local_id="demo", metadata=defaults),
+                gateway_user="browser-user",
+            )
+        assert overflow.value.field == "index.html"
+        assert entry.read_bytes() == near_limit
+        assert set(package_dir.rglob("artifact.zip")) == archives | {new_archive}
+
+        # Moving the close of the head forward by the version growth fits exactly.
+        entry.write_bytes(near_limit.replace(b"xxxx", b"", 1))
+        aligned = await server.call(
+            "prepare", params(kind="app", local_id="demo", metadata=defaults),
+            gateway_user="browser-user",
+        )
+        assert aligned["can_submit"] is True
     finally:
         await server.close()
 

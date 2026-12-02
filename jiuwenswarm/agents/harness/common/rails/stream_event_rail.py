@@ -185,7 +185,7 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
-def _infer_tool_result_error(value: Any) -> bool | None:
+def _infer_tool_result_error(value: Any, *, allow_error_only: bool = True) -> bool | None:
     if isinstance(value, dict):
         if "success" in value:
             if _boolish_false(value.get("success")):
@@ -197,6 +197,10 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         status = value.get("status")
         if isinstance(status, str) and status.strip().lower() in {"error", "failed", "failure"}:
             return True
+        if (isinstance(status, str) and status.strip()) or value.get("pending") is True:
+            # Preserve existing explicit/nested verdicts, but do not infer a new
+            # failure from legacy error-only business data under an explicit state.
+            allow_error_only = False
         for key in ("exit_code", "exitCode", "returncode", "return_code"):
             exit_failed = _nonzero_exit(value.get(key))
             if exit_failed is not None:
@@ -208,17 +212,23 @@ def _infer_tool_result_error(value: Any) -> bool | None:
             return True
         if _boolish_true(value.get("ok")):
             return False
+        # Legacy rail rejections and memory adapters return an error-only envelope.
+        # Do not treat an error field beside arbitrary business data as a verdict.
+        if allow_error_only and set(value) == {"error"}:
+            error = value.get("error")
+            if isinstance(error, str) and error.strip():
+                return True
         for key in ("data", "raw_output", "rawOutput", "result"):
             nested = value.get(key)
             if isinstance(nested, (dict, list)):
-                nested_error = _infer_tool_result_error(nested)
+                nested_error = _infer_tool_result_error(nested, allow_error_only=allow_error_only)
                 if nested_error is not None:
                     return nested_error
         return None
 
     if isinstance(value, list):
         for item in value:
-            item_error = _infer_tool_result_error(item)
+            item_error = _infer_tool_result_error(item, allow_error_only=allow_error_only)
             if item_error:
                 return True
         return None
@@ -232,7 +242,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         except Exception:
             parsed = None
         if isinstance(parsed, (dict, list)):
-            parsed_error = _infer_tool_result_error(parsed)
+            parsed_error = _infer_tool_result_error(parsed, allow_error_only=allow_error_only)
             if parsed_error is not None:
                 return parsed_error
         if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):

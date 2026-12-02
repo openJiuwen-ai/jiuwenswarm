@@ -96,7 +96,7 @@ SLOT_SPECS: Final[Mapping[str, SlotSpec]] = MappingProxyType(
         # Keep the sidebar footer cap in sync with catalog/slots.ts maxVisible.
         "application.sidebar.footer": _slot("list", SlotScope.APPLICATION, max_instances=3),
         "conversation.input.above": _slot("list"),
-        "conversation.input.below": _slot("single"),
+        "conversation.input.below": _slot("list"),
         "conversation.panel.right": _slot("list"),
         "application.menu": _slot("list", SlotScope.APPLICATION),
         "application.menu.main": _slot("single", SlotScope.APPLICATION),

@@ -335,6 +335,15 @@ Precedence and behavior:
 - **Path form:** absolute paths are recommended. Relative paths are
   resolved against the AgentServer process cwd, not the client's.
 
+For the independent `minimal` mode, its first business request uses the
+same normalized project/workspace inputs for runtime binding, permission
+and tool assembly, and request validation. A client that omitted the
+project directory during `session.create` may supply `workspace_dir` in
+its first `chat.send`; an empty default-project identity must not bind
+that turn to an unrelated scratch directory. Bare `cwd` does not establish
+a project root. Once the session runs, its root stays fixed; changing it
+requires a new session.
+
 ```json
 {
   "method": "session/prompt",
@@ -511,6 +520,12 @@ enum registration is required.
 Large tool results retain a short preview and may include `payload_refs`. Each reference contains `sha256`, `bytes`, `media_type`, and a host path. Clients retrieve content by session and digest. Previously stored prompt references remain readable through the same interface.
 
 When `tool_call` dispatches a target that reports an explicit failure in its result object, the tool result event carries `success: false`, `status: "error"`, and `is_error: true`. Clients display the call as failed even if dispatch succeeded.
+
+Calls rejected by the progressive tool rail are failures, not completed executions. For compatibility with
+older core versions and memory adapters, a result object containing only a nonempty string `error` also
+indicates failure. Explicit outcomes take precedence; an ordinary `error` field beside business data does
+not determine the outcome. Web applies the same fallback to old structured results without an outcome,
+both during live updates and history replay.
 
 `text/plain` identifies an original string; `application/json` identifies the complete structured value. `raw_output_truncated=true` means the inline preview was reduced; a corresponding `payload_refs` entry provides the complete artifact. If artifact storage fails, tool events still carry bounded previews without unavailable references, and the failure is logged. Existing small results and inline history keep their semantics.
 

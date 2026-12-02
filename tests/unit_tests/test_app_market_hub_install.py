@@ -1673,3 +1673,132 @@ def test_local_delete_deregisters_even_if_cleanup_fails(tmp_path, monkeypatch, e
     assert result["work_dir"] == str(source)
     assert (source / "index.html").is_file()
     assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+
+
+def test_rewrite_entry_version_matches_the_hub_scan_window(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    entry = app / "index.html"
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        '<body><meta name="application-version" content="1.0.0"></body></html>',
+        encoding="utf-8",
+    )
+    assert hub_install.rewrite_entry_version(app, "2.0.0") == "1.0.0"
+    text = entry.read_text(encoding="utf-8")
+    assert '<head><meta name="application-version" content="2.0.0">' in text
+    # The Hub stops reading at <body>, so a later declaration stays untouched.
+    assert '<body><meta name="application-version" content="1.0.0">' in text
+    assert hub_install.rewrite_entry_version(app, "2.0.0") is None
+
+    headless = tmp_path / "headless"
+    headless.mkdir()
+    (headless / "index.html").write_text(
+        '<html><meta name="application-version" content="1.0.0"><body>demo</body></html>',
+        encoding="utf-8",
+    )
+    # The Hub accepts a declaration without an explicit <head>; publishing must
+    # align it even though the install-side parser does not read it.
+    assert hub_install.rewrite_entry_version(headless, "2.0.0") == "1.0.0"
+    assert 'content="2.0.0"' in (headless / "index.html").read_text(encoding="utf-8")
+
+    undeclared = tmp_path / "undeclared"
+    undeclared.mkdir()
+    page = "<html><body>demo</body></html>"
+    (undeclared / "index.html").write_text(page, encoding="utf-8")
+    assert hub_install.rewrite_entry_version(undeclared, "2.0.0") is None
+    assert (undeclared / "index.html").read_text(encoding="utf-8") == page
+
+
+def test_rewrite_entry_version_only_changes_html_meta_attributes(tmp_path):
+    entry = tmp_path / "index.html"
+    before_meta = (
+        '<html>\r\n<head>\r\n'
+        '<script>const template = \'<meta name="application-version" content="9.9.9"><body>\';</script>\r\n'
+        '<!-- <body> -->\r\n'
+    )
+    real_meta = '<META data-note="a > b" content="1&#46;0.0" NAME="application-version">'
+    after_meta = '</head><body><meta name="application-version" content="8.8.8"></body></html>'
+    entry.write_bytes((before_meta + real_meta + after_meta).encode("utf-8"))
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    expected_meta = real_meta.replace("1&#46;0.0", "2.0.0")
+    assert entry.read_bytes() == (before_meta + expected_meta + after_meta).encode("utf-8")
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+    no_meta = (before_meta + after_meta).encode("utf-8")
+    entry.write_bytes(no_meta)
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") is None
+    assert entry.read_bytes() == no_meta
+
+
+@pytest.mark.parametrize("version", ["2.0", "3.0"])
+def test_rewrite_entry_version_preserves_shadowed_template_metadata(tmp_path, version):
+    entry = tmp_path / "index.html"
+    template = '<template id="example"><meta name="application-version" content="1.0"></template>'
+    declared = '<meta name="application-version" content="2.0">'
+    before = f"<html><head>{template}{declared}</head><body>Demo</body></html>".encode()
+    entry.write_bytes(before)
+
+    assert hub_install.rewrite_entry_version(tmp_path, version) == (None if version == "2.0" else "2.0")
+    assert entry.read_bytes() == before.replace(declared.encode(), declared.replace("2.0", version).encode())
+
+
+def test_rewrite_entry_version_aligns_the_last_declaration_in_each_validation_scope(tmp_path):
+    entry = tmp_path / "index.html"
+    entry.write_bytes(
+        b'<html><head><meta name="application-version" content="1.0"></head>'
+        b'<meta name="application-version" content="2.0"><body>Demo</body></html>'
+    )
+
+    assert hub_install.rewrite_entry_version(tmp_path, "3.0") == "2.0"
+    assert entry.read_bytes() == (
+        b'<html><head><meta name="application-version" content="3.0"></head>'
+        b'<meta name="application-version" content="3.0"><body>Demo</body></html>'
+    )
+
+
+def test_rewrite_entry_version_limits_scanning_to_64_kib_of_bytes(tmp_path):
+    entry = tmp_path / "index.html"
+    padding = "应用" * 12_000
+    meta = '<meta name="application-version" content="1.0.0">'
+    after_head = "</head>" + padding + meta + "<body>Demo</body></html>"
+    html = ("<html><head>" + meta + after_head).encode("utf-8")
+    entry.write_bytes(html)
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    expected_meta = meta.replace("1.0.0", "2.0.0")
+    assert entry.read_bytes() == ("<html><head>" + expected_meta + after_head).encode("utf-8")
+
+
+def test_entry_metadata_ignores_head_tokens_inside_body(tmp_path):
+    entry = tmp_path / "index.html"
+    embedded = '<template><head><meta name="application-version" content="0.1.0"></head></template>'
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        f"<body>{embedded}</body></html>",
+        encoding="utf-8",
+    )
+    # The body token closes the metadata scope; template content is application
+    # data even when it looks like a document head.
+    assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    text = entry.read_text(encoding="utf-8")
+    assert '<head><meta name="application-version" content="2.0.0">' in text
+    assert embedded in text
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+
+def test_entry_metadata_ignores_a_head_reopened_after_body(tmp_path):
+    entry = tmp_path / "index.html"
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        '<body>demo</body><head><meta name="application-version" content="0.1.0"></head></html>',
+        encoding="utf-8",
+    )
+    # A later head must not override the validated declaration, otherwise the
+    # publishing rewrite (which stops at <body>) could never satisfy it.
+    assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"

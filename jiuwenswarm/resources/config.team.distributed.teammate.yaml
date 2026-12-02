@@ -849,7 +849,7 @@ team:
     teammate:
       workspace:
         stable_base: true
-      max_iterations: 200
+      max_iterations: 1000
       completion_timeout: 600.0
 
   workspace:

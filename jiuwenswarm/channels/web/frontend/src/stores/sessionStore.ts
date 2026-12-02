@@ -5,6 +5,7 @@
  */
 
 import { create } from 'zustand';
+import { mergeTeamTaskProgress } from './teamTaskNormalize';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import {
@@ -580,6 +581,8 @@ export interface TeamTask {
   progress_frozen?: boolean;
   /** Wall-clock at which progress_frozen flipped true (the easing clock stops here). */
   progress_frozen_at?: number;
+  /** Lost execution requires a task transition, rather than a session-wide resume. */
+  progress_frozen_reason?: 'runtime_unavailable';
   // Truncation observability flags — set by the backend on team.task.created/
   // updated events when title/content exceeded the wire limit. Carried through
   // the normalize/upsert pipeline; a status-only event MUST NOT reset these
@@ -875,7 +878,7 @@ interface SessionState {
   upsertTeamTask: (sessionId: string, task: TeamTaskUpsert) => void;
   updateTeamTask: (sessionId: string, taskId: string, patch: Partial<TeamTask>) => void;
   /** Team pause：冻结仍在跑的任务板行，立刻停转圈（不改 status，便于续跑）。 */
-  freezeRunningTeamTasks: (sessionId: string, frozenAt?: number) => void;
+  freezeRunningTeamTasks: (sessionId: string, frozenAt?: number, reason?: TeamTask['progress_frozen_reason']) => void;
   /** Team resume / 新一轮 processing：解冻此前因 pause 冻结的任务板行。 */
   thawRunningTeamTasks: (sessionId: string) => void;
   setTeamMembers: (sessionId: string, members: TeamMember[]) => void;
@@ -883,7 +886,7 @@ interface SessionState {
   /** 成员离队时把它的身份记进离队目录（同 member_id 覆盖）。 */
   rememberDepartedTeamMember: (sessionId: string, member: TeamMember) => void;
   setTeamConnectionPresentation: (sessionId: string, presentation: TeamConnectionPresentation | null) => void;
-  clearTeamConnectionPresentation: (sessionId: string, memberId?: string) => void;
+  clearTeamConnectionPresentation: (sessionId: string, memberId?: string, preserveUnavailable?: boolean) => void;
   setTeamLeaderMemberIds: (sessionId: string, memberIds: string[]) => void;
   addTeamLeaderMemberId: (sessionId: string, memberId: string) => void;
   /** 输入栏已选技能：追加（去重） */
@@ -1443,6 +1446,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           title_original_size: task.title_original_size ?? existing.title_original_size,
           content_truncated: task.content_truncated ?? existing.content_truncated,
           content_original_size: task.content_original_size ?? existing.content_original_size,
+          ...mergeTeamTaskProgress(task, existing),
         };
         return {
           runtimes: {
@@ -1515,21 +1519,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  freezeRunningTeamTasks: (sessionId, frozenAt) => {
+  freezeRunningTeamTasks: (sessionId, frozenAt, reason) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       const at = frozenAt ?? Date.now();
       let changed = false;
       const updatedTasks = runtime.teamTasks.map((task) => {
-        if (!isRunningTeamBoardStatus(task.status) || task.progress_frozen) {
+        if (!isRunningTeamBoardStatus(task.status) || (task.progress_frozen && (!reason || task.progress_frozen_reason === reason))) {
           return task;
         }
         changed = true;
         return {
           ...task,
           progress_frozen: true,
-          progress_frozen_at: at,
+          progress_frozen_at: task.progress_frozen_at ?? at,
+          progress_frozen_reason: reason ?? task.progress_frozen_reason,
         };
       });
       if (!changed) return state;
@@ -1548,7 +1553,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (!runtime) return state;
       let changed = false;
       const updatedTasks = runtime.teamTasks.map((task) => {
-        if (!task.progress_frozen) return task;
+        if (!task.progress_frozen || task.progress_frozen_reason === 'runtime_unavailable') return task;
         changed = true;
         return {
           ...task,
@@ -1618,35 +1623,41 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime || runtime.mode !== 'team') return state;
-      saveTeamConnectionPresentation(sessionId, presentation);
+      const previous = runtime.teamConnectionPresentation;
+      const next = presentation && previous?.reason === 'runtime_unavailable'
+        ? { ...previous, memberIds: Array.from(new Set([...previous.memberIds, ...presentation.memberIds])) }
+        : presentation;
+      saveTeamConnectionPresentation(sessionId, next);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            teamConnectionPresentation: presentation,
+            teamConnectionPresentation: next,
           },
         },
       };
     });
   },
 
-  clearTeamConnectionPresentation: (sessionId, memberId) => {
+  clearTeamConnectionPresentation: (sessionId, memberId, preserveUnavailable) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       const presentation = runtime?.teamConnectionPresentation;
       if (!runtime || !presentation) return state;
+      if (preserveUnavailable && presentation.reason === 'runtime_unavailable') return state;
       const memberIds = memberId ? presentation.memberIds.filter((id) => id !== memberId) : [];
       if (memberIds.length === presentation.memberIds.length) {
         return state;
       }
-      saveTeamConnectionPresentation(sessionId, memberIds.length > 0 ? { memberIds } : null);
+      const next = memberIds.length > 0 ? { ...presentation, memberIds } : null;
+      saveTeamConnectionPresentation(sessionId, next);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            teamConnectionPresentation: memberIds.length > 0 ? { memberIds } : null,
+            teamConnectionPresentation: next,
           },
         },
       };

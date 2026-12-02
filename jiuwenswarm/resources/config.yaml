@@ -51,7 +51,7 @@ symphony:
     #   - type: expert
     #     root: /path/to/agent_templates/local
     scan:
-      max_depth: null
+      max_depth: 1
     fingerprint:
       extraction:
         llm_enabled: true
@@ -549,7 +549,7 @@ acp_agents:
 #     - skill_b
 #   workspace:              # 默认 {"stable_base": true}
 #     stable_base: true
-#   max_iterations: 200     # 默认 200
+#   max_iterations: 1000    # 默认 1000
 #   completion_timeout: 600.0  # 默认 600.0
 #
 # 示例：给不同 agent 配置不同模型和技能
@@ -576,7 +576,7 @@ agents:
   agent_teammate:
     workspace:
       stable_base: true
-    max_iterations: 200
+    max_iterations: 1000
     completion_timeout: 6000.0
 
 telemetry:

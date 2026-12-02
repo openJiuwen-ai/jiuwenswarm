@@ -138,6 +138,8 @@ Cards for installed experts show the package's display name and avatar. The name
 
 ---
 
+For an ordinary browser task, a mounted Browser Agent can be called directly with `task_tool(subagent_type="browser_agent", task_description=...)`. It does not need an expert plan. A call with only `plan_id` and `node_id` runs a plan node; a successful node alone does not establish that the Browser Agent ran.
+
 ## Operation Guide
 
 ### 1. Prepare installed skills
@@ -181,6 +183,10 @@ Open:
 ```text
 Left sidebar -> Skills -> Skill Graph
 ```
+
+On startup after an upgrade, the application imports the last published legacy Skill Graph. It compares application versions and build dates and checks the source graph and target storage formats. The import preserves skill nodes, relationships, and build metadata in the graph and requires no model call. If you already copied the old graph directory to `runtime/graph`, the import first saves that copy beside the Runtime root. A graph already published by the new Runtime takes precedence. The imported graph may still need a refresh under the current skill inventory and build settings.
+
+Configuration upgrades are saved even if the graph import fails. An interrupted import retries on the next startup. Incompatible storage is logged and skipped.
 
 #### How to read the skill graph
 
@@ -317,7 +323,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 
 If `capability.sources` is omitted, Swarm uses the workspace `skills` directory. An explicit list replaces that default. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`. The template supports `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>`. Refresh the taxonomy and the orchestration graph after adding an expert source. The graph panel displays Skills as circles and experts as diamonds. A link shows a possible handoff between capabilities of the same type. Expert plans describe those handoffs for the team scheduler.
 
-Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Old signatures and layouts are not reused. Rebuild with the new configuration; old directories are neither migrated nor deleted automatically. Failed refreshes preserve the last published version; cancellation prevents publication.
+Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Rebuild legacy retrieval indexes and caches with the new configuration. Compatible skill graphs follow the upgrade import described above. Failed refreshes preserve the last published version, and cancellation prevents publication.
 
 For the flattened retrieval configuration, fetch the updated YAML template. Current Runtime indexes and v2 Discovery session snapshots can be reused.
 
@@ -327,6 +333,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |

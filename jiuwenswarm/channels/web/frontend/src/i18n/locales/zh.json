@@ -370,7 +370,7 @@
         "requirement": "Microsoft 365 版，Windows 2504 及以上或 Mac 16.96 及以上；不支持网页版。",
         "data": "WorkSwarm for Office 只连接本机 WorkSwarm；文档内容由 WorkSwarm 发送给你在 WorkSwarm 中配置的模型服务。",
         "installNotice": "系统可能会请你信任一个本机证书（macOS 上需要输入登录密码），Office 靠它安全地连接本机 WorkSwarm。",
-        "removeNotice": "移除后 Office 不再加载 WorkSwarm；本机没有其他 WorkSwarm 加载项时，本机证书会一并删除。",
+        "removeNotice": "移除后 Office 不再加载 WorkSwarm，已打开文档的侧边栏会断开；功能区按钮在重启 Office 后消失。本机没有其他 WorkSwarm 加载项时，本机证书会一并删除。",
         "steps": {
           "restart": "重启 Office",
           "openPane": "在「开始 → 加载项」里打开 WorkSwarm",
@@ -383,7 +383,7 @@
         "requirement": "Mac 或 Windows 版 WPS Office（国际版或国内版）。",
         "data": "WorkSwarm for WPS 只连接本机 WorkSwarm；文档内容由 WorkSwarm 发送给你在 WorkSwarm 中配置的模型服务。",
         "installNotice": "WorkSwarm 会加入 WPS 的加载项列表，其他加载项不受影响。重启 WPS 后生效。",
-        "removeNotice": "移除后 WPS 不再加载 WorkSwarm，其他加载项不受影响。",
+        "removeNotice": "移除后 WPS 不再加载 WorkSwarm，其他加载项不受影响。重启 WPS 前，「WorkSwarm」选项卡和已打开文档里的 WorkSwarm 仍可使用。",
         "steps": {
           "restart": "重启 WPS",
           "trust": "WPS 第一次加载 WorkSwarm 时会询问是否信任，选择信任（只问这一次）",
@@ -2629,7 +2629,7 @@
       "configured": "已配置模型",
       "free": "限时免费模型",
       "getFreeModels": "获取限时免费模型",
-      "addModel": "添加自定义模型/模型组",
+      "addModel": "添加自定义模型",
       "errors": {
         "CONVERSATION_BUSY": "会话正在运行，请结束当前操作后切换模型",
         "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
@@ -2840,6 +2840,7 @@
       "compactBusy": "压缩已在进行中，请稍候。",
       "compactNoop": "上下文已是最优，无需压缩。",
       "compactDone": "✓ 上下文已压缩：{{after}}K / {{before}}K tokens（节省 {{rate}}%）",
+      "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",
@@ -6094,7 +6095,17 @@
       "installNetwork": "依赖下载失败，请检查网络连接后重试",
       "installScriptDep": "CLI 安装脚本需要 PowerShell 环境，请先启用或恢复 PowerShell 后重试",
       "cliIncomplete": "CLI 安装不完整或版本过低，请重新连接以重试",
-      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}"
+      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}",
+      "authRejected": "认证被服务拒绝，请检查 Token 是否正确或已过期",
+      "credentialsInvalid": "Token 校验失败，请重新输入后重试",
+      "authTimeout": "授权失败或未完成，请重新连接",
+      "httpError": "服务器返回 HTTP {{status}}，请检查服务后重试",
+      "connectTimeout": "连接超时，请检查服务是否可用后重试",
+      "unreachable": "无法连接到服务器，请检查地址与网络",
+      "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
+      "invalidConfig": "连接器配置有误，请检查地址与必填参数",
+      "connectFailed": "连接失败，请检查配置后重试"
     },
     "card": {
       "connect": "连接",
@@ -6305,7 +6316,13 @@
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
       "uninstallVersion": "仅卸载 v{{version}}",
-      "uninstallAll": "全部卸载"
+      "uninstallAll": "全部卸载",
+      "uninstallFallbackTitle": "卸载后继续生效的版本",
+      "uninstallFallbackMessage": "v{{version}} 是当前生效版本。卸载后可以启用其他已安装版本继续生效，或只卸载、不启用任何版本。",
+      "uninstallFallbackSelect": "继续生效的版本",
+      "uninstallFallbackEnable": "卸载并启用 v{{version}}",
+      "uninstallFallbackNone": "仅卸载",
+      "statusNotEffective": "未生效"
     },
     "common": {
       "back": "返回",

@@ -19,7 +19,7 @@ def voice_history_reader(monkeypatch, tmp_path):
         cursor = HistoryReplayCursor(tmp_path / "history.jsonl", 0, (0, 0, 0, 0, 0), 0)
         return HistoryReplayBatch(records, cursor, cursor, 0)
 
-    monkeypatch.setattr(sync, "read_history_replay", read)
+    monkeypatch.setattr(sync.session_history, "read_session_history_replay", read)
 
 
 async def test_voice_history_filters_result_echoes_and_blank_or_non_text_records(monkeypatch):
@@ -36,13 +36,11 @@ async def test_voice_history_filters_result_echoes_and_blank_or_non_text_records
     assert await sync.load_voice_history("chat") == [records[0]]
 
 
-async def test_voice_history_never_reads_unflushed_records(monkeypatch):
-    monkeypatch.setattr(sync.session_history, "flush_pending_writes", lambda **_: False)
-    read = AsyncMock()
-    monkeypatch.setattr(sync.session_history, "load_history_records", read)
-    with pytest.raises(RuntimeError, match="still saving"):
-        await sync.load_voice_history("chat")
-    read.assert_not_called()
+async def test_voice_history_does_not_wait_for_global_writes(monkeypatch):
+    monkeypatch.setattr(sync.session_history, "flush_pending_writes",
+                        lambda **_: pytest.fail("Voice reads must not flush other sessions"))
+    monkeypatch.setattr(sync.session_history, "load_history_records", lambda _: [])
+    assert await sync.load_voice_history("chat") == []
 
 
 def test_saved_chat_tasks_share_session_but_have_distinct_execution_ids():
@@ -88,6 +86,11 @@ async def test_live_context_imports_speech_once_and_skips_task_ui_duplicates(mon
     await sync.sync_conversation_context(agent, "web-chat")
     await sync.sync_conversation_context(agent, "web-chat")
     assert [m.content for m in messages] == ["old text", "我叫小明", "你好，小明"]
+    # Compaction must not reimport accepted rows still ahead of the durable cursor.
+    messages[:] = messages[:1]
+    await sync.sync_conversation_context(agent, "web-chat")
+    await sync.sync_conversation_context(agent, "web-chat")
+    assert [m.content for m in messages] == ["old text"]
     # A warm-restored message is already consumed and must not be imported twice.
     restored = SimpleNamespace(get_messages=lambda: [UserMessage(
         content="我叫小明", metadata={sync.HISTORY_ID: "voice-user"})], add_messages=AsyncMock())
@@ -170,7 +173,7 @@ async def test_foreign_cursor_on_context_is_treated_as_absent(monkeypatch, tmp_p
         real = HistoryReplayCursor(tmp_path / "history.jsonl", 0, (0, 0, 0, 0, 0), 0)
         return HistoryReplayBatch(kept, real, real, 0)
 
-    monkeypatch.setattr(sync, "read_history_replay", read)
+    monkeypatch.setattr(sync.session_history, "read_session_history_replay", read)
 
     await sync.sync_conversation_context(agent, "web-chat")
 
@@ -204,7 +207,7 @@ async def test_mock_agent_magic_attributes_do_not_fail_the_sync(monkeypatch, tmp
         real = HistoryReplayCursor(tmp_path / "history.jsonl", 0, (0, 0, 0, 0, 0), 0)
         return HistoryReplayBatch([], real, real, 0)
 
-    monkeypatch.setattr(sync, "read_history_replay", read)
+    monkeypatch.setattr(sync.session_history, "read_session_history_replay", read)
     agent = MagicMock()
 
     await sync.sync_conversation_context(agent, "web-chat")

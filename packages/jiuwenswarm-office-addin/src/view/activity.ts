@@ -7,31 +7,12 @@ import { icon, type IconName } from './icons';
 /** The steps of a turn the timeline shows: the tool calls, a task sent to another document among them. */
 export type Step = Extract<Entry, { kind: 'tool' | 'outgoing' }>;
 
-/** When the pane saw each step start and finish; a replayed step has neither. */
-export class StepClock {
-  private readonly times = new Map<string, { start: number; end?: number }>();
-
-  note(steps: readonly Step[], now: number): void {
-    for (const step of steps) {
-      const time = this.times.get(step.id);
-      if (!time && running(step)) this.times.set(step.id, { start: now });
-      else if (time && time.end === undefined && !running(step)) time.end = now;
-    }
-  }
-
-  /** The step's start, and its end once done. */
-  of(id: string): { start: number; end?: number } | undefined {
-    return this.times.get(id);
-  }
-}
-
 export function running(step: Step): boolean {
   return step.status === 'running' || step.status === 'sending';
 }
 
 export interface ActivityView {
   documents: ReadonlyMap<string, OpenDocument>;
-  clock: StepClock;
   expanded: boolean;
   /** The one step whose details are open, if any. */
   openStep?: string;
@@ -54,7 +35,7 @@ export function activityGroup(id: string, steps: readonly Step[], view: Activity
   icon(active ? 'spinner' : 'check', 'activity-icon'),
   h('span', { class: 'activity-summary' }, active ? stepLabel(active, view.documents)
     : steps.length === 1 ? stepLabel(steps[0], view.documents) : copy.process),
-  seconds(groupTime(steps, view.clock), 'activity-time'),
+  seconds(groupTime(steps), 'activity-time'),
   icon('chevron', 'activity-chevron'));
   const list = h('ol', { class: 'activity-steps', id: listId },
     ...steps.map(step => stepRow(step, view)));
@@ -68,19 +49,29 @@ function stepLabel(step: Step, documents: ReadonlyMap<string, OpenDocument>): st
     : toolLabel(step.name);
 }
 
-function groupTime(steps: readonly Step[], clock: StepClock): { start: number; end?: number } | undefined {
-  const times = steps.map(step => clock.of(step.id));
-  if (times.some(time => !time)) return undefined;
-  const known = times as { start: number; end?: number }[];
-  const ends = known.map(time => time.end);
-  return {
-    start: Math.min(...known.map(time => time.start)),
-    end: ends.every(end => end !== undefined) ? Math.max(...(ends as number[])) : undefined,
-  };
+interface Span { start: number; end?: number }
+
+/** The step's start, and its end once done; none for a step that ended untimed, as one a stopped turn left. */
+function stepTime(step: Step): Span | undefined {
+  if (step.start === undefined || (step.end === undefined && !running(step))) return undefined;
+  return { start: step.start, end: step.end };
+}
+
+/**
+ * The run's time: the sum of its steps' seconds as their rows show them, not the time the model took between
+ * them; a step still running adds its live seconds.
+ */
+function groupTime(steps: readonly Step[]): Span | undefined {
+  const times = steps.flatMap(step => stepTime(step) ?? []);
+  if (!times.length) return undefined;
+  const done = times.reduce((sum, { start, end }) => (
+    end === undefined ? sum : sum + Math.round((end - start) / 1000) * 1000), 0);
+  const live = times.filter(time => time.end === undefined).map(time => time.start);
+  return live.length ? { start: Math.min(...live) - done } : { start: 0, end: done };
 }
 
 /** Seconds since ``start``: a running one carries ``data-start`` and the pane's clock moves it on. */
-function seconds(time: { start: number; end?: number } | undefined, className: string): HTMLElement | null {
+function seconds(time: Span | undefined, className: string): HTMLElement | null {
   if (!time) return null;
   const node = h('span', { class: className });
   if (time.end === undefined) node.dataset.start = String(time.start);
@@ -105,7 +96,7 @@ function stepRow(step: Step, view: ActivityView): HTMLElement {
   const open = view.openStep === step.id && detail !== undefined;
   const detailId = `detail-${step.id}`;
   const title = h('span', { class: 'step-title' }, stepLabel(step, view.documents));
-  const time = seconds(view.clock.of(step.id), 'step-time');
+  const time = seconds(stepTime(step), 'step-time');
   const head = detail === undefined
     ? h('div', { class: 'step-head' }, title, time)
     : h('button', {

@@ -446,12 +446,21 @@ def project_detail(
         install_dir=install_dir,
         bundle_record=bundle_record,
     )
+    member = (
+        _member_detail(entry, store)
+        if store is not None and not entry.is_bundle
+        else None
+    )
+    if member is not None:
+        # The standalone index excludes member roots; a member shown under its
+        # own id takes its installed facts from the container that records it.
+        detail.update(member)
     detail.update(
         {
             "details": _localized(display.get("details"), ""),
             "readme": _readme(entry.root),
             "preview": _preview_image(entry.root),
-            "events": [] if entry.is_bundle else _events(display),
+            "events": _entry_events(entry, display),
             "systemPlugins": _system_plugins(entry, store, bundle_record),
             "versionStates": _version_states(store, entry.package_id, entry.is_bundle),
         }
@@ -482,6 +491,37 @@ def _version_states(
     ]
 
 
+def _member_detail(
+    entry: MarketEntry,
+    store: ExtensionInstallState,
+) -> dict[str, Any] | None:
+    """Return the installed facts of the member copy this entry shows."""
+
+    for container in store.bundles():
+        for member in container.member_records:
+            if member.package_id != entry.package_id or member.version != entry.version:
+                continue
+            if member.root and Path(member.root).resolve() != entry.root.resolve():
+                # The id is also installed standalone; the shown copy owns its facts.
+                continue
+            bundle_active = bool(container.active)
+            enabled = bundle_active and bool(member.enabled) and member.status != "failed"
+            if member.status == "failed":
+                overall = "failed"
+            elif member.status == "pending":
+                overall = "partial"
+            else:
+                overall = "enabled" if enabled else "disabled"
+            return {
+                "installed": True,
+                "active": bundle_active and bool(member.active),
+                "enabled": enabled,
+                "installedVersion": member.version,
+                "overallStatus": overall,
+            }
+    return None
+
+
 def resolve_install_source(
     package_id: str,
     *,
@@ -504,7 +544,9 @@ def resolve_install_source(
         if root.is_dir():
             return root
     for entry in scan_examples(examples_dir, exposed_only=False):
-        if entry.package_id == package_id:
+        # Same-id versions share the market directory; a request for one version
+        # must not resolve to whichever copy sorts first.
+        if entry.package_id == package_id and (not version or entry.version == version):
             return entry.root
     entry = _installed_entry(package_id, install_dir, version)
     if entry is not None:
@@ -900,6 +942,26 @@ def _events(display: Mapping[str, Any]) -> list[dict[str, Any]]:
             continue
         result.append({"name": name.strip(), "description": _localized(item.get("description"), "")})
     return result
+
+
+def _entry_events(entry: MarketEntry, display: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Root events, plus each bundle member's events in member order."""
+
+    events = _events(display)
+    if not entry.is_bundle:
+        return events
+    seen = {item["name"] for item in events}
+    for member in entry.members:
+        try:
+            member_display = _display(read_manifest_document(member.root))
+        except (OSError, ValueError):
+            continue
+        for item in _events(member_display):
+            if item["name"] in seen:
+                continue
+            seen.add(item["name"])
+            events.append(item)
+    return events
 
 
 def _avatar(root: Path, display: Mapping[str, Any]) -> str | None:

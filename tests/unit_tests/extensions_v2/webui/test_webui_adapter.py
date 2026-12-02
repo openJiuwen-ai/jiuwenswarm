@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, ExtensionEventBus, HandlerLevel
 
 import jiuwenswarm.extensions_v2.assembly as assembly
 from jiuwenswarm.common.schema.agent import AgentRequest
@@ -13,6 +14,7 @@ from jiuwenswarm.extensions_v2.webui.adapter import WebUIDispatchAdapter
 from jiuwenswarm.extensions_v2.webui.constants import CODE_SESSION_MISMATCH
 from jiuwenswarm.extensions_v2.webui.contributions import UiCatalog, UiContribution
 from jiuwenswarm.extensions_v2.webui.models import UiActionOutput
+from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
 
 
 class FakeServer:
@@ -25,9 +27,9 @@ class FakeServer:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slot", ["conversation.input.above", "conversation.input.below"])
 @pytest.mark.parametrize("failure", [None, "declined", "exception"])
-async def test_list_ready_initializes_each_declared_package_once(monkeypatch, failure):
-    slot = "conversation.input.above"
+async def test_list_ready_initializes_each_declared_package_once(monkeypatch, slot, failure):
     catalog = UiCatalog(items=(
         UiContribution("pkg.b", "web.slot.contribution", "b", slot, order=2),
         UiContribution("pkg.a", "web.slot.contribution", "one", slot, order=1),
@@ -64,6 +66,48 @@ async def test_list_ready_initializes_each_declared_package_once(monkeypatch, fa
     assert response.payload["accepted"] == (failure is None)
     assert response.payload["status"] == ("ready" if failure is None else "partial")
     assert response.payload["results"][1] == {"package_id": "pkg.b", "accepted": True, "status": "rendered"}
+
+
+@pytest.mark.asyncio
+async def test_ready_with_empty_package_reaches_package_filtered_handler(monkeypatch):
+    slot = "conversation.input.below"
+    catalog = UiCatalog(items=(UiContribution("pkg.demo", "web.slot.contribution", "main", slot),))
+    bus = ExtensionEventBus()
+    runtime = WebUIRuntime(
+        bus=bus,
+        transport=AsyncMock(),
+        catalog=SimpleNamespace(current=lambda: catalog),
+    )
+    runtime.register_events()
+    observed: list[str] = []
+
+    async def on_ready(event, ops, next_handler):
+        del ops
+        observed.append(event.event_input.target.package_id)
+        return await next_handler(event)
+
+    bus.register_event_handler(
+        "ui.ready",
+        on_ready,
+        {"target.slot_id": slot, "target.package_id": "pkg.demo"},
+        HandlerLevel.USER,
+    )
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    monkeypatch.setattr(assembly, "get_webui_runtime", lambda: runtime)
+
+    response = await WebUIDispatchAdapter().handle(AgentRequest(
+        request_id="filtered-ready", channel_id="web", session_id="s1", user_id="user",
+        req_method=ReqMethod.WEBUI_DISPATCH, metadata={"ws_id": "tab-1"},
+        params={
+            "event": "ui.ready",
+            "target": {"slot_id": slot, "package_id": "", "instance_key": ""},
+            "payload": {},
+        },
+    ))
+
+    assert response.ok
+    assert response.payload["accepted"] is True
+    assert observed == ["pkg.demo"]
 
 
 @pytest.mark.asyncio
