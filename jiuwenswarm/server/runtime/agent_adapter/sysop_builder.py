@@ -35,6 +35,7 @@ from jiuwenswarm.common.utils import (
     get_config_file,
     get_user_workspace_dir,
 )
+from jiuwenswarm.enterprise.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
 
@@ -158,9 +159,6 @@ def _resolve_workspace_dir() -> Path | None:
             workspace,
         )
         return None
-    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-    ensure_sandbox_writable(workspace)
     return workspace
 
 
@@ -845,9 +843,6 @@ def build_filesystem_policy(
                 exc,
             )
             continue
-        from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-        ensure_sandbox_writable(intent_path)
         _mount_rw_dir(intent_path)
 
     if effective_startup_mode == "internal":
@@ -915,6 +910,36 @@ def build_filesystem_policy(
         fs_policy["read_only"] = read_only_promote
 
     return {"filesystem_policy": fs_policy}, upload_list
+
+
+def build_process_policy() -> dict[str, Any]:
+    """Resolve the AgentServer process identity for jiuwenbox ``process`` policy.
+
+    Enterprise/Linux only (see !6640): use ``geteuid`` / ``getegid`` so the
+    sandbox runs as the same user that wrote session uploads (often root in
+    the agentserver container), matching !3819. Non-POSIX hosts (Windows
+    personal builds without ``grp``/``pwd``) return ``{}`` so callers skip
+    the process fragment.
+    """
+    if not hasattr(os, "geteuid"):
+        return {}
+    import grp
+    import pwd
+
+    uid = os.geteuid()
+    gid = os.getegid()
+    try:
+        username = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        username = str(uid)
+    try:
+        groupname = grp.getgrgid(gid).gr_name
+    except KeyError:
+        groupname = str(gid)
+    return {
+        "run_as_user": username,
+        "run_as_group": groupname,
+    }
 
 
 def _entry_custom_id(
@@ -1013,6 +1038,13 @@ def create_sandbox_sysop_card(
             startup_mode=startup_mode,
             team_context=team_context,
         )
+        # !3819 + !6640: enterprise only — align sandbox uid with AgentServer
+        # so root-owned session uploads (700/600) remain readable. Personal /
+        # Windows builds keep the packaged enterprise-policy defaults.
+        if is_enterprise():
+            process_policy = build_process_policy()
+            if process_policy:
+                policy = {**policy, "process": process_policy}
         # Forward the configured sandbox network mode in the client policy
         # fragment: jiuwenbox's append-merge only preserves fields present in
         # the fragment, so a root-policy-only ``network.mode`` (e.g. ``host``
@@ -1419,6 +1451,7 @@ def find_auto_managed_match(
 __all__ = [
     "PreserveFileSharingMode",
     "build_filesystem_policy",
+    "build_process_policy",
     "build_adx_sandbox_status_view",
     "create_sandbox_sysop_card",
     "create_local_sysop_card",
