@@ -1203,6 +1203,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # 其它会话 IO 照常处理; 下方 ensure_initialized 走 executor 针对的是
         # "同步阻塞段占住主循环线程", 本收口不含同步阻塞段, 不适用该契约
         await _await_ssas_init_tasks()
+        await self._attach_moa_product_rails()
         # Reloads never sync a caller-supplied Spec's tools, so the multimodal
         # config refresh must not track and rewrite them either.
         self._set_multimodal_runtime_state(
