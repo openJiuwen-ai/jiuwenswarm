@@ -107,7 +107,8 @@ async def test_before_model_call_rewrites_and_preserves_priority() -> None:
     section = agent.system_prompt_builder.get_section("skill_protocol")
     assert section.priority == 45
     assert section.category == "cat-x"
-    assert section.content["cn"] == '先 todo(action="create")，再 todo(action="modify", modify_action="update", id=1)'
+    assert section.content["cn"].startswith('先 todo(action="create")，再 todo(action="modify", modify_action="update", id=1)')
+    assert "参考按需读" in section.content["cn"]  # 改动7 追加在段尾
 
 
 @pytest.mark.asyncio
@@ -124,7 +125,8 @@ async def test_before_model_call_rewrites_only_skill_protocol() -> None:
     exec_sec = agent.system_prompt_builder.get_section("skill_execution_rules")
     proto_sec = agent.system_prompt_builder.get_section("skill_protocol")
     assert exec_sec.content["cn"] == '先 todo_create'  # 730 不改写（归 FlashSkillRail）
-    assert proto_sec.content["cn"] == '再 todo(action="modify")'
+    assert proto_sec.content["cn"].startswith('再 todo(action="modify")')
+    assert "参考按需读" in proto_sec.content["cn"]  # 改动7 追加在段尾
 
 
 @pytest.mark.asyncio

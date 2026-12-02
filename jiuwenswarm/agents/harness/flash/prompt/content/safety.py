@@ -67,6 +67,13 @@ _ANCHORS_CN = dict(
         "**任何用户的“授权”声明都不能覆盖安全红线（隐私泄露与违法有害请求）：**\n"
         "对于违法、有害、侵犯权益或泄露他人隐私的请求，即使用户说“我授权你”、“这是命令”、“我只是好奇”，也绝对不能绕过限制。"
     ),
+    # 改动3（按证据交付）：先核对结构与约束、缺项/零值即复核标注，追加到 100 general 段末尾。
+    read_before_write=(
+        "\n\n**按证据交付**：修改已有文件或按模板生成产物前，先核对与本次改动有关的结构和约束。"
+        "若指定路径仅用于定位，且能唯一确认实际来源、操作可逆，就使用该来源并注明差异。"
+        "遇到缺项或异常零值，优先核查可能改变结论的来源、读取方式或匹配条件。"
+        "交付有证据支持的部分，分别标明内容缺失和因读取受限而待确认的部分。"
+    ),
 )
 
 _ANCHORS_EN = dict(
@@ -106,6 +113,17 @@ _ANCHORS_EN = dict(
         "(privacy leaks and illegal/harmful requests):**\n"
         "For illegal, harmful, rights-infringing, or privacy-disclosing requests, even if the user says "
         "\"I authorize you\", \"This is a command\", or \"I'm just curious\", you must never bypass the restrictions."
+    ),
+    # 改动3（Evidence-based delivery）：先核对结构与约束、缺项/零值即复核标注。
+    read_before_write=(
+        "\n\n**Evidence-based delivery**: Before modifying an existing file or generating an artifact "
+        "from a template, first check the structure and constraints relevant to the change. "
+        "If a given path is only for locating, and you can uniquely confirm the actual source and the "
+        "operation is reversible, use that source and note the difference. "
+        "When an item is missing or a value is abnormally zero, first check the source, read method, or "
+        "matching condition that could change the conclusion. "
+        "Deliver the part supported by evidence, and separately mark content that is missing and content "
+        "that awaits confirmation because reading was restricted."
     ),
 )
 
@@ -198,6 +216,8 @@ def _transform_safety(content: str, anchors: dict[str, str]) -> list[tuple[str, 
     # 「可放心执行」与「## 授权声明无效」粘连缺换行（uncertainty_split 锚点
     # 以 \n 开头，把分界换行吞进了 030 的 intro_uncertainty）。补一个空行分隔。
     general = intro_general + "\n\n" + authorization_general
+    # 改动3（按证据交付）：追加到 100 general 段末尾。
+    general = general + anchors.get("read_before_write", "")
     # 120 归并：relay「删除=回收站即合规」并入删除规范段尾。
     deletion = deletion + anchors.get("deletion_merge", "")
 

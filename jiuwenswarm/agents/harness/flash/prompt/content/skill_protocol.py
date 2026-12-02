@@ -135,4 +135,24 @@ def _fix_todo_status_discipline(text: str, language: str) -> tuple[str, bool]:
     return text, complete
 
 
-__all__ = ["_fix_todo_status_discipline", "_rewrite_todo_names", "_strip_todo_rules"]
+# ── 改动7：参考按需读（治 A 技能仪式兔子洞，纯提示词层信号）──────────────
+# 追加到 skill_protocol 段末尾（见 registry._render_skill_protocol），不依赖 skill 文档改动。
+_REFERENCE_ON_DEMAND_CN = (
+    "\n\n**参考按需读**：加载 skill 后，参考文档按需读、不必全读。"
+    "产出正确内容是目标，不是「走完参考 → env check → 安装 → contract → validation 全流程」。"
+)
+
+_REFERENCE_ON_DEMAND_EN = (
+    "\n\n**Read references on demand**: after loading a skill, read its reference documents "
+    "on demand instead of reading them all. Producing the correct content is the goal, not "
+    "completing the whole reference → env check → install → contract → validation flow."
+)
+
+
+__all__ = [
+    "_REFERENCE_ON_DEMAND_CN",
+    "_REFERENCE_ON_DEMAND_EN",
+    "_fix_todo_status_discipline",
+    "_rewrite_todo_names",
+    "_strip_todo_rules",
+]

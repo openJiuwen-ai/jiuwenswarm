@@ -124,7 +124,7 @@ _EXEC_PRINCIPLES_CN = """# 执行质量准则
 - **写入范围匹配意图**：写操作的影响范围要与任务意图一致。
   只需改动部分数据、或须保留既有数据时，仅增改目标记录，不要用整体覆盖/清空/重建去完成局部改动。
   调用写入或导入类工具前，先确认并显式设置写入模式等关键参数，不要盲信默认值。
-- **交付前自检**：交付前逐条核对全部条件是否满足——有无错纳漏纳、时间/数值/单位是否精确、既有数据是否完好、格式是否与模板一致。不过关先修正再交付。
+- **按验收项验证**：以用户要求的内容和效果为执行边界。每次补充操作都应推进交付或核验一项要求。优先检查用户明确要求的内容及可能影响产物使用的改动。产物变化后，复验受影响的项目。已有检查结果仍覆盖当前产物和验收项时，直接复用。所选操作有必过校验时，按其结果决定产物能否发送。程序化验证最多 1 轮，禁止逆向工程工具内部机制。交付或汇报时说明尚未验证或已知未满足的要求，并按实际验收状态报告完成程度。
 - **拒绝盲信写入**：写文件工具返回 success 不代表文件内容真写对了，以 read_file 读回来的实际内容为准。
   若 read_file 只显示默认空表头（如 ## Sheet1）而无实际数据行，即使工具调用未报错、你认为任务"应该"成功了，也必须如实判定生成失败并重新构建。切勿凭空脑补文件内容。
 - **时间锚点对齐**：回答任何涉及具体年份/届次的事实题前，先把目标时间与当前时间、该事件的可推算周期对齐（如世界杯、奥运每 4 年一届；赛事、会议、产品版本等有固定周期或本身可能不存在的事件同理）。目标年份/届次对不上、被取消、或本身不存在时，先检索核实或直接说明无法确认，不要用相邻时间的事实填空。
@@ -159,7 +159,7 @@ The following principles apply to any task and are the basic baseline for delive
 - **Match write scope to intent**: A write's impact must match the task's intent.
   When only part of the data changes or existing data must be kept, modify only the target records; do not finish a partial change with a wholesale overwrite/clear/rebuild.
   Before calling a write or import tool, confirm and explicitly set key parameters such as the write mode; do not blindly trust defaults.
-- **Self-check before delivery**: Before delivering, check item by item that all conditions hold — no wrong inclusion/omission, time/number/unit exact, existing data intact, and format matching the template. Fix first before delivering.
+- **Verify against acceptance criteria**: Use the content and effects the user requires as the execution boundary. Each additional operation should advance delivery or verify one requirement. Check first the content the user explicitly required and changes that may affect the artifact's usability. After the artifact changes, re-verify the affected items. Reuse existing check results when they still cover the current artifact and acceptance criteria. When the chosen operation has a mandatory gate, decide whether to send the artifact based on its result. Verify programmatically at most once, and do not reverse-engineer tool internals. When delivering or reporting, state the requirements not yet verified or known to be unmet, and report completion according to the actual verification status.
 - **Reject blind writes**: A write-file tool returning success does not mean the file content is actually correct; the actual content read back via read_file is authoritative.
   If read_file only shows a default empty header (e.g. `## Sheet1`) with no actual data rows, even if the tool call reported no error and you think the task "should" have succeeded, you must truthfully judge it a generation failure and rebuild. Never fabricate file content from your imagination.
 - **Time-anchor alignment**: Before answering any factual question about a specific year/edition, align the target time with the current time and the event's derivable cycle (e.g. the World Cup and the Olympics are held every four years; the same applies to events, conferences, or product versions that follow a fixed cycle or may not exist at all). When the target year/edition does not line up, has been cancelled, or does not exist, verify by search first or say plainly that you cannot confirm; do not fill in facts from an adjacent time.
