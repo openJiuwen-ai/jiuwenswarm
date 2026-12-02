@@ -14,6 +14,7 @@ generated: true
 
 | 模块 |
 |---|
+| [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [agent-gateway/channel_manager/web](#module-agent-gateway-channel_manager-web) |
 | [agent-gateway/extensions/runtime_management_extension](#module-agent-gateway-extensions-runtime_management_extension) |
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
@@ -35,6 +36,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/common/tools/cron](#module-jiuwenswarm-agents-harness-common-tools-cron) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
+| [jiuwenswarm/agents/harness/team/rails](#module-jiuwenswarm-agents-harness-team-rails) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
@@ -113,6 +115,14 @@ generated: true
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
 | [未分类](#module-unclassified) |
+
+<a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
+
+## agent-gateway/agent_gateway/channel_manager/web
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_1644_team-leader-trace-name](jiuwenswarm/server/runtime/agent_adapter/B_20261202_1644_team-leader-trace-name.md) | B | 企业 Team Leader Trace 的 Agent 名称 | 垚垚 | 无独立 D：复用企业网关已有的 Agent 名称验证与 SDK 的按轮 span 属性扩展机制。 |
 
 <a id="module-agent-gateway-channel_manager-web"></a>
 
@@ -310,6 +320,14 @@ generated: true
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 
+<a id="module-jiuwenswarm-agents-harness-team-rails"></a>
+
+## jiuwenswarm/agents/harness/team/rails
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_1644_team-leader-trace-name](jiuwenswarm/server/runtime/agent_adapter/B_20261202_1644_team-leader-trace-name.md) | B | 企业 Team Leader Trace 的 Agent 名称 | 垚垚 | 无独立 D：复用企业网关已有的 Agent 名称验证与 SDK 的按轮 span 属性扩展机制。 |
+
 <a id="module-jiuwenswarm-agents-swarm"></a>
 
 ## jiuwenswarm/agents/swarm
@@ -321,6 +339,7 @@ generated: true
 | [B_20261130_1717_group-turn-member-mentions](jiuwenswarm/agents/swarm/B_20261130_1717_group-turn-member-mentions.md) | B | 群聊轮次校验放行合法群成员显式 @ 走 direct 路由 | weichenhao | 无独立 D：无独立 D：日常明确缺陷修复，对齐 S_02_colleague-swarmchat.md 与 group_role.md 允许群成员通过结构化 mentions 互相唤醒协作的既有契约，同时保持“仅用户消息可触发 Team Organization”的不变量。 |
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261203_2247_policy-flags-per-message](jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
+| [B_20261202_1644_team-leader-trace-name](jiuwenswarm/server/runtime/agent_adapter/B_20261202_1644_team-leader-trace-name.md) | B | 企业 Team Leader Trace 的 Agent 名称 | 垚垚 | 无独立 D：复用企业网关已有的 Agent 名称验证与 SDK 的按轮 span 属性扩展机制。 |
 
 <a id="module-jiuwenswarm-channels-desktop"></a>
 
@@ -984,6 +1003,7 @@ generated: true
 | [B_20261203_2259_resolve-selection-live-config](jiuwenswarm/server/runtime/agent_adapter/B_20261203_2259_resolve-selection-live-config.md) | B | 个人版 resolve_selection 恢复按实时配置解析模型 | yuanyujie1993 | 无独立 D：恢复 `_resolve_stable_model` 已有的“编辑无需重启即生效”契约，企业版模板 catalog 行为不变，无独立设计。 |
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
 | [B_20261203_0854_team-reply-history](jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
+| [B_20261202_1644_team-leader-trace-name](jiuwenswarm/server/runtime/agent_adapter/B_20261202_1644_team-leader-trace-name.md) | B | 企业 Team Leader Trace 的 Agent 名称 | 垚垚 | 无独立 D：复用企业网关已有的 Agent 名称验证与 SDK 的按轮 span 属性扩展机制。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
