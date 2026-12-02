@@ -91,6 +91,9 @@ def test_load_team_spec_dict_reads_models_defaults_from_repository_config(monkey
     assert model["model_client_config"]["model_name"] == "gpt-template"
     assert model["model_client_config"]["client_provider"] == "OpenAI"
     assert model["model_request_config"]["model"] == "gpt-template"
+    from openjiuwen.harness.schema.deep_agent_spec import TeamModelConfig
+
+    assert TeamModelConfig.model_validate(model).model_request_config.max_tokens == 64000
 
 
 def _two_entry_models_config() -> dict:

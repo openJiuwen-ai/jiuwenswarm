@@ -29,6 +29,50 @@ def _parse_int(value: Any, default: int) -> int:
         return default
 
 
+def _parse_optional_int(value: Any) -> int | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _get_model_request_config(
+    config_base: dict[str, Any], model_type: str
+) -> dict[str, Any]:
+    """Read text-generation options for a nested multimodal model entry."""
+    if not isinstance(config_base, dict):
+        return {}
+    raw_models = config_base.get("models")
+    if isinstance(raw_models, dict):
+        inner = raw_models.get(model_type)
+        if isinstance(inner, dict):
+            request_config = inner.get("model_config_obj")
+            if isinstance(request_config, dict):
+                return request_config
+        return {}
+    if isinstance(raw_models, list):
+        for block in raw_models:
+            if not isinstance(block, dict):
+                continue
+            inner = block.get(model_type)
+            if isinstance(inner, dict):
+                request_config = inner.get("model_config_obj")
+                if isinstance(request_config, dict):
+                    return request_config
+    return {}
+
+
+def _resolve_vision_max_tokens(
+    request_config: dict[str, Any], *, configured: bool
+) -> int | None:
+    """YAML wins when the key exists; otherwise fall back to the process env."""
+    if configured:
+        return _parse_optional_int(request_config.get("max_tokens"))
+    return _parse_optional_int(os.getenv("VISION_MAX_TOKENS"))
+
+
 def _get_embed_config(config_base: dict[str, Any]) -> dict[str, Any]:
     embed = config_base.get("embed", {})
     return embed if isinstance(embed, dict) else {}
@@ -190,6 +234,10 @@ def apply_vision_model_config_from_yaml(config_base: dict[str, Any] | None) -> N
         return
 
     mc = _get_model_config(config_base, "vision")
+    request_config = _get_model_request_config(config_base, "vision")
+    max_tokens = _resolve_vision_max_tokens(
+        request_config, configured="max_tokens" in request_config
+    )
     embed_cfg = _get_embed_config(config_base)
 
     api_key = str(mc.get("api_key") or "").strip()
@@ -223,6 +271,10 @@ def apply_vision_model_config_from_yaml(config_base: dict[str, Any] | None) -> N
         os.environ["VISION_MODEL_NAME"] = model_name
     if provider:
         os.environ["VISION_PROVIDER"] = provider
+    if max_tokens is not None:
+        os.environ["VISION_MAX_TOKENS"] = str(max_tokens)
+    else:
+        os.environ.pop("VISION_MAX_TOKENS", None)
 
 
 def build_vision_model_config(config_base: dict[str, Any] | None) -> Any | None:
@@ -244,6 +296,10 @@ def build_vision_model_config(config_base: dict[str, Any] | None) -> Any | None:
         return None
 
     mc = _get_model_config(config_base, "vision")
+    request_config = _get_model_request_config(config_base, "vision")
+    max_tokens = _resolve_vision_max_tokens(
+        request_config, configured="max_tokens" in request_config
+    )
     embed_cfg = _get_embed_config(config_base)
     # 与 complete_multimodal_model_configured 使用同一组 key（api_base / base_url）。
     api_key = str(mc.get("api_key") or "").strip()
@@ -283,6 +339,7 @@ def build_vision_model_config(config_base: dict[str, Any] | None) -> Any | None:
         base_url=api_base,
         model=model_name,
         max_retries=_parse_int(os.getenv("VISION_MAX_RETRIES"), 3),
+        max_tokens=max_tokens,
     )
 
 

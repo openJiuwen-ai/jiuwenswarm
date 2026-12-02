@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -42,8 +43,7 @@ from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     apply_audio_model_config_from_yaml,
     apply_image_gen_model_config_from_yaml,
     apply_video_model_config_from_yaml,
-    apply_vision_model_config_from_yaml,
-    dedicated_multimodal_model_configured,
+    build_vision_model_config,
     complete_multimodal_model_configured,
 )
 from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
@@ -244,29 +244,13 @@ def _parse_int(value: Any, default: int) -> int:
 
 
 def vision_model_config_params(config: dict[str, Any]) -> dict[str, Any]:
-    """Return ``VisionModelConfig`` constructor kwargs, or {} when unconfigured.
+    """Return the same resolved ``VisionModelConfig`` kwargs as single-agent.
 
-    Requires a dedicated ``models.vision`` key and a complete ``VISION_*`` env
-    mapping after applying the yaml config (mirrors the single-agent build).
+    Reading YAML directly prevents legacy ``VISION_*`` aliases from overriding
+    the dedicated model endpoint, name, or generation limit.
     """
-    if not dedicated_multimodal_model_configured(config, "vision"):
-        return {}
-    apply_vision_model_config_from_yaml(config)
-    api_key = str(os.getenv("VISION_API_KEY", "")).strip()
-    base_url = str(
-        os.getenv("VISION_BASE_URL") or os.getenv("VISION_API_BASE") or ""
-    ).strip()
-    model_name = str(
-        os.getenv("VISION_MODEL") or os.getenv("VISION_MODEL_NAME") or ""
-    ).strip()
-    if not api_key or not base_url or not model_name:
-        return {}
-    return {
-        "api_key": api_key,
-        "base_url": base_url,
-        "model": model_name,
-        "max_retries": _parse_int(os.getenv("VISION_MAX_RETRIES"), 3),
-    }
+    vision_config = build_vision_model_config(config)
+    return asdict(vision_config) if vision_config is not None else {}
 
 
 def audio_dedicated_configured(config: dict[str, Any]) -> bool:

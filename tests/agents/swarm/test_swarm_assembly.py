@@ -1211,18 +1211,23 @@ def test_vision_model_config_params_gating(monkeypatch: pytest.MonkeyPatch) -> N
     """Vision config params are empty without a dedicated model, filled when complete."""
     assert tools.vision_model_config_params({}) == {}
 
-    monkeypatch.setattr(
-        tools, "dedicated_multimodal_model_configured", lambda cfg, kind: True
+    from openjiuwen.harness import VisionModelConfig
+
+    vision_config = VisionModelConfig(
+        api_key="key",
+        base_url="https://vision.example",
+        model="vlm-1",
+        max_tokens=16000,
     )
-    monkeypatch.setattr(tools, "apply_vision_model_config_from_yaml", lambda cfg: None)
-    monkeypatch.setenv("VISION_API_KEY", "key")
-    monkeypatch.setenv("VISION_BASE_URL", "https://vision.example")
-    monkeypatch.setenv("VISION_MODEL", "vlm-1")
+    monkeypatch.setattr(
+        tools, "build_vision_model_config", lambda cfg: vision_config
+    )
 
     params = tools.vision_model_config_params({})
     assert params["api_key"] == "key"
     assert params["base_url"] == "https://vision.example"
     assert params["model"] == "vlm-1"
+    assert params["max_tokens"] == 16000
 
 
 def test_vision_audio_config_params_empty_when_unconfigured() -> None:

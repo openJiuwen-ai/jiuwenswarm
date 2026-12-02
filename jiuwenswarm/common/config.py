@@ -101,8 +101,14 @@ def resolve_env_vars(value: Any) -> Any:
                     except Exception:  # noqa: BLE001 - 防御：模块异常时按 env 原语义
                         pass
             # 密钥包兜底值不经过 crypto 解密（它本来就不是加密落盘的形态）
+            normalized_name = var_name.upper()
+            is_max_tokens = (
+                normalized_name == "MAX_TOKENS"
+                or normalized_name.endswith("_MAX_TOKENS")
+            )
             is_need_decrypt = (
                 ("api_key" in var_name.lower() or "token" in var_name.lower())
+                and not is_max_tokens
                 and current and not from_vault
             )
             reg_mod = sys.modules.get("jiuwenswarm.extensions.registry")

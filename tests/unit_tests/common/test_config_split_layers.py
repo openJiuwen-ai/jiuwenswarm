@@ -148,6 +148,45 @@ def test_copy_if_missing_or_changed(tmp_path: Path) -> None:
     assert dest.read_text(encoding="utf-8") == "a: 2\n"
 
 
+def test_template_upgrade_syncs_max_tokens_to_active_config(tmp_path: Path) -> None:
+    from jiuwenswarm.common.config_split import sync_system_files_from_package
+
+    pkg = tmp_path / "pkg.yaml"
+    user = tmp_path / "config.yaml"
+    overlay = tmp_path / "config.user.yaml"
+    pkg.write_text(
+        "models:\n"
+        "  defaults:\n"
+        "    - model_config_obj:\n"
+        "        max_tokens: ${MAX_TOKENS:-64000}\n"
+        "  vision:\n"
+        "    model_config_obj:\n"
+        "      max_tokens: ${VISION_MAX_TOKENS:-64000}\n"
+        "sandbox:\n"
+        "  enabled: false\n",
+        encoding="utf-8",
+    )
+    user.write_text("sandbox:\n  enabled: false\nstale: true\n", encoding="utf-8")
+    overlay.write_text("sandbox:\n  enabled: true\n", encoding="utf-8")
+
+    assert sync_system_files_from_package(
+        user_yaml=user, overlay_yaml=overlay, package_yaml=pkg
+    ) is True
+
+    active = yaml.safe_load(user.read_text(encoding="utf-8"))
+    models = active["models"]
+    assert (
+        models["defaults"][0]["model_config_obj"]["max_tokens"]
+        == "${MAX_TOKENS:-64000}"
+    )
+    assert (
+        models["vision"]["model_config_obj"]["max_tokens"]
+        == "${VISION_MAX_TOKENS:-64000}"
+    )
+    assert active["sandbox"]["enabled"] is True
+    assert "stale" not in active
+
+
 def test_upgrade_restores_allowlist_onto_yaml_and_drops_overlay(tmp_path: Path) -> None:
     from jiuwenswarm.common.config_split import sync_system_files_from_package
 

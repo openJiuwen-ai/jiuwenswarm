@@ -23,6 +23,7 @@ from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     apply_image_gen_model_config_from_yaml,
     apply_vision_model_config_from_yaml,
     _get_model_config,
+    _parse_optional_int,
 )
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 
@@ -151,7 +152,11 @@ async def _invoke_openai_vision(src: str, q: str) -> str:
 
         async def _call():
             cli = OpenAI(api_key=api_key, base_url=api_base)
-            r = cli.chat.completions.create(model=model, messages=msgs)
+            request_params: dict[str, Any] = {"model": model, "messages": msgs}
+            max_tokens = _parse_optional_int(os.getenv("VISION_MAX_TOKENS"))
+            if max_tokens is not None:
+                request_params["max_tokens"] = max_tokens
+            r = cli.chat.completions.create(**request_params)
             content = r.choices[0].message.content
             if not content or not content.strip():
                 raise Exception("Response text is empty or None")

@@ -304,6 +304,8 @@ models:
         custom_headers: ${CUSTOM_HEADERS}
       model_config_obj:
         temperature: 0.95
+        # 主对话文本输出上限；调用方显式传 max_tokens 时优先使用调用值。
+        max_tokens: ${MAX_TOKENS:-64000}
       is_default: true
   video:
       model_client_config:
@@ -335,6 +337,8 @@ models:
         timeout: 1800
       model_config_obj:
         temperature: 0.95
+        # 独立视觉问答/OCR 输出上限，与主对话分开配置。
+        max_tokens: ${VISION_MAX_TOKENS:-64000}
   image_gen:
       model_client_config:
         api_base: ${IMAGE_GEN_API_BASE}
