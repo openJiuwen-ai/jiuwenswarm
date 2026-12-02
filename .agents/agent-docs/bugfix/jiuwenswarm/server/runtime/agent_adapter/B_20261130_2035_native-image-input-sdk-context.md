@@ -155,3 +155,5 @@ release 整合后目标 UT 与 SDK 检查 **199 passed / 2 skipped**。额外检
 develop 目标的 Gateway pin 更新为 `e59a7ee05729ef6f51b4d5dcd3198c1de24d2212`，在独立目录安装并核对实际 SDK 来源；Core `5eba664c40daed81a1304c2ab6bebbb4d961b153`、E2A `15146004031aa4b8328b944491d6c3b8473bcfea` 保持目标锁定版本。release 按本分支锁定 Core/Gateway/E2A 验证。合并状态下定向回归 **develop 619 passed / release 567 passed，均 0 failed、0 skipped**，覆盖分层 UT、模型资源与选择存储、真实注册链校验、图片状态/热更新、暂停持久化、Gateway 配置面板及原生/补充图片 SDK 场景；两个分支各九项原生图片 SDK 场景均通过。记录了源文件、测试和锁文件指纹，提交前再次核对；本轮未重新调用真实外部模型，先前平台/团队基线问题保留原有适用范围。
 
 已独立读取原 develop head `af1e0db4` 的远端 UT 报告，报告内 GIT_COMMIT 与原 head 一致：**31461 passed / 282 skipped / 0 failed / 0 errors**。该结果仅证明原提交；本轮同步后的新 HEAD 全量 CI 单独确认。
+
+收尾时 develop 目标推进至 `5e9ec13d1a1525f08d9bfdb59bfa01e67608160c`，仅增加应用终态流结束标记与对应测试。继续合入后，补测客户端执行/恢复、流完成边界、事件约定和原生图片 SDK，**117 passed / 0 failed / 0 skipped**；其中九项图片 SDK 为重复复验，和前述 619 项按用例去重后共 **727 passed / 0 failed / 0 skipped**。运行依赖不变，除上游 `stream_projection.py` 的终态标记变更外，先前回归的源码/测试指纹仍匹配；该文件已由本次增量回归覆盖。release 目标保持 `89f472c`，567 项结果仍适用。
