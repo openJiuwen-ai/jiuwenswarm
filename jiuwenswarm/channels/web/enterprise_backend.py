@@ -8,7 +8,7 @@ import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from string import punctuation
@@ -168,6 +168,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg.database, pool_size=5, max_overflow=5, pool_timeout=5, pool_pre_ping=True,
     )
     ordinary = httpx.Timeout(15, connect=5)
+    gateway_timeout = httpx.Timeout(3600, connect=5, pool=5)
+    gateway_link = None
+    if (
+        os.getenv("JIUWENSWARM_EDITION", "").strip().lower() == "enterprise"
+        and os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() == "enforce"
+    ):
+        from openjiuwen_runtime.foundation.security.link_profile import load_service_identity
+
+        gateway_link = load_service_identity("web-server")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -176,13 +185,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with (
             httpx.AsyncClient(timeout=ordinary, trust_env=False) as identity,
             httpx.AsyncClient(
-                timeout=httpx.Timeout(3600, connect=5, pool=5),
+                timeout=gateway_timeout,
                 trust_env=False,
                 cookies=CookieJar(policy=_ProxyCookiePolicy()),
             ) as upstream,
+            AsyncExitStack() as stack,
         ):
             app.state.identity = identity
             app.state.upstream = upstream
+            if gateway_link is not None:
+                app.state.gateway = await stack.enter_async_context(httpx.AsyncClient(
+                    timeout=gateway_timeout, trust_env=False,
+                    cookies=CookieJar(policy=_ProxyCookiePolicy()),
+                    **gateway_link.client_kwargs(role="gateway"),
+                ))
             try:
                 yield
             finally:
@@ -294,15 +310,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.headers.get("content-length") or request.headers.get("transfer-encoding")
         ):
             content = request.stream()
-        message = app.state.upstream.build_request(
+        client = app.state.upstream
+        if user is not None and gateway_link is not None:
+            from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
+
+            try:
+                origin = gateway_link.endpoint(origin, role="gateway")
+                binding = {name.lower(): value for name, value in gateway_link.headers().items()}
+            except LinkProfileError:
+                raise HTTPException(502, "gateway link binding unavailable") from None
+            headers = [(name, value) for name, value in headers if name.lower() not in binding]
+            headers.extend(binding.items())
+            client = app.state.gateway
+        message = client.build_request(
             request.method, _target(origin, path, request.scope.get("query_string", b"")),
             headers=headers, content=content,
         )
         try:
-            response = await app.state.upstream.send(message, stream=True)
+            response = await client.send(message, stream=True)
         except httpx.TimeoutException:
             raise HTTPException(504, "upstream timed out") from None
-        except httpx.RequestError:
+        except (httpx.RequestError, ValueError, OSError):
             raise HTTPException(502, "upstream unavailable") from None
 
         async def stream() -> AsyncIterator[bytes]:
@@ -374,6 +402,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.websocket("/ws")
     @app.websocket("/ws/{path:path}")
     async def websocket_proxy(websocket: WebSocket, path: str = ""):
+        if gateway_link is not None:
+            await websocket.close(code=1008, reason="Enterprise mTLS requires HTTP/SSE")
+            return
         try:
             user = await current_user(websocket)
             if _scope(websocket, "user_id") not in {"", user.user_id}:

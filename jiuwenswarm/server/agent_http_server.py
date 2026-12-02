@@ -10,12 +10,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import uvicorn
 
 from jiuwenswarm.server.agent_http_routes import build_http_app
 from jiuwenswarm.server.app_services import AppServices
+from jiuwenswarm.server.startup_switches import http_mtls_required
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
 
 logger = logging.getLogger(__name__)
 
@@ -77,16 +81,27 @@ class AgentHTTPServer:
         *,
         host: str = DEFAULT_HTTP_HOST,
         port: int = DEFAULT_HTTP_PORT,
+        link_mtls: LinkMTLSConfig | None = None,
     ) -> None:
         self._app_services = app_services
         self._host = host
         self._port = port
+        self._link_mtls = link_mtls
         self._uvicorn: uvicorn.Server | None = None
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
         app = build_http_app(self._app_services)
-        config = uvicorn.Config(app, host=self._host, port=self._port, log_level="info")
+        tls_options = {}
+        if self._link_mtls is not None:
+            from openjiuwen_runtime.foundation.security.link_stream_guard import LinkBindingMiddleware
+
+            app.add_middleware(LinkBindingMiddleware, authorize=self._link_mtls.authorize_request)
+            tls_options = self._link_mtls.uvicorn_ssl_kwargs()
+            tls_options["access_log"] = False  # SessionLogMiddleware logs requests.
+        config = uvicorn.Config(
+            app, host=self._host, port=self._port, log_level="info", **tls_options,
+        )
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(), name="agent-http-server")
         while not server.started:
@@ -96,7 +111,10 @@ class AgentHTTPServer:
             await asyncio.sleep(0.01)
         self._uvicorn = server
         self._task = task
-        logger.info("[AgentHTTPServer] listening: http://%s:%s", self._host, self._port)
+        logger.info(
+            "[AgentHTTPServer] listening: %s://%s:%s",
+            "https" if tls_options else "http", self._host, self._port,
+        )
 
     async def stop(self) -> None:
         server = self._uvicorn
@@ -127,12 +145,18 @@ async def start_http_if_enabled(app_services: AppServices) -> None:
     """配置或环境变量打开时才听端口。关着时什么都不做。"""
     global _running
     enabled, host, port = resolve_http_server_settings(config_section=_config_section())
-    if not enabled:
+    required = http_mtls_required()
+    if not enabled and not required:
         logger.info("[AgentHTTPServer] disabled")
         return
     if _running is not None:
         return
-    server = AgentHTTPServer(app_services, host=host, port=port)
+    link_mtls = None
+    if required:
+        from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
+
+        link_mtls = LinkMTLSConfig.from_env(role="agentserver")
+    server = AgentHTTPServer(app_services, host=host, port=port, link_mtls=link_mtls)
     await server.start()
     _running = server
 
