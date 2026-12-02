@@ -1258,6 +1258,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         try:
             await closing_runtime.close()
             runtime_close_completed = True
+            policy_evolution = sys.modules.get("jiuwenswarm.server.runtime.moa_policy_evolution")
+            if policy_evolution is not None:
+                await policy_evolution.stop_policy_workers()
         except BaseException as exc:  # preserve cancellation until host cleanup
             if runtime_close_error is None:
                 runtime_close_error = exc
