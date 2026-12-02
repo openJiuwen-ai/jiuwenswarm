@@ -887,7 +887,7 @@
       "quotaLoggedOut": "Sign in to view",
       "signedIn": "Signed in",
       "enabled": "Enabled",
-      "quotaLabel": "Quota",
+      "quotaLabel": "Remaining quota",
       "weeklyQuotaDescription": "Quota refreshes every Monday at 8:00 and includes multiple models",
       "loggedInDescription": "Limited-time free models are now available in the chat model dropdown",
       "endedTitle": "Campaign ended",
