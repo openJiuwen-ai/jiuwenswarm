@@ -319,9 +319,13 @@ function PhaseLoopNode({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const [selectedIdx, setSelectedIdx] = useState(() => findActiveIterationIndex(members));
-  const loopStatus = useMemo(() => computeLoopStatus(members), [members]);
-  const completedCount = members.filter(
-    (m) => m.status === 'completed' || m.status === 'failed' || m.status === 'stopped',
+  const displayMembers = members.map((member) => ({
+    ...member,
+    status: workflowPhaseDisplayStatus(member, workflow.status),
+  }));
+  const loopStatus = useMemo(() => computeLoopStatus(displayMembers), [members, workflow.status]);
+  const completedCount = displayMembers.filter(
+    (member) => member.status === 'completed' || member.status === 'failed' || member.status === 'stopped',
   ).length;
 
   return (
@@ -345,7 +349,7 @@ function PhaseLoopNode({
           {completedCount}/{members.length}
         </span>
         <IterationStrip
-          members={members}
+          members={displayMembers}
           selectedIndex={selectedIdx}
           onSelect={setSelectedIdx}
         />

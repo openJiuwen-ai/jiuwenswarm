@@ -9,6 +9,7 @@ import {
   workflowAgentProgressPercent,
   workflowAgentProgressLabel,
   workflowPhaseDisplayStatus,
+  computeLoopStatus,
   workflowPhaseWorkers,
   isWorkflowRunEnded,
   orderRunsForTreeView,
@@ -32,6 +33,14 @@ test('a planned empty phase is shown completed only after its parent run complet
   assert.equal(workflowPhaseDisplayStatus(phase, 'completed'), 'completed');
   assert.equal(workflowPhaseDisplayStatus(phase, 'failed'), 'planned');
   assert.equal(workflowPhaseDisplayStatus({ ...phase, agent_count: 1 }, 'completed'), 'planned');
+  assert.equal(
+    computeLoopStatus([phase].map((member) => ({ ...member, status: workflowPhaseDisplayStatus(member, 'completed') }))),
+    'completed',
+  );
+  assert.equal(
+    computeLoopStatus([phase].map((member) => ({ ...member, status: workflowPhaseDisplayStatus(member, 'running') }))),
+    'planned',
+  );
 });
 
 test('third-party node resolves to its CLI brand identity', () => {
