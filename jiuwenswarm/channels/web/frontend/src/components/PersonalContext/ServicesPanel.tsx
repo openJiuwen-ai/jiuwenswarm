@@ -43,6 +43,7 @@ import './ServicesPanel.css';
 const POLL_INTERVAL_MS = 5000;
 /** 图谱节点数刷新间隔：stream_graph 为全量流式拉取，开销大于轻量状态轮询，独立用更长周期。 */
 const GRAPH_REFRESH_INTERVAL_MS = 15000;
+const MAX_VISIBLE_ITEM_ERRORS = 5;
 
 function runTimestampValue(value: string | null | undefined): number {
   const timestamp = value ? new Date(value).getTime() : Number.NEGATIVE_INFINITY;
@@ -576,9 +577,15 @@ const ServiceCard = memo(function ServiceCard({
   const lastRunCompleted = lastRunState === 'succeeded';
   const lastRunPartial = lastRunState === 'partial_succeeded';
   const lastRunCancelled = lastRunState === 'cancelled';
-  const errorText = resultRun?.last_error ?? lastError;
+  const itemErrors = lastRunState === 'failed' || lastRunPartial
+    ? (resultRun?.item_errors ?? []).slice(0, MAX_VISIBLE_ITEM_ERRORS)
+    : [];
+  const errorText = [
+    lastRunFailed ? resultRun?.last_error ?? lastError : null,
+    ...itemErrors.map((item) => `“${item.item_ref}” ${item.message}`),
+  ].filter(Boolean).join('\n');
   // 失败提示只在非采集/非停止时展示：采集中旧失败标记不应残留（与 statusKey 优先级一致）
-  const showFailedHint = !isStopping && !isCollecting && lastRunFailed && !!errorText;
+  const showFailedHint = !isStopping && !isCollecting && !!errorText;
 
   const statusKey = isStopping
     ? 'stateStopping'
