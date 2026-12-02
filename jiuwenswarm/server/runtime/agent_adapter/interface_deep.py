@@ -243,7 +243,7 @@ from jiuwenswarm.agents.harness.team.a2x.a2x_registry_runtime import (
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
-from jiuwenswarm.agents.harness.common.electron_sideview import apply_session_sideview_target
+from jiuwenswarm.agents.harness.common.session_browser import apply_session_browser_settings
 from jiuwenswarm.agents.harness.common.cua_defaults import (
     DEFAULT_CUA_AGENT_MAX_ITERATIONS,
     build_cua_agent_card,
@@ -2957,6 +2957,8 @@ class JiuWenSwarmDeepAdapter:
         # skill retrieval switch above.
         self._tool_retrieval_session_enabled: bool | None = None
         self._skill_manager: SkillManager | None = None
+        # Injected from JiuWenSwarm facade (same object as plaza); never self-construct.
+        self._connector_source_manager = None
         # Prebuilt skill sync result; filled by enterprise skill sync, not create_instance.
         self._enabled_skills: list[str] = []
         self._prebuilt_skills: set[str] = set()
@@ -3222,6 +3224,12 @@ class JiuWenSwarmDeepAdapter:
         for adapter in getattr(self, "_session_adapters", {}).values():
             adapter.set_skill_manager(skill_manager)
 
+    def set_connector_source_manager(self, manager) -> None:
+        """Inject shared ConnectorSourceManager from facade (plaza + apply)."""
+        self._connector_source_manager = manager
+        for adapter in getattr(self, "_session_adapters", {}).values():
+            adapter.set_connector_source_manager(manager)
+
     def set_permissions_changed_notifier(
         self,
         notifier: Callable[[], None] | None,
@@ -3466,6 +3474,8 @@ class JiuWenSwarmDeepAdapter:
         )
         if self._skill_manager is not None:
             adapter.set_skill_manager(self._skill_manager)
+        if self._connector_source_manager is not None:
+            adapter.set_connector_source_manager(self._connector_source_manager)
         adapter.set_heartbeat_service(self._heartbeat_service)
         checker = getattr(self, "_model_selection_can_access", None)
         if callable(checker):
@@ -5871,6 +5881,25 @@ class JiuWenSwarmDeepAdapter:
                 egress_guard_failure_reason="egress_guard_unverified",
             )
 
+    def _prepare_session_browser_runtime(self, browser_spec: Any) -> bool:
+        # Validate the original launch config before assigning the conversation's MCP identity.
+        self._prepare_browser_runtime_security(browser_spec)
+        session_id = (getattr(self, "_parent_session_id", "") or "").strip()
+        if not session_id:
+            return True
+        factory_kwargs = getattr(browser_spec, "factory_kwargs", None)
+        settings = factory_kwargs.get("settings") if isinstance(factory_kwargs, dict) else None
+        if settings is None:
+            return True
+        bound = apply_session_browser_settings(settings, session_id)
+        if bound is None:
+            self._browser_runtime_settings = None
+            return False
+        factory_kwargs["settings"] = bound
+        if self._browser_runtime_settings is settings:
+            self._browser_runtime_settings = bound
+        return True
+
     @staticmethod
     def _is_subagent_enabled(subagent_cfg: Any) -> bool:
         """Treat only explicit `enabled: true` as enabled."""
@@ -6138,20 +6167,8 @@ class JiuWenSwarmDeepAdapter:
             )
 
             apply_browser_decision_config(browser_spec, config_base)
-            self._prepare_browser_runtime_security(browser_spec)
-            # Electron 每会话隔离：把本会话 sideview 的 CDP TargetID 注入 browser
-            # subagent 的 MCP env（与 swarm.browser_agent 同一契约；放在安全加固
-            # 之后，注入的 env 落在最终 guarded settings 之上。resolver 不可用时
-            # 返回原 settings，回退 openjiuwen 默认行为）。
-            _electron_session_id = str(getattr(self, "_parent_session_id", "") or "").strip()
-            if (
-                _electron_session_id
-                and (browser_spec.factory_kwargs or {}).get("settings") is not None
-            ):
-                browser_spec.factory_kwargs["settings"] = apply_session_sideview_target(
-                    browser_spec.factory_kwargs["settings"], _electron_session_id
-                )
-            subagents.append(browser_spec)
+            if self._prepare_session_browser_runtime(browser_spec):
+                subagents.append(browser_spec)
         elif (
             isinstance(subagents_cfg, dict)
             and isinstance(browser_agent_cfg, dict)
@@ -6643,9 +6660,11 @@ class JiuWenSwarmDeepAdapter:
         first session-child creation point, it also forwards the current
         request's disk-history boundary into context warmup.
 
-        In enterprise mode, enabled MCP names from the routed Agent policy are
-        unioned with ``needed`` (marketplace / extension-panel selection), not
-        used as a replacement.
+        In enterprise mode, template MCP names from the routed Agent policy are
+        still loaded into the session adapter cache (for register_by_name). When
+        ``chat.send`` omits ``mcp``, those names are unioned with ``needed``
+        (default-on). When ``mcp`` is present (including ``[]``), the explicit
+        list wins so the session ``+`` panel can disable presets.
         """
         if (
             runtime_binding is not None
@@ -6673,20 +6692,33 @@ class JiuWenSwarmDeepAdapter:
             **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
-        # Enterprise: refresh the routed Agent policy cache, then union template
-        # MCPs with the per-message / marketplace selection (chat.send ``mcp`` /
-        # session equipment). Do not replace the picker set — connector market
-        # and the session extension panel must still mount. Never write these
+        # Enterprise: refresh the routed Agent policy cache. Union template MCPs
+        # only when chat.send omitted ``mcp`` (default-on / non-web clients).
+        # An explicit ``mcp`` list (session + panel) is authoritative — including
+        # empty — so users can turn presets off for the session. Never write
         # template entries into shared YAML or marketplace state.
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
         if execution_request is not None and resolve_config_source() == ConfigSource.ENTERPRISE:
             enterprise_names = await child.load_enterprise_mcp_names(execution_request)
-            if enterprise_names is not None:
+            exec_params = (
+                execution_request.params
+                if isinstance(getattr(execution_request, "params", None), dict)
+                else {}
+            )
+            explicit_mcp = "mcp" in exec_params
+            if enterprise_names is not None and not explicit_mcp:
                 needed_set = needed_set | enterprise_names
                 logger.info(
-                    "[EnterpriseMCPReconcile] session=%s template=%s total=%s",
+                    "[EnterpriseMCPReconcile] session=%s template=%s total=%s mode=union",
+                    session_id,
+                    len(enterprise_names),
+                    len(needed_set),
+                )
+            elif enterprise_names is not None:
+                logger.info(
+                    "[EnterpriseMCPReconcile] session=%s template=%s selected=%s mode=explicit",
                     session_id,
                     len(enterprise_names),
                     len(needed_set),
@@ -7369,7 +7401,7 @@ class JiuWenSwarmDeepAdapter:
     def _create_skill_retrieval_tools(self) -> list[Any]:
         """Create the session's capability search tool."""
         if not self._skill_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
+            self._skill_retrieval_config_snapshot()
         ):
             logger.info("[JiuWenSwarmDeepAdapter] SkillRetrievalToolkit skipped: disabled")
             return []
@@ -7469,7 +7501,7 @@ class JiuWenSwarmDeepAdapter:
             disabled_skills=self._live_skill_retrieval_disabled_skills,
             source_by_name=lambda: skill_sources_from_directories(self._skill_scan_dirs()),
             session_scope=self._skill_retrieval_session_scope(),
-            config_base=self._config_base_cache,
+            config_base=self._skill_retrieval_config_snapshot(),
             settings=getattr(self, "_skill_retrieval_settings", None),
             model=getattr(self, "_model", None),
             auto_build_index=True,
@@ -7486,18 +7518,32 @@ class JiuWenSwarmDeepAdapter:
     ) -> bool:
         return is_skill_retrieval_enabled(config_base)
 
+    def _skill_retrieval_config_snapshot(self) -> dict[str, Any] | None:
+        """Return the configuration used by the retrieval tool and prompt."""
+        return self._config_base_cache
+
+    def _freeze_skill_retrieval_session_enabled(
+        self,
+        config_base: dict[str, Any] | None,
+    ) -> bool:
+        """Reuse the saved choice or capture it from the initial configuration."""
+        if self._skill_retrieval_session_enabled is None:
+            profile = self._restored_skill_retrieval_profile
+            self._skill_retrieval_session_enabled = (
+                bool(profile.get("enabled"))
+                if profile is not None
+                else self._resolve_skill_retrieval_session_enabled(config_base)
+            )
+        return self._skill_retrieval_session_enabled
+
     def _skill_retrieval_tools_enabled_for_runtime(
         self,
         config_base: dict[str, Any] | None = None,
     ) -> bool:
         """Return the session profile under the current global kill switch."""
-
-        if self._skill_retrieval_session_enabled is None:
-            self._skill_retrieval_session_enabled = (
-                self._resolve_skill_retrieval_session_enabled(config_base)
-            )
-        return self._skill_retrieval_session_enabled and is_skill_retrieval_enabled(
-            config_base
+        return (
+            self._freeze_skill_retrieval_session_enabled(config_base)
+            and is_skill_retrieval_enabled(config_base)
         )
 
     def _sync_skill_retrieval_tools_for_runtime(
@@ -10135,14 +10181,11 @@ class JiuWenSwarmDeepAdapter:
         sees connected MCP skills immediately.
         """
         try:
+            config_base = self._skill_retrieval_config_snapshot()
             skill_mode = self._resolve_skill_mode(
                 config,
-                self._config_base_cache,
-                retrieval_enabled=(
-                    self._skill_retrieval_tools_enabled_for_runtime(
-                        self._config_base_cache
-                    )
-                ),
+                config_base,
+                retrieval_enabled=self._skill_retrieval_tools_enabled_for_runtime(config_base),
             )
             logger.info("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
             skills_dirs = self._skill_scan_dirs()
@@ -11368,16 +11411,16 @@ class JiuWenSwarmDeepAdapter:
 
     def _build_skill_retrieval_prompt_rail(self) -> SkillRetrievalPromptRail | None:
         """Build Skill directory guidance and per-session reminders."""
-        if not self._skill_retrieval_tools_enabled_for_runtime(
-            self._config_base_cache
-        ):
+        config_base = self._skill_retrieval_config_snapshot()
+        if not self._skill_retrieval_tools_enabled_for_runtime(config_base):
             return None
         try:
             toolkit = self._get_or_create_skill_retrieval_toolkit()
             return SkillRetrievalPromptRail(
                 toolkit=toolkit,
                 session_scope=self._skill_retrieval_session_scope(),
-                config_base=self._config_base_cache,
+                config_base=config_base,
+                owns_toolkit=False,  # The adapter shares it with the registered tool across rail replacements.
             )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] SkillRetrievalPromptRail create failed: %s", exc)
@@ -13317,13 +13360,7 @@ class JiuWenSwarmDeepAdapter:
             prompt_factory=lambda language: build_agent_identity_prompt(
                 language=language, localize_progress=self._is_personal_work_mode()))
         self._session_instance_agent_definition = self._agent_kernel.definition_snapshot()
-        if self._skill_retrieval_session_enabled is None:
-            restored_profile = self._restored_skill_retrieval_profile
-            self._skill_retrieval_session_enabled = (
-                bool(restored_profile.get("enabled"))
-                if restored_profile is not None
-                else self._resolve_skill_retrieval_session_enabled(config_base)
-            )
+        self._freeze_skill_retrieval_session_enabled(config_base)
         self._refresh_multimodal_configs(config_base)
         recipe_config = self._agent_kernel.rail_configuration()
         config = recipe_config if recipe_config is not None else config_base.get("react", {}).copy()
@@ -24814,14 +24851,29 @@ class JiuWenSwarmDeepAdapter:
                 )
         if loaded is not None and self._skill_manager is not None:
             try:
-                await self._skill_manager.apply_skill_source_configs(
-                    getattr(loaded, "extension_config", None)
-                )
+                await self._apply_skill_sources_from_effective(loaded)
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] skill source config rejected: %s",
                     exc,
                 )
+        if loaded is not None:
+            connector_manager = self._connector_source_manager
+            if connector_manager is None:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] connector source manager not "
+                    "injected; skip apply_connector_source_configs"
+                )
+            else:
+                try:
+                    await self._apply_connector_sources_from_effective(
+                        loaded, connector_manager
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(
+                        "[JiuWenSwarmDeepAdapter] connector source config rejected: %s",
+                        exc,
+                    )
         if loaded is None and request is not None and is_enterprise():
             from jiuwenswarm.common.request_identity import web_routing_identity
 
@@ -24836,6 +24888,70 @@ class JiuWenSwarmDeepAdapter:
                 identity.get("user_id"),
             )
         return result
+
+    @staticmethod
+    def _source_entries_from_source_config(
+        source_config: list[dict[str, Any]] | None,
+        kind: str,
+    ) -> list[dict[str, Any]] | None:
+        """Return source entries for ``kind`` from first-class source_config rows.
+
+        ``None`` means that kind is absent (fall back to extension_config).
+        A list (including empty) means apply that kind from the new slot.
+        """
+        if source_config is None:
+            return None
+        wanted = str(kind or "").strip().lower()
+        # G.EXP.04: 多条件过滤不用跨行推导式，改为显式循环。
+        kind_rows: list[dict[str, Any]] = []
+        for row in source_config:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("kind") or "").strip().lower() == wanted:
+                kind_rows.append(row)
+        if not kind_rows:
+            return None
+        entries: list[dict[str, Any]] = []
+        for row in kind_rows:
+            if not bool(row.get("enabled", True)):
+                continue
+            entry = row.get("source_entry")
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    async def _apply_skill_sources_from_effective(self, loaded: Any) -> None:
+        """Prefer source_config(kind=skill); else extension_config.skill_sources."""
+        entries = self._source_entries_from_source_config(
+            getattr(loaded, "source_config", None), "skill"
+        )
+        skill_manager = self._skill_manager
+        if skill_manager is None:
+            return
+        if entries is not None:
+            await skill_manager.apply_skill_source_configs(
+                [{"custom_config": {"skill_sources": entries}}]
+            )
+            return
+        await skill_manager.apply_skill_source_configs(
+            getattr(loaded, "extension_config", None)
+        )
+
+    async def _apply_connector_sources_from_effective(
+        self, loaded: Any, connector_manager: Any
+    ) -> None:
+        """Prefer source_config(kind=connector); else extension connector_sources."""
+        entries = self._source_entries_from_source_config(
+            getattr(loaded, "source_config", None), "connector"
+        )
+        if entries is not None:
+            await connector_manager.apply_connector_source_configs(
+                [{"custom_config": {"connector_sources": entries}}]
+            )
+            return
+        await connector_manager.apply_connector_source_configs(
+            getattr(loaded, "extension_config", None)
+        )
 
 
     async def _sync_enterprise_skill_prebuilt(self) -> None:

@@ -73,7 +73,6 @@ from jiuwenswarm.agents.harness.common.cua_defaults import (
     resolve_cua_factory_options,
 )
 from jiuwenswarm.agents.harness.common.cua_factory import build_cua_agent_config
-from jiuwenswarm.agents.harness.common.electron_sideview import apply_session_sideview_target
 from jiuwenswarm.agents.harness.common.memory.config import get_memory_mode, is_memory_enabled
 from jiuwenswarm.agents.harness.common.memory.external_memory_config import is_builtin_memory_allowed
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
@@ -89,9 +88,6 @@ from jiuwenswarm.agents.harness.common.rails import (
 )
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     apply_permission_trusted_dirs,
-)
-from jiuwenswarm.agents.harness.common.rails.skill_retrieval_prompt_rail import (
-    SkillRetrievalPromptRail,
 )
 from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import (
     SubagentToolActivityRail,
@@ -452,7 +448,7 @@ _TOOL_BUILD_NAMES: dict[str, str] = {
     "web_paid_search": "_build_paid_search_tool",
     "user_todos": "_build_user_todos_tool",
     "skill_toolkit": "_build_skill_toolkit",
-    "skill_retrieval": "_build_skill_retrieval_toolkit",
+    code_agent_spec.CODE_SKILL_RETRIEVAL_TOOLKIT: "_build_skill_retrieval_toolkit",
     "acp_chat": "_build_acp_chat_tool",
     "request_a4p_intent_authorization": "_build_a4p_tools",
 }
@@ -2802,23 +2798,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 )
 
                 apply_browser_decision_config(browser_spec, config_base)
-                self._prepare_browser_runtime_security(browser_spec)
-                # Electron 每会话隔离：把本会话 sideview 的 CDP TargetID 注入
-                # browser subagent 的 MCP env（与 swarm.browser_agent 同一契约；
-                # 放在安全加固之后，注入的 env 落在最终 guarded settings 之上。
-                # resolver 不可用时返回原 settings，回退 openjiuwen 默认行为）。
-                _electron_session_id = str(
-                    getattr(self, "_parent_session_id", "") or ""
-                ).strip()
-                if (
-                    _electron_session_id
-                    and (browser_spec.factory_kwargs or {}).get("settings") is not None
-                ):
-                    browser_spec.factory_kwargs["settings"] = apply_session_sideview_target(
-                        browser_spec.factory_kwargs["settings"], _electron_session_id
-                    )
-                browser_spec.factory_kwargs["auto_create_workspace"] = False
-                subagents.append(browser_spec)
+                if self._prepare_session_browser_runtime(browser_spec):
+                    browser_spec.factory_kwargs["auto_create_workspace"] = False
+                    subagents.append(browser_spec)
 
             # cua_agent (desktop automation via screenshots + real input) — 按配置启用
             cua_agent_cfg = subagents_cfg.get("cua_agent")
@@ -3169,7 +3151,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         return self.build_code_tool_cards(agent_id)
 
     def build_code_tool_cards(self, agent_id: str) -> list[Any]:
-        """Build configured Code tools and model-enabled multimodal capabilities.
+        """Build Code tools, including switch-controlled retrieval and multimodal tools.
 
         ``modes.code.tools`` is an open extension point, so ownership is read
         off each card rather than guessed from the build func: a card that does
@@ -3182,7 +3164,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             agent_id: Owner id this adapter registers its own instances under.
 
         Returns:
-            The cards of successfully registered ordinary and multimodal tools.
+            The cards of successfully registered tools.
         """
         tool_cards = []
 
@@ -3191,7 +3173,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         configured_tools = mode_config.get("tools") or []
 
         for tool_name in configured_tools:
-            if tool_name in MULTIMODAL_TOOL_NAMES:
+            if tool_name in MULTIMODAL_TOOL_NAMES or tool_name == code_agent_spec.CODE_SKILL_RETRIEVAL_TOOLKIT:
                 continue
             result = self._get_tool_build_func(tool_name, agent_id)
             if result is None:
@@ -3211,6 +3193,11 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 "[JiuwenSwarmCodeAdapter] Tool %s registered from config",
                 tool_name,
             )
+
+        with self._code_spec_config_scope(config_base):
+            for tool in self._build_skill_retrieval_toolkit(agent_id) or []:
+                register_tool(tool, agent_id)
+                tool_cards.append(tool.card)
 
         multimodal_tools = self._register_multimodal_tools(agent_id)
         self._set_multimodal_runtime_state(multimodal_tools)
@@ -3325,26 +3312,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             logger.warning("[JiuwenSwarmCodeAdapter] skill_toolkit build failed: %s", exc)
             return None
 
-    def _resolve_skill_retrieval_session_enabled(
-        self,
-        config_base: dict[str, Any] | None = None,
-    ) -> bool:
-        """Respect code-mode configured tools during runtime skill retrieval sync."""
-        config = (
-            config_base
-            if isinstance(config_base, dict)
-            else self._active_code_config()
-        )
-        if not super()._resolve_skill_retrieval_session_enabled(config):
-            return False
-        configured_tools = config.get("modes", {}).get("code", {}).get("tools") or []
-        return "skill_retrieval" in configured_tools
-
-    def _build_skill_retrieval_prompt_rail(
-        self,
-    ) -> SkillRetrievalPromptRail | None:
-        """Build prompt guidance from the active Code Spec snapshot."""
-        return super()._build_skill_retrieval_prompt_rail()
+    def _skill_retrieval_config_snapshot(self) -> dict[str, Any]:
+        if self._code_spec_config_snapshot is not None:
+            return self._code_spec_config_snapshot
+        if self._config_base_cache is not None:
+            return self._config_base_cache
+        return self._active_code_config()
 
     def _build_a4p_tools(self, agent_id: str) -> list[Any]:
         """Build session-bound A4P authorization tools."""
@@ -3356,13 +3329,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     def _build_skill_retrieval_toolkit(self, agent_id: str) -> list[Any] | None:
         """构建 SkillRetrievalToolkit 工具（不注册到 Runner，由 _get_tool_cards 统一注册）."""
-        if not self._skill_retrieval_tools_enabled_for_runtime():
-            logger.info("[JiuwenSwarmCodeAdapter] SkillRetrievalToolkit skipped: disabled")
-            return None
         try:
             tools = self._create_skill_retrieval_tools()
+            if not tools:
+                return None
             self._skill_retrieval_tools = tools
-            self._skill_retrieval_tools_registered = bool(tools)
+            self._skill_retrieval_tools_registered = True
             logger.info(
                 "[JiuwenSwarmCodeAdapter] SkillRetrievalToolkit built: tools=%s",
                 [tool.card.name for tool in tools],

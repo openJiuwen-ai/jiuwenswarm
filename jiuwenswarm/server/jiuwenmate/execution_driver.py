@@ -67,6 +67,11 @@ from jiuwenswarm.server.jiuwenmate.permission_approval_repository import Permiss
 from jiuwenswarm.server.jiuwenmate.presentation_package import install_presentation_handoff
 from jiuwenswarm.server.jiuwenmate.workspace_relative_tools import install_office_relative_write_tools
 
+from jiuwenswarm.server.jiuwenmate.private_reasoning import (
+    PrivateReasoningEvent, install_private_reasoning, prepare_private_reasoning_invocation,
+)
+
+install_private_reasoning()
 install_dropped_stream_retry()
 install_office_relative_write_tools()
 install_presentation_handoff()
@@ -169,7 +174,9 @@ class ExecutionDriver:
         permission_approvals: PermissionApprovalRepository | None = None,
         group_sharing=None,
         swarmchat_service=None,
+        private_reasoning_observer: Callable[[PrivateReasoningEvent], None] | None = None,
     ) -> None:
+        self._private_reasoning_observer = private_reasoning_observer
         self._snapshots = snapshots
         self._swarmchat_service = swarmchat_service
         self._commit_port = commit_port
@@ -220,10 +227,17 @@ class ExecutionDriver:
             spec, context, self._dingtalk_cli_runtime,
             request_input=record.request_input, route_snapshot=record.route_snapshot,
         )
-        return prepare_welink_office_invocation(
+        spec = prepare_welink_office_invocation(
             spec, context, request_input=record.request_input, route_snapshot=record.route_snapshot,
             settings_path=self._windows.db_path,
         )
+        if self._sessions is not None:
+            session = await asyncio.to_thread(self._sessions.get_session, record.namespace_id, record.session_id)
+            if session.conversation.kind == "web_direct":
+                spec = prepare_private_reasoning_invocation(
+                    spec, context, self._sessions, self._private_reasoning_observer,
+                )
+        return spec
 
     async def permission_cleanup_fingerprint(self, record, approval) -> str:
         """Read durable identity; reconstruct legacy records through the same trusted preparation path."""

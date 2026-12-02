@@ -69,6 +69,7 @@ def test_snapshot_credentials_use_existing_resolver(monkeypatch):
 def test_team_members_receive_the_resolved_mcp_source(monkeypatch, tmp_path, enterprise, has_snapshot):
     from jiuwenswarm.agents.swarm import assembly
     from jiuwenswarm.enterprise.config import config_provider
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
     snapshot = {"mcp": {"servers": [entry("policy")]}}
     local_config = {"mcp": {"servers": []}}
@@ -93,12 +94,21 @@ def test_team_members_receive_the_resolved_mcp_source(monkeypatch, tmp_path, ent
     monkeypatch.setattr(assembly, "_with_project_cwd", lambda member, project: member)
     monkeypatch.setattr(assembly, "build_reviewer_deep_agent_spec", lambda mode, member: member)
     spec = SimpleNamespace(team_name="mcp-test", workspace=SimpleNamespace(root_path=str(tmp_path)), agents={"leader": object(), "teammate": object()}, enable_permissions=False, dispatch_mode="autonomous", spawn_mode="inprocess", memory=None)
-    assembly.enrich_team_spec_for_swarm(spec, session_id="test", mode="team", project_dir=str(tmp_path), config_base=snapshot if has_snapshot else None)
+    server_ids = []
+    for tenant_key in ("tenant-a", "tenant-b"):
+        team_spec = copy.deepcopy(spec)
+        with TenantContext.scoped(tenant_key):
+            assembly.enrich_team_spec_for_swarm(
+                team_spec, session_id="test", mode="team", project_dir=str(tmp_path),
+                config_base=snapshot if has_snapshot else None,
+            )
+        server_ids.append(members["leader"].mcps[0].server_id)
+        assert team_spec.build_context.config is expected_config
+        assert team_spec.build_context.config_is_enterprise_snapshot is (enterprise and has_snapshot)
+    assert (server_ids[0] != server_ids[1]) is (enterprise and has_snapshot)
     expected = ["policy"] if enterprise and has_snapshot else ["connected"]
     assert [c.server_name for c in members["leader"].mcps] == expected
     assert [c.server_name for c in members["teammate"].mcps] == expected
-    assert spec.build_context.config is expected_config
-    assert spec.build_context.config_is_enterprise_snapshot is (enterprise and has_snapshot)
 
 
 @pytest.mark.parametrize("has_snapshot", [True, False])

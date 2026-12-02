@@ -1512,7 +1512,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "技能自动检索",
-        "description": "基于已安装技能数量，动态选择智能体的技能发现策略"
+        "description": "基于已安装技能数量，动态选择智能体的技能发现策略。开启后请新建会话。"
       },
       "topic_recommendation_enabled": {
         "title": "话题推荐",
@@ -2661,8 +2661,6 @@
     "editTaskDropAttachments": "编辑将移除该任务携带的 {{count}} 个附件，是否继续？",
     "holdToSpeak": "按住说话",
     "send": "发送 (Enter)",
-    "agentGroupDeletedTitle": "专家团已删除",
-    "agentGroupDeletedDescription": "该会话绑定的专家团已被删除，无法继续对话。历史消息仍可查看。",
     "placeholderAgentGroupDeleted": "专家团已删除，无法继续对话",
     "stop": "停止",
     "taskFullDuplexStart": "开始全双工语音对话",
@@ -4515,8 +4513,8 @@
         "connectionRequired": "连接服务器后可修改技能编排开关"
       },
       "stats": {
-        "skillsSuffix": "技能",
-        "edgesSuffix": "关联"
+        "skillsSuffix": "画布技能",
+        "edgesSuffix": "画布关联"
       },
       "searchPlaceholder": "搜索技能并筛选图谱",
       "minConfidence": "最小关联强度 {{percent}}%",
@@ -5032,6 +5030,7 @@
       "actionError": "操作未完成，请稍后重试。",
       "agentAccessDenied": "不在授权范围内，操作已拒绝。",
       "duplicateName": "专家名称已存在，请更换名称后重试。",
+      "deleteSuccess": "专家「{{name}}」已删除。",
       "agentUnavailable": "该专家已不存在，请刷新列表后重试。",
       "agentDefinitionUnavailable": "该专家定义不完整，暂时无法使用。",
       "skillUnavailable": "所选技能已不可用，请刷新技能列表后重试。",
@@ -6185,6 +6184,18 @@
       "pending": "待安装/连接",
       "available": "已连接"
     },
+    "filters": {
+      "all": "全部",
+      "installed": "已安装",
+      "uninstalled": "未安装",
+      "preset": "预置"
+    },
+    "mineSourceFilter": {
+      "all": "全部",
+      "preset": "预置",
+      "custom": "自定义",
+      "hub": "市场安装"
+    },
     "create": {
       "menuLabel": "创建",
       "manual": "手动创建",
@@ -6373,6 +6384,7 @@
       "type": "类型",
       "typeStdio": "STDIO",
       "typeHttp": "流式HTTP",
+      "typeSse": "SSE",
       "command": "启动命令",
       "args": "参数",
       "pleaseInput": "请输入",
@@ -6381,11 +6393,21 @@
       "value": "值",
       "bearerTokenEnvKey": "Bearer令牌环境变量",
       "headers": "标头",
+      "headersRequest": "请求头",
+      "headersHint": "可选。鉴权示例：键 Authorization，值 Bearer ${MCP_BEARER_TOKEN}。",
       "headersFromEnv": "来自环境变量的标头",
       "envPassthrough": "环境变量传递",
       "envVarName": "环境变量名",
+      "timeoutS": "超时（秒）",
+      "timeoutSHint": "可选",
+      "timeoutInvalid": "超时须为正数",
+      "customConfig": "自定义配置（JSON对象）",
+      "customConfigHint": "可选。填写运行时扩展参数，例如 {\"dynamic_token_url\": \"https://.../token\"}；勿填写上方已有字段。",
+      "customConfigInvalid": "自定义配置须为 JSON 对象。",
+      "customConfigReserved": "自定义配置不能包含基础字段。",
       "addJson": "添加JSON代码",
-      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。"
+      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。",
+      "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。"
     },
     "upload": {
       "hint": "支持 .zip 包，按 manifest.json 中的 package_type 自动识别：Agent 插件（plugin）与 系统插件（extension）。",
@@ -6451,6 +6473,9 @@
       "versionLoadFailed": "版本 v{{version}} 加载失败，已恢复到 v{{previous}}，原因：{{error}}",
       "versionUnavailable": "该版本加载失败，无法切换",
       "busyMessage": "存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。",
+      "hostVersionTooLow": "当前 WorkSwarm 版本过低，无法使用该插件。请升级 WorkSwarm 或安装兼容的插件版本。",
+      "hostVersionTooLowWithVersions": "该插件要求 WorkSwarm {{required}}，当前版本为 {{current}}，无法使用。请升级 WorkSwarm 后再试。",
+      "hostVersionUnknown": "无法获取当前 WorkSwarm 版本，暂时无法校验插件兼容性。",
       "publish": "发布",
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
@@ -7021,6 +7046,7 @@
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
     "installComplete": "适用增强能力已全部安装",
+    "continueInstallCompleteHint": "自动可安装的能力已处理完成；其余能力需要手动配置，或在当前系统不适用。",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
@@ -7442,10 +7468,12 @@
       },
       "approval": {
         "title": "员工请求执行以下工具操作",
+        "waiting": "等待审批",
         "expires": "请在 {{time}} 前确认；超时会自动拒绝。",
         "truncated": "参数内容已截断，批准仍适用于完整的这次调用。",
-        "approveOne": "允许这一次调用",
-        "rejectAll": "拒绝全部调用",
+        "approveOne": "允许本次操作",
+        "rejectAll": "拒绝以上操作",
+        "approveHint": "仅允许选中的操作，其余操作将被拒绝。",
         "status": {
           "approved": "已确认，正在继续",
           "rejected": "已拒绝",

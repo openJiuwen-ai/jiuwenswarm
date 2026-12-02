@@ -59,6 +59,22 @@ class McpManagement:
     def __init__(self, host):
         self.host = host
 
+    def _enterprise_connector_manager(self) -> Any | None:
+        """Enterprise WebSocket list/show need the facade ConnectorSourceManager.
+
+        Personal edition ignores ``manager`` in marketplace list/show, so this
+        stays ``None`` outside enterprise.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return None
+        agent_manager = getattr(self.host, "_agent_manager", None)
+        ensure = getattr(agent_manager, "_ensure_connector_source_manager", None)
+        if not callable(ensure):
+            return None
+        return ensure()
+
     @staticmethod
     def _mask_sensitive_fields(payload: Any) -> Any:
         if isinstance(payload, dict):
@@ -781,6 +797,8 @@ class McpManagement:
                 query=str(params.get("query") or ""),
                 source_id=str(params.get("source_id") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             resp = AgentResponse(
                 request_id=request.request_id,
@@ -824,6 +842,8 @@ class McpManagement:
                 name,
                 source_id=str(params.get("source_id") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             if item is None:
                 raise KeyError(f"mcp '{name}' not found")

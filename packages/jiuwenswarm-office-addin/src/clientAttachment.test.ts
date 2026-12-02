@@ -391,6 +391,30 @@ describe('ClientAttachment', () => {
     }]);
   });
 
+  it('names the picked model on the answers, so a signed-in account\'s model resumes with its credentials', async () => {
+    let model: string | undefined = 'GLM-5.2';
+    attachment = new ClientAttachment({
+      gateway,
+      executor: new ClientToolDispatcher(POWERPOINT, runtime, new HostWriteQueue()),
+      declaration: async () => attachDeclaration(POWERPOINT,
+        { documentId: DOCUMENT, displayName, host: POWERPOINT_1_4, implemented: ALL_TOOLS }),
+      createSession,
+      model: () => model,
+      renewTimer: pageTimer,
+    });
+    await attachment.start(S1);
+    gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1', request_id: 'call_1' }));
+    await settle();
+    model = undefined;
+    gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1', request_id: 'call_2' }));
+    gateway.emit('chat.processing_status', { session_id: 's1', is_processing: false });
+    await settle();
+
+    const [first, second] = gateway.sent('chat.send');
+    expect(first).toMatchObject({ source: 'client_tool_interrupt', model_name: 'GLM-5.2' });
+    expect(second).not.toHaveProperty('model_name');
+  });
+
   it('runs a call that streams and comes back with an attach once; hands on the pending questions', async () => {
     const events: GatewayEvent[] = [];
     attachment.onEvent(event => events.push(event));

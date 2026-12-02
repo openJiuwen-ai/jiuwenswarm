@@ -72,6 +72,8 @@ await build({
       builder.onLoad({ filter: /.*/, namespace: 'action-api' }, ({ path }) => ({
         contents: path === 'extensionsV2Api'
           ? `export const EXTENSION_PACKAGE_BUSY = 'EXTENSION_PACKAGE_BUSY';
+          export const EXTENSION_HOST_VERSION_TOO_LOW = 'EXTENSION_HOST_VERSION_TOO_LOW';
+          export const EXTENSION_HOST_VERSION_MISSING = 'EXTENSION_HOST_VERSION_MISSING';
           export const systemPluginApi = {
             catalog: (...args) => globalThis.systemPluginActionApi.catalog(...args),
             inspectImportPath: (...args) => globalThis.systemPluginActionApi.inspectImportPath(...args),

@@ -46,13 +46,16 @@ function normalizeNumber(value: unknown): number {
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
+  const displayDigits = (value: number, unitIndex: number): number =>
+    value >= 10 || unitIndex === 0 ? 0 : 1;
   let value = bytes;
   let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unitIndex < units.length - 1 && Number(value.toFixed(displayDigits(value, unitIndex))) >= 1024) {
     value /= 1024;
     unitIndex += 1;
   }
-  return `${value.toFixed(value >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+  return `${value.toFixed(displayDigits(value, unitIndex))} ${units[unitIndex]}`;
 }
 
 function formatPublishedAt(value: string, locale: string): string {

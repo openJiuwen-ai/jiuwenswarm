@@ -556,6 +556,42 @@ def test_catalog_tool_exposes_prompt_then_reads_leaf_on_demand():
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_first_turn_catalog_arguments_load_budget_skills(language):
+    from types import SimpleNamespace
+
+    from openjiuwen.core.sys_operation import OperationMode, SysOperation, SysOperationCard
+    from openjiuwen.harness.rails import SkillUseRail
+    from openjiuwen.harness.tools import SkillTool
+
+    operation = SysOperation(SysOperationCard(id="catalog-routing-test", mode=OperationMode.LOCAL))
+    rail = SkillUseRail(
+        skills_dir=str(_resource_path(utils.get_builtin_skills_dir())),
+        skill_mode="all",
+        enabled_skills=[BUILTIN_CATALOG_NAME],
+    )
+    rail.set_sys_operation(operation)
+    rail.system_prompt_builder = SimpleNamespace(language=language)
+    await rail.reload_skills()
+    prompt = rail._build_skills_section().content[language]
+    example = re.search(r'\{[^{}\n]*"skill_name"[^{}\n]*\}', prompt)
+    assert example, "The initial catalog description must show runnable skill_tool arguments"
+    args = json.loads(example[0])
+    template = "references/capabilities/<name>/SKILL.md"
+    assert template in prompt
+    assert args == {"skill_name": BUILTIN_CATALOG_NAME, "relative_file_path": template.replace("<name>", "xlsx")}
+
+    tool = SkillTool(operation, rail.get_skills_for_session)
+    for name, inputs in (
+        ("xlsx", args),
+        ("docx-pro", {**args, "relative_file_path": template.replace("<name>", "docx-pro")}),
+    ):
+        result = await tool.invoke(inputs)
+        assert result.success, result.error
+        assert f"\nname: {name}\n" in result.data["skill_content"]
+
+
 def _catalog_upgrade(tmp_path, monkeypatch):
     builtin, skills = _workspace(tmp_path)
     catalog = skills / BUILTIN_CATALOG_NAME

@@ -359,7 +359,7 @@ async def test_attached_service_drains_dispatch_before_runtime_shutdown(monkeypa
         async def shutdown(self):
             events.append("runtime-shutdown")
 
-    async def load(_host, _port, _signals, dispatcher, loaded):
+    async def load(_host, _port, _signals, dispatcher, loaded, trace_state=None):
         runtime = Runtime()
         loaded["runtime"] = runtime
         await dispatcher.bind_runtime(runtime)

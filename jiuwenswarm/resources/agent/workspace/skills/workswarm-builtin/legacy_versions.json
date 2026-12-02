@@ -16,6 +16,14 @@
       {
         "digest": "e32a45f2d17854ed0dd8d90774c1bfd99a35d72167eb31a4c0c497076af07fa9",
         "revision": "4b1b4fcff703578308871a5828d338b90797c05d"
+      },
+      {
+        "digest": "193f991cf5a9ef696d29c8c1ce0a68ec24144522e8cc9669845d809231f72ee4",
+        "revision": "f6fbbf8ed5075218798f3c27ade15c10435a24ae"
+      },
+      {
+        "digest": "4b0276a37db211c6e7f75cc0307effefb4f49840eb9bd67b3839be4ab1958e76",
+        "revision": "0693c1bd93b64a86f58dcbcf1889eecfad3929f3"
       }
     ],
     "skill_display.md": [

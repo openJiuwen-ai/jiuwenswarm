@@ -1381,19 +1381,34 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """The login a task pane's /ws handshake borrows from the desktop window; empty for any other handshake.
 
         The gateway reads the login from the handshake. Signing in gives it to the desktop window, but a task pane
-        runs in the Office app's own browser and never has it, so its conversations would lack the signed-in
-        account's models. The desktop window's handshakes record their login here, and those of the panes this
-        server serves over HTTPS borrow it. A pane connected before the sign-in keeps no login until it reconnects.
+        runs in the Office or WPS app's own browser and never has it, so its conversations would lack the signed-in
+        account's models. The desktop window's handshakes record their login here, and those of the panes borrow
+        it. A pane connected before the sign-in keeps no login until it reconnects.
         """
-        pane_origin = getattr(self.server, "pane_origin", None)
+        listener_origin = getattr(self.server, "pane_origin", None)
         own_login = self._handshake_login()
-        if pane_origin is None:
-            if self.headers.get("Origin") and self._is_this_machines_page():
-                type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
+        origin = self.headers.get("Origin")
+        if listener_origin is None and origin and self._is_this_machines_page():
+            type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
             return ""
-        if own_login or self.headers.get("Origin") != pane_origin:
+        if own_login or not origin or origin != (listener_origin or self._wps_pane_origin()):
             return ""
         return type(self).desktop_login_session
+
+    def _wps_pane_origin(self) -> str | None:
+        """The origin of a WPS task pane: this desktop server's own, over a loopback name.
+
+        WPS loads its panes from this server over HTTP, outside the desktop window, so they hold no desktop cookie.
+        No other page of this origin runs there: a document this server serves inline is sandboxed to an opaque
+        origin, and the Host check keeps out a site that points its own name at 127.0.0.1.
+        """
+        if not self.desktop_token:
+            return None
+        host = self.headers.get("Host", "")
+        hostname = urlparse(f"//{host}").hostname or ""
+        if not (_is_loopback_address(self.client_address[0]) and _is_loopback_name(hostname)):
+            return None
+        return f"http://{host}"
 
     def _handshake_login(self) -> str:
         """The login session a /ws handshake carries, read in the gateway's order: header, cookie, query."""

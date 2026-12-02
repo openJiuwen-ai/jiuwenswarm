@@ -594,6 +594,7 @@ def enrich_team_spec_for_swarm(
     from jiuwenswarm.enterprise.config.config_provider import (
         ConfigSource, resolve_config_source,
     )
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
     use_config_snapshot = (
         config_base is not None
@@ -700,6 +701,8 @@ def enrich_team_spec_for_swarm(
     mcp_configs = build_enabled_mcp_server_configs(
         config,
         server_id_scope=f"team:{spec.team_name}",
+        team_session_id=session_id,
+        tenant_key=TenantContext.current_tenant_key() if use_config_snapshot else None,
         resolve_credentials=True,
         use_config_snapshot=use_config_snapshot,
     )

@@ -504,6 +504,28 @@ export function aggregateCapabilityVisualState(
   return 'notInstalled';
 }
 
+export function shouldShowContinueInstallCompletionHint(
+  cards: readonly {
+    visualState: VisualState;
+    members: readonly { visualState: VisualState }[];
+  }[],
+): boolean {
+  if (cards.length === 0) return false;
+  const isTerminalState = (state: VisualState): boolean =>
+    state === 'available'
+    || state === 'needsAction'
+    || state === 'unsupported';
+  return cards.every(
+    (card) =>
+      isTerminalState(card.visualState)
+      || (
+        card.visualState === 'partial'
+        && card.members.length > 0
+        && card.members.every((member) => isTerminalState(member.visualState))
+      ),
+  );
+}
+
 export function stabilizeRemainingSeconds(
   job: ReaSetupJob | null,
   candidateSeconds: number | null,

@@ -170,15 +170,19 @@ export class SessionFacade {
           current: item.is_current === true }] as const] : [])));
   }
 
-  /** Answer the question a paused turn asks (``chat.ask_user_question``); the turn goes on. */
+  /**
+   * Answer the question a paused turn asks (``chat.ask_user_question``); the turn goes on, on ``modelName`` when
+   * given, as a signed-in account's model gets its credentials only on a request that names it.
+   */
   async answer(sessionId: SessionId, { requestId, interruptId, source }: {
     requestId: string; interruptId: string; source: string;
-  }, answers: JsonObject[]): Promise<void> {
+  }, answers: JsonObject[], modelName?: string): Promise<void> {
     await this.gateway.request('chat.send', {
       session_id: sessionId,
       query: '',
       mode: 'agent.work.normal',
       work_mode: 'work',
+      ...(modelName ? { model_name: modelName } : {}),
       request_id: requestId,
       answers,
       source,

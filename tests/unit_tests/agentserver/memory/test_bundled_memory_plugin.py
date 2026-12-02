@@ -36,7 +36,10 @@ from jiuwenswarm.server.runtime import extension_package_manager as packages
 from jiuwenswarm.server.runtime import managed_memory_http as managed
 from jiuwenswarm.server.runtime.agent_adapter import interface_code, interface_deep
 from jiuwenswarm.server.runtime.memory_portal import get_memory_portal_service
-from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
+from jiuwenswarm.server.runtime.session.session_metadata import (
+    get_session_equipment,
+    save_session_equipment,
+)
 
 
 def test_optional_plugin_package_config_requires_mapping(tmp_path):
@@ -47,6 +50,31 @@ def test_optional_plugin_package_config_requires_mapping(tmp_path):
     path.write_text("- invalid\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Plugin configuration must be a mapping"):
         packages.read_plugin_package_config(tmp_path)
+
+
+def test_saved_memory_selection_is_dropped_after_uninstall():
+    session_id = "saved-memory-uninstalled"
+    params = {"mode": "agent.work.normal"}
+    plugin.ensure_memory_plugin_installed()
+    save_session_equipment(session_id, plugin_names=[plugin.MEMORY_PLUGIN_ID])
+    assert plugin.default_memory_plugins(session_id, params, []) == [plugin.MEMORY_PLUGIN_ID]
+
+    packages.uninstall_plugin_package({"id": plugin.MEMORY_PLUGIN_ID})
+
+    assert plugin.default_memory_plugins(session_id, params, []) == []
+    # The session snapshot is left untouched; only the default selection filters it.
+    assert get_session_equipment(session_id)["plugin_names"] == [plugin.MEMORY_PLUGIN_ID]
+
+
+def test_saved_memory_uninstall_keeps_other_plugins():
+    session_id = "saved-memory-with-other-plugin"
+    plugin.ensure_memory_plugin_installed()
+    save_session_equipment(session_id, plugin_names=[plugin.MEMORY_PLUGIN_ID, "other-plugin"])
+    packages.uninstall_plugin_package({"id": plugin.MEMORY_PLUGIN_ID})
+
+    assert plugin.default_memory_plugins(
+        session_id, {"mode": "agent.work.normal"}, [],
+    ) == ["other-plugin"]
 
 
 @pytest.fixture
