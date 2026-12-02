@@ -13,6 +13,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
 import { createRealtimeDuplexSession, RealtimeDuplexSession } from './qwenOmniSession';
+import { RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { captureVideoFrame, FrameEncoder } from './frameEncoding';
 import { setDuplexVoicePhase } from '../duplexAudioMeter';
@@ -380,6 +381,14 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     if (updateState) setScreens([]);
   }, []);
 
+  const rejectImageSharing = (reason: string) => {
+    // Stop capture only. Keep the microphone, task subscriptions and live conversation intact.
+    pendingScreenAutostartRef.current = false;
+    releaseScreens();
+    releaseSource();
+    setSource(null);
+    toast.open({ content: t('videoLive.screenCapture.modelUnsupported', { reason }), variant: 'warning' });
+  };
 
   const resetSource = () => {
     stopModelTransport();
@@ -477,6 +486,10 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
   const screenFallbackNoticeRef = useRef(SCREEN_SHARE_UNSUPPORTED_NOTICE);
   const startScreen = async (allowUnsupported = false): Promise<boolean | 'unsupported'> => {
     screenFallbackNoticeRef.current = SCREEN_SHARE_UNSUPPORTED_NOTICE;
+    if (duplexRef.current?.supportsImageInput === false) {
+      rejectImageSharing(t('videoLive.screenCapture.imagePreviouslyRejected'));
+      return false;
+    }
     if (screens.length >= MAX_SCREENS) {
       setError(`最多同时读取 ${MAX_SCREENS} 个屏幕。`);
       return false;
@@ -613,13 +626,15 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           model: config.model,
           provider: config.provider || 'realtime',
         });
-        if (config.provider !== 'qwen_omni') {
+        if (config.provider !== 'qwen_omni' && config.provider !== 'doubao') {
           throw new Error(t('videoLive.qwenOnly'));
         }
-        const videoFrames = new RealtimeVideoFrameScheduler(1_000);
+        const videoFrames = new RealtimeVideoFrameScheduler(RealtimeProtocol.frameIntervalMs(config.provider));
         startupStage = 'realtime_session_create';
         const session = createRealtimeDuplexSession(
           {
+            provider: config.provider,
+            model: config.model,
             url: config.url || '',
             voice: config.voice,
             tools: config.tools,
@@ -685,6 +700,9 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               }
             },
             onError: setError,
+            onImageInputUnsupported: (reason) => {
+              if (mediaGeneration === mediaGenerationRef.current) rejectImageSharing(reason);
+            },
             onIdleTimeout: () => {
               if (duplexRef.current !== session) return;
               // Keep the conversation, shared video and controller alive while

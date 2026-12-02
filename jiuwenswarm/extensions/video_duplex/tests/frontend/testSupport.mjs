@@ -1,4 +1,5 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,8 +12,27 @@ const webFrontend = new URL('../../../../channels/web/frontend/', import.meta.ur
 
 export const webSource = path => new URL(`src/${path}`, webFrontend);
 
+/** Apply the same installed-adapter discovery as Vite to Node regression bundles. */
+export function providerDiscoveryPlugin(omitProviders = []) {
+  return { name: 'realtime-provider-discovery', setup(builder) {
+    builder.onLoad({ filter: /[\\/]realtimeProtocol\.ts$/ }, async ({ path }) => {
+      let source = await readFile(path, 'utf8');
+      if (source.includes('import.meta.glob<ProviderModule>')) {
+        const providers = ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts']
+          .filter(name => existsSync(resolve(dirname(path), name)) && !omitProviders.includes(name));
+        const imports = providers.map((name, index) => `import * as adapter${index} from ${JSON.stringify(name)};`);
+        source = imports.join('\n') + '\n' + source.replace(
+          /import\.meta\.glob<ProviderModule>\([\s\S]*?\);/,
+          `{${providers.map((name, index) => `${JSON.stringify(name)}: adapter${index}`).join(',')}};`,
+        );
+      }
+      return { contents: source, loader: 'ts' };
+    });
+  } };
+}
+
 /** Compile actual sources together so consumers share their stores and module identity. */
-export async function loadModules(paths, { plugins = [], alias = { react: require.resolve('react') } } = {}) {
+export async function loadModules(paths, { plugins = [], alias = { react: require.resolve('react') }, omitProviders = [] } = {}) {
   const contents = paths.map(path => `export * from ${JSON.stringify(fileURLToPath(
     path instanceof URL ? path : new URL(path, frontend),
   ))};`).join('\n');
@@ -20,12 +40,13 @@ export async function loadModules(paths, { plugins = [], alias = { react: requir
     stdin: { contents, resolveDir: fileURLToPath(webFrontend) },
     bundle: true, platform: 'node', format: 'esm', write: false,
     define: { 'import.meta.env.DEV': 'false' }, alias,
-    plugins: [...plugins, { name: 'source-module-urls', setup(builder) {
+    plugins: [providerDiscoveryPlugin(omitProviders), ...plugins, { name: 'source-module-urls', setup(builder) {
       builder.onLoad({ filter: /\.tsx?$/ }, async ({ path }) => {
-        const source = await readFile(path, 'utf8');
-        if (!source.includes('import.meta.url')) return;
-        return { contents: source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(path).href)),
-          loader: path.endsWith('.tsx') ? 'tsx' : 'ts' };
+        let source = await readFile(path, 'utf8');
+        if (source.includes('import.meta.url')) {
+          source = source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(path).href));
+        }
+        return { contents: source, loader: path.endsWith('.tsx') ? 'tsx' : 'ts' };
       });
     } }],
   });

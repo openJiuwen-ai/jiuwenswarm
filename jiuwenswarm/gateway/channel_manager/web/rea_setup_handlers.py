@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 import time
 import uuid
@@ -24,6 +25,8 @@ from jiuwenswarm.common.rea_setup import (
     install_enhanced_components,
     install_rea_base,
     mark_rea_mcp_state,
+    open_rea_component,
+    persist_detected_component_env,
     rea_mcp_record,
     scan_rea_setup,
 )
@@ -444,6 +447,7 @@ async def _verify_rea_mcp(
     *,
     services: Any = None,
     channel: Any = None,
+    probe_hopper: bool = False,
 ) -> dict[str, Any]:
     """Verify the REA MCP used by Workswarm, not a Gateway-only clone."""
 
@@ -489,8 +493,12 @@ async def _verify_rea_mcp(
         try:
             return (
                 await asyncio.wait_for(
-                    asyncio.to_thread(probe_rea_mcp_inventory, record),
-                    timeout=150,
+                    asyncio.to_thread(
+                        probe_rea_mcp_inventory,
+                        record,
+                        probe_hopper=probe_hopper,
+                    ),
+                    timeout=370,
                 ),
                 None,
             )
@@ -529,6 +537,8 @@ async def _verify_rea_mcp(
             "agent_live_error": live_error,
             "configured_verified": configured_inventory is not None,
             "configured_error": configured_error,
+            "hopper_ready": inventory.get("hopper_ready"),
+            "hopper_probe_error": inventory.get("hopper_probe_error"),
             "error": None,
         }
     except Exception as exc:  # noqa: BLE001
@@ -541,6 +551,7 @@ async def _reload_and_verify_rea_mcp(
     *,
     services: Any = None,
     channel: Any = None,
+    probe_hopper: bool = False,
 ) -> dict[str, Any]:
     """Reload the registered REA MCP once, then validate its live tools."""
 
@@ -548,7 +559,7 @@ async def _reload_and_verify_rea_mcp(
     if not record:
         return {"ok": False, "tool_count": 0, "error": "REA MCP record is missing"}
     if services is None or channel is None:
-        return await _verify_rea_mcp(workspace)
+        return await _verify_rea_mcp(workspace, probe_hopper=probe_hopper)
     ok, payload = await _request_agent_mcp(
         services,
         channel,
@@ -585,6 +596,7 @@ async def _reload_and_verify_rea_mcp(
         workspace,
         services=services,
         channel=channel,
+        probe_hopper=probe_hopper,
     )
 
 
@@ -598,6 +610,8 @@ async def _attach_capability_cards(
         scan["rea_inventory_diagnostics"] = {
             "error": verification.get("error") or "REA inventory is unavailable",
             "inventory_contract_ok": False,
+            "hopper_ready": verification.get("hopper_ready"),
+            "hopper_probe_error": verification.get("hopper_probe_error"),
         }
         return scan
     cards, diagnostics = build_capability_cards(
@@ -606,6 +620,8 @@ async def _attach_capability_cards(
         inventory["tools"],
     )
     scan["capability_cards"] = cards
+    diagnostics["hopper_ready"] = verification.get("hopper_ready")
+    diagnostics["hopper_probe_error"] = verification.get("hopper_probe_error")
     scan["rea_inventory_diagnostics"] = diagnostics
     return scan
 
@@ -681,9 +697,12 @@ async def _run_base_job(
             "重新加载 Workswarm 的 REA MCP 并校验实际工具与 binary_session",
             {"phase": "starting_mcp"},
         )
+        if sys.platform == "darwin":
+            await asyncio.to_thread(persist_detected_component_env, "hopper")
         verification = await _reload_and_verify_rea_mcp(
             services=services,
             channel=channel,
+            probe_hopper=True,
         )
         if cancel_event.is_set():
             raise InstallCancelled("安装已取消")
@@ -762,6 +781,7 @@ async def _run_enhanced_job(
     channel: Any = None,
 ) -> None:
     cancel_event = _JOB_CANCEL_EVENTS[job_id]
+    verification: dict[str, Any] | None = None
     try:
         _update_job(
             job_id,
@@ -813,6 +833,7 @@ async def _run_enhanced_job(
         verification = await _reload_and_verify_rea_mcp(
             services=services,
             channel=channel,
+            probe_hopper=True,
         )
         if cancel_event.is_set():
             raise InstallCancelled("安装已取消")
@@ -870,6 +891,19 @@ async def _run_enhanced_job(
         )
     except InstallCancelled:
         _finish_steps(job_id, ok=False)
+        verification_error: str | None = None
+        refreshed: dict[str, Any] | None = None
+        try:
+            if verification is None or verification.get("ok") is not True:
+                verification = await _reload_and_verify_rea_mcp(
+                    services=services,
+                    channel=channel,
+                    probe_hopper=False,
+                )
+            scan = await asyncio.to_thread(scan_rea_setup)
+            refreshed = await _attach_capability_cards(scan, verification)
+        except Exception as exc:  # noqa: BLE001
+            verification_error = str(exc)
         _update_job(
             job_id,
             status="cancelled",
@@ -877,7 +911,18 @@ async def _run_enhanced_job(
             percent=100,
             message="增强能力安装已取消",
             error=None,
-            result={"kind": "enhanced", "outcome": "cancelled", "cancelled": True},
+            result={
+                "kind": "enhanced",
+                "outcome": "cancelled",
+                "cancelled": True,
+                "scan": refreshed,
+                "capability_cards": (refreshed or {}).get("capability_cards", []),
+                "rea_inventory_diagnostics": (refreshed or {}).get(
+                    "rea_inventory_diagnostics",
+                    {},
+                ),
+                "verification_error": verification_error,
+            },
         )
     except Exception as exc:  # noqa: BLE001
         _finish_steps(job_id, ok=False)
@@ -902,6 +947,12 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
             if scope not in {"all", "base", "enhanced"}:
                 scope = "all"
             include_enhanced = scope != "base"
+            probe_hopper = (params or {}).get("probe_hopper") is True
+            if probe_hopper:
+                await asyncio.to_thread(
+                    persist_detected_component_env,
+                    "hopper",
+                )
             payload, verification = await asyncio.gather(
                 asyncio.to_thread(
                     scan_rea_setup,
@@ -910,6 +961,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                 _verify_rea_mcp(
                     services=services,
                     channel=channel,
+                    probe_hopper=probe_hopper,
                 ),
             )
             if payload.get("ready"):
@@ -926,6 +978,8 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                         "mcp_tool_count": verification["tool_count"],
                         "mcp_verified": verification["ok"],
                         "error": verification.get("error"),
+                        "hopper_ready": verification.get("hopper_ready"),
+                        "hopper_probe_error": verification.get("hopper_probe_error"),
                     }
             else:
                 payload["capability_cards"] = []
@@ -1045,6 +1099,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
             verification = await _reload_and_verify_rea_mcp(
                 services=services,
                 channel=channel,
+                probe_hopper=True,
             )
             scan = await asyncio.to_thread(scan_rea_setup)
             scan = await _attach_capability_cards(scan, verification)
@@ -1066,6 +1121,30 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                 ok=False,
                 error=str(exc),
                 code="REA_COMPONENT_CONFIGURE_FAILED",
+            )
+
+    async def _rea_component_open(ws, req_id, params, session_id, user_id=None):
+        del session_id, user_id
+        component_id = str((params or {}).get("id") or "").strip()
+        if not component_id:
+            await channel.send_response(
+                ws,
+                req_id,
+                ok=False,
+                error="id is required",
+                code="BAD_REQUEST",
+            )
+            return
+        try:
+            result = await asyncio.to_thread(open_rea_component, component_id)
+            await channel.send_response(ws, req_id, ok=True, payload=result)
+        except Exception as exc:  # noqa: BLE001
+            await channel.send_response(
+                ws,
+                req_id,
+                ok=False,
+                error=str(exc),
+                code="REA_COMPONENT_OPEN_FAILED",
             )
 
     async def _rea_setup_cancel(ws, req_id, params, session_id, user_id=None):
@@ -1099,6 +1178,7 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
     channel.register_method("rea.setup.progress", _rea_setup_progress)
     channel.register_method("rea.setup.cancel", _rea_setup_cancel)
     channel.register_method("rea.component.configure", _rea_component_configure)
+    channel.register_method("rea.component.open", _rea_component_open)
 
 
 __all__ = ["register_rea_setup_handlers"]
