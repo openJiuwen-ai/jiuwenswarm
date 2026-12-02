@@ -1044,10 +1044,10 @@ class RuntimePromptRail(DeepAgentRail):
             priority=95,
         )
         from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
-            current_multimodal_image_files,
+            multimodal_image_files_for_context,
         )
 
-        if current_multimodal_image_files():
+        if multimodal_image_files_for_context(ctx):
             await self._clear_prompt_attachment(ctx, section="runtime.current_media")
         else:
             media_content = (
