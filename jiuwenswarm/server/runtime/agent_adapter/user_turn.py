@@ -155,6 +155,7 @@ class UserTurn:
     channel: str
     language: str
     files: dict[str, Any]
+    system_language: str | None = None
     trusted_dirs: list[str] | None = None
     skills: list[str] | None = None
     metadata: dict[str, Any] | None = None
@@ -337,8 +338,13 @@ class UserTurn:
         the configured UI language — they have no user utterance to match.
         """
         if self._keeps_configured_response_language(prompt_channel):
-            return self.language
+            # 系统类回合没有用户原文，跟随配置偏好（而非回合检测值）。
+            return self.system_language or self.language
         return "match"
+
+    def with_language(self, language: str) -> "UserTurn":
+        """Return a copy with the lead-in language replaced."""
+        return replace(self, language=language)
 
     def _prompt_channel(self) -> str:
         """Return the model-visible channel for this turn."""

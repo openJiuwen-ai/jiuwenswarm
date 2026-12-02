@@ -1,13 +1,5 @@
 import type { FileDownloadItem } from '../../../../channels/web/frontend/src/types';
 
-export interface ChatContextItem {
-  id: number;
-  role: 'user' | 'assistant' | 'tool';
-  text: string;
-  presentation?: 'tool_result';
-  responseId?: string;
-}
-
 export interface RealtimeBrief {
   status: 'completed' | 'failed';
   result_kind: 'code' | 'research' | 'calculation' | 'action' | 'file' | 'generic';
@@ -79,14 +71,6 @@ export interface SearchProgressEntry {
   subagent_event?: Record<string, unknown>;
 }
 
-export interface SearchProgressJob {
-  id: string;
-  query: string;
-  status: NonNullable<SearchJobPayload['status']>;
-  latencyMs?: number;
-  progress: SearchProgressEntry[];
-}
-
 export interface SearchJobState {
   id: string;
   searchSessionId: string;
@@ -114,22 +98,10 @@ export interface AgentAction {
 
 export interface VideoSessionConfig {
   context_restore?: { token: string; instructions: string };
-  provider?: 'joyai' | 'qwen_omni' | 'doubao';
+  provider?: 'qwen_omni' | 'doubao';
   url?: string;
   model: string;
   voice?: string;
   tools?: Array<Record<string, unknown>>;
   reply_language?: 'match' | 'zh-CN' | 'en';
-}
-
-export interface JoyAIFrameResult extends AgentAction {
-  response?: string;
-}
-
-export interface TtsStreamPayload {
-  stream_id?: string;
-  audio_base64?: string;
-  sample_rate?: number;
-  error?: string;
-  first_chunk_ms?: number;
 }

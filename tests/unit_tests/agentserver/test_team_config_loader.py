@@ -1934,18 +1934,16 @@ def test_team_runtime_language_falls_back_to_yaml_zh_without_memo(
     assert spec["language"] == "cn"
 
 
-def test_team_runtime_language_follows_ui_language_via_framework_params(
+def test_team_runtime_language_follows_turn_language(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reproduce chat.send ui_language=en while AS yaml preferred_language is zh."""
+    """Turn language (not ui_language) drives the team harness spec language."""
     from jiuwenswarm.enterprise.config import preferred_language as pref
 
     _set_gateway_db(monkeypatch, db_type="mariadb")
     monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
     config = _config_with_team({"leader": {}, "teammate": {}})
     config["preferred_language"] = "zh"
-    effective = pref.framework_language_from_params({"ui_language": "en"}, "zh")
-    assert effective == "en"
-    with pref.bind_preferred_language_memo(user_id="alice", language=effective):
+    with pref.bind_preferred_language_memo(user_id="alice", language="en"):
         spec = load_team_spec_dict(config_base=config)
     assert spec["language"] == "en"

@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolMessage, UserMessage
+from openjiuwen.core.foundation.tool import ToolInfo
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     JiuSwarmStreamEventRail,
@@ -107,6 +108,33 @@ def _ctx(messages):
         session=None,
         extra={},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repairing_context", [False, True])
+async def test_only_shell_and_delegation_tools_get_call_goal(repairing_context):
+    delegation_tools = {"bash", "task_tool", "subagent_spawn", "subagent_send_input"}
+    other_tools = {
+        "read_file", "todo_create", "tool_search", "tool_call", "ask_user", "send_file_to_user",
+        "subagent_wait", "subagent_list", "subagent_close", "subagent_resume", "skill_index",
+    }
+    schema = {
+        "type": "object",
+        "properties": {"display_name": {"type": "string"}},
+        "required": ["display_name"],
+    }
+    tools = [ToolInfo(name=name, parameters=schema) for name in sorted(delegation_tools | other_tools)]
+    ctx = _ctx([])
+    ctx.inputs.tools = tools
+
+    if repairing_context:
+        await _rail()._fix_incomplete_tool_context(ctx)
+    else:
+        JiuSwarmStreamEventRail._inject_tool_call_goal_schema(ctx)
+
+    assert {t.name for t in ctx.inputs.tools if "call_goal" in t.parameters["properties"]} == delegation_tools
+    assert all(t.parameters["required"] == ["display_name"] for t in ctx.inputs.tools)
+    assert all("call_goal" not in t.parameters["properties"] for t in tools)
 
 
 async def _run_repair(rail, envelope_message):

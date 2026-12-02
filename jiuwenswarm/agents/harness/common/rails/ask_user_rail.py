@@ -74,76 +74,77 @@ def _is_saved_pending_tool_call(
 # Extended input schema
 # ---------------------------------------------------------------------------
 
-_OPTION_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "label": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Display text for this option (1-5 words).",
+
+def _build_questions_item_schema(language: str) -> dict[str, Any]:
+    english = language == "en"
+    option_item = {
+        "type": "object",
+        "properties": {
+            "label": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Display text for this option (1-5 words)." if english else "选项名称，简短易懂。",
+            },
+            "description": {
+                "type": "string",
+                "description": "Explanation of what this option means." if english else "说明选项的含义。",
+            },
+            "preview": {
+                "type": "string",
+                "description": (
+                    "Optional markdown/fenced artifact comparison; shown for single-select, ignored for "
+                    "multi-select."
+                    if english else "可用 Markdown 或代码块对比产物，只在单选时展示。"
+                ),
+            },
         },
-        "description": {
-            "type": "string",
-            "description": "Explanation of what this option means.",
+        "required": ["label"],
+    }
+    return {
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The question to present to the user." if english else "向用户展示的问题。",
+            },
+            "header": {
+                "type": "string",
+                "description": "A short label displayed as a chip/tag." if english else "显示在界面上的简短标签。",
+            },
+            "options": {
+                "description": "Available choices for this question (2-4 items)." if english else "本题可选答案（2–4 项）。",
+                # Moonshot/Kimi 的 flavored JSON Schema 校验器要求：parent schema 里
+                # 不得同时存在 type 与 anyOf，type 必须写进 anyOf 的每个分支
+                # （报错 "type should be defined in anyOf items instead of the parent
+                # schema"）。语义不变：数组元素由 items 约束（object + required label），
+                # 数量由 anyOf 约束（0 个，或 2-4 个）。Google Gemini 还要求
+                # 每个 array 分支自己声明 items，不能只在 anyOf 的父级声明。
+                "anyOf": [
+                    {
+                        "type": "array",
+                        "items": option_item,
+                        "maxItems": 0,
+                    },
+                    {
+                        "type": "array",
+                        "items": option_item,
+                        "minItems": 2,
+                        "maxItems": 4,
+                    },
+                ],
+            },
+            "multi_select": {
+                "type": "boolean",
+                "default": False,
+                "description": "Allow multiple selections instead of just one." if english else "允许选择多个答案。",
+            },
         },
-        "preview": {
-            "type": "string",
-            "description": (
-                "Optional preview content rendered beside this option when "
-                "comparing concrete artifacts the user should visually compare "
-                "(e.g. ASCII mockups, code snippets). Markdown is supported; "
-                "use fenced code blocks for monospace mockups so alignment is "
-                "preserved. Only rendered for single-select questions; ignored "
-                "for multi-select."
-            ),
-        },
-    },
-    "required": ["label"],
-}
+        "required": ["question"],
+    }
 
 
-_QUESTIONS_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "question": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The question to present to the user.",
-        },
-        "header": {
-            "type": "string",
-            "description": "A short label displayed as a chip/tag.",
-        },
-        "options": {
-            "description": "Available choices for this question (2-4 items).",
-            # Moonshot/Kimi 的 flavored JSON Schema 校验器要求：parent schema 里
-            # 不得同时存在 type 与 anyOf，type 必须写进 anyOf 的每个分支
-            # （报错 "type should be defined in anyOf items instead of the parent
-            # schema"）。语义不变：数组元素由 items 约束（object + required label），
-            # 数量由 anyOf 约束（0 个，或 2-4 个）。Google Gemini 还要求
-            # 每个 array 分支自己声明 items，不能只在 anyOf 的父级声明。
-            "anyOf": [
-                {
-                    "type": "array",
-                    "items": _OPTION_ITEM_SCHEMA,
-                    "maxItems": 0,
-                },
-                {
-                    "type": "array",
-                    "items": _OPTION_ITEM_SCHEMA,
-                    "minItems": 2,
-                    "maxItems": 4,
-                },
-            ],
-        },
-        "multi_select": {
-            "type": "boolean",
-            "default": False,
-            "description": "Allow multiple selections instead of just one.",
-        },
-    },
-    "required": ["question"],
-}
+_QUESTIONS_ITEM_SCHEMA = _build_questions_item_schema("en")
 
 EXTENDED_INPUT_PARAMS_EN: dict[str, Any] = {
     "type": "object",
@@ -154,13 +155,7 @@ EXTENDED_INPUT_PARAMS_EN: dict[str, Any] = {
         },
         "questions": {
             "type": "array",
-            "description": (
-                "Structured questions with selectable options. "
-                "Use this when you want the user to choose from predefined options "
-                "instead of typing free text. Ask at most 4 questions per call. "
-                "Omit options for free-text input; otherwise provide 2-4 options. "
-                "The user can always select 'Other' for custom input."
-            ),
+            "description": "Up to 4 questions. Omit options for text; otherwise 2–4 choices plus Other.",
             "items": _QUESTIONS_ITEM_SCHEMA,
             "maxItems": MAX_STRUCTURED_QUESTIONS,
         },
@@ -177,13 +172,8 @@ EXTENDED_INPUT_PARAMS_CN: dict[str, Any] = {
         },
         "questions": {
             "type": "array",
-            "description": (
-                "带选项的结构化问题。当希望用户从预定义选项中选择而非自由输入时使用。"
-                "每次调用最多询问 4 个问题。"
-                "自由输入题不提供选项；否则必须提供 2-4 个选项。"
-                "用户始终可以选择「其他」进行自定义输入。"
-            ),
-            "items": _QUESTIONS_ITEM_SCHEMA,
+            "description": "最多 4 题。自由输入题省略 options，否则给 2–4 个选项，用户也可选「其他」。",
+            "items": _build_questions_item_schema("cn"),
             "maxItems": MAX_STRUCTURED_QUESTIONS,
         },
     },
@@ -191,28 +181,15 @@ EXTENDED_INPUT_PARAMS_CN: dict[str, Any] = {
 }
 
 _EXTENDED_DESCRIPTION_EN: str = (
-    "Interrupts execution and requests input from the user. "
-    "Supports two modes:\n"
-    "1. Plain query (free-text): pass only `query` — the user types their answer.\n"
-    "2. Structured questions (multi-choice): pass `query` + `questions` — "
-    "the user selects from predefined options. "
-    "Use `questions` when you want the user to choose between specific options "
-    "(e.g., 'Apply update' vs 'Skip'). Ask at most 4 questions per call. "
-    "Omit options for free-text input; otherwise provide 2-4 options. "
-    "For single-select questions, an option may carry a `preview` (markdown, "
-    "e.g. fenced code block ASCII mockup) shown beside it to compare concrete "
-    "artifacts; use it only when a visual comparison helps the user decide."
+    "Request user input: query alone for text; add questions for structured choices (max 4). Omit "
+    "options for text; otherwise 2–4 options, with Other available. Optional markdown preview helps "
+    "compare artifacts in single-select only."
 )
 
 _EXTENDED_DESCRIPTION_CN: str = (
-    "中断执行并向用户请求输入。支持两种模式：\n"
-    "1. 纯文本查询：只传 `query` —— 用户自由输入回答。\n"
-    "2. 结构化选项：传 `query` + `questions` —— 用户从预定义选项中选择。"
-    "当你希望用户在特定选项间做选择时（如「应用更新」vs「跳过」）使用 `questions`。"
-    "每次调用最多询问 4 个问题。自由输入题不提供选项；否则必须提供 2-4 个选项。"
-    "对于单选问题，选项可携带 `preview`（markdown，"
-    "如带围栏代码块的 ASCII mockup）展示在选项旁，用于对比具体产物；"
-    "仅在视觉对比有助于用户决策时使用。"
+    "向用户提问。只传 query 时收自由输入，添加 questions 可提供结构化选项（最多 4 题）。"
+    "自由输入题省略 options，否则给 2–4 个选项，用户也可选「其他」。"
+    "单选时可用 Markdown preview 帮助用户比较产物。"
 )
 
 # ---------------------------------------------------------------------------
