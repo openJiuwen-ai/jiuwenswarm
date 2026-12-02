@@ -2458,7 +2458,9 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
     class _FakeManager:
         @staticmethod
         def register_team_live_rail(session_id, agent, rail) -> None:
-            calls.append(f"live:{session_id}")
+            assert rail is approval_rail or isinstance(rail, evolution_rails.SwarmTeamSkillEvolutionRail)
+            kind = "interrupt" if rail is approval_rail else "evolution"
+            calls.append(f"live:{session_id}:{kind}")
 
         @staticmethod
         def register_team_skill_rail(session_id, rail) -> None:
@@ -2489,7 +2491,9 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
     rail = evolution_rails.SwarmTeamSkillEvolutionRail.__new__(
         evolution_rails.SwarmTeamSkillEvolutionRail
     )
+    approval_rail = evolution_rails.EvolutionInterruptRail()
     rail.bind_swarm_context(
+        approval_rail=approval_rail,
         channel="web",
         session_id="sess-1",
         team_ws_root=None,
@@ -2501,7 +2505,8 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
 
     assert rail._review_feedback_skill_create_rail is create_rail
     assert calls == [
-        "live:sess-1",
+        "live:sess-1:interrupt",
+        "live:sess-1:evolution",
         "skill:sess-1",
         "create:sess-1",
         "consume:sess-1",

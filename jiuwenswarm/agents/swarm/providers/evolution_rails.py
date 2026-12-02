@@ -220,6 +220,7 @@ class SwarmTeamSkillEvolutionRail(TeamSkillEvolutionRail):
         team_id: str,
         config: dict[str, Any] | None,
         trajectory_span_processor: Any = None,
+        approval_rail: EvolutionInterruptRail | None = None,
     ) -> None:
         """Capture the build-time handles needed for team-manager registration.
 
@@ -230,7 +231,10 @@ class SwarmTeamSkillEvolutionRail(TeamSkillEvolutionRail):
             skills_dir: The single Skill library.
             team_id: Team name.
             config: The resolved ``config.yaml`` mapping.
+            trajectory_span_processor: Team trajectory processor carried across reloads.
+            approval_rail: The interrupt paired with this evolution rail.
         """
+        self._swarm_approval_rail = approval_rail
         self._swarm_channel = channel
         self._swarm_session_id = session_id
         self._swarm_skills_dir = skills_dir
@@ -253,6 +257,8 @@ class SwarmTeamSkillEvolutionRail(TeamSkillEvolutionRail):
             from jiuwenswarm.agents.harness.team.team_manager import get_team_manager
 
             team_manager = get_team_manager(self._swarm_channel)
+            if self._swarm_approval_rail is not None:
+                team_manager.register_team_live_rail(self._swarm_session_id, agent, self._swarm_approval_rail)
             team_manager.register_team_live_rail(self._swarm_session_id, agent, self)
             team_manager.register_team_skill_rail(self._swarm_session_id, self)
             self.bind_review_feedback_skill_create_rail(
@@ -484,25 +490,6 @@ def _build_evolution_llm_from(model_config: dict[str, Any]) -> tuple[Any, str]:
     ), model_name
 
 
-def _build_evolution_approval_stack(
-    rail: SkillEvolutionRail,
-    *,
-    review_runtime: EvolutionReviewRuntime,
-    auto_save: bool,
-    language: str,
-) -> list[Any]:
-    """Return the approval interrupt plus evolution rail in registration order."""
-    return [
-        EvolutionInterruptRail(
-            review_runtime=review_runtime,
-            submission_service=rail.approval_submission_service,
-            auto_save=auto_save,
-            language=language,
-        ),
-        rail,
-    ]
-
-
 harness_element(
     kind=ElementKind.RAIL,
     name=EVOLUTION_INTERRUPT,
@@ -617,7 +604,14 @@ def build_team_skill_evolution_rail(
                 "[swarm.team_skill_evolution] review-feedback integration skipped: "
                 "global_skills_dir is unavailable"
             )
+        approval_rail = EvolutionInterruptRail(
+            review_runtime=review_runtime,
+            submission_service=rail.approval_submission_service,
+            auto_save=inp.auto_save,
+            language=inp.language,
+        )
         rail.bind_swarm_context(
+            approval_rail=approval_rail,
             channel=inp.channel,
             session_id=inp.session_id,
             team_ws_root=inp.team_ws_root,
@@ -633,12 +627,7 @@ def build_team_skill_evolution_rail(
             actual_model_name,
             inp.auto_save,
         )
-        return _build_evolution_approval_stack(
-            rail,
-            review_runtime=review_runtime,
-            auto_save=inp.auto_save,
-            language=inp.language,
-        )
+        return [approval_rail, rail]
     except Exception as exc:
         logger.warning(
             "[swarm.team_skill_evolution] build failed: %s", exc, exc_info=True

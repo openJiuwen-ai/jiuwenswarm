@@ -1879,6 +1879,23 @@ async def test_config_set_returns_canonical_permission_facade(
     assert channel.responses[-1]["payload"]["canonical_config"] == canonical
 
 
+
+@pytest.mark.asyncio
+async def test_config_set_persists_full_access_and_evolution_auto_save(monkeypatch, temp_config_file):
+    channel = FakeWebChannel()
+    monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
+    _register_web_handlers(WebHandlersBindParams(channel=channel, agent_client=make_config_routing_client()))
+
+    await channel.methods["config.set"](
+        object(), "req-profile", {"permissions_profile": "full_access"}, "sess-profile",
+    )
+
+    assert channel.responses[-1]["ok"] is True
+    saved = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+    assert saved["permissions"] == {"enabled": False, "mode": "manual"}
+    assert saved["react"]["evolution"] == {"skill_evolution": True, "auto_save": True}
+
+
 @pytest.mark.asyncio
 async def test_config_save_all_returns_canonical_permission_facade(monkeypatch):
     channel = FakeWebChannel()

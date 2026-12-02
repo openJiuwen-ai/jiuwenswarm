@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from typing import Any
+from unittest.mock import Mock
 
 # TEST ONLY: new URL fixtures use RFC-reserved domains; provider URLs are compared
 # only as configuration strings. These tests do not open sockets.
@@ -1107,11 +1108,28 @@ class TestConfigFunctions:
     ) -> None:
         monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
 
+        initial = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+        evolution_enabled = profile != "full_access"
+        initial["react"]["evolution"] = {
+            "skill_evolution": evolution_enabled,
+            "auto_save": enabled,
+            "review_feedback_min_confidence": 0.8,
+        }
+        temp_config_file.write_text(yaml.safe_dump(initial), encoding="utf-8")
+        write_config = Mock(wraps=config_module.dump_yaml_round_trip)
+        monkeypatch.setattr(config_module, "dump_yaml_round_trip", write_config)
+
         update_permissions_profile_in_config(profile)
 
+        write_config.assert_called_once()
         raw = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
         assert raw["permissions"]["enabled"] is enabled
         assert raw["permissions"]["mode"] == mode
+        assert raw["react"]["evolution"] == {
+            "skill_evolution": evolution_enabled,
+            "auto_save": not enabled,
+            "review_feedback_min_confidence": 0.8,
+        }
         assert raw["channels"]["web"]["enabled"] is True
 
     @staticmethod
@@ -1128,56 +1146,28 @@ class TestConfigFunctions:
         assert temp_config_file.read_bytes() == original
 
     @pytest.mark.parametrize(
-        ("config", "expected"),
+        ("permissions", "stored", "expected"),
         [
-            ({}, False),
-            ({"react": {"evolution": {"auto_save": False}}}, False),
-            ({"react": {"evolution": {"auto_save": True}}}, True),
-            ({"evolution": {"auto_save": True}}, False),
-            ({"react": {"evolution": {"auto_save": "true"}}}, False),
+            ({"enabled": True, "mode": "manual"}, True, False),
+            ({"enabled": True, "mode": "auto"}, True, False),
+            ({"enabled": False, "mode": "manual"}, False, True),
+            ({}, False, True),
         ],
     )
-    def test_evolution_auto_save_config_values(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        config,
-        expected,
-    ):
-        monkeypatch.delenv("EVOLUTION_AUTO_SAVE", raising=False)
+    def test_evolution_auto_save_follows_permission_profile(self, monkeypatch, permissions, stored, expected):
+        monkeypatch.setenv("EVOLUTION_AUTO_SAVE", str(not expected).lower())
+        config = {"permissions": permissions, "react": {"evolution": {"auto_save": stored}}}
         assert get_evolution_auto_save_enabled(config) is expected
+        assert config["react"]["evolution"]["auto_save"] is stored
 
     @staticmethod
-    def test_evolution_auto_save_read_failure_returns_false(monkeypatch: pytest.MonkeyPatch):
+    def test_evolution_auto_save_without_snapshot_does_not_read_disk(monkeypatch):
         def _raise() -> dict:
-            raise OSError("config unavailable")
+            raise AssertionError("auto-save must use the caller's snapshot")
 
-        monkeypatch.delenv("EVOLUTION_AUTO_SAVE", raising=False)
         monkeypatch.setattr("jiuwenswarm.common.config.get_config", _raise)
-
         assert get_evolution_auto_save_enabled() is False
-
-    @pytest.mark.parametrize(
-        ("env_value", "config", "expected"),
-        [
-            (None, {"react": {"evolution": {"auto_save": True}}}, True),
-            (None, {"evolution": {"auto_save": True}}, False),
-            ("false", {"react": {"evolution": {"auto_save": True}}}, True),
-            ("true", {"react": {"evolution": {"auto_save": False}}}, False),
-        ],
-    )
-    def test_evolution_auto_save_config_and_env_values(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        env_value,
-        config,
-        expected,
-    ):
-        if env_value is None:
-            monkeypatch.delenv("EVOLUTION_AUTO_SAVE", raising=False)
-        else:
-            monkeypatch.setenv("EVOLUTION_AUTO_SAVE", env_value)
-
-        assert get_evolution_auto_save_enabled(config) is expected
+        assert get_evolution_auto_save_enabled({}) is True
 
     @pytest.mark.parametrize(
         ("config", "expected"),

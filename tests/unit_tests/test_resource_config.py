@@ -108,20 +108,23 @@ def test_default_config_separates_heartbeat_jobs_and_health_check():
 
 
 def test_default_skill_evolution_switch_is_disabled():
-    repo_root = Path(__file__).resolve().parents[2]
-    config_files = [
-        repo_root / "jiuwenswarm" / "resources" / "config.yaml",
-        repo_root / "jiuwenswarm" / "resources" / "config.team.distributed.leader.yaml",
-        repo_root / "jiuwenswarm" / "resources" / "config.team.distributed.teammate.yaml",
-    ]
+    resource_dir = Path(__file__).resolve().parents[2] / "jiuwenswarm" / "resources"
+    config_by_role = {
+        "single": "config.yaml",
+        "leader": "config.team.distributed.leader.yaml",
+        "teammate": "config.team.distributed.teammate.yaml",
+    }
 
-    for config_file in config_files:
-        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    for role, filename in config_by_role.items():
+        data = yaml.safe_load((resource_dir / filename).read_text(encoding="utf-8"))
         evolution = data["react"]["evolution"]
 
         assert evolution["skill_evolution"] is False
-        assert evolution["auto_save"] is False
         assert evolution["review_feedback_min_confidence"] == 0.7
+        if role == "teammate":
+            assert evolution["auto_save"] is False
+        else:
+            assert evolution["auto_save"] is (not data["permissions"]["enabled"])
 
 
 def test_default_ttse_config_is_disabled():

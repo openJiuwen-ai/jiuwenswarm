@@ -31,13 +31,12 @@ The minimum configuration is:
 react:
   evolution:
     skill_evolution: true
-    auto_save: false
 ```
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `react.evolution.skill_evolution` | `false` | Enables Skill evolution, automatic Skill-creation suggestions, and the related commands and tools |
-| `react.evolution.auto_save` | `false` | YAML-only advanced setting that controls whether experience submitted by a Single Agent or Team Leader requires user approval |
+| `react.evolution.auto_save` | `true` (Full Access) | Follows the permission profile and controls whether experience submitted by a Single Agent or Team Leader requires user approval |
 | `react.evolution.review_feedback_min_confidence` | `0.7` | Minimum confidence required for a Reviewer Feedback attribution to enter team evolution |
 
 Turning off `skill_evolution` disables the related Rails, self-check prompts, evolution tools, and `/evolve` commands. It does not prevent explicit use of the general `skill-creator` or `swarmskill-creator` capabilities.
@@ -85,7 +84,7 @@ In a scheduled team, when Task review fails and Skill self-evolution is enabled,
 
 Only attributions that meet `react.evolution.review_feedback_min_confidence` enter this flow. Reviewer Feedback does not create or update member-private Skill copies, and this path does not use the Single Agent five-iteration threshold.
 
-Updates to an existing Team Skill use the Team Leader evolution approval flow and require user approval by default when `auto_save: false`. New Team Skill creation uses a separate creation approval flow.
+Updates to an existing Team Skill use the Team Leader evolution approval flow and require user approval when `auto_save: false`. New Team Skill creation uses a separate creation approval flow.
 
 ### 3.3 Start a review with `/evolve`
 
@@ -107,14 +106,14 @@ Automatic suggestions retain their mode-specific subject boundaries: a Single Ag
 
 ![Start evolution with the evolve command and generate a proposal for approval](../assets/images/skill演进_命令触发.png)
 
-> **Prerequisites**: Turn on **Skill self-evolution**, make sure the target Skill is installed and visible to the current Single Agent or Team Leader, then enter `/evolve` with the Skill name. To show an approval interaction, also set `auto_save: false`.
+> **Prerequisites**: Turn on **Skill self-evolution**, make sure the target Skill is installed and visible to the current Single Agent or Team Leader, then enter `/evolve` with the Skill name. To show an approval interaction, select Default permissions or Smart Approval.
 
 ### 3.4 Approve and save
 
 For both a Single Agent and Team Leader, `react.evolution.auto_save` applies the same approval rule:
 
-- `auto_save: false`: Validated proposals require user approval before they are written to the experience store.
-- `auto_save: true`: Validated proposals bypass user approval and are saved automatically.
+- Default permissions or Smart Approval (`auto_save: false`): Validated proposals require user approval before they are written to the experience store.
+- Full Access (`auto_save: true`): Validated proposals bypass user approval and are saved automatically.
 
 A Teammate uses a fixed automatic-saving policy and does not present an approval interaction based on this `auto_save` value. Saved experience is loaded automatically the next time the Skill is used.
 

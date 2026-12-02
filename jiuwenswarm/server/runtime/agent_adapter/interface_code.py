@@ -110,7 +110,7 @@ from jiuwenswarm.common.coding_memory_paths import (
     resolve_coding_memory_project_name,
     resolve_project_coding_memory_dir,
 )
-from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.config import get_config, get_evolution_auto_save_enabled
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.runtime_workspace import (
     resolve_bound_runtime_workspace_paths,
@@ -1838,6 +1838,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             ):
                 setattr(self, name, None)
         self._sync_active_evolution_review_agent_after_reload()
+        if not self._permission_state.permission_update_in_progress:
+            self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(config_base))
 
         # Reconcile capability groups which are configured outside
         # modes.code.tools, then merge their cards with the Spec-owned set.

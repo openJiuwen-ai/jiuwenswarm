@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.agent_teams.runtime.pool import RuntimeState
 from openjiuwen.agent_teams.workflow.concurrency import ConcurrencyLimits
 from openjiuwen.harness_protocol.state import HarnessState
+from openjiuwen.harness.rails import EvolutionInterruptRail
 
 from jiuwenswarm.agents.harness.team.team_manager import (
     TeamManager,
@@ -392,6 +393,66 @@ async def test_update_evolution_config_applies_fixed_team_trigger_policy() -> No
 
 
 @pytest.mark.asyncio
+async def test_permission_profile_hot_updates_leader_evolution_and_approval() -> None:
+    manager = TeamManager()
+    leader, teammate = _FakeAgent(), _FakeAgent()
+    leader_rail = _FakeTeamSkillEvolutionRail()
+    member_rail = _FakeSkillEvolutionRail()
+    interrupt = EvolutionInterruptRail()
+    manager.register_team_skill_rail("sess-1", leader_rail)
+    manager.register_team_member_skill_evolution_rail("sess-1", member_rail)
+    manager.register_team_live_rail("sess-1", leader, interrupt)
+    manager.register_team_live_rail("sess-1", leader, leader_rail)
+    manager.register_team_live_rail("sess-1", teammate, member_rail)
+
+    for enabled, mode in ((True, "manual"), (False, "manual"), (True, "auto")):
+        await manager.update_evolution_config({
+            "permissions": {"enabled": enabled, "mode": mode},
+            "react": {"evolution": {"skill_evolution": True, "auto_save": not enabled}},
+        })
+        assert manager.get_team_skill_rail("sess-1") is leader_rail
+        assert leader_rail.auto_save is interrupt.auto_save is (not enabled)
+        assert member_rail.auto_save is True
+
+
+@pytest.mark.asyncio
+async def test_pending_leader_evolution_approval_retains_policy_until_next_round(monkeypatch) -> None:
+    manager = TeamManager()
+    leader = _FakeAgent()
+    rail = _FakeTeamSkillEvolutionRail()
+    interrupt = EvolutionInterruptRail()
+    manager.register_team_skill_rail("sess-1", rail)
+    manager.register_team_live_rail("sess-1", leader, interrupt)
+    manager.register_team_live_rail("sess-1", leader, rail)
+    pending = True
+
+    def is_pending(agent):
+        assert agent is leader
+        return pending
+
+    check_pending = Mock(side_effect=is_pending)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.has_pending_skill_evolution_approval", check_pending,
+    )
+    manager.begin_round("sess-1", "old-round")
+    await manager.update_evolution_config({
+        "permissions": {"enabled": False},
+        "react": {"evolution": {"skill_evolution": True}},
+    })
+    assert rail.auto_save is interrupt.auto_save is False
+
+    pending = False
+    assert await manager.release_round("sess-1", "old-round") is True
+    manager.begin_round("sess-1", "new-round")
+    assert rail.auto_save is interrupt.auto_save is True
+
+    check_pending.reset_mock()
+    assert await manager.release_round("sess-1", "new-round") is True
+    manager.begin_round("sess-1", "steady-state-round")
+    check_pending.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_update_evolution_config_disabled_removes_team_skill_rail() -> None:
     manager = TeamManager()
     rail = _FakeTeamSkillEvolutionRail(signal_trigger=False)
@@ -540,11 +601,8 @@ async def test_initially_disabled_team_context_reenables_role_rails(
         pass
 
     rebuilt = _RebuiltRail()
-    monkeypatch.setattr(
-        team_manager_module,
-        "get_config",
-        lambda: {"react": {"evolution": {"skill_evolution": True}}},
-    )
+    read_config = Mock(side_effect=AssertionError("reload already supplied the team config"))
+    monkeypatch.setattr(team_manager_module, "get_config", read_config)
     monkeypatch.setattr(
         team_manager_module,
         "TeamSkillEvolutionRail",
@@ -569,7 +627,7 @@ async def test_initially_disabled_team_context_reenables_role_rails(
         monkeypatch.setattr(
             team_manager_module,
             "build_member_rails",
-            lambda **_kwargs: [rebuilt_team_rail, rebuilt_create_rail],
+            Mock(return_value=[rebuilt_team_rail, rebuilt_create_rail]),
         )
     else:
         member_rail_cls = team_manager_module.SkillEvolutionRail
@@ -577,13 +635,19 @@ async def test_initially_disabled_team_context_reenables_role_rails(
         monkeypatch.setattr(
             team_manager_module,
             "build_member_rails",
-            lambda **_kwargs: [rebuilt],
+            Mock(return_value=[rebuilt]),
         )
 
-    await manager.update_evolution_config(
-        {"react": {"evolution": {"skill_evolution": True}}}
-    )
+    enabled_config = {
+        "permissions": {"enabled": role == "teammate", "mode": "manual"},
+        "react": {"evolution": {"skill_evolution": True}},
+    }
+    await manager.update_evolution_config(enabled_config)
 
+    read_config.assert_not_called()
+    team_manager_module.build_member_rails.assert_called_once()
+    _, mount_kwargs = team_manager_module.build_member_rails.call_args
+    assert mount_kwargs["team_workspace"].config is enabled_config
     if role == "leader":
         assert manager.get_team_skill_rail("sess-disabled") is rebuilt_team_rail
         assert manager.get_team_skill_create_rail("sess-disabled") is rebuilt_create_rail

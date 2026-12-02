@@ -449,7 +449,10 @@ def test_build_member_rails_wires_leader_team_skill_evolution_active_review_rail
         runtime=RuntimeInfo(channel="web"),
         team_workspace=TeamWorkspaceInfo(
             skills_dir=str(tmp_path / "skills"),
-            config={"react": {"evolution": {"skill_evolution": True, "auto_save": auto_save}}},
+            config={
+                "permissions": {"enabled": not auto_save},
+                "react": {"evolution": {"skill_evolution": True, "auto_save": auto_save}},
+            },
         ),
     )
 
