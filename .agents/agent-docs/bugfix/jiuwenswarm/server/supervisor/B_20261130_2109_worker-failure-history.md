@@ -119,3 +119,13 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 本轮同时核实 release 检视项 `CR-11357-R3-01`：合并保留了旧索引中指向不存在的 `B_20261126_1055_file-size-unit-rounding.md` 条目。使用文档生成器后，相对各自已合入目标仅保留本工单条目与必要模块导航，移除 release 误恢复的无关条目；新增相对链接按实际仓库文件核对。既有上游索引问题不在本次清理范围。
 
 证据位于 `D:\work_space\issue6794-ut-followup-20261202\evidence`，包括原日志、受控修前/修后 JUnit、相关回归与共享测试辅助类调用方回归。生产功能补丁保持上一轮内容；前端构建与真实 Worker 的既有证据仍限定为上一轮已验证版本，不将本次测试修订描述为新的完整产品验收。远端全量 UT 以新 head 的流水线结果为准。
+
+### 2026-12-02 模型切换函数冲突与目标同步
+
+本轮同步 develop `b04af27ac87d8f8c815bbef1c180e2aab519a9e8`、0.2.10 `2012559e3043cb668630a53e5d0f57a5ffcbe0e8`。develop 自动合并成功；release 的唯一内容冲突位于 `session_metadata.py`，本 PR 的 `record_session_turn_error` 与上游的 `switch_session_to_legacy_model` 插入同一位置。保留两个完整函数，错误摘要字段保护继续保留；逐个比对确认两函数体分别与原来源一致，九个生产功能补丁相对各自目标的非空白增删内容与上一轮一致。
+
+本轮 develop 398 项定向回归通过。release 为 465 passed、2 skipped、2 failed；唯一失败文件 `test_debug_worker_shutdown_budget.py` 的两个参数场景在未修改目标 `2012559e30` 上也原样失败：Windows 虚拟环境启动器 PID 与 Worker HELLO PID 不同，后续临时目录清理报文件占用。未据此声称 release 全部 UT 通过。错误持久化的 45 项、模型切换、metadata 写入/跨进程更新、原分层和调度失败用例在两分支均通过；release 额外覆盖关闭预算、Worker 进程与追踪事件及在途恢复。
+
+两分支前端各 37 项与产品构建通过。release 的 resident / JSONL、front_loopback / 旧 JSON 两组真实 Worker 故障实验通过：错误历史与摘要保留，替代 Worker 就绪，同 session 下一轮成功，四个跟踪的 Worker 身份均已退出。首次探针的确定性 Runtime 装配替身未接收上游新增 `trace_state` 参数，适配实验替身签名后用新隔离目录重跑通过；未为此修改产品接口。探针记录实际合入目标及三个核心源文件的 SHA-256，验证结果与待提交源码对应。
+
+证据保存在 `D:\work_space\issue6794-conflicts-20261202\evidence`。文档生成后，相对本轮目标仅保留本工单生成索引与必要导航，继续避免恢复上游已移除条目。新提交的远端 CI 与合并状态另行回读确认，不以本地验证替代 Linux/macOS 或完整真实模型验收。
