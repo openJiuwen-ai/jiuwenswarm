@@ -93,7 +93,7 @@ Issue #6795 的 11 月 17 日现场日志显示：21:13:44 旧 Worker 的 IPC �
 
 首个冻结目标的本地合并版，后端 develop 840 passed、0.2.10 800 passed；前端分别 235 / 230 passed，另各有 5 项与对应目标基线名称、断言均一致的既有失败。两分支构建通过，42 项真实 hook / WebClient 用例及历史、成员提示、任务进度回归通过。内容更新会携带数据库状态，其负向对照为 3 failed；修正后不会解除任务或成员的丢失执行提示。0.2.10 的 1 秒启动等待曾在并发负载下超时，独立及低负载完整重验通过，首轮 XML 保留。
 
-验证期间目标推进，最终另冻结 develop `5f10394ad13968442e751ce4224720a3d0cff043` 与 releases/0.2.10 `902da6a0374d455fac30545a7585e80f2f95cc3a`，以各自新锁定环境补验。develop 新 Gateway 为 `47ffa704cce079b5fa20899bb84e5907ba1e052f`；0.2.10 新 Core 为 `0d95413363aa9ce2c0426399d64c808daff80685`、Gateway 为 `39b26ec43661b36cbff69869a3136d21dbddf6d6`。环境安装及依赖一致性检查通过；前端受管文件与此前已测版本逐字节一致。
+验证期间目标推进，最终另冻结 develop `5f10394ad13968442e751ce4224720a3d0cff043` 与 releases/0.2.10 `902da6a0374d455fac30545a7585e80f2f95cc3a`，以各自新锁定环境补验。develop 新 Gateway 为 `47ffa704cce079b5fa20899bb84e5907ba1e052f`；0.2.10 新 Core 为 `286f9a32692cf4807a623c961db207e2b2a2eb6a`、Gateway 为 `16316f38341f5badff69c4f0c9de3bda214c69a5`。环境安装及依赖一致性检查通过；前端受管文件与此前已测版本逐字节一致。
 
 最终 develop 后端 840 passed；新版 0.2.10 后端首轮 795 passed / 5 failed，其中同一启动等待用例独立重验通过，另外 4 项完成谓词预检在未加本次修复的隔离对照版也为同名同断言失败：旧 SimpleNamespace 替身缺少新 SDK 的 settled_completion_snapshot 方法。该基线测试兼容问题未在本修复中改写或算作通过。
 

@@ -9,6 +9,7 @@ import { McpDetailPage } from './McpDetailPage';
 import { CreatePluginPage } from './CreatePluginPage';
 import { RegisterMcpPage } from './RegisterMcpPage';
 import { UploadFileCreateModal } from './UploadFileCreateModal';
+import { systemPluginFailureText } from './systemPluginErrors';
 import { Toast } from './Toast';
 import { toast } from '../ui/Toast/toastStore';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
@@ -16,7 +17,7 @@ import { OfficeSuiteDetail, useOfficeSuites } from '../../features/officeAddins/
 import type { SuiteId } from '../../features/officeAddins/officeAddins';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { webClient } from '../../services/webClient';
-import { EXTENSION_PACKAGE_BUSY, systemPluginApi } from '../../services/extensionsV2Api';
+import { systemPluginApi } from '../../services/extensionsV2Api';
 import { browserClientCapabilities } from '../../features/webui/client/browserClient';
 import { isEnterprise } from '../../edition';
 import {
@@ -179,9 +180,7 @@ export function ConnectorMarketPanel({
       // instead of the Core report message.
       toast.open({
         id: CONNECTOR_ERROR_TOAST_ID,
-        content: systemErrorCode === EXTENSION_PACKAGE_BUSY
-          ? t('connectorMarket.systemPlugin.busyMessage')
-          : systemError,
+        content: systemPluginFailureText(systemErrorCode, systemError, t),
         variant: 'error',
         duration: 5,
       });
@@ -577,7 +576,11 @@ export function ConnectorMarketPanel({
               void loadPluginList(equipmentListFilter('plugin', 'mine'));
               return;
             }
-            setUploadError(result.error);
+            // Only the system-plugin store reports a stable code; the plugin store
+            // failure type does not, so narrow before mapping the message.
+            const failureCode =
+              'code' in result && typeof result.code === 'string' ? result.code : undefined;
+            setUploadError(systemPluginFailureText(failureCode, result.error, t));
           }}
         />
       )}
