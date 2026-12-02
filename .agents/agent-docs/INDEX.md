@@ -748,6 +748,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_1422_exec-windows-argv](bugfix/jiuwenswarm/common/credentials/B_20261201_1422_exec-windows-argv.md) | B | exec 凭据命令在 Windows 上被 POSIX 规则拆分导致反斜杠路径失效 | openjiuwen_ai | 无独立 D：平台相关的命令拆分缺陷修复，接口与配置形态不变，无独立设计文档。 |
+| [B_20261201_1438_exec-stdout-decoding](bugfix/jiuwenswarm/common/credentials/B_20261201_1438_exec-stdout-decoding.md) | B | exec 凭据命令的 stdout 使用文本模式解码导致非 UTF-8 密钥静默为空 | openjiuwen_ai | 无独立 D：与 exec 命令拆分修复同模块的第二个缺陷，聚焦解码路径，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-common-e2a"></a>
 
