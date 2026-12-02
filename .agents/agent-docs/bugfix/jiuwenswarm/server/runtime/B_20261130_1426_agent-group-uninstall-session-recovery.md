@@ -18,6 +18,7 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/sessionOutput.ts
   - jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+  - jiuwenswarm/channels/web/frontend/src/features/agentManagement/agentGroupAvailability.ts
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
   - jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
   - tests/unit_tests/server/extensions/test_organization_package_uninstall.py
@@ -86,9 +87,11 @@ files:
 - 前端 `AGENT_GROUP_NOT_INSTALLED` 处理补 `stopStreaming`、session/workspace
   `is_processing=false`，并调用 `markInterruptSettled` 建立收尾窗口，使随后到达的
   滞后 busy 快照不能重新点亮；新一轮发送会自动结束该窗口。
-- AgentGroup 安装成功（详情页安装、创建并安装、导入并安装）广播
-  `agent-group-availability-changed`；ChatPanel 收到后清除对应绑定会话的不可用标记
-  并刷新 `team.list`，重装后无需刷新浏览器即可继续对话。
+- AgentGroup 安装成功（详情页安装、创建并安装、导入并安装）先在安装回调中直接清除
+  对应绑定会话的不可用标记，再广播 `agent-group-availability-changed`。安装发生在
+  「专家管理」页时 ChatPanel 已卸载，若只依赖事件监听会丢事件、回会话后仍需刷新；
+  直接清 store 后重装即可继续对话。ChatPanel 的监听保留给其他事件来源，并复用同一
+  `clearAgentGroupUnavailable` 工具函数。
 - 不可用状态不使用弹窗：仅禁用输入框、显示「专家团已删除，无法继续对话」占位提示，
   并保持回合已终态（不显示执行中转圈）；历史消息仍可查看。
 - `sessionOutput.isReplayedFrame` 识别 worker journal 回放帧；回放的
@@ -104,9 +107,9 @@ files:
 - `pytest tests/unit_tests/agentserver/test_team_completion_runtime_snapshot.py
   tests/unit_tests/agentserver/test_cron_session_runtime_snapshot.py
   tests/unit_tests/runtime/test_web_cron_cancellation.py` 106 passed。
-- 前端 `npm run test:agent-group-reinstall` 3 passed（新增「卸载后仅内联禁用输入框、
-  不渲染弹窗」断言）；`node --test tests/agentGroupUninstall.test.mjs` 7 passed
-  （原有卸载导航行为不变）。
+- 前端 `npm run test:agent-group-reinstall` 3 passed：新增「安装成功后直接清锁」、
+  「安装失败不清锁」与「卸载后仅内联禁用输入框、不渲染弹窗」断言；
+  `node --test tests/agentGroupUninstall.test.mjs` 7 passed（原有卸载导航行为不变）。
 - 前端 `npm run test:replayed-frame` 2 passed：回放帧识别与真实帧区分。
 - 真实环境（当前仓库 `fix/7233-agent-group-uninstall-recovery`，`start-fork-instance.sh`
   启动的 dev 实例，http://127.0.0.1:6173）：
