@@ -78,3 +78,18 @@ test('a failed install does not announce availability', async () => {
   assert.equal(calls.some(([name]) => name === 'dispatch'), false);
   assert.ok(calls.some(([name]) => name === 'showActionError'));
 });
+
+test('uninstalled AgentGroup disables the composer inline without a modal', () => {
+  const chatPanel = readFileSync(
+    new URL('../src/components/ChatPanel/index.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(chatPanel, /agent-group-deleted-dialog|agentGroupDeletedNoticeOpen/);
+
+  const inputArea = readFileSync(
+    new URL('../src/components/ChatPanel/InputArea.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(inputArea, /const composerDisabled =\s*agentGroupUnavailable/);
+  assert.match(inputArea, /t\('chat\.placeholderAgentGroupDeleted'\)/);
+});

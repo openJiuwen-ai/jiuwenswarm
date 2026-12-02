@@ -18,6 +18,8 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/sessionOutput.ts
   - jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
   - jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+  - jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+  - jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
   - tests/unit_tests/server/extensions/test_organization_package_uninstall.py
   - tests/unit_tests/agentserver/test_worker_residency.py
   - jiuwenswarm/channels/web/frontend/tests/agentGroupReinstall.test.mjs
@@ -87,6 +89,8 @@ files:
 - AgentGroup 安装成功（详情页安装、创建并安装、导入并安装）广播
   `agent-group-availability-changed`；ChatPanel 收到后清除对应绑定会话的不可用标记
   并刷新 `team.list`，重装后无需刷新浏览器即可继续对话。
+- 不可用状态不使用弹窗：仅禁用输入框、显示「专家团已删除，无法继续对话」占位提示，
+  并保持回合已终态（不显示执行中转圈）；历史消息仍可查看。
 - `sessionOutput.isReplayedFrame` 识别 worker journal 回放帧；回放的
   `AGENT_GROUP_NOT_INSTALLED` 不再锁定输入框，历史错误气泡仍由 history 提供。
 
@@ -100,15 +104,16 @@ files:
 - `pytest tests/unit_tests/agentserver/test_team_completion_runtime_snapshot.py
   tests/unit_tests/agentserver/test_cron_session_runtime_snapshot.py
   tests/unit_tests/runtime/test_web_cron_cancellation.py` 106 passed。
-- 前端 `node --test tests/agentGroupReinstall.test.mjs` 2 passed；
-  `node --test tests/agentGroupUninstall.test.mjs` 7 passed（原有卸载导航行为不变）。
+- 前端 `npm run test:agent-group-reinstall` 3 passed（新增「卸载后仅内联禁用输入框、
+  不渲染弹窗」断言）；`node --test tests/agentGroupUninstall.test.mjs` 7 passed
+  （原有卸载导航行为不变）。
 - 前端 `npm run test:replayed-frame` 2 passed：回放帧识别与真实帧区分。
 - 真实环境（当前仓库 `fix/7233-agent-group-uninstall-recovery`，`start-fork-instance.sh`
   启动的 dev 实例，http://127.0.0.1:6173）：
   - 绑定探针专家团的 team 会话首轮正常回复（任务用时约 1m21s）。
-  - 卸载后发送：出现 `agent_group package not installed` 与「专家团已删除」弹窗，
-    不展示「任务执行」转圈，输入框禁用；`session.get_metadata` 返回
-    `is_processing=false / status=idle`；日志出现
+  - 卸载后发送：出现 `agent_group package not installed`，不弹窗；输入框禁用并显示
+    「专家团已删除，无法继续对话」，不展示「任务执行」转圈；
+    `session.get_metadata` 返回 `is_processing=false / status=idle`；日志出现
     `stop_team: team jiuwen_team_web_7233dev_01 ... removed from pool`。
   - 重装后不刷新页面：输入框恢复，发送后正常回复（任务用时约 1m30s）。
   - 重装后刷新页面：历史中的 `AGENT_GROUP_NOT_INSTALLED` 回放不再禁用输入框。
