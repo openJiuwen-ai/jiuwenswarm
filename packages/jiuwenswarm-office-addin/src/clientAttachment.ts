@@ -135,6 +135,11 @@ export class ClientAttachment {
     declaration: () => Promise<AttachDeclaration>;
     createSession: () => Promise<SessionId>;
     /**
+     * The model the conversation's requests run on, as the picker holds it. The gateway hands a signed-in
+     * account's model its credentials only on a request that names it, so the answers that resume a turn name it.
+     */
+    model?: () => string | undefined;
+    /**
      * Times the renews, which a hidden pane must still send before the lease lapses, and the retries of a failed
      * attach; ``workerTimer`` by default.
      */
@@ -369,11 +374,13 @@ export class ClientAttachment {
     sending.forEach((call, requestId) => this.calls.set(requestId, call));
     // The answers resume the turn.
     this.runningTurn = sessionId;
+    const model = this.options.model?.();
     this.options.gateway.request('chat.send', {
       session_id: sessionId,
       query: '',
       mode: 'agent.work.normal',
       work_mode: 'work',
+      ...(model ? { model_name: model } : {}),
       source: 'client_tool_interrupt',
       answers: [...sending.values()].map(call => call.answer),
     }).then(
