@@ -223,6 +223,11 @@ async function executeRns(ctx: CommandContext, rawArgs: string): Promise<void> {
     await waitForRestore(ctx, result.operation_id, selected.k);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (!checkingRestore && ctx.isInterruptRequested() && message === "interrupted by Ctrl+C") {
+      ctx.clearInterruptRequested();
+      ctx.addItem(addInfo(ctx.sessionId, "已取消 RNS 恢复，保持当前状态。", "c"));
+      return;
+    }
     if (checkingRestore && ctx.isInterruptRequested()) ctx.clearInterruptRequested();
     const summary = checkingRestore ? "RNS 恢复结果未确认，请重新使用 /rns 查看。" : "RNS 操作失败。";
     ctx.addItem(addError(ctx.sessionId, `${summary}\n${message}`));
