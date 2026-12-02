@@ -84,7 +84,7 @@ const {
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
   setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
-  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
 const target = {
@@ -664,7 +664,7 @@ test('an application-scope button opens its own live right panel in the current 
   const targetOwner = runtime.mountSlot(target.session_id, destination.slot_id, { notifyReady: false });
   const render = (sessionId) => act(async () => root.render(
     createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
-      createElement(WebUISlotProvider, { sessionId },
+      createElement(SidebarFooterProvider, { sessionId, ready: true },
         createElement(WebUIHost, { slotId: source.slot_id, sessionId: '' }))),
   ));
   try {
@@ -2630,8 +2630,8 @@ test('task navigation and its page mount without a session and retain their inst
 
 test('application menu navigation and page mount without a session and stay mounted across session switches', async () => {
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const readyExpression = appSource.match(/webUIReady=\{([^}]+)\}/)?.[1];
-  assert.ok(readyExpression, 'App passes readiness to SessionSidebar');
+  const readyExpression = appSource.match(/const webUIReady\s*=\s*([^;]+);/)?.[1];
+  assert.ok(readyExpression, 'App defines readiness for SessionSidebar');
   const appReady = new Function('initialDataLoaded', 'configError', 'isConnected', `return ${readyExpression}`);
   const transport = createMockTransport();
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });

@@ -29,8 +29,8 @@ export function SidebarFooterProvider({ children, ready, sessionId }: {
   const [container] = useState(() => document.createElement('div'));
   return (
     <SidebarFooterContainer.Provider value={container}>
-      {children}
       <WebUISlotProvider sessionId={sessionId}>
+        {children}
         {createPortal(<SidebarFooterHost ready={ready} />, container)}
       </WebUISlotProvider>
     </SidebarFooterContainer.Provider>
