@@ -2,6 +2,7 @@
 
 """Read the user-facing projection of the Manager database."""
 
+import json
 import re
 import uuid
 from collections.abc import Iterable
@@ -19,6 +20,31 @@ from e2a.match_expressions import matches
 _SCOPE_SAFE = re.compile(r"[^0-9A-Za-z._-]+")
 
 
+def _decode_match_expr(raw: Any) -> Any:
+    """Normalize a DB-stored match_expr into the form e2a.matches() expects.
+
+    Manager persists single-clause match_expr as a JSON string literal
+    (``"\"user_id in ('x')\""``) and multi-clause as a JSON array string.
+    e2a._parse_match_expr only handles the array form; the string-literal form
+    makes ast.parse see a string constant and _validate_match_ast rejects it,
+    so every JSON-encoded single-clause policy silently fails to match
+    (issue #7427). Decode JSON string literals / arrays here so matches()
+    receives the raw expression.
+    """
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if not text or text[0] not in ('"', '['):
+        return raw
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        return raw
+    if isinstance(decoded, (str, list)):
+        return decoded
+    return raw
+
+
 def _active(row: Any) -> bool:
     if not row.enabled:
         return False
@@ -32,7 +58,7 @@ def _active(row: Any) -> bool:
 
 def _matches_agent_rule(rule: Any, user_id: str, group_id: str, bot_id: str = "") -> bool:
     try:
-        return matches(rule, {"user_id": user_id, "group_id": group_id, "bot_id": bot_id})
+        return matches(_decode_match_expr(rule), {"user_id": user_id, "group_id": group_id, "bot_id": bot_id})
     except ValueError:
         return False
 
