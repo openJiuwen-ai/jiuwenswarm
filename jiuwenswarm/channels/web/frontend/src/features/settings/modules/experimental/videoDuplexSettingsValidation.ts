@@ -1,12 +1,8 @@
-export type Provider = 'joyai' | 'qwen_omni' | 'doubao';
-export type VoiceProtocol = 'native_ws' | 'openai_http';
+export type Provider = 'qwen_omni' | 'doubao';
 export type ReplyLanguage = 'match' | 'zh-CN' | 'en';
 
 export type SettingsValues = {
   video_live_provider: Provider;
-  joyai_api_base: string;
-  joyai_api_key: string;
-  joyai_model: string;
   qwen_omni_realtime_url: string;
   qwen_omni_api_key: string;
   qwen_omni_model: string;
@@ -16,20 +12,10 @@ export type SettingsValues = {
   doubao_voice: string;
   doubao_api_key: string;
   reply_language: ReplyLanguage;
-  voice_protocol: VoiceProtocol;
-  voice_asr_endpoint: string;
-  voice_tts_endpoint: string;
-  voice_api_key: string;
-  voice_asr_model: string;
-  voice_tts_model: string;
-  voice_tts_voice: string;
 };
 
 export const EMPTY_SETTINGS: SettingsValues = {
   video_live_provider: 'qwen_omni',
-  joyai_api_base: '',
-  joyai_api_key: '',
-  joyai_model: '',
   qwen_omni_realtime_url: '',
   qwen_omni_api_key: '',
   qwen_omni_model: '',
@@ -39,17 +25,9 @@ export const EMPTY_SETTINGS: SettingsValues = {
   doubao_voice: '',
   doubao_api_key: '',
   reply_language: 'match',
-  voice_protocol: 'openai_http',
-  voice_asr_endpoint: '',
-  voice_tts_endpoint: '',
-  voice_api_key: '',
-  voice_asr_model: '',
-  voice_tts_model: '',
-  voice_tts_voice: '',
 };
 
 export const REALTIME_SECRET_KEYS = ['qwen_omni_api_key', 'doubao_api_key'] as const;
-export const SECRET_KEYS = ['joyai_api_key', ...REALTIME_SECRET_KEYS, 'voice_api_key'] as const;
 
 export interface SettingsPayload {
   enabled: boolean;

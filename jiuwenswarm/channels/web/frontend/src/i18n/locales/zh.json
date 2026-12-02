@@ -762,8 +762,6 @@
     },
     "errors": {
       "startFailed": "Full-duplex 会话启动失败。",
-      "joyaiTextNotAccepted": "文字输入未进入 JoyAI 会话",
-      "doubaoVoiceOnly": "豆包实时会话目前使用语音输入。文字消息请在普通聊天中发送。",
       "qwenTextNotAccepted": "文字输入未进入千问 Realtime 会话",
       "textSendFailed": "文字输入发送失败"
     },
@@ -1360,7 +1358,6 @@
       "notConfigured": "尚未配置全双工模型",
       "dialogTitle": "配置全双工模型",
       "providerLabel": "模型通道",
-      "joyaiModelLabel": "JoyAI 模型",
       "voiceSectionTitle": "语音转写与语音播报",
       "voiceProtocolLabel": "语音通道",
       "voiceApiKeyLabel": "语音 API 密钥",
@@ -1493,7 +1490,7 @@
       },
       "asr_api_key": {
         "title": "语音转写 API 密钥",
-        "description": "用于通用语音转写；JoyAI 使用独立配置。",
+        "description": "用于普通聊天的语音转写。",
         "placeholder": "例如：sk-..."
       },
       "asr_model": {
