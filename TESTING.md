@@ -54,6 +54,16 @@ cd /Users/gawa/Desktop/pr/jiuwenswarm
 ./run_tests.sh -h
 ```
 
+### 异步阻塞合入门禁
+
+热路径（`jiuwenswarm/server/handlers`、`transports`、`runtime`、`agent_ws_server.py`）新增同步阻塞调用会在测试阶段被拦截。默认测试和单元测试会执行 `test_repository_gate_passes`，等价于：
+
+```bash
+python scripts/check_async_blocking.py
+```
+
+退出码：0 通过；1 发现新增阻塞调用或豁免缺 `reason=`；2 输入/工具失败（无效路径、ruff 输出异常等）。存量调用记录在 `config/async_blocking_baseline.json`，刷新用 `python scripts/check_async_blocking.py --write-baseline`。
+
 ### 方式 2: 直接使用 pytest
 
 ```bash
