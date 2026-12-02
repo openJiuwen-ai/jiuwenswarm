@@ -1068,7 +1068,7 @@ async def test_qwen_repeated_call_id_reuses_one_core_job(monkeypatch) -> None:
     )
     first_job = channel.responses[-1][1]["payload"]["search_job"]
     await asyncio.wait_for(started.wait(), timeout=1)
-    await channel.handlers["video.qwen.tool"](
+    await channel.handlers["video.realtime.tool"](
         object(), "retry-rpc", params, "web-session"
     )
     reused_job = channel.responses[-1][1]["payload"]["search_job"]
@@ -1835,6 +1835,7 @@ def test_registers_only_realtime_support_methods() -> None:
         "video.conversation.append",
         "video.transcribe",
         "video.qwen.tool",
+        "video.realtime.tool",
         "video.search.status",
         "video.search.answer",
         "video.search.list",
@@ -2384,14 +2385,14 @@ async def test_realtime_telemetry_rejects_unscoped_events() -> None:
              "speech_probability": 0.94, "speech_ms": 256},
         ),
         (
-            "_append_realtime_telemetry",
+            "_append_realtime_session_log",
             {
-                "event": "qwen_native_asr_completed",
+                "event": "realtime_native_asr_completed",
                 "transcript": "香港天气怎么样",
                 "has_transcript": True,
             },
             {
-                "event": "qwen_native_asr_completed",
+                "event": "realtime_native_asr_completed",
                 "transcript": "香港天气怎么样",
                 "has_transcript": True,
             },
@@ -2444,9 +2445,9 @@ async def test_realtime_telemetry_routes_sanitized_events(
 async def test_qwen_vad_recovery_diagnostics_include_processing_latency(monkeypatch) -> None:
     channel = _video_channel()
     captured = []
-    monkeypatch.setattr(video_live, "_append_realtime_telemetry", captured.append)
+    monkeypatch.setattr(video_live, "_append_realtime_session_log", captured.append)
     params = {
-        "event": "qwen_vad_resync",
+        "event": "realtime_vad_resync",
         "reason": "audio_backlog",
         "dropped_chunks": 4,
         "latency_ms": 620,
@@ -2464,9 +2465,9 @@ async def test_qwen_vad_recovery_diagnostics_include_processing_latency(monkeypa
 async def test_qwen_tool_wait_diagnostics_preserve_task_and_queue_reason(monkeypatch) -> None:
     channel = _video_channel()
     captured = []
-    monkeypatch.setattr(video_live, "_append_realtime_telemetry", captured.append)
+    monkeypatch.setattr(video_live, "_append_realtime_session_log", captured.append)
     params = {
-        "event": "qwen_tool_result_waiting",
+        "event": "realtime_tool_result_waiting",
         "job_id": "earlier-task",
         "reason": "user_speaking",
         "queued_count": 2,
@@ -2483,14 +2484,15 @@ async def test_qwen_tool_wait_diagnostics_preserve_task_and_queue_reason(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("event_name", ["realtime_error", "qwen_realtime_error"])
 async def test_qwen_realtime_error_preserves_raw_event_in_dedicated_log(
-    monkeypatch,
+    monkeypatch, event_name,
 ) -> None:
     channel = _video_channel()
     telemetry = []
     errors = []
     monkeypatch.setattr(video_live, "_append_realtime_telemetry", telemetry.append)
-    monkeypatch.setattr(video_live, "_append_qwen_realtime_error_log", errors.append)
+    monkeypatch.setattr(video_live, "_append_realtime_error_log", errors.append)
     raw_event = (
         '{"type":"error","error":{"code":"context_length_exceeded",'
         '"message":"input is too long"}}'
@@ -2500,7 +2502,7 @@ async def test_qwen_realtime_error_preserves_raw_event_in_dedicated_log(
         object(),
         "telemetry-qwen-error",
         {
-            "event": "qwen_realtime_error",
+            "event": event_name,
             "code": "context_length_exceeded",
             "message": "input is too long",
             "error_type": "invalid_request_error",
@@ -3708,10 +3710,10 @@ def test_core_progress_preserves_native_skill_metadata():
 async def test_invalid_qwen_call_telemetry_retains_bounded_arguments(monkeypatch):
     channel = _video_channel()
     events = []
-    monkeypatch.setattr(video_live, "_append_realtime_telemetry", events.append)
+    monkeypatch.setattr(video_live, "_append_realtime_session_log", events.append)
     await channel.handlers["video.realtime.telemetry"](
         None, "invalid-arguments", {
-            "event": "qwen_tool_call_invalid", "name": "jiuwen_delegate", "call_id": "invalid-call",
+            "event": "realtime_tool_call_invalid", "name": "jiuwen_delegate", "call_id": "invalid-call",
             "arguments": "x" * 3000,
         }, None,
     )

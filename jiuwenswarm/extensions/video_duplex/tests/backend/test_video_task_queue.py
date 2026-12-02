@@ -1209,7 +1209,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
                 "type": "model", "id": "selected-login-model",
             }
         if bound:
-            live_session.assert_called_once_with(login, allow_refresh=False, service=None)
+            live_session.assert_called_once_with(login, allow_refresh=False)
         else:
             live_session.assert_not_called()
         if login == "expired-session":

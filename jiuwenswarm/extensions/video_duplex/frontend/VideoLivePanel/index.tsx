@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
-import { createRealtimeDuplexSession, RealtimeDuplexSession } from './qwenOmniSession';
+import { createRealtimeDuplexSession, RealtimeDuplexSession } from './realtimeDuplexSession';
 import { RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { JoyAIProvider } from './joyaiProvider';
@@ -365,7 +365,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     const turnId = crypto.randomUUID();
     latestUserInstructionRef.current = { text: transcript, turnId };
     appendChat('user', transcript);
-    reportRealtimeEvent('qwen_user_instruction_captured', {
+    reportRealtimeEvent('realtime_user_instruction_captured', {
       question: transcript,
       source: 'voice',
       turn_id: turnId,
@@ -1112,7 +1112,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                 await prepareConversationInput();
                 if (mediaGeneration !== mediaGenerationRef.current) throw new Error('全双工连接已更换。');
                 searchSessionId = searchSessionRef.current;
-                reportRealtimeEvent('qwen_tool_call_forwarding', {
+                reportRealtimeEvent('realtime_tool_call_forwarding', {
                   name: call.name,
                   call_id: call.callId,
                   job_id: toolArguments.job_id,
@@ -1126,7 +1126,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   ? answerDuplexQuestion(searchSessionId.replace(/^task-duplex:/, ''), call.name, toolArguments)
                       .then((tool_result) => ({ tool_result }))
                   : webRequest<AgentAction & { call_id?: string; tool_result?: unknown }>(
-                  'video.qwen.tool',
+                  'video.realtime.tool',
                   {
                     name: call.name,
                     call_id: call.callId,
@@ -1147,7 +1147,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                       searchSessionId.replace(/^task-duplex:/, ''), 'jiuwen_task_answer', answerIntent,
                     ) };
                   }
-                  reportRealtimeEvent('qwen_tool_call_receipt', {
+                  reportRealtimeEvent('realtime_tool_call_receipt', {
                     name: call.name, call_id: call.callId,
                     job_id: action.search_job?.id || '',
                     decision: (action.tool_result as {state?: string})?.state === 'rejected' ? 'rejected' : 'accepted',
@@ -1178,7 +1178,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                 .catch((toolError) => {
                   const message = toolError instanceof Error ? toolError.message : 'Jiuwen Core Agent request failed';
                   if (mediaGeneration !== mediaGenerationRef.current) return;
-                  reportRealtimeEvent('qwen_tool_call_receipt', {
+                  reportRealtimeEvent('realtime_tool_call_receipt', {
                     name: call.name, call_id: call.callId, decision: 'rejected', message,
                   });
                   // Missing form fields are recoverable through the model's follow-up question.
@@ -1417,7 +1417,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
       await prepareConversationInput(text);
       const turnId = crypto.randomUUID();
       latestUserInstructionRef.current = { text, turnId };
-      reportRealtimeEvent('qwen_user_instruction_captured', {
+      reportRealtimeEvent('realtime_user_instruction_captured', {
         question: text,
         source: 'text',
         turn_id: turnId,

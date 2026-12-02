@@ -14,7 +14,7 @@ from jiuwenswarm.extensions.video_duplex.backend.tasks.store import task_databas
 from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
 from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state, task_state, trace_task
 
-from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call
+from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call as parse_realtime_tool_call
 from .tasks.errors import QueueVersionConflict, TaskRevisionConflict, TaskNotFound
 from .tasks.interactions import approval_cards, approval_option_labels, voice_approval_answers
 from .tasks.prompts import (
@@ -526,13 +526,15 @@ class VideoSearchManager:
         *,
         normalize_media_attachments=None,
         log_event,
-        qwen_active,
+        realtime_active=None,
+        qwen_active=None,
         max_concurrency=2,
         path=None,
         authorize=task_identity,
         scheduled_jobs=gateway_scheduled_jobs,
     ):
-        self.channel, self.log_event, self.qwen_active = channel, log_event, qwen_active
+        self.channel, self.log_event = channel, log_event
+        self.realtime_active = realtime_active if realtime_active is not None else qwen_active
         self.client, self.normalize_media = agent_client, normalize_media_attachments
         self.path, self.authorize, self.concurrency = path, authorize, max_concurrency
         self._service = None
@@ -926,12 +928,12 @@ class VideoSearchManager:
                        receipt=receipt_state(payload), elapsed_ms=round((time.monotonic() - started) * 1000))
         await self.channel.send_response(ws, req_id, ok=True, payload=payload)
 
-    async def handle_qwen_tool(self, ws, req_id, params, session_id):
+    async def handle_realtime_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if not self.qwen_active():
-                raise ValueError("Qwen Omni Realtime is not the active provider")
-            call = parse_qwen_omni_tool_call(params)
+            if not self.realtime_active():
+                raise ValueError("Realtime mode is not active")
+            call = parse_realtime_tool_call(params)
             if call.name == "jiuwen_queue_manage":
                 instruction = str(params.get("question") or call.task).strip()
                 result = await self.manage_queue_call(owner, scope, call, instruction)
@@ -985,11 +987,14 @@ class VideoSearchManager:
             }
 
         await self._respond(ws, req_id, run, trace={
-            "source": "qwen", "call_id": params.get("call_id"),
+            "source": "realtime", "call_id": params.get("call_id"),
             "name": params.get("name"), "search_session_id": params.get("search_session_id"),
             "arguments": str(params.get("arguments") or "")[:6000],
             "question": str(params.get("question") or "")[:1000],
         })
+
+    # Compatibility entry point for existing gateway integrations.
+    handle_qwen_tool = handle_realtime_tool
 
     async def manage_queue_call(self, owner, scope, call, instruction, *, allow_answers=True, reply_language="match"):
         """Share deduplication and lifecycle for provider queue management calls."""
