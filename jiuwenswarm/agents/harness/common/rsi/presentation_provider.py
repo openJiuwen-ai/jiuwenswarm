@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 _SLIDE_XML = re.compile(r"(?:^|/)ppt/slides/slide(\d+)\.xml$")
 _TEXT = re.compile(r"<a:t[^>]*>(.*?)</a:t>")
+
+
 class PresentationArtifactProvider:
     """Materialize a baseline PPTX as V0 and expose Provider snapshots."""
 
@@ -49,7 +51,8 @@ class PresentationArtifactProvider:
     def __init__(self, tasks_root: str | Path | None = None) -> None:
         self.tasks_root = Path(tasks_root).expanduser() if tasks_root else None
 
-    def validate_input(self, artifact_path: str | None) -> ArtifactValidationResult:
+    @staticmethod
+    def validate_input(artifact_path: str | None) -> ArtifactValidationResult:
         if not artifact_path:
             # Instruction-only create is allowed; AgentServer enforces
             # instruction-or-path before calling validate_input.
@@ -196,22 +199,19 @@ class PresentationArtifactProvider:
                                 },
                             )
                             artifact_id = str(synced.get("artifact_id") or "art_v1")
-                            version_label = next(
-                                (
-                                    str(item.get("label") or item.get("version") or "V1")
-                                    for item in (synced.get("versions") or [])
-                                    if isinstance(item, dict)
-                                    and str(item.get("artifact_id") or "") == artifact_id
-                                ),
-                                "V1",
-                            )
+                            version_label = "V1"
+                            for item in synced.get("versions") or []:
+                                if isinstance(item, dict) and str(item.get("artifact_id") or "") == artifact_id:
+                                    version_label = str(item.get("label") or item.get("version") or "V1")
+                                    break
                             deck_path = Path(str(synced.get("deck_path") or "")).expanduser()
                             if not deck_path.is_file():
                                 deck_path = run_dir / "artifacts" / artifact_id / "deck.pptx"
                                 deck_path.parent.mkdir(parents=True, exist_ok=True)
                                 shutil.copy2(produced, deck_path)
                         except Exception:  # noqa: BLE001 - fall back to single published deck
-                            match = re.search(r"ppt-v(\d+)", str(getattr(flow.artifact.artifact, "artifact_id", "") or ""), re.I)
+                            flow_artifact_id = str(getattr(flow.artifact.artifact, "artifact_id", "") or "")
+                            match = re.search(r"ppt-v(\d+)", flow_artifact_id, re.I)
                             num = match.group(1) if match else "1"
                             artifact_id = f"art_v{num}"
                             version_label = f"V{num}"
@@ -295,7 +295,13 @@ class PresentationArtifactProvider:
     async def terminate(self, task_id: str, on_event: OnEvent | None = None) -> EngineResult:
         state = self._load_json(task_id, "presentation_state.json")
         if state is None:
-            return EngineResult(task_id=task_id, status="terminated", final_node_id=None, error_code=None, error_message=None)
+            return EngineResult(
+                task_id=task_id,
+                status="terminated",
+                final_node_id=None,
+                error_code=None,
+                error_message=None,
+            )
         if state.get("status") in {"completed", "failed", "terminated"}:
             return EngineResult(
                 task_id=task_id,
@@ -797,7 +803,10 @@ async def _finalize(
         "question": error_message if status == "paused" else None,
     }
     _write_json(run_dir / "ppt_workbench.json", workbench)
-    _write_json(run_dir / "presentation_tree.json", {"nodes": [_node_dict(root)], "depth": 0, "iteration": root.iteration})
+    _write_json(
+        run_dir / "presentation_tree.json",
+        {"nodes": [_node_dict(root)], "depth": 0, "iteration": root.iteration},
+    )
     _write_json(
         run_dir / "presentation_report.json",
         {
@@ -952,7 +961,8 @@ def _write_placeholder_pptx(path: Path, title: str) -> None:
     root_rels = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
         'Target="ppt/presentation.xml"/>'
         "</Relationships>"
     )

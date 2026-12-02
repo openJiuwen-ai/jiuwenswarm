@@ -433,7 +433,8 @@ def register_file_compat_routes(app: FastAPI) -> None:
         try:
             session = conversation_id.strip() or "ppt-brief"
             kind = (kind or "material").strip()
-            if (directory and kind != "material") or (not directory and len(file) != 1):
+            valid_upload = kind == "material" if directory else len(file) == 1
+            if not valid_upload:
                 raise ValueError("invalid_upload")
             remaining = _max_push_upload_bytes()
             parts = []

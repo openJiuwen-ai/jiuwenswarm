@@ -15,7 +15,7 @@ SCRIPT = ROOT / "scripts" / "install_from_source.py"
     ("python_status", "browser_status", "expected_status"),
     [(0, 0, 0), (5, 0, 5), (0, 7, 0), (0, OSError("could not start"), 0)],
 )
-def test_source_installer(use_uv, python_status, browser_status, expected_status, monkeypatch, capsys, tmp_path):
+def test_source_installer(use_uv, python_status, browser_status, expected_status, monkeypatch, caplog, tmp_path):
     calls = []
 
     def install(command, *, cwd):
@@ -40,9 +40,9 @@ def test_source_installer(use_uv, python_status, browser_status, expected_status
         expected_calls.append(([sys.executable, str(ROOT / "scripts" / "install_ppt_rsi_browser.py")], ROOT))
     assert calls == expected_calls
 
-    stderr = capsys.readouterr().err
+    messages = caplog.text
     if python_status == 0 and browser_status:
-        assert "PPT RSI is not ready" in stderr
-        assert "python scripts/install_ppt_rsi_browser.py" in stderr
+        assert "PPT RSI is not ready" in messages
+        assert "python scripts/install_ppt_rsi_browser.py" in messages
     else:
-        assert not stderr
+        assert not messages
