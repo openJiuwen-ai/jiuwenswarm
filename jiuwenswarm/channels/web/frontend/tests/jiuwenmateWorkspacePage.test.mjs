@@ -859,6 +859,38 @@ test('workspace schedule action failures are visible and keep enablement unchang
 });
 
 
+for (const pendingApproval of [true, false]) {
+  test(pendingApproval ? 'a pending approval takes precedence over the restart recovery notice'
+    : 'a restart recovery without an approval keeps its interruption notice', async () => {
+    const request = {
+      requestId: 'private-approval', conversationId: 'conv-approval', messageId: 'message-approval',
+      text: '检查 Node.js', receivedAt: '2026-12-02T02:00:00Z', status: 'ended', outcome: 'paused',
+      running: false, replies: [], files: [], reason: null, draft: null, control: null,
+      recovery: { decision: 'awaiting_continuation', unverifiedToolCalls: [] },
+      approval: pendingApproval ? {
+        approvalId: 'approval-1', requestId: 'private-approval', status: 'pending',
+        expiresAt: '2026-12-02T02:15:00Z',
+        intercepted: [{ toolCallId: 'call-1', toolName: 'bash',
+          arguments: '{"command":"node --version"}', argumentsTruncated: false }],
+      } : null,
+    };
+    const page = await renderWorkspace({ requests: [request] }, [
+      { id: request.conversationId, title: '审批测试', updatedAt: request.receivedAt },
+    ]);
+    try {
+      const notice = page.container.querySelector('.jiuwenmate-chat-status');
+      assert.ok(notice);
+      if (pendingApproval) {
+        assert.match(notice.textContent, /等待审批/);
+        assert.doesNotMatch(notice.textContent, /服务重启/);
+        assert.ok(page.container.querySelector('[data-testid="jiuwenmate-chat-permission-approval"]'));
+      } else {
+        assert.match(notice.textContent, /服务重启时中断，待续做/);
+      }
+    } finally { await page.close(); }
+  });
+}
+
 test('private chat displays real reasoning separately and preserves the personal fold interaction', async () => {
   const request = {
     requestId: 'private-reasoning', conversationId: 'conv-reasoning', messageId: 'message-reasoning',
