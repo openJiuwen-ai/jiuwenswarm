@@ -73,6 +73,48 @@ test('enterprise restores the interrupt ID when it was saved with the question',
   assert.equal(pending[0].payload.request_id, ask.request_id);
 });
 
+test('enterprise restores the plan bubble and approval details from history', () => {
+  const plan = {
+    ...ask,
+    request_id: 'approve-plan-1',
+    plan_approval_kind: 'plan_approval',
+    plan_content: '# Shanghai three-day plan',
+    plan_language: 'cn',
+  };
+  const { messages, pending } = restore([user, plan, pause]);
+  const bubble = messages.find((message) => message.id === 'plan-approve-plan-1');
+  assert.equal(bubble?.content, plan.plan_content);
+  assert.ok(Date.parse(bubble.timestamp) < Date.parse(messages.at(-1).timestamp));
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].payload.planApprovalKind, 'plan_approval');
+  assert.equal(pending[0].payload.planContent, plan.plan_content);
+  assert.equal(pending[0].payload.planLanguage, 'cn');
+  const personal = restore([user, plan, pause], 'personal');
+  assert.equal(personal.messages.find((message) => message.id === bubble.id)?.content, plan.plan_content);
+});
+
+test('enterprise keeps answered and revised plans without duplicating replayed approvals', () => {
+  const first = {
+    ...ask,
+    request_id: 'approve-plan-1',
+    plan_approval_kind: 'plan_approval',
+    plan_content: '# First plan',
+    timestamp: start + 1,
+  };
+  const repeated = { ...first, id: 'replayed-approval', timestamp: start + 2 };
+  const firstAnswer = { ...answer, request_id: first.request_id, timestamp: start + 4 };
+  const revised = { ...first, request_id: 'approve-plan-2', plan_content: '# Revised plan', timestamp: start + 5 };
+  const { messages, pending } = restore([user, first, repeated, pause, firstAnswer, revised]);
+  assert.deepEqual(
+    messages.filter((message) => message.id.startsWith('plan-')).map(({ id, content }) => ({ id, content })),
+    [
+      { id: 'plan-approve-plan-1', content: first.plan_content },
+      { id: 'plan-approve-plan-2', content: revised.plan_content },
+    ],
+  );
+  assert.deepEqual(pending.map((item) => item.payload.request_id), [revised.request_id]);
+});
+
 test('enterprise keeps an unanswered question read-only after a confirmed stop', () => {
   const stopped = { role: 'assistant', event_type: 'chat.ask_user_closed', timestamp: start + 3 };
   const { messages, pending } = restore([user, ask, pause, stopped]);
