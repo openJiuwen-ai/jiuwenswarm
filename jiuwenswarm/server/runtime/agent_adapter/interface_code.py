@@ -301,7 +301,7 @@ You are now in **plan mode**. You must only plan — you must not make any modif
 - Do NOT edit any file except the plan file
 - Do NOT execute git write operations (commit, push, add, merge, rebase, etc.)
 - Do NOT use bash for write operations (mkdir, touch, rm, mv, etc.)
-- Do NOT use todo_create, sessions_list, or other session management tools
+- Do NOT use todo_write, sessions_list, or other session management tools
 
 ### Plan Workflow
 
@@ -358,7 +358,7 @@ You are now in **plan mode**. You must only plan — you must not make any modif
 - Do NOT edit any file except the plan file
 - Do NOT execute git write operations (commit, push, add, merge, rebase, etc.)
 - Do NOT use bash for write operations (mkdir, touch, rm, mv, etc.)
-- Do NOT use todo_create, sessions_list, or other session management tools
+- Do NOT use todo_write, sessions_list, or other session management tools
 
 ### Plan Workflow
 

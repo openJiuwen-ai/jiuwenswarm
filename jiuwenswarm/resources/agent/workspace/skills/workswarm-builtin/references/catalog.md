@@ -73,3 +73,13 @@
 | [deepep-to-cam-converter](capabilities/deepep-to-cam-converter/SKILL.md) | DeepEP 到 CAM 转换 |
 | [skvm-general](capabilities/skvm-general/SKILL.md) | SKVM 通用开发 |
 | [skvm-jit](capabilities/skvm-jit/SKILL.md) | SKVM JIT 开发与调试 |
+
+## 科研与论文
+
+| 能力 | 适用任务与检索词 |
+| --- | --- |
+| [te-ideation](capabilities/te-ideation/SKILL.md) | 科研流水线构思阶段：文献调研、研究问题与可验证假设 |
+| [te-planning](capabilities/te-planning/SKILL.md) | 科研流水线规划阶段：实验方案、指标、基线与统计口径 |
+| [te-experiment](capabilities/te-experiment/SKILL.md) | 科研流水线实验阶段：实验脚本运行、统计分析与图表产出 |
+| [te-writing](capabilities/te-writing/SKILL.md) | 科研流水线写作阶段：按 ICLR 模板撰写英文论文并编译 PDF |
+| [te-review](capabilities/te-review/SKILL.md) | 科研流水线审稿阶段：按 ICLR 审稿标准对抗性自审与修改建议 |

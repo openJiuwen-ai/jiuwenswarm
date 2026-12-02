@@ -619,6 +619,199 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
     return isinstance(answers, list) and bool(answers)
 
 
+_GOAL_STREAM_TERMINAL_STATUSES = frozenset({"paused", "completed", "blocked"})
+
+
+def _goal_stream_terminal_state(
+    event_type: str,
+    payload: dict[str, Any],
+) -> bool | None:
+    """Return the latest explicit Goal lifecycle state carried by an event.
+
+    ``None`` means the event is not a usable Goal lifecycle declaration. A
+    missing Goal on a Goal event means it was cleared and therefore settled.
+    """
+    if event_type not in {"goal.snapshot", "goal.updated"}:
+        return None
+    if "goal" not in payload:
+        return None
+    goal = payload.get("goal")
+    if goal is None:
+        return True
+    if not isinstance(goal, dict):
+        return None
+    status = str(goal.get("status") or "").strip().lower()
+    if status == "active":
+        return False
+    if status in _GOAL_STREAM_TERMINAL_STATUSES:
+        return True
+    return None
+
+
+def _goal_stream_identity(payload: dict[str, Any]) -> tuple[str | None, int | None]:
+    """Return the logical Goal identity carried by a Goal lifecycle event."""
+    goal = payload.get("goal")
+    if not isinstance(goal, dict):
+        return None, None
+    goal_id = str(goal.get("goal_id") or "").strip() or None
+    revision = goal.get("revision")
+    if not isinstance(revision, int) or isinstance(revision, bool):
+        revision = None
+    return goal_id, revision
+
+
+def _goal_stream_session_adapter(adapter: Any, session_id: str) -> Any | None:
+    """Resolve the already-created session adapter without creating a new one."""
+    if getattr(adapter, "_is_session_scoped_adapter", False):
+        parent_session_id = getattr(adapter, "_parent_session_id", None)
+        normalize_session_id = getattr(adapter, "_session_adapter_key", None)
+        if parent_session_id is not None and callable(normalize_session_id):
+            if normalize_session_id(parent_session_id) != normalize_session_id(session_id):
+                return None
+        return adapter
+    get_cached_adapter = getattr(adapter, "_get_cached_session_adapter", None)
+    if not callable(get_cached_adapter):
+        return None
+    try:
+        return get_cached_adapter(session_id)
+    except Exception:
+        logger.debug(
+            "[Goal] failed to resolve session adapter before Web settlement",
+            exc_info=True,
+        )
+        return None
+
+
+def _current_goal_stream_terminal_snapshot(
+    adapter: Any,
+    session_id: str,
+) -> tuple[bool | None, str | None, int | None]:
+    """Read the current Goal state and identity without guessing on failures.
+
+    The stream-local terminal event is necessary but not sufficient: another
+    request may resume or replace the Goal while the old stream is unwinding.
+    Re-read the session adapter's lock-free Goal snapshot at the send boundary
+    so an old terminal can never close a currently ACTIVE Goal.
+    """
+    target_adapter = _goal_stream_session_adapter(adapter, session_id)
+    if target_adapter is None:
+        return None, None, None
+    instance = getattr(target_adapter, "_instance", None)
+    manager = getattr(instance, "goal_manager", None)
+    if manager is None:
+        return None, None, None
+    try:
+        peek = getattr(manager, "peek", None)
+        record = peek() if callable(peek) else manager.get_store().load()
+    except Exception:
+        logger.debug(
+            "[Goal] failed to verify current Goal state before Web settlement",
+            exc_info=True,
+        )
+        return None, None, None
+    if record is None:
+        return True, None, None
+    goal_id = str(getattr(record, "goal_id", None) or "").strip() or None
+    revision = getattr(record, "revision", None)
+    if not isinstance(revision, int) or isinstance(revision, bool):
+        revision = None
+    status = getattr(record, "status", None)
+    status_value = str(getattr(status, "value", status) or "").strip().lower()
+    if status_value == "active":
+        return False, goal_id, revision
+    if status_value in _GOAL_STREAM_TERMINAL_STATUSES:
+        return True, goal_id, revision
+    return None, goal_id, revision
+
+
+def _current_goal_stream_terminal_state(adapter: Any, session_id: str) -> bool | None:
+    """Compatibility wrapper returning only the live terminal state."""
+    terminal_state, _, _ = _current_goal_stream_terminal_snapshot(adapter, session_id)
+    return terminal_state
+
+
+def _goal_stream_terminal_identity_matches(
+    stream_goal_id: str | None,
+    stream_goal_revision: int | None,
+    current_goal_id: str | None,
+    current_goal_revision: int | None,
+) -> bool:
+    """Return whether a stream terminal still belongs to the live logical Goal."""
+    if not stream_goal_id:
+        return False
+    if current_goal_id is None:
+        # A cleared store has no identity; the last non-null stream identity is
+        # carried in the terminal marker so the Web client can verify the clear.
+        return True
+    return (
+        current_goal_id == stream_goal_id
+        and current_goal_revision == stream_goal_revision
+    )
+
+
+def _web_goal_stream_terminal_chunks(
+    request: AgentRequest,
+    session_id: str,
+    terminal_state: bool | None,
+    *,
+    goal: dict[str, Any] | None,
+    goal_id: str | None,
+    goal_revision: int | None,
+) -> tuple[AgentResponseChunk, ...]:
+    """Build Web Goal settlement plus the normal processing-status fallback.
+
+    ``goal.updated`` is the authoritative Goal-only terminal. It is preserved
+    in full by the pinned Gateway and is not subject to the Gateway's sibling
+    ``processing=false`` suppression. The status frame is still emitted so
+    the normal path also clears Gateway-side busy state when no sibling blocks
+    it.
+    """
+    params = request.params if isinstance(request.params, dict) else {}
+    action = str(params.get("action") or "get").strip().lower()
+    mode = str(params.get("mode") or "").strip().lower()
+    if (
+        request.req_method != ReqMethod.COMMAND_GOAL
+        or str(request.channel_id or "").strip().lower() != "web"
+    ):
+        return ()
+    if bool(params.get("team")) or is_team_runtime_mode(mode):
+        return ()
+    if action not in {"set", "resume"}:
+        return ()
+    if terminal_state is not True or not goal_id:
+        return ()
+    terminal_payload: dict[str, Any] = {
+        "event_type": "goal.updated",
+        "session_id": session_id,
+        "request_id": request.request_id,
+        "goal": goal,
+        "goal_id": goal_id,
+        "is_processing": False,
+        "is_complete": True,
+        "goal_stream_terminal": True,
+    }
+    if goal_revision is not None:
+        terminal_payload["goal_revision"] = goal_revision
+    status_payload = {
+        **terminal_payload,
+        "event_type": "chat.processing_status",
+    }
+    return (
+        AgentResponseChunk(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            payload=terminal_payload,
+            is_complete=False,
+        ),
+        AgentResponseChunk(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            payload=status_payload,
+            is_complete=False,
+        ),
+    )
+
+
 async def _team_preflight_failure_chunks(
     request_id: str,
     channel_id: str | None,
@@ -698,6 +891,78 @@ async def _persist_ask_user_answer_history(
             "request_id": answer_request_id,
             "source": "ask_user_interrupt",
             "answers": redact_sensitive_answers(params["answers"]),
+        },
+        mode=params.get("mode", "unknown"),
+    )
+
+
+def _swarmflow_question_text(session_id: str, interaction_id: str) -> str:
+    """Return the recorded question text of a workflow human turn.
+
+    The reply request carries only correlation ids, so the question a person
+    answered is recovered from its own ``chat.ask_user_question`` record; an
+    empty string means the question could not be recovered.
+    """
+    from jiuwenswarm.server.runtime.session.session_history import (
+        flush_history_writes,
+        load_history_records,
+    )
+
+    flush_history_writes()
+    for record in reversed(load_history_records(session_id)):
+        if record.get("event_type") != "chat.ask_user_question":
+            continue
+        if str(record.get("request_id") or "") != interaction_id:
+            continue
+        questions = record.get("questions")
+        if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+            return str(questions[0].get("question") or "")
+    return ""
+
+
+async def _persist_swarmflow_answer_history(
+    request: AgentRequest,
+    session_id: str,
+    response: AgentResponse,
+) -> None:
+    """Persist a workflow human turn's answer under its question's request ID.
+
+    Regular clarifications record ``chat.ask_user_answer`` on their answer path;
+    ``chat.swarmflow_reply`` hands the reply straight to the Team, so without this
+    the question keeps a history entry with no answer beside it. The answer is
+    redacted with the question's own text so credential inputs mask the same way
+    regular clarifications do; a question that cannot be recovered masks the
+    typed answer as a precaution.
+    """
+    payload = response.payload if isinstance(response.payload, dict) else {}
+    request_id = str(payload.get("interaction_id") or "").strip()
+    params = request.params if isinstance(request.params, dict) else {}
+    answer = str(params.get("answer") or "")
+    if not request_id or not (answer or params.get("skip")):
+        return
+    from .sensitive_answers import redact_sensitive_answers, redact_unverified_answers
+
+    question = await _run_history_io(_swarmflow_question_text, session_id, request_id)
+    answers = [{"question": question, "selected_options": [], "custom_input": answer}]
+    answers = (
+        redact_sensitive_answers(answers)
+        if question
+        else redact_unverified_answers(answers)
+    )
+    await _run_history_io(
+        append_history_record,
+        session_id=session_id,
+        request_id=request_id,
+        channel_id=request.channel_id,
+        role="assistant",
+        event_type="chat.ask_user_answer",
+        content="",
+        timestamp=time.time(),
+        extra={
+            "request_id": request_id,
+            "source": "swarmflow_human",
+            "answers": answers,
+            **({"skipped": True} if params.get("skip") else {}),
         },
         mode=params.get("mode", "unknown"),
     )
@@ -2935,7 +3200,26 @@ class JiuWenSwarm:
 
         if request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
             adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
-            return await adapter.handle_swarmflow_reply(request)
+            response = await adapter.handle_swarmflow_reply(request)
+            if response.ok:
+                try:
+                    await _persist_swarmflow_answer_history(
+                        request,
+                        self._session_manager.get_session_id(request.session_id),
+                        response,
+                    )
+                except Exception:
+                    # The receipt owns the reply outcome: a failed history write
+                    # must not surface as the turn's error, which would also skip
+                    # the runtime's settle of the answered interaction.
+                    logger.warning(
+                        "[JiuWenSwarm] swarmflow answer history write failed; "
+                        "keeping the reply receipt: session_id=%s request_id=%s",
+                        request.session_id,
+                        request.request_id,
+                        exc_info=True,
+                    )
+            return response
 
         # Non-stream goal command (GET, PAUSE, CLEAR)
         if request.req_method == ReqMethod.COMMAND_GOAL:
@@ -3310,8 +3594,16 @@ class JiuWenSwarm:
 
                 # auto memory: extract memories after conversation ends
                 # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
+                # 企业版读 adapter config_base（DB/代码默认）；个人版回落 config.yaml
                 mode = request.params.get("mode", "code") if isinstance(request.params, dict) else "code"
-                config = get_config()
+                from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+                    resolve_runtime_config_for_advanced_switches,
+                )
+
+                config = resolve_runtime_config_for_advanced_switches(
+                    adapter=adapter,
+                    session_id=session_id,
+                )
                 if not plugin_owns_memory and is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
                     _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=False)
 
@@ -3499,6 +3791,12 @@ class JiuWenSwarm:
             reload_workspace_quota_policies_if_enabled=_reload_workspace_quota_policies_if_enabled,
             workspace_quota_exceeded_payload=_workspace_quota_exceeded_payload,
             check_user_input_guard=_check_user_input_guard,
+            goal_stream_terminal_state=_goal_stream_terminal_state,
+            goal_stream_identity=_goal_stream_identity,
+            goal_stream_session_adapter=_goal_stream_session_adapter,
+            current_goal_stream_terminal_snapshot=_current_goal_stream_terminal_snapshot,
+            goal_stream_terminal_identity_matches=_goal_stream_terminal_identity_matches,
+            web_goal_stream_terminal_chunks=_web_goal_stream_terminal_chunks,
         )
         service = StreamExecutionService(self, ports)
         async with aclosing(service.run(request)) as stream:

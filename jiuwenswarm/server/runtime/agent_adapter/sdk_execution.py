@@ -61,10 +61,13 @@ class SDKExecutionDriver:
             get_kv_cache_runtime,
         )
 
+        config_base = getattr(owner, "_config_base_cache", None)
         session = self._create_session(
             session_id=session_id,
             card=getattr(owner._instance, "card", None),
-            kv_cache_runtime=get_kv_cache_runtime(),
+            kv_cache_runtime=get_kv_cache_runtime(
+                config_base if isinstance(config_base, dict) else None
+            ),
         )
         await session.pre_run(inputs={})
         await owner.install_session_input_guard()

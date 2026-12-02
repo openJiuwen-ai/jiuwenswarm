@@ -1156,3 +1156,19 @@ test('empty history removes storage-only state but keeps a live update', () => {
     globalThis.window = previousWindow;
   }
 });
+
+test('todo_write event keeps the list when the summary is truncated', () => {
+  const todos = [{ id: 'task-a', content: 'Verify result', status: 'completed' }];
+  const event = normalizeSubagentActivityEvent({
+    parent_session_id: sessionId,
+    subagent_id: 'agent-a',
+    task_id: 'task-a',
+    seq: 1,
+    kind: 'tool_result',
+    tool_name: 'todo_write',
+    summary: '{"revision": "...',
+    todo_snapshot: todos,
+    at_ms: 1,
+  });
+  assert.deepEqual(event?.activity.todo_snapshot, todos);
+});

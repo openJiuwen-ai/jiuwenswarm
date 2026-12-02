@@ -11,7 +11,8 @@ const { I18nextProvider } = await import('react-i18next');
 await build({
   stdin: {
     contents: `export { ToolGroupDisplay } from './src/components/ChatPanel/ToolGroupDisplay';
-      export { TimelineRowStateProvider } from './src/components/ChatPanel/timelineRowState';`,
+      export { TimelineRowStateProvider } from './src/components/ChatPanel/timelineRowState';
+      export { normalizeToolResultPayload } from './src/features/tool-events/toolEventNormalizer';`,
     resolveDir: process.cwd(),
     loader: 'tsx',
   },
@@ -36,7 +37,7 @@ await build({
   ],
 });
 
-const { ToolGroupDisplay, TimelineRowStateProvider } = await import(
+const { ToolGroupDisplay, TimelineRowStateProvider, normalizeToolResultPayload } = await import(
   '../node_modules/.cache/tool-group-display/ToolGroupDisplay.mjs'
 );
 
@@ -130,6 +131,23 @@ async function renderExpandedResult({ name = 'ask_user', args, result, success =
   assert.equal(JSON.stringify(execution), before, 'display must not mutate execution data');
   assert.match(html, /chat-panel-tool-execution-details-result/);
   return html;
+}
+
+for (const explicitFailure of [false, true]) {
+  test(`a ${explicitFailure ? 'current' : 'legacy'} progressive rejection renders a failed card`, async () => {
+    const error = "Deferred tool 'agent_memory_conclude' must be found with tool_search before it can be called.";
+    const normalized = normalizeToolResultPayload({
+      tool_name: 'agent_memory_conclude', raw_output: { error }, rendered_result: error,
+      ...(explicitFailure ? { success: false, status: 'error' } : {}),
+    });
+    const html = await renderExpandedResult({
+      name: normalized.toolName, args: {}, result: normalized.result, success: normalized.success,
+    });
+    assert.match(html, /data-testid="chat-panel-tool-tree-header-line-text" data-variant="failed"/);
+    assert.match(html, /data-testid="chat-panel-tool-execution-details-badge" data-variant="failed"/);
+    assert.doesNotMatch(html, /data-variant="success"/);
+    assert.ok(html.includes(error.replaceAll("'", '&#x27;')));
+  });
 }
 
 for (const args of [

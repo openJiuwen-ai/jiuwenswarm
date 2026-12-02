@@ -9,6 +9,7 @@ import {
   fetchWorkspaceUsage,
   formatBytes,
   previewWorkspaceFile,
+  resolveWorkspaceExpandSubmitError,
 } from '../../features/workspace/workspaceApi';
 import {
   listApproverCandidates,
@@ -26,6 +27,13 @@ import {
   clearPendingWorkspaceExpand,
   consumePendingWorkspaceExpand,
 } from '../../features/workspace/workspaceExpandRequest';
+import {
+  QUOTA_UNITS,
+  amountUnitFromBytes,
+  bytesFromAmountUnit,
+  formatQuotaBytes,
+  type QuotaUnit,
+} from '../../features/workspace/quotaUnits';
 import { WorkspaceUsageBar } from './WorkspaceUsageBar';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { ApproverPicker } from '../common/ApproverPicker';
@@ -146,7 +154,8 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
   const [previewBinary, setPreviewBinary] = useState(false);
   const [expandSuccessOpen, setExpandSuccessOpen] = useState(false);
   const [expandOpen, setExpandOpen] = useState(false);
-  const [expandLimitGiB, setExpandLimitGiB] = useState('');
+  const [expandAmount, setExpandAmount] = useState('');
+  const [expandUnit, setExpandUnit] = useState<QuotaUnit>('GiB');
   const [expandReason, setExpandReason] = useState('');
   const [expandApproverId, setExpandApproverId] = useState('');
   const [expandApprovers, setExpandApprovers] = useState<ApprovalApprover[]>([]);
@@ -471,9 +480,14 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
   };
 
   const openExpandDialog = useCallback(() => {
-    const currentGiB =
-      usage && usage.limit_bytes > 0 ? (usage.limit_bytes / (1024 ** 3)).toFixed(1) : '';
-    setExpandLimitGiB(currentGiB);
+    if (usage && usage.limit_bytes > 0) {
+      const next = amountUnitFromBytes(usage.limit_bytes);
+      setExpandAmount(next.amount);
+      setExpandUnit(next.unit);
+    } else {
+      setExpandAmount('');
+      setExpandUnit('GiB');
+    }
     setExpandReason('');
     setExpandApproverId('');
     setExpandError(null);
@@ -508,8 +522,8 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
   }, [openExpandDialog]);
 
   const submitExpand = useCallback(async () => {
-    const gib = Number(expandLimitGiB);
-    if (!Number.isFinite(gib) || gib <= 0) {
+    const requested = bytesFromAmountUnit(expandAmount, expandUnit);
+    if (requested == null || requested <= 0) {
       setExpandError(t('agent.quota.expandInvalidLimit'));
       return;
     }
@@ -523,7 +537,6 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
       setExpandError(t('agent.quota.expandApproverRequired'));
       return;
     }
-    const requested = Math.round(gib * 1024 ** 3);
     if (usage && usage.limit_bytes > 0 && requested <= usage.limit_bytes) {
       setExpandError(t('agent.quota.expandMustIncrease'));
       return;
@@ -551,11 +564,11 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
       setExpandOpen(false);
       setExpandSuccessOpen(true);
     } catch (err) {
-      setExpandError(err instanceof Error ? err.message : t('agent.quota.expandFailed'));
+      setExpandError(resolveWorkspaceExpandSubmitError(err, t));
     } finally {
       setExpandBusy(false);
     }
-  }, [enterprise, expandApproverId, expandLimitGiB, expandReason, t, usage]);
+  }, [enterprise, expandAmount, expandApproverId, expandReason, expandUnit, t, usage]);
 
   const goToApprovals = useCallback(() => {
     setExpandSuccessOpen(false);
@@ -580,15 +593,38 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
             </h3>
             <p className="text-sm text-text-muted mb-4">{t('agent.quota.expandDialogHint')}</p>
             <label className="block text-sm text-text mb-1">{t('agent.quota.expandLimitLabel')}</label>
-            <input
-              type="number"
-              min="0.1"
-              step="0.1"
-              className="w-full mb-3 rounded-md border border-border bg-background px-3 py-2 text-sm"
-              value={expandLimitGiB}
-              onChange={(e) => setExpandLimitGiB(e.target.value)}
-              disabled={expandBusy}
-            />
+            <div className="mb-1 flex gap-2">
+              <input
+                type="number"
+                min="0"
+                step="any"
+                className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                value={expandAmount}
+                onChange={(e) => setExpandAmount(e.target.value)}
+                disabled={expandBusy}
+                aria-label={t('agent.quota.expandLimitLabel')}
+              />
+              <select
+                className="w-24 shrink-0 rounded-md border border-border bg-background px-2 py-2 text-sm text-text"
+                value={expandUnit}
+                onChange={(e) => setExpandUnit(e.target.value as QuotaUnit)}
+                disabled={expandBusy}
+                aria-label={t('agent.quota.expandUnitLabel')}
+              >
+                {QUOTA_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {unit}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {usage && usage.limit_bytes > 0 ? (
+              <p className="mb-3 text-xs text-text-muted">
+                {t('agent.quota.expandCurrentHint', { quota: formatQuotaBytes(usage.limit_bytes) })}
+              </p>
+            ) : (
+              <div className="mb-3" />
+            )}
             <label className="block text-sm text-text mb-1">{t('agent.quota.expandReasonLabel')}</label>
             <textarea
               className="w-full mb-3 rounded-md border border-border bg-background px-3 py-2 text-sm min-h-[88px]"

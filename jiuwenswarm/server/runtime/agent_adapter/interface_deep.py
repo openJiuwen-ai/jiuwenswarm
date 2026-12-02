@@ -137,7 +137,7 @@ from openjiuwen.harness.schema.interaction import (
     InputDispatchMode,
     SendInputRequest,
 )
-from openjiuwen.harness.schema.task import TodoStatus
+from openjiuwen.harness.tools.todo import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import Workspace, WorkspaceNode
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
@@ -308,10 +308,6 @@ from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (  #
     normalize_auto_permission_options,
     resolve_declared_auto_workspace,
     supports_phase_auto_root,
-)
-from jiuwenswarm.agents.harness.common.tools.todo_compat import (
-    CompatibleTodoModifyTool,
-    install_todo_modify_compat_patch,
 )
 from jiuwenswarm.agents.harness.common.tools.subagent_compat import (
     install_subagent_control_compat_patch,
@@ -751,8 +747,6 @@ def _permission_group_types():
 create_deep_agent = harness_factory.create_deep_agent
 load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
 apply_free_search_runtime_defaults()
-TodoModifyTool = CompatibleTodoModifyTool
-install_todo_modify_compat_patch()
 install_subagent_control_compat_patch()
 
 _react_config = get_config().get("react", {})
@@ -17461,11 +17455,18 @@ class JiuWenSwarmDeepAdapter:
             corr,
             None if ok else (reason or "failed"),
         )
+        # The receipt names the question this answer retires so the Runtime and
+        # the history writer can settle it: this route bypasses control delivery.
+        payload = (
+            {"ok": True, "interaction_id": target}
+            if ok
+            else {"ok": False, "error": reason or "failed"}
+        )
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=bool(ok),
-            payload={"ok": True} if ok else {"ok": False, "error": reason or "failed"},
+            payload=payload,
             metadata=request.metadata,
         )
 
@@ -18418,54 +18419,13 @@ class JiuWenSwarmDeepAdapter:
         if self._instance is None:
             return None
 
-        modify_tool = None
         try:
-            tool_card = self._instance.ability_manager.get("todo_modify")
-            registered_tool = Runner.resource_mgr.get_tool(tool_card.id)
-            if registered_tool is not None:
-                modify_tool = registered_tool
-        except Exception:
-            pass
-
-        if modify_tool is None:
             deep_config = self._instance.deep_config
-            modify_tool = TodoModifyTool(
-                operation=deep_config.sys_operation,
-                workspace=str(deep_config.workspace.get_node_path(WorkspaceNode.TODO)),
-                language=self._resolve_runtime_language(),
+            tool = TodoWriteTool(
+                workspace=deep_config.workspace.get_node_path(WorkspaceNode.TODO),
+                operation=getattr(deep_config, "sys_operation", None),
             )
-
-        try:
-            todos = await modify_tool.load_todos(session_id)
-            if not todos:
-                return None
-
-            _done_statuses = {
-                TodoStatus.COMPLETED.value,
-                TodoStatus.CANCELLED.value,
-            }
-
-            ids_to_cancel = []
-            for todo in todos:
-                if todo.status.value not in _done_statuses:
-                    ids_to_cancel.append(todo.id)
-
-            if ids_to_cancel:
-                session = create_agent_session(
-                    session_id=session_id,
-                    card=getattr(self._instance, "card", None),
-                )
-                await modify_tool.invoke(
-                    {"action": "cancel", "ids": ids_to_cancel},
-                    session=session,
-                )
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] 已将 session %s 的未完成任务标记为 cancelled",
-                    session_id,
-                )
-
-            # 重新加载并返回前端格式的待办列表。
-            updated_todos = await modify_tool.load_todos(session_id)
+            updated_todos = await tool.cancel_pending(session_id)
             if updated_todos and self._stream_event_rail is not None:
                 return self._stream_event_rail._format_todos_for_frontend(updated_todos)  # pylint: disable=protected-access
             return None
