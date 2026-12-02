@@ -33,7 +33,7 @@ design_note: 无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_
 ## 决策
 
 1. 在插件 kind 根目录增加 `.builtin_seeded` 标记，与 AgentGroup 使用同一格式和读写助手。`ensure_memory_plugin_installed()` 改为每 home 只播种一次：已记录则返回；旧 home 包已存在时补写标记；安装成功后写标记，安装失败不写，下次启动仍可重试。
-2. `uninstall_plugin_package()` 卸载内置记忆插件成功后写入标记，覆盖“先手动装过、后卸载”的 home。重新从市场安装不需要清标记：安装会重建目录并写 `installed=true`，启动早退不影响重装，保持“每 home 只自动播种一次”。
+2. `uninstall_plugin_package()` 卸载内置记忆插件成功后写入标记，覆盖“先手动装过、后卸载”的 home。标记写入失败只记录告警，不把已完成的卸载报成失败；该 home 下次启动可能重新播种。重新从市场安装不需要清标记：安装会重建目录并写 `installed=true`，启动早退不影响重装，保持“每 home 只自动播种一次”。
 3. `default_memory_plugins()` 的已保存分支按 `is_plugin_allowed()` 过滤 `MEMORY_PLUGIN_ID`，不再依赖会话装配入口兜底；同一列表中的其他插件保持原样，会话快照不改写。
 4. 同步 S_04：明确首次启动从发行资源播种一次，卸载后启动不再自动恢复，与内置 AgentGroup 一致。
 
@@ -45,13 +45,13 @@ design_note: 无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_
 
 ## 验证
 
-新增 `TestBuiltinMemoryPluginSeeding` 覆盖首次播种、卸载后重启保持未安装、卸载后市场重装再重启保持安装。记忆插件套件新增两条用例：保存过记忆选择的会话在卸载后默认插件返回空列表；卸载记忆插件后同一会话的其他插件选择保留。
+新增 `TestBuiltinMemoryPluginSeeding` 覆盖首次播种、卸载后重启保持未安装、卸载后市场重装再重启保持安装，以及未经启动播种的手动安装后卸载同样写入标记。记忆插件套件新增两条用例：保存过记忆选择的会话在卸载后默认插件返回空列表；卸载记忆插件后同一会话的其他插件选择保留。
 
 Windows 11、Python 3.13、隔离 `JIUWENSWARM_HOME` 实际运行：
 
-- `tests/unit_tests/server/extensions/test_extension_package_manager.py::TestBuiltinMemoryPluginSeeding`：3 passed；
+- `tests/unit_tests/server/extensions/test_extension_package_manager.py::TestBuiltinMemoryPluginSeeding`：4 passed；
 - `tests/unit_tests/agentserver/memory/test_bundled_memory_plugin.py`：23 passed，3 skipped；
-- `tests/unit_tests/server/extensions/test_extension_package_manager.py` 全量：145 passed，3 skipped，4 failed。4 条失败为 AgentGroup 用例在 Windows 上比较 `//?/` 扩展路径前缀与 `.resolve()` 结果，已在未修改的基线 `94b81394e` 上复跑确认同样失败，与本修复无关；
+- `tests/unit_tests/server/extensions/test_extension_package_manager.py` 全量：145 passed，3 skipped，5 failed。5 条失败均已在未修改的基线 `94b81394e` 上复跑确认同样失败：4 条为 AgentGroup 用例在 Windows 上比较 `//?/` 扩展路径前缀与 `.resolve()` 结果，1 条为测试用 `read_text()` 默认 GBK 解码 UTF-8 元数据，与本修复无关；
 - `test_extension_package_hub.py` + `test_ttse_plugin_package.py`：90 passed。
 
 复现脚本使用真实的 `ensure_memory_plugin_installed()`、`uninstall_plugin_package()` 和 `default_memory_plugins()`：修复前卸载后重启为 `exists=True / installed=True / 默认插件=['agent-memory-plugin']`，修复后为 `exists=False / installed=False / 默认插件=[]`。

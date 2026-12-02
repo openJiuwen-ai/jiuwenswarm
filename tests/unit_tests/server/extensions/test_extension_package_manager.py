@@ -1818,6 +1818,22 @@ class TestBuiltinMemoryPluginSeeding:
             extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
         ).exists()
 
+    def test_uninstall_records_seed_without_startup(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        # Install without the startup seeding path, so the marker is absent.
+        catalog.install_plugin_package({"id": "agent-memory-plugin"})
+        assert memory_plugin.memory_plugin_builtin_seeded() is False
+
+        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
+        assert memory_plugin.memory_plugin_builtin_seeded() is True
+
+        memory_plugin.ensure_memory_plugin_installed()
+        assert catalog.plugin_package_exists("agent-memory-plugin") is False
+
     def test_manual_reinstall_after_uninstall_survives_restart(
         self, monkeypatch, extension_workspace, tmp_path
     ) -> None:
