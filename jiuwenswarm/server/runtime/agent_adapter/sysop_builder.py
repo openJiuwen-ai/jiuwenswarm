@@ -30,6 +30,7 @@ from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
+    get_agent_sessions_dir,
     get_agent_workspace_dir,
     get_config_file,
     get_user_workspace_dir,
@@ -161,6 +162,42 @@ def _resolve_workspace_dir() -> Path | None:
 
     ensure_sandbox_writable(workspace)
     return workspace
+
+
+def _resolve_sessions_dir() -> Path | None:
+    """Resolve agent ``sessions/`` directory for sandbox read-only bind.
+
+    Chat uploads live under ``sessions/<sid>/uploads/``. Mounting the whole
+    ``sessions/`` tree read-only lets sandboxed ``read_file`` see attachment
+    paths without granting write access to history or uploads.
+    """
+    try:
+        sessions = Path(get_agent_sessions_dir()).expanduser().resolve()
+    except OSError as exc:
+        logger.debug("[sysop_builder] sessions dir resolve failed: %s", exc)
+        return None
+    if sessions == Path(sessions.anchor):
+        logger.warning(
+            "[sysop_builder] refusing to mount filesystem root %s as sessions",
+            sessions,
+        )
+        return None
+    try:
+        sessions.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "[sysop_builder] could not ensure sessions dir %s: %s",
+            sessions,
+            exc,
+        )
+        return None
+    if not sessions.is_dir():
+        logger.debug(
+            "[sysop_builder] sessions %s is not a directory; skipping",
+            sessions,
+        )
+        return None
+    return sessions
 
 
 def _resolve_config_ro_path() -> Path | None:
@@ -781,6 +818,13 @@ def build_filesystem_policy(
     if resolved_workspace is not None:
         _mount_rw_dir(resolved_workspace)
 
+    # Session uploads / history: read-only so sandboxed tools can open
+    # ``sessions/<sid>/uploads/...`` (chat attachments) without write access.
+    resolved_sessions = _resolve_sessions_dir()
+    if resolved_sessions is not None:
+        sessions_str = str(resolved_sessions)
+        _record_ro_resource_bind(sessions_str, sessions_str)
+
     resolved_project = _resolve_project_dir(project_dir)
     if resolved_project is not None:
         _mount_rw_dir(resolved_project)
@@ -1188,6 +1232,7 @@ def list_auto_managed_sandbox_paths(
     Mirrors :func:`build_filesystem_policy` auto-managed mounts:
 
     - ``workspace`` → ``allow_write`` (rw)
+    - ``sessions/`` → ``deny_write`` (ro; chat uploads / session artifacts)
     - ``project_dir`` (when resolved) → ``allow_write`` (rw)
     - ``config.yaml`` → ``deny_write`` (ro) only when ``startup_mode=internal``
     """
@@ -1205,6 +1250,17 @@ def list_auto_managed_sandbox_paths(
             {
                 "path": str(workspace) + "/",
                 "access": "rw",
+                "kind": "directory",
+            },
+        )
+
+    sessions = _resolve_sessions_dir()
+    if sessions is not None:
+        _append_unique(
+            deny,
+            {
+                "path": str(sessions) + "/",
+                "access": "ro",
                 "kind": "directory",
             },
         )
