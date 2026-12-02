@@ -18,14 +18,35 @@ function isClosingFence(line: string, fence: OpenFence): boolean {
   return pattern.test(line);
 }
 
+function isEscapedPipe(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function structuralPipeIndexes(text: string): number[] {
+  const indexes: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '|' && !isEscapedPipe(text, index)) indexes.push(index);
+  }
+  return indexes;
+}
+
 function splitCollapsedTableRows(line: string): string[] {
   const rows: string[] = [];
+  const pipeIndexes = structuralPipeIndexes(line);
   let rowStart = 0;
 
-  for (const boundary of line.matchAll(/\|\s*\|/g)) {
-    const boundaryStart = boundary.index;
+  for (let index = 0; index < pipeIndexes.length - 1; index += 1) {
+    const boundaryStart = pipeIndexes[index];
+    const nextPipe = pipeIndexes[index + 1];
+    if (!/^\s*$/.test(line.slice(boundaryStart + 1, nextPipe))) continue;
     rows.push(line.slice(rowStart, boundaryStart + 1));
-    rowStart = boundaryStart + boundary[0].length - 1;
+    rowStart = nextPipe;
+    // Skip the closing pipe of this boundary so it cannot open the next one.
+    index += 1;
   }
 
   rows.push(line.slice(rowStart));
@@ -33,10 +54,17 @@ function splitCollapsedTableRows(line: string): string[] {
 }
 
 function getTableCells(row: string): string[] {
-  return row
-    .slice(1, -1)
-    .split('|')
-    .map(cell => cell.trim());
+  const content = row.slice(1, -1);
+  const cells: string[] = [];
+  let cellStart = 0;
+
+  for (const pipeIndex of structuralPipeIndexes(content)) {
+    cells.push(content.slice(cellStart, pipeIndex).trim());
+    cellStart = pipeIndex + 1;
+  }
+
+  cells.push(content.slice(cellStart).trim());
+  return cells;
 }
 
 function isDelimiterRow(cells: string[]): boolean {
