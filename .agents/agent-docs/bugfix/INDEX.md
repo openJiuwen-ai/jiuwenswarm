@@ -14,6 +14,7 @@ generated: true
 
 | 模块 |
 |---|
+| [agent-core/openjiuwen/symphony](#module-agent-core-openjiuwen-symphony) |
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
@@ -82,6 +83,14 @@ generated: true
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
 | [未分类](#module-unclassified) |
+
+<a id="module-agent-core-openjiuwen-symphony"></a>
+
+## agent-core/openjiuwen/symphony
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_1125_graph-build-lock-contention](jiuwenswarm/runtime/symphony/B_20261202_1125_graph-build-lock-contention.md) | B | Symphony 技能图谱构建遇到指纹锁竞争 | lin-xiaoyu | 无独立 D：按 Issue |
 
 <a id="module-agent_gateway-channel_manager-im_platforms-xiaoyi"></a>
 
@@ -584,6 +593,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_1147_skillpack-candidate-storage](jiuwenswarm/runtime/B_20261202_1147_skillpack-candidate-storage.md) | B | 修复个人版 SkillPack 候选重复落盘 | lin-xiaoyu | 无独立 D：本次根据已确认的 SkillPack 修复计划调整宿主侧候选存储与确认回放。 |
+
+<a id="module-jiuwenswarm-runtime-symphony"></a>
+
+## jiuwenswarm/runtime/symphony
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_1125_graph-build-lock-contention](jiuwenswarm/runtime/symphony/B_20261202_1125_graph-build-lock-contention.md) | B | Symphony 技能图谱构建遇到指纹锁竞争 | lin-xiaoyu | 无独立 D：按 Issue |
 
 <a id="module-jiuwenswarm-server"></a>
 
