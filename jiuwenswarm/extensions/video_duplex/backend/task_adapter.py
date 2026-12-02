@@ -7,12 +7,16 @@ import time
 from typing import Any
 
 from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
+
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskModification
 from jiuwenswarm.extensions.video_duplex.backend.tasks.store import task_database
+from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
+from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state, task_state, trace_task
+
+from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call
 from .tasks.errors import QueueVersionConflict, TaskRevisionConflict, TaskNotFound
 from .tasks.interactions import approval_cards, approval_option_labels, voice_approval_answers
-from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state, task_state, trace_task
 from .tasks.prompts import (
     EMPTY_QUERY_INSTRUCTIONS,
     QUEUE_CONFLICT_INSTRUCTIONS,
@@ -21,8 +25,6 @@ from .tasks.prompts import (
     REVISION_CONFLICT_INSTRUCTIONS,
     task_query_instructions,
 )
-from .qwen_omni_tools import delegate_matches_input, parse_qwen_omni_tool_call
-from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
 
 logger = logging.getLogger(__name__)
 EVENT_SEND_TIMEOUT = 2

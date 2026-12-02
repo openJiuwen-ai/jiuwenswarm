@@ -201,6 +201,49 @@ async def test_cancel_handler_requests_cooperative_cancellation() -> None:
     rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)
 
 
+async def test_open_component_handler_requires_id_and_forwards(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    opened = []
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "open_rea_component",
+        lambda component_id: opened.append(component_id) or {
+            "opened": True,
+            "component_id": component_id,
+            "path": "/Applications/Hopper Disassembler.app",
+        },
+    )
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+
+    await channel.methods["rea.component.open"](object(), "req-bad", {}, "sess")
+    assert channel.response == {
+        "ok": False,
+        "error": "id is required",
+        "code": "BAD_REQUEST",
+    }
+
+    await channel.methods["rea.component.open"](
+        object(),
+        "req-open",
+        {"id": "hopper"},
+        "sess",
+    )
+    assert opened == ["hopper"]
+    assert channel.response["ok"] is True
+    assert channel.response["payload"]["opened"] is True
+
+
 async def test_base_status_scope_skips_enhanced_inventory(monkeypatch) -> None:
     class FakeChannel:
         def __init__(self) -> None:
@@ -248,6 +291,70 @@ async def test_base_status_scope_skips_enhanced_inventory(monkeypatch) -> None:
     assert channel.response["payload"]["capability_cards"] == []
 
 
+async def test_status_handler_forwards_explicit_hopper_probe(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    probed = []
+
+    async def fake_verify(*_args, **kwargs):
+        probed.append(kwargs.get("probe_hopper"))
+        return {"ok": True, "tool_count": 229, "error": None}
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "persist_detected_component_env",
+        lambda component_id: probed.append(component_id) or {},
+    )
+    monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", lambda **_kwargs: {
+        "ready": True,
+        "base": [],
+        "enhanced": [],
+        "enhanced_plan": [],
+    })
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fake_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-probe",
+        {"scope": "base", "probe_hopper": True},
+        "sess",
+    )
+
+    assert probed == ["hopper", True]
+    assert channel.response["ok"] is True
+
+
+async def test_attach_capability_cards_keeps_hopper_readiness(monkeypatch) -> None:
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "build_capability_cards",
+        lambda *_args, **_kwargs: ([], {"inventory_contract_ok": True}),
+    )
+
+    scan = await rea_setup_handlers._attach_capability_cards(
+        {},
+        {
+            "inventory": {"binary_session": {}, "tools": []},
+            "hopper_ready": True,
+            "hopper_probe_error": None,
+        },
+    )
+
+    assert scan["rea_inventory_diagnostics"]["hopper_ready"] is True
+    assert scan["rea_inventory_diagnostics"]["hopper_probe_error"] is None
+
+
 async def test_verify_rea_mcp_downgrades_state_when_probe_returns_no_tools(
     monkeypatch,
 ) -> None:
@@ -286,7 +393,7 @@ async def test_verify_rea_mcp_downgrades_state_when_probe_fails(monkeypatch) -> 
         lambda _workspace: record,
     )
 
-    def fail_probe(_record):
+    def fail_probe(_record, **_kwargs):
         raise RuntimeError("probe failed")
 
     monkeypatch.setattr(
@@ -348,6 +455,83 @@ async def test_base_status_rescans_after_mcp_verification_fails(monkeypatch) -> 
     assert len(scans) == 2
     assert channel.response["ok"] is True
     assert channel.response["payload"]["ready"] is False
+
+
+async def test_base_install_runs_hopper_detection_after_reload(monkeypatch) -> None:
+    import sys
+
+    job = rea_setup_handlers._create_job(
+        kind="base",
+        steps=rea_setup_handlers._base_steps(),
+    )
+    job_id = job["job_id"]
+    verification_probes: list[bool] = []
+    persisted_components: list[str] = []
+
+    def fake_install(**_kwargs):
+        return {"ready": True}
+
+    async def fake_verify(**kwargs):
+        verification_probes.append(bool(kwargs.get("probe_hopper")))
+        return {
+            "ok": True,
+            "tool_count": 229,
+            "inventory": {},
+            "hopper_ready": True,
+            "hopper_probe_error": None,
+        }
+
+    def fake_scan():
+        return {"ready": True}
+
+    async def fake_attach(scan, verification):
+        return {
+            **scan,
+            "capability_cards": [
+                {
+                    "id": "hopper",
+                    "state": (
+                        "available"
+                        if verification.get("hopper_ready") is True
+                        else "not_installed"
+                    ),
+                }
+            ],
+            "rea_inventory_diagnostics": {
+                "hopper_ready": verification.get("hopper_ready"),
+                "hopper_probe_error": verification.get("hopper_probe_error"),
+            },
+        }
+
+    monkeypatch.setattr(rea_setup_handlers, "install_rea_base", fake_install)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "persist_detected_component_env",
+        lambda component_id: persisted_components.append(component_id),
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_reload_and_verify_rea_mcp",
+        fake_verify,
+    )
+    monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", fake_scan)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_attach_capability_cards",
+        fake_attach,
+    )
+
+    await rea_setup_handlers._run_base_job(job_id)
+
+    payload = rea_setup_handlers._job_payload(job_id)
+    assert verification_probes == [True]
+    assert persisted_components == (["hopper"] if sys.platform == "darwin" else [])
+    assert payload["status"] == "succeeded"
+    assert payload["result"]["scan"]["capability_cards"][0]["state"] == "available"
+    assert payload["result"]["rea_inventory_diagnostics"]["hopper_ready"] is True
+
+    rea_setup_handlers._JOBS.pop(job_id, None)
+    rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)
 
 
 async def test_verify_rea_mcp_uses_agentserver_live_inventory(monkeypatch) -> None:
@@ -470,13 +654,21 @@ async def test_enhanced_cancel_during_final_verification_wins(
             "summary": {},
         }
 
-    async def cancel_during_verify(**_kwargs):
+    async def cancel_during_verify(**kwargs):
+        assert kwargs["probe_hopper"] is True
         rea_setup_handlers._JOB_CANCEL_EVENTS[job_id].set()
         return {"ok": True, "tool_count": 229}
 
     def fake_scan(*_args, **_kwargs):
         scans.append(True)
         return {"ready": True}
+
+    async def fake_attach(scan, _verification):
+        return {
+            **scan,
+            "capability_cards": [{"id": "android", "state": "partial"}],
+            "rea_inventory_diagnostics": {"tool_count": 229},
+        }
 
     monkeypatch.setattr(
         rea_setup_handlers,
@@ -494,13 +686,83 @@ async def test_enhanced_cancel_during_final_verification_wins(
         cancel_during_verify,
     )
     monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", fake_scan)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_attach_capability_cards",
+        fake_attach,
+    )
 
     await rea_setup_handlers._run_enhanced_job(job_id, None)
 
     payload = rea_setup_handlers._job_payload(job_id)
     assert payload["status"] == "cancelled"
     assert payload["result"]["cancelled"] is True
-    assert scans == []
+    assert scans == [True]
+    assert payload["result"]["scan"]["capability_cards"][0]["state"] == "partial"
+
+    rea_setup_handlers._JOBS.pop(job_id, None)
+    rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)
+
+
+async def test_enhanced_cancel_before_verification_refreshes_cards(
+    monkeypatch,
+) -> None:
+    job = rea_setup_handlers._create_job(
+        kind="enhanced",
+        steps=rea_setup_handlers._enhanced_steps([]),
+    )
+    job_id = job["job_id"]
+    verification_probes: list[bool] = []
+
+    async def fake_available(**_kwargs):
+        return []
+
+    def fake_install(**_kwargs):
+        rea_setup_handlers._JOB_CANCEL_EVENTS[job_id].set()
+        return {"plan": [], "results": [], "summary": {}}
+
+    async def fake_verify(**kwargs):
+        verification_probes.append(bool(kwargs.get("probe_hopper")))
+        return {"ok": True, "tool_count": 229}
+
+    def fake_scan():
+        return {"ready": True}
+
+    async def fake_attach(scan, _verification):
+        return {
+            **scan,
+            "capability_cards": [{"id": "android", "state": "partial"}],
+            "rea_inventory_diagnostics": {"tool_count": 229},
+        }
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_detected_available_component_ids",
+        fake_available,
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "install_enhanced_components",
+        fake_install,
+    )
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_reload_and_verify_rea_mcp",
+        fake_verify,
+    )
+    monkeypatch.setattr(rea_setup_handlers, "scan_rea_setup", fake_scan)
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "_attach_capability_cards",
+        fake_attach,
+    )
+
+    await rea_setup_handlers._run_enhanced_job(job_id, None)
+
+    payload = rea_setup_handlers._job_payload(job_id)
+    assert payload["status"] == "cancelled"
+    assert verification_probes == [False]
+    assert payload["result"]["scan"]["capability_cards"][0]["state"] == "partial"
 
     rea_setup_handlers._JOBS.pop(job_id, None)
     rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)

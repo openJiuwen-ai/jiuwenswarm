@@ -551,6 +551,7 @@ def enrich_team_spec_for_swarm(
     request_metadata: dict[str, Any] | None = None,
     agent_group_name: str | None = None,
     agent_group_package: LoadedAgentGroupPackage | None = None,
+    config_base: dict[str, Any] | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -570,6 +571,8 @@ def enrich_team_spec_for_swarm(
         request_metadata: Request metadata mapping (carries ``mode`` etc.).
         agent_group_name: Optional AgentGroup package selected for this Team.
         agent_group_package: Optional preloaded package for this AgentGroup.
+        config_base: Request-resolved configuration, including enterprise policy.
+            None retains the legacy local YAML/state MCP source.
     """
     from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 
@@ -587,7 +590,15 @@ def enrich_team_spec_for_swarm(
     skills_library = get_agent_skills_dir()
     configure_global_skills_dir(skills_library)
 
-    config = get_config()
+    config = config_base if config_base is not None else get_config()
+    from jiuwenswarm.enterprise.config.config_provider import (
+        ConfigSource, resolve_config_source,
+    )
+
+    use_config_snapshot = (
+        config_base is not None
+        and resolve_config_source() == ConfigSource.ENTERPRISE
+    )
     workspace = spec.workspace
     team_ws_root = (
         workspace.root_path
@@ -661,6 +672,7 @@ def enrich_team_spec_for_swarm(
         "trajectory_span_processor": get_trajectory_span_processor(),
         "heartbeat_job_service": get_heartbeat_job_service(),
         "config": config,
+        "config_is_enterprise_snapshot": use_config_snapshot,
     }
     try:
         extension_bus = Runner.get_extension_bus()
@@ -689,6 +701,7 @@ def enrich_team_spec_for_swarm(
         config,
         server_id_scope=f"team:{spec.team_name}",
         resolve_credentials=True,
+        use_config_snapshot=use_config_snapshot,
     )
     disable_code_todo_reminder = (
         spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)

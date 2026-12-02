@@ -17,8 +17,16 @@ import {
 import {
   createWorkspaceExpandRequest,
   fetchWorkspaceUsage,
-  formatBytes,
+  isPendingWorkspaceExpandExistsError,
+  resolveWorkspaceExpandSubmitError,
 } from '../../features/workspace/workspaceApi';
+import {
+  QUOTA_UNITS,
+  amountUnitFromBytes,
+  bytesFromAmountUnit,
+  formatQuotaBytes,
+  type QuotaUnit,
+} from '../../features/workspace/quotaUnits';
 import { isEnterprise } from '../../edition';
 import { hasManagerSessionCredentials } from '../../auth/manager/authSession';
 import { BoldRingIcon, RunningIcon } from '../CronPanel/StatusBadge';
@@ -28,7 +36,6 @@ import { ApproverPicker } from '../common/ApproverPicker';
 import { copyHistoryText } from '../../utils/copyHistoryText';
 
 const WORKSPACE_QUOTA_EXPAND = 'workspace_quota_expand';
-const GIB = 1024 ** 3;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 const DEFAULT_PAGE_SIZE = 20;
 const STATUS_FILTERS: ApprovalStatus[] = ['pending', 'approved', 'rejected', 'cancelled'];
@@ -41,7 +48,7 @@ function businessLabel(businessType: string, t: (key: string) => string): string
 function requestedQuotaText(item: ApprovalOrderItem): string {
   if (item.business_type !== WORKSPACE_QUOTA_EXPAND) return '—';
   const requested = Number(item.apply_data?.requested_limit_bytes);
-  if (Number.isFinite(requested) && requested > 0) return formatBytes(requested);
+  if (Number.isFinite(requested) && requested > 0) return formatQuotaBytes(requested);
   return '—';
 }
 
@@ -87,12 +94,6 @@ function canResubmit(item: ApprovalOrderItem): boolean {
     item.business_type === WORKSPACE_QUOTA_EXPAND &&
     (item.status === 'rejected' || item.status === 'cancelled')
   );
-}
-
-function bytesToGiBInput(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '';
-  const gib = bytes / GIB;
-  return Number.isInteger(gib) ? String(gib) : gib.toFixed(1);
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -200,7 +201,8 @@ export function ApprovalsPanel() {
   const [copyHint, setCopyHint] = useState<string | null>(null);
 
   const [resubmitItem, setResubmitItem] = useState<ApprovalOrderItem | null>(null);
-  const [resubmitLimitGiB, setResubmitLimitGiB] = useState('');
+  const [resubmitAmount, setResubmitAmount] = useState('');
+  const [resubmitUnit, setResubmitUnit] = useState<QuotaUnit>('GiB');
   const [resubmitReason, setResubmitReason] = useState('');
   const [resubmitApproverId, setResubmitApproverId] = useState('');
   const [resubmitApprovers, setResubmitApprovers] = useState<ApprovalApprover[]>([]);
@@ -356,7 +358,9 @@ export function ApprovalsPanel() {
     const requested = Number(item.apply_data?.requested_limit_bytes);
     const snapshotCurrent = Number(item.apply_data?.current_limit_bytes);
     setResubmitItem(item);
-    setResubmitLimitGiB(bytesToGiBInput(requested));
+    const next = amountUnitFromBytes(Number.isFinite(requested) ? requested : 0);
+    setResubmitAmount(next.amount);
+    setResubmitUnit(next.unit);
     setResubmitReason(item.reason || '');
     setResubmitApproverId('');
     setResubmitError(null);
@@ -399,8 +403,8 @@ export function ApprovalsPanel() {
 
   const submitResubmit = useCallback(async () => {
     if (!resubmitItem) return;
-    const gib = Number(resubmitLimitGiB);
-    if (!Number.isFinite(gib) || gib <= 0) {
+    const requested = bytesFromAmountUnit(resubmitAmount, resubmitUnit);
+    if (requested == null || requested <= 0) {
       setResubmitError(t('agent.quota.expandInvalidLimit'));
       return;
     }
@@ -414,7 +418,6 @@ export function ApprovalsPanel() {
       setResubmitError(t('agent.quota.expandApproverRequired'));
       return;
     }
-    const requested = Math.round(gib * GIB);
     if (currentLimitBytes > 0 && requested <= currentLimitBytes) {
       setResubmitError(t('agent.quota.expandMustIncrease'));
       return;
@@ -442,17 +445,22 @@ export function ApprovalsPanel() {
       setResubmitItem(null);
       await load();
     } catch (err) {
-      setResubmitError(err instanceof Error ? err.message : t('approvals.resubmitFailed'));
+      if (isPendingWorkspaceExpandExistsError(err)) {
+        setResubmitError(resolveWorkspaceExpandSubmitError(err, t));
+      } else {
+        setResubmitError(err instanceof Error ? err.message : t('approvals.resubmitFailed'));
+      }
     } finally {
       setResubmitBusy(false);
     }
   }, [
     currentLimitBytes,
     load,
+    resubmitAmount,
     resubmitApproverId,
     resubmitItem,
-    resubmitLimitGiB,
     resubmitReason,
+    resubmitUnit,
     t,
     usedBytes,
   ]);
@@ -602,7 +610,7 @@ export function ApprovalsPanel() {
         {enabled && filteredItems.length > 0 ? (
           <div className="overflow-x-auto rounded-lg border border-border has-[[data-testid=table-column-filter][data-open=true]]:overflow-visible">
             {/* 打开筛选时 overflow-visible，避免表头下拉被裁剪（对齐管理面 th-filter :has）。 */}
-            <table className="w-full min-w-[1100px] border-collapse text-sm">
+            <table className="w-full min-w-[1180px] border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border bg-bg-muted text-left text-text">
                   <Th first>
@@ -646,11 +654,12 @@ export function ApprovalsPanel() {
                           {typeLabel}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-text">
+                      {/* 长单号在列内换行，禁止溢出叠到标题列（#7137） */}
+                      <td className="px-4 py-3 text-text align-top">
                         <button
                           type="button"
-                          className="block w-[12rem] max-w-[12rem] whitespace-nowrap text-left font-mono text-xs text-text-muted hover:text-text-strong"
-                          title={t('approvals.copyOrderNum')}
+                          className="block min-w-[16.5rem] max-w-[22rem] break-all text-left font-mono text-xs text-text-muted hover:text-text-strong"
+                          title={`${item.order_num}\n${t('approvals.copyOrderNum')}`}
                           onClick={() => {
                             void copyOrderNum(item.order_num);
                           }}
@@ -669,7 +678,7 @@ export function ApprovalsPanel() {
                       <td className="px-4 py-3 text-text">
                         <CurrentApproversCell item={item} />
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="min-w-[6.5rem] whitespace-nowrap px-4 py-3">
                         <StatusBadge status={item.status} />
                       </td>
                       <td className="px-4 py-3 text-text whitespace-nowrap">
@@ -687,7 +696,7 @@ export function ApprovalsPanel() {
                           ) : null}
                         </div>
                       </td>
-                      <td className="relative px-4 py-3">
+                      <td className="relative whitespace-nowrap px-4 py-3">
                         <div className="flex flex-wrap items-center gap-3">
                           {item.status === 'pending' ? (
                             <>
@@ -768,19 +777,35 @@ export function ApprovalsPanel() {
             ) : null}
             {currentLimitBytes > 0 ? (
               <p className="text-xs text-text-muted mb-3">
-                {t('approvals.currentQuota')}: {formatBytes(currentLimitBytes)}
+                {t('approvals.currentQuota')}: {formatQuotaBytes(currentLimitBytes)}
               </p>
             ) : null}
             <label className="block text-sm text-text mb-1">{t('agent.quota.expandLimitLabel')}</label>
-            <input
-              type="number"
-              min="0.1"
-              step="0.1"
-              className="w-full mb-3 rounded-md border border-border bg-background px-3 py-2 text-sm"
-              value={resubmitLimitGiB}
-              onChange={(e) => setResubmitLimitGiB(e.target.value)}
-              disabled={resubmitBusy}
-            />
+            <div className="mb-3 flex gap-2">
+              <input
+                type="number"
+                min="0"
+                step="any"
+                className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                value={resubmitAmount}
+                onChange={(e) => setResubmitAmount(e.target.value)}
+                disabled={resubmitBusy}
+                aria-label={t('agent.quota.expandLimitLabel')}
+              />
+              <select
+                className="w-24 shrink-0 rounded-md border border-border bg-background px-2 py-2 text-sm text-text"
+                value={resubmitUnit}
+                onChange={(e) => setResubmitUnit(e.target.value as QuotaUnit)}
+                disabled={resubmitBusy}
+                aria-label={t('agent.quota.expandUnitLabel')}
+              >
+                {QUOTA_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {unit}
+                  </option>
+                ))}
+              </select>
+            </div>
             <label className="block text-sm text-text mb-1">{t('agent.quota.expandReasonLabel')}</label>
             <textarea
               className="w-full mb-3 rounded-md border border-border bg-background px-3 py-2 text-sm min-h-[88px]"

@@ -971,6 +971,7 @@ async def test_scheduler_stop_during_image_download_cleans_cache_and_never_enter
     import httpx
     from jiuwenswarm.server.jiuwenmate.media import feishu_inbound_media as media
 
+    stub_invocation_builder(monkeypatch)
     started, cleaned = asyncio.Event(), asyncio.Event()
     cache = tmp_path / 'private-media'
     refs = ('feishu:attachment:group-image:img_one',)

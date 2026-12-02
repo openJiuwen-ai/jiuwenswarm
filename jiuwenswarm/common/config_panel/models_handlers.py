@@ -1164,12 +1164,16 @@ def register_models_handlers(
     agent_client: Any = None,
     user_id: str = "",
     agent_request: Any = None,
+    selection_validator: Any = None,
 ) -> None:
     """在 channel 上注册 Web 侧 models/config 域本地 handler。
 
     注意：AgentOS 多用户的 E2A 代理分叉（单用户本地执行 / 多用户代理到目标
     AgentServer）由 gateway 侧 ``_register_config_proxy`` 包装；ConfigAdapter
     直接本地执行。两侧注册入口各自调用本函数，注册语义保持一致。
+
+    The host supplies request-scoped selection validation without importing
+    its edition or effective-configuration implementation into common.
     """
 
     from jiuwenswarm.common.config_panel.model_resource_handlers import register_model_resource_handlers
@@ -1180,6 +1184,7 @@ def register_models_handlers(
         agent_client=agent_client,
         user_id=user_id,
         agent_request=agent_request,
+        selection_validator=selection_validator,
     )
 
     async def _config_validate_model(ws, req_id, params, session_id):

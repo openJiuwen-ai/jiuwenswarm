@@ -9,6 +9,7 @@ import {
   hasManagerSessionCredentials,
   managerAuthenticatedFetch,
 } from '../../auth/manager/authSession';
+import i18n from '../../i18n';
 import { webRequest } from '../../services/webClient';
 import { buildRuntimeIdentityHeaders } from '../../services/runtimeScope';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
@@ -157,6 +158,76 @@ interface ManagerEnvelope<T> {
   data: T;
 }
 
+/** 与 manager ApprovalService.PENDING_WORKSPACE_EXPAND_EXISTS 对齐（后端稳定英文码）。 */
+export const PENDING_WORKSPACE_EXPAND_EXISTS =
+  'a pending workspace expansion request already exists';
+
+export const WORKSPACE_EXPAND_ERROR_PENDING = 'PENDING_WORKSPACE_EXPAND_EXISTS';
+
+export class WorkspaceExpandRequestError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'WorkspaceExpandRequestError';
+    this.code = code;
+  }
+}
+
+function extractManagerErrorText(body: unknown, fallback: string): string {
+  if (!body || typeof body !== 'object') return fallback;
+  const value = body as Record<string, unknown>;
+  const detail = value.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object' && 'msg' in item) {
+          return String((item as { msg?: unknown }).msg || '');
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join('; ');
+  }
+  if (detail && typeof detail === 'object' && 'message' in detail) {
+    const nested = String((detail as { message?: unknown }).message || '').trim();
+    if (nested) return nested;
+  }
+  if (typeof value.message === 'string' && value.message.trim()) return value.message.trim();
+  return fallback;
+}
+
+function looksLikePendingExpandExists(text: string): boolean {
+  const normalized = text.toLowerCase();
+  return (
+    normalized.includes(PENDING_WORKSPACE_EXPAND_EXISTS) ||
+    normalized.includes('pending workspace expansion') ||
+    normalized.includes(WORKSPACE_EXPAND_ERROR_PENDING.toLowerCase())
+  );
+}
+
+export function isPendingWorkspaceExpandExistsError(error: unknown): boolean {
+  if (error instanceof WorkspaceExpandRequestError) {
+    return error.code === WORKSPACE_EXPAND_ERROR_PENDING;
+  }
+  const message = error instanceof Error ? error.message : String(error || '');
+  return looksLikePendingExpandExists(message);
+}
+
+/** 按当前页面语言解析扩容提交错误文案。 */
+export function resolveWorkspaceExpandSubmitError(
+  error: unknown,
+  translate: (key: string) => string = (key) => i18n.t(key),
+): string {
+  if (isPendingWorkspaceExpandExistsError(error)) {
+    return translate('agent.quota.expandPendingExists');
+  }
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return translate('agent.quota.expandFailed');
+}
+
 async function managerJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await managerAuthenticatedFetch(path, {
     ...init,
@@ -173,15 +244,11 @@ async function managerJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     // keep null
   }
   if (!response.ok) {
-    const detail =
-      body && typeof body === 'object'
-        ? String((body as Record<string, unknown>).detail || (body as Record<string, unknown>).message || '')
-        : '';
-    throw new Error(detail || `HTTP ${response.status}`);
+    throw new Error(extractManagerErrorText(body, `HTTP ${response.status}`));
   }
   const envelope = body as ManagerEnvelope<T>;
   if (!envelope || envelope.code !== 200) {
-    throw new Error(envelope?.message || 'manager request failed');
+    throw new Error(extractManagerErrorText(body, envelope?.message || 'manager request failed'));
   }
   return envelope.data;
 }
@@ -195,25 +262,36 @@ export async function createWorkspaceExpandRequest(input: {
   usedBytes?: number;
   approverId: string;
 }): Promise<WorkspaceExpandCreateResult> {
-  const payload = await managerJson<WorkspaceExpandCreateResult>(
-    '/manager-api/v1/user-console/workspace/expand-requests',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        jiuwenclaw_id: input.jiuwenclawId,
-        group_id: input.groupId,
-        bot_id: input.botId,
-        requested_limit_bytes: input.requestedLimitBytes,
-        reason: input.reason,
-        used_bytes: input.usedBytes,
-        approver_id: input.approverId,
-      }),
-    },
-  );
-  return {
-    order_num: String(payload?.order_num || ''),
-    status: String(payload?.status || 'pending'),
-  };
+  try {
+    const payload = await managerJson<WorkspaceExpandCreateResult>(
+      '/manager-api/v1/user-console/workspace/expand-requests',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          jiuwenclaw_id: input.jiuwenclawId,
+          group_id: input.groupId,
+          bot_id: input.botId,
+          requested_limit_bytes: input.requestedLimitBytes,
+          reason: input.reason,
+          used_bytes: input.usedBytes,
+          approver_id: input.approverId,
+        }),
+      },
+    );
+    return {
+      order_num: String(payload?.order_num || ''),
+      status: String(payload?.status || 'pending'),
+    };
+  } catch (error) {
+    if (isPendingWorkspaceExpandExistsError(error)) {
+      // 在 API 层按当前 i18n 语言抛出，调用方直接展示即可。
+      throw new WorkspaceExpandRequestError(
+        WORKSPACE_EXPAND_ERROR_PENDING,
+        i18n.t('agent.quota.expandPendingExists'),
+      );
+    }
+    throw error;
+  }
 }
 
 function nextRequestId(): string {
@@ -266,8 +344,12 @@ export async function downloadWorkspaceEntry(
     },
   });
 
+  // 成功下载会带 Content-Disposition: attachment；.json 文件的 Content-Type
+  // 也是 application/json，不能仅凭 content-type 当成错误信封（否则会报 invalid http envelope）。
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  if (!response.ok || contentType.includes('application/json')) {
+  const disposition = response.headers.get('content-disposition') || '';
+  const isAttachment = /(?:^|;)\s*attachment\b/i.test(disposition);
+  if (!response.ok || (contentType.includes('application/json') && !isAttachment)) {
     const text = await response.text();
     let message = `download failed (${response.status})`;
     try {
@@ -283,7 +365,7 @@ export async function downloadWorkspaceEntry(
 
   const blob = await response.blob();
   const filename =
-    parseFilenameFromDisposition(response.headers.get('content-disposition')) ||
+    parseFilenameFromDisposition(disposition) ||
     relativePath.split('/').pop() ||
     'download.bin';
   const objectUrl = URL.createObjectURL(blob);

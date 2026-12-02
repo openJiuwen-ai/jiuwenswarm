@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.extensions.video_duplex.backend import queue_manager, video_search
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call, qwen_omni_tools
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call, qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.task_adapter import task_identity
 from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import QueueVersionConflict, TaskRevisionConflict
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
@@ -1150,7 +1150,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
         expired if session == "expired-session" else None
     ))
     monkeypatch.setattr(service, "get_auth_service", lambda: SimpleNamespace(try_refresh=refresh))
-    monkeypatch.setattr(passthrough, "refreshed_credential_for_ref", lambda ref: (
+    monkeypatch.setattr(passthrough, "refreshed_credential_for_ref", lambda ref, *, service=None: (
         {"credential_ref": ref, "revoked": True} if login == "revoked-session" else
         {"credential_ref": ref, "api_key": "id-fresh"}
     ))
@@ -1209,7 +1209,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
                 "type": "model", "id": "selected-login-model",
             }
         if bound:
-            live_session.assert_called_once_with(login, allow_refresh=False)
+            live_session.assert_called_once_with(login, allow_refresh=False, service=None)
         else:
             live_session.assert_not_called()
         if login == "expired-session":
