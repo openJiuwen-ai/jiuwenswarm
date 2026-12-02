@@ -289,11 +289,18 @@ from jiuwenswarm.agents.harness.common.tools import (
 from jiuwenswarm.agents.harness.common.rails.skill_retrieval_prompt_rail import (
     SkillRetrievalPromptRail,
 )
+from jiuwenswarm.agents.harness.common.rails.background_notification_rail import (
+    BackgroundTaskNotificationRail,
+)
 from jiuwenswarm.symphony.config import load_symphony_config
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import get_tools as get_acp_output_tools
 from jiuwenswarm.agents.harness.common.tools.multi_session_toolkits import MultiSessionToolkit
 from jiuwenswarm.agents.harness.common.tools.acp_chat import acp_chat
-from jiuwenswarm.agents.harness.common.tools.background_tools import bash_kill, bash_output
+from jiuwenswarm.agents.harness.common.tools.background_tools import (
+    bash_kill,
+    bash_list,
+    bash_output,
+)
 from jiuwenswarm.agents.harness.common.tools.invoke_meta.invoke_tool import InvokeTool
 from jiuwenswarm.agents.harness.common.tools.invoke_meta.workspace_context import (
     set_effective_request_workspace_dir,
@@ -5610,6 +5617,15 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             rail = None
         return rail
 
+    def _build_background_notification_rail(self) -> BackgroundTaskNotificationRail:
+        """Build the rail that delivers finished background-task notifications.
+
+        Delivery happens per model call (turn boundary): finished, unconsumed
+        tasks of this session are injected as <task-notification> blocks right
+        before the current user input, until the model reads or kills them.
+        """
+        return BackgroundTaskNotificationRail(session_id=self._parent_session_id)
+
     def _build_identity_rail(self) -> IdentityRail | None:
         """Build IdentityRail to load IDENTITY.md into the identity section."""
         try:
@@ -5906,6 +5922,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             # InvocationContextRail 不在此声明：它是全模式常驻 rail，由
             # _instantiate_rails 统一装配在首位（agent/code 共用），见该函数注释。
             _RailBuildInfo("_runtime_prompt_rail", self._build_runtime_prompt_rail),
+            _RailBuildInfo(
+                "_background_notification_rail",
+                self._build_background_notification_rail,
+            ),
             _RailBuildInfo("_identity_rail", self._build_identity_rail),
             _RailBuildInfo("_response_prompt_rail", self._build_response_prompt_rail),
             _RailBuildInfo(
@@ -6335,6 +6355,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             tool_cards.append(bash_output.card)
             self._register_shared_tool(bash_kill)
             tool_cards.append(bash_kill.card)
+            self._register_shared_tool(bash_list)
+            tool_cards.append(bash_list.card)
         
         self._vision_tools = []
         self._vision_tools_registered = False

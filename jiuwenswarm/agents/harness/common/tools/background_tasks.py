@@ -27,6 +27,7 @@ class BackgroundTask:
     metadata: dict = field(default_factory=dict)
     exit_code: int | None = None
     notified: bool = False
+    read: bool = False
     monitor_started: bool = False
 
 

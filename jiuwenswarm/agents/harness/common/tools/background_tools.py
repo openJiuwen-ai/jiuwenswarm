@@ -19,6 +19,7 @@ from openjiuwen.core.sys_operation.shell_process_registry import (
 from jiuwenswarm.agents.harness.common.tools.background_tasks import (
     BackgroundTask,
     get_background_task,
+    list_background_tasks,
     update_background_task,
 )
 
@@ -142,6 +143,10 @@ async def _bash_output_impl(
             ensure_ascii=False,
             indent=2,
         )
+    # The model has engaged with this task, so the completion-notice rail must
+    # not keep nudging about it (see BackgroundTaskNotificationRail).
+    task.read = True
+    update_background_task(task_id, read=True)
     if stream not in ("stdout", "stderr", "both"):
         return json.dumps(
             {"error": "invalid_stream", "stream": stream},
@@ -260,6 +265,32 @@ async def _bash_kill_impl(task_id: str) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
+async def _bash_list_impl(include_finished: bool = True) -> str:
+    session_id = _session_id()
+    tasks = sorted(list_background_tasks(session_id), key=lambda item: item.started_at)
+    items = []
+    for task in tasks:
+        # Refresh from the live process first: a finished task whose monitor
+        # has not fired yet (or was never started) still gets an up-to-date
+        # status, exit code included.
+        status = _refresh_status(task)
+        if not include_finished and status in _TERMINAL_STATUSES:
+            continue
+        payload = _task_payload(task, status)
+        payload["read"] = task.read
+        items.append(payload)
+    result = {
+        "session_id": session_id,
+        "count": len(items),
+        "tasks": items,
+        "hint": (
+            "Use bash_output(task_id=...) to read a task's output, or "
+            "bash_kill(task_id=...) to stop and dismiss it."
+        ),
+    }
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
 @tool(
     name="bash_output",
     description=(
@@ -291,9 +322,24 @@ async def bash_kill(task_id: str) -> str:
     return await _bash_kill_impl(task_id)
 
 
+@tool(
+    name="bash_list",
+    description=(
+        "List background bash tasks for the current session with task_id, command, "
+        "status, exit code and output file paths. Use it to discover tasks that "
+        "finished or are still running, e.g. before finishing your answer or when "
+        "a task notification arrives."
+    ),
+)
+async def bash_list(include_finished: bool = True) -> str:
+    return await _bash_list_impl(include_finished)
+
+
 __all__ = [
     "bash_kill",
+    "bash_list",
     "bash_output",
     "_bash_kill_impl",
+    "_bash_list_impl",
     "_bash_output_impl",
 ]

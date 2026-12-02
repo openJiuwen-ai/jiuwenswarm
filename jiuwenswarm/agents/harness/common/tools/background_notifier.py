@@ -57,42 +57,66 @@ def build_notification(task: BackgroundTask) -> str:
     return "\n".join(lines)
 
 
-async def _deliver_notification(task: BackgroundTask) -> None:
-    if task.notified or task.status == "killed":
-        return
-    update_background_task(task.task_id, notified=True)
-
-
 async def _watch_task(task_id: str, poll_interval: float = POLL_INTERVAL_SECONDS) -> None:
     task = get_background_task(task_id)
     if task is None or task.pid is None:
         return
     pid = task.pid
-    while True:
-        task = get_background_task(task_id)
-        if task is None or task.status == "killed":
-            return
-        try:
-            alive = psutil.pid_exists(pid)
-        except Exception:
-            alive = False
-        if not alive:
-            break
-        await asyncio.sleep(poll_interval)
 
-    exit_code = None
+    # Open the psutil handle ONCE while the process is alive. On Windows the
+    # PID is gone right after exit (psutil.Process(pid) raises NoSuchProcess),
+    # so the exit code is only recoverable through a handle captured earlier.
+    # A recycled PID is rejected by comparing create_time against started_at.
+    proc_obj: psutil.Process | None
     try:
-        exit_code = psutil.Process(pid).wait(timeout=0)
-    except (psutil.NoSuchProcess, psutil.TimeoutExpired):
-        pass
+        candidate = psutil.Process(pid)
+        if candidate.create_time() > task.started_at + 1.0:
+            proc_obj = None
+        else:
+            proc_obj = candidate
+    except psutil.NoSuchProcess:
+        # Already dead before the monitor started: code is unrecoverable.
+        update_background_task(task_id, status="exited")
+        return
     except Exception:
-        pass
+        proc_obj = None
 
+    exit_code: int | None = None
+    if proc_obj is not None:
+        # Blocking wait with a poll-interval timeout, offloaded to a thread so
+        # the event loop stays responsive. wait() returns the exit code the
+        # moment the process exits; TimeoutExpired just means still running.
+        while True:
+            task = get_background_task(task_id)
+            if task is None or task.status == "killed":
+                return
+            try:
+                exit_code = await asyncio.to_thread(proc_obj.wait, poll_interval)
+            except psutil.TimeoutExpired:
+                continue
+            except Exception:
+                return
+            break
+    else:
+        # Fallback for a handle we could not open: poll liveness, best effort.
+        while True:
+            task = get_background_task(task_id)
+            if task is None or task.status == "killed":
+                return
+            try:
+                alive = psutil.pid_exists(pid)
+            except Exception:
+                alive = False
+            if not alive:
+                break
+            await asyncio.sleep(poll_interval)
+
+    # The kill path stamps "killed" itself; never overwrite it here.
+    task = get_background_task(task_id)
+    if task is None or task.status == "killed":
+        return
     status = "completed" if exit_code == 0 else ("failed" if exit_code is not None else "exited")
     update_background_task(task_id, status=status, exit_code=exit_code)
-    task = get_background_task(task_id)
-    if task is not None and task.status != "killed":
-        await _deliver_notification(task)
 
 
 def start_background_monitor(task_id: str) -> None:
@@ -161,6 +185,5 @@ __all__ = [
     "start_background_monitor",
     "cancel_background_monitor",
     "cleanup_background_tasks",
-    "_deliver_notification",
     "_watch_task",
 ]
