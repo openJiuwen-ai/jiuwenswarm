@@ -8,6 +8,7 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
+from jiuwenswarm.common.model_selection import ModelSelection
 from jiuwenswarm.common.work_mode import (
     DEFAULT_TUI_WORK_MODE,
     DEFAULT_WEB_WORK_MODE,
@@ -147,6 +148,23 @@ def parse_cron_jobs(jobs_raw: list[Any]) -> list[CronJob]:
     return sort_cron_jobs(jobs)
 
 
+def cron_write_time_left(write_deadline_at: float | None) -> float | None:
+    """Reject expired commands before starting a write or a retry."""
+    if write_deadline_at is None:
+        return None
+    remaining = write_deadline_at - time.time()
+    if remaining <= 0:
+        raise TimeoutError("cron command expired before saving")
+    return remaining
+
+
+def parse_cron_model_selection(raw: Any) -> ModelSelection:
+    selection = ModelSelection.model_validate(raw)
+    if selection.type != "model":
+        raise ValueError("Scheduled tasks only support a single model")
+    return selection
+
+
 def build_new_cron_job(
     *,
     job_id: str | None = None,
@@ -172,6 +190,8 @@ def build_new_cron_job(
     credential_ref: str = "",
 ) -> CronJob:
     """Construct and validate a ``CronJob`` without persisting it."""
+    if model_selection is not None:
+        model_selection = parse_cron_model_selection(model_selection).model_dump()
     now = time.time()
     sid = (
         str(session_id).strip()
@@ -257,7 +277,9 @@ def ensure_proactive_deletable(existing: CronJob | None, *, force: bool) -> None
         )
 
 
-def apply_cron_job_patch(existing: CronJob, patch: dict[str, Any]) -> CronJob:
+def apply_cron_job_patch(
+    existing: CronJob, patch: dict[str, Any], *, model_selection_verified: bool = False,
+) -> CronJob:
     if "_expected_legacy_model_name" in patch:
         if existing.model_selection is not None or existing.model_name != patch["_expected_legacy_model_name"]:
             return existing
@@ -356,10 +378,11 @@ def apply_cron_job_patch(existing: CronJob, patch: dict[str, Any]) -> CronJob:
         if raw_selection is None:
             updated = replace(updated, model_selection=None)
         else:
-            from jiuwenswarm.common.model_selection import ModelSelection
-            selection = ModelSelection.model_validate(raw_selection)
-            from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
-            ModelSelectionResolver().resolve(selection)
+            selection = parse_cron_model_selection(raw_selection)
+            if not model_selection_verified:
+                from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+
+                ModelSelectionResolver().resolve(selection)
             updated = replace(updated, model_selection=selection.model_dump())
     if "credential_ref" in patch:
         # 模型来源切换时由 controller 重算：登录模型 → 绑定创建会话的华为账号

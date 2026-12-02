@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 
+from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+from jiuwenswarm.common.model_selection import ModelSelection
 from jiuwenswarm.common.work_mode import EXECUTION_WORK_MODES
 from jiuwenswarm.gateway.cron.cron_expr import normalize_cron_expr
 from jiuwenswarm.gateway.cron.models import (
@@ -31,10 +33,12 @@ from jiuwenswarm.gateway.cron.proactive_cron_sync import PROACTIVE_JOB_ID
 from jiuwenswarm.gateway.cron.scheduler import CronSchedulerService, _cron_next_push_dt
 from jiuwenswarm.gateway.cron.store_base import CronJobStoreBackend
 from jiuwenswarm.common.scheduled_task_policy import is_scheduled_task_supported
+from jiuwenswarm.runtime.cron.cron_job_mutations import cron_write_time_left, parse_cron_model_selection
 
 
 # 列表/调度等批量路径查询"项目准入"闸门时的最大并发数。
 _GATE_QUERY_CONCURRENCY = 8
+_MODEL_LOOKUP_TIMEOUT_SEC = 10.0
 
 
 def _login_credential_ref_from_session(auth_session: str) -> str:
@@ -76,8 +80,16 @@ def _serialize_mutation(method):
 
     @wraps(method)
     async def serialized(self, *args, **kwargs):
-        async with self.mutation_lock:
+        remaining = cron_write_time_left(kwargs.get("write_deadline_at"))
+        try:
+            async with asyncio.timeout(remaining):
+                await self.mutation_lock.acquire()
+        except TimeoutError as exc:
+            raise TimeoutError("cron command expired before saving") from exc
+        try:
             return await method(self, *args, **kwargs)
+        finally:
+            self.mutation_lock.release()
 
     return serialized
 
@@ -135,6 +147,73 @@ class CronController:
         from jiuwenswarm.gateway.zen_query import fetch_zen_free_model_rows
 
         return await fetch_zen_free_model_rows(client)
+
+    async def _resolve_selected_model_name(
+        self, selection: ModelSelection, user_id: str, *, timeout_seconds: float,
+    ) -> str:
+        from jiuwenswarm.common.schema.message import ReqMethod
+        from jiuwenswarm.gateway.routing.e2a_proxy import fetch_agent_unary, is_agentos_routing_client
+
+        if is_agentos_routing_client(self._agent_client):
+            # Config RPCs are routed to the job owner, just like its execution.
+            ok, payload = await fetch_agent_unary(
+                agent_client=self._agent_client, req_method=ReqMethod.MODELS_GET,
+                params={"model_id": selection.id, "include_api_key": False},
+                session_id=None, user_id=user_id or None,
+                channel_id="web", label="cron.model_selection", timeout_seconds=timeout_seconds,
+            )
+            if not ok:
+                raise ModelSelectionError(payload["code"], payload["error"])
+            model = payload.get("model") or {}
+            model_name = str((model.get("model_client_config") or {}).get("model_name") or "").strip()
+            if model.get("model_id") != selection.id or not model_name:
+                raise ModelSelectionError(MODEL_SELECTION_NOT_FOUND, f"unavailable model_id {selection.id!r}")
+            return model_name
+
+        from jiuwenswarm.gateway.embedded.runtime.model_routing_registry import ModelSelectionResolver
+
+        return ModelSelectionResolver().resolve(selection).model_name
+
+    async def _prepare_model_fields(
+        self, fields: dict[str, Any], user_id: str, write_deadline_at: float | None,
+    ) -> None:
+        # Login identity comes from the authenticated channel or originating turn.
+        auth_session = str(fields.pop("_auth_session", "") or "").strip()
+        remaining = cron_write_time_left(write_deadline_at)
+        timeout = min(remaining, _MODEL_LOOKUP_TIMEOUT_SEC) if remaining is not None else _MODEL_LOOKUP_TIMEOUT_SEC
+        raw_selection = fields.get("model_selection")
+        if raw_selection is not None:
+            selection = parse_cron_model_selection(raw_selection)
+            fields["model_name"] = await self._resolve_selected_model_name(
+                selection, user_id, timeout_seconds=timeout,
+            )
+            fields["model_selection"] = selection.model_dump()
+            fields["credential_ref"] = ""
+        elif "model_name" in fields:
+            zen_entries = []
+            if fields["model_name"]:
+                try:
+                    async with asyncio.timeout(timeout):
+                        zen_entries = await self._zen_entries()
+                except TimeoutError:
+                    cron_write_time_left(write_deadline_at)
+            model_name, source = _resolve_cron_model(fields["model_name"], zen_entries)
+            fields["model_name"] = model_name
+            fields["credential_ref"] = (
+                _login_credential_ref_from_session(auth_session) if source == CRON_MODEL_SOURCE_LOGIN else ""
+            )
+
+    async def _require_project_execution(
+        self, project_id: str | None, user_id: str, write_deadline_at: float | None,
+    ) -> None:
+        remaining = cron_write_time_left(write_deadline_at)
+        try:
+            async with asyncio.timeout(remaining):
+                allowed = await self._scheduler.project_execution_allowed(project_id, user_id)
+        except TimeoutError as exc:
+            raise TimeoutError("cron project execution check timed out before saving") from exc
+        if not allowed:
+            raise ValueError("OPERATION_IN_PROGRESS: project execution is blocked")
 
     @classmethod
     def get_instance(
@@ -329,18 +408,26 @@ class CronController:
     def job_metadata() -> dict[str, Any]:
         return cron_job_metadata()
 
+    async def create_job(
+        self, params: dict[str, Any], *, write_deadline_at: float | None = None,
+    ) -> dict[str, Any]:
+        params = dict(params or {})
+        user_id = str(params.get("user_id") or "").strip()
+        params.setdefault("model_name", None)
+        await self._prepare_model_fields(params, user_id, write_deadline_at)
+        return await self._create_job(params, user_id, write_deadline_at=write_deadline_at)
+
     @_serialize_mutation
-    async def create_job(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def _create_job(
+        self, params: dict[str, Any], user_id: str, *, write_deadline_at: float | None,
+    ) -> dict[str, Any]:
+        cron_write_time_left(write_deadline_at)
         # This marker is set only by the AgentServer-to-Gateway path after the
         # project has been resolved against the user's AgentServer directory.
         # Do not persist it with the job payload.
-        params = dict(params or {})
         allow_unresolved_project_id = bool(
             params.pop("_agentos_project_binding_verified", False)
         )
-        # 登录会话 id：web handler 从创建连接上注入的服务端专有键（客户端传的
-        # 会被无条件覆盖），仅用于登录免费模型的凭据绑定捕获，不落任务数据。
-        auth_session = str(params.pop("_auth_session", "") or "").strip()
         name = str(params.get("name") or "").strip()
         cron_expr = normalize_cron_expr(str(params.get("cron_expr") or "").strip())
         timezone = (
@@ -365,25 +452,6 @@ class CronController:
             raise ValueError(
                 "proactive.tick 是系统内部模式，由设置→主动推荐开关自动维护，不能手动创建"
             )
-        model_name, model_source = _resolve_cron_model(
-            params.get("model_name"), await self._zen_entries()
-        )
-        model_selection = params.get("model_selection")
-        if model_selection is not None:
-            from jiuwenswarm.common.model_selection import ModelSelection
-            from jiuwenswarm.gateway.embedded.runtime.model_routing_registry import ModelSelectionResolver
-            selection = ModelSelection.model_validate(model_selection)
-            ModelSelectionResolver().resolve(selection)
-            model_selection = selection.model_dump()
-        # 登录免费模型：把创建连接上的华为账号绑定到任务（凭据句柄）。路由
-        # user_id 与登录账号是两套独立体系，不能互相推导；没有可用登录会话就
-        # 明确拒绝（400），不留一个到点必失败的任务。自配模型（即使与登录模型
-        # 同名）不绑定，执行侧凭据注入只认绑定，不会误切到登录模型计费。
-        credential_ref = (
-            _login_credential_ref_from_session(auth_session)
-            if model_source == CRON_MODEL_SOURCE_LOGIN
-            else ""
-        )
         # mcp：会话级 MCP 选择，随 job 落库；调度执行时注入 chat.send 的
         # ``mcp`` 字段走 AgentServer 的 reconcile_session_mcp。只做类型
         # 规范化（strip/去空/去重），不校验存在性（断连后 job 应降级运行）。
@@ -449,13 +517,8 @@ class CronController:
         if work_mode not in EXECUTION_WORK_MODES:
             raise ValueError(f"cron is not supported for work_mode: {work_mode!r}")
         app_id = str(params.get("app_id") or "").strip()
-        # user_id：web 端创建定时任务时由 handler 注入 params（见 _cron_job_create），
-        # 执行时透传给 faas 的 X-Session-Context。agent 内部创建的 cron 无 user_id 即存空串。
-        user_id = str(params.get("user_id") or "").strip()
-        if not await self._scheduler.project_execution_allowed(
-            resolved_project_id, user_id
-        ):
-            raise ValueError("OPERATION_IN_PROGRESS: project execution is blocked")
+        await self._require_project_execution(resolved_project_id, user_id, write_deadline_at)
+        cron_write_time_left(write_deadline_at)
         job = await self._store.create_job(
             job_id=str(params.get("id") or "").strip() or None,
             name=name,
@@ -473,25 +536,40 @@ class CronController:
             delete_after_run=delete_after_run,
             timeout_seconds=timeout_seconds,
             project_id=resolved_project_id,
-            model_name=model_name,
-            model_selection=model_selection,
+            model_name=params["model_name"],
+            model_selection=params.get("model_selection"),
             mcp=mcp,
             app_id=app_id,
             work_mode=work_mode,
             user_id=user_id,
-            credential_ref=credential_ref,
+            credential_ref=params["credential_ref"],
+            write_deadline_at=write_deadline_at,
         )
         await self._scheduler.reload()
         return job.to_dict()
 
-    @_serialize_mutation
-    async def update_job(self, job_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    async def update_job(
+        self, job_id: str, patch: dict[str, Any], *, write_deadline_at: float | None = None,
+    ) -> dict[str, Any]:
         patch = dict(patch or {})
+        cron_write_time_left(write_deadline_at)
+        model_owner = None
+        if patch.get("model_selection") is not None:
+            existing = await self._store.get_job(job_id)
+            if existing is None:
+                raise KeyError("job not found")
+            model_owner = existing.user_id
+        await self._prepare_model_fields(patch, model_owner or "", write_deadline_at)
+        return await self._update_job(job_id, patch, model_owner, write_deadline_at=write_deadline_at)
+
+    @_serialize_mutation
+    async def _update_job(
+        self, job_id: str, patch: dict[str, Any], model_owner: str | None, *, write_deadline_at: float | None,
+    ) -> dict[str, Any]:
+        cron_write_time_left(write_deadline_at)
         allow_unresolved_project_id = bool(
             patch.pop("_agentos_project_binding_verified", False)
         )
-        # 登录会话 id（服务端专有键，见 create_job）——改选登录模型时重绑凭据。
-        auth_session = str(patch.pop("_auth_session", "") or "").strip()
         if "mode" in patch:
             patch["mode"] = normalize_cron_job_mode(patch.get("mode"))
             # 同 create_job：内部模式只随 proactive_cron_sync 注册，不允许把
@@ -500,28 +578,14 @@ class CronController:
                 raise ValueError(
                     "proactive.tick 是系统内部模式，由设置→主动推荐开关自动维护，不能手动修改"
                 )
-        if "model_name" in patch:
-            canonical, model_source = _resolve_cron_model(
-                patch.get("model_name"), await self._zen_entries()
-            )
-            patch["model_name"] = canonical
-            # 模型来源变化时同步重算绑定：改选登录模型 → 绑定当前连接的华为
-            # 账号；换回自配模型/清除模型 → 解绑，否则执行侧仍会注入登录凭据，
-            # 同名自配模型会被切到登录模型计费。
-            if model_source == CRON_MODEL_SOURCE_LOGIN:
-                patch["credential_ref"] = _login_credential_ref_from_session(
-                    auth_session
-                )
-            else:
-                patch["credential_ref"] = ""
+        existing = await self._store.get_job(job_id)
+        if existing is None or (model_owner is not None and existing.user_id != model_owner):
+            raise KeyError("job not found")
         if "mcp" in patch:
             # 显式传 null/[] 归 None（清除选择，执行时回到全局默认集）。
             patch["mcp"] = normalize_cron_job_mcp(patch.get("mcp"))
         if "targets" in patch:
             patch["targets"] = self._normalize_targets(patch["targets"])
-        existing = await self._store.get_job(job_id)
-        if existing is None:
-            raise KeyError("job not found")
         if "cron_expr" in patch:
             patch["cron_expr"] = normalize_cron_expr(str(patch["cron_expr"]).strip())
         if "cron_expr" in patch or "timezone" in patch:
@@ -575,11 +639,13 @@ class CronController:
         if patch.get("enabled") or any(
             key in patch for key in ("project_id", "project_dir")
         ):
-            if not await self._scheduler.project_execution_allowed(
-                patch.get("project_id", existing.project_id), existing.user_id
-            ):
-                raise ValueError("OPERATION_IN_PROGRESS: project execution is blocked")
-        job = await self._store.update_job(job_id, patch)
+            await self._require_project_execution(
+                patch.get("project_id", existing.project_id), existing.user_id, write_deadline_at,
+            )
+        cron_write_time_left(write_deadline_at)
+        job = await self._store.update_job(
+            job_id, patch, model_selection_verified=model_owner is not None, write_deadline_at=write_deadline_at,
+        )
         await self._scheduler.reload()
         return job.to_dict()
 

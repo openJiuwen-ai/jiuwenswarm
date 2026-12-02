@@ -770,7 +770,7 @@ class RuntimeSessionProvisioner:
                 if provision_input.cron_id and selection is not None:
                     from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
-                    selection = ModelSelectionResolver().restore(selection)
+                    selection = ModelSelectionResolver().restore(selection, cron=True)
                 config_snapshot = get_config()
                 moa_enabled = effective_moa_enabled(
                     config_snapshot, selection, mode=canonical_mode,

@@ -3422,7 +3422,7 @@ async def _process_team_message_stream(
                 from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
                 selected = SwarmModelSelection.model_validate(model_selection)
-                model_selection = ModelSelectionResolver().restore(selected).model_dump()
+                model_selection = ModelSelectionResolver().restore(selected, cron=True).model_dump()
         if model_selection is None:
             current_metadata = get_session_metadata(session_id, cache_bust=True)
             stored_selection = None
@@ -3452,7 +3452,9 @@ async def _process_team_message_stream(
                 from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
                 selected = SwarmModelSelection.model_validate(stored_selection)
-                model_selection = ModelSelectionResolver().restore(selected).model_dump()
+                model_selection = ModelSelectionResolver().restore(
+                    selected, cron=bool(current_metadata.get("cron_id")),
+                ).model_dump()
         runtime_model_selection = model_selection
         # Provider-based assembly: build members from the shared config source,
         # no pre-built parent DeepAgent required.

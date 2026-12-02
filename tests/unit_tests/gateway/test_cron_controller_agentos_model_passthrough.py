@@ -11,12 +11,16 @@ AgentOS 把对话模型放在各用户沙箱的 ``models.agentos``，Gateway 自
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from jiuwenswarm.common import config as config_mod
+from jiuwenswarm.common.e2a import e2a_to_agent_request
+from jiuwenswarm.common.model_errors import ModelSelectionError
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.gateway.cron.controller import CronController
+from jiuwenswarm.gateway.cron.scheduler import CronSchedulerService
 from jiuwenswarm.gateway.cron.store import CronJobStore
 
 
@@ -133,3 +137,79 @@ async def test_unknown_name_still_rejected_outside_agentos(
 
     with pytest.raises(ValueError, match="Unknown model"):
         await controller.create_job(_job_params(model_name="GLM-5.2"))
+
+
+@pytest.mark.asyncio
+async def test_agentos_cron_pins_user_catalog_model_through_session_allocation(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    _patch_config(monkeypatch, {"defaults": [_entry("${MODEL_NAME}")]})
+    controller, store = _make_controller(tmp_path)
+    model_a = {**_entry("same-name"), "model_id": "mdl_a", "alias": "first"}
+    model_b = {**_entry("same-name"), "model_id": "mdl_b", "alias": "second"}
+    sandboxes = {
+        "alice": {"models": {"defaults": [model_a], "agentos": [model_b]}},
+        "bob": {"models": {"agentos": [{**_entry("same-name"), "model_id": "mdl_bob"}]}},
+    }
+    routed_requests = []
+
+    async def send_request(env):
+        request = e2a_to_agent_request(env)
+        routed_requests.append(request)
+        if request.req_method == ReqMethod.SESSION_CREATE:
+            assert request.user_id == "alice"
+            assert request.params["model_selection"]["id"] == "mdl_b"
+            return SimpleNamespace(ok=True, payload={"session_id": "cron-session"})
+
+        assert request.req_method == ReqMethod.MODELS_GET
+        assert request.params["include_api_key"] is False
+        with patch("jiuwenswarm.common.model_catalog.get_config", return_value=sandboxes[request.user_id]):
+            response = await ConfigAdapter().handle(request)
+        if response.ok:
+            assert "api_key" not in response.payload["model"]["model_client_config"]
+        return response
+
+    client_type = type("AgentOSRouterClient", (), {})
+    client_type.__module__ = "jiuwenswarm.extensions.agentos.routing"
+    client = client_type()
+    client.send_request = send_request
+    controller.bind_agent_client(client)
+    params = _job_params(
+        user_id="alice", model_name="old-display-name",
+        model_selection={"type": "model", "id": "mdl_a"},
+        _agentos_project_binding_verified=True, project_id="p1",
+    )
+
+    created = await controller.create_job(params)
+    assert created["model_name"] == "same-name"
+    assert created["model_selection"]["id"] == "mdl_a"
+    with pytest.raises(ModelSelectionError, match="unknown model_id"):
+        await controller.create_job({**params, "user_id": "bob"})
+    with pytest.raises(ModelSelectionError, match="unknown model_id"):
+        await controller.update_job(created["id"], {"model_selection": {"type": "model", "id": "mdl_bob"}})
+    assert (await store.get_job(created["id"])).model_selection["id"] == "mdl_a"
+
+    updated = await controller.update_job(created["id"], {
+        "model_name": "same-name", "model_selection": {"type": "model", "id": "mdl_b"},
+    })
+    assert updated["model_selection"]["id"] == "mdl_b"
+    job = await store.get_job(created["id"])
+    assert job.model_selection["id"] == "mdl_b"
+    scheduler = object.__new__(CronSchedulerService)
+    scheduler._agent_client = client
+    scheduler._now_fn = lambda: 0.0
+    assert await scheduler._allocate_execution_session(job, mode="agent", run_id="run") == "cron-session"
+    assert [request.user_id for request in routed_requests] == ["alice", "bob", "alice", "alice", "alice"]
+
+
+@pytest.mark.asyncio
+async def test_cron_update_rejects_model_group_before_persisting(tmp_path):
+    controller, store = _make_controller(tmp_path)
+    job = await controller.create_job(_job_params())
+    patch = {"model_selection": {"type": "model_group", "id": "mgp_test"}}
+    with pytest.raises(ValueError, match="Scheduled tasks only support a single model"):
+        await controller.update_job(job["id"], patch)
+    with pytest.raises(ValueError, match="Scheduled tasks only support a single model"):
+        await store.update_job(job["id"], patch, model_selection_verified=True)
+    assert (await store.get_job(job["id"])).model_selection is None

@@ -16,6 +16,7 @@ from jiuwenswarm.runtime.cron.cron_job_mutations import (
     _ProactiveJobProtected,
     apply_cron_job_patch,
     build_new_cron_job,
+    cron_write_time_left,
     ensure_proactive_deletable,
     migrate_work_mode_on_items,
     parse_cron_jobs,
@@ -196,6 +197,7 @@ class FileCronJobStore:
         work_mode: str = DEFAULT_WEB_WORK_MODE,
         user_id: str = "",
         credential_ref: str = "",
+        write_deadline_at: float | None = None,
     ) -> CronJob:
         job = self.build_job(
             job_id=job_id,
@@ -220,10 +222,17 @@ class FileCronJobStore:
             user_id=user_id,
             credential_ref=credential_ref,
         )
-        await self._upsert_job(job)
+        await self._upsert_job(job, write_deadline_at=write_deadline_at)
         return job
 
-    async def update_job(self, job_id: str, patch: dict[str, Any]) -> CronJob:
+    async def update_job(
+        self,
+        job_id: str,
+        patch: dict[str, Any],
+        *,
+        model_selection_verified: bool = False,
+        write_deadline_at: float | None = None,
+    ) -> CronJob:
         job_id = str(job_id or "").strip()
         if not job_id:
             raise ValueError("id is required")
@@ -249,11 +258,13 @@ class FileCronJobStore:
                     # 与 get_job 一致：损坏条目视作不存在，不让单条脏数据炸掉更新。
                     logger.warning("Ignoring invalid cron job id=%s: %s", job_id, exc)
                     raise KeyError("job not found") from None
-                updated = apply_cron_job_patch(existing, dict(patch or {}))
+                updated = apply_cron_job_patch(
+                    existing, patch, model_selection_verified=model_selection_verified,
+                )
                 jobs_raw[index] = updated.to_dict()
                 data["version"] = int(data.get("version") or 1)
                 data["jobs"] = jobs_raw
-                self._write_json_unlocked(data)
+                self._write_json_unlocked(data, write_deadline_at=write_deadline_at)
                 return updated
             raise KeyError("job not found")
 
@@ -300,7 +311,7 @@ class FileCronJobStore:
                 self._write_json_unlocked(data)
         await self._run_locked(body)
 
-    async def _upsert_job(self, job: CronJob) -> None:
+    async def _upsert_job(self, job: CronJob, *, write_deadline_at: float | None = None) -> None:
         def _body() -> None:
             data = self._read_json_unlocked()
             jobs_raw = data.get("jobs") or []
@@ -320,7 +331,7 @@ class FileCronJobStore:
                 out.append(job.to_dict())
             data["version"] = int(data.get("version") or 1)
             data["jobs"] = out
-            self._write_json_unlocked(data)
+            self._write_json_unlocked(data, write_deadline_at=write_deadline_at)
 
         await self._run_locked(_body)
 
@@ -348,12 +359,20 @@ class FileCronJobStore:
                 raise
             return {"version": 1, "jobs": []}
 
-    def _write_json_unlocked(self, data: dict[str, Any]) -> None:
+    def _write_json_unlocked(
+        self, data: dict[str, Any], *, write_deadline_at: float | None = None,
+    ) -> None:
+        cron_write_time_left(write_deadline_at)
         path = self._path
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         payload = json.dumps(data, ensure_ascii=False, indent=2)
         tmp.write_text(payload, encoding="utf-8")
+        try:
+            cron_write_time_left(write_deadline_at)
+        except TimeoutError:
+            tmp.unlink(missing_ok=True)
+            raise
         tmp.replace(path)
 
     async def watch(self, callback: Callable[[], Awaitable[None]]) -> None:

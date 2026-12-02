@@ -14,8 +14,9 @@ import { TIMEZONE_OPTIONS } from './constants';
 import { isDefaultLikeProject } from './cronProjectDisplay';
 import type { CronTaskUI, CronTemplateUI } from '../../types/cron';
 import type { ProjectInfo, WorkMode } from '../../features/workspace/projectTypes';
+import { useSessionStore } from '../../stores/sessionStore';
 import { getProjectDisplayName } from '../../stores/workspaceStore';
-import type { AgentMode } from '../../types';
+import type { AgentMode, ModelSelection } from '../../types';
 import '../ChatPanel/ChatPanel.css';
 
 export { isDefaultLikeProject } from './cronProjectDisplay';
@@ -43,6 +44,7 @@ export interface CronTaskFormValue {
   // work_mode 需由前端随 project_id 一并下发；见 index.tsx handleCreateSubmit）。
   workMode: WorkMode | null;
   modelName: string | null;
+  modelSelection: ModelSelection | null;
   description: string;
   /** 执行模式：单Agent('agent')/集群('team')，下发到后端 CronJob.mode（见 index.tsx handleCreateSubmit/handleEditSubmit） */
   mode: AgentMode;
@@ -62,6 +64,7 @@ function emptyForm(): CronTaskFormValue {
     projectId: null,
     workMode: null,
     modelName: null,
+    modelSelection: null,
     description: '',
     mode: 'agent',
     targets: 'web',
@@ -80,6 +83,7 @@ export function jobToForm(job: CronTaskUI): CronTaskFormValue {
     projectId: null,
     workMode: null,
     modelName: job.modelName,
+    modelSelection: job.modelSelection,
     description: job.description,
     mode: job.mode,
     targets: job.deliveryChannel,
@@ -98,6 +102,7 @@ export function templateToForm(tpl: CronTemplateUI, title: string, description: 
     projectId: null,
     workMode: null,
     modelName: null,
+    modelSelection: null,
     description,
     mode: 'agent',
     targets: 'web',
@@ -201,6 +206,7 @@ export default function CronTaskDrawer({
     setForm((current) => ({ ...current, mode: nextMode }));
   };
 
+  const models = useSessionStore((state) => state.chatAvailableModels);
   const submittedForm = form;
 
   const title =
@@ -442,7 +448,12 @@ export default function CronTaskDrawer({
                     <ModelPicker
                       testIdPrefix="cron-model-picker"
                       value={form.modelName}
-                      onChange={(modelName) => setForm({ ...form, modelName })}
+                      onChange={(modelName) => setForm({ ...form, modelName, modelSelection: null })}
+                      selection={form.modelSelection}
+                      onSelectionChange={(modelSelection) => {
+                        const model = models.find((entry) => entry.model_id === modelSelection.id);
+                        setForm({ ...form, modelName: model?.model_name ?? null, modelSelection });
+                      }}
                       includeModelGroups={false}
                       disabled={proactiveLocked}
                     />

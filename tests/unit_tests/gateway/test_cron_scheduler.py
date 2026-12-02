@@ -1623,9 +1623,13 @@ class TestTeamModeWake:
         assert state.result_text == "team result"
 
     @pytest.mark.asyncio
-    async def test_agent_wake_passes_model_as_model_name(self, tmp_path):
+    @pytest.mark.parametrize("selection", [None, {"type": "model", "id": "mdl_selected"}])
+    async def test_agent_wake_passes_selected_model(self, tmp_path, selection):
         store = CronJobStore(path=tmp_path / "cron_jobs.json")
-        job = _make_job(description="simple reminder", targets="tui", model_name="fast-model")
+        job = _make_job(
+            description="simple reminder", targets="tui", model_name="fast-model",
+            model_selection=selection, user_id="cron-owner",
+        )
 
         agent = FakeAgentClient()
         handler = FakeMessageHandler()
@@ -1640,6 +1644,11 @@ class TestTeamModeWake:
         env = agent.stream_requests[0]
         assert env.params["model_name"] == "fast-model"
         assert "model" not in env.params
+        assert env.user_id == "cron-owner"
+        assert env.params.get("model_selection") == selection
+        create_env = agent.unary_requests[0]
+        assert create_env.user_id == "cron-owner"
+        assert create_env.params["model_selection"] == selection
 
     @pytest.mark.asyncio
     async def test_agent_wake_stamps_job_timezone_into_metadata(self, tmp_path):

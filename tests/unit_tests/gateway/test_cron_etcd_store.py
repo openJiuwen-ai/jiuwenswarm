@@ -326,3 +326,30 @@ async def test_watch_triggers_scheduler_reload():
         assert svc._jobs[job.id].name == "watched"
     finally:
         await svc.stop()
+
+
+
+@pytest.mark.asyncio
+async def test_etcd_cas_retry_does_not_write_after_cron_deadline(monkeypatch):
+    store, client = _store()
+    job = await store.create_job(
+        name="daily", description="reminder", cron_expr="0 9 * * *",
+        timezone="UTC", targets="web",
+    )
+    current_time = 100.0
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.cron.cron_job_mutations.time", SimpleNamespace(time=lambda: current_time),
+    )
+
+    async def expire_on_conflict(*args, **kwargs):
+        nonlocal current_time
+        current_time = 102.0
+        raise EtcdCasError("concurrent write")
+
+    attempt = AsyncMock(side_effect=expire_on_conflict)
+    monkeypatch.setattr(client, "put_if_mod_revision", attempt)
+    with pytest.raises(TimeoutError, match="cron command expired before saving"):
+        await store.update_job(job.id, {"name": "late update"}, write_deadline_at=101.0)
+
+    attempt.assert_awaited_once()
+    assert (await store.get_job(job.id)).name == "daily"

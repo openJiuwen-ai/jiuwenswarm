@@ -47,10 +47,18 @@ class CronJobStoreBackend(Protocol):
         work_mode: str = "work",
         user_id: str = "",
         credential_ref: str = "",
+        write_deadline_at: float | None = None,
     ) -> CronJob:
         ...
 
-    async def update_job(self, job_id: str, patch: dict[str, Any]) -> CronJob:
+    async def update_job(
+        self,
+        job_id: str,
+        patch: dict[str, Any],
+        *,
+        model_selection_verified: bool = False,
+        write_deadline_at: float | None = None,
+    ) -> CronJob:
         ...
 
     async def delete_job(self, job_id: str, *, force: bool = False) -> bool:

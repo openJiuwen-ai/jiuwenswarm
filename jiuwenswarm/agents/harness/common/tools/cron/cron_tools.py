@@ -108,6 +108,8 @@ def resolve_gateway_cron_command_ack(command_id: str, result: dict[str, Any]) ->
 
 
 _RUN_NOW_ACK_TIMEOUT_SEC = 10.0
+_CRON_COMMAND_ACK_TIMEOUT_SEC = 15.0
+_CRON_COMMAND_ACK_GRACE_SEC = 2.0
 
 # ── pending scope 回收 ────────────────────────────────────────────────────────
 # pending 投影的生命周期是「同一 Agent turn 内、Gateway 落库前」；TTL 宽裕到
@@ -338,6 +340,10 @@ class CronTools:
         if self._uses_gateway_command_ack():
             ack = asyncio.get_running_loop().create_future()
             _gateway_command_acks[command_id] = ack
+            if action in {"create", "update"}:
+                payload["body"]["write_deadline_at"] = (
+                    time.time() + _CRON_COMMAND_ACK_TIMEOUT_SEC - _CRON_COMMAND_ACK_GRACE_SEC
+                )
         try:
             if self._gateway_push is not None:
                 delivered = await self._gateway_push.send_push(payload)
@@ -355,10 +361,14 @@ class CronTools:
             raise RuntimeError("cron request could not be delivered to gateway")
         if ack is not None:
             try:
-                result = await asyncio.wait_for(asyncio.shield(ack), timeout=15)
-            except asyncio.TimeoutError as exc:
+                result = await asyncio.wait_for(ack, timeout=_CRON_COMMAND_ACK_TIMEOUT_SEC)
+            except TimeoutError as exc:
+                message = "gateway cron command acknowledgement timed out"
+                if action in {"create", "update"}:
+                    message += "; check the scheduled task list before retrying"
+                raise RuntimeError(message) from exc
+            finally:
                 _gateway_command_acks.pop(command_id, None)
-                raise RuntimeError("gateway cron command acknowledgement timed out") from exc
             data = result.get("data")
             if result.get("error"):
                 raise RuntimeError(str(result["error"]))
@@ -592,7 +602,12 @@ class CronTools:
             if inherited_model:
                 normalized["model_name"] = inherited_model
         model_name_raw = normalized.get("model_name")
-        if model_name_raw is not None and str(model_name_raw).strip():
+        if normalized.get("model_selection") is not None:
+            # Preserve stable identity; the name is compatibility/display data.
+            model_kw["model_selection"] = normalized["model_selection"]
+            if model_name_raw is not None and str(model_name_raw).strip():
+                model_kw["model_name"] = str(model_name_raw).strip()
+        elif model_name_raw is not None and str(model_name_raw).strip():
             model_kw["model_name"] = resolve_agent_cron_model(model_name_raw)
         # mcp：会话级 MCP 选择（backend 层已继承 chat-session 快照或显式传入），
         # 只做类型规范化（strip/去空/去重），不校验存在性——MCP 断连后 job 应降级运行。
@@ -681,8 +696,23 @@ class CronTools:
                 normalized_patch["session_id"] = None
         if "mode" in normalized_patch:
             normalized_patch["mode"] = normalize_cron_job_mode(normalized_patch.get("mode"))
-        if "model_name" in normalized_patch:
-            normalized_patch["model_name"] = resolve_agent_cron_model(normalized_patch.get("model_name"))
+        if "model_name" in normalized_patch and normalized_patch.get("model_selection") is None:
+            requested_model = str(normalized_patch.get("model_name") or "").strip()
+            normalized_patch["model_name"] = resolve_agent_cron_model(requested_model)
+            if "model_selection" not in normalized_patch:
+                from jiuwenswarm.common.model_catalog import ModelCatalog
+
+                matches = [
+                    model for model in ModelCatalog().list_public_models()
+                    if requested_model and requested_model in {model["model_name"], model["alias"]}
+                ]
+                if len(matches) > 1:
+                    raise ValueError("ambiguous model name; select a unique alias or model_selection")
+                # Aliases can share a canonical name. Preserve the target ID
+                # rather than letting an equal name retain the previous ID.
+                normalized_patch["model_selection"] = (
+                    {"type": "model", "id": matches[0]["model_id"]} if matches else None
+                )
         if "mcp" in normalized_patch:
             # 显式传 null/[] 归 None（清除选择）；元素不规范的非列表值同样归 None。
             normalized_patch["mcp"] = normalize_cron_job_mcp(normalized_patch.get("mcp"))

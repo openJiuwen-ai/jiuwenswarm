@@ -617,6 +617,8 @@ def e2a_response_to_agent_chunk(e2a: E2AResponse) -> "AgentResponseChunk":
             # CronController result to the Agent tool.  Do not drop it while
             # projecting the typed E2A response into a legacy chunk payload.
             "command_id": body.get("command_id"),
+            # Carry the sender's write cutoff through the server-push queue.
+            "write_deadline_at": body.get("write_deadline_at"),
             "action": body.get("action"),
             "status": body.get("status"),
             "data": body.get("data"),

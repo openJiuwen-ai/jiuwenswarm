@@ -287,6 +287,7 @@ function cronJobToUI(job: CronJobDTO, projects: ProjectInfo[]): CronTaskUI {
     projectName,
     description: job.description,
     modelName: job.model_name ?? null,
+    modelSelection: job.model_selection ?? null,
     // 统一识别后端规范模式和历史别名，表单只展示 agent / team 两态。
     mode: isTeamCronModeValue(job.mode) ? 'team' : 'agent',
     cronExpr: job.cron_expr,
@@ -768,6 +769,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         // 未选项目时也要带上当前模式，后端据此把空项目归到 default/default_code（#5713）。
         ...(submittingWorkMode ? { work_mode: submittingWorkMode } : {}),
         ...(value.modelName ? { model_name: value.modelName } : {}),
+        ...(value.modelSelection ? { model_selection: value.modelSelection } : {}),
         mode: value.mode,
         session_id: sessionId,
       });
@@ -795,9 +797,14 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   async function handleEditSubmit(jobId: string, value: CronTaskFormValue) {
     try {
       const isProactive = jobId === PROACTIVE_AUTO_JOB_ID;
-      // proactive 自动维护 job 只允许改 cron_expr 和 timezone；enabled/mode/name/description/
-      // targets/model_name 由 Settings/cron_sync 管理，不能带，否则会跟 proactive.tick 的
-      // 调度逻辑冲突（沿用 upstream 提交 e64dcf51/59cf6de7 的约束）。
+      const initial = drawer?.mode === 'edit' ? drawer.initial : null;
+      const modelChanged = value.modelName !== initial?.modelName
+        || value.modelSelection?.id !== initial?.modelSelection?.id
+        || value.modelSelection?.type !== initial?.modelSelection?.type;
+      const modelPatch = modelChanged
+        ? { model_name: value.modelName, model_selection: value.modelSelection }
+        : {};
+      // The proactive job's system-owned fields are maintained by settings and cron_sync.
       const patch = isProactive
         ? { cron_expr: value.cronExpr.trim(), timezone: value.timezone }
         : {
@@ -808,7 +815,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
             targets: value.targets.trim() || 'web',
             enabled: value.enabled,
             wake_offset_seconds: normalizeWakeOffsetSeconds(value.wakeOffsetSeconds),
-            ...(value.modelName ? { model_name: value.modelName } : {}),
+            ...modelPatch,
             mode: value.mode,
           };
       await webRequest<{ job: CronJobDTO }>('cron.job.update', {

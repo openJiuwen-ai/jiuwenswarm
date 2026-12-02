@@ -4433,16 +4433,16 @@ class JiuWenSwarmDeepAdapter:
                 else:
                     moa_snapshot = copy.deepcopy(get_config())
                     restoring_saved_selection = model_selection is None and not model_name
-                    if selection is not None and (
-                        restoring_saved_selection or self._is_cron_execution_session(sid)
-                    ):
+                    is_cron = self._is_cron_execution_session(sid)
+                    if selection is not None and (restoring_saved_selection or is_cron):
                         from jiuwenswarm.common.model_catalog import ModelCatalog
                         from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
-                        selection = ModelSelectionResolver(ModelCatalog(moa_snapshot)).restore(selection)
+                        selection = ModelSelectionResolver(ModelCatalog(moa_snapshot)).restore(
+                            selection, cron=is_cron,
+                        )
                     effective_moa = effective_moa_enabled(
-                        moa_snapshot, selection, mode=mode,
-                        is_cron=self._is_cron_execution_session(sid),
+                        moa_snapshot, selection, mode=mode, is_cron=is_cron,
                     )
                     if effective_moa:
                         _, _, moa_fingerprint = resolve_moa_settings(
@@ -8411,7 +8411,7 @@ class JiuWenSwarmDeepAdapter:
                 if self._is_cron_execution_session(getattr(request, "session_id", None)):
                     from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
 
-                    selection = ModelSelectionResolver().restore(selection)
+                    selection = ModelSelectionResolver().restore(selection, cron=True)
                 suffix = f":{selection.route_id}" if selection.route_id else ""
                 return f"{selection.type}:{selection.id}{suffix}"
             except ValidationError as exc:
@@ -8437,15 +8437,15 @@ class JiuWenSwarmDeepAdapter:
                     if catalog.has_selection(selection):
                         suffix = f":{selection.route_id}" if selection.route_id else ""
                         return f"{selection.type}:{selection.id}{suffix}"
+                    from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+
+                    default = ModelSelectionResolver(catalog).restore(
+                        selection, cron=self._is_cron_execution_session(session_id),
+                    )
                     logger.info(
                         "session %s selects deleted %s %s; using current default",
                         session_id, selection.type, selection.id,
                     )
-                    from jiuwenswarm.server.runtime.model_routing_registry import (
-                        ModelExecutionContext, ModelSelectionResolver,
-                    )
-
-                    default = ModelSelectionResolver(catalog).choose(None, ModelExecutionContext())
                     return f"{default.type}:{default.id}"
             except ValueError:
                 logger.warning("invalid session id while resolving model selection: %r", session_id)
@@ -8685,7 +8685,12 @@ class JiuWenSwarmDeepAdapter:
             # selection, including a saved model/group that no longer exists.
             self._resolve_model_for_request(request)
             return None
-        requested = self._requested_model_name(request)
+        from jiuwenswarm.common.model_errors import ModelSelectionError
+
+        try:
+            requested = self._requested_model_name(request)
+        except ModelSelectionError as exc:
+            return exc.code.lower(), str(exc)
         scoped = self._scoped_login_auth(request)
         self._note_session_model(request, uses_login_model=scoped is not None)
         if scoped is not None:

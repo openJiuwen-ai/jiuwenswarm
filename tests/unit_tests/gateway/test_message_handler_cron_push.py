@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,14 +18,14 @@ class _CapturingCronController:
         self.update_patch: dict | None = None
         self.user_id = ""
 
-    async def create_job(self, params: dict) -> dict:
+    async def create_job(self, params: dict, *, write_deadline_at=None) -> dict:
         self.create_params = dict(params)
         return {"id": "job-1"}
 
     async def get_job(self, job_id: str) -> dict:
         return {"id": job_id, "user_id": self.user_id}
 
-    async def update_job(self, job_id: str, patch: dict) -> dict:
+    async def update_job(self, job_id: str, patch: dict, *, write_deadline_at=None) -> dict:
         _ = job_id
         self.update_patch = dict(patch)
         return {"id": "job-1"}
@@ -351,3 +352,91 @@ def test_message_handler_registers_push_callback_for_agentos_router() -> None:
     handler._register_agent_server_push_handler()
 
     assert client.push_handler == handler._handle_agent_server_push
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["create", "update"])
+async def test_slow_agentos_cron_lookup_expires_without_blocking_other_writes(tmp_path, monkeypatch, action):
+    from jiuwenswarm.agents.harness.common.tools.cron import cron_tools
+    from jiuwenswarm.gateway.cron.controller import CronController
+    from jiuwenswarm.gateway.cron.store import CronJobStore
+
+    current_time = 100.0
+    clock = SimpleNamespace(time=lambda: current_time)
+    monkeypatch.setattr(cron_tools, "time", clock)
+    monkeypatch.setattr("jiuwenswarm.runtime.cron.cron_job_mutations.time", clock)
+    started = asyncio.Event()
+    finish_lookup = asyncio.Event()
+
+    async def send_request(env):
+        assert env.user_id == "alice"
+        if env.method == "models.get":
+            started.set()
+            await finish_lookup.wait()
+            return SimpleNamespace(ok=True, payload={"model": {
+                "model_id": "mdl_alice", "model_client_config": {"model_name": "alice-model"},
+            }})
+        assert env.method == "cron.command.ack"
+        cron_tools.resolve_gateway_cron_command_ack(env.params["command_id"], {"data": env.params["data"]})
+        return SimpleNamespace(ok=True, payload={})
+
+    client_type = type("AgentOSRouterClient", (), {})
+    client_type.__module__ = "jiuwenswarm.extensions.agentos.routing"
+    client = client_type()
+    client.send_request = send_request
+    store = CronJobStore(path=tmp_path / "cron_jobs.json")
+    scheduler = SimpleNamespace(reload=AsyncMock(), project_execution_allowed=AsyncMock(return_value=True))
+    controller = CronController(store=store, scheduler=scheduler)
+    controller.bind_agent_client(client)
+    handler = _bare_handler(client, controller)
+    pushes = []
+    deadline = None
+
+    async def send_push(payload):
+        nonlocal deadline
+        deadline = payload["body"]["write_deadline_at"]
+        pushes.append(asyncio.create_task(handler._handle_agent_server_push(build_server_push_wire(payload))))
+        return True
+
+    monkeypatch.setattr(cron_tools, "send_runtime_push", send_push)
+    base = {
+        "name": "task", "description": "reminder", "cron_expr": "0 9 * * *",
+        "targets": "web", "project_id": "default", "_agentos_project_binding_verified": True,
+    }
+    selection = {"type": "model", "id": "mdl_alice"}
+    if action == "create":
+        command = {**base, "id": "job-alice", "model_selection": selection}
+    else:
+        await controller.create_job({**base, "id": "job-alice", "user_id": "alice"})
+        command = {"job_id": "job-alice", "patch": {"model_selection": selection}}
+
+    token = cron_tools.CronTools.push_cron_route(cron_tools.CronToolRoute(
+        user_id="alice", request_id="req-cron", session_id="web-alice",
+    ))
+    try:
+        operation = asyncio.create_task(cron_tools.CronTools()._send(action, command))
+    finally:
+        cron_tools.CronTools.reset_cron_route(token)
+
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert deadline > current_time
+        other_job = await asyncio.wait_for(
+            controller.create_job({**base, "id": "job-bob", "user_id": "bob"}), timeout=1,
+        )
+        assert other_job["user_id"] == "bob"
+
+        current_time = deadline + 1
+        finish_lookup.set()
+        with pytest.raises(RuntimeError, match="cron command expired before saving"):
+            await asyncio.wait_for(operation, timeout=1)
+
+        alice_job = await store.get_job("job-alice")
+        if action == "create":
+            assert alice_job is None
+        else:
+            assert alice_job.model_selection is None
+    finally:
+        finish_lookup.set()
+        await asyncio.gather(operation, *pushes, return_exceptions=True)

@@ -35,10 +35,15 @@ class ModelSelectionResolver:
     def __init__(self, catalog: ModelCatalog | None = None) -> None:
         self.catalog = catalog or ModelCatalog()
 
-    def restore(self, selection: ModelSelection) -> ModelSelection:
-        """Restore a saved reference, falling back only if it was deleted."""
+    def restore(self, selection: ModelSelection, *, cron: bool = False) -> ModelSelection:
+        """Restore a saved reference, keeping scheduled tasks pinned to their selection."""
         if self.catalog.has_selection(selection):
             return selection
+        if cron:
+            raise ModelSelectionError(
+                MODEL_SELECTION_NOT_FOUND,
+                "定时任务指定的模型已被删除，请编辑任务并重新选择模型",
+            )
         return self.choose(None, ModelExecutionContext())
 
     def choose(self, explicit: ModelSelection | None, context: ModelExecutionContext) -> ModelSelection:

@@ -12,6 +12,7 @@ from jiuwenswarm.common.work_mode import DEFAULT_WEB_WORK_MODE
 from jiuwenswarm.runtime.cron.cron_job_mutations import (
     apply_cron_job_patch,
     build_new_cron_job,
+    cron_write_time_left,
     ensure_proactive_deletable,
     migrate_work_mode_on_items,
     parse_cron_jobs,
@@ -179,6 +180,7 @@ class EtcdCronJobStore:
         work_mode: str = DEFAULT_WEB_WORK_MODE,
         user_id: str = "",
         credential_ref: str = "",
+        write_deadline_at: float | None = None,
     ) -> CronJob:
         job = build_new_cron_job(
             job_id=job_id,
@@ -203,17 +205,26 @@ class EtcdCronJobStore:
             user_id=user_id,
             credential_ref=credential_ref,
         )
+        payload = json.dumps(job.to_dict(), ensure_ascii=False).encode("utf-8")
         async with self._lock:
+            remaining = cron_write_time_left(write_deadline_at)
             try:
-                self._revision = await self._client.put(
-                    self._job_key(job.id),
-                    json.dumps(job.to_dict(), ensure_ascii=False).encode("utf-8"),
-                )
+                async with asyncio.timeout(remaining):
+                    self._revision = await self._client.put(self._job_key(job.id), payload)
+            except TimeoutError as exc:
+                raise RuntimeError("cron write outcome unknown; check the task list before retrying") from exc
             except EtcdError as exc:
                 raise self._unavailable("put") from exc
         return job
 
-    async def update_job(self, job_id: str, patch: dict[str, Any]) -> CronJob:
+    async def update_job(
+        self,
+        job_id: str,
+        patch: dict[str, Any],
+        *,
+        model_selection_verified: bool = False,
+        write_deadline_at: float | None = None,
+    ) -> CronJob:
         job_id = str(job_id or "").strip()
         if not job_id:
             raise ValueError("id is required")
@@ -224,14 +235,12 @@ class EtcdCronJobStore:
                 raise self._unavailable("get") from exc
             if existing is None:
                 raise KeyError("job not found")
-            updated = apply_cron_job_patch(existing, dict(patch or {}))
+            updated = apply_cron_job_patch(
+                existing, patch, model_selection_verified=model_selection_verified,
+            )
             payload = json.dumps(updated.to_dict(), ensure_ascii=False).encode("utf-8")
             try:
-                self._revision = await self._client.put_if_mod_revision(
-                    self._job_key(job_id),
-                    payload,
-                    mod_revision=mod_rev,
-                )
+                await self._save_job_revision(job_id, payload, mod_rev, write_deadline_at)
             except EtcdCasError:
                 try:
                     existing, mod_rev = await self._get_job_with_rev(job_id)
@@ -239,19 +248,29 @@ class EtcdCronJobStore:
                     raise self._unavailable("get") from exc
                 if existing is None:
                     raise KeyError("job not found") from None
-                updated = apply_cron_job_patch(existing, dict(patch or {}))
+                updated = apply_cron_job_patch(
+                    existing, patch, model_selection_verified=model_selection_verified,
+                )
                 payload = json.dumps(updated.to_dict(), ensure_ascii=False).encode("utf-8")
                 try:
-                    self._revision = await self._client.put_if_mod_revision(
-                        self._job_key(job_id),
-                        payload,
-                        mod_revision=mod_rev,
-                    )
+                    await self._save_job_revision(job_id, payload, mod_rev, write_deadline_at)
                 except EtcdError as exc:
                     raise self._unavailable("cas-put") from exc
             except EtcdError as exc:
                 raise self._unavailable("cas-put") from exc
         return updated
+
+    async def _save_job_revision(
+        self, job_id: str, payload: bytes, mod_rev: int, write_deadline_at: float | None,
+    ) -> None:
+        remaining = cron_write_time_left(write_deadline_at)
+        try:
+            async with asyncio.timeout(remaining):
+                self._revision = await self._client.put_if_mod_revision(
+                    self._job_key(job_id), payload, mod_revision=mod_rev,
+                )
+        except TimeoutError as exc:
+            raise RuntimeError("cron write outcome unknown; check the task list before retrying") from exc
 
     async def delete_job(self, job_id: str, *, force: bool = False) -> bool:
         job_id = str(job_id or "").strip()
