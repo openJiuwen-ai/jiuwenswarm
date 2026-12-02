@@ -21,7 +21,17 @@ export type WorkflowStatus =
 
 export type WorkflowNodeType = 'agent' | 'agent_session' | 'agent_session_fork' | 'human' | 'human_session';
 
-/** Empty agent work becomes complete only when its phase or run is terminal. */
+function isTerminalWorkflowStatus(status?: WorkflowStatus): boolean {
+  return status === 'completed' || status === 'failed' || status === 'stopped';
+}
+
+/** Empty phases settle when they terminate themselves or their run succeeds. */
+function isEmptyWorkflowWorkSettled(status?: WorkflowStatus, runStatus?: WorkflowStatus): boolean {
+  return isTerminalWorkflowStatus(status) ||
+    (runStatus === 'completed' && (status === 'planned' || status === 'pending'));
+}
+
+/** Empty work reaches 100% when its phase terminates or a successful run settles it. */
 export function workflowAgentProgressPercent(
   completed: number,
   total: number,
@@ -29,9 +39,7 @@ export function workflowAgentProgressPercent(
   runStatus?: WorkflowStatus,
 ): number {
   if (total > 0) return Math.round((completed / total) * 100);
-  const terminal = (value?: WorkflowStatus) =>
-    value === 'completed' || value === 'failed' || value === 'stopped';
-  return terminal(status) || terminal(runStatus) ? 100 : 0;
+  return isEmptyWorkflowWorkSettled(status, runStatus) ? 100 : 0;
 }
 
 /** Avoid displaying an empty denominator while keeping its terminal progress visible. */
@@ -246,7 +254,8 @@ export interface WorkflowRun {
 /** A successful run settles an empty, never-started phase as complete in the UI. */
 export function workflowPhaseDisplayStatus(phase: WorkflowPhase, runStatus: WorkflowStatus): WorkflowStatus {
   const total = phase.agent_count ?? phase.agents?.length ?? 0;
-  return runStatus === 'completed' && phase.status === 'planned' && total === 0
+  return total === 0 && isEmptyWorkflowWorkSettled(phase.status, runStatus) &&
+    (phase.status === 'planned' || phase.status === 'pending')
     ? 'completed'
     : phase.status;
 }
