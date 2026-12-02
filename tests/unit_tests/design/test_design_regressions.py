@@ -79,6 +79,81 @@ async def test_node_run_reports_a_trigger_refused_before_the_node_started():
 
     assert result == "ValueError: upstream not ready: n_brief"
 
+
+def _preflight_graph(*, run_id: str = "") -> dict[str, Any]:
+    return normalize_execution_graph({
+        "schema_version": "designer-execution-graph.v1",
+        "graph_id": "g_preflight",
+        "project_id": "p_preflight",
+        "title": "preflight",
+        "nodes": [
+            {
+                "id": "n_up",
+                "type": "text",
+                "label": "up",
+                "config": {"prompt": "u", "pipeline": "brief"},
+            },
+            {
+                "id": "n_down",
+                "type": "table",
+                "label": "down",
+                "config": {"prompt": "d", "pipeline": "storyboard", "inputs": ["n_up"]},
+            },
+        ],
+        "edges": [{"id": "e1", "source": "n_up", "target": "n_down"}],
+        "metadata": {"team_design_run_id": run_id} if run_id else {},
+    })
+
+
+def test_partial_run_preflight_refuses_a_never_run_upstream():
+    graph = _preflight_graph()
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=graph),
+        get_run=Mock(return_value=None),
+    )
+    spawner = StoreNodeSpawner(
+        store, "g_preflight", lambda: SimpleNamespace(is_active=lambda: False)
+    )
+
+    with pytest.raises(RuntimeError, match="upstream not ready: n_up") as exc:
+        spawner.ensure_run_ready(node_ids=["n_down"])
+
+    assert "run the whole graph first" in str(exc.value)
+    store.get_run.assert_not_called()
+
+
+def test_partial_run_preflight_allows_a_produced_upstream_and_full_runs():
+    graph = _preflight_graph(run_id="run_1")
+    run = {"node_states": {"n_up": {"status": "completed", "text": "ready"}}}
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=graph),
+        get_run=Mock(return_value=run),
+    )
+    spawner = StoreNodeSpawner(
+        store, "g_preflight", lambda: SimpleNamespace(is_active=lambda: False)
+    )
+
+    spawner.ensure_run_ready(node_ids=["n_down"])
+    spawner.ensure_run_ready(node_ids=["n_down"], cascade=True)
+    spawner.ensure_run_ready(node_ids=None)
+
+
+@pytest.mark.asyncio
+async def test_run_graph_refuses_before_starting_the_coordinator():
+    graph = _preflight_graph()
+    start = AsyncMock()
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=graph),
+        get_run=Mock(return_value=None),
+    )
+    coordinator = SimpleNamespace(is_active=lambda: False, start=start)
+    spawner = StoreNodeSpawner(store, "g_preflight", lambda: coordinator)
+
+    with pytest.raises(RuntimeError, match="upstream not ready: n_up"):
+        await spawner.run_graph(node_ids=["n_down"])
+
+    start.assert_not_awaited()
+
 # --- from test_clip_staging_lock.py ---
 
 def test_positioning_action_relationship_locks_from_shot():

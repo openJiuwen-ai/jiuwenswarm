@@ -11,7 +11,10 @@ from __future__ import annotations
 import pytest
 
 from jiuwenswarm.common.schema.designer_graph import normalize_execution_graph
-from jiuwenswarm.server.runtime.design.graph_compiler import GraphScriptCompiler
+from jiuwenswarm.server.runtime.design.graph_compiler import (
+    GraphScriptCompiler,
+    unready_upstream_nodes,
+)
 
 
 def _graph():
@@ -57,6 +60,20 @@ def test_single_rerun_refuses_when_upstream_failed():
 def test_single_rerun_refuses_when_upstream_never_ran():
     with pytest.raises(ValueError, match="upstream not ready: n_up"):
         GraphScriptCompiler().compile(_graph(), {}, node_ids=["n_down"])
+
+
+def test_unready_upstream_helper_matches_the_partial_trigger_refusal():
+    assert unready_upstream_nodes(_graph(), {}, node_ids=["n_down"]) == ["n_up"]
+    assert unready_upstream_nodes(
+        _graph(), {}, node_ids=["n_down"], cascade=True
+    ) == ["n_up"]
+
+
+def test_unready_upstream_helper_ignores_frozen_upstream_and_full_runs():
+    frozen = {"n_up": {"status": "completed", "text": "upstream text"}}
+    assert unready_upstream_nodes(_graph(), frozen, node_ids=["n_down"]) == []
+    assert unready_upstream_nodes(_graph(), {}, node_ids=None) == []
+    assert unready_upstream_nodes(_handler_graph(), {}, node_ids=["n_down"]) == []
 
 
 def test_single_rerun_compiles_when_upstream_frozen():
