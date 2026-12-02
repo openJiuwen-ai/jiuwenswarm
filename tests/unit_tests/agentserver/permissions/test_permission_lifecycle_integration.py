@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.foundation.llm import AssistantMessage
+from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent import AgentCard
+from openjiuwen.core.single_agent.interrupt.state import ToolInterruptEntry, ToolInterruptionState
 from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
 from openjiuwen.harness import DeepAgent, DeepAgentConfig
+from openjiuwen.harness.rails import EvolutionInterruptRail, SkillEvolutionRail
+from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, InterruptResult, RejectResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
@@ -165,6 +171,93 @@ async def test_manual_smart_manual_replaces_complete_registered_group(lifecycle,
     for attr in ("_root_context_rail", "_root_permission_queue_rail", "_root_permission_completion_rail"):
         assert getattr(adapter, attr) is None
     await h.request()
+
+
+@pytest.mark.asyncio
+async def test_permission_profile_changes_evolution_approval_on_same_live_agent(lifecycle, monkeypatch, tmp_path):
+    h = lifecycle
+    adapter = h.adapter
+    monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
+    await adapter._ensure_active_evolution_rails_registered()
+    evolution, = h.instance.find_rails_by_type((SkillEvolutionRail,))
+    interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
+    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    read_config = Mock(wraps=interface_deep.get_config)
+    monkeypatch.setattr(interface_deep, "get_config", read_config)
+    # Permission group construction has a separate language-config lookup.
+    monkeypatch.setattr(adapter, "_resolve_user_facing_runtime_language", lambda: "cn")
+    read_config_file = Mock(side_effect=AssertionError("auto-save must use the existing config snapshot"))
+    monkeypatch.setattr("jiuwenswarm.common.config._read_with_retry", read_config_file)
+
+    for mode, permission_enabled, expected_decision in (
+        ("auto", True, InterruptResult),
+        ("manual", False, ApproveResult),
+        ("auto", True, InterruptResult),
+        ("manual", True, InterruptResult),
+    ):
+        h.change(mode)
+        h.desired["permissions"]["enabled"] = permission_enabled
+        h.desired["react"] = {"evolution": {"skill_evolution": True, "auto_save": not permission_enabled}}
+        await h.reload()
+        assert evolution.auto_save is interrupt.auto_save is (not permission_enabled)
+        # Slash commands reuse the registered rail stack through the SDK configurator.
+        await adapter._ensure_active_evolution_rails_registered()
+        assert h.instance.find_rails_by_type((SkillEvolutionRail,)) == [evolution]
+        assert h.instance.find_rails_by_type((EvolutionInterruptRail,)) == [interrupt]
+        assert h.instance.is_registered_rail(interrupt)
+        context = SimpleNamespace(inputs=SimpleNamespace(
+            tool_name="evolve_skill_experiences",
+            tool_args={"subject": {"kind": "skill", "name": "demo"}},
+        ))
+        decision = await interrupt.resolve_interrupt(context, None, None)
+        assert isinstance(decision, expected_decision)
+
+    read_config.assert_not_called()
+    read_config_file.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_full_access_preserves_rejection_of_pending_evolution_approval(lifecycle, monkeypatch, tmp_path):
+    h = lifecycle
+    adapter = h.adapter
+    monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
+    await adapter._ensure_active_evolution_rails_registered()
+    interrupt, = h.instance.find_rails_by_type((EvolutionInterruptRail,))
+    monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
+    tool = ToolCall(id="call-evolution", name="evolve_skill_experiences", arguments="{}", type="function")
+    context = SimpleNamespace(inputs=SimpleNamespace(
+        tool_name=tool.name,
+        tool_call=tool,
+        tool_args={"subject": {"kind": "skill", "name": "demo"}},
+    ))
+    question = await interrupt.resolve_interrupt(context, tool, None)
+    assert isinstance(question, InterruptResult)
+    interrupt.stamp_interrupt(question.request)
+    state = ToolInterruptionState(
+        ai_message=AssistantMessage(content="", tool_calls=[tool]),
+        iteration=1,
+        interrupted_tools={tool.id: ToolInterruptEntry(
+            tool_call=tool, interrupt_requests={tool.id: question.request},
+        )},
+    )
+    adapter._config_base_cache["permissions"] = {"enabled": False}
+    with monkeypatch.context() as patch:
+        patch.setattr(h.instance, "_loop_session", Mock(get_state=Mock(return_value=state)))
+        await adapter._ensure_active_evolution_rails_registered()
+        assert interrupt.auto_save is False
+
+    # The SDK clears the saved state before replaying the tool with the answer.
+    with monkeypatch.context() as patch:
+        patch.setattr(h.instance, "_invoke_active", True)
+        adapter._set_active_evolution_auto_save(True)
+        resumed = await interrupt.resolve_interrupt(context, tool, {"action": "reject"})
+        assert isinstance(resumed, RejectResult)
+
+    await adapter._ensure_active_evolution_rails_registered()
+    fresh = await interrupt.resolve_interrupt(context, tool, None)
+    assert isinstance(fresh, ApproveResult)
 
 
 async def test_pending_manual_owner_does_not_allocate_smart_binding(lifecycle, monkeypatch):

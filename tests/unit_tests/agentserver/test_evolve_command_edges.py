@@ -253,6 +253,7 @@ async def test_evolve_slash_lazy_init_registers_active_review_rails(monkeypatch,
     adapter = JiuWenSwarmDeepAdapter()
     adapter._instance = _FakeInstance()  # pylint: disable=protected-access
     adapter._config_cache = {  # pylint: disable=protected-access
+        "permissions": {"enabled": not auto_save},
         "react": {
             "evolution": {
                 "skill_evolution": True,
