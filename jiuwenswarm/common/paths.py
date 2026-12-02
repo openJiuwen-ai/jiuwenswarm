@@ -1399,6 +1399,8 @@ def _unlink_locked(path: Path) -> None:
 def _rmdir_locked(path: Path) -> None:
     """rmdir with Windows lock-release retry."""
     _with_windows_lock_release([path], path.rmdir)
+
+
 def _is_compat_link_info(info: os.stat_result) -> bool:
     """lstat 结果判定兼容链形态：POSIX 软链，或 Windows junction（reparse 挂载点）。"""
     return stat.S_ISLNK(info.st_mode) or (
@@ -1858,8 +1860,9 @@ def _ensure_legacy_compat_symlinks(workspace_dir: Path, *, require_target: bool 
     指向同一份数据，回滚后老版本继续读写新数据不丢不断。规则：
     - 老位置存在真实目录/文件 → 不动并告警（迁移未完成，软链会遮蔽数据）；
     - 老位置已是软链/junction → 仅在指向不一致时替换；
-    - 平台禁止软链（如 Windows 未开开发者模式）→ 回退目录联接（junction），
-      仍失败则告警——不静默吞掉；
+    - 平台禁止软链（如 Windows 未开开发者模式）→ 目录目标回退目录联接
+      （junction）；文件目标或 junction 也失败 → 抛
+      :class:`WorkspaceMigrationError`，不静默降级；
     - ``require_target=False``（prepare_workspace 新初始化路径）：目标目录尚
       未创建也建链（必要时先建空目录），悬挂软链由老版本首次写入时填实。
     config/runtime_state 的兼容链单独处理（config 本体保持真实目录，
@@ -2041,8 +2044,10 @@ def _create_windows_junction(link: Path, target: Path) -> bool:
 def _create_compat_link(link: Path, target: Path) -> bool:
     """创建兼容链：优先符号链接，Windows 无权限时回退目录联接。
 
-    失败时由 ``logger.warning`` 暴露（一次启动一次），不再只留 debug——
-    兼容链缺失会让回滚后的老版本读写不到新数据。
+    支持目录与文件目标；目录联接只能指向目录，文件目标无符号链接权限时
+    返回 False。失败时由 ``logger.warning`` 暴露（一次启动一次），调用方
+    ``_ensure_compat_symlink`` 据此抛 :class:`WorkspaceMigrationError`——
+    兼容链缺失会让回滚后的老版本读写不到新数据，不允许静默降级。
     """
     target_is_directory = (link.parent / target).is_dir()
     try:
@@ -2055,8 +2060,7 @@ def _create_compat_link(link: Path, target: Path) -> bool:
             return True
         _warn_compat_link_once(
             link,
-            "compatibility link could not be created; "
-            "legacy-path readers may be degraded "
+            "compatibility link could not be created; migration will abort "
             "(Windows: enable Developer Mode or run with symlink privilege)",
         )
         logger.debug("[Compat] compat link creation failed at %s: %s", link, exc)
@@ -2108,7 +2112,7 @@ def _ensure_compat_symlink(link: Path, target: Path) -> None:
             except OSError:
                 pass
             raise WorkspaceMigrationError(
-                f"failed to replace stale compat symlink {link}: {exc}"
+                f"failed to replace stale compat link {link}: {exc}"
             ) from exc
         try:
             staged.replace(link)

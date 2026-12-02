@@ -133,9 +133,10 @@ def test_real_path_is_never_overwritten_and_warns(
     assert any("real directory/file" in record.getMessage() for record in caplog.records)
 
 
-def test_link_failure_warns_instead_of_silent_skip(
+def test_link_failure_warns_and_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """符号链接与 junction 都建不出来：告警一次并抛迁移异常（不静默降级）。"""
     target = tmp_path / "profile" / "agent"
     target.mkdir(parents=True)
     link = tmp_path / "agent"
@@ -144,16 +145,18 @@ def test_link_failure_warns_instead_of_silent_skip(
     monkeypatch.setattr(paths, "_create_windows_junction", lambda *_a, **_k: False)
 
     with caplog.at_level(logging.WARNING, logger=paths.logger.name):
-        paths._ensure_compat_symlink(link, Path("profile") / "agent")
+        with pytest.raises(paths.WorkspaceMigrationError):
+            paths._ensure_compat_symlink(link, Path("profile") / "agent")
 
     assert not link.exists()
     messages = [record.getMessage() for record in caplog.records]
     assert any("could not be created" in message for message in messages)
     assert sum("could not be created" in message for message in messages) == 1
 
-    # 同一进程内重复启动（每次迁移都会再调一遍）不重复刷告警。
+    # 同一进程内重复启动（每次迁移都会再调一遍）不重复刷告警，但仍抛异常。
     with caplog.at_level(logging.WARNING, logger=paths.logger.name):
-        paths._ensure_compat_symlink(link, Path("profile") / "agent")
+        with pytest.raises(paths.WorkspaceMigrationError):
+            paths._ensure_compat_symlink(link, Path("profile") / "agent")
     assert sum(
         "could not be created" in record.getMessage() for record in caplog.records
     ) == 1
