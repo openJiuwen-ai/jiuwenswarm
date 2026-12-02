@@ -10,7 +10,7 @@ import { buttonIcon } from '../../webui/renderer/adapters/webuiButton/buttonIcon
 import { composePluginSettings, type SettingsContribution } from './pluginLocations';
 import {
   EMPTY_CATALOG_SNAPSHOT,
-  PLUGIN_PACKAGES_CHANGED_EVENT,
+  onPluginPackagesChanged,
   pluginSettingsCatalogStore,
   type Catalog,
   type Declaration,
@@ -65,7 +65,7 @@ function useCatalogStore() {
  * Keeps the catalog of the current page warm from the moment the connection is ready, so the plugin menus
  * are there even on the first visit to Settings (#7257). A disconnect voids requests in flight and keeps
  * the menus until the new catalog arrives. Every package change reloads it: the management actions of this
- * page (PLUGIN_PACKAGES_CHANGED_EVENT) and the hosts' `extensions.v2.installed` notice, which
+ * page (notifyPluginPackagesChanged) and the hosts' `extensions.v2.installed` notice, which
  * `subscribeInstalled` delivers.
  */
 export function usePluginSettingsCatalogWarmup(
@@ -87,10 +87,10 @@ export function usePluginSettingsCatalogWarmup(
     };
     void store.refresh(fetch);
     const offInstalled = subscribeInstalled?.(reload);
-    window.addEventListener(PLUGIN_PACKAGES_CHANGED_EVENT, reload);
+    const offChanged = onPluginPackagesChanged(reload);
     return () => {
       offInstalled?.();
-      window.removeEventListener(PLUGIN_PACKAGES_CHANGED_EVENT, reload);
+      offChanged();
     };
   }, [isConnected, request, store, subscribeInstalled]);
 }

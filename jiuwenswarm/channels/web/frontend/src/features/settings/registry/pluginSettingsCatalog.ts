@@ -32,12 +32,21 @@ export type Declaration = {
 };
 export type Catalog = { revision: string; items: Declaration[]; errors: Record<string, string> };
 
-/** Window event: a system plugin was installed, imported, enabled, disabled, reloaded or uninstalled here. */
-export const PLUGIN_PACKAGES_CHANGED_EVENT = 'jiuwen:plugin-packages-changed';
+// Listeners for "a system plugin was installed, imported, enabled, disabled, reloaded or uninstalled here".
+// The management actions and the settings catalog live in the same bundle, so no window event is needed.
+const packageChangeListeners = new Set<() => void>();
 
 /** Tell the page that its plugin settings may have changed; the catalog warmup reloads it. */
 export function notifyPluginPackagesChanged(): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new window.Event(PLUGIN_PACKAGES_CHANGED_EVENT));
+  for (const listener of packageChangeListeners) listener();
+}
+
+/** Subscribe to notifyPluginPackagesChanged(); returns the unsubscribe function. */
+export function onPluginPackagesChanged(listener: () => void): () => void {
+  packageChangeListeners.add(listener);
+  return () => {
+    packageChangeListeners.delete(listener);
+  };
 }
 export type CatalogFetch = () => Promise<unknown>;
 /** updated：写入了新目录；unchanged：revision 未变；stale：期间被作废；failed：请求失败。 */
