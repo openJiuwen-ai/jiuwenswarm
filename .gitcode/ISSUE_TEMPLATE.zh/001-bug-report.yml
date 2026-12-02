@@ -29,6 +29,7 @@ body:
           children: [【通用】 Agent Core harness, 【通用】 AutoHarness, 【通用】 集群模式, 【通用】 同session联机,【通用】 Gateway,【通用】 编排与分发,【通用】 单Agent模式,【通用】 定时,【通用】 多session,【通用】 记忆,【通用】 数字分身,【通用】 浏览器,【通用】 文件系统,【通用】 TUI,【通用】 A2UI,【通用】 Sandbox,【通用】 LLM wiki,【通用】 skillnet,【通用】 前端,【通用】 channel-小艺,【通用】 channel-钉钉,【通用】 channel-web,【通用】 channel-飞书,【通用】 channel-微信,【通用】 channel-企业微信,【通用】 channel-WharsApp,【通用】 自演进,【通用】 未知]
         - value: xiaoyi
           children: [【通用】 Agent Core harness, 【通用】 AutoHarness, 【通用】 集群模式, 【通用】 同session联机,【通用】 Gateway,【通用】 编排与分发,【通用】 单Agent模式,【通用】 定时,【通用】 多session,【通用】 记忆,【通用】 数字分身,【通用】 浏览器,【通用】 文件系统,【通用】 TUI,【通用】 A2UI,【通用】 Sandbox,【通用】 LLM wiki,【通用】 skillnet,【通用】 前端,【通用】 channel-小艺,【通用】 channel-钉钉,【通用】 channel-web,【通用】 channel-飞书,【通用】 channel-微信,【通用】 channel-企业微信,【通用】 channel-WharsApp,【通用】 自演进,【通用】 未知]
+      default: develop/【通用】 未知
     validations:
       required: true
   - type: checkboxes

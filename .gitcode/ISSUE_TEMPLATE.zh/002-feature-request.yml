@@ -49,6 +49,7 @@ body:
         - 自演进
         - 安全
         - 未知
+      default: 28
     validations:
       required: true
   - type: textarea
