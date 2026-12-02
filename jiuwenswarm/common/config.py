@@ -3695,13 +3695,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
       connect/disconnect/enable/disable 经 mcp handler 写 state.json。
     """
     # A. config.yaml — 手填 MCP（raw, no env resolve）.
-    data = get_config_raw()
-    mcp_cfg = data.get("mcp", {})
-    if not isinstance(mcp_cfg, dict):
-        servers_yaml: list[dict[str, Any]] = []
-    else:
-        servers_yaml = [item for item in mcp_cfg.get("servers", [])
-                        if isinstance(item, dict)]
+    servers_yaml = get_config_yaml_mcp_servers()
 
     # B. mcp/state.json — 已连接 MCP（state==connected）.
     state_mcps: list[dict[str, Any]] = []
@@ -3733,7 +3727,10 @@ def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
     mcp_cfg = data.get("mcp", {})
     if not isinstance(mcp_cfg, dict):
         return []
-    return [item for item in mcp_cfg.get("servers", []) if isinstance(item, dict)]
+    servers = mcp_cfg.get("servers")
+    if not isinstance(servers, list):
+        return []
+    return [item for item in servers if isinstance(item, dict)]
 
 
 def upsert_mcp_server_in_config(server: dict[str, Any]) -> tuple[dict[str, Any], bool]:

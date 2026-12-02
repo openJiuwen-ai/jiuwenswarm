@@ -44,6 +44,8 @@ mcp:
       timeout_s: 60
 ```
 
+The `servers` field is a YAML list. An omitted or blank value is treated as an empty list.
+
 ---
 
 ## Field Reference
