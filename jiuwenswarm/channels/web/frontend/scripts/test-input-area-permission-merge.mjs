@@ -12,7 +12,6 @@ await build({
     'src/features/teamOrganization/featureConfig.ts',
     'src/features/teamOrganization/processing.ts',
     'src/features/teamOrganization/conversation.ts',
-    'src/features/multiModelCollaboration/featureConfig.ts',
     'src/features/interruptSettleGuard.ts',
     'src/features/cron/cronProcessingGuard.ts',
     'src/services/webClient.ts',

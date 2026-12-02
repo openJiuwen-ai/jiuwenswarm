@@ -10,11 +10,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from agent_gateway.common.model_selection import ModelSelection
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.runtime.session_provisioner import SessionCreateInput
+from jiuwenswarm.server.runtime import moa_runtime
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import SessionPermissionState
+from jiuwenswarm.server.runtime.moa_runtime import resolve_moa_settings
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import patch_session_metadata as _patch_session_metadata
 
@@ -88,7 +91,9 @@ def router(monkeypatch):
             child._instance_overrides = overrides
             child._moa_enabled = overrides["moa_enabled"]
             if child._moa_enabled:
-                child._moa_fingerprint = f'{overrides["moa_config_snapshot"]["version"]}:{overrides["moa_model_selection"]["id"]}'
+                _, _, child._moa_fingerprint = moa_runtime.resolve_moa_settings(
+                    overrides["moa_config_snapshot"], ModelSelection.model_validate(overrides["moa_model_selection"]),
+                )
         child.create_instance = create
         built.append(child)
         return child
@@ -624,19 +629,26 @@ async def test_busy_legacy_normalization_keeps_execution_request(legacy_router):
 @pytest.mark.asyncio
 async def test_active_invocation_and_permission_resume_keep_snapshot_when_flag_changes(router):
     parent, config, _, built, _ = router
+    original_skill = {"name": "consult-reference-models", "version": "frozen", "content_hash": "a" * 64}
+    config["experimental"]["multi_model_collaboration"] = {"consultation_skill": original_skill}
     installed = await parent._get_or_create_session_adapter("chat-a", model_selection=GROUP)
     installed.busy = True
     config["version"] = 2
     config["experimental"]["multi_model_collaboration_enabled"] = False
+    config["experimental"]["multi_model_collaboration"]["consultation_skill"] = {
+        "name": "consult-reference-models", "version": "newly-published", "content_hash": "b" * 64,
+    }
     assert await parent._get_or_create_session_adapter("chat-a") is installed
     assert installed._moa_fingerprint == "1:group-a"
     with pytest.raises(RuntimeError, match="executing"):
         await parent._get_or_create_session_adapter("chat-a", model_selection=MODEL)
     installed.busy = False
     assert await parent._get_or_create_session_adapter("chat-a", retain_moa_snapshot=True) is installed
-    with pytest.raises(ValueError, match="ordinary model"):
-        await parent._get_or_create_session_adapter("chat-a")
-    assert len(built) == 1
+    assert installed.build_overrides["moa_config_snapshot"]["experimental"]["multi_model_collaboration"]["consultation_skill"] == original_skill
+    refreshed = await parent._get_or_create_session_adapter("chat-a")
+    assert refreshed is not installed and refreshed._moa_enabled is True
+    assert refreshed._moa_fingerprint == "2:group-a"
+    assert len(built) == 2
     restored = await parent._get_or_create_session_adapter("chat-a", model_selection=MODEL)
     assert restored is not installed and restored._moa_enabled is False
 
@@ -648,6 +660,40 @@ async def test_restored_selection_drives_moa_independently_of_archival_bool(rout
     assert (await parent._get_or_create_session_adapter("restored"))._moa_enabled is True
     metadata["old-session"] = {"moa_enabled": True}
     assert (await parent._get_or_create_session_adapter("old-session", moa_enabled=True))._moa_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_approval(router, monkeypatch):
+    parent, config, metadata, _, _ = router
+    primary = config["models"]["defaults"][0]
+    primary["model_client_config"].update({
+        "client_provider": "OpenAI", "api_base": "https://example.test/v1", "api_key": "fixture-key",
+    })
+    reference = deepcopy(primary)
+    reference.update({"model_id": "model-b", "is_default": False})
+    reference["model_client_config"]["model_name"] = "reference"
+    config["models"]["defaults"].append(reference)
+    config["models"]["groups"][0]["routes"].append({"route_id": "reference", "model_id": "model-b"})
+    monkeypatch.setattr(moa_runtime, "resolve_moa_settings", resolve_moa_settings)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    metadata["restored"] = {"moa_enabled": True, "model_selection": GROUP}
+
+    fallback_settings, _, fallback_fingerprint = resolve_moa_settings(config, GROUP)
+    assert fallback_settings["verifier"]["type"] == "group_model"
+    fallback = await parent._get_or_create_session_adapter("restored")
+    assert fallback._moa_fingerprint == fallback_fingerprint
+    assert await parent._get_or_create_session_adapter("restored") is fallback
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
+    assert await parent._get_or_create_session_adapter("restored", retain_moa_snapshot=True) is fallback
+    fallback.cleanup.assert_not_awaited()
+    jev_settings, _, jev_fingerprint = resolve_moa_settings(config, GROUP)
+    assert jev_settings["verifier"]["type"] == "jev"
+    next_task = await parent._get_or_create_session_adapter("restored")
+    assert next_task is not fallback and next_task._moa_fingerprint == jev_fingerprint
+    fallback.cleanup.assert_awaited_once()
+    assert metadata["restored"]["model_selection"] == GROUP
 
 
 @pytest.mark.asyncio
@@ -676,12 +722,11 @@ async def test_deleted_group_keeps_running_snapshot_until_idle(router):
 
 
 @pytest.mark.asyncio
-async def test_ordinary_model_never_enhances_and_bool_cannot_bypass_disabled_flag(router):
+async def test_ordinary_model_never_enhances_and_group_ignores_legacy_flag(router):
     parent, config, _, _, _ = router
     assert (await parent._get_or_create_session_adapter("ordinary", model_selection=MODEL, moa_enabled=True))._moa_enabled is False
     config["experimental"]["multi_model_collaboration_enabled"] = False
-    with pytest.raises(ValueError, match="ordinary model"):
-        await parent._get_or_create_session_adapter("group", model_selection=GROUP, moa_enabled=True)
+    assert (await parent._get_or_create_session_adapter("group", model_selection=GROUP))._moa_enabled is True
     assert (await parent._get_or_create_session_adapter("old", moa_enabled=True))._moa_enabled is False
 
 
