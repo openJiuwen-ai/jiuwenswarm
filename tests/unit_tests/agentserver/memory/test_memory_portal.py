@@ -605,7 +605,7 @@ def test_portal_switch_preserves_memory_mode_and_engine_gates(config):
         assert uses_jiuwen_team_memory(config, mode)
         rail = team_memory.build_team_memory({}, ctx)[-1]
         assert isinstance(rail, team_memory.TeamMemoryPluginMount)
-        assert ctx.extras['_coding_memory_rail'] is rail
+        assert ctx.extras[team_memory.TEAM_MEMORY_MOUNT_EXTRAS_KEY] is rail
     config['modes']['code']['memory']['enabled'] = False
     assert not is_memory_enabled('agent.code.normal', config)
     assert is_memory_enabled('agent.work.normal', config)
@@ -649,3 +649,21 @@ async def test_open_timeout_includes_lock_and_configuration(config, monkeypatch,
         await service.close()
     assert (await service.open(config))['status'] == 'ready'
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_managed_portal_returns_a_same_origin_path(config):
+    launch = AsyncMock(return_value=('main_agent', 'http://127.0.0.1:12345/portal/#access=one-use'))
+    service = MemoryPortalService(managed_open=launch)
+    result = await service.open(config)
+    assert result == {'status': 'ready', 'mode': 'http', 'agent': 'main_agent',
+                      'url': '/portal/#access=one-use'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['/v1/add', '/portal/?target=elsewhere'])
+async def test_managed_portal_rejects_unexpected_paths(config, path):
+    launch = AsyncMock(return_value=('main_agent', 'http://127.0.0.1:12345' + path))
+    result = await MemoryPortalService(managed_open=launch).open(config)
+    assert result['status'] == 'unavailable'
+    assert 'url' not in result

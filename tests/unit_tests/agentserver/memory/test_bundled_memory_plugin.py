@@ -423,7 +423,7 @@ async def _assert_managed_portal_lists_memories(opened, profile_marker, daily_ma
     assert opened["mode"] == "http"
     connection = managed.managed_memory_http.connection_options()
     address = connection["base_url"]
-    assert opened["url"].startswith(f"{address}/portal/#access=")
+    assert opened["url"].startswith("/portal/#access=")
     assert connection["api_key"] not in json.dumps(opened)
     token = parse_qs(urlsplit(opened["url"]).fragment)["access"][0]
     async with httpx.AsyncClient(base_url=address, trust_env=False) as browser:

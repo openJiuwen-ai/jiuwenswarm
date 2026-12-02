@@ -1,0 +1,375 @@
+"""Exercise the actual Web entry against a loopback service, without model calls."""
+
+import http.client
+import json
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from jiuwenswarm.channels.web import memory_portal_proxy as proxy
+from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
+from jiuwenswarm.common import memory_portal_endpoint as endpoints
+
+
+@pytest.fixture(autouse=True)
+def instance_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(endpoints, "_endpoint_path", lambda: tmp_path / "run" / "memory-portal.json")
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+
+
+@contextmanager
+def serve(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def upstream(seen, *, delay=0, status=200):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, dict(self.headers), b""))
+            data = b"<html>Portal</html>"
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append((self.path, dict(self.headers), body))
+            time.sleep(delay)
+            data = b'{"message":"upstream result"}'
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+    return Handler
+
+
+def request(port, path, *, method="POST", headers=None, body=b"{}"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    supplied = {"Host": f"swarm.example:{port}", "Origin": f"http://swarm.example:{port}",
+                "Content-Type": "application/json"}
+    supplied.update(headers or {})
+    try:
+        conn.request(method, path, body=body if method == "POST" else None, headers=supplied)
+        response = conn.getresponse()
+        return response.status, dict(response.getheaders()), response.read()
+    finally:
+        conn.close()
+
+
+def test_portal_page_and_browser_credentials_use_the_current_loopback_listener(tmp_path):
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        status, headers, data = request(web, "/portal/", method="GET")
+        assert status == 200 and data == b"<html>Portal</html>"
+        policy = headers["Content-Security-Policy"]
+        assert "allow-same-origin" in policy and "frame-ancestors 'self'" in policy
+        assert "allow-downloads" in policy and "connect-src 'self'" in policy
+        status, _, _ = request(web, "/v1/list", headers={
+            "Authorization": "Bearer host-secret", "X-API-Key": "service-secret",
+            "X-Org-Id": "forged", "X-Memory-Portal-Session": "browser-session",
+            "X-Memory-Portal-Browser": "0", "Cookie": "swarm_auth=private; memory_portal_test=page-session",
+            "X-Forwarded-Host": "evil.example",
+        })
+        assert status == 200
+        forwarded = seen[-1][1]
+        assert forwarded["Host"] == f"127.0.0.1:{target}"
+        assert forwarded["Origin"] == f"http://127.0.0.1:{target}"
+        assert forwarded["X-Memory-Portal-Session"] == "browser-session"
+        assert forwarded["X-Memory-Portal-Browser"] == "1"
+        assert forwarded["Cookie"] == "memory_portal_test=page-session"
+        assert not {"Authorization", "X-API-Key", "X-Org-Id", "X-Forwarded-Host"}.intersection(forwarded)
+
+
+@pytest.mark.parametrize("path,method,headers,status", [
+    ("/portal/api/launch", "POST", {}, 404),
+    ("/portal/assets/../index.html", "GET", {}, 404),
+    ("/v1/add", "GET", {}, 405),
+    ("/v1/add", "POST", {"Origin": "http://other.example"}, 403),
+    ("/v1/add", "POST", {"Origin": "null"}, 403),
+    ("/portal/", "GET", {"Sec-Fetch-Site": "cross-site"}, 403),
+    ("/v1/add", "POST", {"Content-Length": "4194305"}, 400),
+    ("/v1/add", "POST", {"Transfer-Encoding": "chunked"}, 400),
+])
+def test_browser_proxy_rejects_invalid_requests_before_forwarding(tmp_path, path, method, headers, status):
+    seen = []
+    with serve(upstream(seen)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        assert request(web, path, method=method, headers=headers)[0] == status
+    assert seen == []
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 409, 500, 502])
+def test_business_errors_are_preserved_without_retries(tmp_path, status):
+    seen = []
+    with serve(upstream(seen, status=status)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        actual, _, data = request(web, "/v1/add")
+        assert actual == status and json.loads(data) == {"message": "upstream result"}
+    assert len(seen) == 1
+
+
+def test_business_wait_is_longer_than_page_wait_and_timeout_is_not_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(proxy, "PAGE_TIMEOUT", .05)
+    monkeypatch.setattr(proxy, "API_TIMEOUT", .3)
+    seen = []
+    with serve(upstream(seen, delay=.1)) as target, serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(target)
+        assert request(web, "/v1/add")[0] == 200
+        status, _, data = request(web, "/portal/api/bootstrap")
+        assert status == 504 and json.loads(data)["error"] == "portal_timeout"
+        monkeypatch.setattr(proxy, "API_TIMEOUT", .05)
+        assert request(web, "/v1/add")[0] == 504
+    assert len(seen) == 3
+
+
+def test_stopped_and_replaced_listeners_have_no_cached_target(tmp_path):
+    first_seen, second_seen = [], []
+    with serve(upstream(first_seen)) as first, serve(upstream(second_seen)) as second:
+        with serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+            assert request(web, "/v1/list")[0] == 503
+            old = endpoints.publish_portal_endpoint(first)
+            assert request(web, "/v1/list")[0] == 200
+            new = endpoints.publish_portal_endpoint(second)
+            old.remove()
+            assert request(web, "/v1/list")[0] == 200
+            assert len(first_seen) == len(second_seen) == 1
+            new.remove()
+            assert request(web, "/v1/list")[0] == 503
+    with serve(partial(_SpaStaticHandler, directory=str(tmp_path))) as web:
+        endpoints.publish_portal_endpoint(first)
+        assert request(web, "/v1/list")[0] == 502
+
+
+def test_discovery_is_private_scoped_and_rejects_pid_reuse(tmp_path, monkeypatch):
+    original = endpoints.publish_portal_endpoint(8137)
+    record = json.loads(original.path.read_text())
+    assert set(record) == {"port", "pid", "started", "generation"}
+    assert endpoints.read_portal_port() == 8137
+    monkeypatch.setattr(endpoints, "_endpoint_path", lambda: tmp_path / "second" / "memory-portal.json")
+    assert endpoints.read_portal_port() is None
+    endpoints.publish_portal_endpoint(8237)
+    original.remove()
+    assert endpoints.read_portal_port() == 8237
+    path = endpoints._endpoint_path()
+    record = json.loads(path.read_text())
+    record["started"] += "-previous-process"
+    path.write_text(json.dumps(record))
+    assert endpoints.read_portal_port() is None
+    path.write_text('{"port":"http://evil.example"}')
+    assert endpoints.read_portal_port() is None
+
+
+def test_enterprise_routes_are_not_claimed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    assert proxy.dispatch_portal_proxy(SimpleNamespace(path="/v1/auth/login"), same_origin=True) is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel process identity")
+def test_linux_discovery_survives_boot_time_conversion_changes(monkeypatch):
+    endpoints.publish_portal_endpoint(8137)
+    monkeypatch.setattr(endpoints.psutil.Process, "create_time", lambda self: 1.0)
+    assert endpoints.read_portal_port() == 8137
+
+
+@pytest.fixture
+def managed_listener(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from jiuwenswarm.server.runtime import managed_memory_http as managed
+
+    server = SimpleNamespace(start=Mock(), close=Mock(), api=None)
+    manager = managed.ManagedMemoryHttp()
+    monkeypatch.setattr(managed, "_memory_root", lambda: tmp_path / "memory")
+    monkeypatch.setattr(managed, "_build_server", lambda *args: server)
+    monkeypatch.setattr(managed, "_initial_model_defaults", lambda *args: {})
+    monkeypatch.setattr(managed, "_listener_handler", lambda *args: upstream([]))
+    monkeypatch.setattr(manager, "_replay_membership_changes", lambda *args: None)
+    try:
+        yield managed, manager, server
+    finally:
+        manager.stop()
+
+
+@pytest.mark.parametrize("failure", ["none", "permission", "lock"])
+def test_listener_discovery_failure_does_not_stop_memory(managed_listener, monkeypatch, caplog, failure):
+    from filelock import Timeout
+    from unittest.mock import Mock
+
+    managed, manager, server = managed_listener
+    if failure != "none":
+        error = PermissionError("private-path") if failure == "permission" else Timeout("private-path")
+        monkeypatch.setattr(managed, "publish_portal_endpoint", Mock(side_effect=error))
+    started = manager.start({}, {})
+    port = int(started["base_url"].rsplit(":", 1)[1])
+    assert manager.status()["running"] is True
+    assert request(port, "/v1/list")[0] == 200
+    server.close.assert_not_called()
+    if failure != "none":
+        assert endpoints.read_portal_port() is None
+        with pytest.raises(ValueError, match="Portal endpoint is unavailable"):
+            manager.ensure_portal_endpoint(started["base_url"], started["api_key"])
+        assert request(port, "/v1/list")[0] == 200
+        assert "registration failed" in caplog.text
+        assert "private-path" not in caplog.text
+    else:
+        assert endpoints.read_portal_port() == port
+    manager.stop()
+    assert endpoints.read_portal_port() is None
+    server.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failures", [0, 2, 5])
+def test_endpoint_replacement_retries_are_bounded_and_preserve_previous_record(monkeypatch, failures):
+    from unittest.mock import Mock
+
+    previous = endpoints.publish_portal_endpoint(8137)
+    old_record = previous.path.read_text()
+    original_replace = endpoints.os.replace
+    attempts = []
+    delays = Mock()
+
+    def replace(source, target):
+        attempts.append(target)
+        if len(attempts) <= failures:
+            raise PermissionError("file is in use")
+        original_replace(source, target)
+
+    monkeypatch.setattr(endpoints.os, "replace", replace)
+    monkeypatch.setattr(endpoints.time, "sleep", delays)
+    if failures == 5:
+        with pytest.raises(PermissionError):
+            endpoints.publish_portal_endpoint(8237)
+        assert previous.path.read_text() == old_record
+    else:
+        endpoints.publish_portal_endpoint(8237)
+        assert endpoints.read_portal_port() == 8237
+        previous.remove()
+        assert endpoints.read_portal_port() == 8237
+    assert len(attempts) == min(failures + 1, 5)
+    expected_delays = [0.02 * n for n in range(1, min(failures, 4) + 1)]
+    assert [call.args[0] for call in delays.call_args_list] == expected_delays
+    assert set(previous.path.parent.iterdir()) == {previous.path, previous.path.with_suffix(".json.lock")}
+
+
+@pytest.mark.asyncio
+async def test_portal_open_recovers_registration_without_restarting_memory(managed_listener, monkeypatch):
+    from unittest.mock import Mock
+    import httpx
+    from jiuwenswarm.agents.harness.common.memory import plugin
+
+    managed, manager, server = managed_listener
+    monkeypatch.setattr(managed, "publish_portal_endpoint", Mock(side_effect=PermissionError()))
+    started = manager.start({}, {})
+    monkeypatch.setattr(managed, "managed_memory_http", manager)
+    monkeypatch.setattr(managed, "supports_managed_memory_portal", lambda: True)
+    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda host: ({}, {}))
+    monkeypatch.setattr(plugin, "resolve_memory_plugin_options", lambda *args: started)
+    requests = []
+
+    def launch(req):
+        requests.append(req.url.path)
+        return httpx.Response(200, json={"portal_url": started["base_url"] + "/portal/#access=test"})
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(managed.httpx, "AsyncClient", lambda **kwargs: async_client(
+        transport=httpx.MockTransport(launch), **kwargs,
+    ))
+    with pytest.raises(ValueError, match="Portal endpoint is unavailable"):
+        await managed.open_bundled_memory_portal({})
+    assert requests == []
+    threads = []
+
+    def publish(port):
+        threads.append(threading.get_ident())
+        return endpoints.publish_portal_endpoint(port)
+
+    monkeypatch.setattr(managed, "publish_portal_endpoint", publish)
+    agent, url = await managed.open_bundled_memory_portal({})
+    assert agent == "main_agent" and url.startswith(started["base_url"] + "/portal/")
+    assert requests == ["/portal/api/launch"]
+    assert threads and threads[0] != threading.get_ident()
+    assert endpoints.read_portal_port() == int(started["base_url"].rsplit(":", 1)[1])
+    assert manager.connection_options()["api_key"] == started["api_key"]
+    server.start.assert_called_once()
+    server.close.assert_not_called()
+    await managed.open_bundled_memory_portal({})
+    assert len(threads) == 1
+
+
+def test_stop_waits_for_registration_and_removes_it(managed_listener, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    managed, manager, server = managed_listener
+    monkeypatch.setattr(managed, "publish_portal_endpoint", Mock(side_effect=PermissionError()))
+    started = manager.start({}, {})
+    entered, release, stopping = threading.Event(), threading.Event(), threading.Event()
+
+    def publish(port):
+        entered.set()
+        assert release.wait(5)
+        return endpoints.publish_portal_endpoint(port)
+
+    def stop():
+        stopping.set()
+        return manager.stop()
+
+    monkeypatch.setattr(managed, "publish_portal_endpoint", publish)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        registration = pool.submit(manager.ensure_portal_endpoint, started["base_url"], started["api_key"])
+        try:
+            assert entered.wait(5)
+            shutdown = pool.submit(stop)
+            assert stopping.wait(5)
+            assert not shutdown.done()
+        finally:
+            release.set()
+        registration.result(timeout=5)
+        assert shutdown.result(timeout=5) == {"running": False}
+    assert endpoints.read_portal_port() is None
+    server.close.assert_called_once()
+
+
+def test_delayed_registration_cannot_republish_a_stopped_or_replaced_listener(managed_listener):
+    _, manager, _ = managed_listener
+    old = manager.start({}, {})
+    manager.stop()
+    with pytest.raises(ValueError, match="not running"):
+        manager.ensure_portal_endpoint(old["base_url"], old["api_key"])
+    assert endpoints.read_portal_port() is None
+    new = manager.start({}, {})
+    record_path = endpoints._endpoint_path()
+    record = record_path.read_text()
+    with pytest.raises(ValueError, match="has changed"):
+        manager.ensure_portal_endpoint(old["base_url"], old["api_key"])
+    # Even reuse of the same TCP port must not admit the old instance's request.
+    with pytest.raises(ValueError, match="has changed"):
+        manager.ensure_portal_endpoint(new["base_url"], old["api_key"])
+    assert record_path.read_text() == record
