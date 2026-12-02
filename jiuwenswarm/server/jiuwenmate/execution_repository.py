@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from openjiuwen.harness.persistent_agent import AgentEvent, EventType, RequestInput
@@ -40,6 +41,24 @@ from jiuwenswarm.server.jiuwenmate.failure_notices import failure_notice_text
 from jiuwenswarm.server.jiuwenmate.output_files import FILE_SHARE_MODES, shared_output_file_name, workspace_output_key
 from jiuwenswarm.server.jiuwenmate.spec_provider import ConfigSnapshot
 from jiuwenswarm.server.jiuwenmate.sqlite_store import SQLiteStore
+
+
+def private_tool_view(event: AgentEvent) -> dict[str, Any]:
+    """Project a core tool event using only its redacted display summaries."""
+    payload = event.payload
+    completed = event.event_type == EventType.TOOL_COMPLETED
+    timestamp = event.occurred_at.timestamp() * 1000
+    return {
+        "execution_id": event.execution_id,
+        "tool_call_id": payload.tool_call_id,
+        "seq": event.local_seq,
+        "tool_name": payload.tool_name,
+        "args_summary": payload.args_summary,
+        "status": payload.status if completed else "pending",
+        "result_summary": payload.result_summary if completed else "",
+        "started_at": timestamp,
+        "updated_at": timestamp,
+    }
 
 
 def _notice_delivery_job(job: Mapping[str, object], notice_text: str) -> dict[str, object]:
@@ -111,6 +130,22 @@ CREATE TABLE IF NOT EXISTS execution_events (
     PRIMARY KEY (namespace_id, event_id),
     UNIQUE (namespace_id, execution_id, local_seq)
 );
+CREATE TABLE IF NOT EXISTS private_chat_reasoning (
+    namespace_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    execution_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    closed INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, execution_id, segment_id)
+);
+CREATE INDEX IF NOT EXISTS private_reasoning_request
+    ON private_chat_reasoning (namespace_id, request_id, started_at);
+CREATE INDEX IF NOT EXISTS private_tools_request
+    ON execution_events (namespace_id, request_id, event_type);
 CREATE TABLE IF NOT EXISTS candidate_outputs (
     namespace_id TEXT NOT NULL,
     output_id TEXT NOT NULL,
@@ -240,6 +275,49 @@ class ExecutionRepository(SQLiteStore):
         self._session_id = session_ids or _uuid_ids("sess_")
         self._request_id = request_ids or _uuid_ids("req_")
         self._execution_id = execution_ids or _uuid_ids("exe_")
+
+    def save_private_reasoning(self, namespace_id: str, request_id: str, segment: dict[str, Any]) -> None:
+        """Store a host display snapshot without changing core execution events."""
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO private_chat_reasoning VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(namespace_id, execution_id, segment_id) DO UPDATE SET "
+                "seq=excluded.seq, text=excluded.text, updated_at=excluded.updated_at, closed=excluded.closed "
+                "WHERE excluded.seq > private_chat_reasoning.seq",
+                (namespace_id, request_id, segment["execution_id"], segment["segment_id"], segment["seq"],
+                 segment["text"], segment["started_at"], segment["updated_at"], int(segment["closed"])),
+            )
+
+    def private_reasoning(self, namespace_id: str, request_id: str) -> list[dict[str, Any]]:
+        """Read private display segments in their original execution order."""
+        with self._transaction(write=False) as conn:
+            rows = conn.execute(
+                "SELECT execution_id, segment_id, seq, text, started_at, updated_at, closed "
+                "FROM private_chat_reasoning WHERE namespace_id=? AND request_id=? ORDER BY started_at, segment_id",
+                (namespace_id, request_id),
+            ).fetchall()
+        return [{**dict(row), "closed": bool(row["closed"])} for row in rows]
+
+    def private_tools(self, namespace_id: str, request_id: str) -> list[dict[str, Any]]:
+        """Read tool activity from the existing event log, scoped to one private Request."""
+        with self._transaction(write=False) as conn:
+            rows = conn.execute(
+                "SELECT event_json FROM execution_events WHERE namespace_id=? AND request_id=? "
+                "AND event_type IN (?, ?) ORDER BY recorded_at, local_seq",
+                (namespace_id, request_id, EventType.TOOL_INTENT.value, EventType.TOOL_COMPLETED.value),
+            ).fetchall()
+        tools: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            tool = private_tool_view(AgentEvent.model_validate_json(row["event_json"]))
+            key = (tool["execution_id"], tool["tool_call_id"])
+            previous = tools.get(key)
+            if previous is not None:
+                tool["started_at"] = min(previous["started_at"], tool["started_at"])
+                if previous["seq"] >= tool["seq"]:
+                    previous["started_at"] = tool["started_at"]
+                    continue
+            tools[key] = tool
+        return list(tools.values())
 
     @staticmethod
     def _session(row: sqlite3.Row) -> SessionRecord:
