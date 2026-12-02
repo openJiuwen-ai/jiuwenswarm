@@ -38,14 +38,15 @@ def _atomic_text(
     owner: tuple[int, int] | None = None,
     before_replace: Callable[[], bool] | None = None,
 ) -> bool:
-    descriptor, temporary = tempfile.mkstemp(prefix=".moa-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
+    with tempfile.TemporaryDirectory(prefix=".moa-", dir=path.parent) as temporary_directory:
+        temporary = Path(temporary_directory) / path.name
+        temporary.touch(mode=0o600, exist_ok=False)
+        with temporary.open("wb") as stream:
             stream.write(value.encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
         if owner is not None and hasattr(os, "chown"):
-            staged = Path(temporary).stat()
+            staged = temporary.stat()
             if (staged.st_uid, staged.st_gid) != owner:
                 os.chown(temporary, *owner)
         if mode is not None:
@@ -54,8 +55,6 @@ def _atomic_text(
             return False
         os.replace(temporary, path)
         return True
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 
 def _read_policy_file(path: Path, *, bounded: bool = True) -> str:

@@ -49,7 +49,7 @@ async def test_reference_preserves_original_failure_or_cancellation(error, termi
 @pytest.mark.parametrize("delivery", ["unconsumed", "full", "failed", "closed"])
 @pytest.mark.asyncio
 async def test_reference_result_survives_unavailable_notices(monkeypatch, delivery):
-    progress, _mailbox = _progress_with_delivery(monkeypatch, delivery)
+    progress, mailbox = _progress_with_delivery(monkeypatch, delivery)
     original = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(content="valid advice")))
     model = ReferenceProgressModel(original, progress)
     session = SimpleNamespace(write_stream=AsyncMock(side_effect=AssertionError("model must not write notices")))
@@ -63,6 +63,8 @@ async def test_reference_result_survives_unavailable_notices(monkeypatch, delive
     assert result.sources[0].text == "valid advice"
     original.invoke.assert_awaited_once()
     session.write_stream.assert_not_called()
+    if delivery == "failed":
+        assert mailbox.failed_notices == 2
 
 
 @pytest.mark.asyncio

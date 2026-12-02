@@ -2762,6 +2762,8 @@ class JiuWenSwarmDeepAdapter:
         self._moa_runtime = None
         self._moa_enabled = False
         self._moa_fingerprint = None
+        self._moa_root_rails: tuple[Any, ...] = ()
+        self._moa_product_rails_instance: DeepAgent | None = None
         self._model_client_config: ModelClientConfig | None = None
         self._model_request_config: ModelRequestConfig | None = None
         self._last_resolved_model: Model | None = None
@@ -5165,6 +5167,10 @@ class JiuWenSwarmDeepAdapter:
             self._is_session_active(sid)
             or self._is_deep_agent_executing_for_session(sid)
         )
+
+    def has_live_session_work(self, session_id: str) -> bool:
+        """Include pending permission ownership when deciding whether to reuse a task."""
+        return self._is_session_live(session_id) or self._has_live_root_permission_owner(session_id)
 
     def _has_conflicting_inflight_turn(self, session_id: str) -> bool:
         """True when a peer turn is already executing for this session.
@@ -8791,7 +8797,8 @@ class JiuWenSwarmDeepAdapter:
 
         directory = Path(skill_dir)
         owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
-        instance._moa_scope_owner = owner
+        # Core's MoA retirement hook reads this optional host-owned binding.
+        setattr(instance, "_moa_scope_owner", owner)
         capture = PolicyCaptureRail(owner, directory)
         instance.add_rail(capture)
         self._moa_root_rails = (capture,)
@@ -13507,8 +13514,6 @@ class JiuWenSwarmDeepAdapter:
 
     async def requires_moa_plan_session(self, request: AgentRequest) -> bool:
         """Only an actual multi-model session needs request-bound plan preparation."""
-        from pydantic import ValidationError
-
         from jiuwenswarm.common.model_catalog import ModelCatalog
         from jiuwenswarm.common.model_errors import ModelSelectionError
         from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
@@ -13524,7 +13529,7 @@ class JiuWenSwarmDeepAdapter:
         if existing is not None:
             if getattr(existing, "_external_harness_binding", None) is not None:
                 return False
-            if existing._is_session_live(sid) or existing._has_live_root_permission_owner(sid):
+            if existing.has_live_session_work(sid):
                 runtime = getattr(existing, "_moa_runtime", None)
                 return runtime is not None and runtime.config is not None
 

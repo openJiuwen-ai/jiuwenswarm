@@ -501,3 +501,19 @@ def test_operator_can_roll_back_a_skill_that_exceeds_the_optimizer_budget(policy
     assert policy.read() == original
     assert policy.rollback()
     assert policy.path.read_text(encoding="utf-8") == large
+
+
+@pytest.mark.parametrize("operation", ["fsync", "replace"])
+def test_failed_publication_cleans_staging_and_keeps_active_skill(policy, edits, monkeypatch, operation):
+    from jiuwenswarm.server.runtime import moa_policy
+
+    revision, original = policy.snapshot()
+
+    def fail(*_args, **_kwargs):
+        raise OSError("fixture publication failure")
+
+    monkeypatch.setattr(moa_policy.os, operation, fail)
+    with pytest.raises(OSError, match="fixture publication failure"):
+        policy.publish(revision, edits)
+    assert policy.read() == original
+    assert not list(policy.root.rglob(".moa-*"))

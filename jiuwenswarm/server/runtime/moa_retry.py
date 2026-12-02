@@ -43,10 +43,12 @@ def reference_stream_timeout(error: BaseException) -> BaseException | None:
     """Read only the reference watchdog's typed, validated timeout signal."""
     from openjiuwen.core.foundation.llm import ReferenceStreamTimeoutError
 
-    return next((node for node in exception_chain(error)
-                 if isinstance(node, ReferenceStreamTimeoutError)
-                 and node.kind in {"first_output", "idle"}
-                 and node.source == "reference_watchdog"), None)
+    for node in exception_chain(error):
+        if not isinstance(node, ReferenceStreamTimeoutError):
+            continue
+        if node.kind in {"first_output", "idle"} and node.source == "reference_watchdog":
+            return node
+    return None
 
 
 def retry_reason(
@@ -77,7 +79,8 @@ def retry_reason(
             return None
         for node in nodes:
             node_status = _get(node, "status_code", _get(_get(node, "response"), "status_code"))
-            if isinstance(node_status, int) and not isinstance(node_status, bool) and node_status in {400, 401, 403, 404, 407, 422}:
+            valid_status_type = isinstance(node_status, int) and not isinstance(node_status, bool)
+            if valid_status_type and node_status in {400, 401, 403, 404, 407, 422}:
                 return None
             body = _get(node, "body")
             for value in (_get(body, "type"), _get(_get(body, "error"), "type")):
@@ -88,7 +91,12 @@ def retry_reason(
     if status is not None:
         if status in {400, 401, 403, 404, 407, 422}:
             return None
-        if status == 429 or status == 529 and (jev or reference) or reference and status in {502, 503}:
+        retryable_statuses = {429}
+        if jev or reference:
+            retryable_statuses.add(529)
+        if reference:
+            retryable_statuses.update({502, 503})
+        if status in retryable_statuses:
             return "http_" + str(status)
     if reference and "overloaded_error" in observed_codes:
         return "provider_stream_overloaded"
