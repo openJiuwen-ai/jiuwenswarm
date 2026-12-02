@@ -1633,7 +1633,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1 1 0;
+  /* Keep a content-based basis so the group shrinks proportionally instead of
+     collapsing to zero and painting its controls over the action row. */
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -1682,6 +1684,13 @@
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+
+/* The picker lives in the composer action row with fixed-size action buttons.
+   Without a max-width its content-sized trigger cannot ellipsize, so a long
+   model name overflows the row and flex-shrinks the send button (#7349). */
+.chat-model-selector .chat-mode-select {
+  max-width: 100%;
 }
 
 .chat-model-selector__error {
@@ -4214,6 +4223,8 @@
 }
 
 .chat-input-btn {
+  /* Keep the action hit targets intact when the model label needs to shrink. */
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
