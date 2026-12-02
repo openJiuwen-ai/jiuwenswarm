@@ -48,6 +48,8 @@ _LEGACY_TOKEN_KEYS = frozenset({"path", "sid"})
 _ROUTED_DOWNLOAD_TOKEN_KEYS = frozenset(
     {"path", "sid", "download_http_base"}
 )
+_CONTENT_DIGEST_KEY = "digest"
+_DIGEST_CHUNK_BYTES = 1024 * 1024
 PURPOSE_SKILL_CONTENT_IMAGE = "skill_content_image"
 PURPOSE_ASSET_EXPORT = "asset_export"
 
@@ -158,6 +160,7 @@ class WebFileDownloadManager:
         agent_http_base: str | None = None,
         agent_http_base_key: str = "",
         purpose: str = "",
+        content_digest: str = "",
     ) -> str:
         payload: dict[str, Any] = {
             "path": file_path,
@@ -170,6 +173,9 @@ class WebFileDownloadManager:
         # 不传时 payload 与旧格式逐字节一致。
         if purpose:
             payload["purpose"] = str(purpose)
+        digest = str(content_digest or "").strip()
+        if digest:
+            payload[_CONTENT_DIGEST_KEY] = digest
         # AgentOS 下 token 由目标 AgentServer 签发。将部署注入的、可访问该
         # sandbox 的 HTTP bridge 基址随 token 返回，使独立运行的 Web 静态进程
         # 不必持有用户态目录或 AgentOS Router 对象也能代理到正确用户。
@@ -262,10 +268,34 @@ class WebFileDownloadManager:
         return f"/file-api/download?{urlencode(query)}"
 
 
-def _is_legacy_no_expiration_payload(payload: dict[str, Any]) -> bool:
-    """Accept only the two exact signed download schemas allowed without ``exp``."""
+def file_content_digest(file_path: str) -> str:
+    """Return sha256 hex of *file_path*, or ``""`` when the file cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with open(file_path, "rb") as handle:
+            while True:
+                chunk = handle.read(_DIGEST_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
 
+
+def _is_legacy_no_expiration_payload(payload: dict[str, Any]) -> bool:
+    """Accept persistent download schemas that omit ``exp``.
+
+    Already-issued links keep the path/session shape, with or without the
+    AgentOS routing base. A content digest is optional on that same shape so
+    a rewritten file receives a new token while older links stay valid.
+    """
     keys = set(payload)
+    digest = payload.get(_CONTENT_DIGEST_KEY)
+    if _CONTENT_DIGEST_KEY in keys:
+        if not isinstance(digest, str) or not digest:
+            return False
+        keys = keys - {_CONTENT_DIGEST_KEY}
     if keys not in {_LEGACY_TOKEN_KEYS, _ROUTED_DOWNLOAD_TOKEN_KEYS}:
         return False
     return all(isinstance(payload[key], str) and payload[key] for key in keys)
@@ -276,12 +306,15 @@ def generate_file_download_token(
     session_id: str = "",
     expires_in: int | None = None,
     purpose: str = "",
+    *,
+    content_digest: str = "",
 ) -> str:
     """签发文件下载令牌。
 
     ``expires_in=None``（默认）表示不过期，供 ``send_file_to_user`` 等持久交付使用；
     需要短期有效时显式传入秒数。``purpose`` 标记短时效用途（如
     ``PURPOSE_ASSET_EXPORT``），下载端点对带 purpose 的令牌强制校验过期。
+    ``content_digest`` 写入持久交付令牌，使同一路径的不同内容得到不同令牌。
     """
     return WebFileDownloadManager.get_instance().generate_token(
         file_path,
@@ -293,6 +326,7 @@ def generate_file_download_token(
         ),
         agent_http_base_key="download_http_base",
         purpose=purpose,
+        content_digest=content_digest,
     )
 
 
@@ -348,7 +382,13 @@ def build_file_download_info(
 
     默认签发不过期令牌（``expires_in=None``），与 ``send_file_to_user`` 产物语义一致。
     """
-    token = generate_file_download_token(file_path, session_id, expires_in, purpose)
+    token = generate_file_download_token(
+        file_path,
+        session_id,
+        expires_in,
+        purpose,
+        content_digest=file_content_digest(file_path),
+    )
     download_url = WebFileDownloadManager.get_instance().generate_download_url(token, user_id)
 
     file_size = 0
