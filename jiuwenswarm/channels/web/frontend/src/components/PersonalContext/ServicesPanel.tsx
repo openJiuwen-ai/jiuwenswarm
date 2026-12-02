@@ -614,7 +614,9 @@ const ServiceCard = memo(function ServiceCard({
             : null,
         ].filter(Boolean).join(' · ')
     : '';
-  const usage = terminalRun && lastRunCompleted && resultRun.no_new_content !== true ? resultRun.token_usage : undefined;
+  const usage = terminalRun && (lastRunCompleted || lastRunPartial) && resultRun.no_new_content !== true
+    ? resultRun.token_usage
+    : undefined;
   let usageText = '';
   if (usage?.total_tokens === null || (usage?.total_tokens === 0 && usage.incomplete)) {
     usageText = t('personalContext.services.tokenUsageUnavailable');
