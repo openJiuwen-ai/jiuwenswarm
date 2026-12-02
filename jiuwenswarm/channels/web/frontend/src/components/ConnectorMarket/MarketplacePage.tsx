@@ -51,6 +51,11 @@ export type MarketKind = 'plugin' | 'mcp';
 export type PluginKind = 'agent' | 'system';
 export type TopTab = MarketKind | 'my';
 
+// Hub 搜索失败 toast 用独立 id，不与 CONNECTOR_ERROR_TOAST_ID 共用：
+// 搜索失败是随查询瞬态出现的信号，不应顶掉页壳/抽屉的系统级错误提示
+// （那几处保持共享 id 的"同类收敛"设计不变）。
+const HUB_SEARCH_ERROR_TOAST_ID = 'connector-market-hub-search-error';
+
 type MyPluginEntry =
   | { kind: 'agent'; pkg: PluginPackageSummary }
   | { kind: 'system'; pkg: SystemPluginSummary };
@@ -296,10 +301,25 @@ export function MarketplacePage({
             useConnectorStore.getState().rememberConnectors(connectors);
           } else setMarketPluginResults(items as PluginPackageSummary[]);
         })
-        .catch(() => {
+        .catch((error) => {
           if (revision !== marketSearchRevisionRef.current) return;
           if (topTab === 'mcp') setMarketConnectorResults([]);
           else setMarketPluginResults([]);
+          // Hub 目录拉取失败不能静默吞成空结果（与"真的没搜到"无法区分）；
+          // 后端 mcp.list 已把失败按 ok=false 上报，这里弹出可重试的提示。
+          if (topTab === 'mcp') {
+            const message = error instanceof Error ? error.message : '';
+            toast.open({
+              id: HUB_SEARCH_ERROR_TOAST_ID,
+              content: message
+                ? `${t('connectorMarket.errors.hubSearchFailed')}: ${message}`
+                : t('connectorMarket.errors.hubSearchFailed'),
+              variant: 'error',
+              duration: 5,
+              testId: 'connector-market-toast',
+              dataVariant: 'error',
+            });
+          }
         })
         .finally(() => {
           if (revision === marketSearchRevisionRef.current) setMarketSearchLoading(false);
