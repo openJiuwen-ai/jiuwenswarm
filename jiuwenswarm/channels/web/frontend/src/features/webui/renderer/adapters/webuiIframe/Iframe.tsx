@@ -5,6 +5,10 @@ import './Iframe.css';
 
 const PREVIEW_SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
 
+function documentUrl(src: string | undefined): string {
+  return src?.split('#')[0] ?? '';
+}
+
 function canPreserveSourceOrigin(src: string | undefined): boolean {
   if (
     !src ||
@@ -49,6 +53,13 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
     return () => window.clearTimeout(timer);
   }, [status, reloadVersion]);
 
+  useEffect(() => {
+    // A fragment-only source change keeps this component mounted; an error has
+    // already removed the frame, so go back to loading to retry the new address.
+    setStatus((current) => (current === 'error' ? 'loading' : current));
+    setSlow(false);
+  }, [src]);
+
   const reload = () => {
     setStatus('loading');
     setSlow(false);
@@ -59,7 +70,7 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
     <>
       <div className="webui-iframe__controls" data-testid="webui-iframe-controls">
         <span className="webui-iframe__source" title={source} data-testid="webui-iframe-source">
-          {source}
+          {src ? documentUrl(src) : source}
         </span>
         <div className="webui-iframe__actions" data-testid="webui-iframe-actions">
           <button
@@ -129,7 +140,8 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
 export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active = true, className, style }: IframeProps) {
   const { t } = useTranslation();
   const allow = src && permissions?.length ? Array.from(new Set(permissions)).join('; ') : undefined;
-  const documentKey = JSON.stringify([src, srcDoc, allow]);
+  // Fragment-only source changes stay in the same document and keep the browsing context.
+  const documentKey = JSON.stringify([documentUrl(src), srcDoc, allow]);
   return (
     <section
       className={`webui-iframe${className ? ` ${className}` : ''}`}

@@ -2224,6 +2224,34 @@ test('Iframe releases inactive documents and resets loading on source changes an
   } finally { await app.close(); }
 });
 
+test('Iframe keeps the browsing context when only the fragment changes', async () => {
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const app = await setup(tree('https://example.com/panel#c=first'), { ...target, slot_id: 'conversation.panel.right' });
+  const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
+  try {
+    const frame = app.container.querySelector('iframe');
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    assert.ok(!state(), 'loaded frame hides its notice');
+    await app.replace(tree('https://example.com/panel#c=second'));
+    const next = app.container.querySelector('iframe');
+    assert.strictEqual(next, frame, 'fragment-only changes keep the same browsing context');
+    assert.equal(next.src, 'https://example.com/panel#c=second');
+    assert.ok(!state(), 'fragment-only changes do not reset loading');
+    assert.equal(app.container.querySelector('[data-testid="webui-iframe-source"]').textContent,
+      'https://example.com/panel');
+    await act(async () => next.dispatchEvent(new window.Event('error')));
+    assert.equal(state().dataset.variant, 'error');
+    await app.replace(tree('https://example.com/panel#c=third'), 3);
+    const retried = app.container.querySelector('iframe');
+    assert.ok(retried, 'a fragment change revives an errored frame');
+    assert.equal(retried.src, 'https://example.com/panel#c=third');
+    assert.equal(state().dataset.variant, 'loading');
+    await app.replace(tree('https://example.com/other#c=second'), 4);
+    assert.notStrictEqual(app.container.querySelector('iframe'), retried, 'document changes still rebuild');
+    assert.equal(state().dataset.variant, 'loading');
+  } finally { await app.close(); }
+});
+
 test('keep-mounted form controls replay controlled values and changed defaults on new frames', async () => {
   const panel = (component, props) => ({ component: 'Panel', props: { title: 'Controls' }, children: [{ component, props }] });
   const slot = { ...target, slot_id: 'conversation.panel.right' };

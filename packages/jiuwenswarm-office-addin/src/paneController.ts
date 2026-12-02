@@ -236,7 +236,7 @@ export class TaskPaneController {
       if (running) {
         await this.options.sessions.interrupt(sessionId, 'supplement', message, this.value.model);
         // The next turn starts over from the message; a write the stopped turn still had queued would surprise it.
-        this.options.attachment.cancelToolCalls();
+        this.options.attachment.cancelToolCalls(sessionId);
       } else {
         await this.options.sessions.sendText(sessionId, message, attachments, this.value.model);
       }
@@ -273,7 +273,7 @@ export class TaskPaneController {
       if (sessionId === this.shown) this.update({ alert: { tone: 'error', text: copy.stopFailed(reasonOf(error)) } });
       return false;
     }
-    this.options.attachment.cancelToolCalls();
+    this.options.attachment.cancelToolCalls(sessionId);
     if (sessionId === this.shown) this.update({ queue: [] });
     this.updateShown(
       sessionId, conversation => endTurn(addNotice(conversation, 'info', copy.stopped), this.options.contract));

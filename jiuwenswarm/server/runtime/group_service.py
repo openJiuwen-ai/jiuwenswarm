@@ -49,6 +49,12 @@ GROUP_METHODS = frozenset(
     }
 )
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_group_creation_revision = 0
+
+
+def group_creation_revision() -> int:
+    """Return the current worker's revision of newly persisted groups."""
+    return _group_creation_revision
 
 
 async def _finish_group_lock_io(task: asyncio.Task) -> asyncio.CancelledError | None:
@@ -598,6 +604,7 @@ class GroupService:
     async def prepare_create(
         self, params: dict, *, user_id: str, channel_id: str, request_id: str
     ):
+        global _group_creation_revision
         name = _text(params.get("name"), "name", maximum=200)
         description = _text(params.get("description", ""), "description", empty=True)
         create_token = _text(
@@ -684,6 +691,7 @@ class GroupService:
                 sync_write=True,
             )
             _save(state)
+            _group_creation_revision += 1
             return _public(state), prepared, True
         except BaseException:
             await self.runtime.abort_session_provision(prepared)

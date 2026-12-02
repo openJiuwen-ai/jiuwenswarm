@@ -15,6 +15,7 @@ from jiuwenswarm.agents.harness.team.config_loader import (
     get_team_template_snapshot,
     list_team_template_summaries,
     load_team_spec_dict,
+    resolve_team_hide_dm,
     resolve_team_sqlite_db_path,
 )
 
@@ -1584,6 +1585,26 @@ def test_load_team_spec_dict_no_auto_fill_skills_when_missing(monkeypatch, tmp_p
     # skills should not be auto-filled when not configured
     assert "skills" not in spec["agents"]["leader"]
     assert "skills" not in spec["agents"]["writer"]
+
+
+@pytest.mark.parametrize(
+    ("hide_dm_value", "expected"),
+    [
+        (None, False),  # key absent
+        (True, True),
+        (False, False),
+        ("true", True),
+        ("false", False),
+    ],
+)
+def test_resolve_team_hide_dm_reads_selected_team_template(hide_dm_value, expected):
+    """``hide_dm`` rides next to ``storage`` and parses without truthiness surprises.
+
+    The env-substituted string ``"false"`` must not flip the switch on.
+    """
+    template = {} if hide_dm_value is None else {"hide_dm": hide_dm_value}
+    config = _wrap_modes_team({"demo_team": {"team_name": "demo_team", **template}})
+    assert resolve_team_hide_dm(config_base=config) is expected
 
 
 def test_resolve_team_sqlite_db_path_defaults_to_agent_teams_home(monkeypatch, tmp_path):

@@ -324,7 +324,7 @@ class TopicService:
         async with self._control_lock:
             save_recommendation_controls(enabled=False, deleted=True, now=self._now())
             await self.shutdown()
-            self.store.delete_recommendation_data()
+            await asyncio.to_thread(self.store.delete_recommendation_data)
             self._runs.clear()
             return self.configuration_status()
 
