@@ -4921,6 +4921,7 @@
       "expandReasonRequired": "请填写申请说明",
       "expandMustIncrease": "目标配额必须大于当前生效配额",
       "expandPendingExists": "已有待审批的扩容申请，请等待处理完成后再提交，或先撤回原申请",
+      "expandPendingExistsWithOrder": "已有待审批的扩容申请（单号 {{orderNum}}），请等待处理完成后再提交，或先撤回原申请",
       "expandFailed": "提交扩容申请失败",
       "expandSubmittedTitle": "申请已提交",
       "expandSubmittedBody": "扩容申请已提交，审批通过后配额将自动生效。可在<approvals>我的申请</approvals>查看进度。",

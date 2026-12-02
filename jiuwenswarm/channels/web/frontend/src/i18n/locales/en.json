@@ -4924,6 +4924,7 @@
       "expandReasonRequired": "Please provide a reason",
       "expandMustIncrease": "Target quota must be greater than the current limit",
       "expandPendingExists": "A pending expansion request already exists. Wait for it to finish, or cancel it before submitting again.",
+      "expandPendingExistsWithOrder": "A pending expansion request already exists ({{orderNum}}). Wait for it to finish, or cancel it before submitting again.",
       "expandFailed": "Failed to submit expansion request",
       "expandSubmittedTitle": "Request submitted",
       "expandSubmittedBody": "Your expansion request was submitted. The new quota takes effect after approval. Track progress under <approvals>My Requests</approvals>.",
