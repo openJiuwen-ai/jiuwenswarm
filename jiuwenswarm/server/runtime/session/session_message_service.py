@@ -1428,6 +1428,19 @@ __all__ = [
 ]
 
 
+# Seconds this far out are past the year 5000: such a timestamp is in milliseconds.
+_MILLISECOND_TIMESTAMPS = 1e11
+
+
+def _history_seconds(value: Any) -> float | None:
+    """A saved history timestamp in seconds. A turn resumed after a task pane's tool call saves in milliseconds."""
+    try:
+        timestamp = float(value or 0)
+    except (TypeError, ValueError):
+        return None
+    return timestamp / 1000 if timestamp > _MILLISECOND_TIMESTAMPS else timestamp
+
+
 def _final_answer(record: SessionMessageRecord) -> str:
     """The target's last answer in the turn that ran ``record``, from its saved history."""
 
@@ -1444,9 +1457,8 @@ def _final_answer(record: SessionMessageRecord) -> str:
             and bool(str(item.get("content") or "").strip()),
         )
         for item in page["messages"]:
-            try:
-                timestamp = float(item.get("timestamp") or 0)
-            except (TypeError, ValueError):
+            timestamp = _history_seconds(item.get("timestamp"))
+            if timestamp is None:
                 continue
             if timestamp < started:
                 return ""
