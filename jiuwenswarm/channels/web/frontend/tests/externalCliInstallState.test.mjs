@@ -472,7 +472,9 @@ async function mountCliSection(draftValues, onDetect, sectionProps = {}) {
     onChange: () => {},
     onCommitAgent: async (agent, choice) => { commits.push([agent, choice]); },
     initialResults: {
-      claude: { cli_agent: 'claude', status: 'ok', path: '/bundled/claude', reference_version: '2.1.206' },
+      // 生产网关每次探测都携带 builtin_path（#6647）；种子结果对齐该契约，
+      // 内置卡的已安装判定依赖 path === builtin_path（#6753）。
+      claude: { cli_agent: 'claude', status: 'ok', path: '/bundled/claude', builtin_path: '/bundled/claude', reference_version: '2.1.206' },
     },
     t: (key) => key,
     ...sectionProps,
@@ -525,8 +527,18 @@ for (const [name, enabled, detectionStatus, referenceVersion, expected] of [
     const draft = Object.fromEntries(agents.map((agent) => [
       `external_cli_agent_${agent}_enabled`, String(enabled),
     ]));
+    const managedProbePath = 'D:\\tools\\builtin\\cli.exe';
     const initialResults = detectionStatus === null ? {} : Object.fromEntries(agents.map((agent) => [
-      agent, { cli_agent: agent, status: detectionStatus, reference_version: referenceVersion },
+      agent, {
+        cli_agent: agent,
+        status: detectionStatus,
+        reference_version: referenceVersion,
+        // 完整内置路径探测形态：ok/warning 结果的 path 命中托管路径
+        // （#6753 已安装判定要求 path === builtin_path）。
+        ...(detectionStatus === 'ok' || detectionStatus === 'warning'
+          ? { path: managedProbePath, builtin_path: managedProbePath }
+          : {}),
+      },
     ]));
     const env = await mountCliSection(draft, undefined, { initialResults });
     try {
@@ -542,6 +554,48 @@ for (const [name, enabled, detectionStatus, referenceVersion, expected] of [
     }
   });
 }
+
+test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#6753)', async () => {
+  const managed = 'D:\\每日构建\\20261202\\venv\\Lib\\site-packages\\codex_cli_bin\\bin\\codex.exe';
+  const switchSelector = '[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="codex"]';
+  // 场景一：探测走 PATH 兜底命中外部 codex（path ≠ builtin_path）→ 未安装、开关锁死
+  const envPath = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: 'D:\\codex\\codex.exe', version: '0.171.0',
+      reference_version: '0.171.0', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    // 状态行必须是"未安装"（内置不完整不得显示已安装态的"已关闭"），
+    // 但开关保持可点：PATH 上的可用 codex 允许用户直接启用或引导一键安装。
+    assertCliStatus('codex', 'notInstalled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '内置不完整时开关不应锁死（PATH 可用仍可启用）');
+  } finally {
+    envPath.cleanup();
+  }
+  // 场景二：探测命中托管路径（path = builtin_path）且 reference_version 有值
+  // → 已关闭（已安装未启用，开关可点）
+  const envManaged = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: managed, version: '0.144.4',
+      reference_version: '0.144.4', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('codex', 'disabled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '已安装未启用时开关应可点');
+  } finally {
+    envManaged.cleanup();
+  }
+});
 
 test('external CLI status labels prioritize detection and installation over disabled or missing', async () => {
   const pending = [];
@@ -574,6 +628,7 @@ test('PATH remains selectable with a saved built-in choice and after changing ex
   };
   const onDetect = async (agent, path, builtin) => ({
     cli_agent: agent, status: 'ok', path: path || (builtin ? '/bundled/claude' : '/local/claude'),
+    builtin_path: '/bundled/claude',
     reference_version: '2.1.206',
   });
   const env = await mountCliSection(initial, onDetect);
@@ -608,6 +663,7 @@ test('enabling with an empty path falls back to the built-in CLI; explicit choic
   };
   const env = await mountCliSection(initial, async (agent, path) => ({
     cli_agent: agent, status: 'ok', path: path || '/local/claude',
+    builtin_path: '/local/claude',
     reference_version: '2.1.206',
   }));
   try {
@@ -731,7 +787,9 @@ test('switching to a local path keeps the built-in CLI path in the dropdown', as
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
   });
-  const env = await mountCliSection(initial, onDetect);
+  const env = await mountCliSection(initial, onDetect, {
+    onResultsChange: (r) => console.error('[T34-results]', JSON.stringify(r.claude ?? null)),
+  });
   try {
     // 切到本地路径草稿并点开关启用 → 提交本地路径
     await env.render({
@@ -739,6 +797,10 @@ test('switching to a local path keeps the built-in CLI path in the dropdown', as
       external_cli_agent_claude_use_builtin: 'false',
       external_cli_agent_claude_cli_path: '/local/claude',
     });
+    console.error('[T34-debug]', JSON.stringify({
+      switchDisabled: document.querySelector('[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="claude"]')?.disabled,
+      status: document.querySelector('[data-testid="settings-panel-external-cli-agent-status"][data-variant="claude"]')?.textContent,
+    }));
     await env.click('[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="claude"]');
     assert.deepEqual(env.commits.at(-1), ['claude', {
       enabled: true, useBuiltin: false, cliPath: '/local/claude',
@@ -802,6 +864,7 @@ test('DIAG2: disable then re-enable keeps the local path', async () => {
     cli_agent: agent,
     status: 'ok',
     path: path || '/managed/claude',
+    builtin_path: '/managed/claude',
     message: '',
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
@@ -843,6 +906,7 @@ test('DIAG3: disable then re-enable keeps the local path (full cycle)', async ()
     cli_agent: agent,
     status: 'ok',
     path: path || '/managed/claude',
+    builtin_path: '/managed/claude',
     message: '',
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
@@ -887,6 +951,7 @@ test('re-enable restores the local path from histories written in the same sessi
     cli_agent: agent,
     status: 'ok',
     path: path || '/managed/claude',
+    builtin_path: '/managed/claude',
     message: '',
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
@@ -971,6 +1036,7 @@ test('the enable switch shows a loading spinner while the save is in flight (#68
     cli_agent: agent,
     status: 'ok',
     path: path || '/local/claude',
+    builtin_path: '/local/claude',
     reference_version: '0.171.0',
   });
   let releaseCommit;
