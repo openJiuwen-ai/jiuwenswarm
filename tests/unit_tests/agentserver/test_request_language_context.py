@@ -2,13 +2,18 @@
 
 """Request language survives facade normalization and tenant preference binding."""
 
+import json
+
 import pytest
 
 from jiuwenswarm.common import config
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.enterprise import edition
-from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+from jiuwenswarm.enterprise.config.preferred_language import (
+    bind_preferred_language,
+    bind_preferred_language_memo,
+)
 from jiuwenswarm.server.runtime.agent_adapter import interface
 
 
@@ -53,7 +58,7 @@ def test_facade_turn_language_follows_query_not_ui_language(
 ):
     """界面语言只控制界面；UserTurn.language（lead-in）跟随 query。"""
     monkeypatch.setattr(edition, "is_enterprise", lambda: False)
-    # 会话语言按首轮固定，每个用例必须用独立会话，否则会继承上一条的取值。
+    # 入口解析只读（固化由 chat 回合的记录写入完成）；用独立会话保持用例相互隔离。
     session_id = f"lang-{mode}-{ui_language}-{expected}"
     with bind_preferred_language_memo(user_id=None, language="zh"):
         turn = _resolved_language(
@@ -85,3 +90,38 @@ def test_facade_reads_current_tenant_preference_without_sharing_it(facade, monke
                 session_id=f"lang-pref-{user}-{language}",
             )
             assert turn.language == language
+
+
+@pytest.mark.asyncio
+async def test_cron_envelope_keeps_configured_preference(facade, monkeypatch):
+    """系统回合信封语言跟配置偏好，不被回合语言覆盖（CR-11437-03）。"""
+    monkeypatch.setattr(edition, "is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_identity.extract_triple",
+        lambda _req: ("g", "b", "alice"),
+    )
+
+    async def fake_db_get(user_id: str):
+        return "zh" if user_id == "alice" else None
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language._db_get_language",
+        fake_db_get,
+    )
+
+    request = AgentRequest(
+        request_id="lang-cron-envelope", session_id="lang-cron-envelope",
+        channel_id="cron", req_method=ReqMethod.CHAT_SEND,
+        params={"query": "Please answer in English.", "mode": "agent.work.normal"},
+    )
+    async with bind_preferred_language(request) as preferred:
+        assert preferred == "zh"
+        with bind_preferred_language_memo(user_id="alice", language="en"):
+            _inputs, _memory, turn = facade._build_inputs(
+                request, render_prompt=False
+            )
+    assert turn.language == "en"
+    assert turn.system_language == "zh"
+    rendered = turn.render()
+    envelope = json.loads(rendered[rendered.index('{"'):])
+    assert envelope["preferred_response_language"] == "zh"

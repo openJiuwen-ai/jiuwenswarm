@@ -145,6 +145,30 @@ def test_enterprise_memo_en_overrides_yaml_zh(monkeypatch):
         assert pref.resolve_preferred_language() == "en"
 
 
+@pytest.mark.asyncio
+async def test_memo_binding_keeps_configured_preference(monkeypatch):
+    """memo 绑定不得覆盖配置偏好轨道（系统回合信封语言，CR-11437-03）。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.edition.is_enterprise",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.tenant.tenant_identity.extract_triple",
+        lambda _req: ("g", "b", "alice"),
+    )
+
+    async def fake_db_get(user_id: str):
+        return "zh" if user_id == "alice" else None
+
+    monkeypatch.setattr(pref, "_db_get_language", fake_db_get)
+
+    async with pref.bind_preferred_language(object()) as preferred:
+        assert preferred == "zh"
+        with pref.bind_preferred_language_memo(user_id="alice", language="en"):
+            assert pref.resolve_preferred_language() == "en"
+            assert pref.configured_preferred_language() == "zh"
+
+
 # ---------------------------------------------------------------------------
 # resolve_turn_language：会话语言跟随 query
 # ---------------------------------------------------------------------------

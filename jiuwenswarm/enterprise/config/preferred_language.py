@@ -252,13 +252,11 @@ def bind_preferred_language_memo(
         memo[uid] = lang
     token_user = _USER_ID_CV.set(uid or None)
     token_memo = _MEMO_CV.set(memo)
-    token_pref = _PREFERENCE_CV.set(lang)
     token_session = _SESSION_LANGUAGE_CV.set(session_lang)
     try:
         yield
     finally:
         _SESSION_LANGUAGE_CV.reset(token_session)
-        _PREFERENCE_CV.reset(token_pref)
         _USER_ID_CV.reset(token_user)
         _MEMO_CV.reset(token_memo)
 
