@@ -660,7 +660,15 @@ def _resolve_team_runtime_language() -> str:
         resolve_preferred_language,
     )
 
-    mapped = to_runtime_language(resolve_preferred_language())
+    # 团队语言是会话级属性：adapter 在首轮把回合语言写入会话级 memo，
+    # 这里优先读它，保证成员 rails / 工具描述不会在后续回合半途改语言。
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        session_turn_language,
+    )
+
+    mapped = to_runtime_language(
+        session_turn_language() or resolve_preferred_language()
+    )
     return mapped if mapped is not None else "en"
 
 
