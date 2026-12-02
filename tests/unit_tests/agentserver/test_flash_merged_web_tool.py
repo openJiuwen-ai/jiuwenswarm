@@ -33,8 +33,8 @@ def test_web_flash_schema_validates_nested_actions() -> None:
     validate({"search": {"query": "current news"}})
     validate({"search": {"query": "current news", "search_source": "bocha"}})
     validate({"fetch": {"url": ["https://example.com"]}})
-    validate({"images": {"query": "绛剧害鐜板満"}})
-    validate({"images": {"query": "绛剧害鐜板満", "max_images": 2, "search_mode": "paid"}})
+    validate({"images": {"query": "签约现场"}})
+    validate({"images": {"query": "签约现场", "max_images": 2, "search_mode": "paid"}})
 
     invalid = [
         {},
@@ -136,9 +136,9 @@ def test_web_flash_schema_with_injected_call_goal_accepts_goal_plus_action() -> 
     inject_call_goal_schema(schema)
     validate = Draft202012Validator(schema).validate
 
-    validate({"call_goal": "鏍稿疄鏂伴椈鏉ユ簮", "search": {"query": "q"}})
-    validate({"call_goal": "鏍稿疄鏂伴椈鏉ユ簮", "query": "q", "max_results": 8})
-    validate({"call_goal": "鏍稿疄鏂伴椈鏉ユ簮", "url": "https://example.com"})
+    validate({"call_goal": "核实新闻来源", "search": {"query": "q"}})
+    validate({"call_goal": "核实新闻来源", "query": "q", "max_results": 8})
+    validate({"call_goal": "核实新闻来源", "url": "https://example.com"})
 
 
 def test_web_flash_schema_keeps_images_nested_only() -> None:
@@ -366,7 +366,7 @@ async def test_web_flash_passes_explicit_search_source_to_mainline_backend(
     await tool.invoke(
         {
             "search": {
-                "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
+                "query": "华为技术有限公司 工商登记信息",
                 "search_source": "bocha",
             }
         }
@@ -374,7 +374,7 @@ async def test_web_flash_passes_explicit_search_source_to_mainline_backend(
 
     assert calls == [
         {
-            "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
+            "query": "华为技术有限公司 工商登记信息",
             "search_source": "bocha",
         }
     ]
@@ -413,7 +413,7 @@ async def test_web_flash_explicit_search_source_reaches_web_search_impl(
     result = await tool.invoke(
         {
             "search": {
-                "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
+                "query": "华为技术有限公司 工商登记信息",
                 "search_source": "bocha",
                 "max_results": 10,
             }
@@ -423,7 +423,7 @@ async def test_web_flash_explicit_search_source_reaches_web_search_impl(
     assert result == "ok"
     assert calls == [
         {
-            "query": "鍗庝负鎶€鏈湁闄愬叕鍙?宸ュ晢鐧昏淇℃伅",
+            "query": "华为技术有限公司 工商登记信息",
             "search_mode": "default",
             "search_source": "bocha",
             "max_results": 10,
@@ -483,7 +483,7 @@ async def test_web_flash_images_action_returns_image_paths(monkeypatch) -> None:
     result = await tool.invoke(
         {
             "images": {
-                "query": "绛剧害鐜板満",
+                "query": "签约现场",
                 "max_images": 2,
                 "output_dir": "D:/slides/images",
             }
@@ -493,7 +493,7 @@ async def test_web_flash_images_action_returns_image_paths(monkeypatch) -> None:
     assert result.data["content"] == "downloaded 1 image"
     assert result.data["images"] == [{"local_path": "/tmp/a.png"}]
     assert "multimodal" not in result.data
-    assert captured["query"] == "绛剧害鐜板満"
+    assert captured["query"] == "签约现场"
     assert captured["max_images"] == 2
     assert captured["output_dir"] == "D:/slides/images"
 
@@ -517,7 +517,7 @@ async def test_web_flash_images_action_reports_failure_when_outcome_has_error(
     monkeypatch.setattr(web_flash, "search_images", _fake_search_images)
     tool = web_flash.build_web_flash_tool(agent_id="agent", language="cn")
 
-    result = await tool.invoke({"images": {"query": "绛剧害鐜板満"}})
+    result = await tool.invoke({"images": {"query": "签约现场"}})
 
     assert result.success is False
     assert result.error == "no search results"
