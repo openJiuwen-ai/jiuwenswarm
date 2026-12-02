@@ -1427,9 +1427,9 @@ def test_team_workspace_report_path_returns_none_without_root() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("local", [True, False])
-async def test_team_workspace_report_path_uses_native_absolute_path(monkeypatch, tmp_path, local) -> None:
-    """The member provider advertises the native alias only for local tools."""
+@pytest.mark.parametrize("scenario", ["alias", "physical", "old_core", "sandbox", "no_config", "no_sysop"])
+async def test_team_workspace_report_path_matches_execution_mode(monkeypatch, tmp_path, scenario) -> None:
+    """Advertise an absolute collaboration path only with compatible local tools."""
     from openjiuwen.core.sys_operation import OperationMode
     from jiuwenswarm.agents.harness.team.rails import team_workspace_report_path_rail
 
@@ -1441,26 +1441,41 @@ async def test_team_workspace_report_path_uses_native_absolute_path(monkeypatch,
     rail = member_rails._build_team_workspace_report_path_rail({}, ctx)
     assert rail is not None
     builder = SystemPromptBuilder(language="cn")
-    access_path = r"C:\Temp\ojt\team123"
-    monkeypatch.setattr(team_workspace_report_path_rail, "team_workspace_access_path", lambda _: access_path)
-    mode = OperationMode.LOCAL if local else OperationMode.SANDBOX
-    rail.init(types.SimpleNamespace(
-        system_prompt_builder=builder,
-        deep_config=types.SimpleNamespace(sys_operation=types.SimpleNamespace(mode=mode)),
-    ))
+    access_path = str(tmp_path / "short") if scenario == "alias" else ctx.team_ws_root
+    resolver = MagicMock(return_value=access_path)
+    monkeypatch.setattr(
+        team_workspace_report_path_rail, "team_workspace_access_path", None if scenario == "old_core" else resolver,
+    )
+    agent = types.SimpleNamespace(system_prompt_builder=builder)
+    if scenario == "no_sysop":
+        agent.deep_config = types.SimpleNamespace()
+    elif scenario != "no_config":
+        mode = OperationMode.SANDBOX if scenario == "sandbox" else OperationMode.LOCAL
+        agent.deep_config = types.SimpleNamespace(sys_operation=types.SimpleNamespace(mode=mode))
+    rail.init(agent)
 
     await rail.before_model_call(
         AgentCallbackContext(agent=None, inputs=None, session=None)
     )
 
     prompt = builder.build()
-    expected = access_path if local else ctx.team_ws_root
-    assert f"Team collaboration root: `{expected}`" in prompt
-    assert ".team/" not in prompt
+    if scenario in {"alias", "physical"}:
+        resolver.assert_called_once_with(ctx.team_ws_root)
+        assert f"Team collaboration root: `{access_path}`" in prompt
+        assert ".team/" not in prompt
+        assert "shared drafts" in prompt
+    else:
+        resolver.assert_not_called()
+        assert ctx.team_ws_root not in prompt
+        assert "`.team/`" in prompt
+        assert "member workspace" in prompt
+    if scenario == "sandbox":
+        assert "only if its target is accessible inside the sandbox" in prompt
+        assert "report that the shared directory is unavailable" in prompt
     assert "project_dir" in prompt
     assert "当前项目目录，见运行时目录上下文" in prompt
     assert "once per user-facing deliverable" in prompt
-    assert "same path used for the user-facing deliverable" in prompt
+    assert "For final deliverables, report to teammates the same project-directory path" in prompt
     assert "当前项目目录：未设置" in prompt
     assert "cwd) / task work path" in prompt
     assert "Example absolute path to pass to `send_file_to_user`" not in prompt
