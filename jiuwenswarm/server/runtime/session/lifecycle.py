@@ -1029,7 +1029,9 @@ def _sweep_dead_resources(now: float) -> None:
     inode，无门槛 unlink 正被持有的锁文件会让并发 open 建立新 inode，
     两个进程各自持锁、互斥静默失效。
     """
-    directory = get_agent_root_dir() / "lifecycle" / "resources"
+    from jiuwenswarm.common.paths import get_lifecycle_dir
+
+    directory = get_lifecycle_dir() / "resources"
     if not directory.exists():
         return
     try:
@@ -1258,7 +1260,9 @@ def maybe_sweep(now: float | None = None) -> None:
     """公开 GC 入口：节流触发死资源/孤儿锁回收（供 events_feed 与测试调用）。"""
     if now is None:
         now = time.time()
-    key = str(get_agent_root_dir() / "lifecycle" / "resources")
+    from jiuwenswarm.common.paths import get_lifecycle_dir
+
+    key = str(get_lifecycle_dir() / "resources")
     with _GC_LOCK:
         if now - _last_gc_attempt.get(key, 0.0) < _GC_INTERVAL_SECONDS:
             return
