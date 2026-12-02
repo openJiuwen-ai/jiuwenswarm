@@ -42,6 +42,9 @@ SECTION_NAME = "designer_execution"
 # Per-node text preview cap in the tool result: enough for the leader to
 # report outcomes, never a full document dump.
 _NODE_TEXT_PREVIEW_CHARS = 240
+# Run-level error preview: the summary must carry why a trigger failed (a
+# compile refusal or setup crash lives on run["error"], not on a node state).
+_RUN_ERROR_PREVIEW_CHARS = 500
 _REPORT_ONLY_NOTE = (
     "画布运行已结束。本轮只如实向用户汇报下列结果（无论成功或失败），"
     "不要重新运行、不要改图，等待用户下一条消息。"
@@ -135,14 +138,15 @@ def _run_summary(run: dict[str, Any]) -> str:
         if error:
             entry["error"] = error[:200]
         nodes[node_id] = entry
-    digest = json.dumps(
-        {
-            "run_id": run.get("run_id"),
-            "status": run.get("status"),
-            "nodes": nodes,
-        },
-        ensure_ascii=False,
-    )
+    payload: dict[str, Any] = {
+        "run_id": run.get("run_id"),
+        "status": run.get("status"),
+        "nodes": nodes,
+    }
+    run_error = str(run.get("error") or "").strip()
+    if run_error:
+        payload["error"] = run_error[:_RUN_ERROR_PREVIEW_CHARS]
+    digest = json.dumps(payload, ensure_ascii=False)
     return f"{_REPORT_ONLY_NOTE}\n{digest}"
 
 
@@ -185,6 +189,14 @@ class DesignerExecutionRail(DeepAgentRail):
                 return "cascade requires node_id"
             if spawner.report_pending:
                 return REPORT_ONLY_REFUSAL
+            node_ids = [node_id] if node_id else None
+            try:
+                # Fail fast, in the leader's turn, when a partial trigger has
+                # no upstream output to inline: the run would only end as
+                # failed with a raw ValueError toast.
+                spawner.ensure_run_ready(node_ids=node_ids, cascade=cascade)
+            except RuntimeError as exc:
+                return f"执行被拒绝：{exc}"
             mode = "单点重跑" if node_id and not cascade else (
                 "从该节点续跑" if node_id else "全量运行"
             )

@@ -130,12 +130,66 @@ class StoreNodeSpawner:
                 "finish (the canvas shows its progress) before starting another"
             )
         graph = self._store.get_graph(self._graph_id)
+        # A partial trigger only reuses existing ancestor outputs; refuse it
+        # before arming a run when that output is missing (typically: the graph
+        # has never run), instead of returning failed + a raw ValueError.
+        self._check_partial_run_ready(graph, node_ids=node_ids, cascade=cascade)
         return await coordinator.start(
             graph,
             node_ids=node_ids,
             cascade=cascade,
             on_update=self._on_run_update,
             source=RUN_TRIGGER_SOURCE_LEADER,
+        )
+
+    def ensure_run_ready(
+        self, *, node_ids: list[str] | None = None, cascade: bool = False
+    ) -> None:
+        """Refuse a partial trigger the compiler would reject, before launching.
+
+        Raises ``RuntimeError`` with the same ``upstream not ready: ...``
+        detail the compiler uses, plus the actionable full-run hint. Full runs
+        (``node_ids is None``) and graphs whose generating ancestors already
+        produced output pass unchanged.
+        """
+        if node_ids is None:
+            return
+        graph = self._store.get_graph(self._graph_id)
+        if graph is None:
+            return
+        self._check_partial_run_ready(
+            graph, node_ids=node_ids, cascade=cascade
+        )
+
+    def _check_partial_run_ready(
+        self,
+        graph: DesignerExecutionGraph,
+        *,
+        node_ids: list[str] | None,
+        cascade: bool,
+    ) -> None:
+        if graph is None or node_ids is None:
+            return
+        from jiuwenswarm.server.runtime.design.graph_compiler import (
+            unready_upstream_nodes,
+        )
+
+        run_id = str(
+            (graph.get("metadata") or {}).get("team_design_run_id") or ""
+        ).strip()
+        run = self._store.get_run(run_id) if run_id else None
+        states = (run or {}).get("node_states") or {}
+        missing = unready_upstream_nodes(
+            graph, states, node_ids=node_ids, cascade=cascade
+        )
+        if not missing:
+            return
+        raise RuntimeError(
+            "upstream not ready: "
+            + ", ".join(missing)
+            + ". A single-node or cascade run only reuses existing upstream "
+            "output and never re-executes it; run the whole graph first "
+            "(swarmflow without node_id), then rerun the node."
         )
 
     def set_push_callbacks(

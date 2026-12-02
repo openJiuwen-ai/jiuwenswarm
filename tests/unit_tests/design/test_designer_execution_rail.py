@@ -11,16 +11,26 @@ from jiuwenswarm.agents.harness.design.rails.designer_execution_rail import (
 
 
 class _FakeSpawner:
-    def __init__(self, run_status: str) -> None:
+    def __init__(self, run_status: str, *, ready_error: str | None = None) -> None:
         self.report_pending = False
         self.calls: list[tuple[list[str] | None, bool]] = []
+        self.ready_calls: list[tuple[list[str] | None, bool]] = []
         self._run_status = run_status
+        self._ready_error = ready_error
+
+    def ensure_run_ready(
+        self, *, node_ids: list[str] | None = None, cascade: bool = False
+    ) -> None:
+        self.ready_calls.append((node_ids, cascade))
+        if self._ready_error:
+            raise RuntimeError(self._ready_error)
 
     async def run_graph(self, *, node_ids: list[str] | None = None, cascade: bool = False) -> dict[str, Any]:
         self.calls.append((node_ids, cascade))
         return {
             "run_id": "run_1",
             "status": self._run_status,
+            "error": "ValueError: upstream not ready: n_brief",
             "node_states": {"n_clip": {"status": self._run_status, "error": "boom"}},
         }
 
@@ -56,6 +66,7 @@ async def test_finished_run_reports_once_and_refuses_reruns_until_the_user_repli
 
     assert "只如实" in summary
     assert '"status": "failed"' in summary
+    assert '"error": "ValueError: upstream not ready: n_brief"' in summary
     assert spawner.report_pending is True
 
     assert await tool.invoke({}) == REPORT_ONLY_REFUSAL
@@ -65,6 +76,31 @@ async def test_finished_run_reports_once_and_refuses_reruns_until_the_user_repli
     spawner.report_pending = False
     await tool.invoke({"node_id": "n_clip"})
     assert len(leader.async_tool_runtime.launched) == 2
+
+
+@pytest.mark.asyncio
+async def test_partial_run_is_refused_before_launch_when_upstream_has_no_output():
+    spawner = _FakeSpawner(
+        "failed",
+        ready_error=(
+            "upstream not ready: n_brief. A single-node or cascade run only "
+            "reuses existing upstream output and never re-executes it; run "
+            "the whole graph first (swarmflow without node_id), then rerun "
+            "the node."
+        ),
+    )
+    leader = _FakeLeader()
+    tool = _rail(spawner, leader)._build_tool()
+
+    result = await tool.invoke({"node_id": "n_storyboard"})
+
+    assert result.startswith("执行被拒绝：")
+    assert "upstream not ready: n_brief" in result
+    assert "run the whole graph first" in result
+    assert spawner.ready_calls == [(["n_storyboard"], False)]
+    assert spawner.calls == []
+    assert leader.async_tool_runtime.launched == []
+    assert spawner.report_pending is False
 
 
 @pytest.mark.parametrize("lang", ["cn", "en"])

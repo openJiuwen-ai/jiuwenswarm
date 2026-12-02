@@ -182,6 +182,82 @@ def _descendants(graph: DesignerExecutionGraph, node_id: str) -> set[str]:
     return seen
 
 
+def _partial_trigger_scope(
+    graph: DesignerExecutionGraph,
+    nodes_by_id: dict[str, Any],
+    node_ids: list[str],
+    cascade: bool,
+) -> tuple[list[str], set[str], set[str]]:
+    """Effective ids, forced set and in-scope set for a single/cascade trigger."""
+    targets = [nid for nid in node_ids if nid in nodes_by_id]
+    if not targets:
+        raise ValueError(f"no runnable nodes in graph for node_ids={node_ids!r}")
+    forced = set(targets)
+    if cascade:
+        for target in targets:
+            forced.update(_descendants(graph, target))
+        effective = sorted(forced)
+        scope = set(effective)
+    else:
+        effective = list(node_ids)
+        scope = set(targets)
+    for target in targets:
+        scope.update(_ancestors(graph, target))
+    return effective, forced, scope
+
+
+def _unready_in_scope(
+    nodes_by_id: dict[str, Any],
+    run_outputs: dict[str, Any] | None,
+    forced: set[str],
+    scope: set[str],
+) -> list[str]:
+    """Generating ancestors a partial trigger cannot inline (no produced output)."""
+    states = run_outputs or {}
+    not_ready: list[str] = []
+    for nid in scope.difference(forced):
+        node = nodes_by_id[nid]
+        generates = (
+            node_uses_agent_runtime(node)
+            or node_pipeline(node) == PIPELINE_MUSIC
+        )
+        if generates and _frozen_text(states.get(nid)) is None:
+            not_ready.append(nid)
+    not_ready.sort()
+    return not_ready
+
+
+def unready_upstream_nodes(
+    graph: DesignerExecutionGraph,
+    run_outputs: dict[str, Any] | None,
+    *,
+    node_ids: list[str] | None,
+    cascade: bool = False,
+) -> list[str]:
+    """Ancestors that make a single-node / cascade trigger unexecutable.
+
+    A partial trigger inlines its out-of-scope ancestors' produced text and
+    never re-executes them; a generating ancestor without an output (agent
+    runtime or music pipeline) has nothing to inline. ``GraphScriptCompiler``
+    refuses such a trigger; the leader's execution tool also calls this before
+    arming a run so the refusal is surfaced as an actionable answer instead of
+    a failed run. Full runs (``node_ids=None``) and handler-only ancestors are
+    always ready.
+    """
+    if node_ids is None:
+        return []
+    nodes_by_id = {
+        str(node.get("id") or ""): node for node in (graph.get("nodes") or [])
+    }
+    try:
+        _, forced, scope = _partial_trigger_scope(
+            graph, nodes_by_id, node_ids, cascade
+        )
+    except ValueError:
+        return []  # invalid target: the compiler reports that on its own
+    return _unready_in_scope(nodes_by_id, run_outputs, forced, scope)
+
+
 def _waves(
     graph: DesignerExecutionGraph,
     order: list[str],
@@ -279,43 +355,21 @@ class GraphScriptCompiler:
         order = [nid for nid in _topo_order(graph) if nid in nodes_by_id]
         scope = set(order)
         if node_ids is not None:
-            targets = [nid for nid in node_ids if nid in nodes_by_id]
-            if not targets:
-                raise ValueError(
-                    f"no runnable nodes in graph for node_ids={node_ids!r}"
-                )
-            if cascade:
-                # The forced-execution set grows to the downstream closure;
-                # every other node in the script (the ancestors) is ordinary
-                # scope — frozen when produced, executed when not.
-                forced = set(targets)
-                for target in targets:
-                    forced.update(_descendants(graph, target))
-                node_ids = sorted(forced)
-                scope = set(node_ids)
-                for target in targets:
-                    scope.update(_ancestors(graph, target))
-            else:
-                forced = set(targets)
-                scope = set(targets)
-                for target in targets:
-                    scope.update(_ancestors(graph, target))
+            # The forced-execution set grows to the downstream closure for a
+            # cascade; every other node in the script (the ancestors) is
+            # ordinary scope — frozen when produced, executed when not.
+            node_ids, forced, scope = _partial_trigger_scope(
+                graph, nodes_by_id, node_ids, cascade
+            )
             # Old-executor fail-fast, shared by single and cascade: the
             # trigger inlines its out-of-scope ancestors' outputs into the
             # prompts ("upstream is never re-executed"); an ancestor without
             # a produced output has nothing to inline, so refuse instead of
             # silently rerunning the ancestor chain. Uploaded handler nodes
             # are always inline-able literals.
-            not_ready: list[str] = []
-            for nid in scope.difference(forced):
-                node = nodes_by_id[nid]
-                generates = (
-                    node_uses_agent_runtime(node)
-                    or node_pipeline(node) == PIPELINE_MUSIC
-                )
-                if generates and _frozen_text(run_outputs.get(nid)) is None:
-                    not_ready.append(nid)
-            not_ready.sort()
+            not_ready = _unready_in_scope(
+                nodes_by_id, run_outputs, forced, scope
+            )
             if not_ready:
                 raise ValueError(
                     "upstream not ready: " + ", ".join(not_ready)
@@ -691,4 +745,4 @@ def _safe_ident(node_id: str) -> str:
     return safe
 
 
-__all__ = ["GraphScriptCompiler"]
+__all__ = ["GraphScriptCompiler", "unready_upstream_nodes"]
