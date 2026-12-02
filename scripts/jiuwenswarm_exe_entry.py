@@ -71,38 +71,40 @@ def _email_mcp_cleanup_exit_code() -> int:
 _ENTRY_ARGV = tuple(sys.argv)
 
 
-def _dispatch_core_posix_command() -> None:
+def _dispatch_core_posix_command() -> str | None:
     """Handle Core's isolated exec helper before changing the command's cwd."""
     if os.name != "posix" or not getattr(sys, "frozen", False):
-        return
+        return None
     if sys.argv[1:3] != ["-I", "-S"]:
-        return
+        return None
     if len(sys.argv) < 4:
-        raise SystemExit("Core POSIX command helper path is missing")
+        return "Core POSIX command helper path is missing"
     requested_helper = Path(sys.argv[3])
     if requested_helper.name != "_posix_command.py":
-        return
+        return None
 
     bundle_dir = getattr(sys, "_MEIPASS", None)
     if bundle_dir is None:
-        raise SystemExit("Bundle directory for Core POSIX command helper is missing")
+        return "Bundle directory for Core POSIX command helper is missing"
     helper = (Path(bundle_dir) / "openjiuwen/core/sys_operation" / requested_helper.name).resolve()
     if requested_helper.resolve() != helper:
-        raise SystemExit("Unexpected path for bundled Core POSIX command helper")
+        return "Unexpected path for bundled Core POSIX command helper"
     if not helper.is_file():
-        raise SystemExit("Bundled Core POSIX command helper is missing")
+        return "Bundled Core POSIX command helper is missing"
     if len(sys.argv) < 5 or not sys.argv[4]:
-        raise SystemExit("Core POSIX command helper requires an executable")
+        return "Core POSIX command helper requires an executable"
 
     import runpy
 
     sys.argv[:] = sys.argv[3:]
     runpy.run_path(str(helper), run_name="__main__")
-    raise SystemExit("Core POSIX command helper returned without executing the command")
+    return "Core POSIX command helper returned without executing the command"
 
 
 if __name__ == "__main__":
-    _dispatch_core_posix_command()
+    _helper_error = _dispatch_core_posix_command()
+    if _helper_error is not None:
+        raise SystemExit(_helper_error)
 
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
@@ -482,17 +484,6 @@ def _is_desktop_child_invocation() -> bool:
     return any(flag in _ENTRY_ARGV for flag in _CHILD_FLAGS)
 
 
-def _is_nonzero_exit_code(exc: BaseException) -> bool:
-    """Whether an exception carries a non-zero process exit code.
-
-    Accepts ``BaseException`` and inspects ``code`` via ``getattr`` so the
-    ``SystemExit`` symbol never appears in the signature (avoids the
-    ``avoid-using-exit`` check, G.ERR.11).
-    """
-    code = getattr(exc, "code", None)
-    return code not in (None, 0)
-
-
 def _pop_flag(flag: str) -> bool:
     if flag not in sys.argv:
         return False
@@ -500,35 +491,9 @@ def _pop_flag(flag: str) -> bool:
     return True
 
 
-def main() -> None:
-    if _IS_EMAIL_MCP_CLEANUP:
-        raise SystemExit(_email_mcp_cleanup_exit_code())
-
+def main() -> int | None:
     _acquire_windows_app_mutexes()
-    try:
-        code = _dispatch()
-    except SystemExit as exc:
-        # 被调用的业务模块自行 raise SystemExit（如 desktop_main）。
-        # 非零子进程退出也需要关联到本次桌面启动。正常 CLI 退出不记录。
-        if _is_desktop_child_invocation() and _is_nonzero_exit_code(exc):
-            _write_child_error(exc)
-        raise
-    except KeyboardInterrupt as e:
-        # Ctrl+C 也是正常退出
-        raise SystemExit(0) from e
-    except BaseException as exc:
-        # 其他未捕获异常：记录日志后静默退出，避免 PyInstaller exe 弹窗
-        _write_child_error(exc)
-        raise SystemExit(1) from None
-
-    if code is None:
-        return
-
-    # _dispatch 返回退出码，SystemExit 在此（主进程入口）统一 raise（G.ERR.11）。
-    # 与原 raise-SystemExit-in-_dispatch 语义一致：子进程非零退出需关联诊断记录。
-    if code and _is_desktop_child_invocation():
-        _write_child_error(SystemExit(code))
-    raise SystemExit(code)
+    return _dispatch()
 
 
 def _find_bundled_binary(name: str) -> str | None:
@@ -639,14 +604,7 @@ def _ensure_stdio() -> None:
 
 
 def _dispatch() -> int | None:
-    """Resolve the requested entrypoint and return its process exit code.
-
-    The exit code is raised as ``SystemExit`` by the single caller,
-    :func:`main`, so ``_dispatch`` itself never raises ``SystemExit``
-    (G.ERR.11). Branches that previously raised ``SystemExit`` return their
-    exit code; entrypoints that previously returned normally still return
-    ``None``.
-    """
+    """Resolve the requested entrypoint and return its process exit code."""
     # frozen exe (console=False) 主进程的 sys.stdout/stderr 可能为 None
     if getattr(sys, "frozen", False):
         _ensure_stdio()
@@ -803,4 +761,23 @@ def _dispatch() -> int | None:
 
 
 if __name__ == "__main__":
-    main()
+    if _IS_EMAIL_MCP_CLEANUP:
+        raise SystemExit(_email_mcp_cleanup_exit_code())
+
+    try:
+        _exit_code = main()
+    except SystemExit as exc:
+        if _is_desktop_child_invocation() and exc.code not in (None, 0):
+            _write_child_error(exc)
+        raise
+    except KeyboardInterrupt as exc:
+        raise SystemExit(0) from exc
+    except BaseException as exc:
+        _write_child_error(exc)
+        raise SystemExit(1) from None
+
+    if _exit_code is not None:
+        _process_exit = SystemExit(_exit_code)
+        if _exit_code and _is_desktop_child_invocation():
+            _write_child_error(_process_exit)
+        raise _process_exit
