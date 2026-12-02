@@ -409,6 +409,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import build_server_pus
 from jiuwenswarm.server.runtime.session.session_history import append_history_record, load_history_records
 from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
 from jiuwenswarm.server.runtime import extension_package_manager as equipment
 
 from agent_gateway.common.mode_matrix import (  # pylint: disable=wrong-import-order
@@ -1299,12 +1300,14 @@ def _reset_context_variable(variable: ContextVar[Any], token: Token[Any]) -> Non
         logger.debug("[AgentServer] request context closed from another task")
 
 
-def _model_name_names_selection(model_name: str, selection: ModelSelection) -> bool:
+def _model_name_names_selection(
+    model_name: str, selection: ModelSelection, *, allow_ambiguous_name: bool = False,
+) -> bool:
     """Whether an ordinary model name and a stable model selection pick the same catalog model.
 
     ``name#index`` addresses one entry of the global model list, as
     ``_resolve_model_by_name`` does; a bare name that several catalog models
-    share matches nothing.
+    share matches nothing unless the saved ID already disambiguates it.
     """
     if not model_name or selection.type != "model":
         return False
@@ -1330,7 +1333,9 @@ def _model_name_names_selection(model_name: str, selection: ModelSelection) -> b
         for model in ModelCatalog().list_public_models()
         if model_name in {model["model_name"], model["alias"]}
     ]
-    return len(matches) == 1 and matches[0]["model_id"] == selection.id
+    if not allow_ambiguous_name and len(matches) != 1:
+        return False
+    return any(model["model_id"] == selection.id for model in matches)
 
 
 def _diag_auth_headers(cfg: Any) -> str:
@@ -5075,6 +5080,21 @@ class JiuWenSwarmDeepAdapter:
                 if selection is not None and selection.type == "model_group" and self._is_cron_execution_session(sid):
                     raise ValueError("Scheduled task sessions only support a single model")
                 mode = self._session_instance_mode
+                previous_selection = metadata.get("model_selection")
+                previous_type = previous_selection.get("type") if isinstance(previous_selection, dict) else None
+                legacy_switch = (
+                    previous_type in ("model", "model_group")
+                    and selection is None
+                    and bool(model_name)
+                    and not is_team_mode(mode)
+                    and not self._is_cron_execution_session(sid)
+                )
+                switches_to_login_model = (
+                    legacy_switch
+                    and previous_type == "model"
+                    and not retain_moa_snapshot
+                    and self._switches_to_login_model(execution_request, model_name, previous_selection)
+                )
                 moa_snapshot = None
                 moa_fingerprint = None
                 # Same-class children own their execution and permission lifetimes.
@@ -5089,6 +5109,7 @@ class JiuWenSwarmDeepAdapter:
                     legacy_model_requested = selection is None and bool(model_name)
                     can_normalize_legacy_model = (
                         legacy_model_requested
+                        and not switches_to_login_model
                         and installed_selection is not None
                         and not getattr(existing, "_moa_enabled", False)
                     )
@@ -5179,29 +5200,14 @@ class JiuWenSwarmDeepAdapter:
                     if model_selection is not None and selection is not None:
                         from jiuwenswarm.server.runtime.session.session_metadata import update_session_model_selection
                         update_session_model_selection(sid, selection.model_dump())
-                    elif model_name and selection is None:
-                        previous_selection = metadata.get("model_selection")
-                        had_group_selection = (
-                            isinstance(previous_selection, dict)
-                            and previous_selection.get("type") == "model_group"
+                    elif legacy_switch and selection is None and (
+                        previous_type == "model_group" or switches_to_login_model
+                    ):
+                        from jiuwenswarm.server.runtime.session.session_metadata import (
+                            switch_session_to_legacy_model,
                         )
-                        if (
-                            had_group_selection
-                            and not is_team_mode(mode)
-                            and not self._is_cron_execution_session(sid)
-                        ):
-                            # Login/free choices use a legacy name rather than a stable
-                            # resource DTO. Clear the old group so it cannot override
-                            # that explicit ordinary choice or return after a refresh.
-                            from jiuwenswarm.server.runtime.session.session_metadata import (
-                                update_session_model_selection,
-                            )
-                            update_session_model_selection(sid, None)
-                            update_session_metadata(
-                                session_id=sid, model=model_name, moa_enabled=False,
-                                touch_last_message_at=False, sync_write=True,
-                            )
-                            metadata["moa_enabled"] = False
+
+                        metadata = switch_session_to_legacy_model(sid, model_name)
                 if existing is not None and not busy:
                     if (
                         effective_moa != getattr(existing, "_moa_enabled", False)
@@ -10261,6 +10267,25 @@ class JiuWenSwarmDeepAdapter:
 
         return login_auth_from_params(request.params)
 
+    def _switches_to_login_model(
+        self,
+        request: AgentRequest | None,
+        model_name: str,
+        previous: dict[str, Any],
+    ) -> bool:
+        """Use Gateway credentials only for a switch away from the saved model."""
+        if request is None or self._scoped_login_auth(request) is None:
+            return False
+
+        from agent_gateway.common.model_selection import ModelSelection
+
+        try:
+            saved = ModelSelection.model_validate(previous)
+        except ValidationError:
+            # An explicit login-model request can replace malformed saved metadata.
+            return True
+        return not _model_name_names_selection(model_name, saved, allow_ambiguous_name=True)
+
     @staticmethod
     def _note_session_model(request: AgentRequest, *, uses_login_model: bool) -> None:
         from jiuwenswarm.common.auth.login_credentials import note_session_model
@@ -10416,9 +10441,12 @@ class JiuWenSwarmDeepAdapter:
         if cron_deleted_model is not None:
             return cron_deleted_model
         requested = self._requested_model_name(request)
-        scoped = self._scoped_login_auth(request)
-        self._note_session_model(request, uses_login_model=scoped is not None)
-        if scoped is not None:
+        uses_login_model = (
+            not requested.startswith(("model:", "model_group:"))
+            and self._scoped_login_auth(request) is not None
+        )
+        self._note_session_model(request, uses_login_model=uses_login_model)
+        if uses_login_model:
             return None
         if self._is_uncredentialed_login_model(request, requested):
             return "login_required", self._login_required_message(request)
@@ -10441,6 +10469,9 @@ class JiuWenSwarmDeepAdapter:
         ``login_credentials``）。所以 ``_last_resolved_model`` 被中断恢复等不带模型名的
         请求复用时，用的也总是最新登记的 token。
         """
+        if requested.startswith(("model:", "model_group:")):
+            return None
+
         from jiuwenswarm.common.auth.login_credentials import build_login_model_entry
 
         entry = build_login_model_entry(request.params, requested)
@@ -21188,6 +21219,10 @@ class JiuWenSwarmDeepAdapter:
                 )
             except ExternalHarnessBindingError as exc:
                 return self._equipment_error_response(request, str(exc))
+            except LifecycleError as exc:
+                response = self._equipment_error_response(request, str(exc))
+                response.payload["code"] = exc.code
+                return response
             try:
                 return await session_adapter.process_message_impl(request, inputs)
             finally:
@@ -22048,14 +22083,14 @@ class JiuWenSwarmDeepAdapter:
                     reserve_activity=not _is_attach_only_subscription(request.params),
                     external_harness_binding=runtime_binding,
                 )
-            except ExternalHarnessBindingError as exc:
+            except (ExternalHarnessBindingError, LifecycleError) as exc:
+                payload = {"event_type": "chat.error", "error": str(exc)}
+                if isinstance(exc, LifecycleError):
+                    payload["code"] = exc.code
                 yield AgentResponseChunk(
                     request_id=request.request_id,
                     channel_id=request.channel_id,
-                    payload={
-                        "event_type": "chat.error",
-                        "error": str(exc),
-                    },
+                    payload=payload,
                     is_complete=True,
                 )
                 return
