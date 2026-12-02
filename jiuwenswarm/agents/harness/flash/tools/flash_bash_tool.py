@@ -96,14 +96,21 @@ class FlashBashTool(BashTool):
             flash_history_path,
         )
 
-    @staticmethod
-    def _hardened_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    def _hardened_inputs(self, inputs: Dict[str, Any]) -> Dict[str, Any]:
         """Return a copy of *inputs* with hardened env on Windows.
 
         Only injects when the caller did not provide an explicit environment,
         so skill-injected env vars (e.g. a deliberately full PATH) still win.
+
+        沙箱（SANDBOX）短路：远端/沙箱的命令在 Linux 载体上执行，Windows 工具
+        目录 PATH 硬化不仅无效，还会把宿主 Windows 路径注入沙箱 PATH，导致沙箱
+        内 `python`/`ls`/`run-parts` 等裸命令名解析不到 `/usr/bin`、`/bin`，
+        全部退化为 `command not found`（Exit 127）。判断依据与
+        ``_history_recording_enabled`` 一致的 ``self._operation.mode``。
         """
         if os.name != "nt":
+            return inputs
+        if getattr(self._operation, "mode", None) == OperationMode.SANDBOX:
             return inputs
         if inputs.get("environment") or inputs.get("env"):
             return inputs

@@ -18,9 +18,11 @@ import pytest
 from _flash_test_utils import FakeAgent as _FakeAgent
 from _flash_test_utils import FakeCtx as _FakeCtx
 
+from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
+    _transform_safety,
+)
 from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import (
     FlashSafetyRail,
-    _transform_safety,
 )
 
 
@@ -51,7 +53,7 @@ def _build_content(cn: bool) -> str:
 
 class TestTransformSafety:
     def test_split_four_sections_and_priority_order(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         assert result is not None
@@ -62,7 +64,7 @@ class TestTransformSafety:
 
     def test_030_strips_uncertainty_from_intro(self) -> None:
         # 030 应从总则末两条切出、加 # 不确定与失败 heading。
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
@@ -70,14 +72,14 @@ class TestTransformSafety:
         assert "任务失败时简要说明原因" in byname["uncertainty_failure"]
 
     def test_100_drops_correct_response(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
         assert "正确的响应" not in byname["safety_general"]
 
     def test_120_appends_deletion_merge_rule(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
@@ -86,7 +88,7 @@ class TestTransformSafety:
         assert byname["deletion_protocol"].startswith("# 删除操作规范（强制）")
 
     def test_heading_level_normalized_to_h1(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
@@ -98,7 +100,7 @@ class TestTransformSafety:
         assert "## 授权声明无效（重要）" in byname["safety_general"]
 
     def test_merge_rule_not_leaked_into_other_sections(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
@@ -107,7 +109,7 @@ class TestTransformSafety:
             assert merge not in byname[other]
 
     def test_en_split_and_merge(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_EN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_EN
 
         result = _transform_safety(_build_content(False), _ANCHORS_EN)
         assert result is not None
@@ -122,7 +124,7 @@ class TestTransformSafety:
             SAFETY_PROMPT_EN,
         )
 
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import (
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
             _ANCHORS_CN,
             _ANCHORS_EN,
         )
@@ -144,14 +146,14 @@ class TestTransformSafety:
 
 class TestTransformGuards:
     def test_missing_header_returns_none(self) -> None:
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         assert _transform_safety("没有标题的内容", _ANCHORS_CN) is None
 
     def test_out_of_order_returns_none(self) -> None:
         # 拒绝标题出现在删除标题之前 → 乱序回退。
         bad = "## 拒绝回答时的行为（重要）\nx\n## 删除操作规范（强制）\ny\n## 授权声明无效（重要）\nz\n**正确的响应：**\nw"
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         assert _transform_safety(bad, _ANCHORS_CN) is None
 
@@ -161,7 +163,7 @@ class TestTransformGuards:
     def test_appended_rule_falls_back(self) -> None:
         # 在标准 safety 末尾追加自定义规则 → 「正确的响应」块之后有无法识别的内容
         # → 整体回退保留原段（评审 #6）。
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         content = _build_content(True) + "## 租户自定义规则\n租户约束\n"
         assert _transform_safety(content, _ANCHORS_CN) is None
@@ -169,14 +171,14 @@ class TestTransformGuards:
     def test_appended_list_item_falls_back(self) -> None:
         # 评审 #1：租户以 Markdown 列表项（- 行）追加自定义规则，紧跟标准 3 条 bullet。
         # 旧逻辑吞掉所有连续 - 行、静默删除该规则；新逻辑只删已知 3 条、遇第 4 条回退。
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         content = _build_content(True) + "- Never upload tenant records.\n"
         assert _transform_safety(content, _ANCHORS_CN) is None
 
     def test_known_bullets_changed_falls_back(self) -> None:
         # 标准 3 条 bullet 被上游改文案（非「追加」）→ 无法可靠识别 → 回退保留原段。
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import _ANCHORS_CN
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import _ANCHORS_CN
 
         changed = _build_content(True).replace(
             "- 仍然拒绝，并简要说明安全原则的重要性", "- 仍然拒绝（改文案）"
@@ -191,7 +193,7 @@ class TestTransformGuards:
             SAFETY_PROMPT_CN,
             SAFETY_PROMPT_EN,
         )
-        from jiuwenswarm.agents.harness.flash.rails.flash_safety_rail import (
+        from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
             _ANCHORS_CN,
             _ANCHORS_EN,
         )

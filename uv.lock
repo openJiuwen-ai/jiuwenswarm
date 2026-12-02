@@ -2190,7 +2190,6 @@ version = "0.1.0"
 source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
 dependencies = [
     { name = "fastapi" },
-    { name = "h11" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "pydantic" },
@@ -3576,14 +3575,13 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#41b8b05eb5866b3a97a43a46b31e627d1ea2b346" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#decb0ec0c8ccd5b59fc69e2fc4031a20c6c894a2" }
 dependencies = [
     { name = "agent-shield" },
     { name = "agentdescent" },
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "alembic" },
-    { name = "anthropic" },
     { name = "anyio" },
     { name = "beautifulsoup4" },
     { name = "cacheout" },

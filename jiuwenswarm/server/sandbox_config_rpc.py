@@ -167,9 +167,18 @@ async def _apply_sandbox_change(kind: str) -> None:
             from jiuwenswarm.common.config import get_sandbox_runtime
             if not bool(get_sandbox_runtime().get("enabled")):
                 removed = _teardown_registered_sandbox_sysops()
-                # 清 provider 缓存 + 删残留沙箱进程 (同步 HTTP 调用, 放 worker 线程不阻塞 event loop).
-                from jiuwenswarm.server.sandbox_lifecycle import shutdown_jiuwenbox_sandboxes
-                released = await asyncio.to_thread(shutdown_jiuwenbox_sandboxes)
+                from jiuwenswarm.server.sandbox_lifecycle import (
+                    is_plugin_launcher,
+                    shutdown_jiuwenbox_sandboxes,
+                    shutdown_plugin_sandboxes,
+                )
+
+                if is_plugin_launcher():
+                    # 插件载体：不依赖 sandbox.url / box-server，经 launcher 释放。
+                    released = await shutdown_plugin_sandboxes()
+                else:
+                    # 清 provider 缓存 + 删残留沙箱进程 (同步 HTTP 调用, 放 worker 线程不阻塞 event loop).
+                    released = await asyncio.to_thread(shutdown_jiuwenbox_sandboxes)
                 logger.info(
                     "[sandbox] enabled 变更为关闭, 已移除 %d 个残留沙箱 sysop, 释放 %d 个残留沙箱进程, 下轮 _create_sys_operation 读新值生效",
                     removed, released,
@@ -243,6 +252,28 @@ def _trigger_apply(kind: str) -> None:
         )
 
 
+def _plugin_policy_mutation_error() -> str | None:
+    """插件载体下的 policy 写操作错误文案；非插件载体返回 None 放行。
+
+    N17 同口径：插件路径 policy 仅在创建沙箱时下发，运行时变更对既有远端
+    沙箱静默无效（``_apply_sandbox_change`` 只会"跳过重启"），配置面板必须与
+    ``/sandbox files.*`` 命令路径一致地明确拒绝（评审 P2）。文案与
+    ``handlers/sandbox.py`` 同源，仅"文件/命令"换"文件/网络"。``enabled`` /
+    ``startup_mode`` 写操作不在此列（前者只切开关，后者是持久有效的基础配置）。
+    """
+    from jiuwenswarm.server.sandbox_lifecycle import is_plugin_launcher
+
+    if not is_plugin_launcher():
+        return None
+    from jiuwenswarm.common.config import get_sandbox_launcher_type
+
+    launcher_type = get_sandbox_launcher_type()
+    return (
+        f"当前沙箱后端（launcher_type={launcher_type}）不支持运行时文件/网络"
+        "策略变更：policy 在创建沙箱时下发，改配置后需重启并回收旧沙箱"
+    )
+
+
 def dispatch_sandbox_config_request(request: AgentRequest) -> AgentResponse:
     """执行一条 sandbox 配置 RPC (与 dispatch_permissions_config_request 同形态).
 
@@ -301,6 +332,11 @@ def dispatch_sandbox_config_request(request: AgentRequest) -> AgentResponse:
             return _ok(request, {"files": get_sandbox_files_config()})
 
         if m == ReqMethod.SANDBOX_FILES_SET:
+            # 插件载体下明确拒绝（N17 同口径，见 _plugin_policy_mutation_error），
+            # 避免面板"保存成功"而既有远端沙箱的文件边界实际未变。
+            plugin_err = _plugin_policy_mutation_error()
+            if plugin_err is not None:
+                return _err(request, plugin_err)
             allow = params.get("allow")
             deny = params.get("deny")
             if not isinstance(allow, list) or not isinstance(deny, list):
@@ -317,6 +353,11 @@ def dispatch_sandbox_config_request(request: AgentRequest) -> AgentResponse:
             return _ok(request, {"network": get_sandbox_network_config()})
 
         if m == ReqMethod.SANDBOX_NETWORK_SET:
+            # 插件载体下明确拒绝（N17 同口径）：网络 egress 同属创建时下发的
+            # policy，运行时变更对既有远端沙箱静默无效。
+            plugin_err = _plugin_policy_mutation_error()
+            if plugin_err is not None:
+                return _err(request, plugin_err)
             disable_all = params.get("disable_all")
             allow_domains = params.get("allow_domains")
             deny_domains = params.get("deny_domains")

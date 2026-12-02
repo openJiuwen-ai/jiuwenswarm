@@ -445,6 +445,7 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
     logger.info("[AgentServer] starting: ws://%s:%s", host, port)
 
     from jiuwenswarm.perf.config import init_perf_summary_config
+    from jiuwenswarm.perf.timing_log import emit_timing
 
     init_perf_summary_config()
 
@@ -471,6 +472,9 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         setup_logger()
         bootstrap_openjiuwen_logging()
     logger.info("[AgentServer] 扩展加载完成，共 %d 个", len(extension_manager.list_extensions()))
+    from jiuwenswarm.server.sandbox_lifecycle import validate_sandbox_launcher_config
+
+    validate_sandbox_launcher_config()
     await telemetry_lifecycle.start(
         process_role="agentserver",
         registry=extension_registry,
@@ -637,6 +641,7 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         link_mtls_enforced=link_mtls.enforced,
     )
 
+    emit_timing("agent.process.startup", _startup_total_ms(), status="ok")
     if link_mtls.enforced:
         logger.info("[AgentServer] ready: https://%s:%s/api/v1; plaintext WS disabled  "
                     "[startup] startup_total_ms=%.0f",
@@ -736,21 +741,33 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
         # 先于本进程清理, DELETE 必败纯噪音 (沙箱由 box-server lifespan +
         # bwrap PDEATHSIG + 容器 cgroup 三层兜底销毁); 非 enterprise external
         # 模式 box-server 长活于本进程外, 仍需 DELETE。
-        if not is_enterprise():
-            try:
-                from jiuwenswarm.server.sandbox_lifecycle import (
-                    shutdown_jiuwenbox_sandboxes,
-                )
+        # 插件载体路径：不走 sandbox.url / box-server DELETE（插件路径不回写 url，
+        # 旧路径会直接早退、导致远端载体泄漏），改由 gateway release_all 逐个
+        # launcher.delete。该分支与 enterprise 无关：sidecar 跳过只针对本地
+        # box-server 的"先 DELETE 后停进程"顺序问题。
+        try:
+            from jiuwenswarm.server.sandbox_lifecycle import (
+                is_plugin_launcher,
+                shutdown_jiuwenbox_sandboxes,
+                shutdown_plugin_sandboxes,
+            )
 
+            if is_plugin_launcher():
+                logger.info(
+                    "[AgentServer][sandbox] step 1: release plugin sandboxes via launcher"
+                )
+                released = await shutdown_plugin_sandboxes()
+                logger.info(
+                    "[AgentServer][sandbox] step 1 done: released=%s (plugin)", released
+                )
+            elif not is_enterprise():
                 logger.info(
                     "[AgentServer][sandbox] step 1: DELETE 远端沙箱 (box-server 活着)"
                 )
                 released = await asyncio.to_thread(shutdown_jiuwenbox_sandboxes)
                 logger.info("[AgentServer][sandbox] step 1 done: released=%s", released)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "[AgentServer] jiuwenbox sandbox cleanup failed: %s", exc,
-                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[AgentServer] sandbox cleanup failed: %s", exc)
         # 停 internal 模式下由本 agent-server 拉起的 box-server 子进程。box-server
         # 进程退出时其 FastAPI lifespan shutdown 会兜底调 shutdown_all_sandboxes
         # (清上面 DELETE 漏网的沙箱)。失败不阻断后续清理。

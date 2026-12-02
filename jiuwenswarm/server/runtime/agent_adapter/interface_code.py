@@ -1544,15 +1544,36 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             deep_config.cwd = task_cwd
             deep_config.project_root = str(runtime_paths.project_root)
         self._seed_runtime_cwd(task_cwd, workspace=project_workspace)
-        # Same CwdState rebind contract as deep adapter: interaction round tasks
-        # do not inherit request-task init_cwd.
+        # 插件载体：会话工作区变化时重建 sandbox sysop（deep 侧同构调用点，S_04
+        # N20 / 评审 #205832477）。code 模式组卡同样拿不到会话工作区（回退
+        # agent 根），不重建则 isolation key 停在回退值（projectless 会话共享
+        # 同一沙箱）、旧 key 沙箱泄漏到 idle TTL、工具 cwd 落 policy 之外；
+        # pre_deploy / local / 未变化时内部幂等跳过，不影响既有路径。
+        try:
+            await self._sync_sandbox_workspace(project_workspace)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[JiuwenSwarmCodeAdapter] sync sandbox workspace failed: %s", exc
+            )
+        # _seed_runtime_cwd 继承自 deep：远端工作区激活时 CwdState 已切到沙箱
+        # 路径并带 remote 标记。重绑通道（轮任务不继承请求任务的 init_cwd）
+        # 必须存同一套远端路径与标记，否则轮任务会把宿主路径盖回去、remote
+        # 丢失（与 deep 侧同一契约，评审 #205588030）。
+        remote_ws = self._remote_sandbox_workspace()
         if self._stream_event_rail is not None:
             self._stream_event_rail.set_runtime_cwd_paths(
-                cwd=task_cwd,
-                project_root=runtime_config.project_dir
-                or self._project_dir
-                or project_workspace,
-                workspace=project_workspace,
+                cwd=remote_ws or task_cwd,
+                project_root=(
+                    remote_ws
+                    if remote_ws
+                    else (
+                        runtime_config.project_dir
+                        or self._project_dir
+                        or project_workspace
+                    )
+                ),
+                workspace=remote_ws or project_workspace,
+                remote=bool(remote_ws),
             )
             # Keep metadata copy for effective_project_dir ContextVar rebind in
             # before_tool_call (code mode also uses StreamEventRail).
@@ -1593,9 +1614,13 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 task_outputs_dir=str(runtime_paths.outputs_dir) if runtime_paths.outputs_dir else None,
             )
             self._runtime_prompt_rail.set_execution_paths(
-                cwd=task_cwd,
-                project_root=str(runtime_paths.project_root),
-                workspace=project_workspace,
+                cwd=remote_ws or task_cwd,
+                project_root=(
+                    # 远端模式下同为远端路径，理由同 StreamEventRail 侧。
+                    remote_ws if remote_ws else str(runtime_paths.project_root)
+                ),
+                workspace=remote_ws or project_workspace,
+                remote=bool(remote_ws),
             )
             self._runtime_prompt_rail.set_request_system_prompt(
                 runtime_config.request_system_prompt

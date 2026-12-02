@@ -236,29 +236,61 @@ def _clip_text(value: str, max_chars: int) -> str:
     return f"{value[:max_chars]}\n...[truncated]"
 
 
-def _context_cwd() -> Path:
+def _host_is_windows() -> bool:
+    """宿主是否 Windows。独立成函数便于单测替换（直接篡改 ``os.name`` 会破坏
+    pathlib 在 Windows 上的行为，不可用于测试）。"""
+    return os.name == "nt"
+
+
+def _is_posix_absolute_path(value) -> bool:
+    """远端工作区：沙箱机器（Linux）的绝对路径（如 /workspace）。
+
+    Windows 上 ``Path("/workspace")`` 会被解析成 ``C:\\workspace``，破坏 Linux 路径。
+    POSIX 绝对路径应原样保留字符串，不经过 Path 解析。
+
+    判定必须限定 Windows 宿主：Linux/macOS 宿主上本地路径同样以 ``/`` 开头，
+    若走字符串分支会同时绕过 ``_resolve_command_workdir`` 的 workdir 边界检查
+    （本地 ``/etc`` 等绝对路径被放行）与 ``Path.resolve`` 规范化，属于安全回归。
+    Linux 宿主 + 远端沙箱的场景不受影响：cwd 与 project_root 均为远端 POSIX
+    路径，``Path`` 解析不改变其值，边界检查（相对 project_root）照常成立。
+    """
+    if not _host_is_windows():
+        return False
+    s = str(value or "")
+    return s.startswith("/") and not s.startswith("//")
+
+
+def _context_cwd() -> str | Path:
     try:
         from openjiuwen.core.sys_operation.cwd import get_cwd
 
-        return Path(get_cwd()).resolve()
+        raw = get_cwd()
+        if _is_posix_absolute_path(raw):
+            return raw
+        return Path(raw).resolve()
     except Exception:
         return get_agent_workspace_dir().resolve()
 
 
-def _context_project_root() -> Path:
+def _context_project_root() -> str | Path:
     try:
         from openjiuwen.core.sys_operation.cwd import get_project_root
 
-        return Path(get_project_root()).resolve()
+        raw = get_project_root()
+        if _is_posix_absolute_path(raw):
+            return raw
+        return Path(raw).resolve()
     except Exception:
         return _context_cwd()
 
 
-def _context_workspace_root() -> Path | None:
+def _context_workspace_root() -> str | Path | None:
     try:
         from openjiuwen.core.sys_operation.cwd import get_workspace
 
         workspace = get_workspace()
+        if _is_posix_absolute_path(workspace):
+            return workspace
         return Path(workspace).resolve() if workspace else None
     except Exception:
         return None
@@ -272,15 +304,24 @@ def _is_relative_to(path: Path, root: Path) -> bool:
         return False
 
 
-def _resolve_command_workdir(workdir: str) -> Path:
+def _resolve_command_workdir(workdir: str) -> str | Path:
     current_cwd = _context_cwd()
-    project_root = _context_project_root()
+    # 远端工作区：cwd 是 Linux 绝对路径（如 /workspace）。Windows 的 Path 会把它解析成
+    # C:\workspace，破坏路径——POSIX 路径应原样作为字符串传给沙箱（Linux 侧），
+    # 不做 Path 解析与"是否在 workspace 内"校验（Windows 无法校验 Linux 路径）。
+    if isinstance(current_cwd, str):
+        if not workdir or workdir in (".", "./"):
+            return current_cwd
+        if _is_posix_absolute_path(workdir):
+            return workdir
+        return f"{current_cwd.rstrip('/')}/{workdir.lstrip('/')}"
+
     candidate = Path(workdir) if workdir else current_cwd
     if not candidate.is_absolute():
         candidate = current_cwd / candidate
     candidate = candidate.resolve()
 
-    allowed_roots = [project_root]
+    allowed_roots = [_context_project_root()]
     workspace_root = _context_workspace_root()
     if workspace_root is not None:
         allowed_roots.append(workspace_root)
@@ -1004,6 +1045,23 @@ async def mcp_exec_command(
     command = (command or "").strip()
     if not command:
         return "[ERROR]: command cannot be empty."
+
+    # 远端沙箱工作区（模型 B）：本工具在宿主机本地执行（Popen），而会话 cwd 是
+    # 沙箱机器上的路径——Linux 宿主若恰有同名目录会静默写穿宿主文件系统，Windows
+    # 则解析成不存在路径。明确拒绝并引导改用 bash（sandbox-bound，经 gateway 路由
+    # 到沙箱内执行）。信号缺失（旧版 agent-core 无 get_cwd_remote）时保守放行。
+    try:
+        from openjiuwen.core.sys_operation.cwd import get_cwd_remote
+
+        if get_cwd_remote():
+            return (
+                "[ERROR]: mcp_exec_command runs locally on the host machine, "
+                "but this session's working directory is a remote sandbox "
+                "path. Use the bash tool instead to run commands inside the "
+                "sandbox."
+            )
+    except ImportError:
+        pass
 
     # Guardrail: rate-limit jiuwenswarm-tui spawn loops. Returns a friendly
     # error (not a safety block) so the LLM can recover and pick an

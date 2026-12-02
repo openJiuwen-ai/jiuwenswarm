@@ -531,6 +531,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._runtime_cwd: Optional[str] = None
         self._runtime_project_root: Optional[str] = None
         self._runtime_workspace: Optional[str] = None
+        # 远端工作区标记随路径一起持久化（S_20 N5）：轮任务重绑 init_cwd 时
+        # 必须透传，否则本地执行类工具的远端拒绝守卫在工具真正执行的
+        # 上下文里失效（评审 #205588030）。
+        self._runtime_cwd_remote: bool = False
 
     def set_checkpointer(self, checkpointer: Optional[Any]) -> None:
         """Bind tenant-scoped checkpointer for early checkpoint saves."""
@@ -552,6 +556,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         cwd: str | None = None,
         project_root: str | None = None,
         workspace: str | None = None,
+        remote: bool = False,
     ) -> None:
         """Store per-request CWD layers for rebind in the interaction task.
 
@@ -559,6 +564,11 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         ``get_cwd()`` / ``get_workspace()``. Those ContextVars are seeded in the
         request task but tools run under the DeepAgent supervisor round task,
         so this rail must re-apply the paths at invoke / tool boundaries.
+
+        ``remote``：远端工作区标记。请求任务里 ``init_cwd(remote=True)`` 的
+        打标不随 ContextVar 传播到轮任务——重绑时丢失会让 mcp_exec_command
+        等本地执行类工具的远端拒绝守卫失效（评审 #205588030），故与路径
+        一起存取。
         """
         def _norm(value: str | None) -> str | None:
             if not isinstance(value, str):
@@ -569,30 +579,36 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._runtime_cwd = _norm(cwd)
         self._runtime_project_root = _norm(project_root) or self._runtime_cwd
         self._runtime_workspace = _norm(workspace) or self._runtime_cwd
+        self._runtime_cwd_remote = bool(remote)
         if self._runtime_cwd:
             logger.info(
                 "[StreamEventRail] runtime cwd paths stored cwd=%s project_root=%s "
-                "workspace=%s",
+                "workspace=%s remote=%s",
                 self._runtime_cwd,
                 self._runtime_project_root,
                 self._runtime_workspace,
+                self._runtime_cwd_remote,
             )
 
-    def _resolve_runtime_cwd_paths(self) -> tuple[str, str, str] | None:
-        """Resolve cwd / project_root / workspace for the current request."""
+    def _resolve_runtime_cwd_paths(self) -> tuple[str, str, str, bool] | None:
+        """Resolve cwd / project_root / workspace (+ remote flag) for the request."""
         cwd = self._runtime_cwd
         project_root = self._runtime_project_root
         workspace = self._runtime_workspace
+        remote = bool(getattr(self, "_runtime_cwd_remote", False))
         if not cwd and isinstance(self._skill_turbo_request_metadata, dict):
             epd = self._skill_turbo_request_metadata.get("effective_project_dir")
             if isinstance(epd, str) and epd.strip():
+                # metadata 兜底是宿主路径语义，remote 恒 False。
                 cwd = project_root = workspace = epd.strip()
+                remote = False
         if not cwd:
             return None
         return (
             cwd,
             project_root or cwd,
             workspace or cwd,
+            remote,
         )
 
     def _rebind_runtime_cwd(self, *, replace: bool) -> None:
@@ -608,13 +624,26 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         paths = self._resolve_runtime_cwd_paths()
         if paths is None:
             return
-        cwd, project_root, workspace = paths
+        cwd, project_root, workspace, remote = paths
         try:
             if replace:
                 from openjiuwen.core.sys_operation.cwd import init_cwd
 
-                init_cwd(cwd, project_root=project_root, workspace=workspace)
+                if remote:
+                    # remote kwarg 来自 agent-core 配套（远端工作区 MR）；
+                    # 仅远端模式传递——本地模式不传，兼容尚未合入该参数的
+                    # SDK（与 adapter._seed_runtime_cwd 的口径一致）。
+                    init_cwd(
+                        cwd,
+                        project_root=project_root,
+                        workspace=workspace,
+                        remote=True,
+                    )
+                else:
+                    init_cwd(cwd, project_root=project_root, workspace=workspace)
             else:
+                # mutate 分支不碰 remote：replace=True 装入的 CwdState 已带
+                # remote 标记，本分支只改路径，标记随共享状态保留。
                 from openjiuwen.core.sys_operation.cwd import (
                     set_cwd,
                     set_project_root,
@@ -625,9 +654,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 set_project_root(project_root)
                 set_workspace(workspace)
             logger.debug(
-                "[StreamEventRail] rebound runtime cwd replace=%s cwd=%s",
+                "[StreamEventRail] rebound runtime cwd replace=%s cwd=%s remote=%s",
                 replace,
                 cwd,
+                remote,
             )
         except Exception:
             logger.warning(

@@ -48,12 +48,27 @@ sandbox:
   url: http://127.0.0.1:8321
   type: jiuwenbox
   policy_file: windows-policy.yaml
+  # 载体选择（sandbox 后端插件，见 docs/features/F_01_sandbox-backend-plugin.md）：
+  # 空串 / pre_deploy = 现状：只用上面的 url；其它值 = 由已注册的插件 launcher 提供载体。
+  # 插件参数放在 sandbox.<launcher_type> 子块（键名由插件定义，框架只透传）。
+  # 例外：sandbox.<launcher_type>.isolation_scope 由框架解释——"session" 时隔离键
+  # 按会话(session_id)分槽，"custom"/缺省按项目目录分槽（见 F_04_session-scoped-sandbox-isolation.md）。
+  # 该字段必须留在模板里：override 清理/合并会剔除模板不存在的键。
+  launcher_type: ""
   # 空闲 reaper 周期(秒):稳态沙箱数 ≈ 创建速率 × TTL,须与 Box 内存容量匹配
   # (≈14.4MB/个)。两个键必须留在模板里——_deep_merge 会剔除 override 独有键,
   # 缺席即 update_conf 写入的值永远到不了运行时(issue#5718)。部署时由
   # update_conf 按 JIUWENBOX_IDLE_TTL_SECONDS/CHECK_INTERVAL_SECONDS 覆写。
   idle_ttl_seconds: 180
   idle_check_interval: 60
+  # 以下键由 update_sandbox_runtime / update_sandbox_endpoint 运行时写入，
+  # 同样必须留在模板里，否则下次启动的 override 清理会把用户设置丢掉。
+  preserve_file_sharing_mode: mount
+  fallback_on_failure: false
+  excluded_commands: []
+  files:
+    allow: []
+    deny: []
 
 a2ui:
   enabled: false
@@ -480,6 +495,9 @@ perf:
     include_errors: false
     # Parent+subagent breakdown in stats.by_agent (off by default).
     include_by_agent: false
+  # Structured AgentServer startup, recall and per-call timing logs.
+  timing_logs:
+    enabled: false
 
 # 生成代码可读性：Prompt 约束 + Python 源码 \uXXXX 兜底转换（仅 .py/.pyw）
 # 设为 false 可紧急关闭整套能力

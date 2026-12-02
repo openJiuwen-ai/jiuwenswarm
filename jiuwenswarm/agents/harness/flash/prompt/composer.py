@@ -12,6 +12,7 @@ from ..rails.flash_persona_rail import FlashPersonaRail
 from ..rails.flash_response_rail import FlashResponseRail
 from ..rails.flash_safety_rail import FlashSafetyRail
 from ..rails.flash_tool_guide_rail import FlashToolGuideRail
+from .content.persona import _NAME_EXEC_PRIORITY, _NAME_PATH_PERMISSION
 from .content.safety import _SAFETY_PRODUCED_NAMES
 from .registry import (
     FLASH_PROMPT_REGISTRY,
@@ -35,14 +36,18 @@ _DOMAIN_PRODUCED_NAMES: dict[str, tuple[str, ...]] = {
 # 默认上下文可能不一致，其 drift 属预期、记 debug（其余域 drift 记 warning）。
 _GATED_VERIFY_SECTIONS: frozenset[str] = frozenset({"todo", "task_tool", "browser_routing"})
 
+# persona 域禁用时 verify 不应期望的段名（020/210 由 FlashPersonaRail 拆分 identity 才产出）。
+_PERSONA_VERIFY_SECTIONS: frozenset[str] = frozenset({_NAME_EXEC_PRIORITY, _NAME_PATH_PERMISSION})
+
 
 # 可安全走声明式接管（declarative takeover）的域：必须同时满足
 # (1) 在 ``_domain_rails`` 内（composer 自有纯文本 rail，接管 = 跳过该 rail 改由注册表 replace）；
 # (2) 注册表 ``FLASH_PROMPT_REGISTRY`` 内有 block + render，且与 rail 路径逐字节等价已证明。
 # 当前仅 safety/response 满足。tools 尚未完整提取 310/320/工具目录/task_tool 子块——
 # 直接接管会 remove 整个 tools/execution_principles 母段再只补 300/330/340，静默丢失
-# 工具目录（P1 隐患）；persona 无注册表 block；todo/subagent/memory 归各自独立 rail、
-# 不在 composer 的 ``_domain_rails`` 内，无法由 composer 接管。列入越界域一律告警并回退 rail 路径。
+# 工具目录（P1 隐患）；persona 虽有 block 但 render 只产 020/210、接管会丢人格正文；
+# todo/subagent/memory 归各自独立 rail、不在 composer 的 ``_domain_rails`` 内，无法由
+# composer 接管。列入越界域一律告警并回退 rail 路径。
 TAKEOVERABLE_DOMAINS: frozenset[str] = frozenset({"safety", "response"})
 
 
@@ -85,7 +90,7 @@ class FlashPromptComposerRail(DeepAgentRail):
     ``takeover_domains``（Step 4）：列出的域不再跑对应 Rail，改由声明式注册表
     :data:`~flash.prompt.registry.FLASH_PROMPT_REGISTRY` 直接 supersede Deep 旧段
     （仅 :data:`TAKEOVERABLE_DOMAINS` = safety/response 可接管；tools 因未完整提取
-    310/320/工具目录而暂禁，persona 无 block，todo/subagent/memory 归独立 rail）。
+    310/320/工具目录而暂禁，persona render 不完整、不可接管，todo/subagent/memory 归独立 rail）。
 
     ``verify_only``：额外按注册表重建并与 builder 现状比对，漂移告警不裁决。默认关。
     """
@@ -210,10 +215,11 @@ class FlashPromptComposerRail(DeepAgentRail):
         safety_content = (
             self._extract_content(section, builder) if section is not None else None
         )
+        source_texts = {"safety": safety_content} if safety_content is not None else {}
         return PromptRenderContext(
             lang=self._resolve_language(builder),
             enabled_tools=frozenset(),
-            safety_content=safety_content,
+            source_texts=source_texts,
         )
 
     def _cleanup_produced(self, builder: Any, block: Any) -> None:
@@ -313,6 +319,10 @@ class FlashPromptComposerRail(DeepAgentRail):
             )
             return
 
+        # persona 域禁用时 FlashPersonaRail 不拆分 identity，020/210 不在 builder 上，
+        # 预期也不应包含，否则每轮误报缺段（评审 P3）。
+        if not self._enabled.get("persona", True):
+            expected = [s for s in expected if s.name not in _PERSONA_VERIFY_SECTIONS]
         hard_drift: list[str] = []
         gated_drift: list[str] = []
         for section in expected:

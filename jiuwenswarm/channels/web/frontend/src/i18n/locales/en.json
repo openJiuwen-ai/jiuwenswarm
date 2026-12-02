@@ -1705,6 +1705,32 @@
     "history": {
       "comingSoon": "Coming soon"
     },
+    "runHistory": {
+      "statusColumn": "Status",
+      "fireAt": "Triggered At",
+      "duration": "Duration",
+      "summary": "Result Summary",
+      "artifacts": "Artifacts",
+      "actions": "Actions",
+      "refresh": "Refresh",
+      "view": "View",
+      "download": "Download",
+      "empty": "No runs yet. Use \"Run Now\" in the task list",
+      "emptyJobs": "No scheduled tasks yet",
+      "loadFailed": "Failed to load runs",
+      "noArtifacts": "No artifacts in this run",
+      "workspaceDir": "Workspace",
+    "truncatedHint": "Only the latest {{count}} runs are counted; older records are still reachable by paging",
+      "status": {
+        "completed": "Completed",
+        "aborted": "Aborted",
+        "timeout": "Timeout",
+        "failed": "Failed",
+        "awaiting_approval": "Awaiting approval",
+        "running": "Running",
+        "skipped": "Skipped"
+      }
+    },
     "confirm": {
       "deleteTitle": "Delete",
       "deleteMessage": "Delete task \"{{name}}\"?",

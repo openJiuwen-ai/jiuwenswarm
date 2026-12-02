@@ -17,7 +17,7 @@ import pytest
 from _flash_test_utils import FakeAgent as _FakeAgent
 from _flash_test_utils import FakeCtx as _FakeCtx
 
-from jiuwenswarm.agents.harness.flash.rails.flash_response_rail import (
+from jiuwenswarm.agents.harness.flash.prompt.content.response import (
     _FINAL_CN,
     _FINAL_EN,
     _LANGUAGE_CN,
@@ -27,6 +27,8 @@ from jiuwenswarm.agents.harness.flash.rails.flash_response_rail import (
     _RESPONSE_CN,
     _RESPONSE_EN,
     _THINKING_CN,
+)
+from jiuwenswarm.agents.harness.flash.rails.flash_response_rail import (
     FlashResponseRail,
 )
 

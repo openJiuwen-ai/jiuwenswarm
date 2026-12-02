@@ -7316,6 +7316,49 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                     jobs = filtered
         await channel.send_response(ws, req_id, ok=True, payload={"jobs": jobs})
 
+    async def _cron_job_runs(ws, req_id, params, session_id):
+        reg, cc, sid, aid = await _cron_context(params)
+        if cc is None:
+            await channel.send_response(ws, req_id, ok=False, error="cron not available", code="INTERNAL_ERROR")
+            return
+        if not isinstance(params, dict):
+            await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
+            return
+        job_id = str(params.get("id") or "").strip()
+        if not job_id:
+            await channel.send_response(ws, req_id, ok=False, error="id is required", code="BAD_REQUEST")
+            return
+        # 与其它 cron handler 一致：先做任务归属校验，防止跨用户按 job_id
+        # 读取他人运行历史（含产物下载 token）。
+        from jiuwenswarm.gateway.cron.enterprise_gate import extract_routing_triple
+
+        g, b, u = extract_routing_triple(params)
+        job = await cc.get_job(job_id, group_id=g, bot_id=b, user_id=u)
+        if job is None:
+            await channel.send_response(ws, req_id, ok=False, error="job not found", code="NOT_FOUND")
+            return
+        try:
+            page = int(params.get("page") or 1)
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(params.get("page_size") or 20)
+        except (TypeError, ValueError):
+            page_size = 20
+        from jiuwenswarm.gateway.cron.run_store import list_runs
+
+        payload = await list_runs(
+            job_id=job_id,
+            service_id=sid or "default",
+            agent_id=aid or "default",
+            group_id=g,
+            bot_id=b,
+            user_id=u,
+            page=page,
+            page_size=page_size,
+        )
+        await channel.send_response(ws, req_id, ok=True, payload=payload)
+
     async def _cron_job_meta(ws, req_id, params, session_id):
         reg, cc, sid, aid = await _cron_context(params)
         if cc is None:
@@ -7711,6 +7754,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
     channel.register_method("cron.job.toggle", _cron_job_toggle)
     channel.register_method("cron.job.preview", _cron_job_preview)
     channel.register_method("cron.job.run_now", _cron_job_run_now)
+    channel.register_method("cron.job.runs", _cron_job_runs)
 
     from jiuwenswarm.gateway.channel_manager.web.web_method_register import (
         register_modular_web_methods,

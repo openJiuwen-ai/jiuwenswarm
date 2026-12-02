@@ -94,9 +94,15 @@ class RuntimePromptRail(DeepAgentRail):
         self._cwd: str | None = None
         self._project_dir: str | None = None
         self._workspace_dir: str | None = None
+        # 远端沙箱工作区（模型 B / E2B）：非空即"远端工作区模式"。此时 cwd 与环境身份
+        # （platform/shell）随沙箱切换，但内部数据目录（skills/memory/todo）仍保持本地。
+        self._remote_workspace: str | None = None
         self._task_paths_by_session: dict[str, tuple[str | None, str | None, str | None]] = {}
-        self._execution_paths_by_session: dict[str, tuple[str, str, str]] = {}
-        self._bound_execution_paths: ContextVar[tuple[str, str, str] | None] = ContextVar(
+        # 第 4 位是 remote 标记（远端工作区模式重绑 init_cwd 时透传）。
+        self._execution_paths_by_session: dict[str, tuple[str, str, str, bool]] = {}
+        self._bound_execution_paths: ContextVar[
+            tuple[str, str, str, bool] | None
+        ] = ContextVar(
             "runtime_prompt_bound_execution_paths",
             default=None,
         )
@@ -180,6 +186,19 @@ class RuntimePromptRail(DeepAgentRail):
             str(task_outputs_dir or "").strip() or None,
         )
 
+    def set_remote_workspace(self, remote_workspace: str | None) -> None:
+        """per-request 标注远端沙箱工作区；非空即远端工作区模式。
+
+        远端工作区模式下，cwd/workspace 是沙箱机器上的路径（如 ``/workspace``），
+        不经过宿主机文件系统校验；运行时环境身份（platform/shell）随沙箱切为
+        Linux。内部数据目录（skills/memory/todo）仍保持本地。
+        """
+        self._remote_workspace = (
+            remote_workspace.strip()
+            if isinstance(remote_workspace, str) and remote_workspace.strip()
+            else None
+        )
+
     def set_model_name(self, model_name: str) -> None:
         """per-request 更新模型名称，作为文件读取失败时的兜底。"""
         self._model_name = model_name or ""
@@ -190,9 +209,20 @@ class RuntimePromptRail(DeepAgentRail):
         cwd: str,
         project_root: str,
         workspace: str,
+        remote: bool = False,
     ) -> None:
-        """Bind request paths in the task that executes an Agent/Code round."""
-        self._execution_paths_by_session[self._session_id or ""] = (cwd, project_root, workspace)
+        """Bind request paths in the task that executes an Agent/Code round.
+
+        ``remote``：远端工作区标记随路径持久化——轮任务重建 CwdState 时
+        ``init_cwd`` 必须透传该标记，否则本地执行类工具的远端拒绝守卫在
+        工具执行上下文里失效（评审 #205588030）。
+        """
+        self._execution_paths_by_session[self._session_id or ""] = (
+            cwd,
+            project_root,
+            workspace,
+            bool(remote),
+        )
 
     def _bind_execution_paths(self, ctx: AgentCallbackContext) -> None:
         session = getattr(ctx, "session", None)
@@ -200,11 +230,18 @@ class RuntimePromptRail(DeepAgentRail):
         paths = self._execution_paths_by_session.get(session_id)
         if not paths and not self._session_id:
             paths = self._execution_paths_by_session.get("")
-        if not paths or not all(paths):
+        # 第 4 位是 remote 布尔标记，不参与路径非空判定（False 合法）。
+        if not paths or not all(paths[:3]):
             return
         if self._bound_execution_paths.get() == paths:
             return
-        init_cwd(paths[0], project_root=paths[1], workspace=paths[2])
+        cwd, project_root, workspace, remote = paths
+        if remote:
+            # remote kwarg 仅远端模式传递：本地模式不传以兼容尚未合入该
+            # 参数的 agent-core（与 adapter._seed_runtime_cwd 口径一致）。
+            init_cwd(cwd, project_root=project_root, workspace=workspace, remote=True)
+        else:
+            init_cwd(cwd, project_root=project_root, workspace=workspace)
         self._bound_execution_paths.set(paths)
 
     def set_mode(self, mode: str) -> None:
@@ -250,6 +287,7 @@ class RuntimePromptRail(DeepAgentRail):
         config_dir: str,
         *,
         language: str,
+        remote_sandbox: bool = False,
     ) -> str:
         """Absolute agent-internal paths for the runtime directory context.
 
@@ -261,6 +299,11 @@ class RuntimePromptRail(DeepAgentRail):
         PathProvider-aware getters so custom deployments stay consistent with
         tools. An explicit alternate workspace root keeps the standard layout
         contract (``<workspace>/{skills,memory,todo}``).
+
+        ``remote_sandbox`` 时这些目录位于宿主机、不在沙箱文件系统内：路径照常
+        展示（todo/memory/skill 状态确实留在本地），但追加明确标注——只能经
+        todo / 记忆 / 技能等专用工具访问，不得用 read_file / bash 等文件工具
+        直接读取，否则模型会把宿主绝对路径带进沙箱里 raw 访问（404）。
         """
         root = Path(agent_workspace_dir)
         bound_ws = os.path.abspath(str(get_agent_workspace_dir()))
@@ -277,7 +320,7 @@ class RuntimePromptRail(DeepAgentRail):
             memory = str(root / "memory")
             todo = str(root / "todo")
         if language == "cn":
-            return (
+            paths = (
                 f"- Agent 内部数据目录：{agent_workspace_dir}\n"
                 f"- JiuwenSwarm 内部技能存储目录：{skills}\n"
                 "- 注意：内部技能存储目录中存在技能文件，不代表该技能已安装或当前可用；"
@@ -286,7 +329,14 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- Agent 待办目录：{todo}\n"
                 f"- JiuwenSwarm 启动配置目录：{config_dir}\n"
             )
-        return (
+            if remote_sandbox:
+                paths += (
+                    "- 重要：以上内部数据目录位于宿主机，不在当前沙箱文件系统内，"
+                    "文件工具（read_file / write_file / bash / list 等）无法访问这些路径；"
+                    "请通过 todo、记忆、技能相关工具访问内部数据。\n"
+                )
+            return paths
+        paths = (
             f"- Agent internal data directory: {agent_workspace_dir}\n"
             f"- JiuwenSwarm internal skill storage directory: {skills}\n"
             "- Note: Skill files in the internal skill storage directory do not establish "
@@ -296,6 +346,14 @@ class RuntimePromptRail(DeepAgentRail):
             f"- Agent todo directory: {todo}\n"
             f"- JiuwenSwarm startup configuration directory: {config_dir}\n"
         )
+        if remote_sandbox:
+            paths += (
+                "- Important: The internal data directories above live on the host machine, "
+                "not inside the current sandbox filesystem; file tools (read_file / write_file / "
+                "bash / list) cannot access these paths. Use the todo, memory, and skill tools "
+                "to access internal data.\n"
+            )
+        return paths
 
     @staticmethod
     def _existing_dirs(paths: list[str] | None) -> list[str]:
@@ -599,11 +657,17 @@ class RuntimePromptRail(DeepAgentRail):
         ))
 
         # ── Platform / OS environment section ──
-        os_type = sys.platform
-        shell_path = os.environ.get("SHELL", "")
-        shell_name = os.path.basename(shell_path) if shell_path else "unknown"
-        import platform as plat
-        os_version = f"{plat.system()} {plat.release()}"
+        # 远端沙箱工作区：环境身份随沙箱切为 Linux（bash），而非宿主机平台。
+        if self._remote_workspace:
+            os_type = "linux"
+            shell_name = "bash"
+            os_version = "Linux (remote sandbox)"
+        else:
+            os_type = sys.platform
+            shell_path = os.environ.get("SHELL", "")
+            shell_name = os.path.basename(shell_path) if shell_path else "unknown"
+            import platform as plat
+            os_version = f"{plat.system()} {plat.release()}"
         env_language = "cn" if not self._force_english and self._language == "cn" else "en"
         # 库清单由静态 identity 段注入；这里只在 identity 缺失时补一份，
         # 避免同一份清单在同一 system prompt 里出现两次。
@@ -751,29 +815,46 @@ class RuntimePromptRail(DeepAgentRail):
                 )
             else:
                 agent_workspace_dir = resolved_ws
-            project_dir = self._existing_dir(self._project_dir)
-            runtime_cwd = (
-                self._existing_dir(self._cwd)
-                or project_dir
-                or agent_workspace_dir
-            )
+            if self._remote_workspace:
+                # 远端工作区：用户项目数据在沙箱机器上（如 /workspace），宿主
+                # project_dir 在沙箱内不可见；把它当"项目目录"展示只会诱导模型
+                # 用文件工具去探宿主路径（404 / path outside sandbox）。
+                project_dir = self._remote_workspace
+            else:
+                project_dir = self._existing_dir(self._project_dir)
+            if self._remote_workspace:
+                # 远端 cwd（如 /workspace）在宿主机上不存在，跳过 `os.path.isdir`，
+                # 直接用远端路径；否则会被回退到本地 agent 数据目录，误导模型去
+                # 探索本地 Windows 路径。
+                runtime_cwd = self._cwd or self._remote_workspace
+            else:
+                runtime_cwd = (
+                    self._existing_dir(self._cwd)
+                    or project_dir
+                    or agent_workspace_dir
+                )
             has_project = project_dir is not None
             cwd_is_agent_workspace = self._same_path(runtime_cwd, agent_workspace_dir)
             workspace_boundary = project_dir or runtime_cwd
             other_dirs = []
-            for path in trusted_dirs:
-                if self._same_path(path, workspace_boundary):
-                    continue
-                if self._same_path(path, runtime_cwd):
-                    continue
-                other_dirs.append(path)
+            if not self._remote_workspace:
+                # 远端模式：trusted_dirs 是宿主概念（bind_request 的宿主目录），
+                # 沙箱内不可见，注入只会误导；custom 模式照常展示。
+                for path in trusted_dirs:
+                    if self._same_path(path, workspace_boundary):
+                        continue
+                    if self._same_path(path, runtime_cwd):
+                        continue
+                    other_dirs.append(path)
             cn_dirs_display = ", ".join(other_dirs) if other_dirs else "无"
             en_dirs_display = ", ".join(other_dirs) if other_dirs else "none"
             cn_agent_paths = self._format_agent_data_paths(
-                agent_workspace_dir, config_dir, language="cn"
+                agent_workspace_dir, config_dir, language="cn",
+                remote_sandbox=bool(self._remote_workspace),
             )
             en_agent_paths = self._format_agent_data_paths(
-                agent_workspace_dir, config_dir, language="en"
+                agent_workspace_dir, config_dir, language="en",
+                remote_sandbox=bool(self._remote_workspace),
             )
             if self._skill_dirs_provider is not None:
                 skill_dirs = self._skill_dirs_provider()

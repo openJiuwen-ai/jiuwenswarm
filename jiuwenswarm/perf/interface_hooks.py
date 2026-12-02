@@ -212,6 +212,7 @@ def record_llm_stream_timing(
     total_ms: float,
     chunk_count: int,
     status: str,
+    correlate_call: bool = False,
 ) -> None:
     """Record LLM HTTP stream timing from llm_sse_patch (last call wins)."""
     rid = resolve_stream_request_id()
@@ -219,12 +220,18 @@ def record_llm_stream_timing(
         return
 
     def _record() -> None:
+        call_id = None
+        if correlate_call and get_perf_summary_config().timing_logs_enabled:
+            from jiuwenswarm.perf.context import get_current_llm_call
+
+            call_id, _ = get_current_llm_call()
         get_perf_collector().record_llm_stream_timing(
             rid,
             ttft_ms=ttft_ms,
             total_ms=total_ms,
             chunk_count=chunk_count,
             status=status,
+            call_id=call_id,
         )
 
     run_perf_safe(

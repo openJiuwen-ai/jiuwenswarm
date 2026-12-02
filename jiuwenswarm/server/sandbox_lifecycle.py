@@ -167,6 +167,46 @@ def shutdown_jiuwenbox_sandboxes() -> int:
     return released
 
 
+def validate_sandbox_launcher_config() -> None:
+    """启动期校验 ``sandbox.launcher_type``（best-effort，不阻断启动）。
+
+    只查两件事：launcher 是否已注册、是否与 ``type=yuanrong`` 冲突。
+    失败仅记日志——真正使用时的报错由首次工具调用给出（fail-fast，不回落本地）。
+    放在本模块（而非 ``app_agentserver``）是为了让校验逻辑可独立单测，且不引入
+    启动模块的 atexit / 重依赖副作用。
+    """
+    try:
+        from jiuwenswarm.common.config import (
+            get_sandbox_endpoint,
+            get_sandbox_launcher_type,
+        )
+        from openjiuwen.core.sys_operation.sandbox.sandbox_registry import (
+            SandboxRegistry,
+        )
+
+        launcher_type = get_sandbox_launcher_type()
+        if not launcher_type or launcher_type == "pre_deploy":
+            return
+        sandbox_type = str(get_sandbox_endpoint().get("type") or "").strip().lower()
+        if sandbox_type == "yuanrong":
+            logger.error(
+                "[sandbox_lifecycle] sandbox.launcher_type=%r 与 sandbox.type=yuanrong "
+                "不能组合：yuanrong 由 provider 自行创建沙箱，请二选一",
+                launcher_type,
+            )
+            return
+        if SandboxRegistry.get_launcher_cls(launcher_type) is None:
+            logger.error(
+                "[sandbox_lifecycle] sandbox.launcher_type=%r 未注册：插件可能未安装或"
+                "加载失败；已配置但不可用，首次工具调用会报错（不会回落本地执行）",
+                launcher_type,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[sandbox_lifecycle] sandbox launcher config validation failed: %s", exc,
+        )
+
+
 async def recreate_all_sandboxes() -> int:
     """销毁本进程已知的所有 jiuwenbox 沙箱, 让下次 exec 按需 lazy 建新沙箱.
 
@@ -188,4 +228,63 @@ async def recreate_all_sandboxes() -> int:
         return 0
 
 
-__all__ = ["shutdown_jiuwenbox_sandboxes", "recreate_all_sandboxes"]
+def is_plugin_launcher() -> bool:
+    """当前 ``sandbox.launcher_type`` 是否走插件载体（非空且非 ``pre_deploy``）。
+
+    读取失败（venv 损坏 / 配置异常）按"非插件"处理，让退出清理保持在旧路径上，
+    不因新特性引入新的失败面。
+    """
+    try:
+        from jiuwenswarm.common.config import get_sandbox_launcher_type
+
+        launcher_type = get_sandbox_launcher_type()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[sandbox_lifecycle] read launcher_type failed: %s", exc)
+        return False
+    return bool(launcher_type) and launcher_type != "pre_deploy"
+
+
+async def shutdown_plugin_sandboxes() -> int:
+    """插件载体路径的退出 / 关闭清理：经 gateway 逐个 ``launcher.delete``。
+
+    与 :func:`shutdown_jiuwenbox_sandboxes` 的分工：后者只认 ``sandbox.url`` +
+    jiuwenbox provider 的进程内缓存 + box-server HTTP DELETE；插件路径不回写
+    ``sandbox.url``，用它会直接早退，导致远端载体（E2B 微虚机等）泄漏。本函数清
+    gateway 的 store / provider 缓存，并对每条 record 调用其 launcher 的
+    ``delete``（契约 A 下 ``sandbox_id`` 可为空，靠 ``base_url`` /
+    ``isolation_key`` 定位）。
+
+    部分失败只记 warning 并返回已成功数（退出路径不得抛）；完全失败返回 0。
+    """
+    try:
+        from openjiuwen.core.sys_operation.sandbox.gateway.gateway import (
+            SandboxGateway,
+        )
+
+        gateway = SandboxGateway.get_instance()
+        response = await gateway.release_all_sandboxes()
+        released = response.data if isinstance(response.data, int) else 0
+        if response.code != 0:
+            logger.warning(
+                "[sandbox_lifecycle] plugin sandbox cleanup partial: %s",
+                response.message,
+            )
+        else:
+            logger.info(
+                "[sandbox_lifecycle] released %d plugin sandbox(es)", released,
+            )
+        return released
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[sandbox_lifecycle] plugin sandbox cleanup failed: %s", exc,
+        )
+        return 0
+
+
+__all__ = [
+    "is_plugin_launcher",
+    "recreate_all_sandboxes",
+    "shutdown_jiuwenbox_sandboxes",
+    "shutdown_plugin_sandboxes",
+    "validate_sandbox_launcher_config",
+]
