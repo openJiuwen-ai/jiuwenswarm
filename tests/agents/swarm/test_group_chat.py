@@ -172,7 +172,26 @@ def proxy(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypatch):
+@pytest.mark.parametrize("outer_member", ["host", "outside-expert"])
+@pytest.mark.parametrize("source", ["personal", "enterprise-live", "enterprise-restored"])
+async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypatch, outer_member, source):
+    from jiuwenswarm.agents.swarm import assembly
+    from jiuwenswarm.agents.swarm import config as team_config
+    from jiuwenswarm.enterprise.config import config_provider
+
+    snapshot = {"mcp": {"servers": [{"name": "enterprise-and-selected"}]}}
+    proxy.context.config = {"mcp": {"servers": [{"name": "local-only"}]}} if source == "enterprise-restored" else snapshot
+    proxy.context.config_is_enterprise_snapshot = source == "enterprise-live"
+    monkeypatch.setattr(config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.YAML if source == "personal" else config_provider.ConfigSource.ENTERPRISE)
+    resolve = AsyncMock(return_value=snapshot)
+    monkeypatch.setattr(team_config, "resolve_team_config", resolve)
+    outer_metadata = {
+        "routing": {"bot_id": "owner"},
+        "group_members": [{"kind": "agent_template", "id": "outer", "member_name": outer_member}],
+    }
+    proxy.context.request_metadata = outer_metadata
+    enrich = Mock()
+    monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", enrich)
     calls = []
 
     async def stream(child, inputs, *, session):
@@ -191,6 +210,15 @@ async def test_run_submit_publish_and_retry_without_reexecution(proxy, monkeypat
     monkeypatch.setattr(gc.Runner, "run_agent_team_streaming", stream)
     output = await proxy.invoke({"run_id": "job-1", "task": "research"})
     assert output.success and output.data["posted_to_group"]
+    assert enrich.call_args.kwargs["config_base"] is snapshot
+    assert enrich.call_args.kwargs["request_metadata"]["routing"] == {"bot_id": "owner"}
+    assert "group_members" not in enrich.call_args.kwargs["request_metadata"]
+    assert proxy.context.request_metadata is outer_metadata
+    assert outer_metadata["group_members"][0]["member_name"] == outer_member
+    if source == "enterprise-restored":
+        resolve.assert_awaited_once_with("outer-session", request_metadata=outer_metadata)
+    else:
+        resolve.assert_not_awaited()
     assert calls[0][0].team_name != proxy.backend.team_name
     assert calls[0][1] != proxy.context.session_id
     assert proxy.backend.append_group_message.call_args.args == (
