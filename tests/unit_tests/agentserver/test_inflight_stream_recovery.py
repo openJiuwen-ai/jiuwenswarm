@@ -467,7 +467,7 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
 
     recovering, release = asyncio.Event(), asyncio.Event()
 
-    async def schedule(reason):
+    async def schedule(reason, *, reason_code="ipc_eof"):
         recovering.set()
         if failure == "exhausted":
             supervisor._fatal = True
@@ -552,10 +552,10 @@ async def test_real_worker_resumes_original_stream_once(
     detached = asyncio.Event()
     schedule = supervisor._schedule_restart
 
-    async def delay_reconnect(reason):
+    async def delay_reconnect(reason, *, reason_code="ipc_eof"):
         detached.set()
         await reconnect.wait()
-        return await schedule(reason)
+        return await schedule(reason, reason_code=reason_code)
 
     monkeypatch.setattr(supervisor, "_schedule_restart", delay_reconnect)
     if delayed_resume:
