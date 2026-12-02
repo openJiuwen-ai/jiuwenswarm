@@ -26,6 +26,7 @@ test('a successful AgentGroup install announces availability for blocked session
         this.detail = init?.detail;
       }
     },
+    clearAgentGroupUnavailable: id => calls.push(['clear', id]),
     groupClient: {
       installGroup: async id => calls.push(['install', id]),
     },
@@ -39,8 +40,11 @@ test('a successful AgentGroup install announces availability for blocked session
   await vm.runInNewContext(`${announce}\n${handler}\nhandleInstallGroup('technology-insight')`, context);
 
   const installIndex = calls.findIndex(([name]) => name === 'install');
+  const clearIndex = calls.findIndex(([name]) => name === 'clear');
   const announceIndex = calls.findIndex(([name]) => name === 'dispatch');
   assert.ok(installIndex >= 0);
+  assert.ok(clearIndex > installIndex, 'available state must be cleared after the successful install');
+  assert.deepEqual(calls[clearIndex], ['clear', 'technology-insight']);
   assert.ok(announceIndex > installIndex, 'announcement must follow the successful install');
   assert.deepEqual(calls[announceIndex], [
     'dispatch',
@@ -61,6 +65,7 @@ test('a failed install does not announce availability', async () => {
         this.detail = init?.detail;
       }
     },
+    clearAgentGroupUnavailable: id => calls.push(['clear', id]),
     groupClient: {
       installGroup: async () => {
         throw new Error('install failed');
@@ -76,6 +81,7 @@ test('a failed install does not announce availability', async () => {
   await vm.runInNewContext(`${announce}\n${handler}\nhandleInstallGroup('technology-insight')`, context);
 
   assert.equal(calls.some(([name]) => name === 'dispatch'), false);
+  assert.equal(calls.some(([name]) => name === 'clear'), false);
   assert.ok(calls.some(([name]) => name === 'showActionError'));
 });
 

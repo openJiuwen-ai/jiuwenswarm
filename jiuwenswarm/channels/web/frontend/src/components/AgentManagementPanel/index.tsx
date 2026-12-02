@@ -54,6 +54,7 @@ import {
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
 import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
@@ -1038,9 +1039,10 @@ export function AgentManagementPanel({
   );
 
   // A reinstall restores the AgentGroup for sessions that were blocked by
-  // AGENT_GROUP_NOT_INSTALLED. Chat surfaces clear their local disabled state
-  // on this event instead of requiring a browser refresh.
+  // AGENT_GROUP_NOT_INSTALLED. The chat surface is unmounted on this page, so
+  // release the store directly and then notify any mounted listeners.
   const announceAgentGroupAvailability = (id: string) => {
+    clearAgentGroupUnavailable(id);
     window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
   };
 
