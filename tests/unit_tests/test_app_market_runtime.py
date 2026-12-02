@@ -490,7 +490,6 @@ def test_graceful_stop_reclaims_children_after_parent_exits(tmp_path, monkeypatc
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="taskkill fallback is Windows-only")
 def test_force_kill_runs_taskkill_off_event_loop(monkeypatch):
     from jiuwenswarm.extensions.app_market.app_market import process_supervisor
 
@@ -502,6 +501,7 @@ def test_force_kill_runs_taskkill_off_event_loop(monkeypatch):
         seen["argv"] = args[0]
         return None
 
+    monkeypatch.setattr(process_supervisor, "_is_windows", lambda: True)
     monkeypatch.setattr(process_supervisor, "_HAS_WIN32JOB", False)
     monkeypatch.setattr(process_supervisor.subprocess, "run", fake_run)
 
