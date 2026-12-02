@@ -22,6 +22,7 @@ files:
   - jiuwenswarm/server/runtime/agent_adapter/user_turn.py
   - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
   - jiuwenswarm/server/runtime/session/session_metadata.py
+  - jiuwenswarm/server/runtime/session/session_history.py
   - jiuwenswarm/agents/harness/team/config_loader.py
   - tests/unit_tests/agentserver/test_request_language_context.py
   - tests/unit_tests/agentserver/test_team_config_loader.py
@@ -29,6 +30,7 @@ files:
   - tests/unit_tests/common/test_i18n_translate.py
   - tests/unit_tests/common/test_i18n_language_defaults.py
   - tests/unit_tests/enterprise/test_preferred_language_memo.py
+  - tests/unit_tests/server/test_session_metadata.py
   - tests/unit_tests/server/test_user_turn.py
 ---
 
@@ -118,6 +120,46 @@ advisory 中英双语且锚点不翻译。
 
 未验证：真实建队端到端联调、多会话并发下的会话语言隔离（依赖部署节点）。
 
+## 二轮修复：检视意见 + CI 回归（2026-12-02）
+
+检视复核（`dev-local/temp/issue/7491/review-1-fix-plan.md`）与 CI 全量 UT 失败归因
+（`UT-failure-attribution.md`，任务 `j_NjoYRVLt`：3 failed / 31536 passed）合并后的修复，
+合并方案见 `dev-local/temp/issue/7491/merged-fix-plan.md`：
+
+1. **入口解析只读**：`_resolve_session_language()` 去掉「解析即写盘」副作用。
+   无状态 RPC（assets export/import/stage）与 retry / control-input / management
+   路径不再产生 metadata 写（CI 失败 2 的空会话旁路由此关闭）。
+2. **固化写入搭车**：`session_language` 的持久化改由 chat 回合既有的
+   记录接纳写入（`_update_history_record_metadata` → `update_session_metadata`）携带，
+   值在 `prepare_history_record` 内从 `session_turn_language()` 捕获。
+   写次数不变——`test_history_record_ack` 的「每条接纳记录恰好一次 metadata 写」
+   语义保持（CI 失败 1 由此关闭）。
+3. **创建分支补字段**：`update_session_metadata` 的「metadata 不存在 → 新建」分支
+   补写 `session_language`，首轮固化不再被 merge_fields 静默丢弃（检视补充发现 A）。
+4. **偏好轨道去污染**：`bind_preferred_language_memo` 不再把回合语言覆盖进
+   `_PREFERENCE_CV`，`configured_preferred_language()` 恢复「配置偏好不被回合语言覆盖」
+   承诺（检视 CR-11437-03；system_language / 系统通道信封随之修复）。
+5. **决议链收敛**：`_resolve_request_language()`（team_helpers）收敛为
+   `resolve_turn_language(request, resolve_preferred_language())`（检视 N-11437-02）。
+
+二轮回归证据（2026-12-02 本地实测，Windows / pytest 9.2.0）：
+
+- 两个 CI 失败用例回绿：`test_history_record_ack.py` 10 passed
+  （含 `test_actual_foreground_final_waits_for_disk_and_surfaces_fault`）、
+  `server/assets/test_service.py::test_runtime_asset_transfer_does_not_create_session` passed；
+- 新增 5 用例全绿：`test_memo_binding_keeps_configured_preference`、
+  `test_cron_envelope_keeps_configured_preference`、
+  `test_update_creates_metadata_with_session_language`、
+  `test_session_language_is_fixed_on_first_turn`、
+  `test_resolve_session_language_is_read_only`；
+- 决议链收敛由 10 条既有用例锁定（`test_team_helpers.py` 4 条 +
+  `test_i18n_language_defaults.py` 6 条，全部通过）；
+- 定向合计 9 个测试文件 559 passed, 0 failed（含 `test_session_metadata.py` 186 passed）。
+
+CI 剩余 1 个失败 `test_builtin_catalog.py::test_catalog_description_carries_names_and_intros_into_the_prompt`
+为 develop 侧既有（`83cc0d9c5` 新增 5 个 `te-*` 技能目录打破「只有 catalog」断言，基线同样失败），
+与本修复无关，另开独立 issue 处理。
+
 ## 防错模式与资料同步
 
 新增语言入口或用户可见文案调用点时：
@@ -126,6 +168,8 @@ advisory 中英双语且锚点不翻译。
   扫描 `ui_language` / `language` / `preferred_language`；
 - 不得把回合检测值写回 `request.params`——retry 与 control-input 会把它当成用户显式指定；
 - 无用户原文的系统回合必须走 `configured_preferred_language()`，不能复用回合语言；
+- 请求入口不得有 metadata 写副作用；会话语言的持久化只随 chat 回合的记录接纳写入，
+  不在解析函数内落盘，也不单独追加第二次 `update_session_metadata`；
 - 团队实例的 rails / persona 语言按会话级取值，不在回合内切换。
 
 ## 遗留与后续
@@ -139,4 +183,6 @@ advisory 中英双语且锚点不翻译。
   `harness/resources/extension_loader.py` 把同一份文本同时填入 `cn` / `en`（假双语），
   需跨仓修改加载器并补英文 persona。
 - 检测器未剥离代码块 / URL，不支持日韩俄等语种；短回合（`继续`、`1`）
-  依赖会话级语言兜底而非检测。
+  依赖会话级语言兜底而非检测（检视 N-11437-01：刻意取舍，扩语种属功能决策）。
+- 并发首写竞态（检视 N-11437-05）：同一会话两个并发首轮语言不同时，固化结果取决于
+  记录接纳的写序；二轮修复后已不再丢字段，加锁 / read-modify-write 留后续统一处理。
