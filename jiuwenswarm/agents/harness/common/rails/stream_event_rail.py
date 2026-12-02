@@ -83,7 +83,7 @@ from jiuwenswarm.common.utils import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
 from jiuwenswarm.server.wire_truncate import _json_wire_size
 
-_TODO_TOOL_NAMES = frozenset(["todo_write"])
+_CALL_GOAL_TOOL_NAMES = frozenset({"bash", "task_tool", "subagent_spawn", "subagent_send_input"})
 _TERMINAL_PROJECTION_STATE_ATTRIBUTE = "_jiuwenswarm_terminal_projection_v1"
 # Text fields of a tool_result event are cut to this many characters.
 _TOOL_RESULT_TEXT_LIMIT = 60000
@@ -1057,7 +1057,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if self._abort_requested.get(sid, False):
             raise asyncio.CancelledError("Agent abort requested")
 
-        self._inject_tool_call_goal_schema(ctx)
+        self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
 
         if ctx.context is not None:
             if not self._read_image_multimodal_enabled():
@@ -1082,8 +1082,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
 
     @staticmethod
-    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext) -> None:
-        """仅给送入 LLM 的 ToolInfo 注入 call_goal，且必须 deepcopy。
+    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:
+        """仅向模型暴露 bash 和发起子代理任务的工具的 call_goal。
 
         不可就地改 parameters / card.input_params：ToolInfo 与执行侧 schema 常共享
         内层 properties，注入后 SchemaUtils 会补上 call_goal=None，LocalFunction
@@ -1105,7 +1105,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         next_tools: list[Any] = []
         changed = False
         for tool in tools:
-            if getattr(tool, "name", None) == CAPABILITY_SEARCH_TOOL_NAME:
+            if getattr(tool, "name", None) not in _CALL_GOAL_TOOL_NAMES:
                 next_tools.append(tool)
                 continue
             params = getattr(tool, "parameters", None)
@@ -1983,7 +1983,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     }
                 if tool.parameters.get("type") is None:
                     tool.parameters["type"] = "object"
-            self._inject_tool_call_goal_schema(ctx)
+            self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
             len_messages = len(messages)
             if len_messages == 0:
                 return

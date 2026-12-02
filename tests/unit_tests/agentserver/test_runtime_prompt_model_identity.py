@@ -67,15 +67,21 @@ async def test_resumed_images_keep_current_media_prompt_consistent(runtime_state
         extra={"run_context": resumed["run"]["context"], "_original_query": "Describe the uploaded image"},
     )
     await rail.before_model_call(ctx)
-    notice = "本轮没有附带屏幕或摄像头画面" if language == "cn" else "No screen or camera image is attached"
-    assert notice not in manager.render(await manager.collect_for_session("shared-session"))
+    notice = (
+        "本轮没有附带屏幕或摄像头画面" if language == "cn" else "No current screen/camera image attached"
+    )
+    attachments = await manager.collect_for_session("shared-session")
+    assert all(item.section != "runtime.current_media" for item in attachments)
+    assert notice not in manager.render(attachments)
 
     fresh = prompts.prepare_image_tool_inputs(
         {}, {"query": "New task"}, enable_read_image_multimodal=True, vision_tool_available=False,
     )
     ctx.extra["run_context"] = fresh["run"]["context"]
     await rail.before_model_call(ctx)
-    assert notice in manager.render(await manager.collect_for_session("shared-session"))
+    attachments = await manager.collect_for_session("shared-session")
+    assert any(item.section == "runtime.current_media" for item in attachments)
+    assert notice in manager.render(attachments)
 
 
 @pytest.mark.asyncio
