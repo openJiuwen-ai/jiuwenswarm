@@ -1225,6 +1225,12 @@ export function ExternalCliAgentsSection({
         // regrow the card, shaking the whole page. Stale controls are disabled
         // below instead.
         const installed = isInstalledStatus(result) && Boolean(custom || result?.reference_version?.trim());
+        // 内置 cli+sdk 完整（探测路径命中托管路径且 SDK 版本有值）才算"已安装态"。
+        // 未启用而内置不完整时，即便启用尝试的 PATH 兜底探测命中了外部 codex，
+        // 状态行也显示"未安装"而不是"已关闭"——已关闭是已安装态（#6753）。
+        const builtinComplete = Boolean(
+          result?.reference_version?.trim() && result?.path && result?.path === result?.builtin_path,
+        );
         const installStatus = installStatuses?.[cliAgent];
         // This agent's own dependency install is running: only its card goes
         // busy, other agents' cards stay fully usable (installs are per-agent).
@@ -1311,14 +1317,28 @@ export function ExternalCliAgentsSection({
             {t('config.externalCli.notInstalled')}
           </span>
         ) : !enabled ? (
-          <span
-            className="inline-flex items-center gap-1 text-xs text-danger"
-            data-testid="settings-panel-external-cli-agent-status"
-            data-variant={cliAgent}
-          >
-            <CliStatusDisc ringClassName="text-danger" filled />
-            {t('config.externalCli.disabled')}
-          </span>
+          builtinComplete ? (
+            <span
+              className="inline-flex items-center gap-1 text-xs text-danger"
+              data-testid="settings-panel-external-cli-agent-status"
+              data-variant={cliAgent}
+            >
+              <CliStatusDisc ringClassName="text-danger" filled />
+              {t('config.externalCli.disabled')}
+            </span>
+          ) : (
+            // 未启用且内置 cli+sdk 不完整（如内置主程序被删除）：即便启用尝试
+            // 的 PATH 兜底探测命中了外部可执行文件，也显示"未安装"引导一键
+            // 安装，而不是"已关闭"——已关闭是已安装态（#6753）。
+            <span
+              className="inline-flex items-center gap-1 text-xs text-text-muted"
+              data-testid="settings-panel-external-cli-agent-status"
+              data-variant={cliAgent}
+            >
+              <CliStatusDisc />
+              {t('config.externalCli.notInstalled')}
+            </span>
+          )
         ) : (
           <span
             className="inline-flex items-center gap-1 text-xs text-text-muted"
