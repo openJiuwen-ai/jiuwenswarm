@@ -4,7 +4,7 @@
  * Redesigned sidebar with logo and navigation.
  */
 
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import './SessionSidebar.css';
 import PlusIcon from '../../assets/sidebar/plus.svg?react';
@@ -23,7 +23,7 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUINavigationHost, useInitialWebUIReady, type WebUIStyleOverrides } from '../../features/webui';
 import { SidebarFooter } from './SidebarFooter';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
@@ -177,6 +177,8 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
+  const applicationReady = useInitialWebUIReady(webUIReady);
+  const applicationMountOptions = useMemo(() => ({ notifyReady: applicationReady }), [applicationReady]);
 
   const handleNewSession = useCallback(() => {
     onNavigate('chat');
