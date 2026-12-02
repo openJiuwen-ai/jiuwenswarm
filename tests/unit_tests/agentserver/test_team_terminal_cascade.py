@@ -49,8 +49,14 @@ def _build_arbiter(
 class _CascadeFakeManager:
     """级联路径的最小 TeamManager fake。"""
 
-    def __init__(self, stream_alive: bool = True, pause_hangs: bool = False) -> None:
+    def __init__(
+            self,
+            stream_alive: bool = True,
+            pause_hangs: bool = False,
+            runtime_active: bool = False,
+    ) -> None:
         self._stream_alive = stream_alive
+        self._runtime_active = runtime_active
         self._pause_hangs = pause_hangs
         self.pause_calls: list[str] = []
         self.stop_calls: list[str] = []
@@ -63,10 +69,14 @@ class _CascadeFakeManager:
         return None
 
     async def pause_session_runtime(self, _session_id: str, reason: str = "") -> bool:
+        """模拟 TeamManager：流/运行时都已回收才 no-op 返回 False。"""
         self.pause_calls.append(reason)
         if self._pause_hangs:
             await asyncio.Event().wait()  # 模拟 A3：harness ack 永不返回
+        if not self._stream_alive and not self._runtime_active:
+            return False
         self._stream_alive = False
+        self._runtime_active = False
         return True
 
     async def cancel_session_runtime(self, _session_id: str, reason: str = "") -> bool:
@@ -200,18 +210,35 @@ async def test_cascade_falls_back_to_stop_when_pause_hangs(
 
 
 @pytest.mark.asyncio
-async def test_cascade_noop_when_stream_already_gone(
+async def test_cascade_noop_when_stream_and_runtime_already_gone(
         monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """流已不在（正常收尾竞态）→ 级联空转，不 pause 不 stop。"""
-    manager = _CascadeFakeManager(stream_alive=False)
+    """流与运行时都已回收 → 委托 pause 判活后 no-op，不 stop。"""
+    manager = _CascadeFakeManager(stream_alive=False, runtime_active=False)
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _cid: manager)
 
     task = team_helpers._cascade_park_runtime_after_terminal(
         "desktop", "s1", 1, source="leader-death-probe"
     )
     await task
-    assert manager.pause_calls == []
+    assert manager.pause_calls == ["leader-death-probe terminal-cascade"]
+    assert manager.stop_calls == []
+
+
+@pytest.mark.asyncio
+async def test_cascade_parks_runtime_after_stream_task_popped(
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """级联晚于 pop_stream_task 首跑（流已不在、运行时仍在）
+    仍必须 park。外层的 has_stream_task 短路已移除。"""
+    manager = _CascadeFakeManager(stream_alive=False, runtime_active=True)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _cid: manager)
+
+    task = team_helpers._cascade_park_runtime_after_terminal(
+        "desktop", "s1", 1, source="iteration-exhausted"
+    )
+    await task
+    assert manager.pause_calls == ["iteration-exhausted terminal-cascade"]
     assert manager.stop_calls == []
 
 
