@@ -4,6 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { loadCallback } from './loadProductionCallback.mjs';
 import { useChatStore } from '../node_modules/.cache/team-sidebar-spin/stores/chatStore.mjs';
 import { useSessionStore } from '../node_modules/.cache/team-sidebar-spin/stores/sessionStore.mjs';
@@ -21,6 +22,7 @@ function createRefresh({
   mode = 'team',
   metadata = { session_id: SESSION_ID, is_processing: false, status: 'idle' },
   recoveringExecution = false,
+  interruptSettled = false,
   patches = [],
   requestImpl = null,
   cronLastRunSessionId = {},
@@ -32,9 +34,14 @@ function createRefresh({
   assert.equal(useChatStore.getState().getRuntime(SESSION_ID).foregroundIsProcessing, true);
 
   const chat = useChatStore.getState();
+  if (interruptSettled) chat.markInterruptSettled(SESSION_ID);
   const listProcessing = {};
+  const requestFn = requestImpl ?? (async () => metadata);
   const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
     browserClientCapabilities: { getEpoch: () => 0 },
+    requestWithClientContextRetry: (clientRequest, method, params) => clientRequest(method, params),
+    sessionAuthRequiredRef: { current: new Set() },
+    isAuthRequiredError: () => false,
     organizationOwnerStateRevision: () => 0,
     isOrganizationOwnerStopped: () => false,
     setOrganizationOwnerStopped: () => {},
@@ -71,7 +78,7 @@ function createRefresh({
     setMissingSessionId() {},
     setProcessing: (...args) => chat.setProcessing(...args),
     setThinking: (...args) => chat.setThinking(...args),
-    request: requestImpl ?? (async () => metadata),
+    request: requestFn,
     console: { warn() {} },
   });
 
@@ -194,6 +201,7 @@ for (const scenario of [
     const { refresh, chat, listProcessing } = createRefresh({
       mode: 'agent',
       recoveringExecution: scenario.recoveringExecution,
+      interruptSettled: true,
       metadata: { session_id: SESSION_ID, is_processing: true, status: 'processing', runtime: scenario.runtime },
     });
     try {
@@ -234,4 +242,20 @@ test('team forced-idle respects cron optimistic processing grace', async () => {
   } finally {
     cleanup();
   }
+});
+
+test('an immediate cron run clears the previous settle barrier before becoming busy', () => {
+  const source = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const comment = source.indexOf('// mark 开启宽限期：');
+  const branch = source.indexOf('if (seedUserMessage?.trim()) {', comment);
+  const clear = source.indexOf(
+    'useChatStore.getState().clearInterruptSettled(targetSessionId);',
+    branch,
+  );
+  const mark = source.indexOf('markCronOptimisticProcessing(targetSessionId);', branch);
+  const processing = source.indexOf('setProcessing(targetSessionId, true);', branch);
+
+  assert.ok(comment >= 0 && branch > comment, 'the immediate-run branch exists');
+  assert.ok(clear > branch, 'the previous settle barrier is cleared');
+  assert.ok(clear < mark && mark < processing, 'barrier clear precedes cron busy state');
 });

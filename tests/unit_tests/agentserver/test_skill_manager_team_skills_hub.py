@@ -375,6 +375,42 @@ async def test_handle_skills_team_skills_hub_install_success(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_handle_skills_team_skills_hub_install_normalizes_mirror_permissions(tmp_path, monkeypatch):
+    """镜像目录同样要归一化权限，否则沙箱读 mirror 中的 SKILL.md 仍会 409。"""
+    manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))
+    mirror_root = tmp_path / "mirror-skills"
+    monkeypatch.setattr(manager, "_get_mirror_skills_dirs", lambda: [mirror_root])
+    normalized: list[Path] = []
+    monkeypatch.setattr(
+        SkillManager,
+        "_normalize_skill_permissions",
+        staticmethod(lambda skill_dir: normalized.append(Path(skill_dir))),
+    )
+    zip_bytes = _build_skill_zip_bytes(skill_name="mirror-skill")
+
+    async def _fake_get_data(path, **kwargs):  # noqa: ANN001
+        return {
+            "download_url": _TEAM_SKILLS_HUB_ZIP_URL,
+            "checksum_sha256": "",
+            "version": "1.0.0",
+        }
+
+    async def _fake_download(url, **kwargs):  # noqa: ANN001
+        return zip_bytes
+
+    manager.set_mock_get_data(_fake_get_data)
+    manager.set_mock_download(_fake_download)
+
+    payload = await manager.handle_skills_team_skills_hub_install({"asset_id": "mirror-skill"})
+    assert payload["success"] is True
+    dest = tmp_path / "skills" / "mirror-skill"
+    mirror_dest = mirror_root / "mirror-skill"
+    assert (mirror_dest / "SKILL.md").is_file()
+    assert dest in normalized
+    assert mirror_dest in normalized
+
+
+@pytest.mark.asyncio
 async def test_handle_skills_team_skills_hub_install_flat_zip_does_not_copy_staging_zip(tmp_path):
     """扁平 zip（根目录 SKILL.md）安装后目标目录不应残留暂存的 skill.zip。"""
     manager = TeamSkillsHubHarnessSkillManager(workspace_dir=str(tmp_path))

@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Pause } from 'lucide-react';
 import { conversationKey } from '../../stores/chatStore';
 import { selectedExpertTeamId } from '../../features/teamOrganization/conversation';
 import i18n from '../../i18n';
@@ -63,6 +63,7 @@ export interface MemberTask {
   title: string;
   detail: string;
   status: TaskStatus;
+  progressFrozen?: boolean;
   assignee?: string;
   updatedAt?: number | string | null;
   source: 'snapshot' | 'todo' | 'event';
@@ -78,6 +79,7 @@ export interface ProcessItem {
   title: string;
   subtitle?: string;
   status: TaskStatus | 'execution' | 'message';
+  progressFrozen?: boolean;
   kind?: TeamMemberExecutionEvent['kind'];
   event?: ParsedTeamEvent;
   execution?: TeamMemberExecutionEvent;
@@ -423,11 +425,18 @@ const buildTaskDetail = ({ title, content, fallback }: { title: string; content?
 };
 
 /** 与 CompactTaskList / SubagentStatusIcon 共用同一套状态图标（frame-time / spinner / success / warning-circle）。 */
-export function StatusIcon({ status }: { status: TaskStatus }) {
+export function StatusIcon({ status, frozen = false }: { status: TaskStatus; frozen?: boolean }) {
   if (status === 'completed') {
     return <StatusSuccessIcon className="h-4 w-4 shrink-0 text-[var(--color-team-status-completed-icon)]" />;
   }
   if (status === 'in_progress') {
+    if (frozen) {
+      return (
+        <span data-testid="team-area-task-status-icon" data-variant="paused" title={i18n.t('team.taskEvents.paused')}>
+          <Pause className="h-4 w-4 shrink-0 text-text-meta" aria-hidden="true" />
+        </span>
+      );
+    }
     return <LoadingSpinner />;
   }
   if (status === 'cancelled') {
@@ -452,6 +461,7 @@ export function buildTaskMap(
   teamTasks: SessionTeamTask[] = [],
 ): MemberTask[] {
   const taskMap = new Map<string, MemberTask>();
+  const progressByTaskId = new Map(teamTasks.map(task => [task.task_id, task.progress_frozen]));
 
   todos.forEach(todo => {
     if (todo.claimedBy !== memberId) return;
@@ -505,7 +515,11 @@ export function buildTaskMap(
     });
   });
 
-  return Array.from(taskMap.values()).sort((a, b) => {
+  // Events supply historical ownership/status; the current task owns its presentation freeze.
+  return Array.from(taskMap.values()).map(task => ({
+    ...task,
+    progressFrozen: progressByTaskId.get(task.id),
+  })).sort((a, b) => {
     const statusOrder: Record<TaskStatus, number> = {
       in_progress: 0,
       pending: 1,
@@ -542,6 +556,7 @@ export function buildProcessItems(
         title: getTaskEventTitle(event),
         subtitle: relatedTask?.title || event.title || event.content || event.task_id,
         status: normalizeTaskStatus(event.status, event.type),
+        progressFrozen: relatedTask?.progressFrozen,
         raw: event,
       };
     });

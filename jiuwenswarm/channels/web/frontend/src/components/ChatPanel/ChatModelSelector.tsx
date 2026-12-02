@@ -63,7 +63,9 @@ export default function ChatModelSelector({
   pickerPresentation?: ModelPickerPresentation;
   showWhenEmpty?: boolean;
 }): JSX.Element | null {
-  const disabled = disabledByParent || isEnterprise();
+  // 企业版允许在 Agent 模板下发的多默认模型间切换；仍禁止「添加模型」改配置。
+  const disabled = disabledByParent;
+  const enterpriseLocked = isEnterprise();
   const { t } = useTranslation();
   const models = useSessionStore((state) => state.chatAvailableModels);
   const modelGroups = useSessionStore((state) => state.availableModelGroups);
@@ -96,7 +98,11 @@ export default function ChatModelSelector({
   const collaborationEnabled = useMultiModelCollaborationEnabled();
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
   const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
-  const includeModelGroups = groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
+  // Feature gate for this release: hide model group selection in chat model pickers.
+  // Flip back to true when re-enabling the feature.
+  const allowModelGroupPicker = false;
+  const includeModelGroups =
+    allowModelGroupPicker && groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
   const selectableGroups = groupsAllowed ? modelGroups : [];
   const groupBlocked = isConversationModelGroupBlocked({
     mode,
@@ -201,7 +207,7 @@ export default function ChatModelSelector({
           void persistSelection(next);
         }}
         disabled={disabled || pickLocked || Boolean(selectedChildTeam)}
-        onAddModel={disabled || pickLocked ? undefined : openModelSettings}
+        onAddModel={disabled || pickLocked || enterpriseLocked ? undefined : openModelSettings}
       />
       {selectionError ? (
         <div className="chat-model-selector__error" role="alert" data-testid={`${testIdPrefix}-error`}>

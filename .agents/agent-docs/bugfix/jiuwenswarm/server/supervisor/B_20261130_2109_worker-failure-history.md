@@ -92,3 +92,15 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 中英文 `docs/*/runtime-worker-lifecycle.md` 同步错误保留、清除、去重与存储失败边界。未增加独立 spec 或全仓规则；继续使用既有历史和生命周期事实源。相关源码、依赖或前端恢复契约变化时重验受影响路径。
 
 11 月 30 日首次交付未验证原始 2026-11-17 WHL、Linux/macOS/HarmonyOS 真机、真实模型或远端 CI。PR 创建、CI 和合并状态分别查询，不以本地通过替代合并或原始环境验收。
+
+### 2026-12-02 CI 分层 UT 与双分支同步
+
+用户附件 `7f223128-09a9-4013-8416-8904298078de.zip` 中的任务 `j_U95xI615` 为 14558 passed、49 skipped、1 failed，唯一失败是 `test_root_regressions.py::test_no_new_layering_violations`。虽然报告环境标注 `GIT_COMMIT=dadc9f8349`，检出日志确认实际执行的是该 PR 与目标 develop `9730d14aad` 的合并提交 `b87cb370f2`；不能只运行原 PR head 就宣称复现了 CI 候选。
+
+本轮先在原 PR head 运行该用例，两分支均通过；在独立 worktree 合并 CI 当时的目标后，原样用例复现同样失败：企业模型配置新增两条 common → enterprise 依赖，同时 message 模块的一条旧依赖已消除，分层燃尽清单未配套更新。目标分支随后已通过上游 `93779fbc7`（!11025）同步这三项清单变化。本次同步该正式上游修正，分层清单与目标分支保持一致。
+
+本轮合并目标为 develop `ca15f566ec171925c1cc8ea9a25b2ac39bff7fe6`、0.2.10 `89f472c07208f13cd332095e4f79fffaf91de782`，均自动合并成功。相对各自目标的九个生产功能补丁与上一轮保持一致，两个 PR 仍分别为 16、17 个变更文件；依赖按新目标锁文件重新安装。
+
+两分支分别执行包含原失败用例、模型资源用例及 Worker/历史/metadata 的扩大回归：develop 28 个测试文件 930 passed、2 skipped；0.2.10 26 个文件 713 passed、2 skipped，无失败或错误。原分层 UT 和各自 45 项故障持久化用例均通过，结果保存在本轮 evidence 的 `develop-acceptance.xml` 与 `release-acceptance.xml`。每分支前端相关 37 项与产品构建通过。新依赖下 resident / front_loopback 共四组真实 Worker 故障实验均通过，分别覆盖 JSONL 和旧 JSON：错误历史与摘要保留、替代 Worker 就绪、同 session 下一轮成功、所有跟踪的实验进程实际退出。业务仍使用确定性 Runtime；环境和浏览器证据的既有边界继续适用。
+
+本轮证据位于 `D:\work_space\issue6794-ut-20261202\evidence`：原附件、原 head 的 `*-before.xml`、CI 合并候选反例 `ci-merge-before.xml`、新依赖同步日志、扩大回归及四组进程结果。两次本地差异检查均执行；相对新目标的 PR 差异没有空白问题，暂存合并相对旧 head 的检查指出上游已有 `app-market-implementation.md` 文件末尾空行，未将其作为本 PR 的无关修改。新提交的远端全量 CI 仍须按实际 head 另行确认。

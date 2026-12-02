@@ -197,6 +197,25 @@ test('a replayed processing=false settles again but is not injected twice', () =
   assert.equal(control.requests[1].init.signal.aborted, true);
 }, '__cron__replayed-idle-test'));
 
+test('foreground ignores replayed settle so a new run can still be watched', () => fixture(async control => {
+  const idleFrame = { is_processing: false, live_seq: 43 };
+  const first = await control.start({ stopOnSettled: true, stopOnReplaySettle: false });
+  first.send('chat.processing_status', idleFrame);
+  await settle();
+  assert.equal(control.received.length, 1);
+  assert.equal(control.requests[0].init.signal.aborted, true);
+
+  const second = await control.start({ stopOnSettled: true, stopOnReplaySettle: false });
+  second.send('chat.processing_status', { ...idleFrame, live_replay: true });
+  await settle();
+  assert.equal(control.received.length, 1);
+  assert.equal(control.requests[1].init.signal.aborted, false);
+
+  second.send('chat.delta', { content: 'next-run', live_seq: 44 });
+  await settle();
+  assert.equal(control.received.at(-1).payload.content, 'next-run');
+}, '__cron__foreground-replay-settle-test'));
+
 test('personal WebSocket and non-cron HTTP sessions do not start this listener', () => fixture(async control => {
   window.__JIUWENSWARM_EDITION__ = 'personal';
   window.__JIUWEN_WEB_TRANSPORT__ = 'ws';

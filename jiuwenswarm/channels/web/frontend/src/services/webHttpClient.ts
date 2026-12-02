@@ -162,6 +162,13 @@ const ROUTES: Record<string, RouteRow> = {
     kind: 'unary',
   },
   'session.switch': { verb: 'POST', path: '/sessions/{session_id}/actions/switch', kind: 'unary' },
+  // 企业 HTTP 传输：缺此行会在客户端直接 METHOD_NOT_FOUND（兜底「请求失败」），
+  // 请求到不了网关；模型下拉可乐观切换，但持久化失败红字一直挂着。
+  'session.selection.set': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/actions/selection',
+    kind: 'unary',
+  },
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },

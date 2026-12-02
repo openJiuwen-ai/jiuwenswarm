@@ -99,6 +99,32 @@ def test_clear_debug_state(debug_root: Path):
     assert clear_debug_state() is False
 
 
+def test_write_debug_state_leaves_no_temp_files(debug_root: Path):
+    write_debug_state(_state(pid=111))
+    write_debug_state(_state(pid=222))
+    state_path = get_debug_state_path()
+    assert [path.name for path in state_path.parent.iterdir()] == [state_path.name]
+    assert read_debug_state().pid == 222
+
+
+def test_write_debug_state_keeps_previous_state_when_replace_fails(
+    debug_root: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Unlinking before renaming lost the file when the rename failed."""
+    write_debug_state(_state(pid=111))
+    state_path = get_debug_state_path()
+    previous = state_path.read_text(encoding="utf-8")
+
+    def fail_replace(source, target):
+        raise PermissionError(13, "file is locked")
+
+    monkeypatch.setattr(debug_launcher.os, "replace", fail_replace)
+    with pytest.raises(PermissionError):
+        write_debug_state(_state(pid=222))
+    assert state_path.read_text(encoding="utf-8") == previous
+    assert [path.name for path in state_path.parent.iterdir()] == [state_path.name]
+
+
 # --------------------------------------------------------------------------
 # Log file naming
 # --------------------------------------------------------------------------
