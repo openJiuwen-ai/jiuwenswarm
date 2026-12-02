@@ -33,7 +33,6 @@ flowchart LR
 
 ```dotenv
 VIDEO_DUPLEX_ENABLED=true
-VIDEO_LIVE_MODE=realtime
 VIDEO_REALTIME_PROVIDER=qwen_omni
 QWEN_OMNI_REALTIME_URL=wss://your-workspace.example.com/api-ws/v1/realtime
 QWEN_OMNI_API_KEY=sk-your-key

@@ -34,7 +34,6 @@ from jiuwenswarm.extensions.video_duplex.backend.video_search import core_agent_
 @pytest.fixture(autouse=True)
 def _isolate_video_mode_environment(monkeypatch) -> None:
     for name in (
-        "VIDEO_LIVE_MODE",
         "VIDEO_DUPLEX_ENABLED",
         "VIDEO_REALTIME_PROVIDER",
         "VOICE_PROTOCOL",
@@ -96,7 +95,7 @@ def test_plugin_settings_mask_secrets_and_report_original_length(monkeypatch) ->
 
 
 def test_unconfigured_duplex_settings_do_not_prefill_models_or_endpoints(monkeypatch) -> None:
-    for env_key in (*settings.SETTING_ENV_KEYS.values(), "VIDEO_LIVE_MODE", "VIDEO_REALTIME_PROVIDER"):
+    for env_key in (*settings.SETTING_ENV_KEYS.values(), "VIDEO_REALTIME_PROVIDER"):
         monkeypatch.delenv(env_key, raising=False)
 
     values = settings.settings_payload(enabled=True)["values"]
@@ -125,7 +124,7 @@ def test_plugin_settings_persist_provider_and_preserve_blank_secret(
 ) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        'QWEN_OMNI_API_KEY="existing-secret"\nVIDEO_LIVE_MODE="realtime"\n',
+        'QWEN_OMNI_API_KEY="existing-secret"\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(settings, "_active_env_file", lambda: env_file)
@@ -139,7 +138,7 @@ def test_plugin_settings_persist_provider_and_preserve_blank_secret(
 
     persisted = env_file.read_text(encoding="utf-8")
     assert 'QWEN_OMNI_API_KEY="existing-secret"' in persisted
-    assert 'VIDEO_LIVE_MODE="realtime"' in persisted
+    assert "VIDEO_LIVE_MODE" not in persisted
     assert 'QWEN_OMNI_REALTIME_URL="http://127.0.0.1:8070/v1"' in persisted
 
 
@@ -360,7 +359,6 @@ def test_duplex_failure_retains_empty_timeout_type_and_request_id(monkeypatch) -
 
 
 def test_video_live_mode_is_explicit_and_defaults_to_qwen(monkeypatch) -> None:
-    monkeypatch.delenv("VIDEO_LIVE_MODE", raising=False)
     assert video_live._video_live_mode() == "realtime"  # pylint: disable=protected-access
 
     monkeypatch.setenv("VIDEO_LIVE_MODE", "JoyAI")
@@ -375,7 +373,6 @@ async def test_video_config_selects_qwen_gateway_without_reference_audio(
     monkeypatch,
 ) -> None:
     channel = _video_channel()
-    monkeypatch.setenv("VIDEO_LIVE_MODE", "realtime")
     monkeypatch.setenv(
         "QWEN_OMNI_REALTIME_URL",
         "wss://workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
@@ -403,7 +400,6 @@ async def test_realtime_context_restore_requires_conversation_ownership(monkeypa
     from jiuwenswarm.extensions.video_duplex.backend import realtime_context
     from jiuwenswarm.extensions.video_duplex.backend.task_adapter import VideoSearchManager
 
-    monkeypatch.setenv("VIDEO_LIVE_MODE", "realtime")
     monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "https://example.test/v1")
     monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "qwen-test")
     monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "wss://example.test/realtime")

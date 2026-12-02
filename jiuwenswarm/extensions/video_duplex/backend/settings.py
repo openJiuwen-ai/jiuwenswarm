@@ -120,7 +120,6 @@ def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -
     normalized = _validated_values(values)
     provider = normalized.pop("video_live_provider", _provider())
     updates = {
-        "VIDEO_LIVE_MODE": "realtime",
         "VIDEO_REALTIME_PROVIDER": provider,
     }
     for key, value in normalized.items():

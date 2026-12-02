@@ -117,7 +117,6 @@ async def queue(monkeypatch, tmp_path):
         SimpleNamespace(send_event=send_event, send_response=send_response),
         SimpleNamespace(send_request=send_request),
         log_event=lambda _: None,
-        qwen_active=lambda: True,
         path=tmp_path / "tasks.sqlite",
         authorize=lambda ws, scope: ("alice", scope),
     )
@@ -756,7 +755,7 @@ async def test_5597_voice_query_sees_scheduled_jobs_created_in_another_conversat
     service.started = True
     service.kick = Mock(return_value=None)
     manager = video_search.VideoSearchManager(
-        SimpleNamespace(), SimpleNamespace(), log_event=lambda _: None, qwen_active=lambda: True,
+        SimpleNamespace(), SimpleNamespace(), log_event=lambda _: None,
         path=tmp_path / "unused.sqlite",
     )
     manager._service = service
@@ -996,7 +995,7 @@ async def test_gateway_duplicate_call_shares_execution(monkeypatch):
     from jiuwenswarm.extensions.video_duplex.backend.task_adapter import VideoSearchManager
 
     channel = SimpleNamespace(send_response=AsyncMock())
-    manager = VideoSearchManager(channel, None, log_event=lambda *a, **k: None, qwen_active=lambda: True)
+    manager = VideoSearchManager(channel, None, log_event=lambda *a, **k: None)
     manager.scope = AsyncMock(return_value=("alice", "voice"))
     gate = asyncio.Event()
 
@@ -1026,7 +1025,7 @@ async def test_text_manager_changes_real_queue_order(tmp_path, monkeypatch):
     service.kick = Mock()
     wechat = service.submit("alice", "voice", "create-wechat", "打开微信")
     feishu = service.submit("alice", "voice", "create-feishu", "打开飞书")
-    manager = VideoSearchManager(None, None, log_event=lambda *a, **k: None, qwen_active=lambda: True)
+    manager = VideoSearchManager(None, None, log_event=lambda *a, **k: None)
     manager._service = service
     monkeypatch.setattr(queue_manager, "request_step", AsyncMock(side_effect=[
         json.dumps({"tool": {"name": "jiuwen_task_reorder", "arguments": {
@@ -1156,7 +1155,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
 
     manager = VideoSearchManager(
         RecordingChannel(), SimpleNamespace(send_request=send_request),
-        log_event=lambda event: None, qwen_active=lambda: True, path=tmp_path / "tasks.sqlite",
+        log_event=lambda event: None, path=tmp_path / "tasks.sqlite",
     )
     try:
         public = await manager.start(

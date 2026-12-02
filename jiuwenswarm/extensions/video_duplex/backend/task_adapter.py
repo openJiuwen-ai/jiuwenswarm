@@ -524,13 +524,12 @@ class VideoSearchManager:
         *,
         normalize_media_attachments=None,
         log_event,
-        qwen_active,
         max_concurrency=2,
         path=None,
         authorize=task_identity,
         scheduled_jobs=gateway_scheduled_jobs,
     ):
-        self.channel, self.log_event, self.qwen_active = channel, log_event, qwen_active
+        self.channel, self.log_event = channel, log_event
         self.client, self.normalize_media = agent_client, normalize_media_attachments
         self.path, self.authorize, self.concurrency = path, authorize, max_concurrency
         self._service = None
@@ -927,8 +926,6 @@ class VideoSearchManager:
     async def handle_qwen_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if not self.qwen_active():
-                raise ValueError("Qwen Omni Realtime is not the active provider")
             call = parse_qwen_omni_tool_call(params)
             if call.name == "jiuwen_queue_manage":
                 instruction = str(params.get("question") or call.task).strip()

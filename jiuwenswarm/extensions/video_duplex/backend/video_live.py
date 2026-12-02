@@ -166,7 +166,6 @@ def register_video_live_handler(
         normalize_media_attachments=normalize_media_attachments,
         # Resolve the logger at execution time so runtime/test overrides remain effective.
         log_event=lambda event: _append_video_event_log(event),
-        qwen_active=lambda: _video_live_mode() == "realtime",
     )
 
     from .realtime_context import ContextRestoreExpired, RealtimeContextRestorer

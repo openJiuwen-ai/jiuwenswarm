@@ -25,7 +25,6 @@ class AsyncContext:
     ('{"type":"error","error":{"message":"secret detail"}}', False),
 ])
 async def test_qwen_checks_session_and_closes_socket(monkeypatch, event, success):
-    monkeypatch.setenv("VIDEO_LIVE_MODE", "realtime")
     monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "qwen_omni")
     monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "wss://example.test/realtime")
     monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "test-model")

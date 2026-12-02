@@ -1031,7 +1031,7 @@ class FakeChannel:
 
 def manager_for(service, core, channel, monkeypatch):
     manager = video_search.VideoSearchManager(
-        channel, None, log_event=lambda _: None, qwen_active=lambda: True,
+        channel, None, log_event=lambda _: None,
         authorize=lambda ws, scope: ("alice", scope),
     )
     monkeypatch.setattr(manager, "_service", service, raising=False)
