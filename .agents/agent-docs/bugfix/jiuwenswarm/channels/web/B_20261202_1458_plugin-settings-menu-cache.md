@@ -11,6 +11,10 @@ files:
   - jiuwenswarm/channels/web/frontend/src/features/settings/registry/pluginSettingsCatalog.ts
   - jiuwenswarm/channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx
   - jiuwenswarm/channels/web/frontend/src/services/extensionsV2Api.ts
+  - jiuwenswarm/channels/web/frontend/tests/fixtures/webuiComponents.ts
+  - jiuwenswarm/channels/web/frontend/tests/pluginSettingsCatalogCache.test.mjs
+  - jiuwenswarm/channels/web/frontend/tests/pluginSettingsPage.test.mjs
+  - jiuwenswarm/channels/web/frontend/package.json
 designs: []
 design_note: 沿用 S_18 设置目录契约，调整宿主前端持有目录的生命周期。
 ---
