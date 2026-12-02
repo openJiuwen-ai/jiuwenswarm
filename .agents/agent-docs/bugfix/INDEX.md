@@ -450,6 +450,8 @@ generated: true
 |---|---|---|---|---|
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
 
+| [B_20261126_1844_web-storage-guard-crash](jiuwenswarm/channels/web/frontend/B_20261126_1844_web-storage-guard-crash.md) | B | 浏览器存储被禁时 App 首渲染白屏与会话未读写入崩溃修复 | linghb | 无独立 D：由 issue openJiuwen/jiuwenswarm#7090 直接驱动的前端局部修复，沿用既有 guarded-storage 防护模式，无独立设计。 |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/components/SkillPanel
