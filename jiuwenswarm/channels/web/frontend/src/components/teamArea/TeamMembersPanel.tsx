@@ -927,9 +927,9 @@ function TeamMemberContextCompressionBar({
 
   const status = runtime?.status;
   const isRunning = status === 'running';
-  const isFailed = status === 'failed' || status === 'error';
+  const isFailed = status === 'failed';
   const isBusy =
-    (status === 'skipped' || status === 'unchanged') &&
+    status === 'unchanged' &&
     (runtime?.reason?.trim().toLowerCase() ?? '') === 'busy';
   // 用户暂停/取消：SDK 发 cancelled/paused，按中性终态呈现（可关闭、不红色、无转圈）。
   const isInterrupted = status === 'cancelled' || status === 'paused';
