@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 async def failing_example() -> bytes:
+    """Call open, Path.read_text and gzip directly in async context."""
     with open("input.txt", "rb") as handle:
         data = handle.read()
     text = Path("input.txt").read_text(encoding="utf-8")

@@ -14,18 +14,21 @@ Policy
 * A blocking call directly inside ``async def`` fails.
 * Calls inside a plain ``def`` are allowed (sync code is not on the loop).
 * Calls inside ``asyncio.to_thread(...)`` / ``run_in_executor(...)`` /
-  ``executor.submit(...)`` lambdas are allowed.
+  ``executor.submit(...)`` lambdas or callable references are allowed.
 * Existing calls are grandfathered through ``config/async_blocking_baseline.json``
   (keyed by file + function + call, with a count and a reason); new occurrences
   beyond the baseline fail.
 * A local exemption must be explicit and explain why:
-  ``# sync-io-exempt reason=<why>`` (or ``# noqa: SYNC-IO reason=<why>``).
-  The exemption marker without a reason fails.
+  ``# sync-io-exempt reason=<why>``.  A marker without a reason fails.
+* Ruff and the AST pass share the same exemption and baseline handling:
+  ruff runs with ``--ignore-noqa --output-format json`` and its violations are
+  merged into the same ratchet.
 
 Usage
 -----
     python scripts/check_async_blocking.py
-    python scripts/check_async_blocking.py --no-ruff --no-baseline tests/fixtures/async_blocking/failing_sample.py
+    python scripts/check_async_blocking.py --no-ruff --no-baseline \
+        tests/fixtures/async_blocking/failing_sample.py
     python scripts/check_async_blocking.py --write-baseline
 """
 
@@ -56,11 +59,15 @@ RUFF_SELECT = "ASYNC210,ASYNC221,ASYNC230,ASYNC251"
 DEFAULT_BASELINE = REPO_ROOT / "config/async_blocking_baseline.json"
 SUBPROCESS_BLOCKING = frozenset({"run", "call", "check_call", "check_output", "Popen"})
 PATH_METHODS = frozenset({"read_text", "read_bytes", "write_text", "write_bytes"})
-NOQA_RE = re.compile(r"#\s*(?:noqa:\s*SYNC-IO|sync-io-exempt)\b(.*)$", re.IGNORECASE)
+EXEMPT_RE = re.compile(r"#\s*sync-io-exempt\b(.*)$", re.IGNORECASE | re.MULTILINE)
 
 
 @dataclass(frozen=True)
 class Violation:
+    """One blocking call found in an async function."""
+
+    # pylint: disable=too-few-public-methods
+
     file: str
     line: int
     function: str
@@ -69,29 +76,62 @@ class Violation:
 
     @property
     def key(self) -> tuple[str, str, str]:
+        """Baseline key: file + enclosing function + call name."""
         return (self.file, self.function, self.call)
 
 
+@dataclass
+class GateResult:
+    """Outcome of applying exemptions and the baseline."""
+
+    # pylint: disable=too-few-public-methods
+
+    new: list[Violation]
+    exemptions: list[tuple[str, int, str, str]]
+    missing: list[tuple[str, int, str]]
+    remaining: dict[tuple[str, str, str], int]
+    baseline_counts: dict[tuple[str, str, str], int]
+    baseline_reasons: dict[tuple[str, str, str], str]
+
+    @property
+    def baseline_allowed(self) -> int:
+        """Number of baseline slots consumed by this run."""
+        return sum(self.baseline_counts.values()) - sum(self.remaining.values())
+
+
 def _rel(path: Path) -> str:
+    """Return a repo-relative POSIX path when possible."""
     try:
         return path.resolve().relative_to(REPO_ROOT).as_posix()
     except ValueError:
         return path.as_posix()
 
 
-def _iter_py_files(paths: list[str]):
+def _iter_py_files(paths: list[str]) -> list[Path]:
+    """Expand files and directories into a sorted list of Python files."""
+    files: list[Path] = []
     for raw in paths:
-        path = (REPO_ROOT / raw) if not Path(raw).is_absolute() else Path(raw)
+        path = Path(raw) if Path(raw).is_absolute() else REPO_ROOT / raw
         if path.is_file() and path.suffix == ".py":
-            yield path
+            files.append(path)
         elif path.is_dir():
-            for item in sorted(path.rglob("*.py")):
-                if "__pycache__" in item.parts:
-                    continue
-                yield item
+            files.extend(
+                item
+                for item in sorted(path.rglob("*.py"))
+                if "__pycache__" not in item.parts
+            )
+    return files
+
+
+def _is_under(raw: str, roots: tuple[str, ...]) -> bool:
+    """True when a file/dir path is inside one of the hot-path roots."""
+    path = Path(raw) if Path(raw).is_absolute() else REPO_ROOT / raw
+    rel = _rel(path)
+    return any(rel == root or rel.startswith(root + "/") for root in roots)
 
 
 def _import_aliases(tree: ast.AST) -> dict[str, str]:
+    """Map local import names to their fully qualified targets."""
     aliases: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -112,6 +152,7 @@ def _import_aliases(tree: ast.AST) -> dict[str, str]:
 
 
 def _dotted_name(node: ast.AST) -> str | None:
+    """Return a dotted name when the expression is a name/attribute chain."""
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
@@ -123,66 +164,76 @@ def _dotted_name(node: ast.AST) -> str | None:
 
 
 def _resolve_dotted(dotted: str, aliases: dict[str, str]) -> str:
+    """Resolve the first segment of a dotted name through the import aliases."""
     parts = dotted.split(".")
     parts[0] = aliases.get(parts[0], parts[0])
     return ".".join(parts)
 
 
 def _call_target(func: ast.AST, aliases: dict[str, str]) -> str | None:
+    """Resolve the called name; keep a synthetic base for arbitrary receivers."""
     if isinstance(func, ast.Name):
         return aliases.get(func.id, func.id)
     if isinstance(func, ast.Attribute):
         base = _dotted_name(func.value)
         if base is not None:
             return f"{_resolve_dotted(base, aliases)}.{func.attr}"
-        return func.attr
+        # A chained receiver such as asyncio.get_running_loop().run_in_executor
+        # has no dotted name. Keep a prefix so suffix-based offload detection
+        # still recognizes run_in_executor/submit.
+        return f"<expr>.{func.attr}"
     return None
 
 
 def _classify(target: str | None) -> str | None:
+    """Map a resolved call target to the gate's display name."""
     if not target:
         return None
     if target in {"open", "builtins.open", "io.open"}:
         return "open"
-    if target.startswith("gzip."):
-        return target
-    if target.startswith("requests."):
+    if target.startswith(("gzip.", "requests.")):
         return target
     if target == "time.sleep":
         return target
-    if target.startswith("subprocess.") and target.rsplit(".", 1)[-1] in SUBPROCESS_BLOCKING:
+    if (
+        target.startswith("subprocess.")
+        and target.rsplit(".", 1)[-1] in SUBPROCESS_BLOCKING
+    ):
         return target
     attr = target.rsplit(".", 1)[-1]
-    if attr in PATH_METHODS:
-        # 方法名命中即判失败：Path("x")、(dir / name)、变量、pathlib.Path
-        # 都走同一个规则，不依赖静态类型推断。
-        return f"Path.{attr}"
-    return None
+    return f"Path.{attr}" if attr in PATH_METHODS else None
 
 
 def _is_offload(target: str | None) -> bool:
+    """True for thread-pool helpers that move the callable off the loop."""
     if not target:
         return False
-    return target == "asyncio.to_thread" or target.endswith((".run_in_executor", ".submit"))
+    return target == "asyncio.to_thread" or target.endswith(
+        (".run_in_executor", ".submit")
+    )
 
 
-def _noqa_reason(line: str) -> str | None | bool:
-    """Return None when absent, "" when present without a reason, else the reason."""
-    match = NOQA_RE.search(line)
+def _exemption_reason(line: str) -> tuple[bool, str]:
+    """Return (has marker, reason). A marker without a reason is an error."""
+    match = EXEMPT_RE.search(line)
     if not match:
-        return None
+        return False, ""
     rest = match.group(1).strip()
     if rest.startswith(":"):
         rest = rest[1:].strip()
     if rest.lower().startswith("reason="):
         rest = rest[len("reason=") :].strip()
-    if rest.startswith("-"):
-        rest = rest[1:].strip()
-    return rest
+    return True, rest
 
 
 class _Checker(ast.NodeVisitor):
+    """Collect blocking calls that are directly reachable from async def."""
+
+    # ast.NodeVisitor dispatches to visit_<NodeType>; those names are required.
+    # pylint: disable=invalid-name
+
     def __init__(self, file: str, source: str, aliases: dict[str, str]) -> None:
+        """Store per-file source and import aliases."""
         self.file = file
         self.lines = source.splitlines()
         self.aliases = aliases
@@ -190,14 +241,14 @@ class _Checker(ast.NodeVisitor):
         self.offload_depth = 0
         self.func_stack: list[str] = []
         self.violations: list[Violation] = []
-        self.exemptions: list[tuple[int, str, str]] = []
-        self.missing_reason: list[tuple[int, str, str]] = []
 
     @property
     def function(self) -> str:
+        """Name of the innermost function being visited."""
         return self.func_stack[-1] if self.func_stack else "<module>"
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        """Track async scopes; blocking calls directly inside are gated."""
         self.func_stack.append(node.name)
         self.async_depth += 1
         self.generic_visit(node)
@@ -205,7 +256,7 @@ class _Checker(ast.NodeVisitor):
         self.func_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        # A plain def is not on the event loop; calls inside it are allowed.
+        """A plain def is not on the event loop; calls inside it are allowed."""
         self.func_stack.append(node.name)
         saved = self.async_depth
         self.async_depth = 0
@@ -214,110 +265,64 @@ class _Checker(ast.NodeVisitor):
         self.func_stack.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
+        """Record a blocking call in async context unless it is offloaded."""
         target = _call_target(node.func, self.aliases)
         if _is_offload(target):
-            func_index = 1 if target and target.endswith(".run_in_executor") else 0
-            for index, arg in enumerate(node.args):
-                if index == func_index and isinstance(arg, (ast.Lambda, ast.Name, ast.Attribute)):
-                    # Only a callable reference is offloaded. If the argument is
-                    # itself a Call (e.g. to_thread(Path(p).read_text())), it runs
-                    # on the loop before to_thread sees it and must still fail.
-                    self.offload_depth += 1
-                    self.visit(arg)
-                    self.offload_depth -= 1
-                else:
-                    self.visit(arg)
-            for keyword in node.keywords:
-                self.visit(keyword.value)
+            self._visit_offload_args(node, target)
             return
-
         if self.async_depth and not self.offload_depth:
             call = _classify(target)
             if call:
-                line = self.lines[node.lineno - 1] if node.lineno <= len(self.lines) else ""
-                reason = _noqa_reason(line)
-                if reason is None:
-                    self.violations.append(
-                        Violation(self.file, node.lineno, self.function, call, line.strip())
-                    )
-                elif reason == "":
-                    self.missing_reason.append((node.lineno, call))
-                else:
-                    self.exemptions.append((node.lineno, call, reason))
-
+                end_line = getattr(node, "end_lineno", None) or node.lineno
+                snippet = "\n".join(self.lines[node.lineno - 1 : end_line]).strip()
+                self.violations.append(
+                    Violation(self.file, node.lineno, self.function, call, snippet)
+                )
         self.generic_visit(node)
 
-
-def _load_baseline(path: Path) -> tuple[dict[tuple[str, str, str], int], dict[tuple[str, str, str], str]]:
-    counts: dict[tuple[str, str, str], int] = defaultdict(int)
-    reasons: dict[tuple[str, str, str], str] = {}
-    if not path.exists():
-        return counts, reasons
-    data = json.loads(path.read_text(encoding="utf-8"))
-    for entry in data.get("entries", []):
-        key = (entry["file"], entry.get("function", "<module>"), entry["call"])
-        counts[key] += int(entry.get("count", 1))
-        reasons[key] = entry.get("reason", "")
-    return counts, reasons
-
-
-def _write_baseline(violations: list[Violation], path: Path) -> None:
-    grouped: dict[tuple[str, str, str], int] = defaultdict(int)
-    for item in violations:
-        grouped[item.key] += 1
-    entries = []
-    for (file, function, call), count in sorted(grouped.items()):
-        if file.startswith(("jiuwenswarm/agents/harness", "jiuwenswarm/gateway")):
-            reason = "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
-        else:
-            reason = "存量：本次只加门禁，不修改现有热路径代码；后续按文件清理"
-        entries.append(
-            {"file": file, "function": function, "call": call, "count": count, "reason": reason}
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"baseline written: {_rel(path)} ({len(entries)} entries)")
+    def _visit_offload_args(self, node: ast.Call, target: str | None) -> None:
+        """Visit the callable argument of an offload helper; leave the rest normal."""
+        func_index = 1 if target and target.endswith(".run_in_executor") else 0
+        for index, arg in enumerate(node.args):
+            if index == func_index and isinstance(
+                arg, (ast.Lambda, ast.Name, ast.Attribute)
+            ):
+                self.offload_depth += 1
+                self.visit(arg)
+                self.offload_depth -= 1
+            else:
+                self.visit(arg)
+        for keyword in node.keywords:
+            self.visit(keyword.value)
 
 
-def _run_ruff(paths: list[str]) -> int:
-    cmd = [
-        sys.executable,
-        "-m",
-        "ruff",
-        "check",
-        "--select",
-        RUFF_SELECT,
-        *paths,
-    ]
-    print("ruff:", " ".join(cmd[2:]))
-    result = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
-    return result.returncode
+def _function_ranges(tree: ast.AST) -> list[tuple[int, int, str]]:
+    """Return (start, end, name) for every function definition."""
+    ranges: list[tuple[int, int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
+            end = getattr(node, "end_lineno", None) or node.lineno
+            ranges.append((node.lineno, end, node.name))
+    return ranges
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("paths", nargs="*", help="files/dirs to scan (default: hot path + baseline paths)")
-    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
-    parser.add_argument("--no-baseline", action="store_true", help="report every violation")
-    parser.add_argument("--write-baseline", action="store_true", help="write current violations as baseline")
-    parser.add_argument("--no-ruff", action="store_true", help="skip the ruff pass")
-    parser.add_argument("--show-baseline", action="store_true", help="print grandfathered calls")
-    args = parser.parse_args()
-    paths = list(args.paths) if args.paths else list(BASELINE_PATHS)
+def _function_at(ranges: list[tuple[int, int, str]], line: int) -> str:
+    """Return the innermost function containing a line."""
+    hits = [(end - start, name) for start, end, name in ranges if start <= line <= end]
+    return min(hits)[1] if hits else "<module>"
 
-    if not args.no_ruff and not args.write_baseline:
-        ruff_code = _run_ruff(list(HOT_PATHS))
-        if ruff_code != 0:
-            return ruff_code
 
-    baseline_counts, baseline_reasons = ({}, {}) if args.no_baseline else _load_baseline(args.baseline)
-    remaining = dict(baseline_counts)
+def _scan_ast(
+    paths: list[str],
+) -> tuple[
+    list[Violation],
+    dict[str, list[tuple[int, int, str]]],
+    dict[str, list[str]],
+]:
+    """Run the AST pass; return violations, function ranges and source lines."""
     violations: list[Violation] = []
-    exemptions: list[tuple[str, int, str, str]] = []
-    missing: list[tuple[str, int, str, str]] = []
+    function_map: dict[str, list[tuple[int, int, str]]] = {}
+    file_lines: dict[str, list[str]] = {}
     for file_path in _iter_py_files(paths):
         try:
             source = file_path.read_text(encoding="utf-8")
@@ -325,51 +330,259 @@ def main() -> int:
         except (OSError, SyntaxError) as exc:
             print(f"SKIP {_rel(file_path)}: {exc}")
             continue
-        checker = _Checker(_rel(file_path), source, _import_aliases(tree))
+        file = _rel(file_path)
+        checker = _Checker(file, source, _import_aliases(tree))
         checker.visit(tree)
-        for item in checker.violations:
-            key = item.key
-            if remaining.get(key, 0) > 0:
-                remaining[key] -= 1
-                continue
-            violations.append(item)
-        exemptions.extend((checker.file, line, call, reason) for line, call, reason in checker.exemptions)
-        missing.extend((checker.file, line, call, "") for line, call in checker.missing_reason)
+        violations.extend(checker.violations)
+        function_map[file] = _function_ranges(tree)
+        file_lines[file] = source.splitlines()
+    return violations, function_map, file_lines
 
-    if args.write_baseline:
-        # Re-scan without the baseline so the file records every current call.
-        all_violations: list[Violation] = []
-        for file_path in _iter_py_files(paths):
-            try:
-                source = file_path.read_text(encoding="utf-8")
-                tree = ast.parse(source, filename=str(file_path))
-            except (OSError, SyntaxError):
-                continue
-            checker = _Checker(_rel(file_path), source, _import_aliases(tree))
-            checker.visit(tree)
-            all_violations.extend(checker.violations)
-        _write_baseline(all_violations, args.baseline)
-        return 0
 
-    for file, line, call, reason in missing:
-        print(f"MISSING-REASON {file}:{line} {call}  # sync-io-exempt needs reason=...")
+def _ruff_violations(
+    paths: list[str],
+    function_map: dict[str, list[tuple[int, int, str]]],
+    file_lines: dict[str, list[str]],
+) -> list[Violation]:
+    """Run ruff with JSON output and turn its violations into Violation objects."""
+    if not paths:
+        return []
+    cmd = [
+        sys.executable,
+        "-m",
+        "ruff",
+        "check",
+        "--ignore-noqa",
+        "--output-format",
+        "json",
+        "--select",
+        RUFF_SELECT,
+        *paths,
+    ]
+    print("ruff:", " ".join(cmd[2:]))
+    result = subprocess.run(
+        cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False
+    )
+    if result.returncode not in (0, 1) or (
+        not result.stdout.strip() and result.returncode
+    ):
+        print(result.stderr.strip() or "ruff failed")
+        raise SystemExit(2)
+    try:
+        parsed = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        print(f"ruff JSON parse failed: {exc}")
+        raise SystemExit(2) from exc
+    violations: list[Violation] = []
+    for item in parsed if isinstance(parsed, list) else []:
+        violation = _ruff_item_to_violation(item, function_map, file_lines)
+        if violation is not None:
+            violations.append(violation)
+    return violations
+
+
+def _ruff_item_to_violation(
+    item: object,
+    function_map: dict[str, list[tuple[int, int, str]]],
+    file_lines: dict[str, list[str]],
+) -> Violation | None:
+    """Convert one ruff JSON item, keeping the whole call span for exemptions."""
+    if not isinstance(item, dict):
+        return None
+    filename = item.get("filename")
+    code = item.get("code")
+    location = item.get("location")
+    row = location.get("row") if isinstance(location, dict) else None
+    if (
+        not isinstance(filename, str)
+        or not isinstance(code, str)
+        or not isinstance(row, int)
+    ):
+        return None
+    end_location = item.get("end_location")
+    end_row = end_location.get("row") if isinstance(end_location, dict) else row
+    if not isinstance(end_row, int) or end_row < row:
+        end_row = row
+    file = _rel(Path(filename))
+    lines = file_lines.get(file, [])
+    snippet = (
+        "\n".join(lines[row - 1 : end_row]).strip() if 0 < row <= len(lines) else ""
+    )
+    return Violation(
+        file,
+        row,
+        _function_at(function_map.get(file, []), row),
+        f"ruff:{code}",
+        snippet,
+    )
+
+
+def _load_baseline(
+    path: Path,
+) -> tuple[dict[tuple[str, str, str], int], dict[tuple[str, str, str], str]]:
+    """Load baseline counts and reasons."""
+    counts: dict[tuple[str, str, str], int] = defaultdict(int)
+    reasons: dict[tuple[str, str, str], str] = {}
+    if not path.exists():
+        return counts, reasons
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for entry in data.get("entries", []):
+        key = (
+            str(entry["file"]),
+            str(entry.get("function", "<module>")),
+            str(entry["call"]),
+        )
+        counts[key] += int(entry.get("count", 1))
+        reasons[key] = str(entry.get("reason", ""))
+    return counts, reasons
+
+
+def _write_baseline(violations: list[Violation], path: Path) -> None:
+    """Write current non-exempt violations as the ratchet baseline."""
+    grouped: dict[tuple[str, str, str], int] = defaultdict(int)
     for item in violations:
+        grouped[item.key] += 1
+    entries: list[dict[str, object]] = []
+    for (file, function, call), count in sorted(grouped.items()):
+        if file.startswith(("jiuwenswarm/agents/harness", "jiuwenswarm/gateway")):
+            reason = "存量：本次只加门禁，不修改 harness/gateway；后续按文件清理"
+        else:
+            reason = "存量：本次只加门禁，不修改现有热路径代码；后续按文件清理"
+        entries.append(
+            {
+                "file": file,
+                "function": function,
+                "call": call,
+                "count": count,
+                "reason": reason,
+            }
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    print(f"baseline written: {_rel(path)} ({len(entries)} entries)")
+
+
+def _apply_policy(
+    violations: list[Violation],
+    counts: dict[tuple[str, str, str], int],
+    reasons: dict[tuple[str, str, str], str],
+) -> GateResult:
+    """Apply exemptions and the baseline ratchet."""
+    remaining = dict(counts)
+    result = GateResult([], [], [], remaining, counts, reasons)
+    for item in violations:
+        has_marker, reason = _exemption_reason(item.snippet)
+        if has_marker:
+            if reason:
+                result.exemptions.append((item.file, item.line, item.call, reason))
+            else:
+                result.missing.append((item.file, item.line, item.call))
+            continue
+        if result.remaining.get(item.key, 0) > 0:
+            result.remaining[item.key] -= 1
+            continue
+        result.new.append(item)
+    return result
+
+
+def _report(result: GateResult, show_baseline: bool) -> int:
+    """Print the gate result and return the process exit code."""
+    for file, line, call in result.missing:
+        print(f"MISSING-REASON {file}:{line} {call}  # sync-io-exempt needs reason=...")
+    for item in result.new:
         print(f"NEW {item.file}:{item.line} {item.function} {item.call}")
         if item.snippet:
             print(f"    {item.snippet}")
-    if args.show_baseline:
-        for (file, function, call), count in sorted(baseline_counts.items()):
-            print(f"BASELINE {file} {function} {call} x{count}: {baseline_reasons.get((file, function, call), '')}")
-    stale = {key: value for key, value in remaining.items() if value > 0}
-    for (file, function, call), count in sorted(stale.items()):
-        print(f"STALE-BASELINE {file} {function} {call} x{count} (no longer found; remove from baseline)")
-    if exemptions:
-        print(f"exemptions with reason: {len(exemptions)}")
+    if show_baseline:
+        for key, count in sorted(result.baseline_counts.items()):
+            file, function, call = key
+            print(
+                f"BASELINE {file} {function} {call} x{count}: "
+                f"{result.baseline_reasons.get(key, '')}"
+            )
+    for (file, function, call), count in sorted(result.remaining.items()):
+        if count > 0:
+            print(
+                f"STALE-BASELINE {file} {function} {call} x{count} "
+                "(no longer found; remove from baseline)"
+            )
+    if result.exemptions:
+        print(f"exemptions with reason: {len(result.exemptions)}")
     print(
-        f"summary: new={len(violations)} missing_reason={len(missing)} "
-        f"baseline_allowed={sum(baseline_counts.values()) - sum(remaining.values())}"
+        "summary: "
+        f"new={len(result.new)} missing_reason={len(result.missing)} "
+        f"baseline_allowed={result.baseline_allowed}"
     )
-    return 1 if violations or missing else 0
+    return 1 if result.new or result.missing else 0
+
+
+def _collect_violations(paths: list[str], no_ruff: bool) -> list[Violation]:
+    """Run the AST pass and (unless disabled) ruff, then merge by file+line."""
+    ast_violations, function_map, file_lines = _scan_ast(paths)
+    ruff_paths = [path for path in paths if _is_under(path, HOT_PATHS)]
+    ruff_violations = (
+        [] if no_ruff else _ruff_violations(ruff_paths, function_map, file_lines)
+    )
+    ast_keys = {(item.file, item.line) for item in ast_violations}
+    return ast_violations + [
+        item for item in ruff_violations if (item.file, item.line) not in ast_keys
+    ]
+
+
+def main() -> int:
+    """CLI entry point."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="files/dirs to scan (default: hot path + baseline paths)",
+    )
+    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument(
+        "--no-baseline", action="store_true", help="report every violation"
+    )
+    parser.add_argument(
+        "--write-baseline",
+        action="store_true",
+        help="write current violations as baseline",
+    )
+    parser.add_argument("--no-ruff", action="store_true", help="skip the ruff pass")
+    parser.add_argument(
+        "--show-baseline",
+        action="store_true",
+        help="print grandfathered calls",
+    )
+    args = parser.parse_args()
+    paths = list(args.paths) if args.paths else list(BASELINE_PATHS)
+
+    violations = _collect_violations(paths, args.no_ruff)
+
+    if args.write_baseline:
+        local_exemptions = {
+            (item.file, item.line)
+            for item in violations
+            if _exemption_reason(item.snippet)[0]
+        }
+        _write_baseline(
+            [
+                item
+                for item in violations
+                if (item.file, item.line) not in local_exemptions
+            ],
+            args.baseline,
+        )
+        return 0
+
+    if args.no_baseline:
+        counts: dict[tuple[str, str, str], int] = {}
+        reasons: dict[tuple[str, str, str], str] = {}
+    else:
+        counts, reasons = _load_baseline(args.baseline)
+    return _report(_apply_policy(violations, counts, reasons), args.show_baseline)
 
 
 if __name__ == "__main__":

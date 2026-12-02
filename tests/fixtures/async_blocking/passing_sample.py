@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 def _read_and_compress() -> bytes:
+    """Read and compress in a plain function, safe for to_thread."""
     text = Path("input.txt").read_text(encoding="utf-8")
     with open("input.txt", "rb") as handle:
         data = handle.read()
@@ -16,6 +17,7 @@ def _read_and_compress() -> bytes:
 
 
 async def passing_example() -> bytes:
+    """Offload the blocking work through to_thread."""
     first = await asyncio.to_thread(_read_and_compress)
     second = await asyncio.to_thread(
         lambda: Path("input.txt").read_text(encoding="utf-8")

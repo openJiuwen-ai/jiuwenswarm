@@ -15,6 +15,7 @@ FIXTURES = REPO_ROOT / "tests/fixtures/async_blocking"
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run the checker with ruff disabled and return the completed process."""
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--no-ruff", *args],
         cwd=REPO_ROOT,
@@ -25,6 +26,7 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_direct_blocking_calls_fail() -> None:
+    """Async direct open/Path/gzip calls are reported as new violations."""
     result = _run("--no-baseline", str(FIXTURES / "failing_sample.py"))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "NEW " in result.stdout
@@ -33,19 +35,29 @@ def test_direct_blocking_calls_fail() -> None:
 
 
 def test_to_thread_calls_pass() -> None:
+    """Calls inside a sync function or a to_thread lambda are allowed."""
     result = _run("--no-baseline", str(FIXTURES / "passing_sample.py"))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "NEW " not in result.stdout
 
 
 def test_path_method_on_variable_fails() -> None:
+    """Path methods on a variable are matched by method name."""
     result = _run("--no-baseline", str(FIXTURES / "variable_path_sample.py"))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Path.read_text" in result.stdout
     assert "variable_path" in result.stdout
 
 
+def test_chain_run_in_executor_passes() -> None:
+    """A chained run_in_executor receiver keeps the offload allowance."""
+    result = _run("--no-baseline", str(FIXTURES / "chain_offload_sample.py"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "NEW " not in result.stdout
+
+
 def test_baseline_allows_existing_and_blocks_new(tmp_path: Path) -> None:
+    """The baseline allows its recorded count and blocks an extra call."""
     baseline = tmp_path / "baseline.json"
     baseline.write_text(
         json.dumps(
@@ -71,13 +83,18 @@ def test_baseline_allows_existing_and_blocks_new(tmp_path: Path) -> None:
         str(FIXTURES / "baseline_sample.py"),
     )
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "BASELINE tests/fixtures/async_blocking/baseline_sample.py existing_call open x1" in result.stdout
+    baseline_line = (
+        "BASELINE tests/fixtures/async_blocking/baseline_sample.py "
+        "existing_call open x1"
+    )
+    assert baseline_line in result.stdout
     new_lines = [line for line in result.stdout.splitlines() if line.startswith("NEW ")]
     assert any("new_call" in line for line in new_lines), result.stdout
     assert all("existing_call" not in line for line in new_lines), result.stdout
 
 
 def test_exemption_requires_reason() -> None:
+    """A sync-io-exempt marker without reason= is an error."""
     result = _run("--no-baseline", str(FIXTURES / "noqa_sample.py"))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "MISSING-REASON" in result.stdout
