@@ -6,9 +6,11 @@ from unittest.mock import AsyncMock
 import pytest
 from openjiuwen.core.foundation.llm import ToolCall
 from openjiuwen.core.single_agent.ability_manager import AbilityManager
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
+from openjiuwen.core.single_agent.agent_callback_manager import AgentCallbackManager
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentCallbackEvent, ToolCallInputs
 from openjiuwen.harness.tools.base_tool import ToolOutput
 
+from jiuwenswarm import openjiuwen_skip_tool_patch
 from jiuwenswarm.agents.harness.common import skip_tool_compat
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.server.runtime.skill_turbo import execution_contract as contract
@@ -16,11 +18,19 @@ from jiuwenswarm.server.runtime.skill_turbo.context_binding import reset_skill_t
 
 
 @pytest.mark.parametrize('allowed', [False, True])
-async def test_skill_complete_veto_preserves_sibling_and_controls_real_dispatch(monkeypatch, allowed):
+@pytest.mark.parametrize('runtime_patch', [False, True], ids=['current-executor', 'patched-executor'])
+async def test_skill_complete_veto_preserves_sibling_and_controls_real_dispatch(monkeypatch, allowed, runtime_patch):
+    if runtime_patch:
+        monkeypatch.setattr(AbilityManager, '_railed_execute_single_tool_call',
+            AbilityManager._railed_execute_single_tool_call)
+        monkeypatch.setattr(openjiuwen_skip_tool_patch, '_SKIP_TOOL_TOOL_MESSAGE_PATCHED',
+            openjiuwen_skip_tool_patch._SKIP_TOOL_TOOL_MESSAGE_PATCHED)
+        openjiuwen_skip_tool_patch.apply_skip_tool_tool_message_patch()
+
     progress = {'task_complete': False, 'remaining_work': [{'id': 'delivery', 'mode': 'standard'}]}
     monkeypatch.setattr(contract, 'check_completion', AsyncMock(return_value=None if allowed else progress))
     session = SimpleNamespace(get_session_id=lambda: 'veto-session', write_stream=AsyncMock())
-    host = SimpleNamespace()
+    host = SimpleNamespace(agent_callback_manager=AgentCallbackManager(agent_id='veto-test'))
     call = ToolCall(id='finish', type='function', name='skill_complete', arguments='{}')
     ctx = AgentCallbackContext(agent=host, session=session,
         inputs=ToolCallInputs(tool_name='skill_complete', tool_args={'skill_name': 'demo-craft'}, tool_call=call))
@@ -42,8 +52,9 @@ async def test_skill_complete_veto_preserves_sibling_and_controls_real_dispatch(
         order = [sibling, ctx] if skip_tool_compat.has_marker_support() else [ctx, sibling]
         results = {}
         for current in order:
-            results[current.inputs.tool_call.id] = await AbilityManager._railed_execute_single_tool_call.__wrapped__(
-                manager, current, current.inputs.tool_call, session)
+            results[current.inputs.tool_call.id] = await manager._railed_execute_single_tool_call(
+                current, current.inputs.tool_call, session)
+            assert current.event is AgentCallbackEvent.AFTER_TOOL_CALL
 
         executed = [entry.kwargs['tool_call'].name for entry in dispatch.await_args_list]
         assert executed.count('probe') == 1
