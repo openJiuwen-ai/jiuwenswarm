@@ -453,6 +453,33 @@ def _resolve_session_language(session_id: str | None, turn_language: str) -> str
     return turn_language
 
 
+def _explicit_turn_language(request: Any) -> str | None:
+    """Return an explicit ``preferred_response_language`` override, if any.
+
+    ``"match"`` means "follow content", so it is not an override. Invalid
+    values also return ``None`` and fall back to detection/preference.
+    """
+    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+
+    params = getattr(request, "params", None)
+    params = params if isinstance(params, dict) else {}
+    return try_normalize_preferred_language(
+        params.get("preferred_response_language")
+    )
+
+
+def _resolve_turn_session_language(
+    request: Any, turn_language: str
+) -> str:
+    """Session language for this request: explicit override wins over stored."""
+    explicit = _explicit_turn_language(request)
+    if explicit is not None:
+        return explicit
+    return _resolve_session_language(
+        getattr(request, "session_id", None), turn_language
+    )
+
+
 def _permission_card_ids_from_answers(answers: list[dict]) -> list[str]:
     """Normalize the single opaque permission-card locator."""
 
@@ -2205,8 +2232,12 @@ class JiuWenSwarm:
         system_language = configured_preferred_language()
         turn_language = resolve_turn_language(request, system_language)
         # 会话级语言：团队建队按它固化文案；单 agent 也用它保持同会话一致。
-        conversation_language = session_turn_language() or _resolve_session_language(
-            request.session_id, turn_language
+        # 显式 preferred_response_language 优先于已固化值，作为恢复通道。
+        explicit_language = _explicit_turn_language(request)
+        conversation_language = (
+            explicit_language
+            or session_turn_language()
+            or _resolve_session_language(request.session_id, turn_language)
         )
         from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
         from jiuwenswarm.server.runtime.agent_adapter.request_context import RequestContext
@@ -3101,8 +3132,8 @@ class JiuWenSwarm:
             async with bind_preferred_language(request) as preferred_lang:
                 # 会话语言跟随请求 query（界面语言只控制 Web 界面本身）。
                 turn_language = resolve_turn_language(request, preferred_lang)
-                session_language = _resolve_session_language(
-                    request.session_id, turn_language
+                session_language = _resolve_turn_session_language(
+                    request, turn_language
                 )
                 with bind_preferred_language_memo(
                     user_id=current_preferred_language_user_id(),
@@ -3126,8 +3157,8 @@ class JiuWenSwarm:
         with bind_request_subject(request.metadata):
             async with bind_preferred_language(request) as preferred_lang:
                 turn_language = resolve_turn_language(request, preferred_lang)
-                session_language = _resolve_session_language(
-                    request.session_id, turn_language
+                session_language = _resolve_turn_session_language(
+                    request, turn_language
                 )
                 with bind_preferred_language_memo(
                     user_id=current_preferred_language_user_id(),
@@ -3694,8 +3725,8 @@ class JiuWenSwarm:
             preferred_user_id = current_preferred_language_user_id()
             # 会话语言跟随请求 query（界面语言只控制 Web 界面本身）。
             turn_language = resolve_turn_language(request, preferred_lang)
-            session_language = _resolve_session_language(
-                request.session_id, turn_language
+            session_language = _resolve_turn_session_language(
+                request, turn_language
             )
 
         stream = self._process_message_stream(request)

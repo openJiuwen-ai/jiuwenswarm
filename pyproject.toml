@@ -139,6 +139,10 @@ harmony = [
 ]
 a2a = ["a2a-sdk[http-server]==1.0.0"]
 ssh = ["asyncssh>=2.14.0,<2.24"]
+# Optional accurate language detection. lingua 2.1.1 ships CPython 3.11-3.13
+# wheels; Python 3.14 keeps the zero-dependency heuristic fallback.
+# Install with: uv sync --extra language-detection
+language-detection = ['lingua-language-detector==2.1.1; python_version < "3.14"']
 desktop = ["pywebview>=5.4,<7"]
 dev = ["pyinstaller>=6.0.0", "pywebview>=5.4,<7", "packaging>=23.0"]
 tui = ["workswarm-tui==0.2.9.beta5"]  # build-config: tui-dependency

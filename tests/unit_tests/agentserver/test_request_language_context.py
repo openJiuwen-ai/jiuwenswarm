@@ -125,3 +125,27 @@ async def test_cron_envelope_keeps_configured_preference(facade, monkeypatch):
     rendered = turn.render()
     envelope = json.loads(rendered[rendered.index('{"'):])
     assert envelope["preferred_response_language"] == "zh"
+
+
+@pytest.mark.parametrize(
+    "explicit,expected",
+    [("en", "en"), ("zh", "zh"), ("match", "zh"), (None, "zh"), ("bogus", "zh")],
+)
+def test_explicit_response_language_overrides_stored_session_language(
+    monkeypatch, explicit, expected
+):
+    """显式 preferred_response_language 可纠正已固化的会话语言；match/非法值不覆盖。"""
+    params = {"query": "hello"}
+    if explicit is not None:
+        params["preferred_response_language"] = explicit
+    request = AgentRequest(
+        request_id="lang-explicit",
+        session_id="lang-explicit",
+        channel_id="web",
+        req_method=ReqMethod.CHAT_SEND,
+        params=params,
+    )
+    monkeypatch.setattr(
+        interface, "_resolve_session_language", lambda _sid, _turn: "zh"
+    )
+    assert interface._resolve_turn_session_language(request, "zh") == expected

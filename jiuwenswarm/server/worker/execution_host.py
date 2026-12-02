@@ -686,6 +686,21 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             "mcp", _warmup_mcp_connections, imports=("jiuwenswarm.common.mcp_config",)
         )
         self._mcp_prewarm_task = preparation.start("mcp")
+
+        async def _warmup_query_language_detector() -> None:
+            try:
+                from jiuwenswarm.common.i18n import warmup_query_language_detector
+
+                # lingua model loading takes seconds; keep it off the event loop.
+                await asyncio.to_thread(warmup_query_language_detector)
+            except Exception as exc:  # noqa: BLE001 - best effort only
+                logger.debug(
+                    "[AgentWebSocketServer] query language warmup skipped: %s", exc
+                )
+
+        self.spawn_background(
+            _warmup_query_language_detector(), name="query-language-warmup"
+        )
         preparation.register(
             "personal_context", self._start_personal_context_best_effort
         )

@@ -110,6 +110,13 @@ class ChatSendParams(TypedDict, total=False):
     优先于检测值）。
     """
 
+    preferred_response_language: NotRequired[Literal["zh", "en", "match"]]
+    """显式指定本轮/本会话回复语言。
+
+    ``zh`` / ``en`` 覆盖 query 检测值，并可纠正已固化的会话语言；
+    ``match`` 表示跟随本轮 content 语言（等同未指定）。
+    """
+
     attachments: NotRequired[list[dict]]
     """附件列表（@file 等）。结构待统一定义。"""
 

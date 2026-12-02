@@ -29,6 +29,17 @@ _PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 
 
 @pytest.fixture(autouse=True)
+def _force_heuristic_detector(monkeypatch):
+    """Pin detection tests to the zero-dependency provider."""
+    from jiuwenswarm.common.i18n import language_detection
+
+    monkeypatch.setenv("JIUWENSWARM_QUERY_LANGUAGE_DETECTOR", "heuristic")
+    language_detection.reset_query_language_detector_for_tests()
+    yield
+    language_detection.reset_query_language_detector_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _reset_catalog_cache():
     translate_mod.reset_catalog_cache_for_tests()
     yield

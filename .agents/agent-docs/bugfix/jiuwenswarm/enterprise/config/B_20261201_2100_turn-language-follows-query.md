@@ -186,3 +186,7 @@ CI 剩余 1 个失败 `test_builtin_catalog.py::test_catalog_description_carries
   依赖会话级语言兜底而非检测（检视 N-11437-01：刻意取舍，扩语种属功能决策）。
 - 并发首写竞态（检视 N-11437-05）：同一会话两个并发首轮语言不同时，固化结果取决于
   记录接纳的写序；二轮修复后已不再丢字段，加锁 / read-modify-write 留后续统一处理。
+- Issue 7625 后续（见 `../../common/i18n/B_20261202_1056_detect-query-language-provider.md`）：
+  检测器已加代码/URL/报错栈清洗、en 守卫与假名处理；显式
+  `preferred_response_language` 可覆盖单 Agent 已固化语言；可选 `lingua` 后端。
+  团队 persona/rails 仍为建队固定，彻底切换需新开会话；英文引用大段中文仍为已知遗留。

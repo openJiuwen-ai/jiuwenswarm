@@ -15,6 +15,10 @@ from typing import Any, Mapping
 
 import yaml
 
+from jiuwenswarm.common.i18n.language_detection import (
+    detect_query_language as _detect_query_language,
+)
+
 logger = logging.getLogger(__name__)
 
 _ZH_ALIASES = frozenset({"zh", "cn", "zh_cn", "zh-cn"})
@@ -153,29 +157,9 @@ def reset_catalog_cache_for_tests() -> None:
 def detect_query_language(text: object) -> str | None:
     """Detect the dominant language of a user turn: ``zh`` / ``en`` / None.
 
-    CJK-character share over ASCII letters decides: at least 25% CJK is
-    Chinese; otherwise text containing ASCII letters is English. Coverage is
-    deliberately narrow — basic CJK block (U+4E00–U+9FFF) plus ASCII letters
-    only. Kana / Hangul / Cyrillic / accented Latin are not counted, so inputs
-    made only of those return ``None`` (fall back to the preference chain)
-    instead of being mislabelled. Pure symbols / digits / empty also return
-    ``None``.
+    Delegates to :mod:`jiuwenswarm.common.i18n.language_detection`, which cleans
+    code / URLs / error stacks first and abstains (``None``) when the remaining
+    prose is too short or lacks clear evidence. ``None`` means "fall back to the
+    preference chain"; it is never a hard language label.
     """
-    if not isinstance(text, str):
-        return None
-    stripped = text.strip()
-    if not stripped:
-        return None
-    cjk = 0
-    latin = 0
-    for ch in stripped:
-        if "一" <= ch <= "鿿":
-            cjk += 1
-        elif ch.isascii() and ch.isalpha():
-            latin += 1
-    total = cjk + latin
-    if total == 0:
-        return None
-    if cjk / total >= 0.25:
-        return "zh"
-    return "en"
+    return _detect_query_language(text)
