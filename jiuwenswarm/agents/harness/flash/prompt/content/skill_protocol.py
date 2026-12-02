@@ -74,10 +74,15 @@ def _strip_todo_rules(text: str, language: str) -> str | None:
 
 # ── todo 状态纪律消歧（PR 11000：批量更新句删除 + 例外句扩展）──────────────
 _BATCH_UPDATE_LINE = {
-    "cn": "   - 可在连续推进多个任务后用一次 `todo_modify` 统一批量更新状态。\n",
+    "cn": (
+        "   - 批量更新仅限补标已完成项的 completed；若同轮已开始执行下一项任务，"
+        "必须在同一次 `todo_modify` 里把该项置为 in_progress——"
+        "**禁止出现没有任何 in_progress 项的空窗**。\n"
+    ),
     "en": (
-        "   - You may run several tasks back-to-back and update statuses in a single "
-        "batched `todo_modify`.\n"
+        "   - Batched updates may only backfill `completed` for finished items. "
+        "If you have already started the next task, the same `todo_modify` MUST set it "
+        "to `in_progress` — never leave a window where no item is `in_progress`.\n"
     ),
 }
 
