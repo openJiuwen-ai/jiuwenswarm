@@ -5101,6 +5101,7 @@ class AgentWebSocketServer:
             "chain_id": record.chain_id,
             "parent_message_id": record.parent_message_id,
             "hop_count": record.hop_count,
+            "reply_requested": record.reply_requested,
             "language": preferred_lang,
         }
         params: dict[str, Any] = {
