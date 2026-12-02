@@ -34,17 +34,35 @@ function structuralPipeIndexes(text: string): number[] {
   return indexes;
 }
 
+function allPipeIndexes(text: string): number[] {
+  const indexes: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '|') indexes.push(index);
+  }
+  return indexes;
+}
+
 function splitCollapsedTableRows(line: string): string[] {
   const rows: string[] = [];
-  const pipeIndexes = structuralPipeIndexes(line);
+  const pipeIndexes = allPipeIndexes(line);
   let rowStart = 0;
 
   for (let index = 0; index < pipeIndexes.length - 1; index += 1) {
     const boundaryStart = pipeIndexes[index];
-    const nextPipe = pipeIndexes[index + 1];
-    if (!/^\s*$/.test(line.slice(boundaryStart + 1, nextPipe))) continue;
+    const boundaryEnd = pipeIndexes[index + 1];
+    if (isEscapedPipe(line, boundaryEnd)) continue;
+    if (!/^\s*$/.test(line.slice(boundaryStart + 1, boundaryEnd))) continue;
+    // An escaped pipe ends the row only when no structural pipe right after it
+    // also starts a boundary; otherwise it is content and the closing pipe follows.
+    if (isEscapedPipe(line, boundaryStart)) {
+      const nextPipe = pipeIndexes[index + 2];
+      const nextIsBoundary = nextPipe !== undefined
+        && !isEscapedPipe(line, nextPipe)
+        && /^\s*$/.test(line.slice(boundaryEnd + 1, nextPipe));
+      if (nextIsBoundary) continue;
+    }
     rows.push(line.slice(rowStart, boundaryStart + 1));
-    rowStart = nextPipe;
+    rowStart = boundaryEnd;
     // Skip the closing pipe of this boundary so it cannot open the next one.
     index += 1;
   }

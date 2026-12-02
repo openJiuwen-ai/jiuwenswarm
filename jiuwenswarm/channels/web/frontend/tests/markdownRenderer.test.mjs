@@ -29,6 +29,10 @@ test('repairs collapsed tables that keep escaped pipes as one cell', () => {
     '| a | b \\| |\n| --- | --- |\n| 1 | 2 |',
   );
   assert.equal(
+    repairCollapsedGfmTables('| a | b \\|| --- | --- || 1 | 2 |'),
+    '| a | b \\|\n| --- | --- |\n| 1 | 2 |',
+  );
+  assert.equal(
     repairCollapsedGfmTables('| a \\\\| b || --- | --- || 1 | 2 |'),
     '| a \\\\| b |\n| --- | --- |\n| 1 | 2 |',
   );
