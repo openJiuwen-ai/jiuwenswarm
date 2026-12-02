@@ -135,3 +135,62 @@ Todo 批次已合入官方 develop `7b849744cdd135e57ccff2bbfa299450e7bfb253`。
 本机已安装 E2A 仍为10ad4a2e，不将该组合冒充为完整锁定依赖安装后的验证或远端 CI 通过。
 日志及 JUnit 为仓库外 `prompt_capture/runtime/swarm-harness-rebase-1201-isolated.*`；
 本轮没有安装依赖、构建 wheel、重新抓包或运行 SWE-bench。
+
+## 2026-12-02 提示词批次流水线修复
+
+本轮在 `prompt/harness-brief-submit` 上接续修复，采用新提交，不合并或改写同事的历史提交。
+
+1. 浏览器规则：采纳检视意见。英文压缩文案明确补回 code/script execution 禁止项，
+   与中文的代码执行、Shell、子进程及直接启动浏览器限制一致；仍通过同步 browser_agent 完成任务。
+2. 用户可见语言：采纳检视意见。个人 Work 的模型提示词继续默认英文，超长输入、会话忙、
+   AskUser 交互及熔断终止消息改走用户可见语言解析；中文界面的这些提示不再跟随模型变成英文。
+   权限组的 language 参数实际用于 AskUser Rail，不代表权限系统所有卡片；不改授权判定。
+   维护超长输入、Office 并发拒绝断言，并增加双向语言组合及历史 Work 模式的回归覆盖。
+3. 行宽：拆开 Output Rules 的长字符串字面量。比较调整前后的完整 AST，
+   包括所有字符串值，确认一致；没有为了行宽改写模型实际收到的文本。
+4. 分层检查：失败来自本次基线已合入的上游，而非提示词精简新增依赖。
+   `model_resource_handlers.py` 与 upstream/develop `7b849744c` 一致，
+   已有两处 enterprise 配置校验依赖尚未纳入燃尽清单；同时 schema.message 的旧依赖已经消失。
+   本轮同步这份存量清单，移除失效条目、注明新存量来源；不关闭规则或扩大允许的依赖范围。
+   这只校准上游依赖基线，没有消除企业模型选择的跨层依赖；后续解耦仍需单独完成。
+5. 内置技能目录 UT：流水线实际扫描出了 te-experiment 等五个额外技能，
+   但该用例只应验证 workswarm-builtin 的提示词。改为将真实发布的目录入口 SKILL.md
+   复制到临时目录，仅向 SkillUseRail 传入该入口目录。保留唯一名称、两项能力简介和
+   1700 字符限制，新增旁边安装五个其他技能的场景；不删除额外技能或修改生产发现逻辑。
+
+验证：第一轮509项中508项通过，剩余一项是输入超限提示的第二处英文断言，已同步为中文。
+随后针对完整语言/输入拦截测试文件及两个技能目录场景复测，121项全部通过；按 classname/name
+合并并以复测覆盖后，共509个不同用例通过，无失败或跳过。分层检查及浏览器、Office 并发、
+Code 提示词等检查均在该范围内。记录为仓库外 prompt_capture/runtime/swarm-harness-ci-1202*.log/xml。
+文档同步工具已运行；未保留其与本次正文变更无关的旧索引清理。
+测试使用现有 Python 3.13.5、core 5eba664c 缓存源码和隔离数据目录；
+没有安装依赖、构建环境、出包或请求模型。Linux/Python 3.11 的流水线仍需以新提交实际运行确认。
+
+## 2026-12-02 再次对齐 upstream/develop
+
+从官方拉取 develop 至 `9b3768bb2610753cdd1f5025ead0d9ab16e67bec`，
+将本分支的两个提交依次 rebase，保留原提交划分与作者。
+重放前快照 `6750dd6c5e63cc0563b065d5786f86560948ad4e` 已保存为
+`backup-harness-brief-before-rebase-20261202-6750dd6c5`。
+
+- 分层检查冲突采用上游：上游已把企业模型选择校验从 common 移至宿主注入，
+  两处跨层依赖已消除，不再需要上一节针对旧基线记录的存量条目。
+  scripts/check_layering.py 与新上游完全一致，未放宽规则。
+- 技能目录测试合并双方意图：保留临时目录和额外五个技能的回归覆盖，
+  同时采用上游 enabled_skills=[BUILTIN_CATALOG_NAME]，从目录中显式选择目标入口。
+  继续检查唯一名称、能力简介和长度限制。
+- 上游原生图片传递使用 multimodal_image_files_for_context(ctx) 的修复保留；
+  运行环境提示词继续使用本分支的精简文案。
+- Code builder、共享/浏览器提示词、工具检索及 call_goal 展示与重放前快照逐文件一致。
+  浏览器禁止代码执行的规则、Work 模型语言与界面语言的分离均保留。
+- pyproject.toml、uv.lock 采用上游：core 仍为5eba664c，Gateway更新为e59a7ee0；
+  未同步本机安装环境，不把现有旧版 Gateway 的测试组合当成完整锁定依赖验证。
+
+本轮主回归共收集509项，前508项均通过；最后的分层扫描被仓库外启动脚本额外设置的
+pytest 60秒上限中断，因进程退出未生成主组XML。未修改仓内测试或延长其超时，
+改为按原用例的subprocess timeout=300独立复测。原生图片上下文、图片状态及SwarmFlow
+回复另有73项通过。分层按原设置独立复测通过，pytest报告耗时198.19秒，
+本轮合计582个不同用例通过。
+记录位于仓库外 prompt_capture/runtime/swarm-harness-rebase-1202*；主组通过数按中断前
+控制台的508个通过标记核对，另外的73项和分层单项各有独立JUnit XML。
+本轮未安装依赖或构建wheel。

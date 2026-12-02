@@ -171,7 +171,9 @@ def test_search_fallback_preserves_user_constraints_and_does_not_bypass_failures
     assert "known-URL text can use fetch_webpage" in prompt
     assert "never to bypass timeouts, CAPTCHA, access restrictions, poor relevance, exhausted budgets" in prompt
     assert "permission checks" in prompt
-    assert "never subagent_spawn or shell/subprocess/direct Chrome/Edge automation" in prompt
+    assert "never subagent_spawn" in prompt
+    assert "browser automation via code/script execution, shell" in prompt
+    assert "subprocesses or direct Chrome/Edge launches" in prompt
 
 
 def test_unknown_prompt_language_preserves_chinese_default() -> None:

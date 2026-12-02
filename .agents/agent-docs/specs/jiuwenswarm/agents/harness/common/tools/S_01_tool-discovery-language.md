@@ -20,11 +20,16 @@ files:
 
 # 渐进式工具发现语言与原始执行契约
 
-最近一次修订：2026-11-30。
+最近一次修订：2026-12-02。
 
 ## 范围与语言选择
 
 Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选择显示语言。普通 Code 默认 `en`；个人 Work 默认 `en`，可由 `work_runtime_language: zh/cn` 切换中文；企业版与团队保持原语言解析规则。不得依据用户本轮消息是否包含中文修改运行语言，不改变面向用户的回复语言。
+
+个人 Work 的模型运行语言与界面语言独立。超长输入、SESSION_BUSY、AskUser 交互提示及熔断终止消息
+使用 `_resolve_user_facing_runtime_language()`，由既有用户可见语言策略归一为 `cn/en`；
+不能因为模型默认英文，就把中文界面的这些提示切成英文。Code、企业版与团队延续各自既有策略。
+`build_permission_group(language=...)` 中的语言参数控制 AskUser Rail，不改变权限判定与授权范围。
 
 `progressive_tool_optimize` 保持原开关语义：优化模式使用分类目录的 list/get_schema；未启用优化时仍使用框架自带 query 接口。不能假定修改分类目录就覆盖了默认 query 路径。
 
