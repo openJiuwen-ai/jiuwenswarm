@@ -1231,6 +1231,10 @@ export function ExternalCliAgentsSection({
         const builtinComplete = Boolean(
           result?.reference_version?.trim() && result?.path && result?.path === result?.builtin_path,
         );
+        // 未启用而内置不完整时，即便启用尝试的 PATH 兜底探测命中了外部 codex，
+        // 也按"未安装"呈现（状态行 + 一键安装提示框）引导安装，而不是"已关闭"——
+        // 已关闭是已安装态（#6753）。
+        const showNotInstalled = !installed || (!enabled && !builtinComplete);
         const installStatus = installStatuses?.[cliAgent];
         // This agent's own dependency install is running: only its card goes
         // busy, other agents' cards stay fully usable (installs are per-agent).
@@ -1307,7 +1311,7 @@ export function ExternalCliAgentsSection({
             <Loader2 className="settings-spinner h-3.5 w-3.5" />
             {t('config.externalCli.installPhase.running')}
           </span>
-        ) : !installed ? (
+        ) : showNotInstalled ? (
           <span
             className="inline-flex items-center gap-1 text-xs text-text-muted"
             data-testid="settings-panel-external-cli-agent-status"
@@ -1317,28 +1321,14 @@ export function ExternalCliAgentsSection({
             {t('config.externalCli.notInstalled')}
           </span>
         ) : !enabled ? (
-          builtinComplete ? (
-            <span
-              className="inline-flex items-center gap-1 text-xs text-danger"
-              data-testid="settings-panel-external-cli-agent-status"
-              data-variant={cliAgent}
-            >
-              <CliStatusDisc ringClassName="text-danger" filled />
-              {t('config.externalCli.disabled')}
-            </span>
-          ) : (
-            // 未启用且内置 cli+sdk 不完整（如内置主程序被删除）：即便启用尝试
-            // 的 PATH 兜底探测命中了外部可执行文件，也显示"未安装"引导一键
-            // 安装，而不是"已关闭"——已关闭是已安装态（#6753）。
-            <span
-              className="inline-flex items-center gap-1 text-xs text-text-muted"
-              data-testid="settings-panel-external-cli-agent-status"
-              data-variant={cliAgent}
-            >
-              <CliStatusDisc />
-              {t('config.externalCli.notInstalled')}
-            </span>
-          )
+          <span
+            className="inline-flex items-center gap-1 text-xs text-danger"
+            data-testid="settings-panel-external-cli-agent-status"
+            data-variant={cliAgent}
+          >
+            <CliStatusDisc ringClassName="text-danger" filled />
+            {t('config.externalCli.disabled')}
+          </span>
         ) : (
           <span
             className="inline-flex items-center gap-1 text-xs text-text-muted"
@@ -1680,10 +1670,11 @@ export function ExternalCliAgentsSection({
                     onStatusChange={onInstallStatusChange}
                     inline
                   />
-                ) : !installed && (!result || !detectingNow) ? (
-                  // Show one-click install before detection and when the CLI or SDK is missing.
-                  // While a detect is in flight with a result on screen the
-                  // banner hides, so a manual re-detect never flashes it.
+                ) : showNotInstalled && (!result || !detectingNow) ? (
+                  // Show one-click install before detection and when the builtin
+                  // CLI or SDK is missing (未启用而内置不完整也按未安装呈现，
+                  // #6753). While a detect is in flight with a result on screen
+                  // the banner hides, so a manual re-detect never flashes it.
                   // The toggle is disabled when not installed, so the user
                   // must use this button to install before enabling.
                   <div
