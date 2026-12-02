@@ -6238,6 +6238,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           && planContent
           && normalizedPayload.request_id
           && !planBubbleRequestIdsRef.current.has(normalizedPayload.request_id)
+          && !useChatStore.getState().getRuntime(sessionId)?.messages.some(
+            (message) => message.id === 'plan-' + normalizedPayload.request_id
+          )
         ) {
           planBubbleRequestIdsRef.current.add(normalizedPayload.request_id);
           useChatStore.getState().addMessage(sessionId, {

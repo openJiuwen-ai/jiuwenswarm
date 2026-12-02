@@ -1534,6 +1534,15 @@ function parseSessionHistoryTimelineEntry(
       ...(typeof payload.interrupt_id === 'string' && payload.interrupt_id.trim()
         ? { interruptId: payload.interrupt_id }
         : {}),
+      ...(typeof payload.plan_approval_kind === 'string'
+        ? { planApprovalKind: payload.plan_approval_kind }
+        : {}),
+      ...(typeof payload.plan_content === 'string'
+        ? { planContent: payload.plan_content }
+        : {}),
+      ...(payload.plan_language === 'cn' || payload.plan_language === 'en'
+        ? { planLanguage: payload.plan_language }
+        : {}),
     };
     return {
       kind: 'pending_question',
@@ -1871,8 +1880,30 @@ function materializeHistoryTimeline(
   );
   // Inspect the original order, before unanswered summaries are moved to the turn's end.
   const resumableAskUserId = restorePendingAskUser ? findResumableAskUserRequest(sortedEntries) : undefined;
+  // Rebuild live plan bubbles at the approval event's original time, before pending cards move.
+  const planBubbleIds = new Set<string>();
+  const entriesWithPlanBubbles = sortedEntries.flatMap((entry): HistoryTimelineEntry[] => {
+    if (
+      entry.kind !== 'pending_question'
+      || entry.payload.planApprovalKind !== 'plan_approval'
+      || !entry.payload.planContent
+    ) return [entry];
+    const id = 'plan-' + entry.payload.request_id;
+    if (planBubbleIds.has(id)) return [entry];
+    planBubbleIds.add(id);
+    return [{
+      kind: 'message',
+      message: {
+        id,
+        role: 'assistant',
+        content: entry.payload.planContent,
+        timestamp: entry.at,
+        ...(entry.forkedFromSessionId ? { forkedFromSessionId: entry.forkedFromSessionId } : {}),
+      },
+    }, entry];
+  });
   const entries = sinkUnansweredQuestionsToTurnEnd(
-    sinkGoalCompletionCardsToTurnEnd(sortedEntries),
+    sinkGoalCompletionCardsToTurnEnd(entriesWithPlanBubbles),
   );
   const messages: Message[] = [];
   const toolReplay: HistoryToolReplayItem[] = [];
