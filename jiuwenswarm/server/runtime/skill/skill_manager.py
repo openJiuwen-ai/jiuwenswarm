@@ -11652,6 +11652,11 @@ class SkillManager:
         verify_ssl = raw.get("verify_ssl", True)
         if not isinstance(verify_ssl, bool):
             raise SourceRegistryError("source_misconfigured", "verify_ssl must be a boolean")
+        allow_insecure_http = raw.get("allow_insecure_http", False)
+        if not isinstance(allow_insecure_http, bool):
+            raise SourceRegistryError(
+                "source_misconfigured", "allow_insecure_http must be a boolean"
+            )
         try:
             priority = int(raw.get("priority", 0))
         except (TypeError, ValueError) as exc:
@@ -11691,6 +11696,7 @@ class SkillManager:
             download_policy=download_policy,
             options=dict(options),
             verify_ssl=verify_ssl,
+            allow_insecure_http=allow_insecure_http,
         )
 
     async def apply_skill_source_configs(

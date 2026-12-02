@@ -1793,6 +1793,7 @@ class JiuWenSwarm:
         self._sdk_name: str | None = None
         self._skill_manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))
         self._management_requests = None
+        self._connector_source_manager = self._build_connector_source_manager()
         self._session_manager = SessionManager()
         self._heartbeat_service: Any | None = None
         self._permissions_changed_notifier: Callable[[], None] | None = None
@@ -1851,6 +1852,22 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         self._get_management_requests()._skilldev_service = service
 
+    @staticmethod
+    def _build_connector_source_manager():
+        """Create facade-owned ConnectorSourceManager (enterprise registers defaults)."""
+        from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
+
+        manager = ConnectorSourceManager()
+        if is_enterprise():
+            manager.register_default_sources()
+        return manager
+
+    def _ensure_connector_source_manager(self):
+        """Return the facade ConnectorSourceManager, creating it if needed."""
+        if self._connector_source_manager is None:
+            self._connector_source_manager = self._build_connector_source_manager()
+        return self._connector_source_manager
+
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the AgentServer-owned Heartbeat runtime before adapter creation."""
         self._heartbeat_service = service
@@ -1889,6 +1906,10 @@ class JiuWenSwarm:
                 hook_setter(self._get_hook_services())
             if hasattr(self._adapter, "set_skill_manager"):
                 self._adapter.set_skill_manager(self._skill_manager)
+            if hasattr(self._adapter, "set_connector_source_manager"):
+                self._adapter.set_connector_source_manager(
+                    self._ensure_connector_source_manager()
+                )
             if hasattr(self._adapter, "set_heartbeat_service"):
                 self._adapter.set_heartbeat_service(self._heartbeat_service)
             setter = getattr(
@@ -2666,6 +2687,58 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         return await self._get_management_requests()._handle_skilldev_request(request)
 
+    async def _handle_mcp_request(self, request: AgentRequest) -> AgentResponse | None:
+        """Handle enterprise mcp.* plaza / connect RPCs before _ensure_adapter."""
+        from types import SimpleNamespace as _SNS
+
+        from jiuwenswarm.server.runtime.mcp.ops_dispatch import (
+            MCP_PLAZA_METHODS,
+            execute_mcp_method,
+        )
+
+        method = request.req_method
+        if method not in MCP_PLAZA_METHODS:
+            return None
+
+        params = dict(request.params) if isinstance(request.params, dict) else {}
+        metadata = request.metadata if isinstance(request.metadata, dict) else None
+        manager = self._ensure_connector_source_manager()
+        services = _SNS(agent_manager=self)
+
+        try:
+            ok, payload = await execute_mcp_method(
+                method,
+                services=services,
+                params=params,
+                metadata=metadata,
+                manager=manager,
+                request=request,
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+                metadata=request.metadata,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "[JiuWenSwarm] mcp request failed: method=%s error=%s",
+                method,
+                exc,
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                },
+                metadata=request.metadata,
+            )
+
     async def _handle_skills_request(self, request: AgentRequest) -> AgentResponse | None:
         """Delegate to the optional management provider."""
         if request.req_method not in (_SKILL_ROUTES.keys() | _SKILL_SYNC_WS_REJECTED):
@@ -3310,6 +3383,10 @@ class JiuWenSwarm:
         if skills_response is not None:
             return skills_response
 
+        mcp_response = await self._handle_mcp_request(request)
+        if mcp_response is not None:
+            return mcp_response
+
         session_asset_response = await self._handle_session_asset_request(request)
         if session_asset_response is not None:
             return session_asset_response
@@ -3911,6 +3988,18 @@ class JiuWenSwarm:
             if retain_moa_snapshot and ("retain_moa_snapshot" in parameters or accepts_kwargs):
                 supported_kwargs["retain_moa_snapshot"] = True
         await reconcile(session_id, needed, **supported_kwargs)
+
+    async def probe_mcp_live_connection(self, name: str) -> tuple[bool, str]:
+        """Live-connect probe for one MCP (connect-time preflight).
+
+        Same entry point as ``AgentManager.probe_mcp_live_connection``; logic
+        lives in ``mcp_config`` and talks to process-level ``Runner.resource_mgr``.
+        """
+        from jiuwenswarm.common.mcp_config import (
+            probe_mcp_live_connection as _probe,
+        )
+
+        return await _probe(name)
 
     def sync_mcp_credentials(self) -> bool:
         """Sync connected MCPs' tokens into os.environ (skill scripts).
