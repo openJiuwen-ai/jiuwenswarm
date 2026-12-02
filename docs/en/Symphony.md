@@ -138,6 +138,8 @@ Cards for installed experts show the package's display name and avatar. The name
 
 ---
 
+For an ordinary browser task, a mounted Browser Agent can be called directly with `task_tool(subagent_type="browser_agent", task_description=...)`. It does not need an expert plan. A call with only `plan_id` and `node_id` runs a plan node; a successful node alone does not establish that the Browser Agent ran.
+
 ## Operation Guide
 
 ### 1. Prepare installed skills
@@ -331,6 +333,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |

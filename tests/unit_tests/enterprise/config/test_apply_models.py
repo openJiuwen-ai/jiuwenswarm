@@ -96,3 +96,46 @@ def test_model_apply_does_not_create_execution_guard() -> None:
     assert applied is True
     assert "execution_guard" not in merged
     assert "execution_guard" not in base
+
+
+def test_default_model_slot_expands_all_entries_for_switching() -> None:
+    """default_model 多模板应全部写入 models.defaults，首项作为启动默认。"""
+    entities = [
+        {
+            "template_name": "primary",
+            "template_id": "tpl-m1",
+            "api_base": "https://a.example.com",
+            "api_key": "sk-a",
+            "model_id": "model-a",
+            "model_provider": "OpenAI",
+            "parameters": {"temperature": 0.1},
+        },
+        {
+            "template_name": "secondary",
+            "template_id": "tpl-m2",
+            "api_base": "https://b.example.com",
+            "api_key": "sk-b",
+            "model_id": "model-b",
+            "model_provider": "OpenAI",
+            "parameters": {"temperature": 0.2},
+        },
+    ]
+    enterprise = EffectiveEnterpriseConfig(
+        routing=_routing(),
+        resource_id="b1",
+        ref_template_id="tpl-1",
+        models={TemplateRefSlot.DEFAULT_MODEL.value: entities},
+    )
+    merged, applied = apply_enterprise_models_to_config({"models": {}, "react": {}}, enterprise)
+    assert applied is True
+    defaults = merged["models"]["defaults"]
+    assert len(defaults) == 2
+    assert defaults[0]["model_client_config"]["model_name"] == "model-a"
+    assert defaults[1]["model_client_config"]["model_name"] == "model-b"
+    # 切换契约：template_id → model_id；template_name → alias。
+    assert defaults[0]["model_id"] == "tpl-m1"
+    assert defaults[0]["alias"] == "primary"
+    assert defaults[1]["model_id"] == "tpl-m2"
+    assert defaults[1]["alias"] == "secondary"
+    assert merged["models"]["default"]["model_client_config"]["model_name"] == "model-a"
+    assert merged["react"]["model_name"] == "model-a"

@@ -5,7 +5,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 类型 / 编号 | spec / S_02 |
-| 最近修订 | 2026-11-28 |
+| 最近修订 | 2026-12-01 |
 | 所属模块 | `extensions_v2/management/adapter.py` |
 | 特性依据 | [F_09](../features/F_09_backend-management-requests.md)、[F_10](../features/F_10_management-failure-recovery.md)、[F_35](../features/F_35_system-plugin-recovery.md) |
 
@@ -34,6 +34,8 @@
 Plan 或修改安装目录的参数。
 外部安装请求先校验绝对路径、`.zip` 后缀和文件类型，再交给 Core 校验归档、manifest 与依赖。
 此限制只在外部请求入口生效；启动通过 `load_installed()` 加载安装目录内的解压副本，不受影响。
+组合包由宿主容器层安装；成员的 `requires.host` 与独立包使用同一 Core 版本规则，在安装阶段拒绝不满足的成员，
+返回 `EXTENSION_HOST_VERSION_TOO_LOW` 并且不复制副本。
 
 选择已安装版本时，直接重新启用该版本目录，不重新导入文件。启停操作会改写 `manifest.json.enable`，
 不会因此拒绝切回旧版本。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
@@ -101,7 +103,7 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 | 文件内容 | true | `{path, content, download_url?}` |
 | 取得写操作结果 | true | `reports`：Core ActivationReport 数组 |
 | 方法或参数错误 | false | `code=INVALID_PARAMS`、`error` |
-| 详情查询在本地及 SkillHub 查无该包或版本 | false | `code=PACKAGE_NOT_FOUND`、`error` |
+| 本地及 SkillHub 查无该包 | false | `code=PACKAGE_NOT_FOUND`、`error` |
 | 门面尚不可用 | false | `code=EXTENSION_MANAGER_NOT_INITIALIZED`、`error` |
 | 调用抛错 | false | `code`、`error`，不得伪造成功 Report |
 
@@ -128,7 +130,8 @@ Gateway 下发该事件时保留完整结构，包括 `package_ids` 和 `session
 失败包不加入通知；全部失败时不发送通知。通知送达不等于插件自身渲染或业务验收通过。
 
 查询的 `state` 另含 `installed_packages`，各项为 `{package_id, version, install_path}`。
-它从安装目录的固定布局取得 ID、版本和实际路径，不执行包代码；因此未生效的副本也可以展示 ID。
+ID 和版本从安装副本的 `manifest.json` 读取，路径取实际安装根，不执行包代码；因此未生效的副本也可以展示 ID。
+组合包成员位于 `<store>/<bundle_id>/<version>/plugins/<member>`，没有独立的版本段，只能按 manifest 取得身份。
 generation 保留为内部校验字段，不出现在命令结果中。目录和详情投影还提供 `enabled: bool`：
 已安装但禁用的系统插件仍出现在“我的扩展”，并显示开关；只对系统插件展示该开关。
 已安装包的 `enabled` 以受管副本 manifest 的 `enable` 为准，`active` 独立反映运行时是否激活。

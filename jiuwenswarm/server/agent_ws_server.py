@@ -1162,10 +1162,6 @@ _COMPAT_EXPORTS = {
         "jiuwenswarm.server.management.commands",
         "_build_simplify_prompt",
     ),
-    "_extract_compact_summary_processor": (
-        "jiuwenswarm.server.management.commands",
-        "_extract_compact_summary_processor",
-    ),
     "resolve_status_code_graph": (
         "jiuwenswarm.server.management.commands",
         "resolve_status_code_graph",
