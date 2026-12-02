@@ -396,7 +396,11 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
     build_authorization_execution_context,
 )
 from jiuwenswarm.server.runtime.session.session_metadata import build_server_push_message
-from jiuwenswarm.server.runtime.session.session_history import append_history_record, load_history_records
+from jiuwenswarm.server.runtime.session.session_history import (
+    append_history_record,
+    load_history_records,
+    persist_cua_cancellation_in_parent_history,
+)
 from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
@@ -2710,7 +2714,7 @@ class JiuWenSwarmDeepAdapter:
         # at module import) so importing this adapter has no global side
         # effects; idempotent, and guaranteed to run before any
         # DeepAgent/TaskTool is created below.
-        apply_task_tool_event_patch()
+        apply_task_tool_event_patch(self._persist_cua_cancelled_roster_history)
         apply_mcp_dynamic_token_patch()
         self._instance: DeepAgent | None = None
         self._process_cli_run_options = None
@@ -21676,6 +21680,13 @@ class JiuWenSwarmDeepAdapter:
     @staticmethod
     def _persist_subagent_transcript_message(projection: dict[str, Any]) -> None:
         SUBAGENT_PROJECTION.persist_transcript(projection)
+
+    @staticmethod
+    def _persist_cua_cancelled_roster_history(projection: dict[str, Any]) -> dict[str, Any] | None:
+        payload = SUBAGENT_PROJECTION.consume(SubagentStreamEvent(SUBAGENT_UPDATED_EVENT_TYPE, projection))
+        if payload is not None and persist_cua_cancellation_in_parent_history(payload):
+            return {**payload, "_cua_cancel_history_persisted": True}
+        return payload
 
     @staticmethod
     def _persist_subagent_roster_history(projection: dict, web_payload: dict) -> None:
