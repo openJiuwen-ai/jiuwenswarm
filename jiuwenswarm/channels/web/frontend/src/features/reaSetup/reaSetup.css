@@ -184,19 +184,10 @@ button.rea-step-card:hover img {
 }
 
 .rea-progress-card__icon {
-  display: grid;
+  display: block;
   width: 40px;
   height: 40px;
-  place-items: center;
-  border-radius: 14px;
-  background: #111215;
-  transform: rotate(-8deg);
-}
-
-.rea-progress-card__icon svg {
-  width: 31px;
-  height: 31px;
-  transform: rotate(8deg);
+  flex: 0 0 auto;
 }
 
 .rea-progress-card__identity > div {

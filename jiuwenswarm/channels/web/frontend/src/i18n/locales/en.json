@@ -7017,6 +7017,7 @@
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
     "installComplete": "All applicable enhanced capabilities are installed",
+    "continueInstallCompleteHint": "All automatically installable capabilities have been handled. Remaining capabilities require manual setup or are unavailable on this system.",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",
