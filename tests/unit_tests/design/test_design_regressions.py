@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import pytest
 from jiuwenswarm.common.schema.designer_graph import normalize_execution_graph
 from jiuwenswarm.server.runtime.design.context import StoreNodeSpawner
+from jiuwenswarm.server.runtime.design.readiness import UpstreamNotReadyError
 from jiuwenswarm.common.schema.designer_graph import (
     compose_required_predecessor_ids,
     is_compose_sink_node,
@@ -115,11 +117,28 @@ def test_partial_run_preflight_refuses_a_never_run_upstream():
         store, "g_preflight", lambda: SimpleNamespace(is_active=lambda: False)
     )
 
-    with pytest.raises(RuntimeError, match="upstream not ready: n_up") as exc:
+    with pytest.raises(UpstreamNotReadyError, match="upstream not ready: n_up") as exc:
         spawner.ensure_run_ready(node_ids=["n_down"])
 
+    assert exc.value.code == "NEEDS_FULL_RUN"
+    assert exc.value.missing_upstream == ["n_up"]
+    assert exc.value.suggested_args == {"cascade": False}
     assert "run the whole graph first" in str(exc.value)
     store.get_run.assert_not_called()
+
+
+def test_partial_run_preflight_rejects_a_blank_node_id():
+    graph = _preflight_graph()
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=graph),
+        get_run=Mock(return_value=None),
+    )
+    spawner = StoreNodeSpawner(
+        store, "g_preflight", lambda: SimpleNamespace(is_active=lambda: False)
+    )
+
+    with pytest.raises(RuntimeError, match="must not be blank"):
+        spawner.ensure_run_ready(node_ids=["   "])
 
 
 def test_partial_run_preflight_allows_a_produced_upstream_and_full_runs():
@@ -153,6 +172,92 @@ async def test_run_graph_refuses_before_starting_the_coordinator():
         await spawner.run_graph(node_ids=["n_down"])
 
     start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spawn_node_agent_preflight_refuses_before_the_coordinator():
+    graph = _preflight_graph()
+    start = AsyncMock()
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=graph),
+        get_run=Mock(return_value=None),
+    )
+    coordinator = SimpleNamespace(is_active=lambda: False, start=start)
+    spawner = StoreNodeSpawner(store, "g_preflight", lambda: coordinator)
+
+    result = await spawner.spawn_node_agent("run_1", "n_down")
+    payload = json.loads(result)
+
+    assert payload["ok"] is False
+    assert payload["code"] == "NEEDS_FULL_RUN"
+    assert payload["missing_upstream"] == ["n_up"]
+    assert payload["suggested_args"] == {"cascade": False}
+    start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spawn_node_agent_rejects_a_blank_node_id():
+    start = AsyncMock()
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=_preflight_graph()),
+        get_run=Mock(return_value=None),
+    )
+    coordinator = SimpleNamespace(is_active=lambda: False, start=start)
+    spawner = StoreNodeSpawner(store, "g_preflight", lambda: coordinator)
+
+    result = await spawner.spawn_node_agent("run_1", "   ")
+    payload = json.loads(result)
+
+    assert payload["code"] == "BAD_REQUEST"
+    assert "must not be blank" in payload["message"]
+    start.assert_not_awaited()
+
+
+def test_canvas_run_start_refuses_an_unproduced_upstream(monkeypatch):
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter
+
+    graph = _preflight_graph()
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=graph),
+        get_run=Mock(return_value=None),
+    )
+    monkeypatch.setattr(designer_adapter, "_store", store)
+
+    payload, error, code = designer_adapter._start_run(
+        {"graph_id": "g_preflight", "node_id": "n_down"}
+    )
+
+    assert payload is None
+    assert code == "NEEDS_FULL_RUN"
+    assert "upstream not ready: n_up" in str(error)
+    assert "run the whole graph first" in str(error)
+
+
+def test_canvas_run_start_rejects_a_blank_node_id(monkeypatch):
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter
+
+    store = SimpleNamespace(
+        get_graph=Mock(return_value=_preflight_graph()),
+        get_run=Mock(return_value=None),
+    )
+    monkeypatch.setattr(designer_adapter, "_store", store)
+
+    payload, error, code = designer_adapter._start_run(
+        {"graph_id": "g_preflight", "node_id": "   "}
+    )
+
+    assert payload is None
+    assert code == "BAD_REQUEST"
+    assert "must not be blank" in str(error)
+
+
+def test_is_refusal_accepts_only_structured_refusals():
+    from jiuwenswarm.server.runtime.design.readiness import is_refusal
+
+    assert is_refusal('{"ok": false, "code": "NEEDS_FULL_RUN"}') is True
+    assert is_refusal('{"ok": false, "code": "BAD_REQUEST"}') is True
+    assert is_refusal('{"ok": true}') is False
+    assert is_refusal("upstream not ready: n_up") is False
 
 # --- from test_clip_staging_lock.py ---
 

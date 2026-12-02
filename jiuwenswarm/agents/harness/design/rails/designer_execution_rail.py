@@ -34,6 +34,12 @@ from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.server.runtime.design.readiness import (
+    BAD_REQUEST,
+    UpstreamNotReadyError,
+    refusal_payload,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,6 +72,7 @@ _PROMPT_CN = """# 画布执行（swarmflow）
 - 工具调用**立即返回**（执行在后台进行），进度实时推送到画布；执行结束后你会收到一条运行摘要消息，届时用一两句话如实向用户汇报各节点的结果与状态，不要粘贴全文。
 - 收到运行摘要的这一轮**只汇报**：不论成功、部分失败还是全部失败，跑完了就是跑完了。不要再次调用 swarmflow / designer_graph_autorun，也不要为了"修复"而改图；等用户下一条消息再决定。
 - 同一时刻只允许一个执行；执行中再次调用会被拒绝，此时告诉用户稍候。
+- 若返回 JSON 且 `code` 为 `NEEDS_FULL_RUN`（上游还没有产出），直接改用全量运行（不传 node_id）重试；不要重复同一个 node_id 调用。`code` 为 `BAD_REQUEST` 时按 `message` 修正参数。
 - 节点失败时摘要里会带 error，向用户说明失败节点与原因，可以给出建议（改提示词重跑该节点 / 从该节点续跑），但不要自行执行。若 error 说明的是 Settings > Agent 里的生成模型未启用、未配置或端点不支持（如 “is switched off in Settings > Agent” / “is not configured” / “is not one of them”），就直接告诉用户去 Settings > Agent 开启并补全该模型，不要建议改提示词或重跑——那种情况下重跑不会成功。
 - 任何时候都不要建议用户"换个模型"或"切换模型"：设计用的是 Settings > Agent 里选定的模型，界面上没有切换模型的入口，建议切换只会让用户白折腾。
 - 调用后先告诉用户"已开始执行，画布可看进度"，不要在原地等待结果。
@@ -101,6 +108,9 @@ Conventions:
   graph to "fix" it; wait for the user's next message.
 - Only one execution at a time; a second call while one runs is rejected —
   tell the user to wait.
+- When the tool returns JSON with `code: NEEDS_FULL_RUN` (an upstream has no
+  output yet), retry immediately as a full run (no `node_id`); do not repeat
+  the same `node_id` call. On `BAD_REQUEST`, fix the arguments per `message`.
 - Node failures carry an error in the summary: name the node, the reason,
   and you may suggest the next step (edit the prompt and rerun / rerun from
   there) — never carry it out yourself. When that error is a Settings gap
@@ -176,17 +186,44 @@ class DesignerExecutionRail(DeepAgentRail):
             node_ids = [node_id] if node_id else None
             try:
                 run = await spawner.run_graph(node_ids=node_ids, cascade=cascade)
+            except UpstreamNotReadyError as exc:
+                return json.dumps(
+                    refusal_payload(
+                        code=exc.code,
+                        message=str(exc),
+                        missing_upstream=exc.missing_upstream,
+                        suggested_args=exc.suggested_args,
+                    ),
+                    ensure_ascii=False,
+                )
             except RuntimeError as exc:
-                return f"执行被拒绝：{exc}"
-            finally:
-                spawner.report_pending = True
+                return json.dumps(
+                    refusal_payload(code="RUN_REFUSED", message=str(exc)),
+                    ensure_ascii=False,
+                )
+            spawner.report_pending = True
             return _run_summary(run)
 
         async def _run_graph(**kwargs: Any) -> str:
-            node_id = str(kwargs.get("node_id") or "").strip()
+            raw_node_id = kwargs.get("node_id")
+            if raw_node_id is not None and not str(raw_node_id).strip():
+                return json.dumps(
+                    refusal_payload(
+                        code=BAD_REQUEST,
+                        message="node_id must not be blank; omit it for a full run",
+                    ),
+                    ensure_ascii=False,
+                )
+            node_id = str(raw_node_id or "").strip()
             cascade = bool(kwargs.get("cascade"))
             if cascade and not node_id:
-                return "cascade requires node_id"
+                return json.dumps(
+                    refusal_payload(
+                        code=BAD_REQUEST,
+                        message="cascade requires node_id",
+                    ),
+                    ensure_ascii=False,
+                )
             if spawner.report_pending:
                 return REPORT_ONLY_REFUSAL
             node_ids = [node_id] if node_id else None
@@ -195,8 +232,21 @@ class DesignerExecutionRail(DeepAgentRail):
                 # no upstream output to inline: the run would only end as
                 # failed with a raw ValueError toast.
                 spawner.ensure_run_ready(node_ids=node_ids, cascade=cascade)
+            except UpstreamNotReadyError as exc:
+                return json.dumps(
+                    refusal_payload(
+                        code=exc.code,
+                        message=str(exc),
+                        missing_upstream=exc.missing_upstream,
+                        suggested_args=exc.suggested_args,
+                    ),
+                    ensure_ascii=False,
+                )
             except RuntimeError as exc:
-                return f"执行被拒绝：{exc}"
+                return json.dumps(
+                    refusal_payload(code="RUN_REFUSED", message=str(exc)),
+                    ensure_ascii=False,
+                )
             mode = "单点重跑" if node_id and not cascade else (
                 "从该节点续跑" if node_id else "全量运行"
             )
@@ -212,7 +262,10 @@ class DesignerExecutionRail(DeepAgentRail):
                     description=f"画布执行（{mode}）",
                 )
             except RuntimeError as exc:
-                return f"执行被拒绝：{exc}"
+                return json.dumps(
+                    refusal_payload(code="RUN_REFUSED", message=str(exc)),
+                    ensure_ascii=False,
+                )
             return (
                 f"已开始{mode}：执行在后台进行，进度实时推送到画布。"
                 "不要重复调用；执行结束后会收到包含各节点结果的运行摘要，"
@@ -228,6 +281,8 @@ class DesignerExecutionRail(DeepAgentRail):
                 "node_id+cascade=true=从该节点起连同其下游一起"
                 "重跑（直接覆盖），上游保持现有产出。调用立即返回，执行在后台进行，"
                 "结束后自动收到运行摘要。须先征得用户同意。"
+                "被拒绝时返回 JSON：code=NEEDS_FULL_RUN 表示上游无产出，"
+                "应改为不传 node_id 全量运行。"
             ),
             input_params={
                 "type": "object",

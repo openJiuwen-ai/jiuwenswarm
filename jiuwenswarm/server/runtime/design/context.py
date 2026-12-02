@@ -10,6 +10,7 @@ protocol onto ``DesignerGraphStore`` plus the coordinator's single-node run.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from typing import Any
@@ -19,8 +20,21 @@ from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     apply_graph_patch,
 )
+from jiuwenswarm.server.runtime.design.readiness import (
+    BAD_REQUEST,
+    UpstreamNotReadyError,
+    assert_partial_run_ready,
+    refusal_payload,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_node_ids(node_ids: list[str] | None) -> None:
+    if node_ids is not None and any(not str(nid).strip() for nid in node_ids):
+        raise RuntimeError(
+            "node_id must not be blank; omit node_ids for a full run"
+        )
 
 
 class StoreNodeSpawner:
@@ -105,8 +119,31 @@ class StoreNodeSpawner:
                 "from the canvas run button."
             )
         graph = self._store.get_graph(self._graph_id)
-        result = await coordinator.start(graph, node_ids=[node_id])
-        state = (result.get("node_states") or {}).get(node_id) or {}
+        target = str(node_id or "").strip()
+        if not target:
+            return json.dumps(
+                refusal_payload(
+                    code=BAD_REQUEST,
+                    message="node_id must not be blank; omit it for a full run",
+                ),
+                ensure_ascii=False,
+            )
+        try:
+            assert_partial_run_ready(
+                graph, self._store, node_ids=[target], cascade=False
+            )
+        except UpstreamNotReadyError as exc:
+            return json.dumps(
+                refusal_payload(
+                    code=exc.code,
+                    message=str(exc),
+                    missing_upstream=exc.missing_upstream,
+                    suggested_args=exc.suggested_args,
+                ),
+                ensure_ascii=False,
+            )
+        result = await coordinator.start(graph, node_ids=[target])
+        state = (result.get("node_states") or {}).get(target) or {}
         return str(state.get("text") or state.get("error") or result.get("error") or "")
 
     async def run_graph(
@@ -129,6 +166,7 @@ class StoreNodeSpawner:
                 "a trigger is already executing on this graph: wait for it to "
                 "finish (the canvas shows its progress) before starting another"
             )
+        _validate_node_ids(node_ids)
         graph = self._store.get_graph(self._graph_id)
         # A partial trigger only reuses existing ancestor outputs; refuse it
         # before arming a run when that output is missing (typically: the graph
@@ -154,6 +192,7 @@ class StoreNodeSpawner:
         """
         if node_ids is None:
             return
+        _validate_node_ids(node_ids)
         graph = self._store.get_graph(self._graph_id)
         if graph is None:
             return
@@ -168,28 +207,8 @@ class StoreNodeSpawner:
         node_ids: list[str] | None,
         cascade: bool,
     ) -> None:
-        if graph is None or node_ids is None:
-            return
-        from jiuwenswarm.server.runtime.design.graph_compiler import (
-            unready_upstream_nodes,
-        )
-
-        run_id = str(
-            (graph.get("metadata") or {}).get("team_design_run_id") or ""
-        ).strip()
-        run = self._store.get_run(run_id) if run_id else None
-        states = (run or {}).get("node_states") or {}
-        missing = unready_upstream_nodes(
-            graph, states, node_ids=node_ids, cascade=cascade
-        )
-        if not missing:
-            return
-        raise RuntimeError(
-            "upstream not ready: "
-            + ", ".join(missing)
-            + ". A single-node or cascade run only reuses existing upstream "
-            "output and never re-executes it; run the whole graph first "
-            "(swarmflow without node_id), then rerun the node."
+        assert_partial_run_ready(
+            graph, self._store, node_ids=node_ids, cascade=cascade
         )
 
     def set_push_callbacks(
