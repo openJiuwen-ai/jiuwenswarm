@@ -178,6 +178,8 @@ async def test_permission_profile_changes_evolution_approval_on_same_live_agent(
     h = lifecycle
     adapter = h.adapter
     monkeypatch.setattr(interface_deep, "get_agent_skills_dir", lambda: tmp_path / "skills")
+    # Pin the language shared by the evolution rails and permission group on this release.
+    monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: "cn")
     adapter._config_base_cache["react"] = {"evolution": {"skill_evolution": True}}
     await adapter._ensure_active_evolution_rails_registered()
     evolution, = h.instance.find_rails_by_type((SkillEvolutionRail,))
@@ -185,8 +187,6 @@ async def test_permission_profile_changes_evolution_approval_on_same_live_agent(
     monkeypatch.setattr(interrupt, "_preflight", AsyncMock(return_value=None))
     read_config = Mock(wraps=interface_deep.get_config)
     monkeypatch.setattr(interface_deep, "get_config", read_config)
-    # Permission group construction has a separate language-config lookup.
-    monkeypatch.setattr(adapter, "_resolve_user_facing_runtime_language", lambda: "cn")
     read_config_file = Mock(side_effect=AssertionError("auto-save must use the existing config snapshot"))
     monkeypatch.setattr("jiuwenswarm.common.config._read_with_retry", read_config_file)
 
