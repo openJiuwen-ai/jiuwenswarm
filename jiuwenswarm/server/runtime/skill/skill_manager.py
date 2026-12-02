@@ -41,7 +41,10 @@ from openjiuwen.agent_evolving.checkpointing.evolution_store import (
     EvolutionLog as EvolutionFile,
     EvolutionRecord as EvolutionEntry,
 )
-from jiuwenswarm.common.builtin_skills import builtin_catalog_name_conflict
+from jiuwenswarm.common.builtin_skills import (
+    builtin_catalog_member_conflict,
+    builtin_catalog_name_conflict,
+)
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
     get_agent_skills_dir,
@@ -3312,6 +3315,15 @@ class SkillManager:
         except ValueError as exc:
             _log_rejected_name("skills.install_builtin", "skill", name, exc)
             return {"success": False, "detail": str(exc)}
+
+        # 内置安装只能安装总目录或其顶层内置技能。总目录成员必须通过
+        # workswarm-builtin 使用，不能复制成独立技能；企业版自动安装直接
+        # 调用 _install_builtin_skill_sync，不受此入口限制。
+        conflict = builtin_catalog_member_conflict(self._skills_dir, name)
+        if conflict is None:
+            conflict = builtin_catalog_member_conflict(get_builtin_skills_dir(), name)
+        if conflict:
+            return {"success": False, "code": ERROR_SKILL_NAME_CONFLICT, "detail": conflict}
 
         return await asyncio.to_thread(self._install_builtin_skill_sync, name)
 
