@@ -4236,17 +4236,19 @@ async def test_main_agent_can_continue_legacy_checkpoint_without_research_restar
 
 
 @pytest.mark.asyncio
-async def test_main_agent_process_owner_is_persisted_and_not_rebound_on_resume():
+@pytest.mark.parametrize("parent_id", ["todo:research", ""])
+async def test_main_agent_process_owner_is_persisted_and_not_rebound_on_resume(parent_id):
     scopes = []
     async def stream(**kwargs):
         scopes.append(dt._deepresearch_process_scope_ctx.get())
         return {"status": "completed", "report_delivered": True, "report_files": []}
     with patch.object(de, "_call_deepresearch_stream_impl", new=stream):
-        result, _ = await _invoke(task_mode="main_agent", parent_task_id="todo:research")
-        assert result["state"]["parent_task_id"] == "todo:research"
+        result, _ = await _invoke(task_mode="main_agent", parent_task_id=parent_id)
+        assert result["state"]["parent_task_id"] == parent_id
         state = {**result["state"], "phase": "wait_outline", "outline_presented": True}
         await _invoke(state=state, parent_task_id="todo:word", user_input={"status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]})
-    assert scopes == [("todo:research", "call-1"), ("todo:research", "call-1")]
+    expected = (parent_id, "call-1") if parent_id else None
+    assert scopes == [expected, expected]
     assert dt._deepresearch_process_scope_ctx.get() is None
 
 

@@ -1441,6 +1441,26 @@ async def _replay_interrupt_card(
     return None
 
 
+def _brief_upgrade_failure(
+    record: Mapping[str, Any] | None, source_report_id: str,
+) -> tuple[str, str] | None:
+    if (
+        record is None
+        or record.get("upgrade_available") is not True
+        or not str(record.get("original_query") or "").strip()
+    ):
+        return (
+            "brief_upgrade_unavailable",
+            "最新精简报告的升级上下文不完整或不可用，请重新生成精简报告后再发起升级。",
+        )
+    if not source_report_id or str(record.get("report_id") or "") != source_report_id:
+        return (
+            "brief_upgrade_target_changed",
+            "最新精简报告已变化，本次升级未执行；请刷新后基于最新报告重新发起。",
+        )
+    return None
+
+
 async def _run_sdk_step(
     context: DeepResearchExecutionContext,
     state: dict[str, Any],
@@ -1541,7 +1561,7 @@ async def deepresearch_execute(
 
         # 交付模式和进度归属须与工作流读取同一份状态快照。
         main_agent = _validated_task_mode(state, task_mode) == "main_agent"
-        owner = str(state.get("parent_task_id") or context.parent_task_id).strip() if context else ""
+        owner = str(state.get("parent_task_id", context.parent_task_id) or "").strip() if context else ""
         scope = (owner, context.tool_call_id) if main_agent and owner and context else None
         plan_token = _deepresearch_main_agent_plan_ctx.set(main_agent)
         stack.callback(_deepresearch_main_agent_plan_ctx.reset, plan_token)
@@ -1595,7 +1615,8 @@ async def _execute_workflow(
         }
     # Existing pre-mode checkpoints can opt in; a stored mode is never overwritten.
     state.setdefault("task_mode", "main_agent" if _deepresearch_main_agent_plan_ctx.get() else "standalone")
-    if state["task_mode"] == "main_agent" and context.parent_task_id:
+    if state["task_mode"] == "main_agent":
+        # 空字符串也是本次工作流的归属，续跑不能改绑到后来启动的待办。
         state.setdefault("parent_task_id", context.parent_task_id)
     if not str(state.get("query") or "").strip():
         return _terminal_error(
@@ -1816,30 +1837,10 @@ async def _execute_workflow(
                 # strict：来源必须与该会话最新登记的可用记录完全一致；不一致明确
                 # 失败，不静默降级为普通 professional（承诺复用大纲就必须复用）。
                 source_report_id = str(followup.get("source_report_id") or "").strip()
-                if (
-                    upgrade_record is None
-                    or upgrade_record.get("upgrade_available") is not True
-                    or not str(upgrade_record.get("original_query") or "").strip()
-                ):
-                    return _terminal_error(
-                        context,
-                        state,
-                        error_code="brief_upgrade_unavailable",
-                        content=(
-                            "最新精简报告的升级上下文不完整或不可用，"
-                            "请重新生成精简报告后再发起升级。"
-                        ),
-                    )
-                if str(upgrade_record.get("report_id") or "") != source_report_id:
-                    return _terminal_error(
-                        context,
-                        state,
-                        error_code="brief_upgrade_target_changed",
-                        content=(
-                            "最新精简报告已变化，本次升级未执行；"
-                            "请刷新后基于最新报告重新发起。"
-                        ),
-                    )
+                failure = _brief_upgrade_failure(upgrade_record, source_report_id)
+                if failure:
+                    code, content = failure
+                    return _terminal_error(context, state, error_code=code, content=content)
             if (
                 upgrade_record is not None
                 and upgrade_record.get("upgrade_available") is True
