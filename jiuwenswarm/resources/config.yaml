@@ -192,13 +192,13 @@ memory:
       mode: ${JIUWEN_MEMORY_MODE:-sdk}   # http = HTTP 服务；sdk = 进程内内核
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
-      user_id: ${MEMORY_USER_ID:-__default__}     # 数据隔离标识（与 memory.external 共用 env）
+      user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer
       scope_id: ${MEMORY_SCOPE_ID:-__default__}
       session_id: ""               # 记忆 session，原样透传；不自动绑定聊天会话，影子搜索跨 session
       agent_id: main_agent         # Work/Code/Team 共用；默认兼容旧 main_agent 记忆
       space: ""                    # 只认显式传入，不从 scope_id 猜测
       identity_org: local          # http 模式认证身份 org（对齐 dev 认证器缺省）
-      identity_user: developer     # http 模式认证身份 user
+      identity_user: developer     # 独立 HTTP 服务的认证用户
       session_end_extract: false   # Work uninit 时批量 EXTRACT；Code 不使用此项
       portal:
         enabled: false            # Controls only the Portal page; memory operations keep their own switches.
