@@ -28,14 +28,26 @@ MOA_CONFIG_SPECS = {
     "moa_jev_enabled": (("multi_model_collaboration", "jev_enabled"), False),
     "moa_verifier_interval": (("multi_model_collaboration", "verifier_interval"), DEFAULT_MOA_INTERVAL),
     "moa_reference_timeout": (("multi_model_collaboration", "reference_timeout"), DEFAULT_REFERENCE_TIMEOUT),
-    "moa_reference_first_output_timeout": (("multi_model_collaboration", "reference_first_output_timeout"), DEFAULT_REFERENCE_FIRST_OUTPUT_TIMEOUT),
-    "moa_reference_idle_timeout": (("multi_model_collaboration", "reference_idle_timeout"), DEFAULT_REFERENCE_IDLE_TIMEOUT),
+    "moa_reference_first_output_timeout": (
+        ("multi_model_collaboration", "reference_first_output_timeout"), DEFAULT_REFERENCE_FIRST_OUTPUT_TIMEOUT,
+    ),
+    "moa_reference_idle_timeout": (
+        ("multi_model_collaboration", "reference_idle_timeout"), DEFAULT_REFERENCE_IDLE_TIMEOUT,
+    ),
     "moa_reference_max_tokens": (("multi_model_collaboration", "reference_max_tokens"), DEFAULT_REFERENCE_MAX_TOKENS),
-    "moa_transient_max_attempts": (("multi_model_collaboration", "transient_max_attempts"), DEFAULT_TRANSIENT_MAX_ATTEMPTS),
+    "moa_transient_max_attempts": (
+        ("multi_model_collaboration", "transient_max_attempts"), DEFAULT_TRANSIENT_MAX_ATTEMPTS,
+    ),
     "moa_reference_transport": (("multi_model_collaboration", "reference_transport"), DEFAULT_REFERENCE_TRANSPORT),
-    "moa_reference_context_policy": (("multi_model_collaboration", "reference_context_policy"), DEFAULT_REFERENCE_CONTEXT_POLICY),
-    "moa_reference_context_window_fallback": (("multi_model_collaboration", "reference_context_window_fallback"), DEFAULT_REFERENCE_CONTEXT_WINDOW),
-    "moa_reference_context_budget_ratio": (("multi_model_collaboration", "reference_context_budget_ratio"), DEFAULT_REFERENCE_CONTEXT_BUDGET_RATIO),
+    "moa_reference_context_policy": (
+        ("multi_model_collaboration", "reference_context_policy"), DEFAULT_REFERENCE_CONTEXT_POLICY,
+    ),
+    "moa_reference_context_window_fallback": (
+        ("multi_model_collaboration", "reference_context_window_fallback"), DEFAULT_REFERENCE_CONTEXT_WINDOW,
+    ),
+    "moa_reference_context_budget_ratio": (
+        ("multi_model_collaboration", "reference_context_budget_ratio"), DEFAULT_REFERENCE_CONTEXT_BUDGET_RATIO,
+    ),
     "moa_execution_score_threshold": (("multi_model_collaboration", "execution_score_threshold"), 0.5),
     "moa_proposal_score_threshold": (("multi_model_collaboration", "proposal_score_threshold"), 0.7),
     "moa_persist_reference_proposals": (("multi_model_collaboration", "persist_reference_proposals"), True),
@@ -221,8 +233,9 @@ def build_moa_config_from_frontend(
     settings = candidate["multi_model_collaboration"]
     jev_edit = "moa_jev_enabled" in params
     legacy_switch_edit = bool(_LEGACY_SWITCH_KEYS.intersection(params))
-    if (validate_connection and legacy_switch_edit and settings["jev_enabled"]
-            and (candidate["multi_model_collaboration_enabled"] or jev_edit)):
+    collaboration_requested = candidate["multi_model_collaboration_enabled"] or jev_edit
+    validate_legacy_connection = validate_connection and legacy_switch_edit and settings["jev_enabled"]
+    if validate_legacy_connection and collaboration_requested:
         resolve_jev_connection(raw, resolve_value=resolve_value)
     return candidate
 

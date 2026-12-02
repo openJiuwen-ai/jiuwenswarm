@@ -147,6 +147,26 @@ async def test_external_binding_keeps_legacy_preparation_and_request_metadata(mo
     assert request.trusted_runtime_binding is None
 
 
+@pytest.mark.parametrize("state", ["running", "approval"])
+@pytest.mark.asyncio
+async def test_active_native_moa_plan_preparation_keeps_its_installed_runtime(monkeypatch, state):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    parent = JiuWenSwarmDeepAdapter()
+    child = JiuWenSwarmDeepAdapter()
+    parent._session_instance_mode = "code"
+    child._moa_runtime = SimpleNamespace(config=object())
+    monkeypatch.setattr(parent, "_get_cached_session_adapter", lambda _: child)
+    monkeypatch.setattr(parent, "_is_cron_execution_session", lambda *_, **__: False)
+    monkeypatch.setattr(child, "_is_session_live", lambda _: state == "running")
+    monkeypatch.setattr(child, "_has_live_root_permission_owner", lambda _: state == "approval")
+    metadata = Mock(side_effect=AssertionError("Active tasks must reuse their installed runtime"))
+    monkeypatch.setattr(session_metadata, "get_session_metadata", metadata)
+
+    assert await parent.requires_moa_plan_session(_request()) is True
+    metadata.assert_not_called()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", [None, "JEV_CONFIGURATION_REQUIRED"])
 async def test_moa_preparation_emits_explicit_error_only_at_its_source(monkeypatch, code):

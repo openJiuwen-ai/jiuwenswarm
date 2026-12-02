@@ -24,7 +24,9 @@ from openjiuwen.harness.moa.verifier.redaction import redact
 from jiuwenswarm.common.utils import _sanitize_log_text
 from jiuwenswarm.common.moa_config import DEFAULT_REFERENCE_FIRST_OUTPUT_TIMEOUT, DEFAULT_REFERENCE_IDLE_TIMEOUT
 from jiuwenswarm.server.runtime.moa_retry import reference_stream_timeout, retry_delay, retry_reason
-from jiuwenswarm.server.runtime.reference_stream_diagnostics import ReferenceStreamDiagnostics
+from jiuwenswarm.server.runtime.reference_stream_diagnostics import (
+    ReferenceStreamDiagnostics, record_diagnostic_failure,
+)
 
 _MISSING = object()
 _URL_PATTERN = re.compile(r"https?://[^\s<>\"']+")
@@ -228,7 +230,7 @@ class _ReferenceCall:
             context = get_current_reference_context()
             self.data["reference_context"] = dict(context) if context is not None else None
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "reference_context")
 
     def emit(self, event: str, outcome: str | None = None, extra: dict[str, Any] | None = None) -> None:
         from jiuwenswarm.server.runtime.moa_policy_evolution import record_collaboration_event
@@ -263,7 +265,7 @@ class _ReferenceCall:
                 "MoA reference call", event_type=event_type, status=status, metadata=metadata,
             )
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "reference_emit")
 
     async def trace(self, *, llm_params: Any = None, llm_response: Any = None) -> None:
         try:
@@ -285,7 +287,7 @@ class _ReferenceCall:
             if llm_response is not None:
                 self.capture_response(llm_response)
         except Exception:
-            pass
+            record_diagnostic_failure(self.data, "reference_trace")
 
     def capture_response(self, response: Any) -> bool:
         provider_metadata = _read(response, "provider_metadata")
@@ -408,7 +410,7 @@ def _finish(
                     "normal_stop_without_text" if stop in {"end_turn", "stop_sequence", "stop"} else "unknown"
                 )
     except Exception:
-        pass
+        record_diagnostic_failure(call.data, "reference_finish")
     finally:
         try:
             call.data["termination_source"] = {
@@ -418,15 +420,18 @@ def _finish(
             if outcome in {"deadline_exceeded", "cancelled"}:
                 if timer_details:
                     call.data["preceding_timeout"] = dict(timer_details)
+                logical_budget = (
+                    call.data.get("reference_budget_seconds") if outcome == "deadline_exceeded" else None
+                )
                 call.data.update({
                     "timeout_kind": "logical_total" if outcome == "deadline_exceeded" else None,
                     "timeout_source": "reference_budget" if outcome == "deadline_exceeded" else None,
-                    "timeout_budget_seconds": call.data.get("reference_budget_seconds") if outcome == "deadline_exceeded" else None,
+                    "timeout_budget_seconds": logical_budget,
                     "timeout_waited_seconds": None,
                 })
             call.emit("terminal", outcome)
         except Exception:
-            pass
+            record_diagnostic_failure(call.data, "reference_terminal")
 
 
 def _attempt_start(call: _ReferenceCall | None, attempt: int, remaining: float) -> None:
@@ -454,7 +459,7 @@ def _attempt_start(call: _ReferenceCall | None, attempt: int, remaining: float) 
         call.data["attempt_id"] = uuid4().hex
         call.emit("attempt_start", extra={"remaining_seconds": max(0, remaining)})
     except Exception:
-        pass
+        record_diagnostic_failure(call.data, "reference_attempt")
 
 
 def _capture_stream(call: _ReferenceCall | None, observation: ReferenceStreamDiagnostics | None) -> None:
@@ -467,23 +472,24 @@ def _capture_stream(call: _ReferenceCall | None, observation: ReferenceStreamDia
             call.data["http_status"] = observation.data["http_status"]
             call.data["availability"]["http_status"] = True
     except Exception:
-        pass
+        record_diagnostic_failure(call.data, "reference_stream_capture")
 
 
-def _finish_observation(observation: ReferenceStreamDiagnostics | None) -> None:
+def _finish_observation(observation: ReferenceStreamDiagnostics | None, diagnostics: dict[str, Any]) -> None:
     if observation is not None:
         try:
             observation.finish()
         except Exception:
-            pass
+            record_diagnostic_failure(diagnostics, "reference_observation_finish")
 
 
 class _ReferenceAttemptControl:
     """Latch trusted completion independently of fallible diagnostics."""
 
-    def __init__(self, observation: ReferenceStreamDiagnostics | None) -> None:
+    def __init__(self, observation: ReferenceStreamDiagnostics | None, diagnostics: dict[str, Any]) -> None:
         self.response_complete_seen = False
         self._observation = observation
+        self._diagnostics = diagnostics
 
     def observe(self, event: ReferenceStreamEvent) -> None:
         if isinstance(event, ReferenceStreamEvent) and event.response_complete_seen is True:
@@ -492,7 +498,7 @@ class _ReferenceAttemptControl:
             try:
                 self._observation.observe(event)
             except Exception:
-                pass
+                record_diagnostic_failure(self._diagnostics, "reference_observation")
 
 
 async def invoke_reference(
@@ -517,6 +523,7 @@ async def invoke_reference(
         call.emit("start")
     except Exception:
         call = None
+    diagnostics = call.data if call is not None else {}
     deadline = asyncio.timeout(timeout)
     deadline_at = time.monotonic() + timeout
     owned_deadline_hit = False
@@ -526,7 +533,7 @@ async def invoke_reference(
             if call is not None:
                 await call.trace(llm_params=llm_params, llm_response=llm_response)
         except Exception:
-            pass
+            record_diagnostic_failure(diagnostics, "reference_record_data")
 
     try:
         if reference_transport not in {"auto", "stream", "invoke"}:
@@ -570,7 +577,7 @@ async def invoke_reference(
                     if transport == "stream":
                         from openjiuwen.core.foundation.llm import ReferenceStreamContract
 
-                        control = _ReferenceAttemptControl(observation)
+                        control = _ReferenceAttemptControl(observation, diagnostics)
                         response = await model.invoke(
                             messages=deepcopy(frozen_messages), tools=deepcopy(frozen_tools), max_tokens=max_tokens,
                             tracer_record_data=record_data,
@@ -585,7 +592,7 @@ async def invoke_reference(
                             tracer_record_data=record_data,
                         )
                 except asyncio.CancelledError:
-                    _finish_observation(observation)
+                    _finish_observation(observation, diagnostics)
                     _capture_stream(call, observation)
                     if call is not None:
                         call.emit("attempt_terminal", "cancelled", extra={
@@ -593,7 +600,7 @@ async def invoke_reference(
                         })
                     raise
                 except Exception as error:
-                    _finish_observation(observation)
+                    _finish_observation(observation, diagnostics)
                     _capture_stream(call, observation)
                     reason = retry_reason(
                         error, jev=False, reference=True,
@@ -614,7 +621,7 @@ async def invoke_reference(
                                 "remaining_seconds": max(0, remaining),
                             })
                         except Exception:
-                            pass
+                            record_diagnostic_failure(diagnostics, "reference_attempt_error")
                     if not retrying:
                         if remaining <= 0:
                             owned_deadline_hit = True
@@ -631,7 +638,7 @@ async def invoke_reference(
                                 "remaining_seconds": max(0, deadline_at - time.monotonic()),
                             })
                 else:
-                    _finish_observation(observation)
+                    _finish_observation(observation, diagnostics)
                     _capture_stream(call, observation)
                     if call is not None:
                         call.emit("attempt_terminal", "success", {

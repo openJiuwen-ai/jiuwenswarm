@@ -35,6 +35,7 @@ class _ProgressMailbox:
         self.active: set[str] = set()
         self.changed = asyncio.Event()
         self.closed = False
+        self.failed_notices = 0
 
     def record(self, operation_id: str, phase: str, status: str) -> None:
         if self.closed:
@@ -124,11 +125,12 @@ def _operation(progress: MoaProgress | None, phase: Literal["reference", "verifi
     operation_id = uuid4().hex
 
     def record(status: str) -> None:
+        if mailbox is None:
+            return
         try:
-            if mailbox is not None:
-                mailbox.record(operation_id, phase, status)
+            mailbox.record(operation_id, phase, status)
         except Exception:
-            pass
+            mailbox.failed_notices = min(mailbox.failed_notices + 1, 128)
 
     status = "completed"
     try:
