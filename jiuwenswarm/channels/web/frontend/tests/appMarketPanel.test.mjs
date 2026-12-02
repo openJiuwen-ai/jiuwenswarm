@@ -2078,7 +2078,7 @@ test('a failed coalesced edit releases its request so retry can succeed', async 
 });
 
 
-test('Web market shows machine totals and running cards show only app memory', async () => {
+test('Web market shows machine totals and running cards show source plus app memory', async () => {
   delete window.jiuwenDesktop;
   const ctx = await mount(method => method === 'app_market.resources' ? {
     apps: [{ appId: app.app_id, cpuPercent: 2.5, memoryBytes: 10485760 }],
@@ -2086,8 +2086,8 @@ test('Web market shows machine totals and running cards show only app memory', a
   } : response(method, [running]));
   try {
     assert.match(find('app-market-resources').textContent, /This computer \(total\) CPU 65.0% \u00b7 RAM 70.0%/);
-    assert.deepEqual(cardTagTexts('gomoku'), ['v1.2.3', 'RAM 10 MiB']);
-    assert.equal(card('gomoku').querySelector('[data-testid="app-market-card-source"]'), null);
+    assert.deepEqual(cardTagTexts('gomoku'), ['v1.2.3', 'Local', 'RAM 10 MiB']);
+    assert.equal(card('gomoku').querySelector('[data-testid="app-market-card-source"]').textContent, 'Local');
     await menuClick('app-market-open');
     const metrics = document.querySelectorAll('[data-testid="app-market-resources"]');
     assert.equal(metrics.length, 1);
@@ -2108,7 +2108,7 @@ test('desktop cards show service memory before a renderer exists and totals stay
   } : response(method, [running]));
   try {
     assert.match(find('app-market-resources').textContent, /This computer \(total\) CPU 40.0% \u00b7 RAM 50.0%/);
-    assert.deepEqual(cardTagTexts('gomoku'), ['v1.2.3', 'RAM 24 MiB']);
+    assert.deepEqual(cardTagTexts('gomoku'), ['v1.2.3', 'Local', 'RAM 24 MiB']);
     assert.equal(find('app-market-resources-note'), null);
     assert.equal(reads, 1);
     assert.equal(ctx.calls.filter(call => call.method === 'app_market.resources').length, 1);
