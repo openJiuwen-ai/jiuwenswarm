@@ -7281,10 +7281,12 @@
       },
       "approval": {
         "title": "员工请求执行以下工具操作",
+        "waiting": "等待审批",
         "expires": "请在 {{time}} 前确认；超时会自动拒绝。",
         "truncated": "参数内容已截断，批准仍适用于完整的这次调用。",
-        "approveOne": "允许这一次调用",
-        "rejectAll": "拒绝全部调用",
+        "approveOne": "允许本次操作",
+        "rejectAll": "拒绝以上操作",
+        "approveHint": "仅允许选中的操作，其余操作将被拒绝。",
         "status": {
           "approved": "已确认，正在继续",
           "rejected": "已拒绝",

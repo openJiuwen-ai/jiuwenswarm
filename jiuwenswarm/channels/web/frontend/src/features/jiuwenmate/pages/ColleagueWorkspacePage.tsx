@@ -824,7 +824,9 @@ export function ColleagueWorkspacePage({
       || request.reasoning?.some((segment) => segment.text.trim()) || request.tools?.length,
     );
     const note =
-      awaiting
+      approval?.status === 'pending'
+        ? t('jiuwenmate.chat.approval.waiting')
+        : awaiting
         ? unverified > 0
           ? t('jiuwenmate.chat.recovery.awaitingUnverified', { count: unverified })
           : t('jiuwenmate.chat.recovery.awaiting')
@@ -847,6 +849,11 @@ export function ColleagueWorkspacePage({
         {approval ? (
           <article className="jiuwenmate-chat-approval" data-testid="jiuwenmate-chat-permission-approval" data-status={approval.status}>
             <strong>{t('jiuwenmate.chat.approval.title')}</strong>
+            {approval.status === 'pending' && approval.intercepted.length > 1 ? (
+              <small data-testid="jiuwenmate-chat-permission-approve-hint">
+                {t('jiuwenmate.chat.approval.approveHint')}
+              </small>
+            ) : null}
             {approval.intercepted.map((call, index) => (
               <div className="jiuwenmate-chat-approval__call" key={`${approval.approvalId}-${index}`}>
                 <code>{call.toolName} · {call.toolCallId}</code>

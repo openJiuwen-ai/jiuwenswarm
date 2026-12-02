@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 _CAPTURE_KEY = "jiuwenmate.private_reasoning"
 _BOUNDARY_RAIL = "jiuwenmate.private_reasoning_boundary"
 _MODEL_END = "jiuwenmate.private_reasoning.model_end"
+_SAVE_INTERVAL_SECONDS = 0.2
 
 
 class PrivateReasoningBoundaryRail(DeepAgentRail):
@@ -67,6 +68,9 @@ class PrivateReasoningCapture:
         self._segment: dict[str, Any] | None = None
         self._ordinal = 0
         self._seq = 0
+        self._pending_snapshot: dict[str, Any] | None = None
+        self._save_task: asyncio.Task[None] | None = None
+        self._flush_now = asyncio.Event()
 
     async def observe(self, chunk_type: str, payload: Any) -> None:
         if chunk_type != "llm_reasoning":
@@ -93,24 +97,28 @@ class PrivateReasoningCapture:
         await self._publish("reasoning", text)
 
     async def close(self) -> None:
-        if self._segment is None or self._segment["closed"]:
+        if self._segment is None:
             return
-        self._segment["closed"] = True
-        self._segment["updated_at"] = time.time() * 1000
-        await self._publish("reasoning_end", "")
+        if not self._segment["closed"]:
+            self._segment["closed"] = True
+            self._segment["updated_at"] = time.time() * 1000
+            await self._publish("reasoning_end", "")
+            self._flush_now.set()
+        if self._save_task is not None:
+            try:
+                await asyncio.shield(self._save_task)
+            except asyncio.CancelledError:
+                # A cancelled stream must still drain its final display snapshot.
+                await self._save_task
+                raise
 
     async def _publish(self, kind: str, text: str) -> None:
         self._seq += 1
         self._segment["seq"] = self._seq
         execution = self._execution
-        try:
-            await asyncio.to_thread(
-                self._repository.save_private_reasoning,
-                execution.namespace_id, execution.request_id, dict(self._segment),
-            )
-        except Exception as exc:
-            logger.warning("[JiuwenMate] private reasoning save failed: execution=%s error_type=%s",
-                           execution.execution_id, type(exc).__name__)
+        self._pending_snapshot = dict(self._segment)
+        if self._save_task is None or self._save_task.done():
+            self._save_task = asyncio.create_task(self._save_pending())
         if self._observer is not None:
             try:
                 # Browser string offsets count UTF-16 code units, including surrogate pairs.
@@ -134,6 +142,25 @@ class PrivateReasoningCapture:
                 )
             except Exception as exc:
                 logger.warning("[JiuwenMate] private reasoning observer failed: error_type=%s", type(exc).__name__)
+
+    async def _save_pending(self) -> None:
+        while self._pending_snapshot is not None:
+            try:
+                await asyncio.wait_for(self._flush_now.wait(), timeout=_SAVE_INTERVAL_SECONDS)
+            except TimeoutError:
+                pass
+            self._flush_now.clear()
+            snapshot = self._pending_snapshot
+            self._pending_snapshot = None
+            execution = self._execution
+            try:
+                await asyncio.to_thread(
+                    self._repository.save_private_reasoning,
+                    execution.namespace_id, execution.request_id, snapshot,
+                )
+            except Exception as exc:
+                logger.warning("[JiuwenMate] private reasoning save failed: execution=%s error_type=%s",
+                               execution.execution_id, type(exc).__name__)
 
 
 def attach_private_reasoning(

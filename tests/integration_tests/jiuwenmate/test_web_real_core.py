@@ -547,7 +547,12 @@ async def test_private_reasoning_is_pushed_before_text_and_restored_after_restar
             await asyncio.sleep(0.01)
         assert reasoning_text == "先分析地图与移动规则"
         assert not any(frame["kind"] == "delta" for frame in server.pushed)
-        view = (await server.call(ReqMethod.JIUWENMATE_REQUEST_GET, request_id=request_id))["request"]
+        # Live fragments arrive before the coalesced display snapshot is persisted.
+        for _ in range(300):
+            view = (await server.call(ReqMethod.JIUWENMATE_REQUEST_GET, request_id=request_id))["request"]
+            if view["reasoning"] and view["reasoning"][0]["text"] == reasoning_text:
+                break
+            await asyncio.sleep(0.01)
         assert view["replies"] == []
         assert view["reasoning"][0]["text"] == reasoning_text
         assert view["reasoning"][0]["closed"] is False

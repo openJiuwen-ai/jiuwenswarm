@@ -1,5 +1,7 @@
 """Private Web reasoning observes native chunks without changing core or group streams."""
 
+import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -86,6 +88,43 @@ async def test_interrupted_native_stream_closes_private_reasoning(monkeypatch, t
 
 
 @pytest.mark.asyncio
+async def test_cancelled_native_stream_flushes_private_reasoning_before_exiting(monkeypatch, tmp_path):
+    from jiuwenswarm.server.jiuwenmate.private_reasoning import attach_private_reasoning, install_private_reasoning
+
+    waiting = asyncio.Event()
+
+    async def stream(agent, inputs, *, context, stream_modes=None):
+        yield SimpleNamespace(type="llm_reasoning", payload={"content": "尚未结束的分析"})
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(entries, "stream_bound", stream)
+    install_private_reasoning()
+    repository = ExecutionRepository(tmp_path / "agents.sqlite3")
+    execution = SimpleNamespace(namespace_id="local", agent_id="employee", request_id="request", execution_id="execution")
+    context = SimpleNamespace(execution=execution, extras={})
+    pushed = []
+    attach_private_reasoning(context, repository, pushed.append)
+
+    async def consume():
+        async for _ in entries.stream_bound(None, None, context=context):
+            pass
+
+    consuming = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+    finally:
+        consuming.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consuming
+
+    row = ExecutionRepository(repository.db_path).private_reasoning("local", "request")[0]
+    assert row["text"] == "尚未结束的分析"
+    assert row["closed"] is True
+    assert [event.kind for event in pushed] == ["reasoning", "reasoning_end"]
+
+
+@pytest.mark.asyncio
 async def test_display_failures_do_not_interrupt_the_native_answer(monkeypatch, tmp_path):
     from jiuwenswarm.server.jiuwenmate.private_reasoning import attach_private_reasoning, install_private_reasoning
 
@@ -156,3 +195,163 @@ async def test_reasoning_end_uses_the_actual_close_time_for_personal_timeline_se
     assert pushed[-1].started_at == 1700000000000
     assert pushed[-1].updated_at == 1700000005000
     assert repository.private_reasoning("local", "request")[0]["updated_at"] == 1700000005000
+
+
+@pytest.mark.asyncio
+async def test_reasoning_burst_pushes_each_fragment_but_saves_one_final_snapshot(tmp_path, monkeypatch):
+    from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningCapture
+
+    repository = ExecutionRepository(tmp_path / "agents.sqlite3")
+    save = repository.save_private_reasoning
+    snapshots = []
+
+    def record_save(namespace_id, request_id, segment):
+        snapshots.append(segment)
+        save(namespace_id, request_id, segment)
+
+    monkeypatch.setattr(repository, "save_private_reasoning", record_save)
+    execution = SimpleNamespace(namespace_id="local", agent_id="employee", request_id="request", execution_id="execution")
+    pushed = []
+    capture = PrivateReasoningCapture(repository, execution, pushed.append)
+    try:
+        for _ in range(200):
+            await capture.observe("llm_reasoning", {"content": "字"})
+        assert [event.text for event in pushed] == ["字"] * 200
+        assert snapshots == []
+    finally:
+        await capture.close()
+
+    assert len(snapshots) == 1
+    rows = ExecutionRepository(repository.db_path).private_reasoning("local", "request")
+    assert rows[0]["text"] == "字" * 200
+    assert rows[0]["closed"] is True
+    assert rows[0]["seq"] == 201
+    await capture.close()
+    assert len(snapshots) == 1
+
+
+@pytest.mark.asyncio
+async def test_reasoning_snapshot_is_saved_during_a_model_pause(tmp_path, monkeypatch):
+    from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningCapture
+
+    repository = ExecutionRepository(tmp_path / "agents.sqlite3")
+    save = repository.save_private_reasoning
+    loop = asyncio.get_running_loop()
+    saved = asyncio.Event()
+    snapshots = []
+
+    def record_save(namespace_id, request_id, segment):
+        save(namespace_id, request_id, segment)
+        snapshots.append(segment)
+        loop.call_soon_threadsafe(saved.set)
+
+    monkeypatch.setattr(repository, "save_private_reasoning", record_save)
+    execution = SimpleNamespace(namespace_id="local", agent_id="employee", request_id="request", execution_id="execution")
+    capture = PrivateReasoningCapture(repository, execution, None)
+    try:
+        await capture.observe("llm_reasoning", {"content": "先分析"})
+        await capture.observe("llm_reasoning", {"content": "地图规则"})
+        await asyncio.wait_for(saved.wait(), timeout=2)
+        assert len(snapshots) == 1
+        row = repository.private_reasoning("local", "request")[0]
+        assert row["text"] == "先分析地图规则"
+        assert row["closed"] is False
+    finally:
+        await capture.close()
+
+    assert len(snapshots) == 2
+    assert repository.private_reasoning("local", "request")[0]["closed"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_close", [False, True])
+async def test_slow_snapshot_does_not_delay_pushes_and_close_flushes_the_latest_text(
+    tmp_path, monkeypatch, cancel_close,
+):
+    from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningCapture
+
+    repository = ExecutionRepository(tmp_path / "agents.sqlite3")
+    save = repository.save_private_reasoning
+    loop = asyncio.get_running_loop()
+    saving = asyncio.Event()
+    release = threading.Event()
+    snapshots = []
+
+    def slow_save(namespace_id, request_id, segment):
+        snapshots.append(segment)
+        if len(snapshots) == 1:
+            loop.call_soon_threadsafe(saving.set)
+            if not release.wait(timeout=5):
+                raise TimeoutError("test did not release the first snapshot")
+        save(namespace_id, request_id, segment)
+
+    monkeypatch.setattr(repository, "save_private_reasoning", slow_save)
+    execution = SimpleNamespace(namespace_id="local", agent_id="employee", request_id="request", execution_id="execution")
+    pushed = []
+    capture = PrivateReasoningCapture(repository, execution, pushed.append)
+    observing = asyncio.create_task(capture.observe("llm_reasoning", {"content": "先分析"}))
+    closing = None
+    try:
+        await asyncio.wait_for(saving.wait(), timeout=2)
+        assert observing.done()
+        await observing
+        await asyncio.wait_for(capture.observe("llm_reasoning", {"content": "地图规则"}), timeout=1)
+        assert [event.text for event in pushed] == ["先分析", "地图规则"]
+        closing = asyncio.create_task(capture.close())
+        await asyncio.sleep(0)
+        assert pushed[-1].kind == "reasoning_end"
+        assert not closing.done()
+        if cancel_close:
+            closing.cancel()
+            await asyncio.sleep(0)
+            assert not closing.done()
+    finally:
+        release.set()
+        await observing
+        if closing is not None:
+            if cancel_close:
+                with pytest.raises(asyncio.CancelledError):
+                    await closing
+            else:
+                await closing
+        await capture.close()
+
+    assert len(snapshots) == 2
+    assert snapshots[0]["text"] == "先分析"
+    assert snapshots[0]["closed"] is False
+    row = ExecutionRepository(repository.db_path).private_reasoning("local", "request")[0]
+    assert row["text"] == "先分析地图规则"
+    assert row["closed"] is True
+    assert row["seq"] == 3
+
+
+@pytest.mark.asyncio
+async def test_failed_background_snapshot_does_not_prevent_the_final_save(tmp_path, monkeypatch, caplog):
+    from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningCapture
+
+    repository = ExecutionRepository(tmp_path / "agents.sqlite3")
+    save = repository.save_private_reasoning
+    loop = asyncio.get_running_loop()
+    attempted = asyncio.Event()
+
+    def fail_open_snapshot(namespace_id, request_id, segment):
+        if not segment["closed"]:
+            loop.call_soon_threadsafe(attempted.set)
+            raise OSError("display storage temporarily unavailable")
+        save(namespace_id, request_id, segment)
+
+    monkeypatch.setattr(repository, "save_private_reasoning", fail_open_snapshot)
+    execution = SimpleNamespace(namespace_id="local", agent_id="employee", request_id="request", execution_id="execution")
+    pushed = []
+    capture = PrivateReasoningCapture(repository, execution, pushed.append)
+    try:
+        await capture.observe("llm_reasoning", {"content": "检查规则"})
+        await asyncio.wait_for(attempted.wait(), timeout=2)
+        assert [event.text for event in pushed] == ["检查规则"]
+    finally:
+        await capture.close()
+
+    assert "private reasoning save failed" in caplog.text
+    row = repository.private_reasoning("local", "request")[0]
+    assert row["text"] == "检查规则"
+    assert row["closed"] is True
