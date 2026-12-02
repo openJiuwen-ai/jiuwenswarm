@@ -54,6 +54,35 @@ def _localized_value(value: Any) -> dict[str, str]:
     return _localized(str(value or ""))
 
 
+def _claim_on_disk(store: ExtensionInstallState | None, package_name: str) -> bool:
+    """Return whether the active claim still points at a copy on disk."""
+
+    if store is None:
+        return False
+    claim = store.active_instance(package_name)
+    if claim is None:
+        return False
+    if not claim.root:
+        return True
+    return Path(claim.root).expanduser().is_dir()
+
+
+def _record_enabled(record: ExtensionInstallRecord, claim_active: bool) -> bool:
+    """Only a loaded (or in-flight) copy counts as enabled.
+
+    A standby or disabled copy keeps the ledger flag from an earlier switch; the
+    card switch and the detail page must agree with what actually runs.
+    """
+
+    if record.status == "failed":
+        return False
+    if record.install_path and (record.status == "pending" or record.active or claim_active):
+        return True
+    if record.status in {"standby", "disabled", "uninstalling"}:
+        return False
+    return bool(record.enabled)
+
+
 def _live_container(
     store: ExtensionInstallState | None,
     package_name: str,
@@ -87,9 +116,10 @@ def hub_card(
     active = package_name in index.active or bool(
         container and container.active and container.status in {"active", "partial"}
     )
-    # A standby copy is an enabled-but-not-loaded install; the switch follows
-    # the requested state so the Hub card matches "My Extensions".
-    record_enabled = bool(record.enabled) and record.status != "failed" if record else True
+    # Only a loaded (or in-flight) copy counts as enabled; a standby copy
+    # must not light the switch while nothing runs.
+    claim_active = _claim_on_disk(store, package_name)
+    record_enabled = _record_enabled(record, claim_active) if record else True
     enabled = active or record_enabled
     kind, members_count, overall = _asset_state(
         container, store, installed, active, enabled,
@@ -102,6 +132,11 @@ def hub_card(
     installed_version_value = installed_version(index, package_name) or (
         record.version if record is not None else ""
     ) or (container.version if container is not None else "")
+    if not active and store is not None:
+        last_active = store.last_active_version(package_name)
+        candidate = store.get(package_name, last_active) if last_active else None
+        if candidate is not None and record_copy_exists(candidate, install_dir):
+            installed_version_value = last_active
     return {
         "id": item.asset_id,
         "assetId": item.asset_id,
@@ -195,9 +230,10 @@ def hub_detail(
     active = package_name in index.active or bool(
         container and container.active and container.status in {"active", "partial"}
     )
-    # A standby copy is an enabled-but-not-loaded install; the switch follows
-    # the requested state so the Hub card matches "My Extensions".
-    record_enabled = bool(record.enabled) and record.status != "failed" if record else True
+    # Only a loaded (or in-flight) copy counts as enabled; a standby copy
+    # must not light the switch while nothing runs.
+    claim_active = _claim_on_disk(store, package_name)
+    record_enabled = _record_enabled(record, claim_active) if record else True
     enabled = active or record_enabled
     installed = (
         bool(record) or package_name in index.installed or package_name in index.active
@@ -217,17 +253,23 @@ def hub_detail(
         if is_bundle
         else []
     )
+    installed_version_value = (
+        installed_version(index, package_name)
+        or (record.version if record is not None else "")
+        or (container.version if container is not None and container.active else "")
+    )
+    if not active and store is not None:
+        last_active = store.last_active_version(package_name)
+        candidate = store.get(package_name, last_active) if last_active else None
+        if candidate is not None and record_copy_exists(candidate, install_dir):
+            installed_version_value = last_active
     return {
         "id": detail.asset_id,
         "assetId": detail.asset_id,
         "packageId": package_name,
         "packageName": package_name,
         "version": detail.version,
-        "installedVersion": (
-            installed_version(index, package_name)
-            or (record.version if record is not None else "")
-            or (container.version if container is not None and container.active else "")
-        ),
+        "installedVersion": installed_version_value,
         "versions": versions,
         "displayName": _localized(detail.display_name),
         "displayDescription": _localized(detail.short_description),

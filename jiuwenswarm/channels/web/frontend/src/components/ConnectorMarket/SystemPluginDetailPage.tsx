@@ -42,6 +42,9 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const { t, i18n } = useTranslation();
   const detail = useSystemPluginStore((s) => s.detailCache[id]);
   const packageId = detail?.packageId || id;
+  // Installed packages are addressed by package id; Hub cards open by asset id,
+  // whose version files may not exist. Prefer the local copy once it is installed.
+  const fileSourceId = detail?.installed && detail.packageId ? detail.packageId : id;
   const busy = useSystemPluginStore((s) => !!s.busyIds[id] || !!s.busyIds[packageId]);
   const installingIds = useSystemPluginStore((s) => s.installingIds);
   const loadDetail = useSystemPluginStore((s) => s.loadDetail);
@@ -86,7 +89,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       setFileStatus('loading');
       setFileError(null);
       try {
-        const content = await systemPluginApi.file(id, path, versionRef.current);
+        const content = await systemPluginApi.file(fileSourceId, path, versionRef.current);
         if (revision !== fileRevisionRef.current) return;
         setFileContent(content);
         setFileStatus('success');
@@ -97,7 +100,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         setFileStatus('error');
       }
     },
-    [id],
+    [fileSourceId],
   );
 
   const requestFiles = useCallback(async () => {
@@ -105,7 +108,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     setFilesStatus('loading');
     setFilesError(null);
     try {
-      const tree = await systemPluginApi.files(id, versionRef.current);
+      const tree = await systemPluginApi.files(fileSourceId, versionRef.current);
       if (revision !== filesRevisionRef.current) return;
       setFiles(tree);
       setFilesStatus('success');
@@ -116,7 +119,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       setFilesError(messageOf(error));
       setFilesStatus('error');
     }
-  }, [id, selectFile]);
+  }, [fileSourceId, selectFile]);
 
   const requestDetail = () => {
     setLoading(true);
@@ -272,11 +275,9 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     .filter((version) => version !== uninstallTarget
       && versionStates.some((state) => state.version === version && state.status !== 'failed'));
   // 已安装但没有生效实例（被禁用，或切换版本后剩余的 standby 副本）时标记未生效。
-  const standbyOnly = !isBundle && detail.installed && !detail.active
-    && versionStates.some((state) => state.status === 'standby');
-  const notEffective = detail.installed && !detail.active && (standbyOnly || !detail.enabled);
-  // standby 副本的台账可能仍记为启用，但它确实没有生效，开关显示为关闭。
-  const effectiveEnabled = isBundle ? detail.enabled : (standbyOnly ? false : detail.enabled);
+  // 开关状态只认后端返回的 enabled，列表页与详情页共用同一判定。
+  const notEffective = detail.installed && !detail.active && !detail.enabled;
+  const effectiveEnabled = detail.enabled;
   // 卸载弹窗按钮取决于本地实际安装的版本数：Hub 上架多个版本但工作区只装一个时仍走单版本确认。
   const installedVersionCount = versionStates.length > 0
     ? new Set(versionStates.map((state) => state.version)).size
