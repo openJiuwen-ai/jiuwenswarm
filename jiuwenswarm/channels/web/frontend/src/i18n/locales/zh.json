@@ -4509,8 +4509,8 @@
         "connectionRequired": "连接服务器后可修改技能编排开关"
       },
       "stats": {
-        "skillsSuffix": "技能",
-        "edgesSuffix": "关联"
+        "skillsSuffix": "画布技能",
+        "edgesSuffix": "画布关联"
       },
       "searchPlaceholder": "搜索技能并筛选图谱",
       "minConfidence": "最小关联强度 {{percent}}%",

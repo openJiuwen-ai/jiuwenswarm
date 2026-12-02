@@ -203,7 +203,7 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 
 | Area | Purpose |
 |------|---------|
-| **Left panel** | Shows visible skill/link counts, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
+| **Left panel** | Shows the number of skills and links on the canvas, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
 | **Canvas** | Shows the relationship graph. Drag to pan, scroll to zoom, or use the top-right zoom-out, zoom percentage, and zoom-in controls; click a node to inspect it |
 | **Right details** | Shows the selected skill's ID, in-degree, out-degree, description, tasks, and linked skills. On narrower pages, it opens as a right-side overlay drawer without shrinking the canvas |
 
