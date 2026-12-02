@@ -7306,10 +7306,12 @@
       },
       "approval": {
         "title": "The employee requests permission for these tool calls",
+        "waiting": "Waiting for approval",
         "expires": "Approve before {{time}}. The request is denied after it expires.",
         "truncated": "Arguments are truncated. Approval still applies only to this complete call.",
-        "approveOne": "Allow this call once",
-        "rejectAll": "Reject all calls",
+        "approveOne": "Allow this operation once",
+        "rejectAll": "Reject the operations above",
+        "approveHint": "Only the selected operation will be allowed. The other operations will be rejected.",
         "status": {
           "approved": "Approved; resuming",
           "rejected": "Rejected",

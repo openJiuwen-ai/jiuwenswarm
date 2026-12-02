@@ -39,6 +39,7 @@ import {
   REASONING_COLLAPSE_DELAY_MS,
   STREAK_FOLD_TRANSITION_DELAY_MS,
   type LiveWorkStreak,
+  type TurnWorkMeta,
 } from '../../features/chatTimeline/buildTurnTimeline';
 
 const EMPTY_EXPANSIONS: Record<string, boolean> = {};
@@ -58,6 +59,8 @@ interface MessageListProps {
 
 interface ChatTimelineListProps {
   messages: Message[];
+  /** Render a caller-owned work block through the personal timeline projection. */
+  workItems?: TimelineRenderItems;
   executions?: ToolExecution[];
   reasoningSegments?: ReasoningSegment[];
   /**
@@ -554,6 +557,7 @@ function ReasoningSegmentBlock({
 
 export function ChatTimelineList({
   messages,
+  workItems,
   executions = [],
   reasoningSegments: reasoningSegmentsProp,
   staticTimeline = false,
@@ -576,14 +580,14 @@ export function ChatTimelineList({
   const teamLeaderIdentity = teamLeaderIdentityOverride ?? runtimeTeamLeaderIdentity;
   const teamGroupIdentity = teamGroupIdentityOverride;
   const storeIsProcessing = useChatStore((s) => s.runtimes[conversationId]?.isProcessing ?? false);
-  const isLoadingHistory = useChatStore((s) => s.runtimes[s.activeSessionId ?? '']?.isLoadingHistory ?? false);
-  const historyPagerMeta = useChatStore((s) => s.runtimes[s.activeSessionId ?? '']?.historyPagerMeta ?? null);
+  const isLoadingHistory = useChatStore((s) => workItems ? false : s.runtimes[s.activeSessionId ?? '']?.isLoadingHistory ?? false);
+  const historyPagerMeta = useChatStore((s) => workItems ? null : s.runtimes[s.activeSessionId ?? '']?.historyPagerMeta ?? null);
   const storeReasoningSegments = useChatStore(
-    (s) => s.runtimes[conversationId]?.reasoningSegments ?? EMPTY_REASONING,
+    (s) => workItems ? EMPTY_REASONING : s.runtimes[conversationId]?.reasoningSegments ?? EMPTY_REASONING,
   );
   const isProcessing = staticTimeline ? false : storeIsProcessing;
   const applicationTasks = useApplicationTaskStore(state =>
-    staticTimeline ? EMPTY_APPLICATION_TASKS : state.sessions[sessionId ?? conversationId ?? ''] ?? EMPTY_APPLICATION_TASKS);
+    staticTimeline || workItems ? EMPTY_APPLICATION_TASKS : state.sessions[sessionId ?? conversationId ?? ''] ?? EMPTY_APPLICATION_TASKS);
   const allReasoningSegments = reasoningSegmentsProp ?? (staticTimeline ? EMPTY_REASONING : storeReasoningSegments);
   const publishedBatchSeq = staticTimeline
     ? Number.MAX_SAFE_INTEGER
@@ -611,7 +615,7 @@ export function ChatTimelineList({
     }),
     [sessionId, selectedMessages, selectedExecutions, reasoningSegments, isTeamMode, isProcessing],
   );
-  const renderItems = useMemo(() => deriveTimelineItems(derivationInput), [derivationInput]);
+  const renderItems = useMemo(() => workItems ?? deriveTimelineItems(derivationInput), [workItems, derivationInput]);
   const agentTemplateNameByTurn = useMemo(() => {
     const names = new Map<number, string>();
     for (const item of renderItems) {
@@ -630,12 +634,17 @@ export function ChatTimelineList({
     return names;
   }, [renderItems]);
   const timelineScope = staticTimeline ? 'static' : (sessionId ?? 'interactive');
+  const resetSessionId = workItems ? timelineScope : activeSessionId;
   const viewportByScopeRef = useRef(new Map<string, TimelineViewportState>());
   const rowStateRef = useRef(new Map<string, unknown>());
   const settlingForStreak = isSettlingForStreak(renderItems, Date.now());
   const settleNow = useNow(settlingForStreak);
   const streakNowMs = settlingForStreak ? settleNow : Date.now();
-  const turnWorkMeta = useMemo(() => buildTurnWorkMeta(renderItems, isProcessing), [renderItems, isProcessing]);
+  // Embedded work blocks own no message turns; streak grouping and rendering stay shared.
+  const turnWorkMeta = useMemo(
+    () => workItems ? new Map<number, TurnWorkMeta>() : buildTurnWorkMeta(renderItems, isProcessing),
+    [workItems, renderItems, isProcessing],
+  );
   const taskClocks = useMemo(() => {
     const summaries = renderItems.filter(item => item.type === 'turnSummary');
     const clocks = new Map<number, TaskTimelineClock>();
@@ -712,7 +721,7 @@ export function ChatTimelineList({
     suppressStreakTransitionRef.current = true;
     displayedStreakFpRef.current = '';
     setDisplayedStreakState({ scope: timelineScope, streaks: new Map() });
-  }, [activeSessionId, timelineScope]);
+  }, [resetSessionId, timelineScope]);
 
   const wasLoadingHistoryRef = useRef(false);
   useEffect(() => {
