@@ -260,7 +260,7 @@ async def test_target_metadata_mode_overrides_request_mode(
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider."
         "is_kv_cache_affinity_enabled",
-        lambda: False,
+        lambda *_args, **_kwargs: False,
     )
     monkeypatch.setattr(
         team_package,

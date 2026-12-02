@@ -1088,12 +1088,20 @@ class StreamResponsePipeline:
 
         # auto memory: extract memories after conversation ends
         # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
+        # 企业版读 adapter config_base（DB/代码默认）；个人版回落 config.yaml
         mode = (
             self.request.params.get("mode", "code")
             if isinstance(self.request.params, dict)
             else "code"
         )
-        config = self.ports.get_config()
+        from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+            resolve_runtime_config_for_advanced_switches,
+        )
+
+        config = resolve_runtime_config_for_advanced_switches(
+            adapter=self.adapter,
+            session_id=self.session_id,
+        )
         if not self.plugin_owns_memory and self.ports.is_auto_memory_enabled(
             mode, config
         ) and self.ports.is_memory_enabled(mode, config):
@@ -1103,7 +1111,7 @@ class StreamResponsePipeline:
 
         await self.completion.wait()
         if application_terminal is not None:
-            yield application_terminal
+            yield replace(application_terminal, is_complete=True)
             return
         yield AgentResponseChunk(
             request_id=self.rid,

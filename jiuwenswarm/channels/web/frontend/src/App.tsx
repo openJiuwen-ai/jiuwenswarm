@@ -2398,7 +2398,12 @@ function AppContent({
       }
       // Enterprise HTTP refresh: rebuild pause UI from AgentServer pool state.
       // Do this before history merge so later team-board restore can re-freeze.
-      if (session.is_paused === true) {
+      const stalePause = session.is_paused === true && !snapshotMatchesCurrentTurn;
+      if (stalePause) {
+        // Keep the newer turn's state in the session lists as well as the chat.
+        session.is_paused = currentRuntime?.isPaused ?? false;
+        session.is_processing = currentRuntime?.isProcessing ?? false;
+      } else if (session.is_paused === true) {
         useChatStore.getState().setPaused(targetSessionId, true);
         useChatStore.getState().setProcessing(targetSessionId, false);
         useChatStore.getState().setThinking(targetSessionId, false);
@@ -2441,7 +2446,7 @@ function AppContent({
       //
       // 企业版 cron 执行态走 /sessions/{id}/live，不写进 web channel 的 busy 表，
       // metadata 常误报 false。乐观宽限期内挡住误报；权威 idle / 宽限过期必须放行。
-      if (typeof session.is_processing === 'boolean' && !recoveryPending) {
+      if (!stalePause && typeof session.is_processing === 'boolean' && !recoveryPending) {
         const localProcessing = runtime?.isProcessing ?? false;
         const locallyBusy = runtime?.foregroundIsProcessing === true;
         const trackedLastRun = Object.values(useCronStore.getState().lastRunSessionId).includes(

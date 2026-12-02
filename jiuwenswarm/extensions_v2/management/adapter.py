@@ -125,13 +125,13 @@ class PackageManagementAdapter(GatewayAdapter):
             payload = await _dispatch(manager, method, parsed, require_all_members=require_all_members)
         except PackageNotFound as exc:
             return _error_response(request, f"package {exc} not found", code=_PACKAGE_NOT_FOUND)
+        except HubNotFoundError as exc:
+            return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
         except ValueError as exc:
             return _error_response(request, str(exc), code="INVALID_PARAMS")
         except ExtensionFailure as exc:
             return await _failed_request(request, manager, parsed.package_id, exc.message, code=exc.status.name)
-        except Exception as exc:  # noqa: BLE001 - keep management failures at the request boundary
-            if method == ReqMethod.EXTENSIONS_V2_SHOW.value and isinstance(exc, HubNotFoundError):
-                return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
+        except Exception:  # noqa: BLE001 - keep management failures at the request boundary
             logger.exception("[ExtensionsV2] management request failed: %s", method)
             return await _failed_request(request, manager, parsed.package_id, "V2 package management failed")
         should_notify = method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value) or (
@@ -547,7 +547,9 @@ async def _resolve_container_source(
             asset_id = current.asset_id if current is not None else ""
             return stored, origin, asset_id
     try:
-        source = resolve_install_source(requested_id, examples_dir=examples_dir, install_dir=install_dir)
+        source = resolve_install_source(
+            requested_id, examples_dir=examples_dir, install_dir=install_dir, version=version,
+        )
         entry = entry_from_root(source)
         if version and (entry is None or entry.version != version):
             raise PackageNotFound(requested_id)
@@ -870,12 +872,7 @@ def _encode(value: object) -> Any:
         state = {field.name: _encode(getattr(value, field.name)) for field in fields(value)}
         state["package_ids"] = sorted(record.package_id for record in value.packages if record.successful)
         state["installed_packages"] = [
-            {
-                "package_id": root.parent.name,
-                "version": root.name,
-                "domain": _installed_package_domain(root),
-                "install_path": str(root),
-            }
+            _installed_package_entry(root)
             for root in value.installed
             if not _is_bundle_root(root)
         ]
@@ -928,12 +925,33 @@ def _agentserver_query_result(state: QueryResult) -> QueryResult:
     )
 
 
-def _installed_package_domain(root: Path) -> str | None:
-    """Read one installed package domain for the slash-command presentation."""
+def _installed_package_entry(root: Path) -> dict[str, str | None]:
+    """Return one installed copy's identity, read from its manifest.
+
+    Bundle members have no per-package version directory
+    (``<store>/<bundle>/<version>/plugins/<member>``), so the copied layout
+    cannot name them; the manifest owns the package id and version. The path
+    segments remain the fallback for an unreadable manifest.
+    """
+
+    package_id, version = root.parent.name, root.name
+    domain: str | None = None
     try:
-        return package_domain(read_manifest_document(root))
+        document = read_manifest_document(root)
     except (OSError, ValueError):
-        return None
+        document = None
+    if document is not None:
+        package = document.get("package")
+        if isinstance(package, dict):
+            package_id = str(package.get("id") or "").strip() or package_id
+            version = str(package.get("version") or "").strip() or version
+        domain = package_domain(document)
+    return {
+        "package_id": package_id,
+        "version": version,
+        "domain": domain,
+        "install_path": str(root),
+    }
 
 
 def _is_bundle_root(root: Path) -> bool:
