@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from filelock import FileLock
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import build_error
@@ -1604,6 +1605,20 @@ def test_cancelled_graph_build_keeps_the_last_published_graph_for_planning():
     ) is True
 
 
+def test_graph_build_log_preserves_default_path_and_isolates_custom_roots(tmp_path):
+    jobs = tmp_path.resolve() / "runtime_jobs" / "graph"
+    assert _build_log_path(tmp_path / "runtime" / "graph") == jobs / "build_log.jsonl"
+
+    log_paths = set()
+    for name in ("runtime-blue", "runtime-green"):
+        config = symphony_config_from_dict({"storage": {"artifact_root": str(tmp_path / name)}})
+        log_path = _build_log_path(Path(config.storage.artifact_root) / "graph")
+        assert log_path.name == "build_log.jsonl"
+        assert log_path.parent.parent == jobs
+        log_paths.add(log_path)
+    assert len(log_paths) == 2
+
+
 @pytest.mark.asyncio
 async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path):
     config = _config(tmp_path)
@@ -1626,6 +1641,50 @@ async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path)
     assert result["build_progress"]["status"] == "cancelled"
     assert result["build_log"][-1]["stage"] == "update.cancelled"
     assert result["build_log"][-1]["reason"] == "process_interrupted"
+
+
+@pytest.mark.asyncio
+async def test_graph_build_returns_existing_progress_when_repair_lock_times_out(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.symphony import service as symphony_service
+
+    config = _config(tmp_path)
+    log_path = _build_log_path(Path(config.storage.artifact_root) / "graph")
+    _BuildProcessLogger(log_path).record("model.probe.start")
+    original_log = log_path.read_bytes()
+    monkeypatch.setattr(symphony_service, "_GRAPH_REPAIR_LOCK_TIMEOUT", 0.05)
+    monkeypatch.setattr(symphony_service, "load_symphony_config", lambda: config)
+    service = SwarmSymphonyService()
+
+    with FileLock(str(log_path.with_name(".repair.lock"))), FileLock(str(log_path.with_name(".build.lock"))):
+        result = await asyncio.wait_for(service.start_refresh_graph(force=True), 2)
+
+    assert result["build_status"] == "running"
+    assert result["build_progress"]["stage"] == "model.probe.start"
+    assert log_path.read_bytes() == original_log
+
+
+@pytest.mark.asyncio
+async def test_graph_status_defers_orphan_repair_when_repair_lock_times_out(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.symphony import service as symphony_service
+
+    config = _config(tmp_path)
+    log_path = _build_log_path(Path(config.storage.artifact_root) / "graph")
+    _BuildProcessLogger(log_path).record("update.start")
+    original_log = log_path.read_bytes()
+    monkeypatch.setattr(symphony_service, "_GRAPH_REPAIR_LOCK_TIMEOUT", 0.05)
+    monkeypatch.setattr(symphony_service, "load_symphony_config", lambda: config)
+    monkeypatch.setattr(symphony_service, "graph_status", lambda *_args, **_kwargs: SimpleNamespace(to_dict=dict))
+    service = SwarmSymphonyService()
+
+    with FileLock(str(log_path.with_name(".repair.lock"))):
+        status, cancelled = await asyncio.wait_for(asyncio.gather(service.graph_status(), service.cancel_build()), 2)
+        assert status["build_progress"]["status"] == "running"
+        assert cancelled["cancelled"] is False
+        assert cancelled["build_status"] == "running"
+        assert log_path.read_bytes() == original_log
+
+    recovered = await service.graph_status()
+    assert recovered["build_log"][-1]["reason"] == "process_interrupted"
 
 
 @pytest.mark.asyncio
