@@ -1568,9 +1568,12 @@ export function ExternalCliAgentsSection({
                           <span className="block truncate" title={cliPath}>
                             {cliPath}
                           </span>
-                        ) : useBuiltin && detectedPath ? (
+                        ) : useBuiltin && detectedPath && !agentInstalling ? (
                           // Built-in mode shows the actual built-in CLI path
                           // (from detection) instead of the generic placeholder.
+                          // 安装进行中托管路径尚未落地，探测会 PATH 兜底命中外部
+                          // 可执行文件——此时不显示，避免误导（安装完成后的
+                          // 刷新探测会显示内置路径，#6753）。
                           <span className="block truncate" title={detectedPath}>
                             {detectedPath}
                           </span>
