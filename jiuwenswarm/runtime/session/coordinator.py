@@ -486,6 +486,30 @@ class RuntimeSessionCoordinator:
         waiting = frozenset().union(*(handle.waiting_control_ids for handle in handles))
         return waiting.difference(*(delivery.answered for delivery in record.deliveries.values()))
 
+    def answered_interaction(self, session_id: str, request_id: str) -> bool:
+        """Retire a control whose answer reached it outside control delivery.
+
+        ``unanswered_interactions`` reports what live executions wait on less what
+        a delivery in flight answers; only ``deliver_control`` retires that
+        bookkeeping. An answer arriving on another route must retire its own
+        entry, otherwise the paused question is reported as still unanswered and
+        re-sent to every client that binds the Session again.
+        """
+        control_id = str(request_id or "").strip()
+        record = self._sessions.get(session_id)
+        if not control_id or record is None or record.state is RuntimeSessionState.CLOSED:
+            return False
+        parent = self._control_parent(record, control_id)
+        if parent is None:
+            return False
+        self._answered(
+            parent,
+            frozenset({control_id}),
+            was_waiting=parent.state is SessionExecutionState.WAITING_FOR_CONTROL,
+        )
+        self._refresh_session_state(record)
+        return True
+
     def control_target_work_kind(
         self, session_id: str, request_id: str
     ) -> SessionWorkKind | None:
