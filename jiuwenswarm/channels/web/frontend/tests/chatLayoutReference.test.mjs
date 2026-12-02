@@ -122,3 +122,30 @@ test('editor session header cannot paint over the right panel tabs when the pane
   );
   assert.match(marketCss, /\.app-market-editor-open-preview \{[^}]*width: 32px;/);
 });
+
+test('composer actions keep their hit targets when the model name is long', async () => {
+  // The model picker sits in the composer action row next to the send button.
+  // Its trigger was content-sized, so a long model name overflowed the row and
+  // flex-shrunk the send button (GitCode #7349 / GitHub #13397). Constrain the
+  // picker to the action row and keep icon buttons from shrinking.
+  const css = await readSource('src/components/ChatPanel/ChatPanel.css');
+  const modeSelectRule = css.match(/^\.chat-model-selector \.chat-mode-select\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(modeSelectRule, /max-width:\s*100%/);
+
+  // Keep the constraint scoped to the model picker; the mode/permission pickers
+  // in the left group must not collapse when the action row is tight.
+  const bareModeSelectRule = css.match(/^\.chat-mode-select\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.doesNotMatch(bareModeSelectRule, /max-width:\s*100%/);
+
+  const actionButtonRule = css.match(/^\.chat-input-btn\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(actionButtonRule, /flex:\s*0 0 auto/);
+
+  // The left control group must keep a content-based basis; with a zero basis
+  // it collapsed to 0px and its children overlapped the action row.
+  const leftGroupRule = css.match(/^\.chat-input-toolbar-left\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(leftGroupRule, /flex:\s*0 1 auto/);
+
+  const labelRule = css.match(/^\.chat-mode-select__label\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(labelRule, /overflow:\s*hidden/);
+  assert.match(labelRule, /text-overflow:\s*ellipsis/);
+});

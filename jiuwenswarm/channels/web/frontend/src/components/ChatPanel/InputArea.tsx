@@ -1,6 +1,10 @@
 
 import { isEnterprise } from '../../edition';
 import {
+  PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
+  notifyPresentationLauncherObstacles,
+} from '../../utils/presentationLauncherObstacle';
+import {
   useState,
   useRef,
   useCallback,
@@ -964,6 +968,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const extensionPanelRef = useRef<HTMLDivElement>(null);
   const composerFrameRef = useRef<HTMLDivElement>(null);
   const composerSuggestionMenuRef = useRef<HTMLDivElement>(null);
+  // Floating presentation launchers anchored to the bottom-right corner must
+  // move before they cover the send button and model picker.
+  useLayoutEffect(() => {
+    notifyPresentationLauncherObstacles();
+    const element = composerFrameRef.current;
+    if (element === null || typeof ResizeObserver === 'undefined') {
+      return () => notifyPresentationLauncherObstacles();
+    }
+    const observer = new ResizeObserver(() => notifyPresentationLauncherObstacles());
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      notifyPresentationLauncherObstacles();
+    };
+  }, []);
   const compactingSessionIdsRef = useRef<Set<string>>(new Set());
   const designLandingGateRef = useRef(false);
   const compactStartedAtRef = useRef<Map<string, number>>(new Map());
@@ -4272,6 +4291,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             isCompactRunning && 'chat-input-container--command-pending',
           )}
           data-testid="chat-panel-input-container"
+          {...{ [PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE]: '' }}
           onDragOver={handleFileDragOver}
           onDrop={handleFileDrop}
         >
