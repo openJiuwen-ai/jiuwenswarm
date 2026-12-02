@@ -383,6 +383,108 @@ def test_validate_installed_team_skills_rejects_globally_disabled_skill(
         team_helpers._validate_installed_team_skills(["disabled-review"])
 
 
+def test_validate_installed_team_skills_accepts_builtin_catalog_capability(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from jiuwenswarm.server.runtime import skill as skill_runtime
+
+    skills_root = tmp_path / "skills"
+    catalog = skills_root / "workswarm-builtin"
+    capability = catalog / "references" / "capabilities" / "skill-creator"
+    capability.mkdir(parents=True)
+    (catalog / "SKILL.md").write_text(
+        "---\nname: workswarm-builtin\ndescription: Builtin catalog\n---\n",
+        encoding="utf-8",
+    )
+    (capability / "SKILL.md").write_text(
+        "---\nname: skill-creator\ndescription: Create skills\n---\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(team_helpers, "get_agent_skills_dir", lambda: skills_root)
+    monkeypatch.setattr(skill_runtime, "load_execution_disabled_skills", lambda: [])
+
+    team_helpers._validate_installed_team_skills(["skill-creator"])
+
+    with pytest.raises(ValueError, match="team skill not installed"):
+        team_helpers._validate_installed_team_skills(["skill-creator", "no-such-skill"])
+
+    monkeypatch.setattr(
+        skill_runtime,
+        "load_execution_disabled_skills",
+        lambda: ["workswarm-builtin"],
+    )
+    with pytest.raises(ValueError, match="team skill is disabled: 'workswarm-builtin'"):
+        team_helpers._validate_installed_team_skills(["skill-creator"])
+
+
+@pytest.mark.anyio
+async def test_apply_team_skill_selection_includes_builtin_catalog_for_capability(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from openjiuwen.agent_teams.skill.visibility import SCOPE_TEAM, read_skill_visibility
+
+    from jiuwenswarm.server.runtime import skill as skill_runtime
+    from jiuwenswarm.server.runtime.skill.skill_manager import (
+        _compose_workspace_skill_visibility,
+    )
+
+    skills_root = tmp_path / "skills"
+    catalog = skills_root / "workswarm-builtin"
+    capability = catalog / "references" / "capabilities" / "skill-creator"
+    capability.mkdir(parents=True)
+    (catalog / "SKILL.md").write_text(
+        "---\nname: workswarm-builtin\ndescription: Builtin catalog\n---\n",
+        encoding="utf-8",
+    )
+    (capability / "SKILL.md").write_text(
+        "---\nname: skill-creator\ndescription: Create skills\n---\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(team_helpers, "get_agent_skills_dir", lambda: skills_root)
+    monkeypatch.setattr(skill_runtime, "load_execution_disabled_skills", lambda: [])
+
+    reloads: list[str] = []
+
+    class _Manager:
+        @staticmethod
+        async def reload_team_skill_views(session_id: str) -> int:
+            reloads.append(session_id)
+            return 1
+
+    team_path = tmp_path / "team-workspace" / "skills-visibility.json"
+    spec = SimpleNamespace(
+        team_name="creator-team",
+        build_context=SimpleNamespace(team_skill_visibility_path=str(team_path)),
+    )
+
+    await team_helpers._apply_team_skill_selection(
+        team_manager=_Manager(),
+        session_id="session-creator",
+        team_spec=spec,
+        skill_names=["skill-creator"],
+    )
+
+    visibility = read_skill_visibility(
+        team_path,
+        scope=SCOPE_TEAM,
+        entity_id="creator-team",
+    )
+    assert visibility.allow == ["workswarm-builtin", "skill-creator"]
+    assert visibility.deny == []
+    assert reloads == ["session-creator"]
+
+    enabled, disabled = _compose_workspace_skill_visibility(
+        member_path=tmp_path / "leader" / "skills-visibility.json",
+        member_id="leader",
+        team_path=team_path,
+        team_id="creator-team",
+    )
+    assert "workswarm-builtin" in enabled
+    assert "workswarm-builtin" not in disabled
+
+
 def test_persist_team_history_event_keeps_human_spawn_details(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
