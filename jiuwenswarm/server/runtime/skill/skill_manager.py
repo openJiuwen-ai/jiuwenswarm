@@ -4120,6 +4120,7 @@ class SkillManager:
 
                         # 复制到 skills 目录
                         _copytree_long(skill_dir, dest)
+                        self._normalize_skill_permissions(dest)
                         for mirror_root in self._get_mirror_skills_dirs():
                             mirror_dest = _safe_child_path(mirror_root, slug, "skill")
                             if _exists_long(mirror_dest):
@@ -4128,6 +4129,7 @@ class SkillManager:
                                 _safe_rmtree(mirror_dest)
                             _mkdir_long(mirror_root)
                             _copytree_long(skill_dir, mirror_dest)
+                            self._normalize_skill_permissions(mirror_dest)
 
                         # ClawHub 登记名必须与磁盘目录名（slug）一致：多个包常共用 SKILL.md
                         # frontmatter name（如都叫 weather），若按 parsed name 登记会互相覆盖
@@ -4989,6 +4991,7 @@ class SkillManager:
                                 mirror_dest,
                                 ignore=shutil.ignore_patterns(ARCHIVE_DIRNAME),
                             )
+                            self._normalize_skill_permissions(mirror_dest)
 
                         installed_at = datetime.now(timezone.utc).isoformat()
                         with self.state_transaction():
@@ -5554,6 +5557,7 @@ class SkillManager:
                 _safe_rmtree(dest)
 
             _copytree_long(skill_dir, dest)
+            self._normalize_skill_permissions(dest)
             for mirror_root in self._get_mirror_skills_dirs():
                 mirror_dest = _safe_child_path(mirror_root, skill_name, "skill")
                 if _exists_long(mirror_dest):
@@ -5562,6 +5566,7 @@ class SkillManager:
                     _safe_rmtree(mirror_dest)
                 _mkdir_long(mirror_root)
                 _copytree_long(skill_dir, mirror_dest)
+                self._normalize_skill_permissions(mirror_dest)
             try:
                 self._add_local_skill({
                     "name": skill_name, "origin": skill_url, "source": "skillnet",
@@ -6782,6 +6787,11 @@ class SkillManager:
             except OSError as exc:
                 return _handle_copy_error(exc, dest, "local import dir", src)
 
+        # 上传包解压/目录导入的源根常为 0700（TemporaryDirectory 默认），
+        # copytree 会保留根目录 mode；沙箱 daemon 以 app(1000) 遍历工作区
+        # 技能目录会 EACCES（表现为 read_file/download 409 Permission denied）。
+        self._normalize_skill_permissions(dest)
+
         # 新建时不把包内 version 当作产品版本；覆盖时保留原 current_version
         if not existing:
             preserved_version = None
@@ -7149,6 +7159,7 @@ class SkillManager:
                     return _handle_copy_error(
                         exc, dest, "local import file", src, cleanup_dest=False
                     )
+                self._normalize_skill_permissions(dest)
                 self._add_local_skill(
                     {
                         "name": skill_name,
@@ -7173,6 +7184,7 @@ class SkillManager:
                 shutil.copy2(src, dest / src.name)
             except OSError as exc:
                 return _handle_copy_error(exc, dest, "local import file", src)
+            self._normalize_skill_permissions(dest)
             self._add_local_skill(
                 {
                     "name": skill_name,
@@ -9065,6 +9077,8 @@ class SkillManager:
             content_root,
             ignore=shutil.ignore_patterns(ARCHIVE_DIRNAME),
         )
+        # 沙箱 daemon 以非 root uid 读取技能文件，统一归一化以规避 409。
+        SkillManager._normalize_skill_permissions(dest)
         checksum = compute_content_checksum(content_root)
         write_skillhub_first_install_index(
             dest,
