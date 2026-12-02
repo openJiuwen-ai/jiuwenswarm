@@ -12,8 +12,10 @@ with Python's standard zipfile and tarfile modules (zero external dependencies).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import stat
 import tarfile
 import zipfile
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_EXTRACTION_FILES = 2000
 _MAX_EXTRACTION_BYTES = 100 * 1024 * 1024  # 100 MB
+_ZIP_COPY_CHUNK_BYTES = 64 * 1024  # 64 KB streaming chunk size
 
 
 @dataclass(frozen=True)
@@ -37,10 +40,23 @@ class ArchiveMemberInfo:
 
 
 def _is_suspicious_entry(name: str) -> bool:
-    """Check if entry contains directory traversal segments or absolute paths."""
-    posix_parts = PurePosixPath(name).parts
-    win_parts = PureWindowsPath(name).parts
-    return ".." in posix_parts or ".." in win_parts or os.path.isabs(name)
+    """Check if entry contains traversal segments, absolute paths, or Windows drives."""
+    posix_path = PurePosixPath(name)
+    win_path = PureWindowsPath(name)
+    return (
+        ".." in posix_path.parts
+        or ".." in win_path.parts
+        or posix_path.is_absolute()
+        or win_path.is_absolute()
+        or bool(win_path.drive)
+        or os.path.isabs(name)
+    )
+
+
+def _is_zip_symlink(member: zipfile.ZipInfo) -> bool:
+    """Return True if the ZIP entry encodes a Unix symlink in external_attr."""
+    mode = member.external_attr >> 16
+    return stat.S_ISLNK(mode)
 
 
 def _get_workspace() -> str | None:
@@ -197,8 +213,35 @@ def _check_extraction_limits(total_bytes: int, file_count: int) -> None:
         )
 
 
+def _stream_zip_member(
+    zf: zipfile.ZipFile,
+    member: zipfile.ZipInfo,
+    dest_path: Path,
+    total_bytes_before: int,
+    file_count: int,
+) -> int:
+    """Stream-extract one regular ZIP entry while enforcing actual decompressed byte limits."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    total_bytes = total_bytes_before
+    try:
+        with zf.open(member, "r") as src, dest_path.open("wb") as dst:
+            while True:
+                chunk = src.read(_ZIP_COPY_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                _check_extraction_limits(total_bytes, file_count)
+                dst.write(chunk)
+    except (ValueError, zipfile.BadZipFile, OSError):
+        with contextlib.suppress(OSError):
+            dest_path.unlink(missing_ok=True)
+        raise
+    return total_bytes
+
+
 def _safe_extract_zip(zf: zipfile.ZipFile, target_dir: Path) -> list[str]:
-    """Safely extract ZIP entries preventing path traversal and zip bombs."""
+    """Safely extract ZIP entries preventing path traversal, symlinks, and zip bombs."""
+    resolved_target = target_dir.resolve()
     extracted_files: list[str] = []
     total_extracted_bytes = 0
 
@@ -210,17 +253,31 @@ def _safe_extract_zip(zf: zipfile.ZipFile, target_dir: Path) -> list[str]:
             )
             continue
 
-        dest_path = (target_dir / member.filename).resolve()
-        if not dest_path.is_relative_to(target_dir):
+        if _is_zip_symlink(member):
+            logger.warning(
+                "[extract_archive] Skipping symlink zip entry: %s",
+                member.filename,
+            )
+            continue
+
+        dest_path = (resolved_target / member.filename).resolve()
+        if not dest_path.is_relative_to(resolved_target):
             logger.warning("[extract_archive] Skipping unsafe entry: %s", member.filename)
             continue
 
-        total_extracted_bytes += member.file_size
-        _check_extraction_limits(total_extracted_bytes, len(extracted_files))
+        if member.is_dir():
+            dest_path.mkdir(parents=True, exist_ok=True)
+            continue
 
-        zf.extract(member, str(target_dir))
-        if not member.is_dir():
-            extracted_files.append(str(dest_path.relative_to(target_dir)))
+        # Fast-reject declared header size, then enforce actual decompressed byte count
+        _check_extraction_limits(
+            total_extracted_bytes + max(0, member.file_size),
+            len(extracted_files),
+        )
+        total_extracted_bytes = _stream_zip_member(
+            zf, member, dest_path, total_extracted_bytes, len(extracted_files)
+        )
+        extracted_files.append(str(dest_path.relative_to(resolved_target)))
     return extracted_files
 
 
@@ -232,8 +289,10 @@ def _is_safe_tar_link(member: tarfile.TarInfo, dest_path: Path, target_dir: Path
     if _is_suspicious_entry(link_target):
         logger.warning("[extract_archive] Skipping escaping link: %s", member.name)
         return False
-    resolved_link = (dest_path.parent / link_target).resolve()
-    if not resolved_link.is_relative_to(target_dir):
+    resolved_target = target_dir.resolve()
+    base = resolved_target if member.islnk() else dest_path.parent
+    resolved_link = (base / link_target).resolve()
+    if not resolved_link.is_relative_to(resolved_target):
         logger.warning(
             "[extract_archive] Skipping link pointing outside target: %s",
             member.name,
@@ -265,6 +324,7 @@ def _extract_tar_member(
 
 def _safe_extract_tar(tf: tarfile.TarFile, target_dir: Path) -> list[str]:
     """Safely extract TAR entries preventing path traversal and unsafe links."""
+    resolved_target = target_dir.resolve()
     extracted_files: list[str] = []
     total_extracted_bytes = 0
 
@@ -273,22 +333,22 @@ def _safe_extract_tar(tf: tarfile.TarFile, target_dir: Path) -> list[str]:
             logger.warning("[extract_archive] Skipping suspicious tar entry: %s", member.name)
             continue
 
-        dest_path = (target_dir / member.name).resolve()
-        if not dest_path.is_relative_to(target_dir):
+        dest_path = (resolved_target / member.name).resolve()
+        if not dest_path.is_relative_to(resolved_target):
             logger.warning("[extract_archive] Skipping unsafe entry: %s", member.name)
             continue
 
-        if not _is_safe_tar_link(member, dest_path, target_dir):
+        if not _is_safe_tar_link(member, dest_path, resolved_target):
             continue
 
         total_extracted_bytes += member.size
         _check_extraction_limits(total_extracted_bytes, len(extracted_files))
 
-        if not _extract_tar_member(tf, member, target_dir):
+        if not _extract_tar_member(tf, member, resolved_target):
             continue
 
         if not member.isdir():
-            extracted_files.append(str(dest_path.relative_to(target_dir)))
+            extracted_files.append(str(dest_path.relative_to(resolved_target)))
     return extracted_files
 
 
