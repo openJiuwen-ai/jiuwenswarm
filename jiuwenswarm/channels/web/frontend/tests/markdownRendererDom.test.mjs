@@ -798,6 +798,35 @@ test('preserves internal link handling with either MathML export setting', async
   }
 });
 
+test('renders selected file links as plain text', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+  const restore = installGlobals({
+    HTMLElement: dom.window.HTMLElement,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    Node: dom.window.Node,
+    document: dom.window.document,
+    navigator: dom.window.navigator,
+    window: dom.window,
+  });
+  const container = dom.window.document.querySelector('#root');
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(createElement(MarkdownRenderer, {
+        content: '详阅 [workflow.md](workflow.md) 与 [站点](https://example.com/workflow.md)',
+        plainLink: (href) => !/^[a-z][a-z\d+.-]*:/i.test(href),
+      }));
+    });
+    assert.equal(container.querySelector('a[href="workflow.md"]'), null);
+    assert.equal(container.textContent.includes('workflow.md'), true);
+    assert.equal(container.querySelector('a[href="https://example.com/workflow.md"]').textContent, '站点');
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+    dom.window.close();
+  }
+});
+
 test('renders dollar and native LaTeX delimiters through KaTeX', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
   const restore = installGlobals({

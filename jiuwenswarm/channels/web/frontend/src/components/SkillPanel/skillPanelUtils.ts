@@ -82,6 +82,16 @@ export function resolveSkillFileReference(currentFilePath: string, href: string)
   return resolvedParts.length > 0 ? resolvedParts.join('/') : null;
 }
 
+/**
+ * SkillHub 详细说明里的包内文件路径保持纯文本。
+ * 外链和页内锚点仍是超链接。
+ */
+export function isSkillDescriptionFileLink(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  return !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(trimmed);
+}
+
 /** 与后端一致：tags/allowed_tools 可能是逗号分隔字符串，统一为 string[] */
 export function coerceStringList(val: unknown): string[] {
   if (val == null) return [];

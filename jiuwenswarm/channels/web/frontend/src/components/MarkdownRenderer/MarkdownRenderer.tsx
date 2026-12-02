@@ -21,6 +21,8 @@ interface MarkdownRendererProps {
   mermaidCanvasMinHeight?: number;
   /** 拦截非锚点链接点击。返回 true 表示已处理（阻止默认导航/新开标签）。 */
   onLinkClick?: (href: string, event: React.MouseEvent<HTMLAnchorElement>) => boolean | void;
+  /** 命中时把链接渲染成纯文本，不生成可点击的锚点。 */
+  plainLink?: (href: string) => boolean;
 }
 
 const MarkdownContentLinesContext = createContext<string[]>([]);
@@ -28,8 +30,13 @@ const MarkdownStreamingContext = createContext(false);
 const MermaidCanvasMinHeightContext = createContext<number | undefined>(undefined);
 export const MarkdownIncludeMathMLContext = createContext(true);
 const MarkdownLinkClickContext = createContext<MarkdownRendererProps['onLinkClick']>(undefined);
+const MarkdownPlainLinkContext = createContext<MarkdownRendererProps['plainLink']>(undefined);
 
 function MarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>): JSX.Element {
+  const plainLink = useContext(MarkdownPlainLinkContext);
+  if (href && plainLink?.(href)) {
+    return <span>{children}</span>;
+  }
   const isFragmentLink = href?.startsWith('#');
   const isExternalLink = /^https?:/i.test(href ?? '');
   const onLinkClick = useContext(MarkdownLinkClickContext);
@@ -96,7 +103,7 @@ const MARKDOWN_COMPONENTS = {
   table: MarkdownTable,
 };
 
-export function MarkdownRenderer({ content, className, testId, isStreaming = false, mermaidCanvasMinHeight, onLinkClick }: MarkdownRendererProps): JSX.Element {
+export function MarkdownRenderer({ content, className, testId, isStreaming = false, mermaidCanvasMinHeight, onLinkClick, plainLink }: MarkdownRendererProps): JSX.Element {
   const markdown = useMemo(() => repairCollapsedGfmTables(unescapeLiteralNewlines(content)), [content]);
   const contentLines = useMemo(() => markdown.split(/\r\n|\n|\r/), [markdown]);
   const includeMathML = useContext(MarkdownIncludeMathMLContext);
@@ -107,13 +114,15 @@ export function MarkdownRenderer({ content, className, testId, isStreaming = fal
         <MarkdownStreamingContext.Provider value={isStreaming}>
           <MermaidCanvasMinHeightContext.Provider value={mermaidCanvasMinHeight}>
             <MarkdownLinkClickContext.Provider value={onLinkClick}>
-              <ReactMarkdown
-                remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-                rehypePlugins={includeMathML ? MARKDOWN_REHYPE_PLUGINS : MARKDOWN_REHYPE_HTML_ONLY_PLUGINS}
-                components={MARKDOWN_COMPONENTS}
-              >
-                {markdown}
-              </ReactMarkdown>
+              <MarkdownPlainLinkContext.Provider value={plainLink}>
+                <ReactMarkdown
+                  remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+                  rehypePlugins={includeMathML ? MARKDOWN_REHYPE_PLUGINS : MARKDOWN_REHYPE_HTML_ONLY_PLUGINS}
+                  components={MARKDOWN_COMPONENTS}
+                >
+                  {markdown}
+                </ReactMarkdown>
+              </MarkdownPlainLinkContext.Provider>
             </MarkdownLinkClickContext.Provider>
           </MermaidCanvasMinHeightContext.Provider>
         </MarkdownStreamingContext.Provider>
