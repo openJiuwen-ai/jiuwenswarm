@@ -615,6 +615,12 @@ Symmetric to `discard_turn_changes`: re-applies the file changes that were disca
 | `project.git.discard_turn_changes` | `/ws/git` | Discard the current session's last turn code changes |
 | `project.git.redo_turn_changes` | `/ws/git` | Redo the current session's last turn discarded changes |
 
+## Sending queued input to a running task
+
+During a single-Agent task, new input enters the message queue. The send button on a queued item submits it to the current execution while the original task continues.
+After a tool approval has been answered and execution resumes, supplemental input is allowed. Other unanswered approvals or newly raised questions must still be answered first.
+Failed sends retain their content and display the reason; use the existing send button to retry manually. Unconfirmed delivery displays a waiting notice and is not resent automatically. Acceptance does not mean the model has consumed the input.
+
 ## Cross-session Agent messages and steering
 
 Non-cron Web/TUI single-Agent Sessions belonging to the same user on the same AgentServer can exchange messages through the existing tools:

@@ -421,7 +421,13 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt():
             return SimpleNamespace(code=0, message="", data=SimpleNamespace(content=content))
 
     skills = _resource_path(utils.get_builtin_skills_dir())
-    rail = SkillUseRail(skills_dir=str(skills), skill_mode="all")
+    # Independent built-ins share this directory. This test only exercises
+    # the catalog entry's prompt, so select that entry explicitly.
+    rail = SkillUseRail(
+        skills_dir=str(skills),
+        skill_mode="all",
+        enabled_skills=[BUILTIN_CATALOG_NAME],
+    )
     rail.sys_operation = SimpleNamespace(fs=lambda: _Fs())
     rail.system_prompt_builder = SimpleNamespace(language="cn")
     asyncio.run(rail._prepare_skills())

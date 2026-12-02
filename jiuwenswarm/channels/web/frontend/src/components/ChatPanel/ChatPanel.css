@@ -480,6 +480,25 @@
   min-width: 0;
 }
 
+.chat-input-task-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-input-task-feedback {
+  color: var(--color-feedback-danger);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-input-task-feedback[data-variant='unknown'] {
+  color: var(--color-feedback-warning);
+}
+
 .chat-active-team-group .team-event-group-row__meta {
   min-width: 0;
 }
