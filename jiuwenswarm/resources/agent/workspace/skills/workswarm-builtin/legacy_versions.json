@@ -83,6 +83,14 @@
   ],
   "deepseek-harness-plugin-converter": [
     {
+      "digest": "34f99ce935dda2fc15ce53f76f6d6176a697aeb3b4173d667c175cefba253fef",
+      "revision": "62bdeae92f60114497ccc98c66f858801857ca9d"
+    },
+    {
+      "digest": "227ae67428606c72204da74b63a8068718a9f69ade55912781f057b0ab09c57f",
+      "revision": "754f649500fb7e02b0953386c63bcb825b2b8895"
+    },
+    {
       "digest": "ce93db122388f48da0e7a7ba95746ebbcdc51778401e35110201db4b7d98ba03",
       "revision": "3455ac83805c376c433a52a78a2a3ddd8cac2a19"
     },
@@ -106,6 +114,14 @@
     }
   ],
   "jiuwen-system-plugin-dev": [
+    {
+      "digest": "5ef0a8849c68defbd1015250de05ad2c4a96fb38c571ff5182261cd7abd34797",
+      "revision": "62bdeae92f60114497ccc98c66f858801857ca9d"
+    },
+    {
+      "digest": "1b963ba436575b735cf427aac0aa6719bb4ec204570478bc4dca1fb012d9dc84",
+      "revision": "754f649500fb7e02b0953386c63bcb825b2b8895"
+    },
     {
       "digest": "bb136dda04c8768ec02edbe320f513ad346b2d33ddea9ddabaf44a11696254e1",
       "revision": "3455ac83805c376c433a52a78a2a3ddd8cac2a19"

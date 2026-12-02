@@ -1,84 +1,53 @@
 # 系统插件接入 MCP
 
-只在插件需要提供或调用 MCP 工具时阅读。本文是开发导航，不是固定 API 手册；文档可能滞后于实现。先确认目标宿主所用的 Core 版本支持包声明、会话内 MCP Ops 和资源管理器装配，所有类名、字段、默认超时和生命周期都以目标环境的代码与直接测试为准。
+只在插件需要提供或调用 MCP 工具时阅读。本文是开发导航，不是固定 API 手册；
+类名、字段、超时和生命周期必须以目标 Core 代码与直接测试为准。
 
-安装包中的 `openjiuwen/core/events/` 和 `extension/` 可能只有代码而没有 docs。此时保留安装代码作为真实契约，从匹配版本源码仓读取 `openjiuwen/core/events/docs/features/F_13_mcp-ops-events.md`、`events/docs/specs/S_01_events-contract.md` 与 `extension/docs/`；拿不到完全匹配版本时只把文档当方向参考。Swarm 仓库的 `docs/zh/extension/4.【Ops】使用 Ops API.md` 与 `7.【API文档完整版】OpenJiuwen 扩展参考.md` 也可用 `mcp.connect` 定位相关章节。
+## 1. 先核对真实接口
 
-| 要核对的问题 | Core 仓库根下的文件 |
+| 问题 | Core 仓库入口 |
 | --- | --- |
-| 包根目录 `mcp.json` 怎样声明和解析 | `openjiuwen/core/extension/schema/mcp.py` |
-| `mcp.register`、`mcp.connect`、`mcp.call` 的事件定义与 CORE 行为 | `openjiuwen/core/events/builtins/event_types/mcp_events.py` |
-| `ops.mcp` 的登记、参数、结果、连接与执行 | `openjiuwen/core/events/builtins/handler_ops/mcp_ops.py` 和 `openjiuwen/core/events/ops_impl/mcp/{models,facade,service}.py` |
-| 包声明连接、资源管理器和工具可见性 | `tests/unit_tests/core/events/test_mcp_ops_events.py`，先定位 `test_connect_opens_a_package_declaration` 和 `test_connect_uses_facade_package_identity` |
+| 包根 `mcp.json` 怎样声明和解析 | `openjiuwen/core/extension/schema/mcp.py` 与 extension docs |
+| MCP 事件输入输出和 CORE 行为 | `openjiuwen/core/events/` 中对应 event types、handlers 与 events docs |
+| `ops.mcp` 的参数、返回和副作用 | MCP handler ops、ops implementation、models 与直接测试 |
+| 工具如何发布给 Agent、怎样清理 | 连接服务、资源管理器装配、调用方和生命周期测试 |
 
-## 声明、连接、调用
+安装环境没有 docs 时，从匹配源码仓读取 `events/docs/` 与 `extension/docs/`；
+文档只用于理解设计，所有字段和行为回到目标运行代码复核。
 
-1. **预知服务配置时**，在单域包或对应成员根目录提供宿主支持的 `mcp.json`，与 `manifest.json` 同级。
-   语法以目标 Core 的 `parse_mcp_config` 为准。上游宿主的配置需要映射到 JiuwenSwarm 字段。
-2. **运行时才能确定配置时**，在有会话上下文的异步 Handler 内调用
-   `await ops.mcp.register(McpRegisterSpec(...))`。stdio 用 `McpStdioSpec`，HTTP 用 `McpHttpSpec`。
-   用返回的 `server_id` 连接。选择业务允许的时机登记，避免在每次页面挂载或业务调用时重复登记。
-3. **连接和工具发布**，在真实会话的业务 Handler 内调用 `await ops.mcp.connect(McpConnectInput(...))`。
-   已声明服务可用 `server_name`，Ops 从调用 Handler 的包身份补上 `package_id`；已登记服务可用 `server_id`。
-   插件激活阶段只记录声明，连接阶段才建立服务连接，按宿主能力将工具发布给当前智能体。
-   检查 `status`、`connected` 和目标工具是否列出。需要模型使用时，核对 `agent_visible`，并验证所选事件的时机能让工具进入实际业务轮次。
-4. **插件主动调用时**，使用连接返回的 `server_id` 和服务实际声明的工具名、参数。
-   检查 `McpCallOutput.status`、`is_error` 和 `error`，保留调用失败与对端错误。凭据使用宿主和传输实际支持的配置方式。
+## 2. 区分四个阶段
 
-不要混淆以下结果：
+1. **声明：** 配置预先已知时，在包根或组合包成员根提供目标版本支持的 `mcp.json`。
+2. **登记：** 运行时才能确定服务时，在有合法上下文的 Handler 中使用目标版本公开的 register Ops。
+3. **连接与发布：** 建立连接、检查状态和工具清单；需要模型使用时，还要确认工具真实进入目标 Agent 的业务轮次。
+4. **主动调用：** 插件使用 call Ops 调用目标工具，检查协议状态、工具错误和超时。
 
-- `mcp.json` 被解析，只证明声明有效；不证明服务已启动或连接成功。
-- `mcp.connect` 成功，只证明服务和工具已发现；需要模型使用时还要核对 `agent_visible` 及真实业务轮次。
-- `mcp.call` 是插件主动调用，不经过模型工具选择，也不能用来证明模型已看到工具。
-- 运行时动态登记的服务是否随 reload／uninstall 清理依赖目标 Core 版本；没有明确实现和测试时，不假定自动清理。
+不要混淆：
 
-下面是包根 `mcp.json` 的 HTTP 声明示例，`server_path` 替换为目标服务实际监听的 MCP 地址。
-stdio 使用 `"client_type": "stdio"`，在 `params` 中提供实际的 `command`、`args`，按需提供 `cwd` 和 `env`。
+- 声明解析成功不代表服务已经启动或连接。
+- 连接成功不代表模型已经看见或调用工具。
+- 插件主动调用不等于模型工具调用。
+- 页面 HTTP 可达、MCP 传输可达和工具业务正常是三项独立事实。
 
-```json
-{
-  "mcpServers": {
-    "workspace_tools": {
-      "client_type": "streamable-http",
-      "server_path": "https://mcp.example.com/mcp"
-    }
-  }
-}
-```
+## 3. 实现前记录
 
-以下片段由已有业务 Handler 在有会话上下文的分支中调用。工具名和参数由实际业务及工具描述决定。
-`mcp.*` 事件由 Ops 启动。需要处理这些事件时，核对默认链并根据业务返回相应的类型。
+在 `CAPABILITY_CHOICES.md` 中写清：
 
-```python
-from openjiuwen.core.events.ops import EventHandlerOps
-from openjiuwen.core.events.ops_impl.mcp.models import (
-    McpCallInput,
-    McpCallOutput,
-    McpConnectInput,
-    McpStatus,
-)
+- 服务身份、传输、固定版本、配置和凭据来源。
+- 由 manifest 声明还是运行时登记，在哪个真实业务阶段连接。
+- 工具是否需要模型可见，还是由插件主动调用。
+- Handler 所属会话、Agent、系统插件身份和错误返回方式。
+- 安装、启动、健康检查、reload、uninstall 和进程退出时的责任。
 
+应用级 UI 可能没有会话上下文。需要把工具发布给当前 Agent 时，必须选择能取得真实会话和 Agent 的业务入口，
+不能在同步 `register` 或每次页面挂载时重复连接。
 
-async def call_workspace_tool(
-    ops: EventHandlerOps,
-    tool: str,
-    arguments: dict[str, object],
-) -> McpCallOutput:
-    connection = await ops.mcp.connect(McpConnectInput(server_name="workspace_tools"))
-    if connection.status != McpStatus.OK or not connection.connected:
-        raise RuntimeError(f"MCP connection failed: {connection.status}")
-    if not any(item.name == tool for item in connection.tools):
-        raise ValueError(f"MCP tool is unavailable: {tool}")
-    result = await ops.mcp.call(McpCallInput(
-        server_id=connection.server_id,
-        tool=tool,
-        arguments=arguments,
-    ))
-    return result
-```
+## 4. 验证
 
-调用方根据 `result.status`、`result.is_error` 和 `result.error` 决定如何向当前操作返回失败。Handler 的同步 `register`
-只登记 Handler。应用范围 UI 本身可能没有会话，先核对触发路径能否提供真实会话，MCP 准备放在合适的会话业务阶段。
-有的插件只需要让模型使用工具，验证工具可见和可调用即可，业务 Handler 不必无故发起工具调用。
+- 最终 ZIP 能加载声明或登记代码。
+- 实际服务已经启动，传输端点和版本正确。
+- 连接返回目标工具清单；需要模型使用时，验证真实业务轮次可见。
+- 完成一次无副作用真实调用，并覆盖本次需要的超时或对端错误。
+- 按目标版本核对 reload、uninstall 和会话结束时的资源清理，不假定宿主自动完成。
 
-测试应覆盖声明随最终 ZIP 加载、连接状态、目标工具、超时、对端错误和清理边界，并完成一次无副作用实际调用。需要同时支持嵌入页面时，分别验证 MCP 传输和页面 HTTP；浏览器与后端的 `localhost` 可能不是同一网络环境。实际准备和联调见[运行依赖](package-installation.md#6-准备插件运行依赖并验证真实服务)。
+依赖准备和真实服务联调见[安装与状态核对](package-installation.md#5-准备运行依赖)。

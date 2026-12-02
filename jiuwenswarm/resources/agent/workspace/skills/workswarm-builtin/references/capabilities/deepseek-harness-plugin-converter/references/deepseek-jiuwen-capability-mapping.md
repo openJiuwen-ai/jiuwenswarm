@@ -1,78 +1,80 @@
 # DeepSeek Harness 与 JiuwenSwarm 能力映射
 
-本文用于转换前建立语义映射，不是两端 API 的固定对照表。框架文档可能滞后于实现，事件名、参数、槽位和可用 Ops 也会随版本变化；每次转换都要记录目标版本，并用对应版本的源码、公开导出和直接测试复核。本文与实际实现冲突时，以目标运行环境的代码和可执行行为为准。
+本文用于转换前建立语义映射，不是固定 API 对照表。框架文档可能滞后；每次转换都要记录目标版本，
+并用对应版本的源码、公开导出和直接测试复核事件名、参数、槽位、组件和 Ops。
 
-## 1. 证据顺序
+## 1. 先固定两端证据
 
 ### DeepSeek Harness
 
 1. 目标插件固定版本的 manifest、Host／Client 入口、测试和发布包。
-2. 目标 DSH 版本的[官方开发文档](https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/)与[官方仓库](https://github.com/deepseek-ai/deepseek-harness)。事件重点核对 Cordis 事件页，工具核对 Tool 页，界面核对 Slots、Web Client 与右侧栏说明。
-3. README、安装说明、截图和市场介绍只补充产品意图；与固定版本源码冲突时不能覆盖源码事实。
+2. 目标 DSH 版本的官方开发文档和源码。
+3. README、安装说明、截图和市场介绍只用于补充产品意图。
 
 ### JiuwenSwarm
 
-1. 当前运行环境的公开代码、类型、登记入口和直接测试。
-2. 与目标版本相匹配的源码仓文档：Core 的 `openjiuwen/core/events/docs/`、`openjiuwen/core/extension/docs/`，Swarm 的 `jiuwenswarm/extensions_v2/docs/`，Gateway 的 `agent_gateway/extensions_v2/docs/`。
-3. 设计、feature 和 spec 用于理解边界，不能单独证明能力已经在当前环境实现。安装包里只有代码而没有 docs 时，按[源码回退规则](../../jiuwen-system-plugin-dev/references/source-reading.md#2-集中搜索再批量读取必要上下文)找到对应版本源码仓；拿不到完全匹配版本时明确标记为参考资料，并回到安装代码核验。
+1. 目标运行环境的公开代码、类型、登记入口和直接测试。
+2. 与目标版本相符的 Core、Swarm、Gateway 源码和设计文档。
+3. design、feature 和 spec 用于理解边界，不能单独证明能力已经实现。
 
-## 2. 先区分事件语义
+具体仓库、运行方式和阅读入口由
+[系统插件开发](../../jiuwen-system-plugin-dev/SKILL.md)确定。文档与实际实现冲突时，以目标运行代码和行为为准。
 
-DSH 的 Cordis 事件不只有一种调用语义：`emit` 偏广播，`bail`／`serial` 会按结果停止，`waterfall` 把结果沿监听器传递，持久 session 事件又有独立的观察入口。JiuwenSwarm 以平台预登记事件、Matcher 和有顺序的 Handler 链为核心；Handler 通过 `await next_handler(event)` 继续下游，也可以在合法输出契约内短路或加工下游结果。
+## 2. 不按名称映射
 
-因此不能只按事件名称映射。每一项都要回答：
+DSH 的事件可能是广播、首个结果、顺序短路、流水线加工或持久观察；JiuwenSwarm 使用预登记事件、
+Matcher、Handler 链和当前调用上下文中的 Ops。名称相似不代表语义相同。
 
-- 谁触发，何时触发，一次处理哪个对象；
-- 是广播、首个结果、顺序短路、流水线加工，还是持久事件观察；
-- 监听／Handler 的优先顺序、错误和取消如何传播；
-- 是否必须继续默认链，返回值的类型和副作用是什么；
-- 卸载、重载和会话结束时怎样清理。
+每个事件都要确认：
 
-## 3. 能力映射表
+- 谁触发、何时触发、一次处理哪个对象。
+- 输入、输出、顺序、错误和取消怎样传播。
+- 是否调用默认链，调用几次，什么情况下允许短路。
+- 状态属于会话、用户、连接、系统插件还是应用。
+- reload、uninstall 和会话结束时怎样清理。
 
-| DSH 概念 | JiuwenSwarm 中的候选 | 转换时必须核对 |
-| --- | --- | --- |
-| `apply(ctx)` 与 Cordis dispose | `create_extension()`、`register(registrar)`、包加载／重载／卸载 | 注册何时生效，资源是否由宿主回收，插件还需清理什么 |
-| `ctx.on(...)` | `register_event_handler(...)` + Matcher | 目标事件是否已由平台登记并在真实业务中触发；系统插件不能自造宿主事件 |
-| `emit` 广播 | 已登记事件的 Handler 链或专用通知路径 | Jiuwen 链通常不是无返回值广播；是否允许多个 Handler 都执行 |
-| `bail`／`serial` 短路 | 不调用 `next_handler` 并返回合法事件输出 | 短路是否会跳过 CORE 默认动作或其他插件；返回类型是否满足事件契约 |
-| `waterfall` | 调用 `next_handler(event)`，再加工下游结果，或按事件契约修改输入 | 不要假设可任意改 event；核对事件对象、输出 Validator 和默认链方向 |
-| session 持久事件 | Swarm 的 session 事件、上下文／历史／store 能力 | 事件、历史记录和持久存储不是同一概念；核对作用域和重放语义 |
-| Cordis service 注入 | Handler 的 `ops`、公开 Facade 或宿主上下文 | 只使用公开 Ops；不保存本次 `ops` 或 `next_handler` 给以后调用 |
-| Tool 注册与 `execute`／`render` | 目标版本已有 tool 事件／Ops、MCP 发布或业务事件 | 区分模型可见工具、插件主动调用和模型看到的渲染结果 |
-| MCP bundle／client | 包根 `mcp.json`，或 `ops.mcp.register/connect/call` | 声明与动态登记、传输、鉴权、连接、Agent 可见性、调用和清理分别验证 |
-| Config Schema | manifest、宿主设置／配置事件、插件自己的受控存储 | 配置来源、校验、密钥边界、动态更新和重载行为 |
-| profile／session state | 插件实例状态、`ops.state`、`ops.store` 或 Swarm session 能力 | 临时状态与持久状态分离；会话、用户、包和应用作用域不能混用 |
-| slot register／inject | WebUI contribution、已有槽位、组件目录和 `ui.ready` | 精确槽位、scope、实例键、最大实例数、挂载时机和卸载清理 |
-| 会话右侧栏／全局侧栏 | 会话面板槽位或应用级入口／面板 | 位置和作用域是产品行为；不能因为都能放内容就随意替换 |
-| Host RPC | 对应 domain 的事件、Ops、WebUI 上下行协议 | 请求身份、session／connection 目标、状态码、超时和重试 |
-| 定时器、子进程、网络 | 宿主已有事件／Ops、运行服务或受控外部依赖 | 权限、生命周期、探活、退出清理和跨环境可达地址 |
+## 3. 完整转换维度
 
-表中的“候选”不是承诺。实际名称和支持范围必须从目标版本确认。
+| 原插件能力 | JiuwenSwarm 中要确认的承载方式 |
+| --- | --- |
+| 插件入口、提示规则、技能和工作流 | 系统插件入口、已有 prompt／context 能力或明确的能力缺口 |
+| Cordis 事件和服务 | 已登记事件、Matcher、Handler 链与 Ops；核对真实业务触发点 |
+| tool、command 和模型能力 | 已有工具事件、MCP 发布、业务事件或 Ops；区分模型可见与插件主动调用 |
+| MCP bundle／client | `mcp.json` 或 MCP Ops；分别确认声明、登记、连接、工具可见、调用和清理 |
+| Host RPC | 所属 domain 的事件、Ops 或 WebUI 上下行协议 |
+| Client slot、页面和 widget | 已支持的 contribution、精确槽位、scope、根组件、组件树和交互 |
+| profile、session 和持久状态 | 插件实例状态、session 能力、state／store；明确作用域和恢复语义 |
+| 定时器、进程、文件和网络 | 宿主已有能力或受控外部运行时；明确权限、启动、探活和退出 |
+| 配置、凭据和依赖 | manifest、设置、受控存储、`requires.packages` 或外部服务配置 |
+| 错误、取消和降级 | 保留真实失败；说明替代实现和不可实现部分 |
 
-## 4. Jiuwen 事件与 Ops 的关键边界
+表中的承载方式只是查找方向。实际名称、输入输出和支持范围必须从目标版本确认。
 
-- 事件类型和 CORE Handler 由平台登记；外部系统插件通常只登记 USER Handler，不能通过新增 Bus、Registry 或 `ops.build` 补平台能力。
-- `next_handler(event)` 表示继续当前选中链。插件可在调用前处理、调用后包装结果或按契约短路，但要保证默认动作执行次数正确。
-- Ops 由平台在当前 Handler 上下文中构建。一次 `ops.*` 调用可能触发另一条事件链；不要把它理解为普通工具函数，也不要让同名调用形成递归。
-- MCP 的 `connect` 可能把工具发布给当前 Agent，`call` 是插件主动调用且不等于模型工具调用。`mcp.json` 只声明服务，通常不代表服务已经连接或健康。
-- 具体事件、Matcher 和 Ops 的入口按[系统插件源码索引](../../jiuwen-system-plugin-dev/references/source-reading.md#2-集中搜索再批量读取必要上下文)查找；MCP 细节见 [MCP 开发说明](../../jiuwen-system-plugin-dev/references/mcp-development.md)。
+## 4. UI 按用户路径映射
 
-## 5. UI 映射不是组件替换
-
-把原插件界面写成以下结构，再选择 Jiuwen 槽位：
+先记录原体验：
 
 ```text
-可见入口位置 → 作用域 → 触发动作 → 容器／面板 → 内容状态 → 核心操作 → 反馈
+可见入口 → 作用域 → 触发动作 → 容器／页面 → 内容状态 → 核心操作 → 反馈
 ```
 
-至少记录入口是否属于应用、任务或当前会话，是否随会话切换，原布局使用的层级、间距、主题色和图标，以及加载、空白、错误和断连状态。按钮、文本、容器和标签只是表达这些结构的组件；组件能渲染不代表入口和交互已经等价。具体槽位、组件最小示例和主题规则见 [前端开发说明](../../jiuwen-system-plugin-dev/references/frontend-development.md)。
+然后逐项确认目标槽位和协议。不能因为都能显示内容，就把会话入口改成全局入口、把对话区按钮改成右侧状态页，
+或把多个原始槽位压缩成一个静态面板。组件能够渲染，也不代表入口、交互和状态已经等价。
 
-## 6. 映射完成条件
+用户未指定视觉时，保留有证据的入口位置、信息层级和关键交互，外观使用 JiuwenSwarm 当前主题、语义颜色和相邻原生控件。
 
-在 `CAPABILITY_CHOICES.md` 中保留下表后再实现：
+## 5. 映射结论
 
-| 原行为与证据 | DSH 语义 | Jiuwen 事件／Ops／槽位 | 继续或短路 | 运行依赖 | 验证动作与预期 | 差异 |
+在 `CAPABILITY_CHOICES.md` 中保留：
+
+| 原行为与证据 | DSH 语义 | 目标事件／Ops／MCP／槽位 | domain | 状态与依赖 | 验收动作 | 结论与差异 |
 | --- | --- | --- | --- | --- | --- | --- |
 
-只有“来源固定、语义明确、目标能力在当前环境存在、真实触发入口明确、核心效果可验证”才算完成映射。未确认的文档推断必须标记为待核验，不能直接写进系统插件。
+结论只能是：
+
+- **等价实现：** 核心入口、行为和结果能够保留。
+- **替代实现：** 核心结果能够保留，但存在已说明的用户可感知差异。
+- **能力缺口：** 必要能力不存在，核心用途无法成立。
+
+只有来源固定、原语义明确、目标能力真实存在、业务触发点明确、依赖可准备且核心效果可验证，才进入开发。
+未知项不能静默跳过，也不能用演示按钮、静态成功文案或新增平台事件补齐。
