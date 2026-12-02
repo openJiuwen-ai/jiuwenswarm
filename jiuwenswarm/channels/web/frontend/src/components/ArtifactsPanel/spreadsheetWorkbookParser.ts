@@ -443,7 +443,10 @@ function buildCellData(workbook: Workbook, cell: Cell, palette: string[], regist
 
   if (isFormulaValue(value)) {
     formula = 'formula' in value ? value.formula : cell.formula;
-    displayValue = value.result === undefined ? `=${formula}` : value.result;
+    const cached = value.result === undefined ? `=${formula}` : value.result;
+    // A cached formula result can be an error object ({ error: '#DIV/0!' }) exactly like a
+    // direct error cell, so unwrap it the same way; otherwise String() would render "[object Object]".
+    displayValue = isCellError(cached) ? cached.error : cached;
   } else if (isHyperlinkValue(value)) {
     displayValue = value.text;
     hyperlink = safeHyperlink(value.hyperlink);

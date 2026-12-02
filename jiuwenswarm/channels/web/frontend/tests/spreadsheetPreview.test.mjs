@@ -252,6 +252,19 @@ test('keeps a formula visible when the workbook has no cached result', async () 
   assert.equal(parsed.sheets[0].rows[0].cells[0].text, '=NOW()');
 });
 
+test('renders the error code when a formula caches an error result', async () => {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Errors');
+  sheet.getCell('A1').value = { formula: '1/0', result: { error: '#DIV/0!' } };
+  sheet.getCell('B1').value = { error: '#DIV/0!' };
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const cells = parsed.sheets[0].rows[0].cells;
+
+  assert.deepEqual(cells.map(cell => cell.text), ['#DIV/0!', '#DIV/0!']);
+  assert.equal(cells[0].formula, '1/0');
+});
+
 test('applies common conditional-formatting rules without recalculating formulas', async () => {
   const source = new ExcelJS.Workbook();
   const sheet = source.addWorksheet('Conditional formatting');
