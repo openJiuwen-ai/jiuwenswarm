@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input, Select } from '../../../components/ui';
-import { rsiDatasetValidate, rsiTaskCreate, rsiTrainingStart } from '../rsiApi';
+import { rsiDatasetValidate, rsiTaskCreate, rsiTrainingStart, uploadRsiPptAsset } from '../rsiApi';
 import type { RsiArtifactType, RsiScenario, RsiTaskCreateParams, RsiTaskListItem, RsiTaskStatus } from '../types';
 import { selectProjectDirectory } from '../../../features/workspace/projectDirectoryPicker';
 import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
@@ -91,8 +91,8 @@ interface FormState {
   maxRuntimeHours: number;
   optimizationInstruction: string;
   artifactPath: string;
-  templatePath: string;
-  materialsPath: string;
+  templateFile: File | null;
+  materialFiles: File[];
   webProxy: string;
 }
 
@@ -109,8 +109,8 @@ function defaultForm(): FormState {
     maxRuntimeHours: DEFAULT_MAX_RUNTIME_HOURS,
     optimizationInstruction: '',
     artifactPath: '',
-    templatePath: '',
-    materialsPath: '',
+    templateFile: null,
+    materialFiles: [],
     webProxy: '',
   };
 }
@@ -123,6 +123,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
   const [submitting, setSubmitting] = useState(false);
   const [datasetValid, setDatasetValid] = useState<null | { valid: boolean; count: number | null }>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const templateInputRef = useRef<HTMLInputElement>(null);
+  const materialsInputRef = useRef<HTMLInputElement | null>(null);
 
   const branch: Branch = form.scenario === 'HARNESS' ? 'HARNESS' : form.artifactType;
 
@@ -220,8 +222,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           scenario: 'HARNESS',
           artifactType: 'PAPER',
           artifactPath: '',
-          templatePath: '',
-          materialsPath: '',
+          templateFile: null,
+          materialFiles: [],
           optimizationInstruction: '',
           webProxy: '',
         };
@@ -239,8 +241,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           ...f,
           artifactType: 'PAPER',
           artifactPath: '',
-          templatePath: '',
-          materialsPath: '',
+          templateFile: null,
+          materialFiles: [],
           webProxy: f.webProxy,
         };
       }
@@ -249,8 +251,6 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           ...f,
           artifactType: 'PRESENTATION',
           artifactPath: '',
-          templatePath: f.templatePath,
-          materialsPath: f.materialsPath,
           webProxy: '',
           maxIterations: Math.max(
             Number.isFinite(f.maxIterations) ? Math.trunc(f.maxIterations) : DEFAULT_MAX_ITERATIONS,
@@ -262,8 +262,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         ...f,
         artifactType: 'PROGRAM',
         artifactPath: '',
-        templatePath: '',
-        materialsPath: '',
+        templateFile: null,
+        materialFiles: [],
         optimizationInstruction: '',
         webProxy: '',
         maxIterations: DEFAULT_MAX_ITERATIONS,
@@ -276,7 +276,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
   }, []);
 
   const pickPath = useCallback(
-    async (target: 'dataset' | 'artifact' | 'template' | 'materials') => {
+    async (target: 'dataset' | 'artifact') => {
       if (target === 'dataset') {
         const fileResult = await selectLocalFiles(false);
         const file = fileResult.ok ? fileResult.files[0] : undefined;
@@ -285,17 +285,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         setDatasetValid(null);
         return;
       }
-      if (target === 'materials') {
-        const result = await selectProjectDirectory();
-        if (!result.ok || !result.path) return;
-        update('materialsPath', result.path);
-        return;
-      }
-      if (target === 'template' || branch === 'PRESENTATION') {
+      if (branch === 'PRESENTATION') {
         const fileResult = await selectLocalFiles(false);
         const file = fileResult.ok ? fileResult.files[0] : undefined;
         if (!file?.path) return;
-        update(target === 'template' ? 'templatePath' : 'artifactPath', file.path);
+        update('artifactPath', file.path);
         return;
       }
       const result = await selectProjectDirectory();
@@ -312,6 +306,14 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     if (hasValidationErrors) return;
     setSubmitting(true);
     try {
+      const templatePath =
+        branch === 'PRESENTATION' && form.templateFile
+          ? await uploadRsiPptAsset([form.templateFile], 'template')
+          : null;
+      const materialsPath =
+        branch === 'PRESENTATION' && form.materialFiles.length
+          ? await uploadRsiPptAsset(form.materialFiles, 'material')
+          : null;
       const createParams: RsiTaskCreateParams =
         branch === 'HARNESS'
           ? {
@@ -344,12 +346,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
               ...(form.artifactPath.trim()
                 ? { artifact_path: form.artifactPath.trim() }
                 : {}),
-              ...(branch === 'PRESENTATION' && form.templatePath.trim()
-                ? { template_path: form.templatePath.trim() }
-                : {}),
-              ...(branch === 'PRESENTATION' && form.materialsPath.trim()
-                ? { materials_path: form.materialsPath.trim() }
-                : {}),
+              ...(templatePath ? { template_path: templatePath } : {}),
+              ...(materialsPath ? { materials_path: materialsPath } : {}),
               ...(branch === 'PAPER' && form.webProxy.trim() ? { web_proxy: form.webProxy.trim() } : {}),
             };
       const res = await rsiTaskCreate(createParams);
@@ -393,6 +391,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
 
   // 程序优化无"最大迭代轮次"字段（样式概要明确）
   const showMaxIterations = branch !== 'PROGRAM';
+  const firstMaterial = form.materialFiles[0];
+  const materialsName = firstMaterial ? firstMaterial.webkitRelativePath.split('/')[0] || firstMaterial.name : '';
 
   return (
     <dialog
@@ -617,20 +617,45 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
               {showErrors && validationErrors.presentation && <Err text={validationErrors.presentation} />}
             </Field>
             <Field label={t('rsi.createDialog.presentationTemplateLabel')}>
+              <input
+                ref={templateInputRef}
+                type="file"
+                accept=".ppt,.pptx,.html,.htm"
+                hidden
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  if (file) update('templateFile', file);
+                  event.currentTarget.value = '';
+                }}
+              />
               <PathInput
-                value={form.templatePath}
+                value={form.templateFile?.name ?? ''}
                 placeholder={t('rsi.createDialog.presentationTemplatePlaceholder')}
-                onPick={() => pickPath('template')}
-                onClear={() => update('templatePath', '')}
+                onPick={() => templateInputRef.current?.click()}
+                onClear={() => update('templateFile', null)}
                 icon="file"
               />
             </Field>
             <Field label={t('rsi.createDialog.presentationMaterialsLabel')}>
+              <input
+                ref={(input) => {
+                  materialsInputRef.current = input;
+                  input?.setAttribute('webkitdirectory', '');
+                }}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  if (files.length) update('materialFiles', files);
+                  event.currentTarget.value = '';
+                }}
+              />
               <PathInput
-                value={form.materialsPath}
+                value={materialsName}
                 placeholder={t('rsi.createDialog.presentationMaterialsPlaceholder')}
-                onPick={() => pickPath('materials')}
-                onClear={() => update('materialsPath', '')}
+                onPick={() => materialsInputRef.current?.click()}
+                onClear={() => update('materialFiles', [])}
               />
             </Field>
           </>

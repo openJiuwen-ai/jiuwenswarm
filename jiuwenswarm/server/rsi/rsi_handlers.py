@@ -94,9 +94,10 @@ class RsiAgentServerHandlers:
         # method payload.  The task service stores this private marker so
         # later Provider events can be sent to the originating WebSocket.
         params = dict(raw_params)
+        params.pop("_rsi_session_id", None)
         request_session_id = str(getattr(request, "session_id", None) or "").strip()
         if request_session_id:
-            params.setdefault("_rsi_session_id", request_session_id)
+            params["_rsi_session_id"] = request_session_id
         try:
             payload = handler(params)
             return {"ok": True, "payload": payload}
@@ -124,9 +125,10 @@ class RsiAgentServerHandlers:
             return {"ok": False, "error": f"handler not implemented: {method}", "code": "INTERNAL_ERROR"}
         raw_params = request.params if isinstance(request.params, dict) else {}
         params = dict(raw_params)
+        params.pop("_rsi_session_id", None)
         request_session_id = str(getattr(request, "session_id", None) or "").strip()
         if request_session_id:
-            params.setdefault("_rsi_session_id", request_session_id)
+            params["_rsi_session_id"] = request_session_id
         try:
             payload = handler(params)
             if inspect.isawaitable(payload):

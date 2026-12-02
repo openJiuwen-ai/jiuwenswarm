@@ -189,6 +189,15 @@ class RsiTaskService:
         if scenario is Scenario.ARTIFACT and artifact_type is not ArtifactType.PRESENTATION:
             if template_path or materials_path:
                 raise RsiBadRequest("template_path / materials_path 仅支持演示文稿优化")
+        rsi_session_id = str(params.get("_rsi_session_id") or params.get("session_id") or "").strip()
+        if artifact_type is ArtifactType.PRESENTATION and (template_path or materials_path):
+            from jiuwenswarm.server.rsi.ppt_brief import resolve_ppt_asset
+
+            try:
+                template_path = resolve_ppt_asset(rsi_session_id, template_path, "template")
+                materials_path = resolve_ppt_asset(rsi_session_id, materials_path, "material")
+            except ValueError as exc:
+                raise RsiBadRequest(str(exc)) from exc
 
         # 优化指令：Harness / PROGRAM 不可填；PAPER / PRESENTATION 可填
         if scenario is Scenario.HARNESS and optimization_instruction:
@@ -317,9 +326,6 @@ class RsiTaskService:
         # The browser WebSocket session is transport metadata, but it must
         # survive task creation so asynchronous Provider events can be routed
         # back to the page that created the task.
-        rsi_session_id = str(
-            params.get("_rsi_session_id") or params.get("session_id") or ""
-        ).strip()
         if rsi_session_id:
             config["rsi_session_id"] = rsi_session_id
         task = RsiTask(

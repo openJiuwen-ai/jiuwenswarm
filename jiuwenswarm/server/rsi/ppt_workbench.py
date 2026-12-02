@@ -18,6 +18,9 @@ _CLOSED_ISSUE_STATUSES = {"closed", "resolved", "rejected"}
 
 def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     task_id = _required(params, "task_id")
+    requested = str(params.get("artifact_id") or "").strip()
+    if requested and not re.fullmatch(r"art_v[0-9]+", requested, flags=re.IGNORECASE):
+        raise RsiBadRequest("无效的演示文稿产物 ID")
     task = _task(context, task_id)
     _assert_presentation(task)
     workbench = _load_workbench(task) or _bootstrap_from_baseline(task)
@@ -31,7 +34,6 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         _sync_live_metrics(Path(task.run_dir).expanduser())
     except Exception:  # noqa: BLE001 - metrics sync is best-effort
         pass
-    requested = str(params.get("artifact_id") or "").strip()
     versions = [
         item for item in (workbench.get("versions") or []) if isinstance(item, dict)
     ]
@@ -263,6 +265,8 @@ def workbench_render(context: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def locate_deck(context: Any, task_id: str, artifact_id: str | None = None) -> Path:
+    if artifact_id and not re.fullmatch(r"art_v[0-9]+", artifact_id, flags=re.IGNORECASE):
+        raise RsiBadRequest("无效的演示文稿产物 ID")
     task = _task(context, task_id)
     _assert_presentation(task)
     workbench = _sync_flow_versions(task, _load_workbench(task) or _bootstrap_from_baseline(task))
@@ -624,7 +628,12 @@ def _deck_for_artifact(task: Any, workbench: dict[str, Any], artifact_id: str) -
     if deck_path and Path(deck_path).is_file() and (
         not wanted or wanted == str(workbench.get("artifact_id") or "")
     ):
-        return Path(deck_path)
+        deck = Path(deck_path).resolve()
+        if deck.is_relative_to(run_dir.resolve()):
+            return deck
+        # 基线可来自用户选取的文件，先发布任务副本供 HTTP 下载。
+        if wanted == "art_v0":
+            return _publish_flow_deck(task, deck, wanted)
     # 未指定/未匹配时回落当前 flow 产物，避免有文件却一直 pending。
     if not wanted or wanted == str(workbench.get("artifact_id") or "art_v0"):
         return _resolve_flow_deck(task)

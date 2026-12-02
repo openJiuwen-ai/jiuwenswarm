@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from jiuwenswarm.agents.harness.common.rsi.errors import (
+    RsiBadRequest,
     RsiNotReady,
     RsiPathInvalid,
     RsiScenarioNotSupported,
@@ -386,12 +387,18 @@ class ArtifactEngineAdapter:
         if web_proxy and self.artifact_type == "PAPER":
             kwargs["web_proxy"] = web_proxy
         if self.artifact_type == "PRESENTATION":
+            from jiuwenswarm.server.rsi.ppt_brief import resolve_ppt_asset
+
+            session_id = str(task.config.get("rsi_session_id") or "").strip()
             template_path = str(task.config.get("template_path") or "").strip()
             materials_path = str(task.config.get("materials_path") or "").strip()
-            if template_path:
-                kwargs["template_path"] = template_path
-            if materials_path:
-                kwargs["materials_path"] = materials_path
+            try:
+                if template_path:
+                    kwargs["template_path"] = resolve_ppt_asset(session_id, template_path, "template")
+                if materials_path:
+                    kwargs["materials_path"] = resolve_ppt_asset(session_id, materials_path, "material")
+            except ValueError as exc:
+                raise RsiBadRequest(str(exc)) from exc
             raw_runtime = task.config.get("max_runtime_seconds")
             if raw_runtime is not None and raw_runtime != "":
                 try:

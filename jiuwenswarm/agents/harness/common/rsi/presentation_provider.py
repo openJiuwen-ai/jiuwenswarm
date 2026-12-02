@@ -15,6 +15,7 @@ import re
 import shutil
 import zipfile
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -696,6 +697,13 @@ async def _finalize(
     error_message: str | None,
     instruction: str,
 ) -> EngineResult:
+    from jiuwenswarm.server.rsi.ppt_workbench import (
+        _count_open_issues,
+        _evaluation_report_for_artifact,
+        _evaluation_summary_from_report,
+        _latest_evaluation_report,
+    )
+
     metrics = _sync_live_metrics(run_dir)
     usage = _usage_from_metrics(metrics)
     best_score = metrics.get("best_score")
@@ -741,21 +749,14 @@ async def _finalize(
     open_issue_count = 0
     version_score = None
     try:
-        from jiuwenswarm.server.rsi.ppt_workbench import (
-            _evaluation_summary_from_report,
-            _latest_evaluation_report,
-            _probe_unpassed_count,
-        )
-
-        report = _latest_evaluation_report(
-            type("T", (), {"run_dir": str(run_dir)})(),
-        )
-        if report:
-            evaluation_summary = _evaluation_summary_from_report(report)
-            version_score = evaluation_summary.get("total_score")
-            open_issue_count = _probe_unpassed_count(report) or 0
-    except Exception:  # noqa: BLE001 - scoring is best-effort for workbench
-        evaluation_summary = None
+        task = SimpleNamespace(run_dir=run_dir)
+        report = _evaluation_report_for_artifact(task, artifact_id) or _latest_evaluation_report(task)
+    except OSError:
+        report = None
+    if report:
+        evaluation_summary = _evaluation_summary_from_report(report)
+        version_score = evaluation_summary.get("total_score")
+        open_issue_count = _count_open_issues(report)
 
     # Prefer multi-version tabs already synced from ppt_flow (V0/V1/V2…).
     existing_wb: dict[str, Any] = {}
@@ -876,23 +877,30 @@ async def _finalize(
 def _slide_titles(artifact_path: str | None) -> list[str]:
     if not artifact_path:
         return ["封面"]
-    path = Path(artifact_path).expanduser()
-    found: list[tuple[int, str]] = []
     try:
-        with zipfile.ZipFile(path) as package:
-            for name in package.namelist():
-                match = _SLIDE_XML.search(name.replace("\\", "/"))
-                if match is None:
-                    continue
-                raw = package.read(name).decode("utf-8", errors="replace")
-                parts = [html.unescape(item) for item in _TEXT.findall(raw)]
-                text = "\n".join(part.strip() for part in parts if part.strip())
-                title = _first_line(text) or f"第 {int(match.group(1))} 页"
-                found.append((int(match.group(1)), title))
+        path = Path(artifact_path).expanduser().resolve()
+        stat = path.stat()
+        return list(_cached_slide_titles(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
     except (OSError, zipfile.BadZipFile):
         return ["封面"]
+
+
+@lru_cache(maxsize=256)
+def _cached_slide_titles(path: Path, size: int, mtime_ns: int, ctime_ns: int) -> tuple[str, ...]:
+    """文件状态用于缓存失效，损坏或尚未写完的文件不缓存。"""
+    found: list[tuple[int, str]] = []
+    with zipfile.ZipFile(path) as package:
+        for name in package.namelist():
+            match = _SLIDE_XML.search(name.replace("\\", "/"))
+            if match is None:
+                continue
+            raw = package.read(name).decode("utf-8", errors="replace")
+            parts = [html.unescape(item) for item in _TEXT.findall(raw)]
+            text = "\n".join(part.strip() for part in parts if part.strip())
+            title = _first_line(text) or f"第 {int(match.group(1))} 页"
+            found.append((int(match.group(1)), title))
     found.sort(key=lambda item: item[0])
-    return [title for _, title in found] or ["封面"]
+    return tuple(title for _, title in found) or ("封面",)
 
 
 def _first_line(text: str) -> str:

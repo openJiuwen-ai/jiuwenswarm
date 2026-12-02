@@ -964,7 +964,7 @@ react:
   # eager schema（不必写进上方 eager_tools）。专家团看 team_enabled，默认关闭。
   ttse:
     enabled: true           # 单 Agent；true 才挂载 TTSERail（仅 agent 模式）
-    team_enabled: true     # 专家团；与 enabled 独立，默认关闭
+    team_enabled: false     # 专家团；与 enabled 独立，默认关闭
     evolve_enabled: true    # 是否从轨迹归纳 FACT/TIP
     inject_enabled: true    # 是否注入系统 prompt
     # Auto-dream（经验库卫生：TTL 剪枝 / 近重合并 / TIP 清洗）
@@ -976,9 +976,9 @@ react:
     consult_retrieve_mode: hybrid  # hybrid | embed | bm25；池子不够仍 dump；embed/hybrid 向量不通时 BM25 兜底
     # 语义检索 / dedup；变量名与 secret_registry embed.* 一致。三段解析非空时混合召回，否则 BM25 兜底
     embedding:
-      api_key: NdTp6kDTt1tYjrV814j35R0h0mOUoVcmFcl16KXDFfj7JPgbMwZyPzr5p4kpVoLo89mObVg8UpZfNTgaTLOtRg
-      base_url: https://api.modelarts-maas.com/v1
-      model: bge-m3
+      api_key: ${EMBED_API_KEY}
+      base_url: ${EMBED_API_BASE}
+      model: ${EMBED_MODEL}
   a2x_registry:
     base_url: "http://127.0.0.1:8000"
     timeout: 30.0

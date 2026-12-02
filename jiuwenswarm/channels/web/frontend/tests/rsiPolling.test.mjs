@@ -14,6 +14,7 @@ const mocks = {
     export const rsiTaskList = async () => [];
   `,
   '../rsiStore': 'export const useRsiStore = selector => selector(globalThis.rsiPollingState);',
+  './presentation/PresentationWorkbench': 'export const PresentationWorkbench = () => null;',
   'react-i18next': 'export const useTranslation = () => ({ t: key => key });',
 };
 for (const name of [
