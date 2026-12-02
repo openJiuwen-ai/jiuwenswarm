@@ -102,16 +102,18 @@ def _dispatch_core_posix_command() -> str | None:
     return "Core POSIX command helper returned without executing the command"
 
 
-if __name__ == "__main__":
-    _helper_error = _dispatch_core_posix_command()
-    if _helper_error is not None:
-        raise SystemExit(_helper_error)
+_CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main__" else None
 
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
 # 在任何业务 import 之前，将 cwd 切换到用户数据目录 ~/.jiuwenswarm，
 # 让 openjiuwen 的相对日志路径落到 <data>/logs/，与项目其它运行时数据同根。
-if getattr(sys, "frozen", False) and not _IS_EMAIL_MCP_CLEANUP and not is_windows_installer_restore():
+_CONFIGURE_FROZEN_RUNTIME = (
+    getattr(sys, "frozen", False)
+    and not _IS_EMAIL_MCP_CLEANUP
+    and not is_windows_installer_restore()
+)
+if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:
     # Skills may need to run bundled Python scripts on machines without an
     # external Python installation.  The frozen executable already supports
     # `jiuwenswarm.exe script.py ...` via the runpy branch below.
@@ -451,12 +453,12 @@ def _show_already_running_message() -> None:
 
 
 
-def _write_child_error(exc: BaseException) -> None:
+def _write_child_error(failure: BaseException | int) -> None:
     """将子进程的未捕获异常写入日志文件。"""
     try:
         from jiuwenswarm.common.startup_diagnostics import write_startup_failure
 
-        write_startup_failure(exc, argv=_ENTRY_ARGV)
+        write_startup_failure(failure, argv=_ENTRY_ARGV)
     except Exception:
         pass
 
@@ -472,7 +474,8 @@ def _write_child_error(exc: BaseException) -> None:
             f.write(f"{'=' * 60}\n")
             f.write(f"argv: {list(_ENTRY_ARGV)}\n")
             # 异常消息可能包含特殊字符，用 replace 处理编码问题
-            error_msg = f"{type(exc).__name__}: {exc}"
+            error_type = "SystemExit" if isinstance(failure, int) else type(failure).__name__
+            error_msg = f"{error_type}: {failure}"
             f.write(f"error: {error_msg}\n")
             tb = traceback.format_exc()
             f.write(tb)
@@ -492,9 +495,29 @@ def _pop_flag(flag: str) -> bool:
     return True
 
 
-def main() -> int | None:
+def main() -> int | str | None:
+    if _CORE_POSIX_HELPER_ERROR is not None:
+        return _CORE_POSIX_HELPER_ERROR
+    if _IS_EMAIL_MCP_CLEANUP:
+        return _email_mcp_cleanup_exit_code()
+
     _acquire_windows_app_mutexes()
-    return _dispatch()
+    try:
+        code = _dispatch()
+    except KeyboardInterrupt:
+        return 0
+    except BaseException as exc:
+        # A child-requested process exit carries its status on a BaseException.
+        if not isinstance(exc, Exception) and hasattr(exc, "code"):
+            if _is_desktop_child_invocation() and getattr(exc, "code", None) not in (None, 0):
+                _write_child_error(exc)
+            raise
+        _write_child_error(exc)
+        return 1
+
+    if code and _is_desktop_child_invocation():
+        _write_child_error(code)
+    return code
 
 
 def _find_bundled_binary(name: str) -> str | None:
@@ -762,23 +785,4 @@ def _dispatch() -> int | None:
 
 
 if __name__ == "__main__":
-    if _IS_EMAIL_MCP_CLEANUP:
-        raise SystemExit(_email_mcp_cleanup_exit_code())
-
-    try:
-        _exit_code = main()
-    except SystemExit as exc:
-        if _is_desktop_child_invocation() and exc.code not in (None, 0):
-            _write_child_error(exc)
-        raise
-    except KeyboardInterrupt as exc:
-        raise SystemExit(0) from exc
-    except BaseException as exc:
-        _write_child_error(exc)
-        raise SystemExit(1) from None
-
-    if _exit_code is not None:
-        _process_exit = SystemExit(_exit_code)
-        if _exit_code and _is_desktop_child_invocation():
-            _write_child_error(_process_exit)
-        raise _process_exit
+    sys.exit(main())
