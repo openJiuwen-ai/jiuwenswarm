@@ -220,6 +220,7 @@ def test_new_and_existing_session_children_share_injected_ports():
             self._is_cron_execution = False
             self._personal_context_runtime_enabled = False
             self._skill_manager = None
+            self._connector_source_manager = None
             self._heartbeat_service = None
             self._permissions_changed_notifier = None
 
@@ -228,6 +229,9 @@ def test_new_and_existing_session_children_share_injected_ports():
 
         def set_personal_context_runtime_enabled(self, enabled):
             self._personal_context_runtime_enabled = enabled
+
+        def set_connector_source_manager(self, manager):
+            self._connector_source_manager = manager
 
         def set_heartbeat_service(self, service):
             self._heartbeat_service = service

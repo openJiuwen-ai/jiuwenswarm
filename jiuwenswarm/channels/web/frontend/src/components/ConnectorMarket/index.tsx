@@ -6,6 +6,10 @@ import { MarketplacePage, type TopTab, type MarketKind, type PluginKind } from '
 import { PluginDetailPage } from './PluginDetailPage';
 import { SystemPluginDetailPage } from './SystemPluginDetailPage';
 import { McpDetailPage } from './McpDetailPage';
+import {
+  resolveDetailConnector,
+  resolveDetailConnectorPersonal,
+} from './resolveDetailConnector';
 import { CreatePluginPage } from './CreatePluginPage';
 import { RegisterMcpPage } from './RegisterMcpPage';
 import { UploadFileCreateModal } from './UploadFileCreateModal';
@@ -20,10 +24,12 @@ import { webClient } from '../../services/webClient';
 import { systemPluginApi } from '../../services/extensionsV2Api';
 import { browserClientCapabilities } from '../../features/webui/client/browserClient';
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
 import {
   connectorApi,
   type ConnectorSourceProvider,
 } from '../../services/connectorApi';
+import { canRegisterCustomConnector } from './connectorPermissions';
 
 // "管理我的插件/MCP" 一次性跳转握手：调用方（InputArea.tsx 的扩展面板）先把目标 tab 存进这个
 // 模块级变量，再触发 `jiuwen:nav` 切到 connectorMarket——ConnectorMarketPanel 挂载是这次导航
@@ -41,7 +47,7 @@ type View =
   | { name: 'market' }
   | { name: 'plugin-detail'; id: string; fromMy: boolean }
   | { name: 'system-detail'; id: string }
-  | { name: 'mcp-detail'; connectorName: string }
+  | { name: 'mcp-detail'; connectorName: string; fromMy: boolean }
   | { name: 'office-suite'; suite: SuiteId }
   | { name: 'create-manual' }
   // editName 有值＝从 McpDetailPage 的"编辑"按钮进来，RegisterMcpPage 据此切到编辑态（name 只读+
@@ -128,6 +134,11 @@ export function ConnectorMarketPanel({
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
   const importPluginLocal = usePluginPackageStore((s) => s.importLocal);
   const enterpriseEdition = isEnterprise();
+  const enterpriseContext = useEnterpriseContext();
+  const canRegisterCustom = canRegisterCustomConnector(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_custom_connector,
+  );
 
   // 2026-08-11：connectorStore/pluginPackageStore 的所有 action（connect/disconnect/enable/
   // disable/registerCustom/deleteConnector/saveCredentialsAndConnect/waitAuth，插件那边同理）
@@ -421,6 +432,13 @@ export function ConnectorMarketPanel({
   // 不要让按钮看起来像"点了没反应"的坏按钮。
   const handleUseNotWired = () => window.alert(t('connectorMarket.card.useNotWired'));
 
+  // 企业模板关闭「允许自定义连接器」时，不允许停留在配置/编辑页。
+  useEffect(() => {
+    if (view.name === 'register-mcp' && !canRegisterCustom) {
+      setView({ name: 'market' });
+    }
+  }, [view.name, canRegisterCustom]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="connector-market-panel">
       {view.name === 'market' && (
@@ -431,7 +449,14 @@ export function ConnectorMarketPanel({
           onMyKindChange={setMyKind}
           pluginKind={pluginKind}
           onPluginKindChange={setPluginKind}
-          onOpenConnectorDetail={(name) => setView({ name: 'mcp-detail', connectorName: name })}
+          onOpenConnectorDetail={(name) =>
+            setView({
+              name: 'mcp-detail',
+              connectorName: name,
+              // fromMy only changes enterprise multi-source resolve order.
+              fromMy: enterpriseEdition && topTab === 'my',
+            })
+          }
           onOpenPluginDetail={(id) => setView({ name: 'plugin-detail', id, fromMy: topTab === 'my' })}
           officeSuites={office.suites}
           onOpenOfficeSuite={(suite) => setView({ name: 'office-suite', suite })}
@@ -449,7 +474,10 @@ export function ConnectorMarketPanel({
             setUploadError(null);
             setUploadModalOpen(true);
           }}
-          onRegisterCustomMcp={() => setView({ name: 'register-mcp' })}
+          onRegisterCustomMcp={() => {
+            if (!canRegisterCustom) return;
+            setView({ name: 'register-mcp' });
+          }}
           onRefresh={handleRefresh}
           refreshNonce={refreshNonce}
           connectorSources={enterpriseEdition ? connectorSources : []}
@@ -495,23 +523,45 @@ export function ConnectorMarketPanel({
       {view.name === 'mcp-detail' && (
         <McpDetailPage
           name={view.connectorName}
+          fromMy={view.fromMy}
           onBack={() => setView({ name: 'market' })}
           onUse={
             !sessionUse
               ? undefined
               : onUseExtension
                 ? () => {
-                    const connector = useConnectorStore
-                      .getState()
-                      .connectors.find(
-                        (item) => item.id === view.connectorName || item.runtimePackageName === view.connectorName,
-                      );
-                    onUseExtension({ kind: 'mcp', id: connector?.runtimePackageName ?? view.connectorName });
+                    const state = useConnectorStore.getState();
+                    const personalLists = [
+                      state.builtinConnectors,
+                      state.connectors,
+                      state.myConnectors,
+                    ];
+                    const connector = enterpriseEdition
+                      ? resolveDetailConnector(
+                          view.connectorName,
+                          view.fromMy
+                            ? [state.myConnectors, state.connectors, state.builtinConnectors]
+                            : personalLists,
+                        )
+                      : resolveDetailConnectorPersonal(view.connectorName, personalLists)
+                        ?? state.connectors.find(
+                          (item) =>
+                            item.id === view.connectorName
+                            || item.runtimePackageName === view.connectorName,
+                        );
+                    onUseExtension({
+                      kind: 'mcp',
+                      id: connector?.runtimePackageName ?? view.connectorName,
+                    });
                   }
                 : handleUseNotWired
           }
           onUseExample={sessionUse ? onUseExample : undefined}
-          onEdit={() => setView({ name: 'register-mcp', editName: view.connectorName })}
+          onEdit={
+            canRegisterCustom
+              ? () => setView({ name: 'register-mcp', editName: view.connectorName })
+              : undefined
+          }
         />
       )}
 
@@ -528,13 +578,21 @@ export function ConnectorMarketPanel({
         <CreatePluginPage onBack={() => setView({ name: 'market' })} onCreated={() => setView({ name: 'market' })} />
       )}
 
-      {view.name === 'register-mcp' && (
+      {view.name === 'register-mcp' && canRegisterCustom && (
         <RegisterMcpPage
           editName={view.editName}
           // 编辑态取消/返回：回到刚才那个 MCP 的详情页（编辑本来就是从那进来的）；新建态维持
           // 原来退回市场页的行为。
           onBack={() =>
-            setView(view.editName ? { name: 'mcp-detail', connectorName: view.editName } : { name: 'market' })
+            setView(
+              view.editName
+                ? {
+                    name: 'mcp-detail',
+                    connectorName: view.editName,
+                    fromMy: enterpriseEdition,
+                  }
+                : { name: 'market' },
+            )
           }
           // 注册/编辑成功后的落点不一样：编辑态回到该 MCP 详情页（McpDetailPage 挂载时会重新
           // loadDetail，自然显示编辑后的最新配置）；新建态沿用原逻辑——切到"我的扩展 / MCP"
@@ -543,7 +601,11 @@ export function ConnectorMarketPanel({
           // topTab 还是 'mcp' 的话用户会看到"列表啥也没多出来"，误以为没成功。
           onRegistered={() => {
             if (view.editName) {
-              setView({ name: 'mcp-detail', connectorName: view.editName });
+              setView({
+                name: 'mcp-detail',
+                connectorName: view.editName,
+                fromMy: enterpriseEdition,
+              });
               return;
             }
             setTopTab('my');

@@ -6188,6 +6188,18 @@
       "pending": "Pending install/connect",
       "available": "Connected"
     },
+    "filters": {
+      "all": "All",
+      "installed": "Installed",
+      "uninstalled": "Not installed",
+      "preset": "Preset"
+    },
+    "mineSourceFilter": {
+      "all": "All",
+      "preset": "Preset",
+      "custom": "Custom",
+      "hub": "From marketplace"
+    },
     "create": {
       "menuLabel": "Create",
       "manual": "Create manually",
@@ -6369,6 +6381,7 @@
       "type": "Type",
       "typeStdio": "STDIO",
       "typeHttp": "Streamable HTTP",
+      "typeSse": "SSE",
       "command": "Startup command",
       "args": "Arguments",
       "pleaseInput": "Please enter",
@@ -6377,11 +6390,21 @@
       "value": "Value",
       "bearerTokenEnvKey": "Bearer token env var",
       "headers": "Headers",
+      "headersRequest": "Request headers",
+      "headersHint": "Optional. Auth example: key Authorization, value Bearer ${MCP_BEARER_TOKEN}.",
       "headersFromEnv": "Headers from env var",
       "envPassthrough": "Env passthrough",
       "envVarName": "Env var name",
+      "timeoutS": "Timeout (seconds)",
+      "timeoutSHint": "Optional",
+      "timeoutInvalid": "Timeout must be a positive number",
+      "customConfig": "Custom configuration (JSON object)",
+      "customConfigHint": "Optional. Runtime extensions only, e.g. {\"dynamic_token_url\": \"https://.../token\"}. Do not repeat fields already set above.",
+      "customConfigInvalid": "Custom configuration must be a JSON object.",
+      "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
-      "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below."
+      "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",

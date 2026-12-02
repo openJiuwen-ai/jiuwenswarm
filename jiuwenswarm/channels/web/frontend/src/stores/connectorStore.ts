@@ -2,6 +2,7 @@ import { scheduleCatalogRefresh, catalogScope, type CatalogItems } from '../feat
 import {
   equipmentListFilter,
   isMcpCatalogFilter,
+  isPresetConnectorSource,
   type McpListFilter,
 } from '../features/equipmentMarketplace';
 import { create } from 'zustand';
@@ -16,6 +17,27 @@ import type {
   McpBusyKind,
 } from '../types/connector';
 import type { WebError } from '../types/websocket';
+import { useSessionStore } from './sessionStore';
+
+/** Default-on: seed template presets into sessions that have no equipment snapshot yet. */
+function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
+  // Personal edition has no mcp_template presets — keep session equipment untouched.
+  if (!isEnterprise()) return;
+  const presets = items
+    .filter((item) => isPresetConnectorSource(item.source))
+    .map((item) => item.name.trim())
+    .filter(Boolean);
+  if (!presets.length) return;
+  const sessionStore = useSessionStore.getState();
+  for (const [sessionId, runtime] of Object.entries(sessionStore.runtimes)) {
+    if (!runtime || runtime.extensionsHydrated) continue;
+    for (const name of presets) {
+      if (!runtime.enabledMcps.includes(name)) {
+        sessionStore.addEnabledMcp(sessionId, name);
+      }
+    }
+  }
+}
 
 export const CONNECTOR_ERROR_TOAST_ID = 'connector-market-action-error';
 
@@ -135,7 +157,9 @@ interface ConnectorState {
     env?: Record<string, string>;
     url?: string;
     headers?: Record<string, string>;
-    timeoutS?: number;
+    timeoutS?: number | null;
+    dynamicTokenUrl?: string | null;
+    sslVerify?: boolean | null;
   }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;
@@ -396,6 +420,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         ...(catalog && explicitSourceId ? { catalogSourceId: explicitSourceId } : {}),
         isLoading: false,
       }));
+      if (!catalog) seedDefaultPresetMcps(fresh);
       return true;
     } catch (error) {
       if (listRequestSeq[filter] !== mySeq) return true;

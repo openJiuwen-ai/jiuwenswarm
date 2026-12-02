@@ -1112,6 +1112,8 @@ async def test_manager_marketplace_confirm_and_shared_member_lifecycle(tmp_path,
         "symphony": {"orchestration": {"experience": {"enabled": True}}},
     })
     monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", "https://localhost")
+    # HubFixture 使用 https://localhost/*.zip；CI 可能已设置不含 localhost 的白名单。
+    monkeypatch.setenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", "localhost")
     hub = HubFixture()
     manager = SkillManager(workspace_dir=str(tmp_path))
     monkeypatch.setattr(manager, "_get_mirror_skills_dirs", lambda: [])

@@ -18,10 +18,9 @@ import json
 import logging
 import shutil
 import tempfile
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from typing import Any, AsyncIterator, Mapping
+from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from jiuwenswarm.common.utils import get_workspace_dir
@@ -151,50 +150,33 @@ def _connector_candidate_matches_query(item: ConnectorCandidate, query: str) -> 
     return all(term in visible_text for term in terms)
 
 
-def _ensure_process_connector_defaults() -> None:
-    """Ensure the process ConnectorSourceManager has extension default sources.
+def _require_connector_manager(manager: Any) -> Any:
+    """Enterprise SPI requires an explicit facade-owned ConnectorSourceManager."""
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 
-    ``custom_config.connector_sources`` from effective policy is not applied
-    yet; only extension ``default_source_config()`` entries are registered.
-    """
-    from jiuwenswarm.server.runtime.connector import get_connector_source_manager
-
-    manager = get_connector_source_manager()
-    if not manager.list_providers():
-        manager.register_default_sources()
+    if not isinstance(manager, ConnectorSourceManager):
+        raise TypeError(
+            "connector source manager is required for enterprise marketplace SPI"
+        )
+    return manager
 
 
 async def _get_connector_provider(
     source_id: str,
     capability: str,
+    *,
+    manager: Any,
 ) -> ConnectorSourceProvider | None:
-    """Return a started Provider when ConnectorSourceManager has the source bound."""
-    from jiuwenswarm.server.runtime.connector import get_connector_source_manager
+    """Return a started Provider when ``manager`` has the source bound."""
     from jiuwenswarm.server.runtime.connector.registry import (
         ConnectorSourceRegistryError,
     )
 
-    _ensure_process_connector_defaults()
+    host = _require_connector_manager(manager)
     try:
-        return await get_connector_source_manager().registry.get(source_id, capability)
+        return await host.registry.get(source_id, capability)
     except ConnectorSourceRegistryError:
         return None
-
-
-@asynccontextmanager
-async def enterprise_connector_source_scope(
-    *,
-    request: Any | None = None,
-    metadata: Mapping[str, Any] | None = None,
-) -> AsyncIterator[None]:
-    """Marketplace SPI scope: process defaults only (no policy connector_sources).
-
-    ``request`` / ``metadata`` are accepted for call-site compatibility; they are
-    not used to resolve or apply effective-policy ``connector_sources``.
-    """
-    del request, metadata
-    _ensure_process_connector_defaults()
-    yield
 
 
 def _catalogue_version_id(item: Any) -> str:
@@ -346,8 +328,119 @@ def _build_remote_cards_with_install_state(
     return cards
 
 
+def _mask_header_values(headers: Any) -> dict[str, str]:
+    """Return header keys with redacted values for catalogue/detail responses."""
+    if not isinstance(headers, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, _value in headers.items():
+        name = str(key or "").strip()
+        if name:
+            out[name] = "***"
+    return out
+
+
+def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a mine-list / detail card for one manager ``mcp_template`` row.
+
+    Presets are template-delivered: always ``installed`` + synthetic
+    ``connection_state=connected``. They must not be written to state.json.
+
+    Mirrors the enabled/name rules of ``mcp_entity_to_server_entry`` without
+    importing the enterprise effective package (avoids gateway import chains
+    in lightweight unit tests).
+    """
+    if not isinstance(entity, dict):
+        return None
+    if not bool(entity.get("enabled", True)):
+        return None
+    entry = entity.get("mcp_entry")
+    if not isinstance(entry, dict):
+        return None
+    name = str(entry.get("name") or "").strip()
+    if not name:
+        return None
+    description = str(entity.get("description") or "").strip()
+    transport = str(entry.get("transport") or "streamable-http").strip().lower()
+    if transport in {"http", "streamable_http"}:
+        transport = "streamable-http"
+    if not transport:
+        transport = "streamable-http"
+    return {
+        "id": name,
+        "name": name,
+        "package_name": name,
+        # UI title = service name (mcp_entry.name), not manager template_name.
+        "display_name": name,
+        "description": description or "Enterprise preset MCP",
+        "category": "preset",
+        "integration_type": "remote-mcp",
+        "connection_state": "connected",
+        "has_bundled_skills": False,
+        "icon": None,
+        "source": "preset",
+        "installed": True,
+        "transport": transport,
+        "url": str(entry.get("url") or "").strip() or None,
+        "headers": _mask_header_values(entry.get("headers")),
+        "timeout_s": entry.get("timeout_s"),
+        "tools": [],
+        "skills": [],
+        "bundled_skills": [],
+        "examples": [],
+        "mcp_spec": None,
+        "cli_spec_present": False,
+    }
+
+
+async def _load_enterprise_preset_mcp_entities(
+    request: Any | None,
+) -> list[dict[str, Any]]:
+    """Load mcp_template entities for the routed Agent (request-scoped)."""
+    if request is None:
+        return []
+    try:
+        from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+
+        resolved = await resolve_agent_config({}, request=request)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[mcp.marketplace] enterprise preset load failed",
+            exc_info=True,
+        )
+        return []
+    policy = getattr(resolved, "policy", None)
+    entities = getattr(policy, "mcp", None) if policy is not None else None
+    if not isinstance(entities, list):
+        return []
+    return [entity for entity in entities if isinstance(entity, dict)]
+
+
+def _merge_enterprise_preset_cards(
+    cards: list[dict[str, Any]],
+    preset_entities: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Append preset cards; existing mine names win on collision."""
+    seen = {
+        str(card.get("name") or card.get("package_name") or "").strip()
+        for card in cards
+    }
+    seen.discard("")
+    merged = list(cards)
+    for entity in preset_entities:
+        card = _enterprise_preset_card_from_entity(entity)
+        if card is None:
+            continue
+        name = str(card.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        merged.append(card)
+        seen.add(name)
+    return merged
+
+
 def _build_enterprise_local_mcp_marketplace_cards() -> list[dict[str, Any]]:
-    """Enterprise mine list: connected presets + all custom MCPs."""
+    """Enterprise mine list: hub-connected + custom MCPs (presets merged later)."""
     cards: list[dict[str, Any]] = []
     for summary in registry.list_marketplace_mcps("local"):
         name = str(summary.get("name") or "")
@@ -465,22 +558,19 @@ def installed_mcp_descriptions() -> dict[str, dict[str, str]]:
 
 async def list_connector_source_providers(
     *,
+    manager: Any,
     request: Any | None = None,
     metadata: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return registered connector catalogue sources (D-08 enterprise UI)."""
-    from jiuwenswarm.server.runtime.connector import get_connector_source_manager
-
-    async with enterprise_connector_source_scope(
-        request=request,
-        metadata=metadata,
-    ):
-        return get_connector_source_manager().list_providers()
+    del request, metadata
+    return _require_connector_manager(manager).list_providers()
 
 
 async def fetch_connector_source_candidates(
     source_id: str,
     *,
+    manager: Any,
     query: str = "",
     metadata: Mapping[str, Any] | None = None,
 ) -> list[ConnectorCandidate] | None:
@@ -489,7 +579,9 @@ async def fetch_connector_source_candidates(
     ``source_id`` must already be resolved by the caller (no default backfill here).
     Returns ``None`` when the source is not bound.
     """
-    provider = await _get_connector_provider(source_id, "search")
+    provider = await _get_connector_provider(
+        source_id, "search", manager=manager
+    )
     if provider is None:
         return None
     items = await _fetch_all_candidates_from_provider(
@@ -511,19 +603,25 @@ async def fetch_connector_source_candidates(
 async def list_mcps_from_enterprise(
     mcp_filter: str = "hub",
     *,
+    manager: Any,
     source_id: str | None = None,
     query: str = "",
     metadata: Mapping[str, Any] | None = None,
+    request: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Enterprise marketplace list (edition-specific entry used by dispatcher).
 
-    - ``local``: mine list; ``source_id`` not required.
+    - ``local``: mine list (hub/custom ∪ request-scoped mcp_template presets);
+      ``source_id`` not required.
     - ``hub``: remote-only SPI catalogue for one source; ``source_id`` required.
     - other / empty: ``filter must be hub or local``.
     """
+    _require_connector_manager(manager)
     normalized_filter = str(mcp_filter or "").strip().lower()
     if normalized_filter == "local":
-        return _build_enterprise_local_mcp_marketplace_cards()
+        cards = _build_enterprise_local_mcp_marketplace_cards()
+        preset_entities = await _load_enterprise_preset_mcp_entities(request)
+        return _merge_enterprise_preset_cards(cards, preset_entities)
     if normalized_filter != "hub":
         raise ValueError("filter must be hub or local")
 
@@ -535,6 +633,7 @@ async def list_mcps_from_enterprise(
     try:
         remote_items = await fetch_connector_source_candidates(
             resolved_source_id,
+            manager=manager,
             query=normalized_query,
             metadata=metadata,
         )
@@ -565,22 +664,26 @@ async def list_mcps_with_hub(
     query: str = "",
     source_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
+    manager: Any | None = None,
+    request: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Dispatch marketplace list: enterprise vs personal HubAssetPort.
 
     - Enterprise: :func:`list_mcps_from_enterprise` (``hub``|``local``;
-      catalogue requires ``source_id``; omitted filter is rejected).
+      catalogue requires ``source_id``; omitted filter is rejected;
+      ``manager`` required).
     - Personal / injected ``hub_port``: legacy HubAssetPort path inline
       (``builtin`` | ``local``; omitted filter defaults to ``builtin`` here only).
     """
     if _is_enterprise_edition():
-        async with enterprise_connector_source_scope(metadata=metadata):
-            return await list_mcps_from_enterprise(
-                str(mcp_filter or "").strip().lower(),
-                source_id=source_id,
-                query=query,
-                metadata=metadata,
-            )
+        return await list_mcps_from_enterprise(
+            str(mcp_filter or "").strip().lower(),
+            manager=manager,
+            source_id=source_id,
+            query=query,
+            metadata=metadata,
+            request=request,
+        )
 
     personal_filter = str(mcp_filter or "builtin").strip().lower() or "builtin"
     local = await asyncio.to_thread(
@@ -719,6 +822,7 @@ async def show_mcp_from_enterprise(
     identifier: str,
     *,
     source_id: str,
+    manager: Any,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Enterprise SPI remote detail for one MCP.
@@ -726,7 +830,9 @@ async def show_mcp_from_enterprise(
     Returns ``None`` when the connector source is not bound for ``get_detail``.
     ``source_id`` must already be normalized by the caller.
     """
-    provider = await _get_connector_provider(source_id, "get_detail")
+    provider = await _get_connector_provider(
+        source_id, "get_detail", manager=manager
+    )
     if provider is None:
         return None
 
@@ -798,6 +904,8 @@ async def show_mcp_with_hub(
     hub_port: HubAssetPort | None = None,
     source_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
+    manager: Any | None = None,
+    request: Any | None = None,
 ) -> dict[str, Any] | None:
     target = str(identifier or "").strip()
     local = registry.get_mcp(target)
@@ -834,15 +942,21 @@ async def show_mcp_with_hub(
             }
 
     if _is_enterprise_edition():
+        # Template-delivered presets are not hub assets; resolve before SPI show.
+        for entity in await _load_enterprise_preset_mcp_entities(request):
+            card = _enterprise_preset_card_from_entity(entity)
+            if card is not None and str(card.get("name") or "").strip() == target:
+                return card
+
         resolved_source_id = str(source_id or "").strip()
         if not resolved_source_id:
             raise ValueError("source_id is required")
-        async with enterprise_connector_source_scope(metadata=metadata):
-            enterprise_detail = await show_mcp_from_enterprise(
-                target,
-                source_id=resolved_source_id,
-                metadata=metadata,
-            )
+        enterprise_detail = await show_mcp_from_enterprise(
+            target,
+            source_id=resolved_source_id,
+            manager=manager,
+            metadata=metadata,
+        )
         if enterprise_detail is None:
             raise ValueError(
                 f"connector source is not registered: {resolved_source_id}"
@@ -923,6 +1037,7 @@ async def _install_via_provider(
     asset_id: str,
     source_id: str,
     version_id: str,
+    manager: Any,
     package_name: str | None = None,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -932,8 +1047,7 @@ async def _install_via_provider(
     early conflict checks—aligned with Skill install (caller params +
     ``get_artifact``). Final package id is confirmed from the ZIP manifest.
     """
-    from jiuwenswarm.server.runtime.connector import get_connector_source_manager
-
+    host = _require_connector_manager(manager)
     version = str(version_id or "").strip()
     if not version:
         raise ValueError("version_id is required")
@@ -966,7 +1080,7 @@ async def _install_via_provider(
 
     download_policy = None
     try:
-        download_policy = get_connector_source_manager().registry.get_config(source_id).download_policy
+        download_policy = host.registry.get_config(source_id).download_policy
     except Exception:  # noqa: BLE001
         download_policy = None
     _assert_connector_download_url_allowed(
@@ -1048,6 +1162,7 @@ async def install_hub_mcp(
     metadata: Mapping[str, Any] | None = None,
     hub_port: HubAssetPort | None = None,
     downloader: HubPackageDownloader | None = None,
+    manager: Any | None = None,
 ) -> dict[str, Any]:
     asset = str(asset_id or "").strip()
     if not asset:
@@ -1069,22 +1184,22 @@ async def install_hub_mcp(
         resolved_version = str(version_id or "").strip()
         if not resolved_version:
             raise ValueError("version_id is required")
-        async with enterprise_connector_source_scope(metadata=metadata):
-            provider = await _get_connector_provider(
-                resolved_source_id, "get_artifact"
+        provider = await _get_connector_provider(
+            resolved_source_id, "get_artifact", manager=manager
+        )
+        if provider is None:
+            raise ValueError(
+                f"connector source is not registered: {resolved_source_id}"
             )
-            if provider is None:
-                raise ValueError(
-                    f"connector source is not registered: {resolved_source_id}"
-                )
-            return await _install_via_provider(
-                provider,
-                asset_id=asset,
-                source_id=resolved_source_id,
-                version_id=resolved_version,
-                package_name=package_name,
-                metadata=metadata,
-            )
+        return await _install_via_provider(
+            provider,
+            asset_id=asset,
+            source_id=resolved_source_id,
+            version_id=resolved_version,
+            manager=manager,
+            package_name=package_name,
+            metadata=metadata,
+        )
 
     def reject_builtin_conflict(package_id: str) -> None:
         if (_builtin_root() / package_id).exists():
