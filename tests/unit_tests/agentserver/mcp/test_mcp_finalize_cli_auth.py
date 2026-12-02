@@ -32,7 +32,7 @@ async def test_finalize_cli_auth_promotes_to_connected() -> None:
     """finalize promotes state connecting→connected and returns the
     ``connected`` payload. No apply_mcp_change — the MCP is loaded into the
     agent only when a chat turn selects it via the ``mcp`` field."""
-    from jiuwenswarm.server.handlers.mcp_hub import _finalize_cli_auth
+    from jiuwenswarm.server.runtime.mcp.connection_ops import finalize_cli_auth
 
     set_state_calls: list[tuple[str, str]] = []
 
@@ -43,7 +43,7 @@ async def test_finalize_cli_auth_promotes_to_connected() -> None:
         "jiuwenswarm.server.runtime.mcp.state_store.set_mcp_state",
         side_effect=fake_set_state,
     ):
-        result = await _finalize_cli_auth(_services(), "cloudbase", {
+        result = await finalize_cli_auth(_services(), "cloudbase", {
             "name": "cloudbase", "integration_type": "cli",
             "auth_required": False, "installed_skills": ["cloudbase"],
         })

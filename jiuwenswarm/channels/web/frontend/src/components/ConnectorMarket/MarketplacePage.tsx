@@ -1,12 +1,15 @@
 import { matchesAssetName } from '../../features/assetNameSearch';
 import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
+import { MineSourceFilterSelect, matchesMineSource, type MineSourceFilter } from '../marketplace/MineSourceFilterSelect';
 import { catalogCacheOf } from '../../features/catalogCache';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
-import { equipmentListFilter } from '../../features/equipmentMarketplace';
+import { equipmentListFilter, isPresetConnectorSource } from '../../features/equipmentMarketplace';
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
+import { canRegisterCustomConnector } from './connectorPermissions';
 // 深引入而非 ../ui barrel：本组件经 esbuild 独立打包进测试
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import { useConnectorStore } from '../../stores/connectorStore';
@@ -120,6 +123,11 @@ export function MarketplacePage({
 }: MarketplacePageProps) {
   const { t, i18n } = useTranslation();
   const enterpriseEdition = isEnterprise();
+  const enterpriseContext = useEnterpriseContext();
+  const canRegisterCustom = canRegisterCustomConnector(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_custom_connector,
+  );
 
   const systemPluginTags = (pkg: SystemPluginSummary): string[] => {
     const source = pkg.source === 'hub'
@@ -198,6 +206,10 @@ export function MarketplacePage({
   const packages = usePluginPackageStore((s) => s.packages);
   const localPackages = usePluginPackageStore((s) => s.localPackages);
   const [installationFilter, setInstallationFilter] = useState<InstallationFilter>('all');
+  const [mineSourceFilter, setMineSourceFilter] = useState<MineSourceFilter>('all');
+  // Enterprise mine list mixes preset / custom / hub — source filter only there.
+  // Personal keeps the original installation filter UI and behavior.
+  const useMineSourceFilter = enterpriseEdition && topTab === 'my' && myKind === 'mcp';
   const pluginInstallingIds = usePluginPackageStore(s => s.installingIds);
   const installed = usePluginPackageStore((s) => s.installed);
   const pluginConnectionStateMap = usePluginPackageStore((s) => s.connectionStateMap);
@@ -478,7 +490,11 @@ export function MarketplacePage({
         ? marketConnectorResults ?? []
         : builtinConnectors;
     return base.filter((connector) => {
-      if (!matchesInstallation(connector.installed, installationFilter)) return false;
+      if (useMineSourceFilter) {
+        if (!matchesMineSource(connector.source, mineSourceFilter)) return false;
+      } else if (!matchesInstallation(connector.installed, installationFilter)) {
+        return false;
+      }
       if (topTab !== 'my' && category !== 'all') {
         const cat = connector.category.trim();
         if (category === 'other' ? mcpTopCategorySet.has(cat) : cat !== category) return false;
@@ -496,6 +512,8 @@ export function MarketplacePage({
     mcpTopCategorySet,
     query,
     installationFilter,
+    mineSourceFilter,
+    useMineSourceFilter,
     marketConnectorResults,
   ]);
 
@@ -602,7 +620,7 @@ export function MarketplacePage({
   //（对齐原分页的重置行为，同款处理见 CronPanel/index.tsx 的"搜索内容变化时重置回第 1 页"）。
   useEffect(() => {
     setMarketVisibleCount(MARKET_BATCH_SIZE);
-  }, [topTab, myKind, pluginKind, category, pluginCategory, query, installationFilter]);
+  }, [topTab, myKind, pluginKind, category, pluginCategory, query, installationFilter, mineSourceFilter]);
 
   const hasMoreMarketItems = marketVisibleCount < activeList.length;
   const visibleConnectors = filteredConnectors.slice(0, marketVisibleCount);
@@ -694,7 +712,11 @@ export function MarketplacePage({
           </div>
 
           <div className="flex items-center gap-3">
-            <InstallationFilterSelect value={installationFilter} onChange={setInstallationFilter} />
+            {useMineSourceFilter ? (
+              <MineSourceFilterSelect value={mineSourceFilter} onChange={setMineSourceFilter} />
+            ) : (
+              <InstallationFilterSelect value={installationFilter} onChange={setInstallationFilter} />
+            )}
             <PageToolbarSearch
               wrapperTestId="connector-market-search"
               inputTestId="connector-market-search-input"
@@ -717,7 +739,7 @@ export function MarketplacePage({
               </button>
             )}
 
-            {topTab === 'my' && (
+            {topTab === 'my' && (myKind === 'plugin' || canRegisterCustom) && (
               <div className="relative" ref={createMenuRef}>
                 <button
                   type="button"
@@ -887,20 +909,32 @@ export function MarketplacePage({
                 // "我的MCP"卡片列表可达性：customize（我的MCP）恒可达，built_in 一旦不是从未
                 // 连接过的 idle 态也可达——见 mcpState.ts deriveMcpAvailability。
                 const { installed: mcpInstalled } = deriveMcpAvailability(connector.installed, cs);
+                // Preset card chrome is enterprise-only (personal never receives mcp_template cards).
+                const isPreset = enterpriseEdition && isPresetConnectorSource(connector.source);
                 return (
                   <MyMarketCard
                     key={connector.id}
                     title={connector.displayName}
+                    tags={isPreset ? [t('connectorMarket.filters.preset')] : undefined}
                     description={connector.description ?? ''}
                     iconUrl={connector.icon ?? undefined}
-                    state={cs}
+                    state={isPreset ? 'connected' : cs}
                     busyKind={busyMap[connector.id] ?? busyMap[connector.runtimePackageName]}
                     onOpenDetail={() => onOpenConnectorDetail(connector.id)}
-                    canOpenDetail={mcpInstalled}
+                    canOpenDetail={mcpInstalled || isPreset}
                     onUse={onUse ? () => onUse?.({ kind: 'mcp', id: connector.runtimePackageName }) : undefined}
-                    onQuickInstall={cs === 'connected' ? undefined : () => handleConnectorQuickAdd(connector.id)}
+                    onQuickInstall={
+                      isPreset || cs === 'connected'
+                        ? undefined
+                        : () => handleConnectorQuickAdd(connector.id)
+                    }
                     quickAction={mcpInstalled ? 'connect' : 'install'}
-                    onCancelConnect={() => void cancelConnectAction(connector.runtimePackageName)}
+                    hideConnectedAction={isPreset ? !onUse : undefined}
+                    onCancelConnect={
+                      isPreset
+                        ? undefined
+                        : () => void cancelConnectAction(connector.runtimePackageName)
+                    }
                   />
                 );
               })

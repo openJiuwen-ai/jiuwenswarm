@@ -215,6 +215,7 @@ async def test_agent_catalog_requires_configured_agent_template():
                 "jiuwenclaw_id": "X", "runtime_template_id": "rt-a",
                 "agent_template_id": "cfg", "agent_name": "Configured",
                 "allow_local_skill_upload": False,
+                "allow_custom_connector": False,
                 "group_name": "Organization A", "jiuwenclaw_name": "Cluster X",
             }]
     finally:

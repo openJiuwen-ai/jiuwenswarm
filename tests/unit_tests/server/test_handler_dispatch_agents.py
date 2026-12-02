@@ -271,36 +271,24 @@ class TestDispatchTable:
 
     def test_mcp_commands_are_registered(self) -> None:
         from jiuwenswarm.server.handlers.mcp import handle_command_mcp
-        from jiuwenswarm.server.handlers.mcp_hub import (
-            handle_mcp_cancel_connect,
-            handle_mcp_connect,
-            handle_mcp_delete_custom,
-            handle_mcp_disconnect,
-            handle_mcp_install,
-            handle_mcp_list,
-            handle_mcp_register_custom,
-            handle_mcp_save_credentials,
-            handle_mcp_show,
-            handle_mcp_uninstall,
-            handle_mcp_wait_auth,
-        )
+        from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
 
-        registered = {
-            ReqMethod.COMMAND_MCP: handle_command_mcp,
-            ReqMethod.MCP_LIST: handle_mcp_list,
-            ReqMethod.MCP_SHOW: handle_mcp_show,
-            ReqMethod.MCP_INSTALL: handle_mcp_install,
-            ReqMethod.MCP_UNINSTALL: handle_mcp_uninstall,
-            ReqMethod.MCP_CONNECT: handle_mcp_connect,
-            ReqMethod.MCP_WAIT_AUTH: handle_mcp_wait_auth,
-            ReqMethod.MCP_CANCEL_CONNECT: handle_mcp_cancel_connect,
-            ReqMethod.MCP_DISCONNECT: handle_mcp_disconnect,
-            ReqMethod.MCP_REGISTER_CUSTOM: handle_mcp_register_custom,
-            ReqMethod.MCP_DELETE_CUSTOM: handle_mcp_delete_custom,
-            ReqMethod.MCP_SAVE_CREDENTIALS: handle_mcp_save_credentials,
-        }
-        for method, handler in registered.items():
-            assert HANDLERS[method] is handler
+        assert HANDLERS[ReqMethod.COMMAND_MCP] is handle_command_mcp
+        for method in (
+            ReqMethod.MCP_LIST,
+            ReqMethod.MCP_SHOW,
+            ReqMethod.MCP_INSTALL,
+            ReqMethod.MCP_SOURCES_PROVIDERS,
+            ReqMethod.MCP_UNINSTALL,
+            ReqMethod.MCP_CONNECT,
+            ReqMethod.MCP_WAIT_AUTH,
+            ReqMethod.MCP_CANCEL_CONNECT,
+            ReqMethod.MCP_DISCONNECT,
+            ReqMethod.MCP_REGISTER_CUSTOM,
+            ReqMethod.MCP_DELETE_CUSTOM,
+            ReqMethod.MCP_SAVE_CREDENTIALS,
+        ):
+            assert HANDLERS[method] is handle_mcp_request
 
     async def test_unknown_method_falls_through(self) -> None:
         ctx, _sink = _ctx(ReqMethod.CHAT_SEND)

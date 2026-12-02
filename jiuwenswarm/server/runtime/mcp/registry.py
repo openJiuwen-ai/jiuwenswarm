@@ -617,6 +617,8 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         "url": rec.get("url"),
         "headers": rec.get("headers") or {},
         "timeout_s": rec.get("timeout_s"),
+        "dynamic_token_url": rec.get("dynamic_token_url"),
+        "ssl_verify": rec.get("ssl_verify"),
     }
 
 
@@ -884,7 +886,10 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
             "enabled": True,
         }
 
-        for key in ("url", "headers", "command", "args", "env", "timeout_s", "server_id_scope"):
+        for key in (
+            "url", "headers", "command", "args", "env",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+        ):
             if key in rec:
                 mcp_entry[key] = rec[key]
 
@@ -1587,8 +1592,19 @@ def register_custom_mcp(name: str, config: dict[str, Any]) -> dict[str, Any]:
             entry["headers"] = {str(k): str(v) for k, v in config["headers"].items()}
         if isinstance(config.get("env"), dict):
             entry["env"] = {str(k): str(v) for k, v in config["env"].items()}
-    if isinstance(config.get("timeout_s"), (int, float)) and int(config["timeout_s"]) > 0:
-        entry["timeout_s"] = int(config["timeout_s"])
+    # Optional enterprise fields: only touch when the caller sent the key, so
+    # standalone register_custom payloads (no timeout / dynamic_token) keep
+    # prior store values unchanged. Explicit null/"" clears via upsert.
+    if "timeout_s" in config:
+        if isinstance(config.get("timeout_s"), (int, float)) and int(config["timeout_s"]) > 0:
+            entry["timeout_s"] = int(config["timeout_s"])
+        else:
+            entry["timeout_s"] = None
+    if "dynamic_token_url" in config:
+        entry["dynamic_token_url"] = str(config.get("dynamic_token_url") or "").strip() or None
+    if "ssl_verify" in config:
+        ssl_verify = config.get("ssl_verify")
+        entry["ssl_verify"] = bool(ssl_verify) if isinstance(ssl_verify, bool) else None
     from jiuwenswarm.server.runtime.mcp.state_store import (
         get_mcp_record,
         upsert_mcp_record,

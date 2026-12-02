@@ -25,6 +25,8 @@ from .schemas import (
     MODEL_SLOT_KEYS,
     REACT_ENTITY_TABLE,
     REACT_SLOT,
+    SOURCE_CONFIG_ENTITY_TABLE,
+    SOURCE_CONFIG_SLOT,
     SLOT_ENTITY_TABLE,
     EffectiveEnterpriseConfig,
     RoutingContext,
@@ -59,6 +61,8 @@ def _apply_slot_entities(
         result.skill_prebuilt = entities
     elif slot == TemplateRefSlot.EXTENSION_CONFIG:
         result.extension_config = entities
+    elif slot == SOURCE_CONFIG_SLOT:
+        result.source_config = entities
     elif slot == TemplateRefSlot.MCP:
         result.mcp = entities
     elif slot == TemplateRefSlot.PERMISSIONS:
@@ -85,6 +89,8 @@ def _any_requested_slot_loaded(
         if slot == TemplateRefSlot.SKILL_PREBUILT and result.skill_prebuilt:
             return True
         if slot == TemplateRefSlot.EXTENSION_CONFIG and result.extension_config:
+            return True
+        if slot == SOURCE_CONFIG_SLOT and result.source_config is not None:
             return True
         if slot == TemplateRefSlot.MCP and result.mcp is not None:
             return True
@@ -255,6 +261,9 @@ class TemplateEntityCache:
         elif slot == ADVANCED_CONFIG_SLOT:
             # e2a 协议包尚未登记 ADVANCED_CONFIG 槽位，仓内字符串接线。
             table = ADVANCED_CONFIG_ENTITY_TABLE
+        elif slot == SOURCE_CONFIG_SLOT:
+            # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
+            table = SOURCE_CONFIG_ENTITY_TABLE
         else:
             try:
                 slot_key = TemplateRefSlot(slot)
@@ -529,6 +538,7 @@ async def load_effective_enterprise_config(
                 REACT_SLOT,
                 EXECUTION_GUARD_SLOT,
                 ADVANCED_CONFIG_SLOT,
+                SOURCE_CONFIG_SLOT,
             ):
                 raise
             logger.warning(

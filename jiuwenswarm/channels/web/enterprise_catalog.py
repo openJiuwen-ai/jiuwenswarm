@@ -78,6 +78,7 @@ class Catalog:
             Column("enabled", Boolean), Column("expires_at", DateTime),
             Column("ref_template_id", String),
             Column("upload_local_skill", Boolean),
+            Column("allow_custom_connector", Boolean),
         )
         self.agent_definitions = Table(
             "user_access_agent_definition", metadata,
@@ -158,6 +159,9 @@ class Catalog:
                     "agent_template_id": agent_template_id,
                     "agent_name": configured_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
+                    "allow_custom_connector": bool(
+                        getattr(row, "allow_custom_connector", False)
+                    ),
                     "group_name": name, "jiuwenclaw_name": row.jiuwenclaw_name or row.jiuwenclaw_id,
                 })
         return sorted(result, key=lambda item: (

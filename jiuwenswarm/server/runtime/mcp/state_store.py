@@ -303,10 +303,19 @@ def upsert_mcp_record(
         if "enabled" not in record and prior is None:
             record["enabled"] = False
         # Merge the entry's transport/connection fields (placeholders kept).
-        for k in ("transport", "url", "headers", "command", "args", "env",
-                  "timeout_s", "server_id_scope"):
-            if k in entry:
-                record[k] = entry[k]
+        # None / "" clears optional fields so edit forms can wipe timeout /
+        # dynamic_token_url instead of leaving the previous value behind.
+        for k in (
+            "transport", "url", "headers", "command", "args", "env",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+        ):
+            if k not in entry:
+                continue
+            value = entry[k]
+            if value is None or value == "":
+                record.pop(k, None)
+            else:
+                record[k] = value
         record["state"] = state
         if integration_type is not None:
             record["integration_type"] = integration_type
@@ -396,8 +405,10 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     entry: dict[str, Any] = {"name": n}
     transport = record.get("transport") or "streamable-http"
     entry["transport"] = transport
-    for k in ("url", "headers", "command", "args", "env",
-              "timeout_s", "server_id_scope"):
+    for k in (
+        "url", "headers", "command", "args", "env",
+        "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+    ):
         if k in record and record[k] is not None:
             entry[k] = record[k]
     # enabled is TUI-only; carry it through so TUI's loader can filter on it.

@@ -1,4 +1,4 @@
-"""Enterprise sessions union Agent policy MCPs with per-message selection."""
+"""Enterprise sessions: default-on template MCPs; explicit chat.send mcp wins."""
 
 from __future__ import annotations
 
@@ -98,6 +98,7 @@ async def test_enterprise_policy_loads_when_picker_empty_and_is_idempotent(enter
 
 @pytest.mark.asyncio
 async def test_enterprise_unions_marketplace_picker_with_template(enterprise):
+    """Omit chat.send ``mcp`` key → keep default-on union with template MCPs."""
     child = _child([{"name": "policy-mcp", "enabled": True}])
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
     adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
@@ -113,6 +114,66 @@ async def test_enterprise_unions_marketplace_picker_with_template(enterprise):
         "policy-mcp",
         "harmonyos-mcp",
     }
+
+
+@pytest.mark.asyncio
+async def test_enterprise_explicit_mcp_skips_forced_union(enterprise):
+    """chat.send includes ``mcp`` → session + panel selection is authoritative."""
+    child = _child([{"name": "policy-mcp", "enabled": True}])
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    request = SimpleNamespace(
+        channel_id="web",
+        params={"mcp": ["harmonyos-mcp"]},
+    )
+
+    await adapter.reconcile_session_mcp(
+        "session-a",
+        ["harmonyos-mcp"],
+        execution_request=request,
+    )
+
+    assert child._session_selected_mcp == {"harmonyos-mcp"}
+    child.register_mcp_by_name.assert_awaited_once_with("harmonyos-mcp")
+    child._load_enterprise_config.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_explicit_empty_mcp_disables_presets(enterprise):
+    child = _child([{"name": "policy-mcp", "enabled": True}])
+    child._session_selected_mcp.add("policy-mcp")
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    request = SimpleNamespace(channel_id="web", params={"mcp": []})
+
+    await adapter.reconcile_session_mcp(
+        "session-a",
+        [],
+        execution_request=request,
+    )
+
+    assert child._session_selected_mcp == set()
+    child.unregister_mcp_by_name.assert_awaited_once_with("policy-mcp")
+    child.register_mcp_by_name.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_explicit_mcp_can_keep_preset_enabled(enterprise):
+    child = _child([{"name": "policy-mcp", "enabled": True}])
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    request = SimpleNamespace(
+        channel_id="web",
+        params={"mcp": ["policy-mcp", "harmonyos-mcp"]},
+    )
+
+    await adapter.reconcile_session_mcp(
+        "session-a",
+        ["policy-mcp", "harmonyos-mcp"],
+        execution_request=request,
+    )
+
+    assert child._session_selected_mcp == {"policy-mcp", "harmonyos-mcp"}
 
 
 @pytest.mark.asyncio
