@@ -194,3 +194,23 @@ pytest 60秒上限中断，因进程退出未生成主组XML。未修改仓内�
 记录位于仓库外 prompt_capture/runtime/swarm-harness-rebase-1202*；主组通过数按中断前
 控制台的508个通过标记核对，另外的73项和分层单项各有独立JUnit XML。
 本轮未安装依赖或构建wheel。
+
+## 2026-12-02 媒体提示断言与文件投递回显补漏
+
+继续修复同一提示词 PR 的两条机器人意见，均采纳：
+
+- 英文媒体 UT 与第一条意见是同一个问题：测试仍断言精简前的文案。
+  同步为新文案的短前缀，并明确检查恢复图片时没有 runtime.current_media 附件、
+  新请求没有图片时存在该附件；保留中英文场景与图片恢复语义，不改生产媒体逻辑。
+- 个人 Work 的 send_file 回显仍消费模型语言，中文界面会收到英文发送结果。
+  首次注册改用用户可见语言；复用工具的 update_runtime_context 也传入语言，
+  覆盖会话中途切换界面语言。工具说明/schema 继续使用模型运行语言，授权规则不变。
+- 新增双向 UI/runtime 组合测试：通过真实 send_file 流程发送临时文件，仅模拟推送和历史落盘，
+  断言成功文案跟随界面语言；再切换界面语言，断言同一个工具实例的下一次回显跟随更新，
+  同时检查模型运行语言及工具 schema 不被界面语言带偏。
+
+本轮105项定向回归全部通过，耗时57.43秒，覆盖完整的runtime_prompt_model_identity、
+send_file_activation、tool_discovery_language、send_file_execution_consumer和发送去重测试文件。
+上轮582项的范围未包含runtime_prompt_model_identity，本轮补充该文件整体回归，未将上轮结果
+视为已经覆盖这一场景。使用现有 Python 3.13.5 与 core 5eba664c 缓存源码，
+没有安装依赖、构建环境或出包。记录在仓库外 prompt_capture/runtime/swarm-harness-review-1202-sendfile.*。

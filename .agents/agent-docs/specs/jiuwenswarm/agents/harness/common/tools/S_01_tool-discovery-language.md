@@ -31,6 +31,9 @@ Adapter 通过 `_resolve_runtime_language()` 为会话自己的工具目录选�
 不能因为模型默认英文，就把中文界面的这些提示切成英文。Code、企业版与团队延续各自既有策略。
 `build_permission_group(language=...)` 中的语言参数控制 AskUser Rail，不改变权限判定与授权范围。
 
+send_file 的工具说明和 schema 跟随模型运行语言，发送成功、失败等执行回显跟随用户可见语言。
+每次请求刷新已有 SendFileToolkit 时也须更新回显语言，不能只在首次构造时设置。
+
 `progressive_tool_optimize` 保持原开关语义：优化模式使用分类目录的 list/get_schema；未启用优化时仍使用框架自带 query 接口。不能假定修改分类目录就覆盖了默认 query 路径。
 
 ## 发现目录与查询

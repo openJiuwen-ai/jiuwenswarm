@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -70,7 +70,7 @@ async def test_new_ordinary_send_tool_does_not_require_auto_authorization(
         return_value={"permissions": {"mode": permission_mode}},
     ), patch.object(
         adapter,
-        "_resolve_prompt_language",
+        "_resolve_user_facing_prompt_language",
         return_value="en",
     ), patch.object(
         adapter_module,
@@ -114,7 +114,9 @@ async def test_registered_send_tool_stays_without_auto_authorization() -> None:
     adapter = _adapter(registered_send_tool=True)
     adapter._send_file_toolkit = MagicMock()
     config = {"permissions": {"mode": "auto"}}
-    with patch.object(adapter_module, "get_config", side_effect=lambda: config):
+    with patch.object(adapter_module, "get_config", side_effect=lambda: config), patch.object(
+        adapter, "_resolve_user_facing_prompt_language", return_value="zh",
+    ):
         await adapter._update_session_tools("session-a", "request-a", "web")
         config = {"permissions": {"mode": "manual"}}
         await adapter._update_session_tools("session-b", "request-b", "web")
@@ -128,6 +130,7 @@ async def test_registered_send_tool_stays_without_auto_authorization() -> None:
             user_id=None,
             project_dir=None,
             require_execution_authorization=False,
+            language="zh",
         ),
         call(
             request_id="request-b",
@@ -137,8 +140,55 @@ async def test_registered_send_tool_stays_without_auto_authorization() -> None:
             user_id=None,
             project_dir=None,
             require_execution_authorization=False,
+            language="zh",
         ),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ui,runtime", [("zh", "en"), ("en", "zh")])
+async def test_work_send_file_results_follow_ui_on_registration_and_reuse(
+    tmp_path, monkeypatch, ui, runtime,
+) -> None:
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as send_module
+
+    config = {"preferred_language": ui, "work_runtime_language": runtime}
+    adapter = _adapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = "agent.work.normal"
+    del adapter._resolve_runtime_language
+    monkeypatch.setattr(adapter_module, "get_config", lambda: config)
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(send_module, "send_runtime_push", push)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_history.append_history_record", MagicMock(),
+    )
+    session_id = f"send-language-{tmp_path.name}"
+    toolkit = None
+    try:
+        for turn, language in enumerate((ui, "en" if ui == "zh" else "zh")):
+            config["preferred_language"] = language
+            await adapter._update_session_tools(session_id, f"request-{turn}", "web")
+            if toolkit is None:
+                toolkit = adapter._send_file_toolkit
+            else:
+                assert adapter._send_file_toolkit is toolkit
+            paths = []
+            for index in range(2):
+                path = tmp_path / f"report-{turn}-{index}.txt"
+                path.write_text("deliverable", encoding="utf-8")
+                paths.append(path.as_posix())
+            result = await toolkit.send_file(paths)
+            assert result == ("成功发送 2 个文件" if language == "zh" else "Sent 2 file(s)")
+            assert adapter._resolve_runtime_language() == ("cn" if runtime == "zh" else "en")
+            card = next(
+                card for card in adapter._instance.ability_manager.list() if card.name == "send_file_to_user"
+            )
+            expected = toolkit.get_tools(language=adapter._resolve_runtime_language())[0].card
+            assert card.description == expected.description
+        assert push.await_count == 2
+    finally:
+        send_module.clear_sent_files_for_session(session_id)
 
 
 @pytest.mark.asyncio
