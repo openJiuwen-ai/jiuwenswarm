@@ -5663,7 +5663,7 @@
       "transientState": "仓库正在合并或变基，暂时不能切换分支。",
       "branchNotFound": "分支不存在，请刷新后重试。",
       "branchAlreadyExists": "分支名称已存在。",
-      "gitNotFound": "当前环境未安装 Git，无法使用代码模式分支能力。",
+      "gitNotFound": "Git 当前不可用。请确认 Git 已安装且可正常运行，再使用分支功能。",
       "operationFailed": "Git 操作失败，请稍后重试。"
     },
     "publish": {
@@ -5708,7 +5708,7 @@
       "pushRejected": "远程仓库拒绝了推送，请先同步远程修改并检查分支保护或权限。",
       "gitTimeout": "Git 操作超时，请检查仓库状态和网络后重试。",
       "notGitRepository": "当前项目不是 Git 仓库。",
-      "gitNotFound": "当前环境未安装 Git。",
+      "gitNotFound": "Git 当前不可用。请确认 Git 已安装且可正常运行。",
       "projectDirMissing": "项目目录不存在。"
     },
     "reviewPanel": {
