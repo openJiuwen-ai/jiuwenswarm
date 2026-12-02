@@ -3,7 +3,7 @@
 from copy import deepcopy
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -455,11 +455,61 @@ async def test_config_adapter_registers_resource_methods(catalog_state):
 
 
 @pytest.mark.asyncio
-async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypatch, tmp_path):
-    """企业版点选时用生效 catalog 校验，未知 template_id 不得落盘。"""
+@pytest.mark.parametrize("enterprise,available,model_id,accepted", [
+    (False, True, "mdl_a", True),
+    (True, True, "tpl-allowed", True),
+    (True, True, "mdl_a", False),
+    (True, False, "tpl-allowed", False),
+])
+async def test_config_adapter_validates_selection_before_persistence(
+    catalog_state, monkeypatch, enterprise, available, model_id, accepted,
+):
     from jiuwenswarm.common.schema.agent import AgentRequest
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: enterprise)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: enterprise)
+    effective_config = {
+        "models": {"defaults": [{
+            "model_id": "tpl-allowed",
+            "model_client_config": {"model_name": "enterprise-model", "client_provider": "OpenAI"},
+        }]},
+    }
+    resolve_config = AsyncMock(return_value=SimpleNamespace(config=effective_config if available else None))
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.config_provider.resolve_agent_config", resolve_config,
+    )
+    persisted = []
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
+        lambda session_id, selection: persisted.append((session_id, selection)),
+    )
+    request = AgentRequest(
+        request_id="select", channel_id="web", session_id="selection-session", user_id="selection-user",
+        req_method=ReqMethod.SESSION_SELECTION_SET,
+        params={"model_selection": {"type": "model", "id": model_id}},
+    )
+    response = await ConfigAdapter().handle(request)
+    assert response.ok is accepted
+    assert [(session_id, selection.id) for session_id, selection in persisted] == (
+        [("selection-session", model_id)] if accepted else []
+    )
+    if enterprise:
+        resolve_config.assert_awaited_once()
+        assert resolve_config.call_args.kwargs["request"] is request
+    else:
+        resolve_config.assert_not_awaited()
+    if not accepted:
+        assert response.payload["code"] == "MODEL_SELECTION_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypatch, tmp_path):
+    """企业版点选时用生效 catalog 校验，未知 template_id 不得落盘。"""
+    from jiuwenswarm.common.config_panel import model_resource_handlers as handlers
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import _validate_session_selection
 
     monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
     monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
@@ -480,15 +530,16 @@ async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypa
         },
     }
 
-    resolve = AsyncMock(return_value=SimpleNamespace(config=enterprise_config, policy=object()))
+    async def fake_resolve(base, *, request=None, **kwargs):
+        return SimpleNamespace(config=enterprise_config, policy=object())
+
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.config_provider.resolve_agent_config",
-        resolve,
+        fake_resolve,
     )
-    local_config = {"models": {"defaults": []}}
     monkeypatch.setattr(
         "jiuwenswarm.common.config.get_config",
-        lambda: local_config,
+        lambda: {"models": {"defaults": []}},
     )
     persisted = []
     monkeypatch.setattr(
@@ -499,72 +550,65 @@ async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypa
         "jiuwenswarm.common.utils.get_agent_sessions_dir",
         lambda: tmp_path / "sessions",
     )
-    adapter = ConfigAdapter()
-    request = AgentRequest(
-        request_id="r", channel_id="web", req_method=ReqMethod.SESSION_SELECTION_SET, session_id="s1",
-        params={"model_selection": {"type": "model", "id": "tpl-unknown"}},
-    )
-    bad = await adapter.handle(request)
-    assert bad.ok is False
-    assert bad.payload["code"] == "MODEL_SELECTION_NOT_FOUND"
-    assert persisted == []
-    resolve.assert_awaited_once_with(local_config, request=request)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    request = AgentRequest(request_id="r", channel_id="web", req_method=None, params={})
 
-    allowed = AgentRequest(
-        request_id="r2", channel_id="web", req_method=ReqMethod.SESSION_SELECTION_SET,
-        params={"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-allowed"}},
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-unknown"}},
+        "s1",
+        agent_request=request,
+        selection_validator=_validate_session_selection,
     )
-    good = await adapter.handle(allowed)
-    assert good.ok is True
-    assert persisted == [("s1", ModelSelection(type="model", id="tpl-allowed"))]
+    bad = channel.send_response.call_args.kwargs
+    assert bad["ok"] is False
+    assert bad["code"] == "MODEL_SELECTION_NOT_FOUND"
+    assert persisted == []
+
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-allowed"}},
+        "s1",
+        agent_request=request,
+        selection_validator=_validate_session_selection,
+    )
+    good = channel.send_response.call_args.kwargs
+    assert good["ok"] is True
+    assert len(persisted) == 1
+    assert persisted[0][1].id == "tpl-allowed"
 
 
 @pytest.mark.asyncio
-async def test_enterprise_session_selection_rejects_when_catalog_unavailable(monkeypatch, catalog_state):
+async def test_enterprise_session_selection_rejects_when_catalog_unavailable(monkeypatch, tmp_path):
     """拿不到企业生效配置时拒绝落盘，避免任意 model_id 静默成功。"""
-    from jiuwenswarm.common.schema.agent import AgentRequest
-    from jiuwenswarm.common.schema.message import ReqMethod
-    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
+    from jiuwenswarm.common.config_panel import model_resource_handlers as handlers
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import _validate_session_selection
 
     monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
-    monkeypatch.setattr(
-        "jiuwenswarm.enterprise.config.config_provider.resolve_agent_config",
-        AsyncMock(return_value=SimpleNamespace(config={})),
-    )
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
     persisted = []
     monkeypatch.setattr(
         "jiuwenswarm.common.model_selection_store.set_session_model_selection",
         lambda session_id, selection: persisted.append((session_id, selection)),
     )
-    response = await ConfigAdapter().handle(
-        AgentRequest(
-            request_id="r", channel_id="web", req_method=ReqMethod.SESSION_SELECTION_SET, session_id="s1",
-            params={"model_selection": {"type": "model", "id": "mdl_a"}},
-        ),
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-any"}},
+        "s1",
+        agent_request=None,
+        selection_validator=_validate_session_selection,
     )
-    assert response.ok is False
-    assert response.payload["code"] == "MODEL_SELECTION_NOT_FOUND"
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is False
+    assert response["code"] == "MODEL_SELECTION_NOT_FOUND"
     assert persisted == []
-
-
-@pytest.mark.asyncio
-async def test_community_session_selection_uses_local_catalog(monkeypatch, catalog_state):
-    from jiuwenswarm.common.schema.agent import AgentRequest
-    from jiuwenswarm.common.schema.message import ReqMethod
-    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
-
-    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
-    persist = Mock()
-    monkeypatch.setattr("jiuwenswarm.common.model_selection_store.set_session_model_selection", persist)
-    response = await ConfigAdapter().handle(
-        AgentRequest(
-            request_id="r", channel_id="web", req_method=ReqMethod.SESSION_SELECTION_SET, session_id="s1",
-            params={"model_selection": {"type": "model", "id": "mdl_a"}},
-        ),
-    )
-
-    assert response.ok is True
-    persist.assert_called_once_with("s1", ModelSelection(type="model", id="mdl_a"))
 
 
 # A3g：gateway.embedded.runtime 副本已删除，双侧对等校验收敛为 server 单侧。

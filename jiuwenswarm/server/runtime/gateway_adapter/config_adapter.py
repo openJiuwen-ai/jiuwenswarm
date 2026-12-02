@@ -12,7 +12,6 @@ from __future__ import annotations
 import inspect
 import logging
 import sys
-from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,7 +21,6 @@ from jiuwenswarm.runtime.config_reload import (
 )
 
 from jiuwenswarm.common.config import resolve_env_vars
-from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, build_error_response
@@ -30,26 +28,30 @@ from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, buil
 logger = logging.getLogger(__name__)
 
 
-async def _load_session_selection_catalog(request: AgentRequest) -> ModelCatalog | None:
-    """Load the same effective model catalog used by enterprise chats."""
+async def _validate_session_selection(selection: Any, *, agent_request: AgentRequest | None = None) -> None:
+    """Validate against the request's effective catalog before persistence."""
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.model_catalog import ModelCatalog
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
     from jiuwenswarm.enterprise import is_enterprise
 
     if not is_enterprise():
-        return None
+        ModelSelectionResolver().resolve(selection)
+        return
 
-    from jiuwenswarm.common.config import get_config
-    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
-    from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+    config = None
+    if agent_request is not None:
+        from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
-    result = await resolve_agent_config(get_config(), request=request)
-    config = getattr(result, "config", None)
-    if isinstance(config, dict) and config:
-        return ModelCatalog(config)
-
-    raise ModelSelectionError(
-        MODEL_SELECTION_NOT_FOUND,
-        "enterprise model catalog unavailable; cannot validate model selection",
-    )
+        result = await resolve_agent_config(get_config(), request=agent_request)
+        config = result.config if isinstance(getattr(result, "config", None), dict) else None
+    if not config:
+        raise ModelSelectionError(
+            MODEL_SELECTION_NOT_FOUND,
+            "enterprise model catalog unavailable; cannot validate model selection",
+        )
+    ModelSelectionResolver(ModelCatalog(config)).resolve(selection)
 
 
 def _append_zen_free_models(payload: dict[str, Any]) -> None:
@@ -353,7 +355,8 @@ class ConfigAdapter(GatewayAdapter):
                 channel,
                 on_config_saved=self._on_config_saved,
                 user_id=request.user_id,
-                load_selection_catalog=partial(_load_session_selection_catalog, request),
+                agent_request=request,
+                selection_validator=_validate_session_selection,
             )
         handler = channel.methods.get(request.req_method.value)
         if handler is None:

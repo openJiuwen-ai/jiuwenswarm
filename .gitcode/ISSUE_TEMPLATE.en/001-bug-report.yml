@@ -4,6 +4,16 @@ title: "[Bug]: "
 labels: ["bug"]
 type: "Bug-Report"
 body:
+  - type: dropdown
+    id: issue_handler
+    attributes:
+      label: "Issue Handler"
+      options:
+        - The community is responsible for handling it
+        - The issue author handles it themselves
+      default: 0
+    validations:
+      required: true
   - type: checkboxes
     id: checklist
     attributes:
