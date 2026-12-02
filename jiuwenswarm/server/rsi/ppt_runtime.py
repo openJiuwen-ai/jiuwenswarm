@@ -5,6 +5,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -116,7 +119,6 @@ def _bootstrap_pptx_editor(workspace: str | None) -> dict[str, Any] | None:
     import uuid
     import urllib.error
     import urllib.request
-    from pathlib import Path
 
     from openjiuwen.core.foundation.tool.mcp.base import McpServerConfig
 
@@ -188,14 +190,13 @@ def _ensure_pptx_host(port: int) -> str:
     """Return the process token for the listener on ``port``, starting the local host if needed."""
     if _port_open(port):
         return _stored_host_token(port) or _pptx_process_token()
-    if __import__("os").environ.get("PYTEST_CURRENT_TEST"):
+    if os.environ.get("PYTEST_CURRENT_TEST"):
         return ""
     return _start_local_pptx_host(port)
 
 
 def _host_state_path():
     import tempfile
-    from pathlib import Path
 
     return Path(tempfile.gettempdir()) / "jiuwen-pptx-host" / "state.json"
 
@@ -218,11 +219,9 @@ def _stored_host_token(port: int) -> str:
 
 def _start_local_pptx_host(port: int) -> str:
     import json
-    import os
     import secrets
     import subprocess
     import time
-    from pathlib import Path
 
     host = Path(__file__).resolve().parents[2] / "pptx_host" / "host.cjs"
     if not host.is_file():
@@ -275,8 +274,6 @@ def _token_ok(token: str) -> bool:
 
 
 def _pid_alive(pid: Any) -> bool:
-    import os
-
     if not isinstance(pid, int) or pid <= 0:
         return False
     if os.name == "nt":
@@ -295,8 +292,6 @@ def _pid_alive(pid: Any) -> bool:
 
 
 def _pptx_port() -> int:
-    import os
-
     raw = os.environ.get("RELAY_PPTX_MCP_PORT", "27201").strip()
     try:
         return int(raw)
@@ -318,7 +313,6 @@ def _port_open(port: int) -> bool:
 
 
 def _pptx_process_token() -> str:
-    import os
     import re
 
     pattern = re.compile(r"^[A-Za-z0-9_-]{32}$")
@@ -336,9 +330,16 @@ def _service_host_pids() -> list[int]:
     import csv
     import subprocess
 
+    if sys.platform != "win32":
+        return []
+    system_root = Path(os.environ.get("SystemRoot") or r"C:\Windows")
+    if not system_root.is_absolute():
+        return []
+    tasklist = system_root / "System32" / "tasklist.exe"
+
     try:
         raw = subprocess.check_output(
-            ["tasklist", "/FI", "IMAGENAME eq OfficeAceServiceHost.exe", "/FO", "CSV", "/NH"],
+            [str(tasklist), "/FI", "IMAGENAME eq OfficeAceServiceHost.exe", "/FO", "CSV", "/NH"],
             text=True,
             errors="replace",
         )
@@ -353,7 +354,7 @@ def _service_host_pids() -> list[int]:
 
 
 def _env_value(pid: int, name: str) -> str:
-    if __import__("sys").platform != "win32":
+    if sys.platform != "win32":
         return ""
     try:
         import ctypes
@@ -397,5 +398,5 @@ def _env_value(pid: int, name: str) -> str:
     prefix = f"{name}="
     for item in blob.split("\x00"):
         if item.startswith(prefix):
-            return item[len(prefix) :]
+            return item[len(prefix):]
     return ""

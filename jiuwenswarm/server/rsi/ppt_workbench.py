@@ -155,7 +155,9 @@ def _brief_answers(flow_task: dict | None) -> dict[str, Any]:
 
 
 def _stage_thought(root: Path, flow_status: str, wait_reason: str | None) -> str | None:
-    if flow_status not in {"BRIEF_ALIGN", "OUTLINE", "CONTENT"} and wait_reason not in {"brief_questions", "outline", "content"}:
+    shows_thought = flow_status in {"BRIEF_ALIGN", "OUTLINE", "CONTENT"}
+    waiting_for_content = wait_reason in {"brief_questions", "outline", "content"}
+    if not shows_thought and not waiting_for_content:
         return None
     path = root / "stage_thought.txt"
     if not path.is_file():
@@ -211,12 +213,12 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except OSError:
             pass
         return context.task_service.resume({"task_id": task_id}, worker=context.worker)
-    if (
-        "brief" in params or "question_answers" in params or "outline" in params or "content_pages" in params
-    ) and params.get("brief_revision") is None:
+    revision_param = params.get("brief_revision")
+    revision_required = any(key in params for key in ("brief", "question_answers", "outline", "content_pages"))
+    if revision_required and revision_param is None:
         raise RsiBadRequest("请提供需求版本号")
     try:
-        revision = int(params.get("brief_revision") if params.get("brief_revision") is not None else flow_task.get("brief_revision") or 0)
+        revision = int(revision_param if revision_param is not None else flow_task.get("brief_revision") or 0)
     except (ValueError, TypeError) as exc:
         raise RsiBadRequest("需求版本号无效") from exc
     wait_reason = str(flow_task.get("wait_reason") or "clarification").strip()
@@ -471,12 +473,14 @@ def _count_open_issues(report: dict[str, Any]) -> int:
     issues = report.get("issues")
     if not isinstance(issues, list):
         return 0
-    return sum(
-        1
-        for issue in issues
-        if isinstance(issue, dict)
-        and str(issue.get("status") or "open").strip().lower() not in _CLOSED_ISSUE_STATUSES
-    )
+    count = 0
+    for issue in issues:
+        if not isinstance(issue, dict):
+            continue
+        status = str(issue.get("status") or "open").strip().lower()
+        if status not in _CLOSED_ISSUE_STATUSES:
+            count += 1
+    return count
 
 
 def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
@@ -521,15 +525,12 @@ def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[st
         if changed:
             merged["versions"] = current_versions
         active_id = str(merged.get("artifact_id") or "")
-        active_score = next(
-            (
-                item.get("score")
-                for item in current_versions
-                if str(item.get("artifact_id") or "") == active_id
-                and isinstance(item.get("score"), (int, float))
-            ),
-            None,
-        )
+        active_score = None
+        for item in current_versions:
+            score = item.get("score")
+            if str(item.get("artifact_id") or "") == active_id and isinstance(score, (int, float)):
+                active_score = score
+                break
         if active_score is not None and (not summary or summary.get("total_score") is None):
             merged["evaluation_summary"] = {
                 **(summary or {}),
@@ -625,9 +626,8 @@ def _deck_for_artifact(task: Any, workbench: dict[str, Any], artifact_id: str) -
             if live.is_file():
                 return live
     deck_path = str(workbench.get("deck_path") or "").strip()
-    if deck_path and Path(deck_path).is_file() and (
-        not wanted or wanted == str(workbench.get("artifact_id") or "")
-    ):
+    matches_workbench = not wanted or wanted == str(workbench.get("artifact_id") or "")
+    if matches_workbench and deck_path and Path(deck_path).is_file():
         deck = Path(deck_path).resolve()
         if deck.is_relative_to(run_dir.resolve()):
             return deck

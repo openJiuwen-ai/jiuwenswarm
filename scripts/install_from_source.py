@@ -1,10 +1,13 @@
 """Install an editable JiuwenSwarm checkout and prepare PPT RSI."""
 
 import argparse
+import logging
 import subprocess
 import sys
 from pathlib import Path
 
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 BROWSER_INSTALLER = ROOT / "scripts" / "install_ppt_rsi_browser.py"
@@ -22,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         status = subprocess.call([*installer, "-e", str(ROOT)], cwd=ROOT)
     except OSError as error:
-        print(f"Could not run the Python installer: {error}", file=sys.stderr)
+        logger.error("Could not run the Python installer: %s", error)
         return 1
     if status:
         return status
@@ -30,17 +33,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         status = subprocess.call([sys.executable, str(BROWSER_INSTALLER)], cwd=ROOT)
     except OSError as error:
-        print(f"Could not run the PPT RSI browser installer: {error}", file=sys.stderr)
+        logger.error("Could not run the PPT RSI browser installer: %s", error)
         status = 1
     if status:
-        print(
+        logger.warning(
             "Warning: JiuwenSwarm is installed, but PPT RSI is not ready. "
             "To retry, run this command in the same Python environment from the repository root:\n"
             "  python scripts/install_ppt_rsi_browser.py",
-            file=sys.stderr,
         )
     return 0
 
 
 if __name__ == "__main__":
+    logging.basicConfig(format="%(message)s")
     sys.exit(main())
