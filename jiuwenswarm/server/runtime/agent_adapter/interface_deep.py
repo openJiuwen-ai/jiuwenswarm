@@ -406,7 +406,11 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
     build_authorization_execution_context,
 )
 from jiuwenswarm.server.runtime.session.session_metadata import build_server_push_message
-from jiuwenswarm.server.runtime.session.session_history import append_history_record, load_history_records
+from jiuwenswarm.server.runtime.session.session_history import (
+    append_history_record,
+    load_history_records,
+    persist_cua_cancellation_in_parent_history,
+)
 from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
@@ -2699,7 +2703,7 @@ class JiuWenSwarmDeepAdapter:
         # at module import) so importing this adapter has no global side
         # effects; idempotent, and guaranteed to run before any
         # DeepAgent/TaskTool is created below.
-        apply_task_tool_event_patch()
+        apply_task_tool_event_patch(self._persist_cua_cancelled_roster_history)
         apply_mcp_dynamic_token_patch()
         self._instance: DeepAgent | None = None
         self._process_cli_run_options = None
@@ -9992,6 +9996,8 @@ class JiuWenSwarmDeepAdapter:
         """Resolve the model name this request should use.
 
         Stable explicit/session selections win over legacy display names.
+        AgentOS is the exception: its clients switch by display name, so an
+        explicit name there wins over a selection persisted in metadata.
         """
         from jiuwenswarm.enterprise import is_enterprise
 
@@ -10017,7 +10023,11 @@ class JiuWenSwarmDeepAdapter:
             not is_team_mode(getattr(self, "_session_instance_mode", "agent"))
             and not self._is_cron_execution_session(session_id)
         )
-        if session_id:
+        # AgentOS clients select models by legacy name only. An explicit name
+        # must win over a selection left in metadata, otherwise the switch
+        # silently keeps resolving to the stored selection.
+        honor_session_selection = not (is_agentos_runtime() and explicit_legacy)
+        if session_id and honor_session_selection:
             try:
                 from jiuwenswarm.server.runtime.session.model_selection_store import get_session_model_selection
                 selection = get_session_model_selection(session_id)
@@ -24300,6 +24310,12 @@ class JiuWenSwarmDeepAdapter:
         )
 
     @staticmethod
+    def _persist_cua_cancelled_roster_history(projection: dict[str, Any]) -> bool:
+        web_payload = JiuWenSwarmDeepAdapter._project_subagent_updated_for_web(projection)
+        JiuWenSwarmDeepAdapter._persist_subagent_roster_history(projection, web_payload)
+        return persist_cua_cancellation_in_parent_history(web_payload)
+
+    @staticmethod
     def _persist_subagent_roster_history(projection: dict, web_payload: dict) -> None:
         parent_session_id = str(projection.get("parent_session_id") or "").strip()
         subagent_id = str(projection.get("subagent_id") or "").strip()
@@ -24586,7 +24602,8 @@ class JiuWenSwarmDeepAdapter:
                     if not isinstance(projection, dict):
                         return None
                     web_payload = JiuWenSwarmDeepAdapter._project_subagent_updated_for_web(projection)
-                    JiuWenSwarmDeepAdapter._persist_subagent_roster_history(projection, web_payload)
+                    if not web_payload.pop("_history_persisted", False):
+                        JiuWenSwarmDeepAdapter._persist_subagent_roster_history(projection, web_payload)
                     return web_payload
 
                 if chunk_type == SUBAGENT_MESSAGE_EVENT_TYPE:

@@ -244,21 +244,28 @@ test('a completed run displays published nodes and files rather than fetched ite
   assert.equal(card.result, 'personalContext.services.createdNodes:4/4');
 });
 
-test('a successful run appends its token usage to the existing result line', async () => {
+test('successful and partially successful runs append their token usage to the existing result line', async () => {
   const result = {
     created_node_count: 18, updated_node_count: 3,
     capacity_maintenance: { status: 'over_limit', removed_count: 2 },
   };
   const usage = { total_tokens: 12_430, has_estimate: false, incomplete: false };
-  const card = await renderStatus({ runState: 'succeeded', result,
-    currentRun: { ...result, run_state: 'succeeded', token_usage: usage } });
-  assert.equal(card.result, [
-    'personalContext.services.createdNodes:18/18',
-    'personalContext.services.updatedNodes:3',
-    'personalContext.services.capacityRemoved:2',
-    'personalContext.services.capacityIncomplete',
-    'personalContext.services.tokenUsage:12.4K',
-  ].join(' · '));
+  for (const runState of ['succeeded', 'partial_succeeded']) {
+    const completed_items = runState === 'partial_succeeded' ? 19 : 20;
+    const failed_items = 20 - completed_items;
+    const card = await renderStatus({ runState, result,
+      currentRun: { ...result, run_state: runState, completed_items, failed_items, total_items: 20, token_usage: usage } });
+    assert.equal(card.result, [
+      'personalContext.services.createdNodes:18/18',
+      'personalContext.services.updatedNodes:3',
+      'personalContext.services.capacityRemoved:2',
+      'personalContext.services.capacityIncomplete',
+      'personalContext.services.tokenUsage:12.4K',
+    ].join(' · '));
+    assert.equal(card.card, runState === 'partial_succeeded'
+      ? 'personalContext.services.statePartial:19/20/1'
+      : 'personalContext.services.stateCompleted');
+  }
 });
 
 test('historical token usage uses a short amount or an unavailable message', async () => {
@@ -271,10 +278,12 @@ test('historical token usage uses a short amount or an unavailable message', asy
     [{ total_tokens: 250, has_estimate: true, incomplete: false }, 'tokenUsage:250'],
     [{ total_tokens: 12_000, has_estimate: false, incomplete: true }, 'tokenUsage:12K'],
   ];
-  for (const [usage, expected] of cases) {
-    const result = { created_node_count: 1, updated_node_count: 0, token_usage: usage };
-    const card = await renderStatus({ runState: 'succeeded', result, currentRun: { run_state: 'idle' } });
-    assert.equal(card.result, `personalContext.services.createdNodes:1/1 · personalContext.services.${expected}`);
+  for (const runState of ['succeeded', 'partial_succeeded']) {
+    for (const [usage, expected] of cases) {
+      const result = { created_node_count: 1, updated_node_count: 0, token_usage: usage };
+      const card = await renderStatus({ runState, result, currentRun: { run_state: 'idle' } });
+      assert.equal(card.result, `personalContext.services.createdNodes:1/1 · personalContext.services.${expected}`);
+    }
   }
 });
 
@@ -297,13 +306,20 @@ test('unchanged successful runs hide token amounts and unavailable messages', as
   }
 });
 
-test('token usage belongs only to the displayed successful run', async () => {
+test('token usage belongs only to the displayed successful or partially successful run', async () => {
   const token_usage = { total_tokens: 12_400, has_estimate: false, incomplete: false };
   const previous = { created_node_count: 18, updated_node_count: 0, token_usage };
-  const current = { run_state: 'succeeded', created_node_count: 1, updated_node_count: 0 };
-  assert.equal((await renderStatus({ runState: 'succeeded', result: previous, currentRun: current })).result,
-    'personalContext.services.createdNodes:1/1');
-  for (const runState of ['partial_succeeded', 'failed', 'cancelled']) {
+  for (const runState of ['succeeded', 'partial_succeeded']) {
+    const current = { run_state: runState, created_node_count: 1, updated_node_count: 0 };
+    assert.equal((await renderStatus({ runState: 'succeeded', result: previous, currentRun: current })).result,
+      'personalContext.services.createdNodes:1/1');
+    const currentWithUsage = { ...current, token_usage: { ...token_usage, total_tokens: 400 } };
+    assert.equal((await renderStatus({ runState: 'succeeded', result: previous, currentRun: currentWithUsage })).result,
+      'personalContext.services.createdNodes:1/1 · personalContext.services.tokenUsage:400');
+    const unchanged = await renderStatus({ runState, result: { ...previous, no_new_content: true } });
+    assert.ok(!unchanged.result?.includes('tokenUsage'), runState);
+  }
+  for (const runState of ['failed', 'cancelled', 'running', 'stopping']) {
     const card = await renderStatus({ runState, result: previous });
     assert.ok(!card.result?.includes('tokenUsage'), runState);
   }

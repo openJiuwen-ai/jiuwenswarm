@@ -727,11 +727,25 @@ export function AgentActivityCard({
                   <div className="team-event-group-row__avatar" style={{ display: 'flex', alignItems: 'center' }}>
                     <img src={lineUpIcon} alt="" className="w-4 h-4" />
                   </div>
-                  <span
-                    className="team-event-group-row__member"
-                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  >
-                    {task.content}
+                  <span className="chat-input-task-copy" data-testid="chat-panel-task-queue-item-copy">
+                    <span
+                      className="team-event-group-row__member"
+                      style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    >
+                      {task.content}
+                    </span>
+                    {['failed', 'unknown'].includes(task.status) && (
+                      <span
+                        className="chat-input-task-feedback"
+                        data-testid="chat-panel-task-queue-item-feedback"
+                        data-variant={task.status}
+                        role="status"
+                      >
+                        {task.status === 'unknown'
+                          ? t('chat.taskDeliveryUnknown')
+                          : t('chat.taskDeliveryFailed', { error: task.error || t('network.supplementFailed') })}
+                      </span>
+                    )}
                   </span>
                   {(task.mediaItems?.length ?? 0) > 0 && (
                     <span
