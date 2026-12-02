@@ -77,3 +77,35 @@ def test_default_permissions_always_on_components_in_all_templates():
         permissions = data["permissions"]
 
         assert permissions["always_on_components"] == ["host_guard"]
+
+
+def test_builtin_memory_options_survive_personal_config_cleanup():
+    from jiuwenswarm.common.config import _prune_override_keys
+    from jiuwenswarm.common.utils import merge_template_with_override
+
+    template = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "jiuwenswarm/resources/config.yaml").read_text(encoding="utf-8")
+    )
+    settings = {
+        "provider": "jiuwen",
+        "jiuwen": {"identity_user": "owner", "sdk": {"globals": {"embedder_dim": 64}}},
+    }
+    override = {"memory": {"builtin": settings}}
+    cleaned = _prune_override_keys(template, override)
+    assert merge_template_with_override(template, cleaned)["memory"]["builtin"] == settings
+
+
+def test_workspace_seeding_keeps_memory_factory_in_package(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        bundled_memory_plugin_dir,
+    )
+    from jiuwenswarm.common import utils
+
+    monkeypatch.setattr(utils, "_workspace_base_dir", tmp_path)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("JIUWENSWARM_CONFIG_DIR", str(tmp_path / "config"))
+    utils.prepare_workspace(overwrite=False)
+    workspace = utils.get_multi_tenant_user_workspace_dir("default") / "agent" / "jiuwenclaw_workspace"
+    assert workspace.is_dir()
+    assert (bundled_memory_plugin_dir() / "rails" / "memory_rail.py").is_file()
+    assert not (workspace / "plugins" / "plugin_packages" / "agent-memory-plugin").exists()

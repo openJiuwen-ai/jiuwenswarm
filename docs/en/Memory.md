@@ -33,6 +33,28 @@ Retrieval defaults to BM25 full-text search. Configure **`EMBED_API_KEY`** (and 
 
 ![Memory config](../assets/images/memory_config.png)
 
+### Agent Memory in the personal edition
+
+Select the bundled provider in your user configuration and enable memory for the modes you use. This example enables both Work and Code.
+
+```yaml
+memory:
+  engine: builtin
+  builtin:
+    provider: jiuwen
+modes:
+  agent:
+    memory:
+      enabled: true
+  code:
+    memory:
+      enabled: true
+```
+
+Work submits completed turns for extraction. Code recalls project memory and writes through explicit document tools. Configure the host’s default model and embedding service first. Model requests can include conversation text, so use endpoints approved for that data.
+
+The first eligible turn starts an authenticated loopback service. Documents, indexes and audit records live in the personal Agent data directory. The default identity (`local/developer`) uses `memory/managed-http/`. Other identities have separate directories under `memory/managed-http-owners/`. Stop AgentServer before backing up these directories. Clear `memory.builtin.provider` and reload configuration to resume the original memory provider. Each provider retains its own data.
+
 ### External Memory
 
 Config location: `memory.external` section in `config.yaml`.

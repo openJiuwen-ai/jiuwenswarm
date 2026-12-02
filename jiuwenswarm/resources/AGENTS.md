@@ -5,7 +5,7 @@ description: resources 静态资源目录说明书——给修改/检视本目�
 # resources
 
 包内 **shipped 静态资源**：出厂配置模板、agent 工作区模板、内置技能模板与
-配置基线（256 个文件：根级 8 件 + `agent/` 子树 248 件）。**不是代码模块**——
+配置基线。**不是代码模块**——
 本目录内容在首次初始化或租户懒创建时拷贝到用户工作区，运行时读写的是用户侧
 副本，不回写这里。
 
@@ -26,6 +26,7 @@ description: resources 静态资源目录说明书——给修改/检视本目�
 
 | 消费方 | 行为 |
 |---|---|
+| Agent Memory 插件工厂 | 从安装包的 `agent/workspace/plugins/plugin_packages/agent-memory-plugin/` 加载，工作区中的用户副本不参与直挂 |
 | `common/utils.py: prepare_workspace`（:1456 起） | init / start 时把 config.yaml、builtin_rules.yaml、.env.template（仅个人版）、agent/ 模板树、skills_state.json 拷入用户工作区 `jiuwenclaw_workspace` |
 | `common/utils.py: seed_tenant_agent_workspace`（:2210 起） | 企业租户工作区懒创建时按语言后缀（`_ZH`/`_EN`）播种六个 workspace md，**已存在不覆盖** |
 | `common/utils.py: get_builtin_skills_dir`（:2638） | 内置技能目录解析：`agent/workspace/skills` 优先，回退旧布局 `agent/skills`（当前目录树只有前者） |

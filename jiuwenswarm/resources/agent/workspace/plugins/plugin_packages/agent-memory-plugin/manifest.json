@@ -1,0 +1,19 @@
+{
+  "package_type": "plugin",
+  "id": "agent-memory-plugin",
+  "name": "Agent Memory",
+  "version": "1.0.0",
+  "description": "Adds long-term memory to single-user Work and Code sessions. Work saves completed turns. Code can update project memory through document tools.",
+  "display_name": {"zh": "记忆插件", "en": "Memory Plugin"},
+  "display_description": {"zh": "为个人版单人 Work 和 Code 会话提供长期记忆。Work 保存已完成回合，Code 可通过文档工具更新项目记忆。", "en": "Adds long-term memory to single-user Work and Code sessions. Work saves completed turns. Code can update project memory through document tools."},
+  "metadata": {
+    "plugin_runtime": {
+      "contract_version": 1,
+      "profiles": ["work", "code"],
+      "role_scope": "main",
+      "requires": ["memory_context"],
+      "capabilities": ["automatic_memory"]
+    }
+  },
+  "rails": [{"file": "rails/memory_rail.py", "class": "MemoryRailFactory"}]
+}

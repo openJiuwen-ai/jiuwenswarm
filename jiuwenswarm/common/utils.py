@@ -1670,13 +1670,11 @@ def prepare_workspace(
         else:
             ignore = None
 
-        if not dst_dir.exists():
-            shutil.copytree(src_dir, dst_dir, ignore=ignore)
-        else:
-            shutil.copytree(
-                src_dir, dst_dir, dirs_exist_ok=True, ignore=ignore,
-                copy_function=copy_if_missing,
-            )
+        # Gateway and AgentServer may seed the same fresh workspace concurrently.
+        shutil.copytree(
+            src_dir, dst_dir, dirs_exist_ok=True, ignore=ignore,
+            copy_function=copy_if_missing,
+        )
 
     # Copy DeepAgent workspace template (includes memory, skills, etc.)
     # Ignore _ZH.md and _EN.md files - they are handled separately
@@ -1689,7 +1687,8 @@ def prepare_workspace(
             _copy_dir(
                 template_agent_workspace,
                 deepagent_workspace,
-                ignore_patterns=("*_ZH.md", "*_EN.md", "skills"),
+                # Bundled plugins load from package resources, outside the writable workspace.
+                ignore_patterns=("*_ZH.md", "*_EN.md", "skills", "plugins"),
             )
     else:
         deepagent_workspace.mkdir(parents=True, exist_ok=True)

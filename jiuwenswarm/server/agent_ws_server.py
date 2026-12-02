@@ -664,6 +664,9 @@ class AgentWebSocketServer:
             logger.warning("[AgentWebSocketServer] 服务端已在运行")
             return
 
+        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+        managed_memory_http.resume()
         # Install shared Skill state before prewarm or any request creates rails.
         from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
             configure_shared_skill_authorization,
@@ -1425,6 +1428,14 @@ class AgentWebSocketServer:
         await cancel_pending_tasks()
 
         self._restore_runtime_push_host()
+        try:
+            from jiuwenswarm.server.runtime.managed_memory_http import (
+                managed_memory_http,
+            )
+
+            await asyncio.to_thread(managed_memory_http.shutdown)
+        except Exception:  # noqa: BLE001
+            logger.warning("[AgentWebSocketServer] managed memory HTTP shutdown failed")
         if not is_enterprise():
             try:
                 from jiuwenswarm.server.im.im_hosting.service import get_hosting_service

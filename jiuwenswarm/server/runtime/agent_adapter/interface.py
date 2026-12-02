@@ -696,6 +696,12 @@ load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
 reset_free_search_runtime_flags()
 
 
+def _plugin_owns_memory(adapter: Any, params: Any) -> bool:
+    # Other SDK adapters retain their own memory hooks.
+    owns_turn = getattr(type(adapter), "bundled_memory_owns_turn", None)
+    return owns_turn is not None and owns_turn(adapter, {} if params is None else params) is True
+
+
 async def _trigger_auto_memory_extraction(
     adapter: Any,
     request: AgentRequest,
@@ -3243,8 +3249,8 @@ class JiuWenSwarm:
                     metadata=request.metadata,
                 )
 
-            # cloud memory: before chat hook
-            if memory_mode == "cloud":
+            plugin_owns_memory = _plugin_owns_memory(hook_adapter, request.params)
+            if memory_mode == "cloud" and not plugin_owns_memory:
                 mem_ctx = MemoryHookContext(
                     session_id=request.session_id or "default",
                     request_id=request.request_id or "",
@@ -3357,7 +3363,7 @@ class JiuWenSwarm:
                 )
 
                 # cloud memory: after chat hook
-                if memory_mode == "cloud":
+                if memory_mode == "cloud" and not plugin_owns_memory:
                     after_ctx = MemoryHookContext(
                         session_id=request.session_id or "default",
                         request_id=request.request_id or "",
@@ -3373,7 +3379,11 @@ class JiuWenSwarm:
                 # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
                 mode = request.params.get("mode", "code") if isinstance(request.params, dict) else "code"
                 config = get_config()
-                if is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
+                if (
+                    is_auto_memory_enabled(mode, config)
+                    and is_memory_enabled(mode, config)
+                    and not plugin_owns_memory
+                ):
                     await _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=False)
             elif not result.ok and is_enterprise():
                 # 失败时也当普通 assistant 回复追加进历史（event_type=chat.final），
@@ -3699,8 +3709,8 @@ class JiuWenSwarm:
                     type(inputs.get("query")).__name__,
                 )
 
-        # cloud memory: before chat hook
-        if memory_mode == "cloud":
+        plugin_owns_memory = _plugin_owns_memory(hook_adapter, request.params)
+        if memory_mode == "cloud" and not plugin_owns_memory:
             mem_ctx = MemoryHookContext(
                 session_id=request.session_id or "default",
                 request_id=request.request_id or "",
@@ -4546,7 +4556,7 @@ class JiuWenSwarm:
             )
 
         # cloud memory: after chat hook
-        if memory_mode == "cloud":
+        if memory_mode == "cloud" and not plugin_owns_memory:
             assistant_message = final_answer_content or "".join(final_answer_chunks)
             after_ctx = MemoryHookContext(
                 session_id=request.session_id or "default",
@@ -4563,7 +4573,11 @@ class JiuWenSwarm:
         # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
         mode = request.params.get("mode", "code") if isinstance(request.params, dict) else "code"
         config = get_config()
-        if is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
+        if (
+            is_auto_memory_enabled(mode, config)
+            and is_memory_enabled(mode, config)
+            and not plugin_owns_memory
+        ):
             await _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=True)
 
         _schedule_symphony_session_feedback(session_id, rid)

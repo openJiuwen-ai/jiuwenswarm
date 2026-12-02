@@ -266,6 +266,13 @@ memory:
   #   跨 config 热重载持久存活（保留 prefetch 缓存、电路断路器、会话状态）
   # - 单 provider 策略：同一时刻 provider 只能选一个
   # - 失败降级：provider 构建失败或网络异常不阻塞主流程
+  builtin:
+    # 个人版单人 Work / Code 配置为 jiuwen 后，首次挂载时启动本机记忆服务。
+    provider: ${MEMORY_BUILTIN_PROVIDER:-}
+    # 开放 SDK 和身份配置，使用户 override 经配置合并、清理后仍可读取。
+    jiuwen: {}
+  plugin:
+    default_enabled: true
   external:
     # 选哪家 provider。空字符串 = 禁用外接（等价于 engine=builtin）
     provider: ${MEMORY_EXTERNAL_PROVIDER:-}   # '' | openjiuwen | mem0 | openviking | lakebase | <plugin-name>
