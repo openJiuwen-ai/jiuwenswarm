@@ -28,16 +28,44 @@ export function wpsApplication(): WpsObject {
  * a copy open beside its original a GUID of its own before it opens a pane, so two that still share one are refused.
  */
 export function documentWithId(application: WpsObject, surface: Surface, id: DocumentId): WpsObject {
+  const matches = documentsWithId(application, surface, id);
+  const { noun } = documentCopy[surface];
+  if (matches.length > 1) throw new Error(copy.documentShared(noun));
+  if (!matches.length) throw new Error(copy.documentClosed(noun));
+  return matches[0];
+}
+
+/** Whether the document of ``surface`` whose GUID is ``id`` is open. */
+export function isDocumentOpen(application: WpsObject, surface: Surface, id: DocumentId): boolean {
+  return documentsWithId(application, surface, id).length > 0;
+}
+
+/**
+ * Call ``then`` once a check finds the document open (``open`` true) or closed (false), checking every ``everyMs``.
+ * A check that fails, as while WPS is busy, finds neither.
+ */
+export function whenDocument(open: boolean, isOpen: () => boolean, then: () => void, everyMs: number): void {
+  const timer = setInterval(() => {
+    let now: boolean;
+    try {
+      now = isOpen();
+    } catch {
+      return;
+    }
+    if (now !== open) return;
+    clearInterval(timer);
+    then();
+  }, everyMs);
+}
+
+function documentsWithId(application: WpsObject, surface: Surface, id: DocumentId): WpsObject[] {
   const documents = application[OPEN_DOCUMENTS[surface]];
   const matches: WpsObject[] = [];
   for (let index = 1; index <= documents.Count; index += 1) {
     const document = documents.Item(index);
     if (documentIdOf(document) === id) matches.push(document);
   }
-  const { noun } = documentCopy[surface];
-  if (matches.length > 1) throw new Error(copy.documentShared(noun));
-  if (!matches.length) throw new Error(copy.documentClosed(noun));
-  return matches[0];
+  return matches;
 }
 
 function documentIdOf(document: WpsObject): string | undefined {
