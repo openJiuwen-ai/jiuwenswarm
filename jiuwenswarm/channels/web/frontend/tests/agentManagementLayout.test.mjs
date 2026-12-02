@@ -707,6 +707,30 @@ test('group card actions keep uninstall in the detail page and install created g
   );
 });
 
+test('delete expert success surfaces a top-right global toast (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Permanent delete announces success with the deleted expert's name.
+  assert.match(
+    panelSource,
+    /const \{ id, name \} = pendingDeleteAgent;[\s\S]*client\.deleteDefinition\(id\);[\s\S]*showActionSuccess\(t\('agentManagement\.states\.deleteSuccess', \{ name \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.deleteSuccess, /\{\{name\}\}/);
+  }
+});
+
 test('failed expert upload install rolls back the import and shows the error in the upload dialog', () => {
   assert.match(panelSource, /onError: \(message\) => \{ installErrorMessage = message; \}/);
   // Only a definite backend rejection rolls the import back; uncertain
