@@ -36,13 +36,13 @@ Config shape (config.yaml)::
           mode: sdk                    # http | sdk（缺省 sdk；env JIUWEN_MEMORY_MODE）
           base_url: http://127.0.0.1:8137   # http 模式：AgentMemory HTTP 服务
           api_key: ""                       # http 模式可选 Bearer
-          user_id: "__default__"            # 数据隔离标识
+          user_id: "__default__"            # 内置 HTTP 的路由用户；默认以 developer 认证
           scope_id: "__default__"
           session_id: ""                    # Passed through; not the chat session ID
           agent_id: "main_agent"           # AgentMemory scope 的 agent 轴
           space: ""                         # 只认显式传入
           identity_org: "local"             # http 模式认证身份 org
-          identity_user: "developer"        # http 模式认证身份 user
+          identity_user: "developer"        # 独立 HTTP 服务的认证用户
           session_end_extract: false        # uninit 时是否触发批量 EXTRACT（infer 模式下冗余）
 
 Work/Code retain their existing mode switches and local-memory gate.
@@ -459,6 +459,7 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
     class SwarmJiuwenMemoryRail(JiuwenMemoryRail):
         """Route turn callbacks and tool defaults using the bound project path."""
 
+        PREFETCH_TIMEOUT = 6.0
         MAX_PENDING_SYNCS = 16
 
         def __init__(self, provider: Any, **kwargs: Any) -> None:
@@ -609,7 +610,12 @@ def load_memory_config() -> Dict[str, Any]:
 def memory_connection_options(config, *, sdk_media_globals=None, security_provider_factory=None):
     settings = get_jiuwen_builtin_config(config)
     if get_jiuwen_builtin_mode(config) == "http":
-        return _http_memory_options(settings), None
+        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+        options = _http_memory_options(settings)
+        if managed_memory_http.owns_url(options["base_url"]):
+            return {**options, "managed_http": True}, None
+        return options, None
 
     from .document_runtime_holder import DOCUMENT_RUNTIME_HOLDER
 
@@ -666,6 +672,19 @@ def memory_portal_configuration(config: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _normalize_legacy_tool_error(result: str) -> str:
+    """Mark the error-only response from older memory providers as a failed tool call."""
+    try:
+        payload = json.loads(result)
+    except (TypeError, json.JSONDecodeError):
+        return result
+    if isinstance(payload, dict) and payload.keys() == {"error"}:
+        error = payload["error"]
+        if isinstance(error, str) and error.strip():
+            return json.dumps({"success": False, "error": error}, ensure_ascii=False)
+    return result
+
+
 def _instantiate_memory_provider(
     config: dict[str, Any] | None, *, options: dict[str, Any], markdown_root: str | None,
     scene: str, provider_options: dict[str, Any], agent_id: str, space: str | None = None,
@@ -680,8 +699,6 @@ def _instantiate_memory_provider(
     configuration = memory_portal_configuration(config)
     scope = get_jiuwen_memory_scope(config)
     default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
-    legacy_team_writer = hasattr(AgentMemoryMemoryProvider, "add_team_memories")
-    collective_team = scene == "team" and not legacy_team_writer
 
     class SwarmMemoryProvider(AgentMemoryMemoryProvider):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
@@ -713,11 +730,6 @@ def _instantiate_memory_provider(
         def get_tool_schemas(self) -> list[dict[str, Any]]:
             schemas = deepcopy(super().get_tool_schemas())
             for schema in schemas:
-                if collective_team and schema.get("name") == "team_memory_write":
-                    schema["description"] += (
-                        " Do not use this tool for personal profile facts or preferences;"
-                        " those are processed automatically after the response."
-                    )
                 project = schema.get("parameters", {}).get("properties", {}).get("project")
                 if schema.get("name") in _PROJECT_TOOLS and isinstance(project, dict):
                     project["description"] = (
@@ -729,15 +741,6 @@ def _instantiate_memory_provider(
         async def prefetch(self, query: str, **kwargs: Any) -> str:
             kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
             return await super().prefetch(query, **kwargs)
-
-        def system_prompt_block(self) -> str:
-            prompt = super().system_prompt_block()
-            if collective_team:
-                prompt += (
-                    " Stable profile facts stated by the user are processed automatically after each turn."
-                    " Do not use team_memory_write to save those facts or claim that they have already been saved."
-                )
-            return prompt
 
         async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> dict | None:
             if scene == "team":
@@ -765,35 +768,13 @@ def _instantiate_memory_provider(
                 from .forbidden import contains_forbidden_memory_content
                 text = args.get("content", "") if tool_name.endswith("write") else args.get("new_text", "")
                 if contains_forbidden_memory_content(text):
-                    return json.dumps({"error": "Sensitive memory content blocked"})
+                    return json.dumps({"success": False, "error": "Sensitive memory content blocked"})
             project = args.get("project")
             legacy_document = tool_name in _DOCUMENT_TOOLS and project == ""
             missing_project = not project and not legacy_document
             if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
                 args = {**args, "project": default_project}
-            result = await super().handle_tool_call(tool_name, args)
-            if not isinstance(result, str):
-                return result
-            try:
-                payload = json.loads(result)
-            except json.JSONDecodeError:
-                return result
-            if not isinstance(payload, dict):
-                return result
-            if collective_team and tool_name == "team_memory_write" and payload.get("stored") is False:
-                payload["note"] = (
-                    "This result does not indicate whether profile facts will be stored. "
-                    "Profile facts stated by the user are processed separately after the response."
-                )
-                result = json.dumps(payload, ensure_ascii=False)
-            if any(key in payload for key in ("success", "status", "ok", "is_error", "isError")):
-                return result
-            # Legacy Memory errors have a message but no tool outcome.
-            error = payload.get("error")
-            if isinstance(error, str) and error.strip():
-                payload["success"] = False
-                return json.dumps(payload, ensure_ascii=False)
-            return result
+            return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
 
     return SwarmMemoryProvider(
         **options, user_id=scope["user"], agent_id=agent_id, space=scope["space"] if space is None else space,
@@ -832,8 +813,9 @@ def build_jiuwen_memory_rail(
 ) -> Optional[Any]:
     """Build a JiuwenMemoryRail + AgentMemoryMemoryProvider from config.
 
-    Work、Code、Team 统一使用配置 ``agent_id``，缺省为 ``"main_agent"``，兼容原默认运行身份。
-    ``agent_name`` 保留调用兼容，不覆盖记忆身份，也不改变运行 Agent 名称。
+    Work and Code use the configured agent and memory session. Team uses the bound
+    member (default ``main_agent``) and an empty memory session. The runtime agent
+    name does not override these settings.
     ``shared_document_root`` is a deprecated compatibility parameter; SDK mode
     always supplies the shared document root regardless of its value, without
     overriding the configured identity. HTTP mode uses it only for managed plugin space selection.
@@ -871,11 +853,8 @@ def build_jiuwen_memory_rail(
         config_desc = "merged-config-dict" if options.get("config_dict") else "provider-builtin-agent-default"
         base_url = options.get("base_url", "")
         space = scope["space"]
-        if mode == "http" and shared_document_root:
-            from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-
-            if managed_memory_http.owns_url(base_url):
-                space = ""
+        if shared_document_root and options.get("managed_http"):
+            space = ""
         provider = _instantiate_memory_provider(
             config, options=options, markdown_root=markdown_root, scene=scene,
             provider_options=spec.provider_options, agent_id=agent_id, space=space,

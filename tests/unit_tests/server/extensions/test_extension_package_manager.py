@@ -1144,7 +1144,7 @@ class TestAgentGroupLifecycle:
             ctx = new_session()
             assert await team_memory_members.prepare_team_memory(ctx)
             written = await leader_tool("team_memory_write", {"content": fact})
-            assert written["stored"], written
+            assert written == {"success": True}, written
             # A contributor from the old runtime is absent from the reinstalled package.
             await ctx.extras["team.on_explicit_member_change"]("old", {"group": group, "name": "old"}, True)
             assert "review:old" in active_agents()
@@ -1167,7 +1167,7 @@ class TestAgentGroupLifecycle:
             assert await team_memory_members.prepare_team_memory(ctx)
             assert active_agents() == {"main_agent", "review:leader", "review:reviewer"}
             result = await leader_tool("team_memory_search", {"query": "code review", "target": "team"})
-            assert written["item_id"] in {hit["item_id"] for hit in result["hits"]}, result
+            assert any(fact in hit["content"] for hit in result["hits"]), result
             await ctx.extras["team.on_explicit_member_change"]("reviewer", {"group": group, "name": "reviewer"}, False)
             catalog.install_agent_group({"id": group})
             assert await team_memory_members.prepare_team_memory(new_session())

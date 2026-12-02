@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from copy import deepcopy
+import inspect
 import os
 from pathlib import Path
 import logging
@@ -55,6 +56,20 @@ _REPOSITORY_USER_URLS = {
     "github": "https://api.github.com/user",
     "gitcode": "https://api.gitcode.com/api/v5/user",
 }
+
+
+def _create_personal_context(home: Path) -> PersonalContext:
+    """Construct Core with model_factory only when the installed Core supports it."""
+
+    try:
+        supports_model_factory = "model_factory" in inspect.signature(
+            PersonalContext
+        ).parameters
+    except (TypeError, ValueError):
+        supports_model_factory = False
+    if supports_model_factory:
+        return PersonalContext(home=home, model_factory=llm.Model)
+    return PersonalContext(home=home)
 
 
 def _directory_capacity_defaults() -> tuple[int, int]:
@@ -755,7 +770,7 @@ class PersonalContextHostAPI:
     def __init__(self, *, home: str | Path) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
-        self._personal_context = PersonalContext(home=self._home, model_factory=llm.Model)
+        self._personal_context = _create_personal_context(self._home)
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
@@ -2077,7 +2092,7 @@ class PersonalContextHostAPI:
         )
         if previous is None:
             previous_instance = self._personal_context
-            self._personal_context = PersonalContext(home=self._home, model_factory=llm.Model)
+            self._personal_context = _create_personal_context(self._home)
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()

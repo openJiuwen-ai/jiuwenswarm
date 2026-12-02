@@ -19,6 +19,7 @@ import {
   isEnhancedResultReady,
   messageWithoutEta,
   mergeReaSetupScan,
+  normalizeCapabilityMemberVisualState,
   persistActiveJob,
   pollReaSetupJob,
   readCachedReaSetupScan,
@@ -26,10 +27,26 @@ import {
   resolveActiveComponentVisualState,
   resolveEnhancedVisualState,
   selectDisplayedRemainingSeconds,
+  shouldShowReaCapabilityGuide,
   stabilizeRemainingSeconds,
   summarizeReaSetupVisualStates,
   writeCachedReaSetupScan,
 } from '../jiuwenswarm/channels/web/frontend/node_modules/.cache/rea-setup-progress/reaSetupProgress.mjs';
+
+test('capability members normalize aggregate partial state to available', () => {
+  assert.equal(normalizeCapabilityMemberVisualState('partial'), 'available');
+  for (const state of [
+    'available',
+    'installing',
+    'verifying',
+    'needsAction',
+    'unsupported',
+    'notInstalled',
+    'failed',
+  ]) {
+    assert.equal(normalizeCapabilityMemberVisualState(state), state);
+  }
+});
 
 function createStorage() {
   const values = new Map();
@@ -186,6 +203,92 @@ test('manual components remain editable after they become available', () => {
   assert.equal(
     canConfigureReaCapability({ state: 'available', memberCount: 2, hasAssistedSetup: true }),
     false,
+  );
+});
+
+test('configuration actions take precedence over secondary guide actions', () => {
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: true,
+      guideActionCount: 1,
+      id: 'ida',
+      state: 'needsAction',
+      memberCount: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 1,
+      id: 'dynamic',
+      state: 'partial',
+      memberCount: 3,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      id: 'gdb',
+      state: 'unsupported',
+      memberCount: 1,
+    }),
+    true,
+  );
+});
+
+test('only Hopper exposes a guide for a single manual capability', () => {
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      id: 'hopper',
+      state: 'needsAction',
+      memberCount: 1,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      id: 'ida',
+      state: 'needsAction',
+      memberCount: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      id: 'jeb',
+      state: 'needsAction',
+      memberCount: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      id: 'dynamic',
+      state: 'needsAction',
+      memberCount: 7,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowReaCapabilityGuide({
+      configureVisible: false,
+      guideActionCount: 0,
+      id: 'script_formats',
+      state: 'partial',
+      memberCount: 4,
+    }),
+    true,
   );
 });
 

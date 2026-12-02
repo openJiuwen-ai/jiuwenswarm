@@ -38,6 +38,12 @@ export type VisualState =
   | 'partial'
   | 'failed';
 
+export function normalizeCapabilityMemberVisualState(
+  state: VisualState,
+): VisualState {
+  return state === 'partial' ? 'available' : state;
+}
+
 export interface ReaSetupVisualStats {
   total: number;
   available: number;
@@ -132,6 +138,25 @@ export function canConfigureReaCapability(options: {
     && options.state !== 'unsupported'
     && options.state !== 'installing'
     && options.state !== 'verifying';
+}
+
+export function shouldShowReaCapabilityGuide(options: {
+  configureVisible: boolean;
+  guideActionCount: number;
+  id: string;
+  state: VisualState;
+  memberCount: number;
+}): boolean {
+  if (options.configureVisible) return false;
+  if (options.id === 'hopper') return true;
+  return options.guideActionCount > 0
+    || options.state === 'partial'
+    || (
+      options.memberCount > 1
+      && options.state === 'needsAction'
+    )
+    || options.state === 'unsupported'
+    || options.state === 'failed';
 }
 
 type JobStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;

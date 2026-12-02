@@ -35,7 +35,8 @@ def _memory_root() -> Path:
 
 
 def _memory_identity(options: dict[str, Any]) -> tuple[str, str]:
-    return str(options.get("identity_org") or "local"), str(options.get("identity_user") or "developer")
+    user = str(options.get("user_id") or "__default__")
+    return str(options.get("identity_org") or "local"), "developer" if user == "__default__" else user
 
 
 def _collective_owner(org: str, user: str) -> tuple[str, str, str]:
@@ -601,12 +602,12 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
     base_url = options["base_url"]
     agent = str(options.get("agent_id") or "main_agent")
-    user = str(options.get("user_id") or "__default__")
+    session = str(options.get("session_id") or "")
     async with httpx.AsyncClient(trust_env=False) as client:
         response = await client.post(
             f"{base_url}/portal/api/launch",
             headers={"Origin": base_url, "Authorization": f"Bearer {options['api_key']}"},
-            json={"write_target": {"space": "", "agent": agent, "session": user}},
+            json={"write_target": {"space": "", "agent": agent, "session": session}},
         )
         response.raise_for_status()
         url = response.json()["portal_url"]

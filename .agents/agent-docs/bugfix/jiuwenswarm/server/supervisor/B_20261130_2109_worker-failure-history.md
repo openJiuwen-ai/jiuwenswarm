@@ -5,11 +5,15 @@ type: B
 author: 刘瑜
 author_email: liuyu524@huawei.com
 modules:
+  - jiuwenswarm/agents/harness/common
   - jiuwenswarm/server/supervisor
   - jiuwenswarm/server/front
   - jiuwenswarm/server/runtime/session
   - jiuwenswarm/channels/web/frontend
 files:
+  - jiuwenswarm/agents/harness/common/session_ops_service.py
+  - docs/zh/runtime-worker-lifecycle.md
+  - docs/en/runtime-worker-lifecycle.md
   - jiuwenswarm/server/supervisor/runtime_supervisor.py
   - jiuwenswarm/server/front/router.py
   - jiuwenswarm/server/runtime/session/session_history.py

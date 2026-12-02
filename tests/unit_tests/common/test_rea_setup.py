@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import plistlib
+import queue
 import subprocess
 import sys
 import tarfile
@@ -61,17 +63,39 @@ async def test_functional_probes_cover_multiple_provider_diagnostics() -> None:
         {"name": "inspect_apktool_client"},
         {"name": "inspect_with_objdump"},
         {"name": "execute_rizin_command"},
+        {"name": "list_browser_targets"},
+        {"name": "list_electron_targets"},
+        {"name": "list_javascript_runtime_targets"},
+        {"name": "inspect_pcap_capture"},
+        {"name": "inspect_pcap_client"},
+        {"name": "inspect_wasm_artifact"},
+        {"name": "capture_process_scenario"},
     ]
     calls = []
+    wasm_payloads: list[bytes] = []
+    pcap_payloads: list[bytes] = []
 
     async def call_tool(name: str, arguments: dict[str, object]):
         calls.append((name, arguments))
+        if name == "inspect_wasm_artifact":
+            wasm_payloads.append(Path(str(arguments["path"])).read_bytes())
+        if name == "inspect_pcap_capture":
+            pcap_payloads.append(Path(str(arguments["path"])).read_bytes())
         if name == "list_frida_devices":
             raise RuntimeError("bindings missing")
         if name == "inspect_apktool_client":
             return {
                 "isError": True,
                 "content": [{"text": "apktool executable missing"}],
+            }
+        if name in {
+            "list_browser_targets",
+            "list_electron_targets",
+            "list_javascript_runtime_targets",
+        }:
+            return {
+                "isError": True,
+                "content": [{"text": "endpoint unreachable"}],
             }
         if name == "list_cutter_sessions":
             return {
@@ -81,6 +105,19 @@ async def test_functional_probes_cover_multiple_provider_diagnostics() -> None:
                         "sessions": [],
                         "discovery_status": "no_live_bridge_found",
                     },
+                },
+            }
+        if name == "inspect_with_objdump":
+            return {
+                "isError": False,
+                "structuredContent": {
+                    "result": {
+                        "raw_result": {
+                            "exit_code": 0,
+                            "stdout": "supported architectures",
+                            "stderr": "",
+                        }
+                    }
                 },
             }
         return {"isError": False}
@@ -94,6 +131,13 @@ async def test_functional_probes_cover_multiple_provider_diagnostics() -> None:
         "inspect_apktool_client",
         "inspect_with_objdump",
         "execute_rizin_command",
+        "list_browser_targets",
+        "list_electron_targets",
+        "list_javascript_runtime_targets",
+        "inspect_pcap_capture",
+        "inspect_pcap_client",
+        "inspect_wasm_artifact",
+        "capture_process_scenario",
     }
     assert probes["list_frida_devices"]["ok"] is False
     assert probes["list_cutter_sessions"]["ok"] is False
@@ -101,8 +145,269 @@ async def test_functional_probes_cover_multiple_provider_diagnostics() -> None:
     assert probes["inspect_apktool_client"]["error"] == "apktool executable missing"
     assert probes["inspect_adb_client"]["ok"] is True
     assert probes["inspect_with_objdump"]["ok"] is True
+    assert probes["list_browser_targets"]["ok"] is False
+    assert probes["list_electron_targets"]["ok"] is False
+    assert probes["list_javascript_runtime_targets"]["ok"] is False
+    assert probes["inspect_pcap_capture"]["ok"] is True
+    assert probes["inspect_pcap_client"]["ok"] is True
+    assert probes["inspect_wasm_artifact"]["ok"] is True
     rizin_args = next(arguments for name, arguments in calls if name == "execute_rizin_command")
     assert rizin_args == {"path": str(Path(sys.executable)), "command": "iI"}
+    process_args = next(
+        arguments for name, arguments in calls if name == "capture_process_scenario"
+    )
+    objdump_args = next(
+        arguments for name, arguments in calls if name == "inspect_with_objdump"
+    )
+    pcap_args = next(
+        arguments for name, arguments in calls if name == "inspect_pcap_capture"
+    )
+    assert objdump_args == {
+        "operation": "section_headers",
+        "path": sys.executable,
+    }
+    assert pcap_payloads == [bytes.fromhex(
+        "d4c3b2a1020004000000000000000000ffff000001000000"
+    )]
+    assert process_args["executable"] == sys.executable
+    assert process_args["arguments"] == ["-c", "raise SystemExit(0)"]
+    assert process_args["terminal"] == {"columns": 20, "rows": 5, "scrollback": 0}
+    assert wasm_payloads == [b"\0asm\x01\0\0\0"]
+
+
+def test_target_dependent_probe_failure_is_available_on_member() -> None:
+    from jiuwenswarm.common.rea_capability import (
+        _component_member_state,
+        _component_state,
+        _tool_member_state,
+    )
+
+    component = {"id": "chrome", "available": True}
+    tool_states = {
+        "list_browser_targets": {
+            "available": False,
+            "actual_reason": "target_required",
+            "functional_verified": True,
+        }
+    }
+    component_state = _component_state(
+        component,
+        ["list_browser_targets"],
+        tool_states,
+        {},
+    )
+    member_component_state = _component_member_state(
+        component,
+        ["list_browser_targets"],
+        tool_states,
+        {},
+    )
+    member_state = _tool_member_state(
+        ["capture_browser_scenario", "list_browser_targets"],
+        {
+            "capture_browser_scenario": {
+                "available": True,
+                "actual_reason": "available",
+            },
+            "list_browser_targets": {
+                "available": False,
+                "actual_reason": "target_required",
+            },
+        },
+    )
+
+    assert component_state == "partial"
+    assert member_component_state == "available"
+    assert member_state == "available"
+
+
+def test_tool_group_member_never_exposes_partial_state() -> None:
+    from jiuwenswarm.common.rea_capability import _tool_member_state
+
+    tool_states = {
+        "capture_browser_scenario": {
+            "available": True,
+            "actual_reason": "available",
+        },
+        "list_electron_targets": {
+            "available": False,
+            "actual_reason": "target_required",
+        },
+    }
+
+    assert _tool_member_state(
+        ["capture_browser_scenario", "list_electron_targets"],
+        tool_states,
+    ) == "available"
+
+    tool_states["capture_browser_scenario"] = {
+        "available": False,
+        "actual_reason": "target_required",
+    }
+    assert _tool_member_state(
+        ["capture_browser_scenario", "list_electron_targets"],
+        tool_states,
+    ) == "available"
+
+
+def test_objdump_probe_rejects_non_gnu_or_empty_output() -> None:
+    from jiuwenswarm.common.rea_mcp_probe import normalize_functional_probe_result
+
+    failed = normalize_functional_probe_result(
+        "inspect_with_objdump",
+        {
+            "isError": False,
+            "structuredContent": {
+                "result": {
+                    "raw_result": {
+                        "exit_code": 1,
+                        "stdout": "",
+                        "stderr": "unknown argument '-i'",
+                    }
+                }
+            },
+        },
+    )
+    empty = normalize_functional_probe_result(
+        "inspect_with_objdump",
+        {
+            "isError": False,
+            "structuredContent": {
+                "result": {
+                    "raw_result": {
+                        "exit_code": 0,
+                        "stdout": "",
+                        "stderr": "",
+                    }
+                }
+            },
+        },
+    )
+
+    assert failed["ok"] is False
+    assert "unknown argument" in failed["error"]
+    assert empty["ok"] is False
+    assert "without producing output" in empty["error"]
+
+
+@pytest.mark.anyio
+async def test_gdb_probe_starts_and_closes_an_owned_session(monkeypatch) -> None:
+    from jiuwenswarm.common import rea_mcp_probe
+
+    monkeypatch.setattr(rea_mcp_probe.sys, "platform", "linux")
+    calls = []
+
+    async def call_tool(name: str, arguments: dict[str, object]):
+        calls.append((name, arguments))
+        if name == "start_gdb_session":
+            return {
+                "isError": False,
+                "structuredContent": {
+                    "result": {
+                        "session_id": "00000000-0000-4000-8000-000000000001",
+                        "mi_version": "mi3",
+                    }
+                },
+            }
+        return {
+            "isError": False,
+            "structuredContent": {"result": {"target_state": "none_observed"}},
+        }
+
+    probes = await rea_mcp_probe.run_functional_tool_probes(
+        call_tool,
+        [{"name": name} for name in rea_mcp_probe.GDB_TOOL_NAMES],
+    )
+
+    assert calls == [
+        ("start_gdb_session", {}),
+        (
+            "close_gdb_session",
+            {"session_id": "00000000-0000-4000-8000-000000000001"},
+        ),
+    ]
+    assert all(probes[name]["ok"] is True for name in rea_mcp_probe.GDB_TOOL_NAMES)
+
+
+def test_hopper_probe_requires_open_analysis_and_cleanup() -> None:
+    from jiuwenswarm.common.rea_mcp_probe import (
+        HOPPER_PROBE_PLATFORMS,
+        combine_hopper_probe_results,
+        probe_rea_mcp_inventory,
+    )
+
+    failed = {"ok": False, "error": "license expired"}
+    succeeded = {"ok": True, "error": None}
+
+    assert combine_hopper_probe_results(failed, None, succeeded)["ok"] is False
+    assert combine_hopper_probe_results(succeeded, failed, succeeded)["ok"] is False
+    assert combine_hopper_probe_results(succeeded, succeeded, failed)["ok"] is False
+    assert combine_hopper_probe_results(
+        succeeded,
+        succeeded,
+        succeeded,
+        application_running=True,
+    ) == {
+        "ok": True,
+        "reason": "available",
+        "error": None,
+        "application_running": True,
+    }
+    assert HOPPER_PROBE_PLATFORMS == {"darwin", "linux"}
+    assert inspect.signature(probe_rea_mcp_inventory).parameters["timeout"].default == 360.0
+
+
+def test_hopper_process_detection_distinguishes_running_application(monkeypatch) -> None:
+    from jiuwenswarm.common import rea_mcp_probe
+
+    monkeypatch.setattr(rea_mcp_probe.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_mcp_probe.shutil, "which", lambda _name: "/usr/bin/ps")
+
+    def fake_run(argv, **_kwargs):
+        assert argv[0] == "/usr/bin/ps"
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            "/Applications/Hopper Disassembler.app/Contents/MacOS/hopper\n",
+            "",
+        )
+
+    monkeypatch.setattr(
+        rea_mcp_probe.subprocess,
+        "run",
+        fake_run,
+    )
+    assert rea_mcp_probe._hopper_application_running() is True
+
+    monkeypatch.setattr(
+        rea_mcp_probe.subprocess,
+        "run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, "Finder\nTerminal\n", ""),
+    )
+    assert rea_mcp_probe._hopper_application_running() is False
+
+
+def test_mcp_probe_receive_normalizes_queue_timeout() -> None:
+    from jiuwenswarm.common.rea_mcp_probe import _receive
+
+    with pytest.raises(TimeoutError, match="response 7"):
+        _receive(queue.Queue(), time.monotonic() + 0.01, 7)
+
+
+def test_frozen_process_probe_uses_a_platform_noop(monkeypatch) -> None:
+    from jiuwenswarm.common import rea_mcp_probe
+
+    monkeypatch.setattr(rea_mcp_probe.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(rea_mcp_probe.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_mcp_probe.Path, "is_file", lambda _path: True)
+    assert rea_mcp_probe._process_probe_command() == ("/usr/bin/true", [])
+
+    monkeypatch.setattr(rea_mcp_probe.sys, "platform", "win32")
+    monkeypatch.setenv("COMSPEC", "C:\\Windows\\System32\\cmd.exe")
+    assert rea_mcp_probe._process_probe_command() == (
+        "C:\\Windows\\System32\\cmd.exe",
+        ["/d", "/c", "exit 0"],
+    )
 
 
 def test_temporary_mcp_probe_uses_registered_record_environment(monkeypatch) -> None:
@@ -220,6 +525,257 @@ def test_functional_probe_failure_overrides_available_provider_candidate() -> No
     cutter = next(member for member in dynamic["members"] if member["id"] == "cutter")
 
     assert cutter["state"] == "missing"
+
+
+def test_hopper_real_analysis_failure_keeps_installed_card_available() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {"id": "hopper", "available": True, "install_mode": "rea_setup"},
+        ],
+    }
+    binary_session = {
+        "tool_availability": {
+            "groups": [
+                {
+                    "surface": "hopper-provider",
+                    "names": ["open_binary", "binary_overview", "close_binary"],
+                    "available": True,
+                    "reason": "available",
+                }
+            ]
+        },
+        "analysis_provider_candidates": [
+            {
+                "provider": {"id": "hopper"},
+                "availability": {"status": "available", "code": None},
+            }
+        ],
+        "functional_probes": {
+            "hopper": {
+                "ok": False,
+                "reason": "functional_probe_failed",
+                "error": "binary_overview: Hopper license expired",
+            }
+        },
+    }
+
+    cards, _diagnostics = build_capability_cards(
+        scan,
+        binary_session,
+        [
+            {"name": "open_binary"},
+            {"name": "binary_overview"},
+            {"name": "close_binary"},
+        ],
+    )
+    hopper = next(card for card in cards if card["id"] == "hopper")
+
+    assert hopper["state"] == "available"
+    assert hopper["members"][0]["state"] == "available"
+    assert hopper["members"][0]["reason"] == ""
+
+
+def test_hopper_installed_without_probe_is_available() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {"id": "hopper", "available": True, "install_mode": "rea_setup"},
+        ],
+    }
+    binary_session = {
+        "tool_availability": {
+            "groups": [
+                {
+                    "surface": "hopper-provider",
+                    "names": ["list_documents", "procedure_assembly"],
+                    "available": True,
+                    "reason": "available",
+                }
+            ]
+        },
+        "analysis_provider_candidates": [
+            {
+                "provider": {"id": "hopper"},
+                "availability": {"status": "available", "code": None},
+            }
+        ],
+    }
+
+    cards, _diagnostics = build_capability_cards(
+        scan,
+        binary_session,
+        [{"name": "list_documents"}, {"name": "procedure_assembly"}],
+    )
+    hopper = next(card for card in cards if card["id"] == "hopper")
+
+    assert hopper["state"] == "available"
+    assert hopper["members"][0]["state"] == "available"
+    assert hopper["members"][0]["reason"] == ""
+
+
+def test_hopper_installed_but_not_running_is_available() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {"id": "hopper", "available": True, "install_mode": "rea_setup"},
+        ],
+    }
+    binary_session = {
+        "functional_probes": {
+            "hopper": {
+                "ok": False,
+                "reason": "functional_probe_failed",
+                "error": "Cannot launch Hopper! Connection is invalid.",
+                "application_running": False,
+            }
+        },
+    }
+
+    cards, _diagnostics = build_capability_cards(scan, binary_session, [])
+    hopper = next(card for card in cards if card["id"] == "hopper")
+
+    assert hopper["state"] == "available"
+    assert hopper["members"][0]["state"] == "available"
+    assert hopper["members"][0]["reason"] == ""
+
+
+def test_hopper_status_preserves_unsupported_and_missing_install() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    binary_session = {
+        "tool_availability": {
+            "groups": [
+                {
+                    "surface": "hopper-provider",
+                    "names": ["open_binary", "binary_overview", "close_binary"],
+                    "available": True,
+                    "reason": "available",
+                }
+            ]
+        },
+        "analysis_provider_candidates": [
+            {
+                "provider": {"id": "hopper"},
+                "availability": {"status": "available", "code": None},
+            }
+        ],
+    }
+    tools = [
+        {"name": "open_binary"},
+        {"name": "binary_overview"},
+        {"name": "close_binary"},
+    ]
+    unsupported_scan = {
+        "platform_id": "windows-x64",
+        "enhanced": [
+            {
+                "id": "hopper",
+                "available": False,
+                "state": "unsupported",
+                "install_mode": "rea_setup",
+            },
+        ],
+    }
+    missing_scan = {"platform_id": "macos-arm64", "enhanced": []}
+    failed_scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {
+                "id": "hopper",
+                "available": False,
+                "state": "failed",
+                "install_mode": "rea_setup",
+            },
+        ],
+    }
+
+    unsupported_cards, _ = build_capability_cards(
+        unsupported_scan,
+        binary_session,
+        tools,
+    )
+    missing_cards, _ = build_capability_cards(
+        missing_scan,
+        binary_session,
+        tools,
+    )
+    failed_cards, _ = build_capability_cards(
+        failed_scan,
+        binary_session,
+        tools,
+    )
+
+    assert next(card for card in unsupported_cards if card["id"] == "hopper")[
+        "state"
+    ] == "unsupported"
+    assert next(card for card in missing_cards if card["id"] == "hopper")[
+        "state"
+    ] == "not_installed"
+    failed_hopper = next(card for card in failed_cards if card["id"] == "hopper")
+    assert failed_hopper["state"] == "not_installed"
+    assert failed_hopper["members"][0]["state"] == "missing"
+
+
+def test_negative_pcap_and_wabt_probes_override_tool_catalog() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {"id": "pcap", "available": True, "install_mode": "managed"},
+            {"id": "wabt", "available": True, "install_mode": "managed"},
+        ],
+    }
+    binary_session = {
+        "tool_availability": {
+            "groups": [
+                {
+                    "surface": "pcap-provider",
+                    "names": ["inspect_pcap_client"],
+                    "available": True,
+                    "reason": "available",
+                },
+                {
+                    "surface": "wabt-provider",
+                    "names": ["inspect_wasm_artifact"],
+                    "available": True,
+                    "reason": "available",
+                },
+            ]
+        },
+        "functional_probes": {
+            "inspect_pcap_client": {
+                "ok": False,
+                "reason": "functional_probe_failed",
+                "error": "tshark missing",
+            },
+            "inspect_wasm_artifact": {
+                "ok": False,
+                "reason": "functional_probe_failed",
+                "error": "wasm-validate missing",
+            },
+        },
+    }
+
+    cards, _diagnostics = build_capability_cards(
+        scan,
+        binary_session,
+        [{"name": "inspect_pcap_client"}, {"name": "inspect_wasm_artifact"}],
+    )
+    network = next(card for card in cards if card["id"] == "network_firmware")
+    script_formats = next(card for card in cards if card["id"] == "script_formats")
+    pcap = next(member for member in network["members"] if member["id"] == "pcap")
+    wabt = next(member for member in script_formats["members"] if member["id"] == "wabt")
+
+    assert pcap["state"] == "missing"
+    assert wabt["state"] == "missing"
 
 
 def test_windows_rizin_available_on_any_supported_tool() -> None:
@@ -689,6 +1245,55 @@ def test_target_required_is_available_only_when_provider_is_live() -> None:
     )["state"] == "available"
 
 
+def test_target_free_native_capabilities_make_apple_provider_available() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    native_tools = [
+        "capture_native_ui_scenario",
+        "demangle_swift",
+        "inspect_macho",
+        "inspect_plist",
+        "list_architectures",
+        "inspect_asset_catalog",
+        "inspect_signature",
+        "observe_native_ui",
+        "observe_native_calls",
+    ]
+    binary_session = {
+        "capabilities": [
+            {
+                "provider": {"id": "native-macos", "name": "macOS native"},
+                "groups": [
+                    {
+                        "operations": native_tools,
+                        "available": True,
+                    }
+                ],
+            }
+        ],
+        "tool_availability": {
+            "groups": [
+                {
+                    "surface": "native-provider",
+                    "names": native_tools,
+                    "available": False,
+                    "reason": "target_required",
+                }
+            ]
+        },
+    }
+
+    cards, _diagnostics = build_capability_cards(
+        {"platform_id": "macos-arm64", "enhanced": []},
+        binary_session,
+        [{"name": name} for name in native_tools],
+    )
+    apple = next(card for card in cards if card["id"] == "apple")
+
+    assert apple["state"] == "available"
+    assert apple["members"][0]["state"] == "available"
+
+
 def test_live_status_tool_cannot_promote_unavailable_components_to_partial() -> None:
     from jiuwenswarm.common.rea_capability import build_capability_cards
 
@@ -891,13 +1496,12 @@ def test_configured_manual_component_is_available_after_user_setup() -> None:
         },
         [],
         {},
-    ) == "needs_action"
+    ) == "missing"
 
 
 def test_all_unavailable_components_follow_fixed_status_taxonomy() -> None:
     from jiuwenswarm.common.rea_capability import _component_state
 
-    manual_modes = {"manual", "manual_license", "system"}
     checked = 0
     for component_id, component in rea_setup._manifest_components().items():
         if not rea_setup._platform_supported(component):
@@ -914,7 +1518,7 @@ def test_all_unavailable_components_follow_fixed_status_taxonomy() -> None:
             [],
             {},
         )
-        assert state == ("needs_action" if mode in manual_modes else "missing")
+        assert state == "missing"
         checked += 1
     assert checked > 0
 
@@ -1347,6 +1951,28 @@ def test_hopper_is_automatic_on_macos_and_linux(monkeypatch) -> None:
     assert linux_plan["hopper"]["auto_install"] is True
 
 
+def test_macos_hopper_prefers_writable_system_applications(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    system_applications = tmp_path / "Applications"
+    user_home = tmp_path / "home"
+    system_applications.mkdir()
+    user_home.mkdir()
+    monkeypatch.setattr(
+        rea_setup,
+        "_MACOS_SYSTEM_APPLICATIONS",
+        system_applications,
+    )
+    monkeypatch.setattr(rea_setup.Path, "home", lambda: user_home)
+    monkeypatch.setattr(rea_setup.os, "access", lambda *_args: True)
+
+    assert rea_setup._macos_hopper_install_root() == system_applications
+
+    monkeypatch.setattr(rea_setup.os, "access", lambda *_args: False)
+    assert rea_setup._macos_hopper_install_root() == user_home / "Applications"
+
+
 def test_macos_hopper_uses_native_bundle_installer(
     tmp_path: Path,
     monkeypatch,
@@ -1355,7 +1981,9 @@ def test_macos_hopper_uses_native_bundle_installer(
     monkeypatch.setattr(
         rea_setup,
         "_install_macos_hopper",
-        lambda _workspace: {"HOPPER_LAUNCHER_PATH": "/Applications/Hopper"},
+        lambda _workspace, **_kwargs: {
+            "HOPPER_LAUNCHER_PATH": "/Applications/Hopper"
+        },
     )
 
     env = rea_setup._install_rea_hopper(
@@ -1378,6 +2006,7 @@ def test_macos_hopper_installer_places_signed_bundle_without_opening_it(
     package = tmp_path / "Hopper-6.6.2-demo.dmg"
     package.write_bytes(b"dmg")
     commands: list[list[str]] = []
+    download_artifacts: list[dict[str, object]] = []
     release = {
         "OS X": {
             "version": "6.6.2",
@@ -1417,10 +2046,19 @@ def test_macos_hopper_installer_places_signed_bundle_without_opening_it(
             launcher.chmod(0o755)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
+    def fake_download(_component, _workspace, artifact, *_args, **_kwargs):
+        download_artifacts.append(dict(artifact))
+        return package
+
     monkeypatch.setattr(rea_setup.urllib.request, "urlopen", lambda *_args, **_kwargs: Response())
-    monkeypatch.setattr(rea_setup, "_download_component_artifact", lambda *_args: package)
+    monkeypatch.setattr(rea_setup, "_download_component_artifact", fake_download)
     monkeypatch.setattr(rea_setup, "_run", fake_run)
     monkeypatch.setattr(rea_setup.Path, "home", lambda: home)
+    monkeypatch.setattr(
+        rea_setup,
+        "_macos_hopper_install_root",
+        lambda: home / "Applications",
+    )
 
     env = rea_setup._install_macos_hopper(tmp_path / "workspace")
 
@@ -1428,6 +2066,9 @@ def test_macos_hopper_installer_places_signed_bundle_without_opening_it(
     assert env == {"HOPPER_LAUNCHER_PATH": str(launcher)}
     assert launcher.is_file()
     assert all(command[0] != "open" for command in commands)
+    assert download_artifacts[0]["retry_attempts"] == 3
+    assert download_artifacts[0]["primary_timeout_seconds"] == 3600
+    assert download_artifacts[0]["fallback_timeout_seconds"] == 3600
 
 
 def test_macos_hopper_verification_accepts_configured_launcher(
@@ -1476,6 +2117,7 @@ def test_open_rea_component_opens_macos_app_bundle(
     commands: list[list[str]] = []
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
     monkeypatch.setattr(rea_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_setup, "_macos_version_supported", lambda: True)
     monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
     monkeypatch.setattr(
         rea_setup,
@@ -1514,6 +2156,7 @@ def test_open_rea_component_uses_manifest_discovered_launcher(
     launcher.write_text("", encoding="utf-8")
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
     monkeypatch.setattr(rea_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(rea_setup, "_macos_version_supported", lambda: True)
     monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
     monkeypatch.setattr(
         rea_setup,
@@ -1610,7 +2253,15 @@ def test_pcap_windows_keeps_existing_msi_installer(monkeypatch) -> None:
     artifact = rea_setup._component_artifact(component)
     installer = rea_setup._component_installer(component)
 
-    assert artifact["url"].endswith("Wireshark-4.6.9-x64.msi")
+    assert artifact["url"] == (
+        "https://2.na.dl.wireshark.org/win64/all-versions/"
+        "Wireshark-4.6.9-x64.msi"
+    )
+    assert artifact["fallback_urls"] == [
+        "https://1.na.dl.wireshark.org/win64/all-versions/Wireshark-4.6.9-x64.msi",
+        "https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.9-x64.msi",
+        "https://mirrors.tuna.tsinghua.edu.cn/wireshark/win64/all-versions/Wireshark-4.6.9-x64.msi",
+    ]
     assert installer == {
         "type": "msi_admin",
         "target": "rea/tools/pcap/4.6.9",
@@ -1936,7 +2587,7 @@ def test_enhanced_install_parallelizes_independent_wave_then_java_dependents(
     by_id = {item["id"]: item for item in result["results"]}
     assert by_id["java"]["state"] == "installed"
     assert by_id["ghidra"]["state"] == "installed"
-    assert by_id["ida"]["state"] == "needs_action"
+    assert "ida" not in by_id
     completed_ids = {
         str((details.get("component_result") or {}).get("id"))
         for _stage, details in progress_events
@@ -2157,8 +2808,8 @@ def test_enhanced_plan_is_os_aware_and_lists_manual_and_unsupported(monkeypatch)
     assert windows["java"]["state"] == "planned"
     assert windows["ghidra"]["state"] == "planned"
     assert windows["kuna"]["state"] == "unsupported"
-    assert windows["ida"]["state"] == "needs_action"
-    assert windows["jeb"]["state"] == "needs_action"
+    assert windows["ida"]["state"] == "planned"
+    assert windows["jeb"]["state"] == "planned"
     assert windows["hopper"]["state"] == "unsupported"
     assert windows["firmware"]["state"] == "unsupported"
     assert windows["objdump"]["state"] == "planned"
@@ -2171,11 +2822,12 @@ def test_enhanced_plan_is_os_aware_and_lists_manual_and_unsupported(monkeypatch)
     assert macos["hopper"]["state"] == "planned"
     assert macos["hopper"]["auto_install"] is True
     assert macos["pcap"]["state"] == "planned"
-    assert macos["ida"]["state"] == "needs_action"
+    assert macos["ida"]["state"] == "planned"
     assert macos["kuna"]["state"] == "planned"
     assert macos["firmware"]["state"] == "unsupported"
-    assert macos["objdump"]["state"] == "needs_action"
+    assert macos["objdump"]["state"] == "planned"
     assert macos["frida"]["state"] == "planned"
+    assert macos["gdb"]["state"] == "unsupported"
 
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-arm64")
     linux_arm = {item["id"]: item for item in rea_setup.enhanced_component_plan()}
@@ -2186,8 +2838,9 @@ def test_enhanced_plan_is_os_aware_and_lists_manual_and_unsupported(monkeypatch)
     assert linux_arm["jadx"]["state"] == "unsupported"
     assert linux_arm["adb"]["state"] == "unsupported"
     assert linux_arm["apktool"]["state"] == "unsupported"
-    assert linux_arm["objdump"]["state"] == "needs_action"
+    assert linux_arm["objdump"]["state"] == "planned"
     assert linux_arm["frida"]["state"] == "planned"
+    assert linux_arm["gdb"]["state"] == "planned"
 
 
 def test_versions_are_pinned_and_enhanced_manifest_covers_product_cards() -> None:
@@ -2569,13 +3222,69 @@ def test_install_rea_macos_frida_prebuild_uses_verified_archive(
     assert (frida / "build" / "frida_binding.node").read_bytes() == b"native binding"
 
 
-def test_manual_and_system_components_never_enter_auto_install_plan(monkeypatch) -> None:
+def test_manual_components_remain_installable_controls_without_member_state(
+    monkeypatch,
+) -> None:
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-x64")
     plan = {item["id"]: item for item in rea_setup.enhanced_component_plan()}
 
-    for component_id in ("ida", "jeb", "gdb", "objdump", "sigrok", "firmware"):
-        assert plan[component_id]["state"] == "needs_action"
+    for component_id in ("ida", "jeb"):
+        assert plan[component_id]["state"] == "planned"
         assert plan[component_id]["auto_install"] is False
+    for component_id in ("gdb", "objdump", "sigrok"):
+        assert plan[component_id]["state"] == "planned"
+        assert plan[component_id]["auto_install"] is False
+
+
+def test_uninstalled_system_component_is_not_configured_state() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {
+                "id": "objdump",
+                "available": False,
+                "install_mode": "system",
+                "inventory": {"state": "missing"},
+            }
+        ],
+    }
+    cards, _diagnostics = build_capability_cards(scan, {}, [])
+    script_formats = next(card for card in cards if card["id"] == "script_formats")
+    objdump = next(member for member in script_formats["members"] if member["id"] == "objdump")
+
+    assert objdump["state"] == "missing"
+
+
+def test_only_hardcoded_cards_need_action_and_members_never_do() -> None:
+    from jiuwenswarm.common.rea_capability import build_capability_cards
+
+    components = rea_setup.load_component_manifest().get("components") or []
+    scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {
+                "id": str(component.get("id") or ""),
+                "available": False,
+                "install_mode": str(component.get("install_mode") or ""),
+                "inventory": {"state": "missing"},
+            }
+            for component in components
+            if isinstance(component, dict) and component.get("id")
+        ],
+    }
+
+    cards, _diagnostics = build_capability_cards(scan, {}, [])
+    by_id = {str(card["id"]): card for card in cards}
+
+    assert by_id["ida"]["state"] == "needs_action"
+    assert by_id["jeb"]["state"] == "needs_action"
+    for card_id, card in by_id.items():
+        if card_id not in {"ida", "jeb"}:
+            assert card["state"] != "needs_action", card_id
+        for member in card["members"]:
+            assert member["state"] != "needs_action", (card_id, member["id"])
 
 
 def test_upgrade_backup_preserves_existing_provider_env(tmp_path: Path, monkeypatch) -> None:
@@ -2937,7 +3646,13 @@ def test_managed_install_reports_download_detail(
     monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
     monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
 
-    def fake_download(_component, _workspace, _artifact, progress_callback):
+    def fake_download(
+        _component,
+        _workspace,
+        _artifact,
+        progress_callback,
+        **_kwargs,
+    ):
         progress_callback(
             0.5,
             {
@@ -2998,6 +3713,8 @@ def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
     sources = [
         "https://github.com/example/project/release.zip",
         "https://1.na.dl.wireshark.org/osx/Wireshark.dmg",
+        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
+        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
         "https://ghfast.top/https://github.com/example/project/release.zip",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
@@ -3006,6 +3723,8 @@ def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
 
     assert rea_setup._preferred_download_sources(sources) == [
+        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
+        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
         "https://ghfast.top/https://github.com/example/project/release.zip",
@@ -3016,6 +3735,8 @@ def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
 
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
     assert rea_setup._preferred_download_sources(sources) == [
+        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
+        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
         "https://ghfast.top/https://github.com/example/project/release.zip",
@@ -3082,6 +3803,51 @@ def test_download_supports_http11_user_agent_without_range_resume(
     assert "--http1.1" in seen[0]
     assert "--continue-at" not in seen[0]
     assert seen[0][seen[0].index("--user-agent") + 1] == "Workswarm-Hopper-Test"
+
+
+def test_download_cancellation_kills_active_curl(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    class _BlockingProcess:
+        killed = False
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            del timeout
+            return self.returncode
+
+    payload = b"hopper-dmg"
+    process = _BlockingProcess()
+    checks = iter([False, False, True])
+
+    artifact = {
+        "url": "https://example.invalid/hopper.dmg",
+        "sha1": hashlib.sha1(payload).hexdigest(),
+        "size_bytes": len(payload),
+        "destination": "cache/hopper.dmg",
+        "max_bytes": 1024,
+        "resume": False,
+    }
+    monkeypatch.setattr(rea_setup.shutil, "which", lambda _name: "/usr/bin/curl")
+    monkeypatch.setattr(rea_setup.subprocess, "Popen", lambda *_args, **_kwargs: process)
+
+    with pytest.raises(rea_setup.InstallCancelled):
+        rea_setup._download_component_artifact(
+            {"artifact": artifact},
+            tmp_path,
+            artifact,
+            cancel_check=lambda: next(checks, True),
+        )
+
+    assert process.killed is True
 
 
 def test_managed_executable_selection_prefers_declared_primary_name(

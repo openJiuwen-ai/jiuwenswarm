@@ -6881,6 +6881,7 @@
     "openingApp": "正在打开…",
     "hopperSelectDemo": "打开 Hopper，选择 Demo 或完成商业许可证激活",
     "hopperCheckAgain": "完成后返回此页，点击“检测”",
+    "hopperProbeError": "Hopper 检测失败：{{error}}",
     "hopperDemoComplete": "Demo 或商业许可证已完成",
     "hopperReady": "Hopper 已就绪，可以开始分析",
     "tools": "工具数量",

@@ -8,6 +8,7 @@ import {
   NEW_CONVERSATION_ID,
   createComposerSkillRange,
   materializeComposerSkills,
+  normalizeComposerSkillOrder,
   readComposerSkillPositions,
   readComposerText,
   resetNewConversationRuntime,
@@ -27,6 +28,17 @@ test('submitted Skill markers are stable at the start of the query', () => {
   assert.equal(
     materializeComposerSkills('{{skill:second}}{{skill:first}}做分析', ['first', 'second']),
     '{{skill:first}}{{skill:second}}做分析',
+  );
+});
+
+test('send-boundary normalization moves arbitrary Skill markers to the front', () => {
+  assert.equal(
+    normalizeComposerSkillOrder('分析这个二进制 {{skill:reverse-engineer-anything}}'),
+    '{{skill:reverse-engineer-anything}}分析这个二进制 ',
+  );
+  assert.equal(
+    normalizeComposerSkillOrder('{{skill:second}}做分析{{skill:first}}{{skill:second}}'),
+    '{{skill:second}}{{skill:first}}做分析',
   );
 });
 

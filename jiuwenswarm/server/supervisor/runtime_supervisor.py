@@ -630,6 +630,13 @@ class RuntimeSupervisor:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         """Forward one execution request and wait until the Worker finishes it."""
+        supervise_task = self._loop_task
+        history_revision = await self._capture_failure_history_revision(request)
+        if supervise_task is not None and supervise_task.done():
+            await self._emit_error(
+                ws, request, send_lock, "runtime worker stopped", history_revision=history_revision,
+            )
+            return
         worker_id = self._affinity.worker_for(request.session_id)
         # connect() publishes the transport before hello validates its identity
         # and registers the Worker. Requests must wait for that whole barrier.
@@ -648,6 +655,7 @@ class RuntimeSupervisor:
             await self._emit_error(
                 ws, request, send_lock, self._fatal_reason or "runtime worker is not connected",
                 code="WORKER_UNSTABLE" if self._crash_retry_at > time.monotonic() else "WORKER_CLOSED",
+                history_revision=history_revision,
             )
             return
         loop = asyncio.get_running_loop()
@@ -688,7 +696,7 @@ class RuntimeSupervisor:
             result = await future
         except Exception as exc:  # noqa: BLE001
             await self._emit_error(
-                ws, request, send_lock, f"runtime worker closed: {exc}"
+                ws, request, send_lock, f"runtime worker closed: {exc}", history_revision=history_revision,
             )
             return
         finally:
@@ -714,6 +722,7 @@ class RuntimeSupervisor:
                 error,
                 code=str(result.get("code") or "WORKER_CLOSED"),
                 persist_worker_error=result.get("kind") != KIND_REQUEST_DONE,
+                history_revision=history_revision,
             )
 
     def request_stop(self) -> None:
@@ -2122,8 +2131,29 @@ class RuntimeSupervisor:
             # Cancelling a query must not cancel its durable failure record.
             await asyncio.gather(*(asyncio.shield(task) for task in tasks))
 
+    async def _capture_failure_history_revision(self, request: AgentRequest) -> int | None:
+        """Capture lineage before dispatch, away from the error delivery path."""
+        if not self._should_persist_worker_error(request, "WORKER_CLOSED"):
+            return None
+
+        def read_revision():
+            from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+            from jiuwenswarm.server.runtime.session.session_history import get_history_revision
+
+            with bind_control_tenant(request):
+                return get_history_revision(request.session_id)
+
+        try:
+            async with asyncio.timeout(5.0):
+                return await asyncio.to_thread(read_revision)
+        except Exception:  # noqa: BLE001 - unavailable storage must not reject execution
+            logger.warning("[Supervisor] Failure history revision unavailable; request_id=%s",
+                           request.request_id, exc_info=True)
+            return None
+
     async def _persist_failure_history(
         self, request: AgentRequest, error: str, code: str, timestamp: float, key: tuple[str, str],
+        history_revision: int,
     ) -> None:
         def persist_failure():
             from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
@@ -2133,6 +2163,7 @@ class RuntimeSupervisor:
                 persist_worker_failure(
                     session_id=request.session_id, request_id=request.request_id,
                     channel_id=request.channel_id, error=error, code=code, timestamp=timestamp,
+                    history_revision=history_revision,
                 )
 
         try:
@@ -2157,15 +2188,18 @@ class RuntimeSupervisor:
         *,
         code: str = "WORKER_CLOSED",
         persist_worker_error: bool = True,
+        history_revision: int | None = 0,
     ) -> None:
         failure_task = None
         failure_identity = {}
-        if persist_worker_error and self._should_persist_worker_error(request, code):
+        if persist_worker_error and history_revision is not None and self._should_persist_worker_error(request, code):
             from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
 
             timestamp = time.time()
             key = (extract_tenant_key(request), request.session_id)
-            failure_task = asyncio.create_task(self._persist_failure_history(request, error, code, timestamp, key))
+            failure_task = asyncio.create_task(self._persist_failure_history(
+                request, error, code, timestamp, key, history_revision,
+            ))
             self._failure_history.setdefault(key, set()).add(failure_task)
             failure_identity = {
                 "message_id": f"{str(request.request_id).strip()}:worker-error", "timestamp": timestamp,
