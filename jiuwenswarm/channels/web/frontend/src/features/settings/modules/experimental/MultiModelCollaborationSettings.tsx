@@ -6,13 +6,13 @@ import type { SettingsCustomItemProps } from '../../registry/types';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { useSettingsSource } from '../../services/SettingsSourceProvider';
 import { useUnsavedChanges } from '../../services/useUnsavedChanges';
-import { parseCollaborationVerifierInterval } from './multiModelCollaborationSettingsState';
+import { DEFAULT_MOA_VERIFIER_INTERVAL, parseCollaborationVerifierInterval } from './multiModelCollaborationSettingsState';
 
 export function CollaborationVerifierInterval({ disabled, onEditingChange }: SettingsCustomItemProps) {
   const { t } = useTranslation();
   const { isConnected } = useSettingsServices();
   const source = useSettingsSource();
-  const value = String(source.values.moa_verifier_interval ?? '3');
+  const value = String(source.values.moa_verifier_interval ?? DEFAULT_MOA_VERIFIER_INTERVAL);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState('');

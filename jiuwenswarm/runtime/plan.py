@@ -95,6 +95,8 @@ class PlanModeController:
     async def open_state_session(
         agent: Any,
         session_id: str | None,
+        *,
+        request: AgentRequest | None = None,
     ) -> tuple[Any, Any, bool]:
         """Open the agent state session used for plan-mode coordination."""
         from openjiuwen.core.single_agent import create_agent_session
@@ -103,6 +105,19 @@ class PlanModeController:
             resolve_live_agent_session,
         )
         from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+
+        prepare = getattr(agent, "prepare_live_session_instance", None)
+        if request is not None and inspect.iscoroutinefunction(prepare):
+            # This is real request admission, not a disposable plan-state probe.
+            # Preserve binding, authorization and isolation failures for the caller.
+            prepared = await prepare(request)
+            if prepared is not NotImplemented:
+                if prepared is None:
+                    raise RuntimeError("request_bound_plan_instance_unavailable")
+                session = resolve_live_agent_session(prepared, session_id or "default")
+                if session is None:
+                    raise RuntimeError("request_bound_plan_session_unavailable")
+                return prepared, session, True
 
         live_deep_agent = agent.get_live_session_instance(session_id)
         if live_deep_agent is not None:
@@ -215,6 +230,7 @@ class PlanModeController:
             deep_agent, session, live = await self.open_state_session(
                 agent,
                 request.session_id,
+                request=request,
             )
             state = deep_agent.load_state(session)
             previous_state = state.plan_mode.mode

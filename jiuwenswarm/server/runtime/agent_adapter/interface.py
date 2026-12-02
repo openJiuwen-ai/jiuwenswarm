@@ -6766,6 +6766,40 @@ class JiuWenSwarm:
             return None
         return getter(session_id)
 
+    async def prepare_live_session_instance(self, request: AgentRequest) -> Any:
+        """Prepare the request-bound plan session only for a native MoA turn."""
+        requires = getattr(self._adapter, "requires_moa_plan_session", None)
+        if not callable(requires):
+            return NotImplemented
+        needs_preparation = requires(request)
+        if inspect.isawaitable(needs_preparation):
+            needs_preparation = await needs_preparation
+        if not needs_preparation:
+            return NotImplemented
+
+        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        prepare = getattr(adapter, "prepare_live_session_instance", None)
+        if not callable(prepare):
+            return NotImplemented
+        binding = None
+        resolver = getattr(adapter, "resolve_runtime_binding", None)
+        if request.req_method is ReqMethod.CHAT_SEND and callable(resolver):
+            params = request.params if isinstance(request.params, dict) else {}
+            binding = resolver(request.session_id or "default", params)
+            if isinstance(binding, dict) and binding.get("kind") == "external_harness":
+                return NotImplemented
+            request.trusted_runtime_binding = binding
+        try:
+            return await prepare(
+                request,
+                runtime_binding=binding,
+                mcp_needed=compute_chat_send_mcp_needed(request.params),
+            )
+        except Exception as exc:
+            from jiuwenswarm.runtime.events import MoARequestPreparationError
+
+            raise MoARequestPreparationError(str(exc), code=getattr(exc, "code", None)) from exc
+
     async def ensure_live_session_instance(self, session_id: str | None):
         """Start the session-scoped adapter if needed and return its DeepAgent.
 

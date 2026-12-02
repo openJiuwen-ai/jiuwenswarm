@@ -34,8 +34,6 @@ import {
   useWorkspaceStore,
   usePersonalContextStore,
 } from '../../stores';
-import { isConversationModelGroupBlocked } from '../../multi-session/state/conversationModelSelection';
-import { useMultiModelCollaborationEnabled } from '../../features/multiModelCollaboration/featureConfig';
 import { seedAgentCatalog, useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import { getSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import { ExpertTeamBatchPicker } from './ExpertTeamBatchPicker';
@@ -1014,17 +1012,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setSkillPanelOpen(false);
   }, [designLandingSubmitting]);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
-  const collaborationEnabled = useMultiModelCollaborationEnabled();
-  const selectedModelSelection = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection);
-  const selectionMetadata = useSessionStore((s) => s.currentSession?.session_id === activeSessionId
-    ? s.currentSession
-    : s.sessions.find((session) => session.session_id === activeSessionId));
-  const modelGroupSendBlocked = !isDesignLanding && !isProcessing && isConversationModelGroupBlocked({
-    mode,
-    cronId: selectionMetadata?.cron_id,
-    selectedModelSelection,
-    collaborationEnabled,
-  });
   const selectedAgentId = useSessionStore((s) => {
     const runtime = s.runtimes[activeSessionId ?? ''];
     if (runtime?.mode !== 'agent') return null;
@@ -2925,7 +2912,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 
   const handleSubmit = useCallback(async () => {
-    if (composerDisabled || isListening || isTranscribing || modelGroupSendBlocked) return;
+    if (composerDisabled || isListening || isTranscribing) return;
     if (
       enterprise &&
       isTeamMode &&
@@ -3115,7 +3102,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     isDesignLanding,
     isListening,
     isTranscribing,
-    modelGroupSendBlocked,
     isInterruptible,
     onSubmit,
     onForkSession,
@@ -3151,7 +3137,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     (!composerDisabled &&
       !isListening &&
       !isTranscribing &&
-      !modelGroupSendBlocked &&
       teamLiveReady &&
       (hasTextDraft || hasReadyMedia || selectedSkills.length > 0) &&
       !isLoadingHistory &&

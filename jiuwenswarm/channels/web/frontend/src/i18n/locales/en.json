@@ -1039,8 +1039,8 @@
       "customModels": "Custom models",
       "tabsLabel": "Model settings categories",
       "modelsTab": "Models",
-      "jevTab": "Decision models",
-      "jevTabHelp": "Optional. Enhances decision-making for browser subagents and multi-model collaboration in single-agent conversations.",
+      "jevTab": "JEV",
+      "jevTabHelp": "Single-agent chats with multi-member groups use JEV when configured and the primary model otherwise. Browser subagents can also use this connection.",
       "jevModels": "Jev models",
       "jevDeleteFailed": "Failed to clear the Jev configuration. Please try again.",
       "jevEmpty": "No Jev model configured",
@@ -1295,8 +1295,8 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "Custom",
       "jevConfig": "Jev Model Configuration",
-      "jevKeyMissing": "Jev API key is not configured. Add a Jev model under Models > Decision models first.",
-      "clearSharedJevConfirm": "Clear the current Jev model's API key and display name? Connection settings will be retained. Browser decisions will return to LLM only, and JEV decision for multi-model collaboration will be disabled.",
+      "jevKeyMissing": "Configure a JEV connection in Models → JEV first.",
+      "clearSharedJevConfirm": "Clear the current JEV API key and display name? Connection settings will be retained, and browser decisions will return to LLM only. Single-agent chats with multi-member groups will use the primary model for evaluation.",
       "jevBaseInvalid": "Enter an HTTPS API base URL without credentials, query parameters or fragments",
       "jevModelInvalid": "Enter a valid OpenRouter Jev model, such as typesafe/jev-1.13"
     },
@@ -1415,7 +1415,7 @@
       },
       "decision_mode": {
         "title": "Browser decisions",
-        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Models > Decision models."
+        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Models → JEV."
       },
       "decision_provider": {
         "title": "Jev provider",
@@ -1710,17 +1710,23 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI path"
       },
-      "multi_model_collaboration_enabled": {
-        "title": "Multi-model collaboration",
-        "description": "In a single-agent conversation, select a model group to let its default model combine suggestions from the other members."
+      "moa_execution_score_threshold": {
+        "title": "Execution quality threshold",
+        "description": "Consult reference models when execution quality is below this value. Range: 0–1; default: 0.5.",
+        "placeholder": "0.5"
       },
-      "moa_jev_enabled": {
-        "title": "JEV decision",
-        "description": "Use Jev configured under Models > Decision models to decide whether to consult reference models. When off, use the selected model group’s default model to verify execution progress."
+      "moa_proposal_score_threshold": {
+        "title": "Reference proposal quality threshold",
+        "description": "Keep proposals at or above this value and sort by quality. Range: 0–1; default: 0.7.",
+        "placeholder": "0.7"
+      },
+      "moa_persist_reference_proposals": {
+        "title": "Save reference proposals in conversation history",
+        "description": "Enabled by default. Active consultation returns tool results; periodic consultation appends internal messages. Disable for temporary injection; existing history is retained."
       },
       "moa_verifier_interval": {
         "title": "Verification interval (rounds)",
-        "description": "Verify every N agent execution rounds. One round includes a primary model decision and any tool execution, rather than a user conversation turn."
+        "description": "Run a periodic check every 10 complete tool rounds by default. Active consultation does not wait for this interval."
       },
       "moa_jev_api_base": {
         "title": "API URL",
@@ -1754,6 +1760,7 @@
       "clearKeyConfirm": "Clear the JEV key and turn off JEV decision? Subsequent verification will use the model group’s default model.",
       "errors": {
         "apiBaseInvalid": "Enter a valid HTTP or HTTPS URL without login credentials.",
+        "scoreInvalid": "Enter a finite number between 0 and 1.",
         "intervalInvalid": "Enter an integer greater than 0."
       }
     }
@@ -2641,8 +2648,7 @@
       "selectionFailed": "Model selection could not be applied. Please choose again.",
       "empty": "No models available. Add a model in Settings first.",
       "placeholder": "Select Model",
-      "selectOrdinaryModel": "Select an individual model",
-      "collaborationDisabled": "Multi-model collaboration is off. Select an individual model before sending."
+      "jevConfigurationRequired": "Configure JEV in Settings → Models → JEV, then try again."
     },
     "contextUsage": {
       "title": "Context usage",

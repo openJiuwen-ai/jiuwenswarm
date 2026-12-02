@@ -5,7 +5,6 @@
  */
 
 import { freezeTeamExecutionPresentation, settleUnavailableTeamRuntime } from '../features/teamRuntimeInterruption';
-import { isConversationModelGroupBlocked } from '../multi-session/state/conversationModelSelection';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
 import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/sessionMode/modeSwitchGate';
@@ -13,7 +12,6 @@ import {
   forgetSessionExecutionMode,
   rememberSessionExecutionMode,
 } from '../features/sessionMode/sessionExecutionMode';
-import { isMultiModelCollaborationEnabled } from '../features/multiModelCollaboration/featureConfig';
 import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
 import { isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
 import { isEnterprise } from '../edition';
@@ -2216,16 +2214,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     // A pending mode switch releases the queue itself once it settles.
     if (runtime?.isProcessing || runtime?.queuePaused || runtime?.modeSwitchPending) return;
     if (!sendMessageRef.current) return;
-    const sessionState = useSessionStore.getState();
-    const sessionMetadata = sessionState.currentSession?.session_id === sessionId
-      ? sessionState.currentSession
-      : sessionState.sessions.find((session) => session.session_id === sessionId);
-    if (isConversationModelGroupBlocked({
-      mode: currentMode,
-      cronId: sessionMetadata?.cron_id,
-      selectedModelSelection: sessionState.getRuntime(sessionId)?.selectedModelSelection,
-      collaborationEnabled: isMultiModelCollaborationEnabled(),
-    })) return;
     const nextTask = useChatStore.getState().claimQueuedTask(sessionId);
     if (nextTask) {
       sendMessageRef.current(nextTask.content, sessionId, nextTask.mediaItems ?? []);
@@ -2288,15 +2276,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           onErrorRef.current?.((error as WebError).message || t('network.sendMessageFailed'));
           return false;
         }
-      }
-      if (!useChatStore.getState().getRuntime(sessionId)?.isProcessing && isConversationModelGroupBlocked({
-        mode: sessionState.getRuntime(sessionId)?.mode,
-        cronId: sessionMetadata?.cron_id,
-        selectedModelSelection: sessionState.getRuntime(sessionId)?.selectedModelSelection,
-        collaborationEnabled: isMultiModelCollaborationEnabled(),
-      })) {
-        onErrorRef.current?.(t('chat.modelSelector.collaborationDisabled'));
-        return false;
       }
       const taskId = options?.queuedTaskId;
       if (taskId) {
@@ -2662,7 +2641,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         useChatStore.getState().setProcessing(sessionId, false);
         useChatStore.getState().setThinking(sessionId, false);
-        const errorMsg = webError.message || t('network.sendMessageFailed');
+        const errorMsg = webError.code === 'JEV_CONFIGURATION_REQUIRED'
+          ? t('chat.modelSelector.jevConfigurationRequired')
+          : webError.message || t('network.sendMessageFailed');
         useChatStore.getState().updateMessage(sessionId, userMessageId, { inputOutcome: 'failed' });
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().addMessage(sessionId, {
@@ -2691,19 +2672,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   const sendStructuredChatContent = useCallback(
     async (content: unknown, sessionId: string) => {
-      const state = useSessionStore.getState();
-      const metadata = state.currentSession?.session_id === sessionId
-        ? state.currentSession
-        : state.sessions.find((session) => session.session_id === sessionId);
-      if (!useChatStore.getState().getRuntime(sessionId)?.isProcessing && isConversationModelGroupBlocked({
-        mode: state.getRuntime(sessionId)?.mode,
-        cronId: metadata?.cron_id,
-        selectedModelSelection: state.getRuntime(sessionId)?.selectedModelSelection,
-        collaborationEnabled: isMultiModelCollaborationEnabled(),
-      })) {
-        onErrorRef.current?.(t('chat.modelSelector.collaborationDisabled'));
-        return;
-      }
       resetContextCompressionTurn(sessionId);
       userInputVersionRef.current += 1;
       stopAllTts();
@@ -2771,7 +2739,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (agentGroupSelectionPayload.agent_group_name) {
           clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
         }
-        const errorMsg = webError.message || t('network.sendMessageFailed');
+        const errorMsg = webError.code === 'JEV_CONFIGURATION_REQUIRED'
+          ? t('chat.modelSelector.jevConfigurationRequired')
+          : webError.message || t('network.sendMessageFailed');
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().addMessage(sessionId, {
           id: prefixedMessageId('error-'),

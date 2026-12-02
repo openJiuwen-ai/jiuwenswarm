@@ -6,14 +6,25 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextlib import contextmanager
+import ssl
 from typing import Any, AsyncIterator, Iterator, Literal
 from uuid import uuid4
 
+import httpx
 from openjiuwen.core.foundation.llm.system_one import JevSystemOneClient
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.harness.moa import LlmVerifierProgressScorer
 
-from jiuwenswarm.common.utils import logger
+from jiuwenswarm.common.moa_config import (
+    DEFAULT_REFERENCE_MAX_TOKENS, DEFAULT_REFERENCE_TIMEOUT, DEFAULT_TRANSIENT_MAX_ATTEMPTS,
+    DEFAULT_REFERENCE_TRANSPORT,
+    DEFAULT_REFERENCE_FIRST_OUTPUT_TIMEOUT, DEFAULT_REFERENCE_IDLE_TIMEOUT,
+    validate_reference_max_tokens, validate_reference_timeout, validate_transient_max_attempts,
+    validate_reference_transport,
+    validate_reference_first_output_timeout, validate_reference_idle_timeout,
+)
+from jiuwenswarm.server.runtime.jev_diagnostics import invoke_jev
+from jiuwenswarm.server.runtime.reference_diagnostics import invoke_reference
 
 
 class _ProgressMailbox:
@@ -107,7 +118,7 @@ class MoaProgress:
 
 
 @contextmanager
-def _operation(progress: MoaProgress | None, phase: Literal["reference", "verification"]) -> Iterator[None]:
+def _operation(progress: MoaProgress | None, phase: Literal["reference", "verification"]) -> Iterator[str]:
     """Capture the mailbox so a late finish cannot enter a later execution."""
     mailbox = progress.mailbox if progress is not None else None
     operation_id = uuid4().hex
@@ -117,12 +128,12 @@ def _operation(progress: MoaProgress | None, phase: Literal["reference", "verifi
             if mailbox is not None:
                 mailbox.record(operation_id, phase, status)
         except Exception:
-            logger.debug("MoA status delivery skipped", exc_info=False)
+            pass
 
     status = "completed"
     try:
         record("started")
-        yield
+        yield operation_id
     except asyncio.CancelledError:
         status = "cancelled"
         raise
@@ -136,16 +147,41 @@ def _operation(progress: MoaProgress | None, phase: Literal["reference", "verifi
 class ReferenceProgressModel:
     """Preserve reference model configuration while observing consultation calls."""
 
-    def __init__(self, model: Any, progress: MoaProgress | None = None) -> None:
+    def __init__(
+        self, model: Any, progress: MoaProgress | None = None, *,
+        reference_timeout: float = DEFAULT_REFERENCE_TIMEOUT,
+        reference_first_output_timeout: float = DEFAULT_REFERENCE_FIRST_OUTPUT_TIMEOUT,
+        reference_idle_timeout: float = DEFAULT_REFERENCE_IDLE_TIMEOUT,
+        reference_max_tokens: int = DEFAULT_REFERENCE_MAX_TOKENS,
+        transient_max_attempts: int = DEFAULT_TRANSIENT_MAX_ATTEMPTS,
+        reference_transport: str = DEFAULT_REFERENCE_TRANSPORT,
+        route_id: str | None = None, model_id: str | None = None,
+    ) -> None:
         self._model = model
         self._progress = progress
+        self._reference_timeout = validate_reference_timeout(reference_timeout)
+        self._reference_first_output_timeout = validate_reference_first_output_timeout(reference_first_output_timeout)
+        self._reference_idle_timeout = validate_reference_idle_timeout(reference_idle_timeout)
+        self._reference_max_tokens = validate_reference_max_tokens(reference_max_tokens)
+        self._transient_max_attempts = validate_transient_max_attempts(transient_max_attempts)
+        self._reference_transport = validate_reference_transport(reference_transport)
+        self._reference_route_id = route_id
+        self._reference_model_id = model_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._model, name)
 
     async def invoke(self, messages: list[Any], *, tools: list[Any] | None = None) -> Any:
-        with _operation(self._progress, "reference"):
-            return await self._model.invoke(messages=messages, tools=tools)
+        with _operation(self._progress, "reference") as operation_id:
+            return await invoke_reference(
+                self._model, messages, tools=tools, timeout=self._reference_timeout,
+                first_output_timeout=self._reference_first_output_timeout,
+                idle_timeout=self._reference_idle_timeout,
+                operation_id=operation_id, route_id=self._reference_route_id,
+                model_id=self._reference_model_id,
+                max_tokens=self._reference_max_tokens, max_attempts=self._transient_max_attempts,
+                reference_transport=self._reference_transport,
+            )
 
 
 class _ProgressScore:
@@ -168,9 +204,23 @@ class ProgressLlmVerifierScorer(LlmVerifierProgressScorer):
 
 
 class ProgressJevSystemOneClient(JevSystemOneClient):
-    """Keep native JEV ownership and retries inside one transient notice."""
+    """Keep one product retry budget inside one transient notice."""
 
     progress: MoaProgress | None = None
+
+    def __init__(
+        self, *, api_key: str, api_base: str = "https://api.typesafe.ai", model_name: str = "jev-latest",
+        timeout: float = 360.0, retry_backoff: float = 0.5,
+        verify_ssl: bool | str | ssl.SSLContext = True, custom_headers: dict[str, str] | None = None,
+        http_client: httpx.AsyncClient | None = None, endpoint_path: str = "/v1/systemone",
+        transient_max_attempts: int = DEFAULT_TRANSIENT_MAX_ATTEMPTS,
+    ) -> None:
+        self._transient_max_attempts = validate_transient_max_attempts(transient_max_attempts)
+        super().__init__(
+            api_key=api_key, api_base=api_base, model_name=model_name, timeout=timeout,
+            max_retries=0, retry_backoff=retry_backoff, verify_ssl=verify_ssl,
+            custom_headers=custom_headers, http_client=http_client, endpoint_path=endpoint_path,
+        )
 
     async def system_one(
         self,
@@ -180,10 +230,10 @@ class ProgressJevSystemOneClient(JevSystemOneClient):
         model: str | None = None,
         request_timeout: float | None = None,
     ) -> Any:
-        with _operation(self.progress, "verification"):
-            return await super().system_one(
-                state=state,
-                questions=questions,
-                model=model,
-                request_timeout=request_timeout,
+        with _operation(self.progress, "verification") as operation_id:
+            return await invoke_jev(
+                super().system_one, state, questions, model=model, request_timeout=request_timeout,
+                max_attempts=getattr(self, "_transient_max_attempts", DEFAULT_TRANSIENT_MAX_ATTEMPTS),
+                default_timeout=getattr(self, "timeout", 30.0),
+                operation_id=operation_id,
             )

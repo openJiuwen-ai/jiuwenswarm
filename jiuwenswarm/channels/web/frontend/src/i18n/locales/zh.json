@@ -1039,8 +1039,8 @@
       "customModels": "自定义模型",
       "tabsLabel": "模型设置分类",
       "modelsTab": "模型",
-      "jevTab": "决策模型",
-      "jevTabHelp": "可选配置。用于增强浏览器子智能体，以及单智能体会话中多模型协同的决策能力。",
+      "jevTab": "JEV",
+      "jevTabHelp": "单 Agent 的多成员模型组在配置 JEV 后使用 JEV 评估，未配置时由主模型评估。浏览器子智能体也可使用此连接。",
       "jevModels": "Jev 模型",
       "jevDeleteFailed": "清除 Jev 配置失败，请重试。",
       "jevEmpty": "尚未配置 Jev 模型",
@@ -1295,8 +1295,8 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "自定义",
       "jevConfig": "Jev 模型配置",
-      "jevKeyMissing": "尚未配置 Jev 密钥，请先在「模型 > 决策模型」中添加 Jev 模型。",
-      "clearSharedJevConfirm": "清除当前 Jev 模型的密钥和展示名称？连接参数将保留，浏览器将切回仅 LLM，多模型协同将关闭 JEV 决策。",
+      "jevKeyMissing": "尚未配置 JEV 密钥，请先在「模型 → JEV」中添加连接。",
+      "clearSharedJevConfirm": "清除当前 JEV 密钥和展示名称？连接参数将保留，浏览器将切回仅 LLM，单 Agent 的多成员模型组将改用主模型评估。",
       "jevBaseInvalid": "请填写 HTTPS API 基础地址，不含账号、查询参数或片段",
       "jevModelInvalid": "请填写有效的 OpenRouter Jev 模型，如 typesafe/jev-1.13"
     },
@@ -1415,7 +1415,7 @@
       },
       "decision_mode": {
         "title": "浏览器决策",
-        "description": "选择由谁决定每一步浏览器操作。Jev 模式使用「模型 > 决策模型」中的共享配置。"
+        "description": "选择由谁决定每一步浏览器操作。Jev 模式使用「模型 → JEV」中的共享配置。"
       },
       "decision_provider": {
         "title": "Jev 服务提供方",
@@ -1710,17 +1710,23 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI 路径"
       },
-      "multi_model_collaboration_enabled": {
-        "title": "多模型协同",
-        "description": "单 Agent 对话选择模型组后，由组内默认模型聚合其他模型的建议。"
+      "moa_execution_score_threshold": {
+        "title": "执行质量阈值",
+        "description": "执行质量分低于此值时咨询参考模型，范围为 0–1，默认 0.5。",
+        "placeholder": "0.5"
       },
-      "moa_jev_enabled": {
-        "title": "JEV 决策",
-        "description": "使用「模型 > 决策模型」中配置的 Jev 决定是否咨询参考模型；关闭时使用模型组的组内默认模型验证执行进度。"
+      "moa_proposal_score_threshold": {
+        "title": "参考建议质量阈值",
+        "description": "保留达到此分数的建议并按质量排序，范围为 0–1，默认 0.7。",
+        "placeholder": "0.7"
+      },
+      "moa_persist_reference_proposals": {
+        "title": "将参考建议保存到历史上下文",
+        "description": "默认开启。主动咨询通过工具结果返回，周期咨询通过内部消息追加。关闭后仅临时注入；已保存的历史仍保留。"
       },
       "moa_verifier_interval": {
         "title": "验证间隔（轮）",
-        "description": "每隔 N 个 Agent 执行轮次验证一次。一轮包含一次主模型决策及工具执行（如有），不是用户对话轮次。"
+        "description": "默认每 10 个完整工具轮次进行一次周期检查，可自定义间隔；主动咨询不受此间隔限制。"
       },
       "moa_jev_api_base": {
         "title": "API 地址",
@@ -1754,6 +1760,7 @@
       "clearKeyConfirm": "清除 JEV 密钥并关闭 JEV 决策？后续验证将使用模型组的组内默认模型。",
       "errors": {
         "apiBaseInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不包含登录凭据。",
+        "scoreInvalid": "请输入 0 到 1 之间的有限数值。",
         "intervalInvalid": "请输入大于 0 的整数。"
       }
     }
@@ -2641,8 +2648,7 @@
       "selectionFailed": "模型选择未能生效，请重新选择",
       "empty": "暂无可用模型，请先在设置中添加模型",
       "placeholder": "选择模型",
-      "selectOrdinaryModel": "请选择普通模型",
-      "collaborationDisabled": "多模型协同已关闭，请选择普通模型后发送。"
+      "jevConfigurationRequired": "请前往「设置 → 模型 → JEV」配置连接，然后重试。"
     },
     "contextUsage": {
       "title": "上下文用量",
