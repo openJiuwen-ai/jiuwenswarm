@@ -901,6 +901,100 @@ def test_ensure_node_runtime_replaces_incompatible_managed_runtime(
     assert not list(root.parent.glob(".26.13.0.backup-*"))
 
 
+def test_ensure_node_runtime_repairs_missing_npm_tree_from_bound_runtime(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    root = workspace / "rea" / "runtimes" / "node" / "26.13.0"
+    node = root / "node-runtime" / "node.exe"
+    npx = node.with_name("npx.cmd")
+    node.parent.mkdir(parents=True)
+    node.write_text("old", encoding="utf-8")
+    npx.write_text("old", encoding="utf-8")
+    (node.parent / "version.txt").write_text("26.13.0", encoding="utf-8")
+
+    platform_data = {
+        "url": "https://example.invalid/node.zip",
+        "sha256": "0" * 64,
+        "destination": "rea/cache/node.zip",
+        "extract_to": "rea/runtimes/node/26.13.0",
+        "node": "node-runtime/node.exe",
+        "npx": "node-runtime/npx.cmd",
+        "npx_cli": "node-runtime/node_modules/npm/bin/npx-cli.js",
+        "archive_type": "zip",
+    }
+    manifest = {
+        "version": "26.13.0",
+        "npm_version": "11.20.0",
+        "platforms": {"test-platform": platform_data},
+    }
+    archive = workspace / "rea" / "cache" / "node.zip"
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(b"archive")
+    downloads = 0
+
+    monkeypatch.setattr(rea_setup, "_candidate_node_paths", lambda: [])
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "test-platform")
+    monkeypatch.setattr(rea_setup, "load_node_runtime_manifest", lambda: manifest)
+
+    def download(*_args, **_kwargs) -> Path:
+        nonlocal downloads
+        downloads += 1
+        return archive
+
+    def fake_extract(_archive: Path, destination: Path, _archive_type: str) -> None:
+        package = destination / "node-runtime"
+        package.mkdir(parents=True)
+        (package / "node.exe").write_text("new", encoding="utf-8")
+        (package / "npx.cmd").write_text("new", encoding="utf-8")
+        npx_cli = package / "node_modules" / "npm" / "bin" / "npx-cli.js"
+        npx_cli.parent.mkdir(parents=True)
+        npx_cli.write_text("new", encoding="utf-8")
+        (package / "version.txt").write_text("26.13.0", encoding="utf-8")
+
+    def fake_node_version(candidate: Path) -> str:
+        return (candidate.parent / "version.txt").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(rea_setup, "_download_component_artifact", download)
+    monkeypatch.setattr(rea_setup, "_extract_archive_safely", fake_extract)
+    monkeypatch.setattr(rea_setup, "_node_version", fake_node_version)
+
+    runtime = rea_setup.ensure_node_runtime(workspace, str(node))
+
+    assert downloads == 1
+    assert runtime.npx_cli.is_file()
+    assert runtime.npx_cli == (
+        root / "node-runtime" / "node_modules" / "npm" / "bin" / "npx-cli.js"
+    ).resolve()
+
+
+def test_repair_missing_managed_node_files_preserves_existing_files(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "runtime"
+    staging = tmp_path / "staging"
+    node = root / "node-runtime" / "node.exe"
+    package = staging / "node-runtime"
+    node.parent.mkdir(parents=True)
+    package.mkdir(parents=True)
+    node.write_text("existing-node", encoding="utf-8")
+    (node.parent / "npx.cmd").write_text("existing-npx", encoding="utf-8")
+    (package / "node.exe").write_text("replacement-node", encoding="utf-8")
+    (package / "npx.cmd").write_text("replacement-npx", encoding="utf-8")
+    npx_cli = package / "node_modules" / "npm" / "bin" / "npx-cli.js"
+    npx_cli.parent.mkdir(parents=True)
+    npx_cli.write_text("replacement-npm", encoding="utf-8")
+
+    rea_setup._repair_missing_managed_node_files(root, staging)
+
+    assert node.read_text(encoding="utf-8") == "existing-node"
+    assert (node.parent / "npx.cmd").read_text(encoding="utf-8") == "existing-npx"
+    assert (
+        root / "node-runtime" / "node_modules" / "npm" / "bin" / "npx-cli.js"
+    ).read_text(encoding="utf-8") == "replacement-npm"
+
+
 def test_run_preserves_windows_process_options(monkeypatch, mocker) -> None:
     monkeypatch.setattr(rea_setup, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
