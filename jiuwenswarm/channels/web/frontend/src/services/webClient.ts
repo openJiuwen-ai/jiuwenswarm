@@ -474,7 +474,7 @@ class WebClient {
   async sendFireAndForget(
     method: string,
     params?: Record<string, unknown>,
-    options: { isStream?: boolean } = {},
+    options: { isStream?: boolean; onRequestId?: (requestId: string) => void } = {},
   ): Promise<void> {
     await this.ensureReady();
     await this.waitForClientContext();
@@ -500,6 +500,7 @@ class WebClient {
       messageType: 'req',
       data: message,
     });
+    options.onRequestId?.(message.id);
     this.ws.send(JSON.stringify(message));
   }
 
@@ -1136,8 +1137,9 @@ export async function sendGoalStreamCommand(params: {
   mode?: string;
   modelName?: string | null;
   modelParams?: Record<string, unknown>;
+  onRequestId?: (requestId: string) => void;
 }): Promise<void> {
-  const { sessionId, action, objective, mode, modelName, modelParams } = params;
+  const { sessionId, action, objective, mode, modelName, modelParams, onRequestId } = params;
   const outgoingModel =
     modelParams && Object.keys(modelParams).length > 0
       ? modelParams
@@ -1153,7 +1155,7 @@ export async function sendGoalStreamCommand(params: {
       ...(action === 'set' ? { objective, overwrite_confirmed: true } : {}),
       ...outgoingModel,
     },
-    { isStream: true },
+    { isStream: true, onRequestId },
   );
 }
 

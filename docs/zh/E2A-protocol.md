@@ -461,6 +461,10 @@ Server 自己的 `TEAM_SKILLS_HUB_BASE_URL` 决定查询哪个 Hub。WebSocket �
 
 通过 `tool_call` 调度工具时，如果目标工具返回的对象明确报告失败，工具结果事件携带 `success: false`、`status: "error"` 和 `is_error: true`。即使调度成功，客户端也会将该工具调用显示为失败。
 
+被渐进式工具 Rail 拒绝的调用也属于失败，不能显示为已执行完成。为兼容旧版 core 和记忆适配器，
+仅含非空字符串 `error` 的结果对象也按失败处理；显式结果状态优先，业务对象附带的普通 `error` 字段不单独决定状态。
+Web 对缺少状态的旧结构化错误结果采用相同规则，实时消息与历史回放保持一致。
+
 `text/plain` 表示原始字符串，`application/json` 表示完整结构化值。`raw_output_truncated=true` 表示内联预览已缩减，对应的 `payload_refs` 引用用于读取完整工件。工件存储失败时，工具事件仍发送有界预览，不携带不可用的引用，并记录失败日志。已有小结果和内联历史保持原语义。
 
 使用非流式 `history.get` 请求，传入以下 `params`：

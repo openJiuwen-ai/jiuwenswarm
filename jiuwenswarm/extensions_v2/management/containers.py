@@ -44,6 +44,7 @@ from openjiuwen.core.extension.manifest import parse_manifest_mapping
 from openjiuwen.core.extension.package_manager import PackageManager
 from openjiuwen.core.extension.versions import specifier_matches
 
+from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
@@ -241,6 +242,7 @@ async def _install_bundle(
                 overall_status="failed",
                 error=error.message,
             )
+    await asyncio.to_thread(_reject_host_version_mismatch, spec)
     _cancel_retry(f"{spec.bundle_id}@{spec.version}")
     levels = dependency_levels(spec)
     install_dir = Path(manager.install_dir)
@@ -2234,6 +2236,35 @@ def _requirements(root: Path) -> tuple[tuple[str, str], ...]:
         (dependency.package_id, dependency.version)
         for dependency in manifest.requires_packages
     )
+
+
+def _reject_host_version_mismatch(spec: BundleSpec) -> None:
+    """Apply Core's requires.host rule to container members.
+
+    The bundle install path activates members directly, so the resolve step
+    that rejects an incompatible standalone install never runs for them.
+    """
+
+    host_version = get_runtime_version()
+    for member in spec.members:
+        document = read_bundle_json(member.root)
+        if document is None:
+            continue
+        manifest = parse_manifest_mapping(document, member.root, require_domain=False)
+        if manifest.requires_host is None:
+            continue
+        try:
+            matched = specifier_matches(host_version, manifest.requires_host)
+        except ValueError as exc:
+            matched, reason = False, str(exc)
+        else:
+            reason = f"requires host {manifest.requires_host}, current host is {host_version}"
+        if not matched:
+            raise ExtensionFailure(
+                StatusCode.EXTENSION_HOST_VERSION_TOO_LOW,
+                package_id=member.package_id,
+                reason=reason,
+            )
 
 
 def _reject_single_cycle(

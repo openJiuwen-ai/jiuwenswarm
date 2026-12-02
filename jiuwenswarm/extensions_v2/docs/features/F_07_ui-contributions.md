@@ -88,7 +88,7 @@ flowchart LR
 | 槽位 | 展示模式 | 说明 |
 | --- | --- | --- |
 | `conversation.input.above` | `list` | 输入区上方，可并列多个实例 |
-| `conversation.input.below` | `single` | 输入区下方，只展示最新实例 |
+| `conversation.input.below` | `list` | 输入区下方；前端最多显示 2 个实例 |
 | `conversation.panel.right` | `list` | 右侧工作区，可并列多个实例；插件实例与原生页签并列 |
 | `conversation.header.title.after` | `list` | 会话标题之后，横向排列；最多 2 个实例 |
 | `conversation.header.actions` | `list` | 会话头部操作区，横向排列；最多 3 个实例 |
@@ -118,7 +118,7 @@ flowchart LR
 范围及目标字段见 [F_06 第 3.2 节](F_06_render-service.md#32-数据模型)。`list` 槽位默认不限制实例数，
 声明 `max_instances` 后，超过上限的新实例在 `render_core` 被拒绝，已有实例仍可更新；计数范围与容量组一致，
 会话槽位按会话、应用槽位按连接。前端 `catalog/slots.ts` 用相同的 `maxVisible` 截断显示，优先保留有效帧；仅错误实例在有空位时显示，同类实例按到达顺序排列。
-当前标题后槽位为 2、头部操作区为 3、侧栏底部为 3。
+当前后端限制标题后槽位为 2、头部操作区为 3、侧栏底部为 3；输入区上下方的上限只约束前端展示。
 新增槽位还需要接入前端，不能只改后端表项；前端挂载方式见
 [F_08 第 4.5 节](F_08_frontend-render.md#45-会话与全局槽位的挂载)。
 
@@ -372,6 +372,7 @@ Chrome 在用户截图对应的 20:13 历史回合确认显示“输入 未上�
 验证入口：
 
 - `tests/unit_tests/extensions_v2/webui/test_webui_adapter.py`
+- `tests/unit_tests/extensions_v2/webui/test_slot_catalog_sync.py`
 - `tests/unit_tests/extensions_v2/webui/test_webui_runtime.py`
 - `tests/unit_tests/extensions_v2/webui/test_webui_events.py`
 - `tests/unit_tests/extensions_v2/webui/test_webui_input.py`
@@ -427,10 +428,19 @@ render → Handler → replace；前端测试使用 jsdom 验证页面点击产�
 - 前端目录：运行 `test:webui-contracts`（179）、`test:webui-protocol`（14）、`test:webui-runtime`（28）、`test:webui-events`（93）、`test:webui-renderer`（19）、`test:webui-components`（467，含新增的 `application.menu` 空会话挂载与跨会话切换不卸载、不重发 `ui.ready` 的 JSDOM 回归）、`test:webui-plugin-panels`（29）、`test:webui-transport`（9）、`test:plugin-settings`（17）、`test:webui-client`（44）及 `npm run build`（`tsc && vite build`），全部通过。
 - `git diff --check` 通过；按仓库约束未运行格式化或静态检查；未在真实运行的跨进程 `WebClient + Gateway + AgentServer` 环境加载 `probe.slot-app-menu` 开展端到端浏览器联调。
 
+### 2026-11-30 输入区下方槽位契约对齐
+
+`conversation.input.below` 曾为后端 `single`、前端 `list`。后端 `single` 使空包 `ui.ready` 不按贡献包拆分，带 `target.package_id` 过滤的 Handler 收不到挂载事件；前端和 playground 已按 `list`（最多显示 2 个）实现。本次将后端改为 `list`，并同步 F_08 与用户文档。
+
+- 后端：`.venv\Scripts\python.exe -m pytest tests/unit_tests/extensions_v2/webui/test_webui_adapter.py -q --no-cov`，22 项通过；`test_slot_catalog_sync.py` 1 项通过；`tests/unit_tests/extensions_v2/webui/` 共 630 项通过、1 项跳过。
+- 新增 `test_slot_catalog_sync.py` 比较后端 `SLOT_SPECS` 与前端 `slots.ts` 的展示模式、范围和已声明容量；Gateway 专属槽位使用显式允许列表。
+- 前端：`npm run test:webui-contracts`，179 项通过。
+- 未执行真实浏览器及跨进程安装副本的页面恢复验证。
+
 ## 9. 风险与遗留
 
 - 目标包与槽位贡献校验不等于用户授权或业务权限校验。
 - 目录随生效记录刷新、包卸载后目录失效尚未单独验证；当前用例只覆盖实例清理。
 - 本地化资源已声明和校验，但尚未参与标题解析。
 - 界面项不支持运行时禁用、灰度或按用户过滤。
-- 当前槽位为 15 个位置：应用范围包含 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 和 `task.function.main`；其余 9 个位置默认使用会话范围，设置槽位还允许显式应用范围。新增槽位时，前后端登记的名称、范围、展示模式和可选实例上限（`max_instances` / `maxVisible`）必须一致，未知槽位或范围不一致的目标会被拒绝。
+- 当前槽位为 15 个位置：应用范围包含 `application.entry`、`application.sidebar.footer`、`application.menu`、`application.menu.main`、`task.function` 和 `task.function.main`；其余 9 个位置默认使用会话范围，设置槽位还允许显式应用范围。新增槽位时，前后端登记的名称、范围、展示模式和容量约束需一致；仅限制前端展示的槽位应显式记录例外。未知槽位或范围不一致的目标会被拒绝。

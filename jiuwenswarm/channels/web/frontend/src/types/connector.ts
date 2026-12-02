@@ -131,6 +131,8 @@ export interface ConnectorConnectResponse {
   code?: string;
   runtime?: string;
   installCmd?: string;
+  /** MCP_HTTP_ERROR 的服务端状态码。 */
+  status?: string;
   item?: Record<string, unknown>;
   installedSkills?: string[];
   serverIdScope?: string;

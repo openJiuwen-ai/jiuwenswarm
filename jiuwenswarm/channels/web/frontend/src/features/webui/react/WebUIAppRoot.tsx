@@ -3,7 +3,7 @@
  * 生命周期（start/dispose）集中在这里；业务页面只负责在槽位处渲染 WebUIHost。
  */
 
-import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { webClient } from '../../../services/webClient';
 import { WebHttpClient } from '../../../services/webHttpClient';
@@ -41,6 +41,7 @@ function WebSocketWebUIAppRoot({ children, client }: WebUIAppRootProps & {
   client: Exclude<typeof webClient, WebHttpClient>;
 }) {
   const { t } = useTranslation();
+  const [startedApp, setStartedApp] = useState<ReturnType<typeof createWebUIAppRuntime> | null>(null);
   const error = useSyncExternalStore(browserClientCapabilities.subscribeErrors, browserClientCapabilities.getError);
   const app = useMemo(
     () =>
@@ -53,9 +54,12 @@ function WebSocketWebUIAppRoot({ children, client }: WebUIAppRootProps & {
     [client],
   );
 
-  useEffect(() => {
+  // Mount children only after the transport is subscribed: the splash gate
+  // can report appearance readiness from its own layout effect.
+  useLayoutEffect(() => {
     app.start();
     const releaseConnection = client.retainConnection();
+    setStartedApp(app);
     const onStorage = (event: StorageEvent) => browserClientCapabilities.storageChanged(event);
     const onVisible = () => { if (document.visibilityState === 'visible') browserClientCapabilities.refresh(); };
     const onFocus = () => browserClientCapabilities.refresh();
@@ -88,6 +92,8 @@ function WebSocketWebUIAppRoot({ children, client }: WebUIAppRootProps & {
   const requestProviders = useMemo(() => () => client.request('webui.splash.providers', {}), [client]);
   const subscribePreview = useMemo(() => (listener: (payload: unknown) => void) =>
     client.on(SPLASH_PLAY_EVENT, (event) => listener(event.payload)), [client]);
+
+  if (startedApp !== app) return null;
 
   return (
     <WebUIProvider runtime={app.runtime} registry={app.registry}>

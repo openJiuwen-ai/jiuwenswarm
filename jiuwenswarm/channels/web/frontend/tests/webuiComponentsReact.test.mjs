@@ -48,7 +48,7 @@ after(() => {
   dom.window.close();
 });
 
-const { act, createElement, useEffect, useState, useSyncExternalStore } = await import('react');
+const { act, createElement, useEffect, useMemo, useState, useSyncExternalStore } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { theme } = await import('antd');
@@ -78,6 +78,7 @@ const {
   createWebUIPluginPanelTabsStore,
   getWebUIPluginPanelTabsStore,
   setConversationPanelExpanded,
+  useInitialWebUIReady,
   WebUINavigationHost,
   WebUIPageHost,
   WebUIBackgroundHost,
@@ -2223,6 +2224,34 @@ test('Iframe releases inactive documents and resets loading on source changes an
   } finally { await app.close(); }
 });
 
+test('Iframe keeps the browsing context when only the fragment changes', async () => {
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const app = await setup(tree('https://example.com/panel#c=first'), { ...target, slot_id: 'conversation.panel.right' });
+  const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
+  try {
+    const frame = app.container.querySelector('iframe');
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    assert.ok(!state(), 'loaded frame hides its notice');
+    await app.replace(tree('https://example.com/panel#c=second'));
+    const next = app.container.querySelector('iframe');
+    assert.strictEqual(next, frame, 'fragment-only changes keep the same browsing context');
+    assert.equal(next.src, 'https://example.com/panel#c=second');
+    assert.ok(!state(), 'fragment-only changes do not reset loading');
+    assert.equal(app.container.querySelector('[data-testid="webui-iframe-source"]').textContent,
+      'https://example.com/panel');
+    await act(async () => next.dispatchEvent(new window.Event('error')));
+    assert.equal(state().dataset.variant, 'error');
+    await app.replace(tree('https://example.com/panel#c=third'), 3);
+    const retried = app.container.querySelector('iframe');
+    assert.ok(retried, 'a fragment change revives an errored frame');
+    assert.equal(retried.src, 'https://example.com/panel#c=third');
+    assert.equal(state().dataset.variant, 'loading');
+    await app.replace(tree('https://example.com/other#c=second'), 4);
+    assert.notStrictEqual(app.container.querySelector('iframe'), retried, 'document changes still rebuild');
+    assert.equal(state().dataset.variant, 'loading');
+  } finally { await app.close(); }
+});
+
 test('keep-mounted form controls replay controlled values and changed defaults on new frames', async () => {
   const panel = (component, props) => ({ component: 'Panel', props: { title: 'Controls' }, children: [{ component, props }] });
   const slot = { ...target, slot_id: 'conversation.panel.right' };
@@ -2600,26 +2629,37 @@ test('task navigation and its page mount without a session and retain their inst
 });
 
 test('application menu navigation and page mount without a session and stay mounted across session switches', async () => {
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const readyExpression = appSource.match(/webUIReady=\{([^}]+)\}/)?.[1];
+  assert.ok(readyExpression, 'App passes readiness to SessionSidebar');
+  const appReady = new Function('initialDataLoaded', 'configError', 'isConnected', `return ${readyExpression}`);
   const transport = createMockTransport();
   const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
   runtime.start();
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
-  function Harness({ sessionId }) {
+  function Harness({ sessionId, notifyReady = true }) {
     const [page, setPage] = useState(null);
+    const initialReady = useInitialWebUIReady(notifyReady);
+    const mountOptions = useMemo(() => ({ notifyReady: initialReady }), [initialReady]);
     return createElement(
       WebUIProvider,
       { runtime, registry: componentRendererRegistry },
       createElement(
         WebUISlotProvider,
         { sessionId, onOpenPage: setPage, activePage: page },
-        createElement(WebUINavigationHost, { slotId: 'application.menu' }),
+        createElement(WebUINavigationHost, {
+          slotId: 'application.menu',
+          mountOptions,
+        }),
         page ? createElement(WebUIPageHost, { target: page }) : null,
       ),
     );
   }
-  const render = async (sessionId) => act(async () => root.render(createElement(Harness, { sessionId })));
+  const render = async (sessionId, notifyReady = true) => act(async () => root.render(
+    createElement(Harness, { sessionId, notifyReady }),
+  ));
   const menuTarget = {
     scope: 'application',
     slot_id: 'application.menu',
@@ -2627,7 +2667,10 @@ test('application menu navigation and page mount without a session and stay moun
     instance_key: 'menu-probe',
   };
   try {
-    await render(null);
+    await render(null, appReady(false, null, true));
+    assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 0);
+    assert.equal(appReady(false, 'config failed', false), false);
+    await render(null, appReady(false, 'config failed', true));
     const ready = transport.dispatches[0];
     assert.equal(ready.event, 'ui.ready');
     assert.equal(ready.target.scope, 'application');
@@ -2649,10 +2692,19 @@ test('application menu navigation and page mount without a session and stay moun
     assert.ok(entry);
     assert.equal(entry.textContent, '菜单探针');
 
+    await act(async () => transport.setConnectionState('disconnected'));
+    await render(null, false);
+    assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
+    assert.equal(runtime.getScopeSnapshot('', 'application.menu').instanceKeys.length, 1);
+    await act(async () => transport.setConnectionState('connected'));
+    await render(null, true);
+    assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
+    assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 2);
+
     for (const sessionId of ['session-a', 'session-b', null, 'session-c']) {
       await render(sessionId);
       assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
-      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 1);
+      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 2);
     }
 
     await click(entry);
@@ -2685,7 +2737,7 @@ test('application menu navigation and page mount without a session and stay moun
       await render(sessionId);
       assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
       assert.equal(container.querySelector('[data-testid="webui-text"]'), pageText);
-      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 2);
+      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 3);
     }
     assert.equal(runtime.getScopeSnapshot('', 'application.menu').instanceKeys.length, 1);
     assert.equal(runtime.getScopeSnapshot('', 'application.menu.main').instanceKeys.length, 1);

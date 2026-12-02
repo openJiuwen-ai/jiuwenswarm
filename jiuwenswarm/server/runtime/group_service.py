@@ -49,6 +49,12 @@ GROUP_METHODS = frozenset(
     }
 )
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_group_creation_revision = 0
+
+
+def group_creation_revision() -> int:
+    """Return the current worker's revision of newly persisted groups."""
+    return _group_creation_revision
 
 
 async def _finish_group_lock_io(task: asyncio.Task) -> asyncio.CancelledError | None:
@@ -162,7 +168,7 @@ def read_group(group_id: str) -> dict | None:
     state.setdefault("configs", {})
     state.setdefault("avatar", "")
     # Groups saved before auto reply existed judge with the session model.
-    state.setdefault("auto_reply", {"enabled": True, "model_selection": None})
+    state.setdefault("auto_reply", {"enabled": False, "model_selection": None})
     state["members"] = [normalize_group_member(member) for member in state["members"]]
     state["receipts"] = {
         key: normalize_group_member(member) for key, member in state["receipts"].items()
@@ -420,9 +426,11 @@ def _public(state: dict) -> dict:
     result = {}
     for key in keys:
         result[key] = copy.deepcopy(state[key])
+    from jiuwenswarm.server.runtime.group_auto_reply import AUTO_REPLY_FEATURE_ENABLED
+
     settings = state.get("auto_reply") or {}
     result["auto_reply"] = {
-        "enabled": settings.get("enabled", True) is not False,
+        "enabled": AUTO_REPLY_FEATURE_ENABLED and (settings.get("enabled") is True),
         "model_selection": copy.deepcopy(settings.get("model_selection")),
     }
     for member in result.get("members", []):
@@ -596,6 +604,7 @@ class GroupService:
     async def prepare_create(
         self, params: dict, *, user_id: str, channel_id: str, request_id: str
     ):
+        global _group_creation_revision
         name = _text(params.get("name"), "name", maximum=200)
         description = _text(params.get("description", ""), "description", empty=True)
         create_token = _text(
@@ -682,6 +691,7 @@ class GroupService:
                 sync_write=True,
             )
             _save(state)
+            _group_creation_revision += 1
             return _public(state), prepared, True
         except BaseException:
             await self.runtime.abort_session_provision(prepared)

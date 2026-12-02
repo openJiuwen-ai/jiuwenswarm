@@ -17,7 +17,7 @@ from openjiuwen.harness.prompts import resolve_language
 from jiuwenswarm.common.team_goal_config import normalize_team_goal
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.auth.login_credentials import bare_model_name
-from jiuwenswarm.common.config import coerce_subtask_depth, get_config, get_default_models
+from jiuwenswarm.common.config import coerce_config_bool, coerce_subtask_depth, get_config, get_default_models
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.runtime.opencode_zen import get_zen_free_model_entries
 
@@ -61,7 +61,7 @@ def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
         if isinstance(entry, dict) and entry.get("cli_agent") in custom_names:
             entry.setdefault("mcp_server_command", team_mcp_server_command())
 
-_DEFAULT_MAX_ITERATIONS = 200
+_DEFAULT_MAX_ITERATIONS = 1000
 _DEFAULT_COMPLETION_TIMEOUT = 600.0
 # The leader coordinates the whole team for the lifetime of a long-horizon
 # task, so its inner ReAct loop must never be cut short. ``None`` means
@@ -120,6 +120,25 @@ def resolve_team_sqlite_db_path(config_base: dict[str, Any] | None = None) -> Pa
         return db_path
 
     return get_agent_teams_home() / conn_str
+
+
+def resolve_team_hide_dm(config_base: dict[str, Any] | None = None) -> bool:
+    """Read the plugin-query visibility policy from the selected team config.
+
+    ``hide_dm`` sits next to ``storage`` in the active team template (a
+    ``modes.team`` entry or the legacy ``team`` section): True hides direct
+    (non-broadcast) messages from ``ops.team`` queries; the default False
+    keeps direct messages visible to plugins (the previous hard-coded
+    behavior). Parsed with ``coerce_config_bool`` so env-substituted
+    strings like ``"false"`` do not flip the switch on.
+    """
+    if config_base is None:
+        config_base = get_config()
+
+    team_raw = _resolve_team_raw_for_storage(config_base)
+    if not isinstance(team_raw, dict):
+        return False
+    return coerce_config_bool(team_raw.get("hide_dm"), False)
 
 
 def resolve_team_runtime_database_config(config_base: dict[str, Any] | None = None):
