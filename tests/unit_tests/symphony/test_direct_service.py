@@ -1,12 +1,14 @@
 import asyncio
 import ast
 import json
+import multiprocessing
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from filelock import FileLock
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import build_error
@@ -1578,6 +1580,20 @@ def test_cancelled_graph_build_keeps_the_last_published_graph_for_planning():
     ) is True
 
 
+def test_graph_build_log_preserves_default_path_and_isolates_custom_roots(tmp_path):
+    jobs = tmp_path.resolve() / "runtime_jobs" / "graph"
+    assert _build_log_path(tmp_path / "runtime" / "graph") == jobs / "build_log.jsonl"
+
+    log_paths = set()
+    for name in ("runtime-blue", "runtime-green"):
+        config = symphony_config_from_dict({"storage": {"artifact_root": str(tmp_path / name)}})
+        log_path = _build_log_path(Path(config.storage.artifact_root) / "graph")
+        assert log_path.name == "build_log.jsonl"
+        assert log_path.parent.parent == jobs
+        log_paths.add(log_path)
+    assert len(log_paths) == 2
+
+
 @pytest.mark.asyncio
 async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path):
     config = _config(tmp_path)
@@ -1600,6 +1616,205 @@ async def test_graph_status_repairs_interrupted_build_log(monkeypatch, tmp_path)
     assert result["build_progress"]["status"] == "cancelled"
     assert result["build_log"][-1]["stage"] == "update.cancelled"
     assert result["build_log"][-1]["reason"] == "process_interrupted"
+
+
+@pytest.mark.asyncio
+async def test_graph_build_returns_existing_progress_when_repair_lock_times_out(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.symphony import service as symphony_service
+
+    config = _config(tmp_path)
+    log_path = _build_log_path(Path(config.storage.artifact_root) / "graph")
+    _BuildProcessLogger(log_path).record("model.probe.start")
+    original_log = log_path.read_bytes()
+    monkeypatch.setattr(symphony_service, "_GRAPH_REPAIR_LOCK_TIMEOUT", 0.05)
+    monkeypatch.setattr(symphony_service, "load_symphony_config", lambda: config)
+    service = SwarmSymphonyService()
+
+    with FileLock(str(log_path.with_name(".repair.lock"))), FileLock(str(log_path.with_name(".build.lock"))):
+        result = await asyncio.wait_for(service.start_refresh_graph(force=True), 2)
+
+    assert result["build_status"] == "running"
+    assert result["build_progress"]["stage"] == "model.probe.start"
+    assert log_path.read_bytes() == original_log
+
+
+@pytest.mark.asyncio
+async def test_graph_status_defers_orphan_repair_when_repair_lock_times_out(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.symphony import service as symphony_service
+
+    config = _config(tmp_path)
+    log_path = _build_log_path(Path(config.storage.artifact_root) / "graph")
+    _BuildProcessLogger(log_path).record("update.start")
+    original_log = log_path.read_bytes()
+    monkeypatch.setattr(symphony_service, "_GRAPH_REPAIR_LOCK_TIMEOUT", 0.05)
+    monkeypatch.setattr(symphony_service, "load_symphony_config", lambda: config)
+    monkeypatch.setattr(symphony_service, "graph_status", lambda *_args, **_kwargs: SimpleNamespace(to_dict=dict))
+    service = SwarmSymphonyService()
+
+    with FileLock(str(log_path.with_name(".repair.lock"))):
+        status, cancelled = await asyncio.wait_for(asyncio.gather(service.graph_status(), service.cancel_build()), 2)
+        assert status["build_progress"]["status"] == "running"
+        assert cancelled["cancelled"] is False
+        assert cancelled["build_status"] == "running"
+        assert log_path.read_bytes() == original_log
+
+    recovered = await service.graph_status()
+    assert recovered["build_log"][-1]["reason"] == "process_interrupted"
+
+
+@pytest.mark.asyncio
+async def test_cancel_queued_graph_releases_cross_process_lock(monkeypatch, tmp_path):
+    config = _config(tmp_path)
+    model_probe = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.LLMConfig.from_default_model", LLMConfig)
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.probe_model_connection", model_probe)
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.symphony.service.service_build_graph",
+        AsyncMock(return_value=SimpleNamespace(to_dict=lambda: {"success": True, "version": "v1"})),
+    )
+    first, retry = SwarmSymphonyService(), SwarmSymphonyService()
+    try:
+        await first.start_refresh_graph()
+        cancelled = await first.cancel_build()
+        assert cancelled["build_progress"]["status"] == "cancelled"
+        model_probe.assert_not_called()
+
+        assert (await retry.refresh_graph())["success"]
+        model_probe.assert_awaited_once()
+    finally:
+        await first.close()
+        await retry.close()
+
+
+@pytest.mark.asyncio
+async def test_graph_build_does_not_treat_orphan_log_repair_as_live_owner(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.symphony import service as symphony_service
+
+    config = _config(tmp_path)
+    graph_dir = Path(config.storage.artifact_root) / "graph"
+    _BuildProcessLogger(_build_log_path(graph_dir)).record("update.start")
+    repair_entered, release_repair = Event(), Event()
+    tried_lock = asyncio.Event()
+    record = _BuildProcessLogger.record
+    acquire = symphony_service._try_acquire_graph_build_lock
+
+    def block_repair(logger, stage, **details):
+        if details.get("reason") == "process_interrupted":
+            repair_entered.set()
+            assert release_repair.wait(5)
+        record(logger, stage, **details)
+
+    def observe_lock_attempt(directory):
+        lock = acquire(directory)
+        if lock is None:
+            tried_lock.set()
+        return lock
+
+    monkeypatch.setattr(_BuildProcessLogger, "record", block_repair)
+    monkeypatch.setattr(symphony_service, "_try_acquire_graph_build_lock", observe_lock_attempt)
+    monkeypatch.setattr(symphony_service, "load_symphony_config", lambda: config)
+    monkeypatch.setattr(LLMConfig, "from_default_model", LLMConfig)
+    monkeypatch.setattr(symphony_service, "probe_model_connection", AsyncMock())
+    model_build = AsyncMock(return_value=SimpleNamespace(to_dict=lambda: {"success": True, "version": "v1"}))
+    monkeypatch.setattr(symphony_service, "service_build_graph", model_build)
+    service = SwarmSymphonyService()
+    status_task = asyncio.create_task(service.graph_status())
+    build_task = None
+    try:
+        assert await asyncio.to_thread(repair_entered.wait, 5)
+        build_task = asyncio.create_task(service.refresh_graph())
+        await asyncio.wait_for(tried_lock.wait(), 5)
+        assert not build_task.done()
+        release_repair.set()
+        assert (await asyncio.wait_for(build_task, 5))["success"]
+        model_build.assert_awaited_once()
+    finally:
+        release_repair.set()
+        if build_task is not None and not build_task.done():
+            build_task.cancel()
+        await asyncio.gather(status_task, return_exceptions=True)
+        if build_task is not None:
+            await asyncio.gather(build_task, return_exceptions=True)
+        await service.close()
+
+
+def _run_graph_build_process(tmp_path, probing, release):
+    async def wait_in_probe(_config):
+        probing.set()
+        if not await asyncio.to_thread(release.wait, 30):
+            raise TimeoutError("Test did not release the model probe")
+
+    async def build():
+        with (
+            patch("jiuwenswarm.runtime.symphony.service.load_symphony_config", return_value=_config(tmp_path)),
+            patch("jiuwenswarm.runtime.symphony.service.LLMConfig.from_default_model", return_value=LLMConfig()),
+            patch("jiuwenswarm.runtime.symphony.service.probe_model_connection", new=wait_in_probe),
+            patch("jiuwenswarm.runtime.symphony.build.model_from_config", return_value=_FakeGraphModel()),
+        ):
+            result = await SwarmSymphonyService().refresh_graph()
+            assert result["success"], result
+
+    asyncio.run(build())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt_owner", [False, True])
+async def test_shared_graph_build_preserves_live_owner_across_processes(monkeypatch, tmp_path, interrupt_owner):
+    config = _config(tmp_path)
+    graph_dir = Path(config.storage.artifact_root) / "graph"
+    skill_file = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("---\nname: alpha\ndescription: Process documents\n---\nInstructions", encoding="utf-8")
+    model_probe = AsyncMock()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.LLMConfig.from_default_model", LLMConfig)
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.probe_model_connection", model_probe)
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.build.model_from_config", lambda _: _FakeGraphModel())
+
+    context = multiprocessing.get_context("spawn")
+    probing, release = context.Event(), context.Event()
+    owner = context.Process(target=_run_graph_build_process, args=(tmp_path, probing, release))
+    service = SwarmSymphonyService()
+    owner.start()
+    try:
+        assert await asyncio.to_thread(probing.wait, 15)
+        started = await service.start_refresh_graph(force=True)
+        assert started["success"] and started["build_status"] == "running"
+        assert started["build_progress"]["stage"] == "model.probe.start"
+        assert (await service.refresh_graph())["reason"] == "graph_preparing"
+        assert (await service.graph_status())["build_progress"]["stage"] == "model.probe.start"
+        assert (await service.graph())["build_progress"]["stage"] == "model.probe.start"
+        cancelled = await service.cancel_build()
+        assert cancelled["build_status"] == "running"
+        assert cancelled["cancelled"] is False
+        assert (await service.graph_status())["build_progress"]["stage"] == "model.probe.start"
+        model_probe.assert_not_called()
+
+        if interrupt_owner:
+            owner.terminate()
+        else:
+            release.set()
+        await asyncio.to_thread(owner.join, 10)
+        assert not owner.is_alive()
+
+        if interrupt_owner:
+            orphan_status = await service.graph_status()
+            assert orphan_status["build_progress"]["status"] == "cancelled"
+            assert orphan_status["build_log"][-1]["reason"] == "process_interrupted"
+            assert (await service.refresh_graph())["success"]
+            model_probe.assert_awaited_once()
+        else:
+            assert owner.exitcode == 0
+            assert (await service.graph_status())["build_progress"]["status"] == "success"
+            assert len(list((graph_dir / "versions").iterdir())) == 1
+        assert graph_exists(graph_dir)
+    finally:
+        if owner.is_alive():
+            owner.terminate()
+        await asyncio.to_thread(owner.join, 10)
+        owner.close()
+        await service.close()
 
 
 @pytest.mark.asyncio
