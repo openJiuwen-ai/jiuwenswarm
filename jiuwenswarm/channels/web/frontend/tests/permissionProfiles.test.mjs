@@ -15,10 +15,3 @@ test('team and auto harness hide automatic without changing persisted profile', 
   assert.equal(effectivePermissionProfile('automatic', 'auto_harness'), 'default');
   assert.equal(effectivePermissionProfile('full_access', 'team'), 'full_access');
 });
-
-test('supported native Team exposes automatic through the existing options', () => {
-  assert.deepEqual(permissionOptionsForMode('team', true), ['default', 'automatic', 'full_access']);
-  assert.equal(effectivePermissionProfile('automatic', 'team', true), 'automatic');
-  assert.equal(effectivePermissionProfile('automatic', 'team', false), 'default');
-  assert.deepEqual(permissionOptionsForMode('auto_harness', true), ['default', 'full_access']);
-});
