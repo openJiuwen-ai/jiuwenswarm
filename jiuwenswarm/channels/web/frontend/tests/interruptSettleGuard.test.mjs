@@ -105,6 +105,70 @@ for (const scenario of [
   });
 }
 
+for (const lineage of [
+  'retained-dispatch', 'retained-parent', 'ancestry-only', 'grandchild-first', 'missing-lineage',
+  'cyclic-lineage', 'foreign-execution', 'foreign-dispatch', 'new-descendant', 'unproven-descendant',
+]) {
+  for (const hasNewTask of [false, true]) {
+    test(`execution-only recovery follows scoped lineage: ${lineage}, new task=${hasNewTask}`, () => {
+      const guard = new ProcessingRoundGuard();
+      for (const busy of [true, false]) guard.observe('session', {
+        event_type: 'chat.processing_status', execution_id: 'execution-A',
+        is_processing: busy, is_complete: !busy,
+        runtime_event: { worker_instance: 'worker', sequence: busy ? 1 : 2 },
+      }, 1, busy ? undefined : 10);
+      const old = { session_id: 'session', execution_id: 'old-child-A', request_id: 'child-A',
+        root_request_id: 'transport-A', parent_execution_id: 'execution-A', state: 'running' };
+      const next = { session_id: 'session', execution_id: 'execution-B', request_id: 'task-B', state: 'running' };
+      const snapshot = { is_processing: true, worker_instance: 'worker', cursor: 4,
+        runtime_recovery_revision: 1, runtime_recovery_settlement: 10,
+        dispatches: [], executions: [old] };
+      if (['retained-dispatch', 'foreign-execution', 'foreign-dispatch'].includes(lineage)) {
+        snapshot.dispatches.push({ request_id: 'transport-A', execution_id: 'execution-A' });
+      }
+      if (['retained-parent', 'new-descendant'].includes(lineage)) {
+        snapshot.executions.push({ session_id: 'session', execution_id: 'execution-A',
+          request_id: 'control-A', root_request_id: 'transport-A', state: 'completed' });
+      }
+      if (lineage === 'grandchild-first' || lineage === 'cyclic-lineage') {
+        delete old.root_request_id;
+        snapshot.executions.unshift({ session_id: 'session', execution_id: 'grandchild-A',
+          request_id: 'grandchild-request', parent_execution_id: 'old-child-A', state: 'running' });
+        if (lineage === 'cyclic-lineage') snapshot.executions.push({ session_id: 'session',
+          execution_id: 'execution-A', request_id: 'transport-A', parent_execution_id: 'grandchild-A', state: 'completed' });
+      }
+      if (lineage === 'missing-lineage' || lineage === 'unproven-descendant') {
+        old.parent_execution_id = 'evicted-middle-A';
+      }
+      if (lineage === 'new-descendant' || lineage === 'unproven-descendant') {
+        Object.assign(next, { request_id: 'control-B', root_request_id: 'task-B', parent_execution_id: 'pruned-parent-B' });
+      }
+      if (lineage === 'foreign-execution') snapshot.executions.unshift({
+        ...next, session_id: 'another-session', parent_execution_id: 'execution-A',
+      });
+      if (lineage === 'foreign-dispatch') snapshot.dispatches.push({
+        session_id: 'another-session', request_id: 'task-B', execution_id: 'execution-A',
+      });
+      if (hasNewTask) snapshot.executions.push(next);
+      const recovered = guard.recoverFromSnapshot('session', snapshot, 1, 10);
+      const canProveNewTask = hasNewTask && lineage !== 'unproven-descendant';
+      assert.equal(recovered?.executionId, canProveNewTask ? 'execution-B' : undefined);
+      if (canProveNewTask) {
+        assert.equal(recovered.requestId, 'task-B');
+        const context = { revision: 2, ownerRequestId: 'task-B', localSendPending: false, pendingRequestId: undefined };
+        const oldTerminal = { execution_id: 'execution-A', is_processing: false, is_complete: true,
+          runtime_event: { worker_instance: 'worker', sequence: 5 } };
+        assert.equal(guard.accepts('session', oldTerminal, context), false, 'execution-only A terminal stays old');
+        if (lineage !== 'missing-lineage') {
+          assert.equal(guard.accepts('session', { ...oldTerminal, execution_id: 'old-child-A' }, context), false,
+            'confirmed old descendants cannot end B');
+        }
+        assert.equal(guard.accepts('session', { ...oldTerminal, execution_id: 'execution-B' }, context), true);
+      }
+    });
+  }
+}
+
 test('authoritative settlement tokens change even within one clock tick', () => {
   const store = useChatStore.getState();
   const sessionId = 'settlement-token';

@@ -40,7 +40,7 @@ const nativeFetch = globalThis.fetch;
 globalThis.fetch = (url, init) => nativeFetch(new URL(String(url), origin), init);
 const { act, createElement: h } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { useWebSocket, webClient, WebHttpClient, useChatStore, useSessionStore } = await import(
+const { useWebSocket, webClient, WebHttpClient, sseFrameToWsEvent, useChatStore, useSessionStore } = await import(
   '../node_modules/.cache/team-live-recovery/runtime.mjs'
 );
 assert.ok(webClient instanceof WebHttpClient);
@@ -62,11 +62,23 @@ after(async () => {
   dom.window.close();
 });
 
+test('SSE lifecycle identity uses the frame header only when the body omits it', () => {
+  const frame = { event: 'chat.processing_status', id: 'transport-A', data: JSON.stringify({ execution_id: 'execution-A' }) };
+  assert.equal(sseFrameToWsEvent(frame).payload.request_id, 'transport-A');
+  const canonical = { request_id: 'control-A', turn_request_id: 'business-A' };
+  assert.deepEqual(sseFrameToWsEvent({ ...frame, data: JSON.stringify(canonical) }).payload, canonical);
+  for (const body of [{ request_id: 'question-A' }, {}]) {
+    assert.deepEqual(sseFrameToWsEvent({ ...frame, event: 'chat.ask_user', data: JSON.stringify(body) }).payload, body);
+  }
+});
+
 for (const scenario of [
   'new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running', 'same-execution', 'old-child',
   'observer', 'missing-identity', 'pending-budget', 'pause-during-query', 'terminal-during-query',
   'live-closed-during-query',
   'observer-owner', 'legacy-start', 'legacy-new-execution', 'observer-canonical',
+  'sse-header-only', 'sse-header-new-task', 'execution-only-old', 'execution-only-new-task',
+  'ancestry-only-old', 'ancestry-only-new-task',
 ]) {
   test(`Team live recovery: ${scenario}`, async () => {
     const sessionId = 'team-live-' + scenario;
@@ -83,10 +95,15 @@ for (const scenario of [
     const legacy = scenario.startsWith('legacy-');
     const observerOwner = scenario === 'observer-owner' || scenario === 'observer-canonical';
     const ownerProbe = legacy || observerOwner;
+    const headerOnly = scenario.startsWith('sse-header-');
+    const lineageProbe = headerOnly || scenario.startsWith('execution-only-') || scenario.startsWith('ancestry-only-');
+    const oldChild = { ...execution, execution_id: 'old-child-A', request_id: 'old-child',
+      root_request_id: 'round-A', parent_execution_id: 'execution-A' };
     const old = { ...execution, execution_id: 'execution-A', request_id: 'round-A' };
     const observer = { ...execution, execution_id: 'observer-execution', request_id: 'observer-A',
       team: { observation_only: true } };
     if (scenario === 'observer-owner' || scenario === 'legacy-start') Object.assign(execution, old);
+    if (lineageProbe && !scenario.endsWith('new-task')) Object.assign(execution, oldChild);
     const fixture = {
       peers: new Set(), connections: 0, reads: 0, reply: null,
       hold: scenario.endsWith('during-query'),
@@ -95,10 +112,13 @@ for (const scenario of [
         runtime: {
           worker_instance: scenario === 'worker-changed' ? 'replacement' : 'worker', cursor: 4,
           is_processing: true,
-          dispatches: ownerProbe ? [{ request_id: 'round-A', execution_id: 'execution-A' },
+          dispatches: lineageProbe && !scenario.startsWith('ancestry-only-')
+            ? [{ request_id: 'round-A', execution_id: 'execution-A' }]
+            : ownerProbe ? [{ request_id: 'round-A', execution_id: 'execution-A' },
             { request_id: 'observer-A', execution_id: 'observer-execution' }] : [],
           recovery_pending: scenario === 'pending-budget' || (scenario === 'pending-then-running' && fixture.reads < 3),
           executions: scenario === 'missing-identity' ? [] : [
+            ...(lineageProbe && scenario.endsWith('new-task') ? [oldChild] : []),
             ...(ownerProbe ? [observer, old] : []),
             ...(scenario === 'mixed-executions' ? [
               { ...execution, execution_id: 'goal-observer', request_id: 'goal-observer', work_kind: 'goal_attach' },
@@ -116,9 +136,10 @@ for (const scenario of [
     const snapshots = [];
     const off = webClient.on('runtime.snapshot', ({ payload }) => snapshots.push(payload));
     const status = (requestId, busy, sequence) => {
-      for (const peer of fixture.peers) peer.write(`event: chat.processing_status\ndata: ${JSON.stringify({
+      for (const peer of fixture.peers) peer.write(`${headerOnly ? 'id: ' + requestId + '\n' : ''}event: chat.processing_status\ndata: ${JSON.stringify({
         session_id: sessionId, event_type: 'chat.processing_status',
-        request_id: requestId === 'round-A' && (observerOwner || (legacy && !busy)) ? 'observer-A' : requestId,
+        request_id: lineageProbe && requestId === 'round-A' ? undefined
+          : requestId === 'round-A' && (observerOwner || (legacy && !busy)) ? 'observer-A' : requestId,
         execution_id: requestId === 'round-A'
           ? legacy && busy ? undefined : ownerProbe ? 'observer-execution' : 'execution-A' : 'execution-B',
         ...(scenario === 'observer-canonical' && requestId === 'round-A' ? { turn_request_id: 'round-A' } : {}),
@@ -158,7 +179,7 @@ for (const scenario of [
         fixture.reply();
       }
       const resumes = ['new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running',
-        'legacy-new-execution', 'observer-canonical'].includes(scenario);
+        'legacy-new-execution', 'observer-canonical'].includes(scenario) || (lineageProbe && scenario.endsWith('new-task'));
       if (scenario !== 'live-closed-during-query') {
         const count = scenario.startsWith('pending-') ? 3 : 1;
         await until(() => snapshots.length >= count, 'snapshot delivery');
@@ -171,11 +192,12 @@ for (const scenario of [
       if (resumes) {
         assert.equal(store.getRuntime(sessionId).activeExecutionId, 'execution-B');
         assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, null);
-      } else if (ownerProbe) {
+      } else if (ownerProbe || lineageProbe) {
         assert.equal(store.getRuntime(sessionId).turnRevision, 1, 'cleanup cannot create a new turn');
         assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, settledEpoch);
       }
-      if (scenario === 'new-execution' || scenario === 'legacy-new-execution' || scenario === 'observer-canonical') {
+      if (scenario === 'new-execution' || scenario === 'legacy-new-execution' || scenario === 'observer-canonical' ||
+        (lineageProbe && scenario.endsWith('new-task'))) {
         status('round-A', false, 5);
         await act(async () => pause(30));
         assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'old A terminal cannot end recovered B');

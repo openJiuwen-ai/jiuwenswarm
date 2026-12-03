@@ -8,7 +8,7 @@ await build({
   stdin: {
     contents: `export {useWebSocket} from './src/hooks/useWebSocket';
       export {webClient} from './src/services/webClient';
-      export {WebHttpClient} from './src/services/webHttpClient';
+      export {WebHttpClient, sseFrameToWsEvent} from './src/services/webHttpClient';
       export {useChatStore} from './src/stores/chatStore';
       export {useSessionStore} from './src/stores/sessionStore';`,
     resolveDir: root,
