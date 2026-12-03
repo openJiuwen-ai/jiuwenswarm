@@ -104,8 +104,9 @@ class _SendFileRuntimeEnvelope:
 
 # Session-level dedup for send_file_to_user. Compression may drop prior tool
 # results, so the agent can re-call the same path; IM request-level dedup alone
-# cannot stop cross-turn duplicates.
-_SENT_FILE_PATHS_BY_SESSION: dict[str | tuple[str, str], set[str]] = {}
+# cannot stop cross-turn duplicates. Identity is path plus content digest:
+# rewriting the same path must be delivered again.
+_SENT_FILE_PATHS_BY_SESSION: dict[str | tuple[str, str], dict[str, str]] = {}
 
 
 def _sent_files_key(session_id: str) -> str | tuple[str, str]:
@@ -121,31 +122,42 @@ def _normalize_sent_file_path(path: str) -> str:
     return os.path.abspath(path).replace("\\", "/").lower()
 
 
+def _sent_file_content_digest(path: str) -> str:
+    from jiuwenswarm.common.file_download_token import file_content_digest
+
+    return file_content_digest(path)
+
+
 def _partition_sent_files(
     session_id: str,
     paths: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry."""
+    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry.
+
+    A path is already sent only when its current bytes match the digest stored
+    for the last successful delivery. Unreadable files use an empty digest, so
+    a missing path stays path-stable until it can actually be read.
+    """
     sid = _sent_files_key(session_id)
-    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or set()
-    seen = set(sent)
+    seen = dict(_SENT_FILE_PATHS_BY_SESSION.get(sid) or {})
     new_paths: list[str] = []
     skipped: list[str] = []
     for path in paths:
         key = _normalize_sent_file_path(path)
-        if key in seen:
+        digest = _sent_file_content_digest(path)
+        if key in seen and seen[key] == digest:
             skipped.append(path)
-        else:
-            new_paths.append(path)
-            seen.add(key)
+            continue
+        new_paths.append(path)
+        seen[key] = digest
     return new_paths, skipped
 
 
 def _mark_files_sent(session_id: str, paths: list[str]) -> None:
     sid = _sent_files_key(session_id)
-    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, set())
+    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, {})
     for path in paths:
-        sent.add(_normalize_sent_file_path(path))
+        sent[_normalize_sent_file_path(path)] = _sent_file_content_digest(path)
 
 
 def clear_sent_files_for_session(session_id: str | None) -> None:
