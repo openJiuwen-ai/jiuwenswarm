@@ -19,6 +19,7 @@ await build({
 const {
   isCronExecutionSession,
   shouldKeepLocalCronProcessing,
+  shouldMarkCronOptimisticProcessing,
   markCronOptimisticProcessing,
   resetCronOptimisticProcessingForTests,
   CRON_OPTIMISTIC_PROCESSING_GRACE_MS,
@@ -74,4 +75,27 @@ test('shouldKeepLocalCronProcessing: 宽限过期后放行', () => {
     }),
     false,
   );
+});
+
+test('shouldMarkCronOptimisticProcessing: live 可收尾时任意渠道都亮', () => {
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: true, targets: 'feishu' }), true);
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: true, targets: 'web' }), true);
+});
+
+test('shouldMarkCronOptimisticProcessing: 无 live 时仅 web 渠道亮', () => {
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: false, targets: 'web' }), true);
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: false, targets: '' }), true);
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: false, targets: 'feishu' }), false);
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: false, targets: 'dingtalk' }), false);
+  assert.equal(shouldMarkCronOptimisticProcessing({ cronLiveCanSettle: false, targets: 'web,feishu' }), true);
+});
+
+test('personal feishu run-now must not leave a stuck processing light', () => {
+  resetCronOptimisticProcessingForTests();
+  const personalFeishu = shouldMarkCronOptimisticProcessing({
+    cronLiveCanSettle: false,
+    targets: 'feishu',
+  });
+  assert.equal(personalFeishu, false);
+  assert.equal(shouldKeepLocalCronProcessing('cron_feishu_job', false, false), false);
 });
