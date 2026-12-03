@@ -543,8 +543,20 @@ def validate_persisted_kv_cache_affinity() -> tuple[bool, list[str]]:
 
 
 def set_config(config):
-    with open(CONFIG_YAML_PATH, "w", encoding="utf-8") as f:
-        yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
+    """Atomically persist a full config mapping.
+
+    Writes go through dump_yaml_round_trip (temp file + os.replace) so a
+    crash or concurrent reader never observes a half-written config.yaml.
+    Shares the config_write_lock boundary with update_config; the lock is
+    NOT reentrant, so callers must not invoke this while already holding
+    config_write_lock / inside an update_config mutator.
+
+    New code should prefer ``update_config(mutator)`` for single-transaction
+    read-modify-write semantics; ``set_config`` is only for full-map
+    overwrites where no concurrent writer can interleave.
+    """
+    with config_write_lock():
+        dump_yaml_round_trip(CONFIG_YAML_PATH, config)
 
 
 def _get_evolution_config(config: dict[str, Any] | None) -> dict[str, Any]:
