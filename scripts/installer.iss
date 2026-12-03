@@ -232,8 +232,9 @@ begin
 
   { The current per-user installation directory is writable by Setup. }
   CleanupStaleOpenJiuwenDescriptions();
+  { CLI initialization reports failures in the setup log. }
   if not PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize') then
-    RaiseException('External CLI initialization failed. Preserved files remain in the user data directory.');
+    Log('[CLI] Setup continues after CLI initialization failure.');
   if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\{#MyAppExeName}')) then
     RaiseException('External CLI configuration recovery failed.');
   FinishCliProgress;

@@ -313,6 +313,7 @@ var
   TimingPath: String;
   ReadTiming: Boolean;
   TimingLines: TArrayOfString;
+  ReportLines: TArrayOfString;
   I: Integer;
 begin
   Result := False;
@@ -351,7 +352,12 @@ begin
       for I := 0 to GetArrayLength(TimingLines) - 1 do
         Log('[CLI] ' + Mode + ' ' + TimingLines[I]);
   if not Result then
-    if Mode = 'Preserve' then
+    if Mode = 'Initialize' then
+    begin
+      if LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
+        Log('[CLI] ' + Mode + ' failure: ' + ReportLines[0]);
+    end
+    else if Mode = 'Preserve' then
       MsgBox('External CLI preservation failed. Installation will stop before cleanup.' +
         Chr(13) + Chr(10) + 'Details: ' + ReportPath, mbError, MB_OK)
     else

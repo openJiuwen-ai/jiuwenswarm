@@ -317,8 +317,9 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    { CLI initialization reports failures in the setup log. }
     if not PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize') then
-      RaiseException('External CLI initialization failed. Preserved files remain in the user data directory.');
+      Log('[CLI] Setup continues after CLI initialization failure.');
     #ifndef ELECTRON_FRONTEND_ONLY
     if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\resources\backend\{#BackendExecutableName}')) then
       RaiseException('External CLI configuration recovery failed.');
