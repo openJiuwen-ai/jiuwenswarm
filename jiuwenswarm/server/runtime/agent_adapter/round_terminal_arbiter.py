@@ -8,8 +8,9 @@
 - settle 提案撞 TeamNotEstablishedError **不立即判**，进静默窗等一拍：
   降级轮的 degraded 告警帧在运行时 IDLE 时才发出，
   可能晚于 final 到达——窗口首检进四岔时读数已全；
-- 级联 source 字符串与现行一致：leader-death-probe / stall-watchdog /
-  settle-team-not-established；
+- 级联 source 字符串：leader-death-probe / stall-watchdog /
+  settle-team-not-established / settle-degraded / settle-clean /
+  solo-round / iteration-exhausted / member-exhausted / progress-unavailable；
 - 事件驱动重评不内联 await 在帧消费路径（读数含
   DB 点查，锁竞争/读池饱和下可阻塞调用方数秒，观感同族于挂死）——
   `note_state_frame` 只调度后台补评任务；去抖由补评任务内部新鲜度
@@ -43,6 +44,8 @@ SETTLE_NONE_MAX_ATTEMPTS = 3
 # 收口（防误杀成员长模型调用合法静默，）
 SETTLE_FALSE_RECHECK_SEC = 15.0
 SETTLE_FALSE_MAX_ATTEMPTS = 8
+# stale 续窗上限：读数/发帧窗口内内容变化时继续下一窗，但不能无限延后
+SETTLE_STALE_MAX_ATTEMPTS = 3
 # 事件驱动重评去抖：落定过程状态帧密集，读数点查不必每帧一次
 SETTLE_RECHECK_DEBOUNCE_SEC = 0.5
 
@@ -74,7 +77,8 @@ class Outcome:
     """裁决返回值。"""
 
     EMITTED_CLEAN = "emitted_clean"  # 干净终态（可带统计/错误史）
-    EMITTED_SOFT = "emitted_soft"  # 软收口（降级/解散/纯单干，不收流）
+    # 软收口（降级/解散不收流；solo round 在 settle 路径会级联 pause park）
+    EMITTED_SOFT = "emitted_soft"
     EMITTED_ERROR = "emitted_error"  # 带 error 终态（判死/状态不明/投递失败）
     SUPPRESSED = "suppressed"  # 被前置闸否决（去重/豁免命中/窗口作废）
     DEFERRED = "deferred"  # 进静默窗（settle 类提案的延迟确认）
@@ -99,7 +103,8 @@ class RoundLedger:
     （探针/看门狗自持）。
     """
 
-    content_chunks: int = 0  # 内容帧计数（静默窗作废判据）
+    content_chunks: int = 0  # 全量内容帧计数（观测）
+    leader_content_chunks: int = 0  # leader 内容帧计数（静默窗作废判据）
     completion_signals: int = 0  # 终态信号计数（去重唯一事实源，可再武装）
     unrecovered_error: Optional[str] = None  # 本轮未恢复 leader 错误史
     had_answer_content: bool = False  # 本轮产出标记（零产出防粉饰）
@@ -108,6 +113,60 @@ class RoundLedger:
     stream_cancelled: bool = False  # 流取消标记
     saw_team_activity: bool = False  # 本轮团队活动（dissolved 判据）
     saw_build_attempt: bool = False  # 本轮建团尝试（单干判据）
+
+
+@dataclass(frozen=True)
+class SettleSnapshot:
+    """settle 读数/发帧 await 前的内容与信号基线。
+
+    ``changed`` 含 completion_signals（用于读数前/后复查）；
+    ``content_changed`` 只含内容帧（广播后 completion_signals 会因本次
+    终态自增，不能参与二次比较）。
+    """
+
+    content: int
+    leader_content: int
+    signals: int
+
+    @classmethod
+    def capture(cls, ledger: RoundLedger) -> "SettleSnapshot":
+        return cls(
+            content=ledger.content_chunks,
+            leader_content=ledger.leader_content_chunks,
+            signals=ledger.completion_signals,
+        )
+
+    def changed(self, ledger: RoundLedger) -> bool:
+        return (
+                ledger.content_chunks != self.content
+                or ledger.leader_content_chunks != self.leader_content
+                or ledger.completion_signals != self.signals
+        )
+
+    def content_changed(self, ledger: RoundLedger) -> bool:
+        return (
+                ledger.content_chunks != self.content
+                or ledger.leader_content_chunks != self.leader_content
+        )
+
+
+@dataclass(frozen=True)
+class NotEstablishedPlan:
+    """撞 TeamNotEstablishedError 后的收口形态（判断与发帧分离）。"""
+
+    error: Optional[str]
+    soft: bool
+    cascade_source: Optional[str]
+    log_reason: str
+
+
+@dataclass
+class SettleWindowState:
+    """静默窗单次生命周期内的重试计数。"""
+
+    none_attempts: int = 0
+    false_attempts: int = 0
+    stale_attempts: int = 0
 
 
 class RoundTerminalArbiter:
@@ -142,6 +201,7 @@ class RoundTerminalArbiter:
             settle_none_max_attempts: Optional[int] = None,
             settle_false_recheck_sec: Optional[float] = None,
             settle_false_max_attempts: Optional[int] = None,
+            settle_stale_max_attempts: Optional[int] = None,
             settle_recheck_debounce_sec: Optional[float] = None,
     ) -> None:
         self._session_id = session_id
@@ -155,7 +215,7 @@ class RoundTerminalArbiter:
         self._cascade = cascade
         self._has_session_degraded = has_session_degraded
         self._session_degraded_detail = session_degraded_detail
-        # 时序配置：None 时取本模块常量（接入点 team_helpers 传入它自己的常量
+        # 时序配置：None 时取本模块常量（接入点 team_helpers 传入它自己的常量）
         self._quiet_sec = (
             settle_quiet_sec if settle_quiet_sec is not None else SETTLE_QUIET_SEC
         )
@@ -173,6 +233,11 @@ class RoundTerminalArbiter:
             settle_false_max_attempts
             if settle_false_max_attempts is not None
             else SETTLE_FALSE_MAX_ATTEMPTS
+        )
+        self._stale_max_attempts = (
+            settle_stale_max_attempts
+            if settle_stale_max_attempts is not None
+            else SETTLE_STALE_MAX_ATTEMPTS
         )
         self._recheck_debounce_sec = (
             settle_recheck_debounce_sec
@@ -210,8 +275,15 @@ class RoundTerminalArbiter:
         上下文已死，防跨轮抢跑）。成员尾随帧不再武装——成员迟到产出本身
         不产生终态需求，复位反而会让流末兜底给已干净终态的回合再补一条
         带 error 的帧。
+
+        静默窗作废同样只认 leader 内容帧：settle False 的原因本就是
+        “成员还在干活”，成员输出是等待期的正常流量，不是新回合证据；
+        若按全量内容帧作废，窗口会在成员收尾前退出，重评链只剩
+        note_state_frame 一条命。
         """
         self._ledger.content_chunks += 1
+        if is_leader:
+            self._ledger.leader_content_chunks += 1
         if self._ledger.completion_signals > 0:
             self._clear_round_terminal()
         if is_leader and self._ledger.completion_signals > 0:
@@ -303,12 +375,16 @@ class RoundTerminalArbiter:
         瞬时读失败只告警保标记——跑在后台 task 里，异常绝不外抛成
         never-retrieved 雷。"""
         self._last_recheck_at = time.monotonic()
+        snapshot = SettleSnapshot.capture(self._ledger)
         try:
             result = await self._settled_check()
         except TeamNotEstablishedError:
             self._recheck_pending = False
             # 经统一出口（发帧点四闸复查 + 四岔），与现行事件钩子同口径
-            await self._emit_settle_terminal_guarded(context="recheck not-established")
+            await self._emit_settle_terminal_guarded(
+                context="recheck not-established",
+                snapshot=snapshot,
+            )
             return
         except Exception as exc:
             logger.warning(
@@ -555,15 +631,46 @@ class RoundTerminalArbiter:
         return Outcome.SUPPRESSED
 
     async def _resolve_not_established(
-            self, e: TeamNotEstablishedError, *, cascade_allowed: bool
+            self,
+            e: TeamNotEstablishedError,
+            *,
+            cascade_allowed: bool,
+            snapshot: Optional[SettleSnapshot] = None,
     ) -> str:
-        """撞 TeamNotEstablishedError 的四岔收口：
+        """撞 TeamNotEstablishedError 的四岔收口。
 
-        - 有降级标记 → 完成+告警（干净帧，不收流——运行时活着，追问可用）；
-        - 无降级但本轮见过团队活动 → 解散轮（同上）；
-        - 本轮未调 build_team → 纯单干轮（同上——「未建立」是正常形态）；
-        - 三者都不是 → 从未建立：带 error 判死，settle 路径级联收流
-          （流末路径流已尽，不级联——``cascade_allowed=False``）。
+        判断收口形态与发帧分离：``_plan_not_established`` 只产形态，
+        本函数负责日志与统一发帧；``snapshot`` 继续下传，防广播 await
+        期间新内容帧把 solo/never-built 的新轮 pause 掉。
+        """
+        plan = self._plan_not_established(e, cascade_allowed=cascade_allowed)
+        if plan.cascade_source == "solo-round":
+            logger.info(
+                "[RoundTerminalArbiter] solo-round terminal cascade "
+                "armed: session_id=%s round_id=%s",
+                self._session_id,
+                self._round_id,
+            )
+        return await self._emit_terminal(
+            error=plan.error,
+            stats=None,
+            soft=plan.soft,
+            cascade_source=plan.cascade_source,
+            log_reason=plan.log_reason,
+            stale=snapshot,
+        )
+
+    def _plan_not_established(
+            self,
+            e: TeamNotEstablishedError,
+            *,
+            cascade_allowed: bool,
+    ) -> NotEstablishedPlan:
+        """四岔形态：
+
+        - 降级/解散 → 完成+告警软帧，不收流；
+        - 纯单干 → 软帧；settle 路径级联 solo-round pause park，流末不级联；
+        - 从未建立 → 带 error 判死；settle 路径级联，流末不级联。
         软收口约束：零正文产出的空回合不得记已完成。
         """
         degraded = self._has_session_degraded()
@@ -581,16 +688,16 @@ class RoundTerminalArbiter:
                 if degraded
                 else ("team dissolved" if dissolved else "solo round")
             )
-            return await self._emit_terminal(
+            return NotEstablishedPlan(
                 error=error,
-                stats=None,
                 soft=True,
-                cascade_source=None,
+                cascade_source=(
+                    "solo-round" if (solo and cascade_allowed) else None
+                ),
                 log_reason=f"not established ({kind})",
             )
-        return await self._emit_terminal(
+        return NotEstablishedPlan(
             error=str(e),
-            stats=None,
             soft=False,
             cascade_source=(
                 "settle-team-not-established" if cascade_allowed else None
@@ -598,7 +705,11 @@ class RoundTerminalArbiter:
             log_reason="not established (never built)",
         )
 
-    async def _emit_settle_terminal(self) -> str:
+    async def _emit_settle_terminal(
+            self,
+            *,
+            snapshot: Optional[SettleSnapshot] = None,
+    ) -> str:
         """发帧前复查四闸（去重/流存活/挂起交互/pause）→ 复核 settle →
         True 发干净终态（挂错误史）；撞 TeamNotEstablishedError 进
         四岔（settle 口径允许级联）；其余否决。
@@ -606,6 +717,8 @@ class RoundTerminalArbiter:
         设闸时点必须贴近发帧时点：静默窗 30-50s 期间用户点停止是常态
         （此时 settle 复核必然非 True，补出去的一定是带 error 的
         误伤帧，「已停止」被翻成「失败」）；挂起交互也可能在窗口内解除。
+        ``snapshot`` 在读数前后复查内容/信号；发帧/级联前只复查内容帧
+        （completion_signals 在广播后会因本次终态自增）。
         """
         if self._ledger.completion_signals > 0:
             return Outcome.SUPPRESSED
@@ -621,37 +734,70 @@ class RoundTerminalArbiter:
                 self._round_id,
             )
             return Outcome.SUPPRESSED
+        if snapshot is not None and snapshot.changed(self._ledger):
+            logger.debug(
+                "[RoundTerminalArbiter] settle terminal skipped (stale "
+                "baseline before settle check): session_id=%s round_id=%s",
+                self._session_id,
+                self._round_id,
+            )
+            return Outcome.SUPPRESSED
         try:
             settled = await self._settled_check()
         except TeamNotEstablishedError as e:
-            return await self._resolve_not_established(e, cascade_allowed=True)
+            if snapshot is not None and snapshot.changed(self._ledger):
+                logger.debug(
+                    "[RoundTerminalArbiter] settle not-established terminal "
+                    "skipped (stale baseline): session_id=%s round_id=%s",
+                    self._session_id,
+                    self._round_id,
+                )
+                return Outcome.SUPPRESSED
+            return await self._resolve_not_established(
+                e, cascade_allowed=True, snapshot=snapshot
+            )
         if settled is not True:
             return Outcome.SUPPRESSED
-        # 降级轮（典型：build_team 失败）收口后主动停运行时，并按
-        # "完成+告警"口径携带降级详情（soft=True），与
-        # _emit_settle_unknown_terminal / _resolve_not_established 对齐；
-        # 非降级轮保持旧行为。
+        if snapshot is not None and snapshot.changed(self._ledger):
+            logger.debug(
+                "[RoundTerminalArbiter] settle terminal skipped (stale "
+                "baseline after settle check): session_id=%s round_id=%s",
+                self._session_id,
+                self._round_id,
+            )
+            return Outcome.SUPPRESSED
+        # settle 已确证落定（零在途/零任务/leader 不在途/零未读），运行时
+        # 没有继续在线的理由：降级轮按"完成+告警"携带降级详情（soft=True），
+        # 非降级轮干净收口；两者都在终态后级联 pause park，释放主理人/成员
+        # EventBus 与流任务（下一次追问走 RESUME_FROM_PAUSE）。此前非降级
+        # settle 只发帧不 park，零任务/兜底 settle 回合会在用户离开后持续轮询。
         degraded = self._has_session_degraded()
         error = (
                 (self._session_degraded_detail() if degraded else None)
                 or self._ledger.unrecovered_error
         )
-        cascade_source = "settle-degraded" if degraded else None
+        cascade_source = "settle-degraded" if degraded else "settle-clean"
         return await self._emit_terminal(
             error=error,
             stats=None,
             soft=degraded,
             cascade_source=cascade_source,
             log_reason="settle_degraded" if degraded else "settle",
+            stale=snapshot,
         )
 
-    async def _emit_settle_terminal_guarded(self, *, context: str) -> None:
+    async def _emit_settle_terminal_guarded(
+            self,
+            *,
+            context: str,
+            snapshot: Optional[SettleSnapshot] = None,
+    ) -> str:
         """后台任务（静默窗/trailing 补评）专用发帧包装：广播/打标阶段
         异常只告警不外抛——后台 task 异常绝不外抛成 never-retrieved；
         帧未送达则 completion_signals 未递增、占位已释放，回合未误关，
         后续事件重评与流末兜底仍可收口。"""
         try:
-            await self._emit_settle_terminal()
+            return await self._emit_settle_terminal(snapshot=snapshot)
         except Exception:
             logger.warning(
                 "[RoundTerminalArbiter] settle terminal emit failed (%s): "
@@ -661,6 +807,7 @@ class RoundTerminalArbiter:
                 self._round_id,
                 exc_info=True,
             )
+            return Outcome.SUPPRESSED
 
     async def _emit_settle_unknown_terminal(self) -> str:
         """settle 读数重试耗尽仍未知时的有界兜底终态。
@@ -718,98 +865,197 @@ class RoundTerminalArbiter:
             )
 
     def _schedule_quiet_window(self) -> None:
-        """settle 终态延迟静默窗确认：窗口内有新内容帧（团队还在干活）即作废；
-        None 续窗重试 SETTLE_NONE_MAX_ATTEMPTS 次，False 按
-        SETTLE_FALSE_RECHECK_SEC × SETTLE_FALSE_MAX_ATTEMPTS 续窗重评。"""
+        """settle 终态延迟静默窗确认。
+
+        窗口内有 **leader** 新内容帧（新一轮 leader 回合在跑）即作废；
+        成员内容帧不作废（settle False 本就可能在等成员）。读数/发帧
+        await 窗口内的内容变化由 ``SettleSnapshot`` 复查，stale 续窗
+        受 ``_stale_max_attempts`` 有界约束。
+        """
         self._cancel_quiet_window()
-        baseline_content = self._ledger.content_chunks
+        baseline_leader_content = self._ledger.leader_content_chunks
         baseline_signals = self._ledger.completion_signals
+        state = SettleWindowState()
 
         async def _delayed() -> None:
-            none_attempts = 0
-            false_attempts = 0
             while True:
                 try:
                     await asyncio.sleep(self._quiet_sec)
                 except asyncio.CancelledError:
+                    logger.debug(
+                        "[RoundTerminalArbiter] settle quiet window ended: "
+                        "reason=cancelled session_id=%s round_id=%s",
+                        self._session_id,
+                        self._round_id,
+                    )
                     return
-                if self._ledger.content_chunks != baseline_content:
+                if self._ledger.leader_content_chunks != baseline_leader_content:
+                    logger.debug(
+                        "[RoundTerminalArbiter] settle quiet window ended: "
+                        "reason=leader_content session_id=%s round_id=%s",
+                        self._session_id,
+                        self._round_id,
+                    )
                     return
                 if self._ledger.completion_signals != baseline_signals:
+                    logger.debug(
+                        "[RoundTerminalArbiter] settle quiet window ended: "
+                        "reason=completion_signal session_id=%s round_id=%s",
+                        self._session_id,
+                        self._round_id,
+                    )
                     return
                 if not self._has_stream_task():
-                    return
-                try:
-                    result = await self._settled_check()
-                except TeamNotEstablishedError:
-                    # 确定性终结：经统一出口（发帧点四闸复查 + 四岔），
-                    # 与现行窗口内 _emit_settle_terminal 同口径
-                    await self._emit_settle_terminal_guarded(
-                        context="window not-established"
-                    )
-                    return
-                except Exception as exc:
-                    # 瞬时读失败（锁竞争/读池抖动）只告警、按读数未就绪
-                    # 续窗——后台 task 异常绝不外抛成 never-retrieved
-                    logger.warning(
-                        "[RoundTerminalArbiter] settle window check read "
-                        "failed: session_id=%s round_id=%s error=%s",
-                        self._session_id,
-                        self._round_id,
-                        exc,
-                    )
-                    result = None
-                logger.info(
-                    "[RoundTerminalArbiter] settle window check: session_id=%s "
-                    "round_id=%s result=%s none_attempts=%s false_attempts=%s",
-                    self._session_id,
-                    self._round_id,
-                    result,
-                    none_attempts,
-                    false_attempts,
-                )
-                if result is True:
-                    await self._emit_settle_terminal_guarded(context="window settled")
-                    return
-                if result is None:
-                    none_attempts += 1
-                    if none_attempts >= self._none_max_attempts:
-                        # 读数永久未知也不能静默弃收：团队流仍活着时
-                        # 强制发一帧终态（降级→完成+告警；否则未确认末态 error）。
-                        logger.warning(
-                            "[RoundTerminalArbiter] settle unknown exhausted "
-                            "after %s windows; forcing terminal: session_id=%s "
-                            "round_id=%s",
-                            none_attempts,
-                            self._session_id,
-                            self._round_id,
-                        )
-                        await self._emit_settle_unknown_terminal_guarded(
-                            context="unknown exhausted"
-                        )
-                        return
-                    continue
-                # False：确有在途工作，有界续窗——耗尽退回等
-                # team.completed 旧行为，不强制收口
-                false_attempts += 1
-                if false_attempts >= self._false_max_attempts:
-                    logger.warning(
-                        "[RoundTerminalArbiter] settle still false after %s "
-                        "rechecks, falling back to waiting for team.completed: "
-                        "session_id=%s round_id=%s",
-                        false_attempts,
+                    logger.debug(
+                        "[RoundTerminalArbiter] settle quiet window ended: "
+                        "reason=stream_gone session_id=%s round_id=%s",
                         self._session_id,
                         self._round_id,
                     )
                     return
-                try:
-                    await asyncio.sleep(self._false_recheck_sec)
-                except asyncio.CancelledError:
+                if not await self._settle_window_tick(state):
                     return
 
         self._quiet_task = asyncio.create_task(
             _delayed(), name=f"round-terminal-quiet-{self._session_id}"
         )
+
+    async def _settle_window_tick(self, state: SettleWindowState) -> bool:
+        """静默窗单次 tick：读数 → 分派 True/None/False/TNE。
+
+        返回 True=继续下一窗，False=结束窗口。
+        """
+        snapshot = SettleSnapshot.capture(self._ledger)
+        try:
+            result = await self._settled_check()
+        except TeamNotEstablishedError:
+            # 与现行窗口内 _emit_settle_terminal 同口径；stale 时
+            # 本 tick 不发帧、不级联，计入 stale 预算。
+            outcome = await self._emit_settle_terminal_guarded(
+                context="window not-established",
+                snapshot=snapshot,
+            )
+            return await self._retry_after_stale(outcome, snapshot, state)
+        except Exception as exc:
+            # 瞬时读失败（锁竞争/读池抖动）只告警、按读数未就绪续窗
+            logger.warning(
+                "[RoundTerminalArbiter] settle window check read "
+                "failed: session_id=%s round_id=%s error=%s",
+                self._session_id,
+                self._round_id,
+                exc,
+            )
+            result = None
+        logger.info(
+            "[RoundTerminalArbiter] settle window check: session_id=%s "
+            "round_id=%s result=%s none_attempts=%s false_attempts=%s",
+            self._session_id,
+            self._round_id,
+            result,
+            state.none_attempts,
+            state.false_attempts,
+        )
+        if result is True:
+            outcome = await self._emit_settle_terminal_guarded(
+                context="window settled",
+                snapshot=snapshot,
+            )
+            return await self._retry_after_stale(outcome, snapshot, state)
+        if result is None:
+            state.none_attempts += 1
+            if state.none_attempts >= self._none_max_attempts:
+                logger.warning(
+                    "[RoundTerminalArbiter] settle unknown exhausted "
+                    "after %s windows; forcing terminal: session_id=%s "
+                    "round_id=%s",
+                    state.none_attempts,
+                    self._session_id,
+                    self._round_id,
+                )
+                await self._emit_settle_unknown_terminal_guarded(
+                    context="unknown exhausted"
+                )
+                return False
+            return True
+        state.false_attempts += 1
+        if state.false_attempts >= self._false_max_attempts:
+            logger.warning(
+                "[RoundTerminalArbiter] settle still false after %s "
+                "rechecks, falling back to waiting for team.completed: "
+                "session_id=%s round_id=%s",
+                state.false_attempts,
+                self._session_id,
+                self._round_id,
+            )
+            return False
+        try:
+            await asyncio.sleep(self._false_recheck_sec)
+        except asyncio.CancelledError:
+            return False
+        return True
+
+    async def _retry_after_stale(
+            self,
+            outcome: str,
+            snapshot: SettleSnapshot,
+            state: SettleWindowState,
+    ) -> bool:
+        """stale 导致的 SUPPRESSED 才续窗；其他否决（广播失败/闸门）结束。
+
+        连续 stale 达到独立上限后不硬结束，而是转入 False 慢速预算：
+        15s 复评、8 次为上限；仍耗尽则强制发一帧未确认终态，
+        避免不收口。这样 stale 不会变成无界循环，也不会静默弃收。
+        """
+        if outcome != Outcome.SUPPRESSED:
+            return False
+        if not snapshot.changed(self._ledger):
+            return False
+        if (
+                not self._has_stream_task()
+                or self._is_pause_in_progress()
+                or self._ledger.pending_interaction
+                or self._ledger.completion_signals != snapshot.signals
+        ):
+            return False
+        state.stale_attempts += 1
+        if state.stale_attempts < self._stale_max_attempts:
+            logger.debug(
+                "[RoundTerminalArbiter] settle window stale; retrying: "
+                "session_id=%s round_id=%s stale_attempts=%s",
+                self._session_id,
+                self._round_id,
+                state.stale_attempts,
+            )
+            return True
+        # 快速 stale 预算耗尽：转入慢速 False 预算，保留有界总时长。
+        state.stale_attempts = 0
+        state.false_attempts += 1
+        self._recheck_pending = True
+        if state.false_attempts >= self._false_max_attempts:
+            logger.warning(
+                "[RoundTerminalArbiter] settle stale fallback exhausted after "
+                "%s slow windows; forcing terminal: session_id=%s round_id=%s",
+                state.false_attempts,
+                self._session_id,
+                self._round_id,
+            )
+            await self._emit_settle_unknown_terminal_guarded(
+                context="stale fallback exhausted"
+            )
+            return False
+        logger.warning(
+            "[RoundTerminalArbiter] settle stale budget exhausted; "
+            "falling back to slow recheck %s/%s: session_id=%s round_id=%s",
+            state.false_attempts,
+            self._false_max_attempts,
+            self._session_id,
+            self._round_id,
+        )
+        try:
+            await asyncio.sleep(self._false_recheck_sec)
+        except asyncio.CancelledError:
+            return False
+        return True
 
     def _cancel_quiet_window(self) -> None:
         if self._quiet_task is not None and not self._quiet_task.done():
@@ -823,6 +1069,7 @@ class RoundTerminalArbiter:
             soft: bool,
             cascade_source: Optional[str],
             log_reason: str,
+            stale: Optional[SettleSnapshot] = None,
     ) -> str:
         payload: dict[str, Any] = {
             "event_type": "chat.processing_status",
@@ -835,6 +1082,18 @@ class RoundTerminalArbiter:
             payload.update(stats)
         if error:
             payload["error"] = error
+        # 发帧前同步段复查内容基线：settle 读数/复核是 await 点，期间
+        # leader 或成员新内容帧到达 → 本次终态已过期（尤其 settle-clean
+        # 会级联 park，不能把刚起跑的新一轮暂停掉）。
+        if stale is not None and stale.content_changed(self._ledger):
+            logger.debug(
+                "[RoundTerminalArbiter] terminal skipped (stale content "
+                "baseline): session_id=%s round_id=%s source=%s",
+                self._session_id,
+                self._round_id,
+                log_reason,
+            )
+            return Outcome.SUPPRESSED
         # 最终闸（同步段占位：检查-置位间无让出点）：并发终态源（静默窗
         # fire × 探针/看门狗 fire × 流末兜底）在各自读数 await 后可同时到达
         # 此处——propose/_emit_settle_terminal 入口的去重检查在 await 之前
@@ -867,9 +1126,22 @@ class RoundTerminalArbiter:
             bool(error),
         )
         if cascade_source and self._cascade is not None:
-            # 级联必须独立任务逃生在调用方实现（探针/看门狗会被流收尾
-            # finally 取消，自我 await 会打断自己——现行同口径注入回调）
-            self._cascade(cascade_source)
+            if stale is not None and stale.content_changed(self._ledger):
+                # 广播 await 期间又来新内容：帧已发出无法撤回（旧行为同），
+                # 但绝不能把刚起跑的新一轮 pause 掉；跳过级联，交给后续
+                # 内容帧再武装/新轮收口。
+                logger.info(
+                    "[RoundTerminalArbiter] terminal cascade skipped (stale "
+                    "content baseline after broadcast): session_id=%s "
+                    "round_id=%s source=%s",
+                    self._session_id,
+                    self._round_id,
+                    cascade_source,
+                )
+            else:
+                # 级联必须独立任务逃生在调用方实现（探针/看门狗会被流收尾
+                # finally 取消，自我 await 会打断自己——现行同口径注入回调）
+                self._cascade(cascade_source)
         return outcome
 
     def _reset_round_marks(self) -> None:

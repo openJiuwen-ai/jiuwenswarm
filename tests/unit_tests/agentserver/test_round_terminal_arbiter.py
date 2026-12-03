@@ -15,6 +15,7 @@ from jiuwenswarm.server.runtime.agent_adapter.round_terminal_arbiter import (
     Outcome,
     ProposalSource,
     RoundTerminalArbiter,
+    SettleSnapshot,
 )
 
 
@@ -36,9 +37,13 @@ class _Harness:
             degraded_detail: str | None = None,
             pause: bool = False,
             stream_alive: bool = True,
+            post_broadcast=None,
+            on_settle=None,
     ) -> None:
         self.events: list[dict] = []
         self.cascades: list[str] = []
+        self._post_broadcast = post_broadcast
+        self._on_settle = on_settle
         self.terminal_marked = False
         self.settled_calls = 0
         self._seq = list(settled_seq) if settled_seq is not None else [True]
@@ -50,11 +55,15 @@ class _Harness:
     def build(self) -> RoundTerminalArbiter:
         async def _broadcast(payload: dict) -> None:
             self.events.append(payload)
+            if self._post_broadcast is not None:
+                self._post_broadcast()
 
         async def _settled_check():
             idx = min(self.settled_calls, len(self._seq) - 1)
             self.settled_calls += 1
             value = self._seq[idx]
+            if self._on_settle is not None:
+                self._on_settle()
             if isinstance(value, Exception):
                 raise value
             return value
@@ -164,8 +173,86 @@ async def test_settle_true_defers_then_clean_terminal(monkeypatch) -> None:
     terminals = h.terminals()
     assert len(terminals) == 1
     assert "error" not in terminals[0]
-    # 非降级 settle 轮保持旧行为：只发帧，不 park 运行时（是否全部释放待拍板）
+    # settle 已确证落定：终态后级联 pause park，释放 EventBus/流任务；
+    # 下一次追问走 RESUME_FROM_PAUSE。
+    assert h.cascades == ["settle-clean"]
+
+
+@pytest.mark.asyncio
+async def test_settle_emit_skips_stale_content_baseline() -> None:
+    """读数 await 期间内容基线变化 → 不发终态、不级联（防 park 新轮）。"""
+    h = _Harness(settled_seq=[True])
+    arb = h.build()
+    snapshot = SettleSnapshot.capture(arb._ledger)
+    arb.note_content_frame(is_leader=False)
+    outcome = await arb._emit_settle_terminal(snapshot=snapshot)
+    assert outcome == Outcome.SUPPRESSED
+    assert h.terminals() == []
     assert h.cascades == []
+
+
+@pytest.mark.asyncio
+async def test_settle_cascade_skipped_when_content_arrives_during_broadcast() -> None:
+    """广播 await 期间来新内容：终态已发（旧行为），但不得级联 park 新轮。"""
+    holder: dict[str, RoundTerminalArbiter] = {}
+
+    def _post_broadcast() -> None:
+        holder["arb"].note_content_frame(is_leader=False)
+
+    h = _Harness(settled_seq=[True], post_broadcast=_post_broadcast)
+    arb = h.build()
+    holder["arb"] = arb
+    snapshot = SettleSnapshot.capture(arb._ledger)
+    outcome = await arb._emit_terminal(
+        error=None,
+        stats=None,
+        soft=False,
+        cascade_source="settle-clean",
+        log_reason="settle",
+        stale=snapshot,
+    )
+    assert outcome == Outcome.EMITTED_CLEAN
+    assert len(h.terminals()) == 1
+    assert h.cascades == []
+
+
+@pytest.mark.asyncio
+async def test_not_established_stale_skips_solo_cascade(monkeypatch) -> None:
+    """TNE 分支同样必须复查 stale：读数期间新内容 → 不发帧、不 solo 级联。"""
+    _fast_windows(monkeypatch)
+    h = _Harness(settled_seq=[TeamNotEstablishedError("no team row")])
+    arb = h.build()
+    snapshot = SettleSnapshot.capture(arb._ledger)
+
+    def _on_settle() -> None:
+        h._on_settle = None
+        arb.note_content_frame(is_leader=True)
+
+    h._on_settle = _on_settle
+    outcome = await arb._emit_settle_terminal(snapshot=snapshot)
+    assert outcome == Outcome.SUPPRESSED
+    assert h.terminals() == []
+    assert h.cascades == []
+
+
+@pytest.mark.asyncio
+async def test_settle_stale_retries_are_bounded(monkeypatch) -> None:
+    """stale 快窗有独立上限；耗尽转 False 慢预算，最终强制终态不挂死。"""
+    _fast_windows(monkeypatch)
+    h = _Harness(settled_seq=[True])
+    arb = h.build()
+
+    def _on_settle() -> None:
+        arb.note_content_frame(is_leader=False)
+
+    h._on_settle = _on_settle
+    assert await arb.propose({"source": ProposalSource.SETTLE}) == Outcome.DEFERRED
+    await asyncio.sleep(0.2)
+    terminals = h.terminals()
+    assert len(terminals) == 1
+    assert "error" in terminals[0]
+    # 1 次 proposal + 3 组 × (3 次 stale 快窗)；第 3 组耗尽 false 预算后强终态
+    assert h.settled_calls == 10
 
 
 @pytest.mark.asyncio
@@ -262,19 +349,35 @@ async def test_settle_false_persistent_no_forced_terminal(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_event_recheck_reschedules_after_voided_window(monkeypatch) -> None:
-    """路径：静默窗被新内容帧作废后，团队状态帧触发事件驱动
+    """路径：静默窗被 leader 新内容帧作废后，团队状态帧触发事件驱动
     重评（后台补评任务，不内联），True 且窗口已死时补调度 → 干净终态。"""
     _fast_windows(monkeypatch, quiet=0.02)
     h = _Harness(settled_seq=[False, True, True])
     arb = h.build()
     await arb.propose({"source": ProposalSource.SETTLE})
-    # 窗口排队期间来新内容帧 → 作废
-    arb.note_content_frame(is_leader=False)
+    # 窗口排队期间 leader 新内容帧 → 新一轮 leader 回合，作废
+    arb.note_content_frame(is_leader=True)
     await asyncio.sleep(0.05)  # 作废的窗口到点返回（无终态）
     assert h.terminals() == []
     # 团队落定：状态帧调度补评 → True → 补调度 → 干净终态
     await arb.note_state_frame()
     await asyncio.sleep(0.08)
+    terminals = h.terminals()
+    assert len(terminals) == 1
+    assert "error" not in terminals[0]
+
+
+@pytest.mark.asyncio
+async def test_member_content_does_not_void_settle_window(monkeypatch) -> None:
+    """成员内容帧不作废 settle 静默窗：settle False 本就是在等成员，
+    成员输出是等待期正常流量；窗口应继续复评直到 member 落定。"""
+    _fast_windows(monkeypatch, quiet=0.02)
+    h = _Harness(settled_seq=[False, True])
+    arb = h.build()
+    await arb.propose({"source": ProposalSource.SETTLE})
+    # 成员在途输出：窗口不得作废，仍应在下一 tick 复评到 True。
+    arb.note_content_frame(is_leader=False)
+    await asyncio.sleep(0.05)
     terminals = h.terminals()
     assert len(terminals) == 1
     assert "error" not in terminals[0]
@@ -402,15 +505,27 @@ async def test_not_established_dissolved_soft_close(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_not_established_solo_round_soft_close(monkeypatch) -> None:
+async def test_not_established_solo_round_soft_close_cascades(monkeypatch) -> None:
     _fast_windows(monkeypatch)
     h = _Harness(settled_seq=[TeamNotEstablishedError("no team row")])
     arb = h.build()
-    # 未调 build_team、无团队活动、无降级 → 纯单干轮
+    # 未调 build_team、无团队活动、无降级 → 纯单干轮：软收口后必须
+    # 级联 pause park，否则 leader EventBus/流任务会随会话驻留。
     arb.note_leader_output("正文")
     assert await arb.propose({"source": ProposalSource.SETTLE}) == Outcome.DEFERRED
     await asyncio.sleep(0.05)
     assert len(h.terminals()) == 1
+    assert h.cascades == ["solo-round"]
+
+
+@pytest.mark.asyncio
+async def test_stream_end_solo_round_no_cascade() -> None:
+    """流末四岔：solo round 的流已尽，不级联（cascade_allowed=False）。"""
+    h = _Harness(settled_seq=[TeamNotEstablishedError("no team row")])
+    arb = h.build()
+    arb.note_leader_output("正文")
+    outcome = await arb.propose({"source": ProposalSource.STREAM_END})
+    assert outcome == Outcome.EMITTED_SOFT
     assert h.cascades == []
 
 

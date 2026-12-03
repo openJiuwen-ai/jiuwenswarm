@@ -10,7 +10,10 @@ unless we hook the harness tools here.
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger(__name__)
 
 _installed = False
 
@@ -19,12 +22,19 @@ _COMPACT_BASH_DESCRIPTION = {
         "执行 Bash 命令并返回输出。工作目录会在调用之间保留，"
         "但变量、函数和别名等 Shell 状态不会保留。此工具固定使用 Bash/POSIX 语法，"
         "不要传入 PowerShell 或 CMD 语法。"
+        "禁止按进程名/镜像名批量结束进程（taskkill /IM、Stop-Process -Name、"
+        "wmic process delete、pkill/killall）：这类命令会连带杀掉宿主进程和用户"
+        "自己的程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止。"
     ),
     "en": (
         "Execute a command with Bash and return its output. "
         "The working directory persists between calls, but shell state such as "
         "variables, functions, and aliases does not. Use POSIX/Bash syntax; "
-        "do not send PowerShell or CMD syntax to this tool."
+        "do not send PowerShell or CMD syntax to this tool. "
+        "Never terminate processes by name or image (taskkill /IM, "
+        "Stop-Process -Name, wmic process delete, pkill/killall): such commands "
+        "also kill the host runtime and the user's own programs. Stop a "
+        "background script you started by its PID instead."
     ),
 }
 _COMPACT_POWERSHELL_DESCRIPTION = {
@@ -36,6 +46,10 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
         "条件执行使用 `A; if ($?) { B }`。5.1 下避免对原生命令使用 `2>&1`，"
         "写文本文件时显式指定 UTF-8。使用 `$env:NAME` 访问环境变量；"
         "调用路径含空格的可执行文件时使用 `&`。"
+        "禁止按进程名批量结束进程（Stop-Process -Name、Get-Process ... | "
+        "Stop-Process、taskkill /IM）：这类命令会连带杀掉宿主进程和用户自己的"
+        "程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止"
+        "（`Stop-Process -Id <pid>` 或 `taskkill /F /PID <pid>`）。"
     ),
     "en": (
         "Execute a PowerShell command and return its output. "
@@ -47,18 +61,26 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
         "in 5.1; use `A; if ($?) { B }` for conditional execution. "
         "Avoid `2>&1` on native executables in 5.1 and specify UTF-8 when writing "
         "text files. Use `$env:NAME` for environment variables and `&` to invoke "
-        "an executable whose path contains spaces."
+        "an executable whose path contains spaces. "
+        "Never terminate processes by name (Stop-Process -Name, "
+        "Get-Process ... | Stop-Process, taskkill /IM): such commands also kill "
+        "the host runtime and the user's own programs. Stop a background script "
+        "you started by its PID instead (`Stop-Process -Id <pid>` or "
+        "`taskkill /F /PID <pid>`)."
     ),
 }
 
 
-def _pre_execute_shell_command(command: str) -> str | None:
+def _pre_execute_shell_command(
+        command: str, tool_name: str = "shell",
+) -> str | None:
     """Return an error string when *command* must not run; else None."""
     from openjiuwen.core.sys_operation.shell_process_registry import (
         resolve_shell_session_id,
     )
 
     from jiuwenswarm.agents.harness.common.tools.command_tools import (
+        _blocked_kind,
         _check_command_safety,
         _check_worktree_path_safety,
         _enforce_tui_spawn_budget,
@@ -66,6 +88,11 @@ def _pre_execute_shell_command(command: str) -> str | None:
 
     blocked = _check_command_safety(command)
     if blocked:
+        # 只记录被拦截的类型（自然语言描述），不打印命令内容。
+        logger.warning(
+            "[CommandGuard] blocked tool=%s reason=%s",
+            tool_name, _blocked_kind(blocked),
+        )
         return f"[ERROR]: command rejected for safety ({blocked})."
     worktree_block = _check_worktree_path_safety(command)
     if worktree_block:
@@ -130,8 +157,8 @@ def _ensure_powershell_background_card(tool: Any, language: str) -> None:
 
 
 def _wrap_card_init(
-    original: Callable[..., None],
-    ensure_fn: Callable[[Any, str], None],
+        original: Callable[..., None],
+        ensure_fn: Callable[[Any, str], None],
 ) -> Callable[..., None]:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         original(self, *args, **kwargs)
@@ -153,8 +180,8 @@ def _wrap_card_init(
 
 
 def _wrap_invoke(
-    original: Callable[..., Awaitable[Any]],
-    tool_name: str,
+        original: Callable[..., Awaitable[Any]],
+        tool_name: str,
 ) -> Callable[..., Awaitable[Any]]:
     from openjiuwen.harness.tools.base_tool import ToolOutput
 
@@ -164,7 +191,7 @@ def _wrap_invoke(
             mismatch = _shell_mismatch(tool_name, parsed.command)
             if mismatch:
                 return ToolOutput(success=False, error=mismatch)
-            err = _pre_execute_shell_command(parsed.command)
+            err = _pre_execute_shell_command(parsed.command, tool_name)
             if err:
                 return ToolOutput(success=False, error=err)
         routed_inputs = dict(inputs)
@@ -178,8 +205,8 @@ def _wrap_invoke(
 
 
 def _wrap_stream(
-    original: Callable[..., Any],
-    tool_name: str,
+        original: Callable[..., Any],
+        tool_name: str,
 ) -> Callable[..., Any]:
     from openjiuwen.harness.tools.base_tool import ToolOutput
 
@@ -190,7 +217,7 @@ def _wrap_stream(
             if mismatch:
                 yield ToolOutput(success=False, error=mismatch)
                 return
-            err = _pre_execute_shell_command(parsed.command)
+            err = _pre_execute_shell_command(parsed.command, tool_name)
             if err:
                 yield ToolOutput(success=False, error=err)
                 return

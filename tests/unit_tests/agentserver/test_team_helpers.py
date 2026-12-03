@@ -4616,7 +4616,8 @@ async def test_solo_round_without_build_attempt_settles_clean(monkeypatch):
     建立」不得判死——团队本来就不必要，「未建立」是正常形态。
 
     流形：非 build_team 工具调用 + 正文 final → settle 撞 TeamNotEstablishedError
-    → 干净收口（不带 error）、不级联收流（运行时健康、可追问）。
+    → 干净收口（不带 error）+ 级联 pause park（solo round 没有团队现场需要
+    保活；pause 后追问仍可 RESUME_FROM_PAUSE）。
     对照：build_team 尝试过的真·建团失败仍判死（test_team_round_settle 的
     集成用例兜底）。
     """
@@ -4693,7 +4694,9 @@ async def test_solo_round_without_build_attempt_settles_clean(monkeypatch):
     ]
     assert terminals, "settle 静默窗应补终态"
     assert all("error" not in t for t in terminals), "纯单干轮不得判死"
-    assert cascaded == [], "纯单干轮不得级联收流（运行时健康、可追问）"
+    assert [c["k"].get("source") for c in cascaded] == ["solo-round"], (
+        "纯单干轮软收口后应级联 pause park，避免主理人协程/EventBus 驻留"
+    )
 
 
 @pytest.mark.anyio
