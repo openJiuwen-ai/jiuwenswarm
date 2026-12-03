@@ -13823,6 +13823,7 @@ class JiuWenSwarmDeepAdapter:
         *,
         had_assistant_output: bool,
         emitted_terminal_chat_final: bool,
+        emitted_chat_error: bool = False,
     ) -> bool:
         """Whether the host must synthesize a terminal ``chat.final``.
 
@@ -13835,9 +13836,14 @@ class JiuWenSwarmDeepAdapter:
         may already be ``isProcessing`` from goal.set before the first
         delta/reasoning arrives; without a final the stop control stays stuck.
         ``had_assistant_output`` is retained for call-site/tests but ignored.
+
+        ⑦ error 后 final 出站守卫：error 终态帧（chat.error / execution.error）
+        已终结本轮时不再合成 final，否则前端会把 error 气泡覆盖成正常结束气泡。
         """
         del had_assistant_output  # intentionally unused; see docstring
         if emitted_terminal_chat_final:
+            return False
+        if emitted_chat_error:
             return False
         return not self._goal_record_is_active()
 
@@ -18232,12 +18238,41 @@ class JiuWenSwarmDeepAdapter:
             nonlocal saw_approved_plan_exit_result, had_reasoning_output
             nonlocal visible_text_since_last_final, segment_streamed_text
             nonlocal has_streamed_content, had_visible_text_ever
+            nonlocal emitted_chat_error, demoted_final_after_error_count
             # Frames mirrored from a child stream (subagent / skill node) must
             # not reset the parent's streamed-content flags or stamp the
             # parent's first-byte / first-answer marks.
             if _is_foreign_stream_source(payload):
                 return payload
             event_type = payload.get("event_type")
+            # ⑦ error 后 final 出站守卫：error 终态帧已终结本轮，后续 chat.final
+            # 不得再作为终态帧出站（前端会把 error 气泡覆盖成正常结束气泡）。
+            # 降级为 chat.system_notice，content 原样保留作提示文本。
+            # 错误帧口径与下方 record_stream_metric 一致：execution.error 与
+            # chat.error 同为本轮终态错误（前端 useWebSocket 同样按终态消费）。
+            if event_type in ("chat.error", ERROR_EVENT_TYPE):
+                emitted_chat_error = True
+                # A terminal error ends this round's visible content as
+                # surely as a chat.final does — reset the stamped content
+                # provenance as well: the regular resets (stream-end
+                # synthesize / accumulated flush) are both suppressed once
+                # the error flag is set, and a session-scoped adapter must
+                # not leak the stale kind into the next round.
+                self._stream_content_run_kind = None
+            elif event_type == "chat.final" and emitted_chat_error:
+                payload = dict(payload)
+                payload["event_type"] = "chat.system_notice"
+                event_type = "chat.system_notice"
+                demoted_final_after_error_count += 1
+                # 降级点必须留痕（request_id + 次数）：本守卫修的正是
+                # "终态被覆盖"这类难排查问题，静默改写会让同类线上异常
+                # 无从取证。
+                logger.info(
+                    "[error-final-guard] request_id=%s demoted chat.final to "
+                    "chat.system_notice after terminal error (count=%d)",
+                    rid,
+                    demoted_final_after_error_count,
+                )
             # 监控汇总流内分段（#6745）：在 first_byte 标记同一收口点记录
             try:
                 _note_stream_metrics(str(event_type or ""), payload)
@@ -18815,6 +18850,7 @@ class JiuWenSwarmDeepAdapter:
                 )
             run_failure: tuple[str, str] | None = None
             emitted_chat_error = False
+            demoted_final_after_error_count = 0
             # HITL 暂停标志：本轮有 ask_user 卡片发出时置位，收尾据此发
             # chat.invocation_paused 终结帧（而非普通完成帧），避免前端把"等待用户
             # 输入"误判为"任务完成"。镜像 vendor(clowder-ai) 的 _detect_hitl_pause。
@@ -19316,7 +19352,7 @@ class JiuWenSwarmDeepAdapter:
                     yield held_chunk
                 for held_chunk in _take_held_chunks(refusal_scrub):
                     yield held_chunk
-            if accumulated_text and not suppress_stream_after_hitl:
+            if accumulated_text and not suppress_stream_after_hitl and not emitted_chat_error:
                 # Same rule as _adapt_goal_intermediate_final: demote host
                 # flush only when the flushed text belonged to a goal round.
                 if self._should_demote_goal_intermediate_final():
@@ -19355,6 +19391,7 @@ class JiuWenSwarmDeepAdapter:
             if not suppress_stream_after_hitl and self._should_emit_stream_end_chat_final(
                 had_assistant_output=had_assistant_output,
                 emitted_terminal_chat_final=emitted_terminal_chat_final,
+                emitted_chat_error=emitted_chat_error,
             ):
                 self._stream_content_run_kind = None
                 fallback_content = ""

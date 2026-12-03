@@ -1245,11 +1245,24 @@ agent_ras:
       similar_clause_sim_threshold: 0.95
       # 启动后，自上次 L3 eval 起新增字符达到该门槛才触发语义检测
       semantic_eval_chars: 10000
+      # overthinking 推进豁免：L3 判 overthinking 但证据
+      # 显示结论在推进（复核者 has_progress=true）时降级为仅观察，不软停；
+      # 新颖度不足（子句大量复用旧内容）视为伪推进，不豁免。
+      overthinking_progress_exempt: true
+      # 同一通道单次模型调用的连续豁免上限；达到后恢复原判定（0 = 关闭豁免）
+      overthinking_progress_exempt_max: 3
+      # 豁免所需最小新颖度（0~1）：本轮 eval 窗口内新子句占比低于该值不豁免
+      overthinking_progress_min_novelty: 0.3
+      # 通道累计字符超过该值后豁免不再适用（兜底真死循环；0 = 不限量）
+      overthinking_progress_exempt_max_chars: 200000
   # 恢复侧通用配置
   recovery:
     # LOW 警告时是否向用户推送可见 notice（steering 始终按 policy 执行）
     # 默认 false：[工具调用异常] 等告警不再写入前台回复流，仅向模型注入 steering 自纠偏
     notify_user_on_warning: false
+    # 思考循环软停后允许的恢复续跑次数：耗尽后以错误收尾并携带中断前的部分结果
+    # （1 = 默认，与历史硬编码一致；0 = 软停后立即耗尽报错）
+    max_recovery_attempts: 1
 
 # web_enterprise 聊天附件上传（自部署 MinIO / S3 兼容对象存储）
 # 环境变量：OBS_URL / OBS_ACCESS_KEY / OBS_SECRET_KEY / OBS_BUCKET / OBS_SECURE / OBS_PUBLIC_BASE_URL / OBS_REGION
