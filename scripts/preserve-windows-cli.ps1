@@ -10,7 +10,9 @@ param(
     [switch]$ReplacingElectronNode,
     [switch]$PreparingElectronNodeOverlay,
     [ValidateSet('Auto','None','Python','Electron')][string]$BundledNodeLayout = 'Auto',
-    [string]$LegacyUninstaller = ''
+    [string]$LegacyUninstaller = '',
+    [string]$LegacyNativeSubkey = '',
+    [string]$LegacyWowSubkey = ''
 )
 $ErrorActionPreference = 'Stop'
 # Use this interpreter's built-in modules even when Setup was launched from pwsh.
@@ -254,14 +256,29 @@ function Invoke-LegacyUninstaller([string]$Filename) {
         # Inno starts the TEMP phase as a direct child and can let the original
         # process exit before that child finishes removing directories.
         $filter="ParentProcessId = $($process.Id) AND Name = '_unins.tmp'"
-        do {
-            if ($deadline.ElapsedMilliseconds -ge 120000) { throw 'The old uninstaller did not finish cleanup within 120 seconds.' }
-            if (-not (Get-CimInstance -ClassName Win32_Process -Filter $filter -OperationTimeoutSec 1)) {
-                [IO.File]::Delete((Long-Path $legacyUninstallState))
-                return
-            }
-            Start-Sleep -Milliseconds 100
-        } while ($true)
+        $registry=[Microsoft.Win32.RegistryKey]::OpenBaseKey(
+            [Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+        try {
+            do {
+                $hasRegistration=$false
+                foreach ($subkey in @($LegacyNativeSubkey,$LegacyWowSubkey)) {
+                    if (-not $subkey) { continue }
+                    $entry=$registry.OpenSubKey($subkey)
+                    if ($entry) {
+                        $entry.Dispose()
+                        $hasRegistration=$true
+                        break
+                    }
+                }
+                if (-not $hasRegistration -and -not [IO.File]::Exists((Long-Path $Filename)) -and
+                    -not (Get-CimInstance -ClassName Win32_Process -Filter $filter -OperationTimeoutSec 1)) {
+                    [IO.File]::Delete((Long-Path $legacyUninstallState))
+                    return
+                }
+                if ($deadline.ElapsedMilliseconds -ge 120000) { throw 'The old uninstaller did not finish cleanup within 120 seconds.' }
+                Start-Sleep -Milliseconds 100
+            } while ($true)
+        } finally { $registry.Dispose() }
     } finally { $process.Dispose() }
 }
 

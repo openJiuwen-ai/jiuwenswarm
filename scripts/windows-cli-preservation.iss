@@ -378,7 +378,25 @@ begin
   end;
 end;
 
-function RunWindowsCli(const InstallDirectory, Mode, LegacyUninstaller: String): Boolean;
+procedure RecordCliInitializationFailure(const ReportPath: String; const ResultCode: Integer);
+var
+  ReportLines, Failure: TArrayOfString;
+  Directory, Path: String;
+begin
+  SetArrayLength(Failure, 1);
+  Failure[0] := '[CLI] Initialize failed (helper result ' + IntToStr(ResultCode) + ').';
+  if LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
+    Failure[0] := Failure[0] + #13#10 + '[CLI] Initialize failure: ' + ReportLines[0];
+  Log(Failure[0]);
+  Directory := ExpandConstant('{localappdata}\WorkSwarm\Logs');
+  Path := AddBackslash(Directory) + 'installer-cli-initialize.log';
+  if ForceDirectories(Directory) and SaveStringsToUTF8File(Path, Failure, False) then
+    Log('[CLI] Initialization failure saved to ' + Path)
+  else
+    Log('[CLI] Could not save initialization failure to ' + Path);
+end;
+
+function RunWindowsCli(const InstallDirectory, Mode, LegacyUninstaller, NativeSubkey, WowSubkey: String): Boolean;
 var
   ScriptPath: String;
   ReportPath: String;
@@ -448,7 +466,8 @@ begin
       '" -Mode ' + Mode + ' -ReportPath "' + ReportPath +
       '" -ProgressPath "' + ProgressPath + '"' + ReplacementFlag + LayoutFlag;
   if LegacyUninstaller <> '' then
-    Parameters := Parameters + ' -LegacyUninstaller "' + LegacyUninstaller + '"';
+    Parameters := Parameters + ' -LegacyUninstaller "' + LegacyUninstaller +
+      '" -LegacyNativeSubkey "' + NativeSubkey + '" -LegacyWowSubkey "' + WowSubkey + '"';
   Result := RunCliProcess(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
       Parameters, ProgressPath, StartProgress, EndProgress, ResultCode);
   #ifdef ReplacingElectronNode
@@ -474,10 +493,7 @@ begin
       Log(LegacyMigrationFailure);
     end
     else if Mode = 'Initialize' then
-    begin
-      if LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
-        Log('[CLI] ' + Mode + ' failure: ' + ReportLines[0]);
-    end
+      RecordCliInitializationFailure(ReportPath, ResultCode)
     else
       MsgBox('External CLI preservation failed. Installation will stop before cleanup.' +
         Chr(13) + Chr(10) + 'Details: ' + ReportPath, mbError, MB_OK);
@@ -485,12 +501,12 @@ end;
 
 function PreserveWindowsCli(const InstallDirectory, Mode: String): Boolean;
 begin
-  Result := RunWindowsCli(InstallDirectory, Mode, '');
+  Result := RunWindowsCli(InstallDirectory, Mode, '', '', '');
 end;
 
 function RunBoundedLegacyUninstall(const ExePath, NativeSubkey, WowSubkey: String): Boolean;
 begin
-  Result := RunWindowsCli(ExtractFileDir(ExePath), 'PreserveConfig', ExePath);
+  Result := RunWindowsCli(ExtractFileDir(ExePath), 'PreserveConfig', ExePath, NativeSubkey, WowSubkey);
   if Result then
     Result := not FileExists(ExePath) and not RegKeyExists(HKLM, NativeSubkey) and
       not RegKeyExists(HKLM, WowSubkey);
