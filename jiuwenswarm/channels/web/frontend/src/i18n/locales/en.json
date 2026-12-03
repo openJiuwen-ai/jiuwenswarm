@@ -3110,11 +3110,11 @@
       "botId": "bot_id",
       "groupId": "group_id",
       "userId": "user_id",
-      "jiuwenclawId": "jiuwenclaw_id",
+      "clusterId": "cluster_id",
       "apply": "Apply",
       "switching": "Switching...",
       "logout": "Log out",
-      "customRequired": "bot_id, group_id, user_id and jiuwenclaw_id are required",
+      "customRequired": "bot_id, group_id, user_id and cluster_id are required",
       "noMatch": "No matches",
       "pleaseSelect": "Select"
     }
