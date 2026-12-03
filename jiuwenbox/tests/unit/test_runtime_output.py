@@ -77,6 +77,16 @@ def test_log_permissions_and_path_boundaries(tmp_path):
     assert original.read_bytes() == b"untouched"
 
 
+def test_missing_log_root_is_created_private(tmp_path, monkeypatch):
+    root = tmp_path / "missing" / "runtime"
+    monkeypatch.setenv("JIUWENBOX_RUNTIME_LOG_DIR", str(root))
+    target = root / "agent.out"
+    with RuntimeOutput(str(target), None):
+        pass
+    assert target.is_file()
+    assert root.stat().st_mode & 0o777 == 0o700
+
+
 def test_second_open_failure_releases_stdout(tmp_path):
     stdout = tmp_path / "agent.out"
     with pytest.raises(OSError):
@@ -101,17 +111,18 @@ def test_unprivileged_server_cannot_open_private_host_directory(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_redirected_create_bypasses_parked_warm_slot(tmp_path, monkeypatch):
+async def test_redirected_create_still_claims_warm_slot(tmp_path, monkeypatch):
     from jiuwenbox.server.runtime.process import ProcessRuntime
     runtime = ProcessRuntime()
     monkeypatch.setattr(runtime, "_load_policy", lambda _: SecurityPolicy())
 
-    warm = AsyncMock()
+    warm = AsyncMock(return_value=42)
     monkeypatch.setattr(runtime, "_try_warm_adopt", warm)
-    monkeypatch.setattr(runtime, "_ensure_named_netns", Mock(side_effect=RuntimeError("cold path reached")))
-    with pytest.raises(RuntimeError, match="cold path reached"):
-        await runtime.create("logs-cold", tmp_path / "policy", stdout=str(tmp_path / "agent.out"))
-    warm.assert_not_awaited()
+    pid = await runtime.create(
+        "logs-warm", tmp_path / "policy", stdout=str(tmp_path / "agent.out"), stderr=str(tmp_path / "agent.err"),
+    )
+    assert pid == 42
+    warm.assert_awaited_once()
 
 
 @pytest.mark.parametrize("inherit_stdout,inherit_stderr", [(True, True), (True, False), (False, True), (False, False)])
