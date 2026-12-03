@@ -252,10 +252,21 @@ test('an immediate cron run clears the previous settle barrier before becoming b
     'useChatStore.getState().clearInterruptSettled(targetSessionId);',
     branch,
   );
+  const gate = source.indexOf('shouldMarkCronOptimisticProcessing({', branch);
   const mark = source.indexOf('markCronOptimisticProcessing(targetSessionId);', branch);
   const processing = source.indexOf('setProcessing(targetSessionId, true);', branch);
 
   assert.ok(comment >= 0 && branch > comment, 'the immediate-run branch exists');
   assert.ok(clear > branch, 'the previous settle barrier is cleared');
+  assert.ok(gate > clear, 'personal non-web targets skip optimistic busy');
   assert.ok(clear < mark && mark < processing, 'barrier clear precedes cron busy state');
+});
+
+test('personal run-now wires deliveryChannel into the optimistic-light gate', () => {
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const panel = fs.readFileSync(new URL('../src/components/CronPanel/index.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /deliveryChannel:\s*job\.deliveryChannel/);
+  assert.match(app, /cronDeliveryChannel:\s*selectOptions\?\.deliveryChannel/);
+  assert.match(app, /targets:\s*options\?\.cronDeliveryChannel/);
+  assert.doesNotMatch(app, /resolveCronRunSettleSessionId/);
 });

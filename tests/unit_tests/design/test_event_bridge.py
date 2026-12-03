@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -62,15 +61,19 @@ def test_node_failure_is_persisted_with_its_error():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["designer.graph.updated", "designer.run.updated", "designer.node.updated", "designer.leader.activity"])
 @pytest.mark.parametrize("channel", ["video_tool", "web"])
-async def test_voice_design_canvas_events_reach_web_session(monkeypatch, event, channel):
-    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+async def test_voice_design_canvas_events_reach_web_session(event, channel):
+    from jiuwenswarm.runtime.host_services import install_runtime_push_handler, restore_runtime_push_handler
     from jiuwenswarm.server.runtime.design.team_bridge import _push_team_event
 
-    host = SimpleNamespace(send_push=AsyncMock())
-    monkeypatch.setattr(AgentWebSocketServer, "get_instance", lambda: host)
+    send_push = AsyncMock(return_value=True)
     payload = {"event_type": event, "session_id": "design-chat", "graph": {"graph_id": "g"}}
-    await _push_team_event(channel, "design-chat", payload, "original-turn")
-    frame = host.send_push.call_args.args[0]
+    previous = install_runtime_push_handler(send_push)
+    try:
+        await _push_team_event(channel, "design-chat", payload, "original-turn")
+    finally:
+        restore_runtime_push_handler(send_push, previous)
+    send_push.assert_awaited_once()
+    frame = send_push.await_args.args[0]
     assert frame["channel_id"] == "web"
     assert frame["session_id"] == "design-chat"
     assert frame["request_id"] == "original-turn"

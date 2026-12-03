@@ -25,6 +25,7 @@ files:
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/channels/web/frontend/src/types/index.ts
   - tests/unit_tests/agentserver/test_worker_failure_history.py
+  - tests/unit_tests/agentserver/test_worker_failure_fork_history.py
   - tests/unit_tests/server/jiuwenmate/test_session_scheduler.py
   - jiuwenswarm/channels/web/frontend/tests/historyRestorePagination.test.mjs
 designs: []
@@ -176,3 +177,17 @@ develop 合并目标分支时保留 `record_session_turn_error` 与新增会话�
 本轮合入 develop `11c19c53a5dc46903cdb7da70b41b2cbfaa6f5d5`、0.2.10 `b38b2fe95c400a09a713dd17a1fe9e31d94f779b`，分别按目标锁文件重新同步依赖。最终相关回归 develop 617 passed、release 582 passed，无失败、错误或跳过。覆盖历史、回退/压缩、metadata 字段所有权及跨进程更新、模式切换、在途恢复、线程池饱和及 IPC/网关背压。最初 develop 一轮为 97 passed、1 failed：四个并发写入首次创建 Windows 生命周期锁文件时，在既有 `project_store.file_lock` 的初始化 `flush()` 处遇到 `PermissionError`，尚未进入本次 metadata 提交逻辑；保留 `develop-after.xml/log`，后续定向 100 项和最终相关 617 项均通过，不删除首轮记录或据此声称所有 Windows 并发边界均已覆盖。
 
 两分支前端各 13 + 24 项及产品构建通过。resident/JSONL、front_loopback/旧 JSON 共四组真实 Worker 终止、替换、持久化、回退拒绝迟到错误写入及后续重试通过；12 个跟踪 Worker 均确认退出，五个相关生产文件指纹与最终候选一致。业务 Runtime 使用确定性替身，未扩大为原始每日 WHL、完整产品、真实模型或 Linux/macOS 验收。证据保存在 `D:\work_space\issue6794-rewind-metadata-fix-20261203\evidence`。本地遵循仓库约束未运行独立静态检查或格式化工具；最终提交的完整远端 UT/CodeCheck 按实际 SHA 核对。
+
+### 2026-12-03 分支会话回退的继承错误投影修订
+
+对 `c4e213517f` / `212dd85202` 的验收确认一项 P2：父会话 Worker 失败、继续下一轮后创建分支，再在分支中回退，继承记录上的 `supervisor_failure_record` 被当作分支自身错误，生成 `last_turn_error`。既有前端明确忽略 `forkedFromSessionId` 消息参与当前错误判定，但冷侧栏会读新摘要并亮起幽灵红标。两 PR 的 JSONL/旧 JSON 各两项反例失败；未修改目标 `59da97361b` / `f7a81e9bf1` 各两项通过。原始反例和生产前端消费结果保存在 `D:\work_space\issue6794-final-acceptance-20261203\evidence`。
+
+重建当前错误摘要时排除带 `forked_from` 的父会话继承记录，继续保留原历史文本。分支自身真实失败没有该标记，仍可保存、重建并显示错误；移除自身失败后也不会再次显露父会话红标。最后用户时间和历史版本仍由既有投影逻辑维护，不调整副本身份、历史格式、前端协议或生命周期锁。
+
+新增独立回归文件覆盖两种历史格式下的主历史重写、回退及双向部分压缩，共 8 项，修复前全部失败。每项还验证分支新用户轮次、新失败保存、再次重建摘要和回退清除自身失败，并独立读取历史确认继承文本仍保留。修复后两分支的故障历史、metadata 选项和 fork 相关既有用例各 157 项通过，原始审查探针各两项通过。
+
+本轮合入 develop `9c3683eb35faeeb64c7f73aeb90541b266ed5b4c`、0.2.10 `f7a81e9bf191fba487557e1c1eab7fd39c9bc2df`，分别按目标锁文件同步测试环境。四组真实 Worker 实验除原故障恢复、冷进程读取、正常重试、回退及迟到写入竞争外，增加从真实故障落盘数据创建分支并回退的验证；JSONL/resident 与旧 JSON/front_loopback 均通过。12 个跟踪 Worker 均确认退出。生产前端历史解析和侧栏函数消费本轮实际数据，确认继承错误文本保留、分支冷标记为空，原始父会话故障标记仍恢复。五个生产文件指纹与候选一致。
+
+本轮证据保存在 `D:\work_space\issue6794-fork-fix-20261203\evidence`。业务 Runtime 仍为确定性替身，不扩大为真实模型、原始每日 WHL 或 Linux/macOS 验收；本轮生产前端逻辑验证在 Node 运行，未增加浏览器页面实操。不运行本地独立静态检查/格式化，最终 SHA 的完整远端 UT/CodeCheck 另行确认。
+
+最终合并候选的扩大回归：develop 674 passed、0.2.10 639 passed，无失败、错误或跳过；两目标前端各 37 项及产品构建通过。

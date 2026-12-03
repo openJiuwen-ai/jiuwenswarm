@@ -282,13 +282,15 @@ async def test_cleanup_cancels_running_control_owner_before_closing_adapter(make
     task = asyncio.create_task(collect())
     cleanup = None
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        # CI/xdist can delay task scheduling past a 2s barrier; keep assertions,
+        # only widen the wait so cleanup ownership checks stay deterministic.
+        await asyncio.wait_for(entered.wait(), 10)
         cleanup = asyncio.create_task(facade.cleanup())
-        await asyncio.wait_for(completion_requested.wait(), 2)
+        await asyncio.wait_for(completion_requested.wait(), 10)
         assert not cleanup.done()
         adapter.cleanup.assert_not_awaited()
         receipt.set_result(None)
-        await asyncio.wait_for(cleanup, 2)
+        await asyncio.wait_for(cleanup, 10)
         assert task.cancelled()
     finally:
         if not receipt.done():
@@ -320,7 +322,7 @@ async def test_retry_from_another_task_does_not_cancel_the_finished_control_call
     with pytest.raises(OSError, match="disk full"):
         _chunks = [chunk async for chunk in facade.deliver_control_input(resume())]
     fail = False
-    await asyncio.wait_for(asyncio.create_task(facade.cleanup()), 2)
+    await asyncio.wait_for(asyncio.create_task(facade.cleanup()), 10)
     assert not facade._control_input_executions
     assert writes[-1]["content"] == "partial"
 
