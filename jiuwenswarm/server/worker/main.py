@@ -139,9 +139,8 @@ def _run_worker() -> int:
     )
 
     enable_background_logging()
-    from jiuwenswarm.server.worker.diagnostics import enable_worker_diagnostics
+    from jiuwenswarm.server.worker.diagnostics import disable_worker_diagnostics, enable_worker_diagnostics
 
-    enable_worker_diagnostics()
     parser = argparse.ArgumentParser(prog="jiuwenswarm-runtime-worker")
     parser.add_argument(
         "--socket", help="Unix socket or named-pipe path (resident mode)."
@@ -225,6 +224,7 @@ def _run_worker() -> int:
         "generation": None,
     }
 
+    enable_worker_diagnostics()
     _activate_managed_external_cli_paths()
     from jiuwenswarm.server.worker.service import WorkerForceExit, serve_worker
 
@@ -275,8 +275,11 @@ def _run_worker() -> int:
                 if not stop_background_logging():
                     exit_process(exit_code)
             finally:
-                if restore_handlers is not None:
-                    restore_handlers()
+                try:
+                    disable_worker_diagnostics()
+                finally:
+                    if restore_handlers is not None:
+                        restore_handlers()
     return exit_code
 
 
