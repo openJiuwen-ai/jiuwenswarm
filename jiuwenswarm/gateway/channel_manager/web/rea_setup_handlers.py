@@ -953,38 +953,38 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
                     persist_detected_component_env,
                     "hopper",
                 )
-            payload, verification = await asyncio.gather(
-                asyncio.to_thread(
-                    scan_rea_setup,
-                    include_enhanced=include_enhanced,
-                ),
-                _verify_rea_mcp(
-                    services=services,
-                    channel=channel,
-                    probe_hopper=probe_hopper,
-                ),
+            payload = await asyncio.to_thread(
+                scan_rea_setup,
+                include_enhanced=include_enhanced,
             )
-            if payload.get("ready"):
-                if not verification["ok"]:
-                    payload = await asyncio.to_thread(
-                        scan_rea_setup,
-                        include_enhanced=include_enhanced,
-                    )
-                if include_enhanced:
-                    payload = await _attach_capability_cards(payload, verification)
-                else:
-                    payload["capability_cards"] = []
-                    payload["rea_inventory_diagnostics"] = {
-                        "mcp_tool_count": verification["tool_count"],
-                        "mcp_verified": verification["ok"],
-                        "error": verification.get("error"),
-                        "hopper_ready": verification.get("hopper_ready"),
-                        "hopper_probe_error": verification.get("hopper_probe_error"),
-                    }
-            else:
+            if not payload.get("ready"):
                 payload["capability_cards"] = []
                 payload["rea_inventory_diagnostics"] = {
                     "error": "REA base environment is not ready",
+                }
+                await channel.send_response(ws, req_id, ok=True, payload=payload)
+                return
+
+            verification = await _verify_rea_mcp(
+                services=services,
+                channel=channel,
+                probe_hopper=probe_hopper,
+            )
+            if not verification["ok"]:
+                payload = await asyncio.to_thread(
+                    scan_rea_setup,
+                    include_enhanced=include_enhanced,
+                )
+            if include_enhanced:
+                payload = await _attach_capability_cards(payload, verification)
+            else:
+                payload["capability_cards"] = []
+                payload["rea_inventory_diagnostics"] = {
+                    "mcp_tool_count": verification["tool_count"],
+                    "mcp_verified": verification["ok"],
+                    "error": verification.get("error"),
+                    "hopper_ready": verification.get("hopper_ready"),
+                    "hopper_probe_error": verification.get("hopper_probe_error"),
                 }
             await channel.send_response(ws, req_id, ok=True, payload=payload)
         except Exception as exc:  # noqa: BLE001

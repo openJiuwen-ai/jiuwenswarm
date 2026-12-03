@@ -356,6 +356,8 @@ These methods use the regular `/ws` request envelope. They are only available fo
 
 > `project.git.status` reads the live worktree without persisting or waking watchers. `project.git.probe` re-detects Git state, persists `ProjectInfo.git`, and wakes `/ws/git` watchers.
 
+Project Git operations report `GIT_NOT_FOUND` when Git is missing or cannot run. Project creation and probing store `git.status = "git_missing"` in this case. On macOS, use `git --version` to check whether Git runs and check the Xcode Command Line Tools configuration if it fails. If the tools are missing, run `xcode-select --install`.
+
 ### DiffSummary / DiffFileEntry / Hunk
 
 | Structure | Key fields | Description |

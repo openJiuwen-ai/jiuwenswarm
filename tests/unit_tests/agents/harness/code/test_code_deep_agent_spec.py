@@ -60,6 +60,9 @@ class _FakeCodeAdapter:
     def _get_tool_build_func(self, tool_name, agent_id):
         raise AssertionError(f"unexpected tool build: {tool_name}/{agent_id}")
 
+    def _build_skill_retrieval_toolkit(self, _agent_id):
+        return None
+
     def _register_multimodal_tools(self, _agent_id, *, fail_on_error=False):
         return []
 
@@ -138,6 +141,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert spec.rails[0].params == {"configured_rails": ["SkillUseRail"]}
     assert spec.tools[0].params == {
         "configured_tools": ["web_free_search"], "include_multimodal": True,
+        "include_skill_retrieval": True,
     }
     assert spec.subagents[0].factory_kwargs == {
         "subagents": {"code_agent": {"enabled": True}},

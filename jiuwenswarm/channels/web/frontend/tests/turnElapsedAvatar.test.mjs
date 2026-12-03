@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 
 await build({
   stdin: { contents: `export * from './src/components/ChatPanel/MessageList.tsx';
+    export { useChatStore } from './src/stores/chatStore.ts';
     export * from './src/applicationPlugins/taskProgressStore.ts';
     export * from './src/applicationPlugins/taskTimelineClock.ts';`, resolveDir: process.cwd(), loader: 'tsx' },
   bundle: true,
@@ -33,7 +34,51 @@ await build({
   ],
 });
 
-const { ChatTimelineList, TurnElapsed, useApplicationTaskStore, taskTimelineClock } = await import('../node_modules/.cache/chat-timeline-list/MessageList.mjs');
+const { ChatTimelineList, TurnElapsed, useApplicationTaskStore, taskTimelineClock, useChatStore } = await import('../node_modules/.cache/chat-timeline-list/MessageList.mjs');
+
+test('a controlled work block keeps the personal grouping independent of other active sessions', async () => {
+  const previous = useChatStore.getState();
+  const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const start = Date.now() - 20000;
+  const workItems = [1, 2].map((n) => ({
+    type: 'reasoning', key: `private-${n}`, turnId: 0, showAvatar: false,
+    segment: { id: `private-${n}`, text: `private thought ${n}`, startedAt: start + n,
+      updatedAt: start + n + 1, closedAt: start + n + 1, closed: true },
+  }));
+  try {
+    useChatStore.getState().ensureRuntime('other-personal-session');
+    useChatStore.setState({ activeSessionId: 'other-personal-session' });
+    useChatStore.getState().appendReasoning('other-personal-session', 'unrelated personal reasoning');
+    await act(async () => root.render(createElement(ChatTimelineList, {
+      messages: [], workItems, sessionId: 'private-request', virtualized: false,
+    })));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 220)));
+    const collapsed = container.querySelector('[data-testid="chat-panel-completed-work-chip"]');
+    assert.ok(collapsed);
+    await act(async () => collapsed.click());
+    const summary = container.querySelector('[data-testid="chat-panel-completed-work-chip"]');
+    assert.equal(summary.getAttribute('aria-expanded'), 'true');
+    assert.match(container.textContent, /private thought 1/);
+    assert.equal(container.textContent.includes('unrelated personal reasoning'), false);
+    await act(async () => {
+      useChatStore.getState().ensureRuntime('another-personal-session');
+      useChatStore.setState({ activeSessionId: 'another-personal-session' });
+      useChatStore.getState().setLoadingHistory('another-personal-session', true);
+    });
+    assert.equal(container.querySelector('[data-testid="chat-panel-completed-work-chip"]') === summary, true);
+    assert.equal(summary.getAttribute('aria-expanded'), 'true');
+    assert.match(container.textContent, /private thought 2/);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    useChatStore.setState(previous, true);
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+  }
+});
 
 async function checkDuplexElapsed(hasWork) {
   const originalNow = Date.now;

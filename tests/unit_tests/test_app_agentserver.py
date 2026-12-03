@@ -100,7 +100,7 @@ async def test_supervisor_attaches_before_waiting_for_worker_ipc(monkeypatch):
     front = _FakeFront("127.0.0.1", 18092)
 
     class Supervisor:
-        def __init__(self, readiness, *, forwarder, host, port):
+        def __init__(self, readiness, *, forwarder, host, port, recorder=None):
             assert readiness is front.readiness
             assert forwarder is front.forwarder
             assert (host, port) == (front.host, front.port)

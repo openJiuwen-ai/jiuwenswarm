@@ -1512,7 +1512,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "Automatic Skill Retrieval",
-        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills."
+        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills. Start a new session after enabling this setting."
       },
       "topic_recommendation_enabled": {
         "title": "Topic recommendations",
@@ -2661,8 +2661,6 @@
     "editTaskDropAttachments": "Editing will remove the {{count}} attachment(s) carried by this task. Continue?",
     "holdToSpeak": "Hold to speak",
     "send": "Send (Enter)",
-    "agentGroupDeletedTitle": "Expert Team Deleted",
-    "agentGroupDeletedDescription": "The Expert Team bound to this conversation has been deleted and can no longer be used. Chat history is still available.",
     "placeholderAgentGroupDeleted": "This Expert Team has been deleted",
     "stop": "Stop",
     "taskFullDuplexStart": "Start full-duplex voice",
@@ -4518,8 +4516,8 @@
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
-        "skillsSuffix": " skills",
-        "edgesSuffix": " links"
+        "skillsSuffix": " canvas skills",
+        "edgesSuffix": " canvas links"
       },
       "searchPlaceholder": "Search skills and filter graph",
       "minConfidence": "Minimum link strength {{percent}}%",
@@ -5035,6 +5033,7 @@
       "actionError": "The action could not be completed. Try again in a moment.",
       "agentAccessDenied": "You are outside the authorized scope. The action was denied.",
       "duplicateName": "An Expert with this name already exists. Choose a different name and try again.",
+      "deleteSuccess": "Expert \"{{name}}\" was deleted.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
       "agentDefinitionUnavailable": "This Expert definition is incomplete and cannot be used right now.",
       "skillUnavailable": "A selected skill is no longer available. Refresh the skill list and try again.",
@@ -5786,7 +5785,7 @@
       "transientState": "The repository is merging or rebasing; branch switching is temporarily unavailable.",
       "branchNotFound": "Branch not found; refresh and try again.",
       "branchAlreadyExists": "A branch with this name already exists.",
-      "gitNotFound": "Git is not installed in this environment; branch features are unavailable.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run to use branch features.",
       "operationFailed": "Git operation failed; please retry later."
     },
     "publish": {
@@ -5831,7 +5830,7 @@
       "pushRejected": "The remote rejected the push; sync remote changes and check branch protection or permissions.",
       "gitTimeout": "Git operation timed out; check repository status and network, then retry.",
       "notGitRepository": "This project is not a Git repository.",
-      "gitNotFound": "Git is not installed in this environment.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run.",
       "projectDirMissing": "The project directory does not exist."
     },
     "reviewPanel": {
@@ -6188,6 +6187,18 @@
       "pending": "Pending install/connect",
       "available": "Connected"
     },
+    "filters": {
+      "all": "All",
+      "installed": "Installed",
+      "uninstalled": "Not installed",
+      "preset": "Preset"
+    },
+    "mineSourceFilter": {
+      "all": "All",
+      "preset": "Preset",
+      "custom": "Custom",
+      "hub": "From marketplace"
+    },
     "create": {
       "menuLabel": "Create",
       "manual": "Create manually",
@@ -6369,6 +6380,7 @@
       "type": "Type",
       "typeStdio": "STDIO",
       "typeHttp": "Streamable HTTP",
+      "typeSse": "SSE",
       "command": "Startup command",
       "args": "Arguments",
       "pleaseInput": "Please enter",
@@ -6377,11 +6389,21 @@
       "value": "Value",
       "bearerTokenEnvKey": "Bearer token env var",
       "headers": "Headers",
+      "headersRequest": "Request headers",
+      "headersHint": "Optional. Auth example: key Authorization, value Bearer ${MCP_BEARER_TOKEN}.",
       "headersFromEnv": "Headers from env var",
       "envPassthrough": "Env passthrough",
       "envVarName": "Env var name",
+      "timeoutS": "Timeout (seconds)",
+      "timeoutSHint": "Optional",
+      "timeoutInvalid": "Timeout must be a positive number",
+      "customConfig": "Custom configuration (JSON object)",
+      "customConfigHint": "Optional. Runtime extensions only, e.g. {\"dynamic_token_url\": \"https://.../token\"}. Do not repeat fields already set above.",
+      "customConfigInvalid": "Custom configuration must be a JSON object.",
+      "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
-      "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below."
+      "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",
@@ -6447,6 +6469,9 @@
       "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
       "versionUnavailable": "This version failed to load and cannot be selected",
       "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
+      "hostVersionTooLow": "This WorkSwarm version is too low for the plugin. Upgrade WorkSwarm or install a compatible plugin version.",
+      "hostVersionTooLowWithVersions": "This WorkSwarm version is too low for the plugin: it needs WorkSwarm {{required}}, but this is {{current}}. Upgrade WorkSwarm and try again.",
+      "hostVersionUnknown": "The current WorkSwarm version could not be determined, so plugin compatibility cannot be verified.",
       "publish": "Publish",
       "uninstallConfirm": "Choose how to uninstall: \"Uninstall v{{version}}\" removes only the active version and keeps other installed versions (inactive); \"Uninstall all\" deletes every version of \"{{name}}\" from the workspace and cannot be undone.",
       "uninstallSingleConfirm": "Uninstall \"{{name}}\"? v{{version}} is the only version in the workspace, so uninstalling deletes all of its files and cannot be undone.",
@@ -7017,6 +7042,7 @@
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
     "installComplete": "All applicable enhanced capabilities are installed",
+    "continueInstallCompleteHint": "All automatically installable capabilities have been handled. Remaining capabilities require manual setup or are unavailable on this system.",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",
@@ -7436,10 +7462,12 @@
       },
       "approval": {
         "title": "The employee requests permission for these tool calls",
+        "waiting": "Waiting for approval",
         "expires": "Approve before {{time}}. The request is denied after it expires.",
         "truncated": "Arguments are truncated. Approval still applies only to this complete call.",
-        "approveOne": "Allow this call once",
-        "rejectAll": "Reject all calls",
+        "approveOne": "Allow this operation once",
+        "rejectAll": "Reject the operations above",
+        "approveHint": "Only the selected operation will be allowed. The other operations will be rejected.",
         "status": {
           "approved": "Approved; resuming",
           "rejected": "Rejected",

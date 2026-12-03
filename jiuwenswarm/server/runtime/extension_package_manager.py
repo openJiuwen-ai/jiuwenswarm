@@ -1138,6 +1138,38 @@ def _kind_root(kind: str, *, agent_workspace: Path | None = None) -> Path:
     return _equipment_workspace(agent_workspace) / "plugins" / kind
 
 
+_BUILTIN_SEEDED_MARKER = ".builtin_seeded"
+
+
+def builtin_package_seed_ids(kind: str) -> set[str]:
+    """Return the shipped package ids already seeded in this home."""
+    marker = _kind_root(kind) / _BUILTIN_SEEDED_MARKER
+    try:
+        return set(marker.read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def builtin_package_seeded(kind: str, package_id: str) -> bool:
+    """Whether a shipped package of this kind was already seeded in this home.
+
+    Reads the ``.builtin_seeded`` marker next to the kind root (same contract
+    as the AgentGroup shelf): once a package id is recorded, later starts do
+    not seed it again, so an explicit uninstall is respected.
+    """
+    return package_id in builtin_package_seed_ids(kind)
+
+
+def mark_builtin_package_seeded(kind: str, package_id: str) -> None:
+    """Record a shipped package id in the ``.builtin_seeded`` marker."""
+    if builtin_package_seeded(kind, package_id):
+        return
+    marker = _kind_root(kind) / _BUILTIN_SEEDED_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with marker.open("a", encoding="utf-8") as stream:
+        stream.write(f"{package_id}\n")
+
+
 def expert_package_roots(package_type: str) -> tuple[Path, Path, Path]:
     """Return ``(marketplace.json, local/, built_in/)`` for installed expert packages.
 
@@ -4960,12 +4992,8 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
     """
     if not _agent_group_catalog_bound():
         return []
-    marker_path = _kind_root(_AGENT_GROUP_KIND) / ".builtin_seeded"
-    try:
-        seeded = set(marker_path.read_text(encoding="utf-8").split())
-    except OSError:
-        seeded = set()
     installed: list[str] = []
+    seeded = builtin_package_seed_ids(_AGENT_GROUP_KIND)
     for resource_dir in _iter_resource_package_dirs(_AGENT_GROUP_KIND):
         package_id = resource_dir.name
         if package_id in seeded:
@@ -4976,13 +5004,11 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
             if not is_agent_group_installed(package_id):
                 install_agent_group({"id": package_id})
                 installed.append(package_id)
-            marker_path.parent.mkdir(parents=True, exist_ok=True)
-            with marker_path.open("a", encoding="utf-8") as stream:
-                stream.write(f"{package_id}\n")
+            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+            seeded.add(package_id)
         except Exception as exc:  # noqa: BLE001 - one bad shelf package must not block startup
             logger.warning("builtin agent_group %r not installed: %s", package_id, exc)
             continue
-        seeded.add(package_id)
     return installed
 
 
@@ -5139,6 +5165,19 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
+    # The bundled memory plugin is seeded once per home; recording the id here
+    # keeps a later start from reinstalling what the user just uninstalled.
+    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+    if package_id == MEMORY_PLUGIN_ID:
+        try:
+            mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
+        except OSError as exc:
+            logger.warning(
+                "Uninstalled builtin memory plugin %s, but could not record the seed marker: %s. "
+                "The next start may reinstall it.",
+                package_id, exc,
+            )
 
 
 def is_agent_template_installed(package_id: str) -> bool:

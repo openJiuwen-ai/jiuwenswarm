@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Callable, Mapping, MutableMapping, Sequence
+from typing import Any, Callable, Mapping, MutableMapping, Sequence
 
 import portalocker
 
@@ -73,6 +73,19 @@ def serialize_playwright_mcp_args(args: Sequence[str]) -> str:
 
 def _resource_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "resources" / "runtime" / "playwright-mcp"
+
+
+def session_mcp_params(params: Mapping[str, Any], state_dir: Path) -> dict[str, Any]:
+    """Separate SDK profile storage from Playwright's existing file-access root."""
+    workdir = Path(params.get("cwd") or Path.cwd()).expanduser().resolve()
+    env = dict(params.get("env") or {})
+    preload = json.dumps((_resource_dir() / "session-cwd.cjs").as_posix(), ensure_ascii=False)
+    # Node and npx both consume NODE_OPTIONS. No shell, proxy process, or
+    # unrestricted file access is needed to preserve the original launch cwd.
+    options = env.get("NODE_OPTIONS", "")
+    env["NODE_OPTIONS"] = f"--require={preload} {options}".rstrip()
+    env["JIUWENSWARM_PLAYWRIGHT_LAUNCH_CWD"] = str(workdir)
+    return {**params, "cwd": str(state_dir), "env": env}
 
 
 def _sha256(path: Path) -> str:

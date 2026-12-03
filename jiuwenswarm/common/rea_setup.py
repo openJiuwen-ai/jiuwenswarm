@@ -2243,6 +2243,21 @@ def _managed_node_is_usable(root: Path, platform_data: dict[str, Any]) -> bool:
     return detected is not None and supports_rea_node(detected)
 
 
+def _repair_missing_managed_node_files(root: Path, staging: Path) -> None:
+    """Copy missing runtime files without renaming the existing managed root."""
+
+    for source in staging.rglob("*"):
+        relative = source.relative_to(staging)
+        target = root / relative
+        if source.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
 def _install_managed_node_runtime(
     workspace_path: Path,
     root: Path,
@@ -2285,9 +2300,18 @@ def _install_managed_node_runtime(
                 "不满足 REA 版本要求"
             )
         if root.exists():
-            root.replace(backup)
-            moved_existing = True
-        staging.replace(root)
+            try:
+                root.replace(backup)
+                moved_existing = True
+            except PermissionError:
+                # File Explorer or another process may hold a handle on the
+                # runtime directory. Repair only missing files so a missing
+                # npm tree can still be restored without renaming its parent.
+                _repair_missing_managed_node_files(root, staging)
+                if not _managed_node_is_usable(root, platform_data):
+                    raise
+        if moved_existing or not root.exists():
+            staging.replace(root)
         if backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
     except Exception:
@@ -2305,10 +2329,6 @@ def ensure_node_runtime(
 ) -> NodeRuntime:
     """Resolve a compatible local Node runtime or install the pinned fallback."""
 
-    runtime = resolve_node_runtime(preferred_node)
-    if runtime is not None:
-        return runtime
-
     workspace_path = _workspace_path(workspace)
     manifest = load_node_runtime_manifest()
     platform_data = (manifest.get("platforms") or {}).get(_platform_id())
@@ -2321,6 +2341,29 @@ def ensure_node_runtime(
         raise RuntimeError("受管 Node 运行时清单不完整")
 
     root = workspace_path / extract_to
+    preferred_is_managed = False
+    if preferred_node:
+        try:
+            preferred_path = Path(preferred_node).expanduser().resolve()
+            managed_path = root.resolve()
+            preferred_is_managed = (
+                preferred_path == managed_path
+                or managed_path in preferred_path.parents
+            )
+        except OSError:
+            pass
+    if preferred_is_managed and not _managed_node_is_usable(root, platform_data):
+        _install_managed_node_runtime(
+            workspace_path,
+            root,
+            platform_data,
+            progress_callback,
+        )
+
+    runtime = resolve_node_runtime(preferred_node)
+    if runtime is not None:
+        return runtime
+
     if not _managed_node_is_usable(root, platform_data):
         _install_managed_node_runtime(
             workspace_path,

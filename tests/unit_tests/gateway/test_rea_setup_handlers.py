@@ -291,6 +291,50 @@ async def test_base_status_scope_skips_enhanced_inventory(monkeypatch) -> None:
     assert channel.response["payload"]["capability_cards"] == []
 
 
+async def test_status_skips_mcp_verification_when_base_is_not_ready(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.response = None
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.response = kwargs
+
+    async def fail_verify(*_args, **_kwargs):
+        raise AssertionError("MCP verification must wait until the base environment is ready")
+
+    monkeypatch.setattr(
+        rea_setup_handlers,
+        "scan_rea_setup",
+        lambda **_kwargs: {
+            "ready": False,
+            "base": [],
+            "enhanced": [],
+            "enhanced_plan": [],
+        },
+    )
+    monkeypatch.setattr(rea_setup_handlers, "_verify_rea_mcp", fail_verify)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+    await channel.methods["rea.status.get"](
+        object(),
+        "req-base-missing",
+        {"scope": "all"},
+        "sess",
+    )
+
+    assert channel.response["ok"] is True
+    assert channel.response["payload"]["ready"] is False
+    assert channel.response["payload"]["capability_cards"] == []
+    assert channel.response["payload"]["rea_inventory_diagnostics"] == {
+        "error": "REA base environment is not ready"
+    }
+
+
 async def test_status_handler_forwards_explicit_hopper_probe(monkeypatch) -> None:
     class FakeChannel:
         def __init__(self) -> None:

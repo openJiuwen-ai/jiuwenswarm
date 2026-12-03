@@ -1381,19 +1381,34 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """The login a task pane's /ws handshake borrows from the desktop window; empty for any other handshake.
 
         The gateway reads the login from the handshake. Signing in gives it to the desktop window, but a task pane
-        runs in the Office app's own browser and never has it, so its conversations would lack the signed-in
-        account's models. The desktop window's handshakes record their login here, and those of the panes this
-        server serves over HTTPS borrow it. A pane connected before the sign-in keeps no login until it reconnects.
+        runs in the Office or WPS app's own browser and never has it, so its conversations would lack the signed-in
+        account's models. The desktop window's handshakes record their login here, and those of the panes borrow
+        it. A pane connected before the sign-in keeps no login until it reconnects.
         """
-        pane_origin = getattr(self.server, "pane_origin", None)
+        listener_origin = getattr(self.server, "pane_origin", None)
         own_login = self._handshake_login()
-        if pane_origin is None:
-            if self.headers.get("Origin") and self._is_this_machines_page():
-                type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
+        origin = self.headers.get("Origin")
+        if listener_origin is None and origin and self._is_this_machines_page():
+            type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
             return ""
-        if own_login or self.headers.get("Origin") != pane_origin:
+        if own_login or not origin or origin != (listener_origin or self._wps_pane_origin()):
             return ""
         return type(self).desktop_login_session
+
+    def _wps_pane_origin(self) -> str | None:
+        """The origin of a WPS task pane: this desktop server's own, over a loopback name.
+
+        WPS loads its panes from this server over HTTP, outside the desktop window, so they hold no desktop cookie.
+        No other page of this origin runs there: a document this server serves inline is sandboxed to an opaque
+        origin, and the Host check keeps out a site that points its own name at 127.0.0.1.
+        """
+        if not self.desktop_token:
+            return None
+        host = self.headers.get("Host", "")
+        hostname = urlparse(f"//{host}").hostname or ""
+        if not (_is_loopback_address(self.client_address[0]) and _is_loopback_name(hostname)):
+            return None
+        return f"http://{host}"
 
     def _handshake_login(self) -> str:
         """The login session a /ws handshake carries, read in the gateway's order: header, cookie, query."""
@@ -1537,7 +1552,24 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             )
         return True
 
+    def write_portal_error(self, status: int, code: str, message: str) -> None:
+        """Send a Portal transport error through the Web response writer."""
+        self._write_json(status, {"error": code, "message": message})
+
+    def portal_access_denied(self) -> bool:
+        """Apply the desktop access policy before forwarding a Portal request."""
+        return self._check_desktop_access()
+
     def _dispatch_proxy(self) -> bool:
+        from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
+
+        trusted_https = (
+            _is_loopback_address(self.client_address[0])
+            and self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
+        )
+        same_origin = self._is_same_origin_request("https" if trusted_https else "http")
+        if dispatch_portal_proxy(self, same_origin=same_origin):
+            return True
         if self._is_api_route() or self._is_extension_asset_route():
             self._proxy_http()
             return True
@@ -1562,7 +1594,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         return route
 
-    def _is_same_origin_system_plugin_recovery_request(self, scheme: str) -> bool:
+    def _is_same_origin_request(self, scheme: str) -> bool:
         outer_host = self._clean_outer_host()
         if outer_host is None:
             return False
@@ -1668,7 +1700,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         loopback_peer = _is_loopback_address(self.client_address[0])
         forwarded_proto = self.headers.get_all("X-Forwarded-Proto", [])
         trusted_https = loopback_peer and forwarded_proto == ["https"]
-        if not self._is_same_origin_system_plugin_recovery_request("https" if trusted_https else "http"):
+        if not self._is_same_origin_request("https" if trusted_https else "http"):
             self._write_json(403, {"error": "forbidden"})
             return True
         if self._check_desktop_access():
@@ -3546,6 +3578,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         if is_enterprise():
             return None
+        from jiuwenswarm.channels.web.memory_portal_proxy import PORTAL_DOCUMENT_CSP, is_portal_page
+
+        if is_portal_page(urlparse(self.path).path):
+            return PORTAL_DOCUMENT_CSP
         recovery_route = self._system_plugin_recovery_route(urlparse(self.path).path)
         if recovery_route in {"/", "/proxy"}:
             return self._RECOVERY_DOCUMENT_CSP

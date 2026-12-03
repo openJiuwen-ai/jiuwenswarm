@@ -3694,6 +3694,19 @@
 
 .chat-extension-picker__item .chat-skill-select__item-name {
   font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-extension-picker__preset-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--color-text-secondary, #667085);
+  background: var(--color-bg-secondary, #f2f4f7);
 }
 
 .chat-extension-picker__spinner {

@@ -14,9 +14,6 @@ from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
 
 SETTING_ENV_KEYS = {
-    "joyai_api_base": "JOYAI_API_BASE",
-    "joyai_api_key": "JOYAI_API_KEY",
-    "joyai_model": "JOYAI_MODEL_NAME",
     "qwen_omni_realtime_url": "QWEN_OMNI_REALTIME_URL",
     "qwen_omni_api_key": "QWEN_OMNI_API_KEY",
     "qwen_omni_model": "QWEN_OMNI_MODEL_NAME",
@@ -26,13 +23,6 @@ SETTING_ENV_KEYS = {
     "doubao_voice": "DOUBAO_REALTIME_VOICE",
     "doubao_api_key": "DOUBAO_REALTIME_API_KEY",
     "reply_language": "VIDEO_DUPLEX_REPLY_LANGUAGE",
-    "voice_protocol": "VOICE_PROTOCOL",
-    "voice_asr_endpoint": "VOICE_ASR_ENDPOINT",
-    "voice_tts_endpoint": "VOICE_TTS_ENDPOINT",
-    "voice_api_key": "VOICE_API_KEY",
-    "voice_asr_model": "VOICE_ASR_MODEL",
-    "voice_tts_model": "VOICE_TTS_MODEL",
-    "voice_tts_voice": "VOICE_TTS_VOICE",
 }
 FIELD_DEFAULTS = {
     "qwen_omni_realtime_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
@@ -42,12 +32,9 @@ FIELD_DEFAULTS = {
     "doubao_model": "1.3.0.0",  # NOSONAR: Seed model version identifier, not an IP address.
     "doubao_voice": "zh_female_vv_jupiter_bigtts",
 }
-SECRET_SETTINGS = {"joyai_api_key", "qwen_omni_api_key", "doubao_api_key", "voice_api_key"}
+SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
-    "joyai_api_base": "",
-    "joyai_api_key": "",
-    "joyai_model": "",
     "qwen_omni_realtime_url": "",
     "qwen_omni_api_key": "",
     "qwen_omni_model": "",
@@ -57,13 +44,6 @@ DEFAULTS = {
     "doubao_voice": "",
     "doubao_api_key": "",
     "reply_language": "match",
-    "voice_protocol": "openai_http",
-    "voice_asr_endpoint": "",
-    "voice_tts_endpoint": "",
-    "voice_api_key": "",
-    "voice_asr_model": "",
-    "voice_tts_model": "",
-    "voice_tts_voice": "",
 }
 
 
@@ -107,8 +87,7 @@ def realtime_provider() -> str:
 
 
 def _provider() -> str:
-    mode = (os.getenv("VIDEO_LIVE_MODE") or "realtime").strip().casefold()
-    return realtime_provider() if mode == "realtime" else "joyai"
+    return realtime_provider()
 
 
 def settings_payload(*, enabled: bool) -> dict[str, Any]:
@@ -148,14 +127,8 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
         normalized[key] = value.strip()
 
     provider = normalized.get("video_live_provider", _provider())
-    if provider not in {"joyai", "qwen_omni", "doubao"}:
-        raise ValueError("video_live_provider must be joyai, qwen_omni or doubao")
-    protocol = normalized.get(
-        "voice_protocol",
-        (os.getenv("VOICE_PROTOCOL") or "openai_http").strip().casefold(),
-    )
-    if protocol not in {"native_ws", "openai_http"}:
-        raise ValueError("voice_protocol must be native_ws or openai_http")
+    if provider not in {"qwen_omni", "doubao"}:
+        raise ValueError("video_live_provider must be qwen_omni or doubao")
     if "reply_language" in normalized:
         if not normalized["reply_language"]:
             normalized["reply_language"] = DEFAULTS["reply_language"]
@@ -171,8 +144,7 @@ def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -
     normalized = _validated_values(values)
     provider = normalized.pop("video_live_provider", _provider())
     updates = {
-        "VIDEO_LIVE_MODE": "joyai" if provider == "joyai" else "realtime",
-        "VIDEO_REALTIME_PROVIDER": "" if provider == "joyai" else provider,
+        "VIDEO_REALTIME_PROVIDER": provider,
     }
     for key, value in normalized.items():
         if key in SECRET_SETTINGS and not value and not clear_secrets:

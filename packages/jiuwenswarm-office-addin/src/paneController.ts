@@ -293,7 +293,7 @@ export class TaskPaneController {
     const sessionId = this.options.attachment.sessionId();
     if (!prompt || !sessionId) return;
     try {
-      await this.options.sessions.answer(sessionId, prompt, promptAnswers(prompt, choices));
+      await this.options.sessions.answer(sessionId, prompt, promptAnswers(prompt, choices), this.value.model);
     } catch (error) {
       // The answer did not go out, so the card stays to answer again; a refused one ends the turn with chat.error.
       if (sessionId === this.shown) this.update({ alert: { tone: 'error', text: copy.answerFailed(reasonOf(error)) } });

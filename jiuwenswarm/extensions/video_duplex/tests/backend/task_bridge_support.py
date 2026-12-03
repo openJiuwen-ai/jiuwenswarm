@@ -92,7 +92,7 @@ def management_call(instruction="调整任务"):
 
 
 async def run_queue(
-    monkeypatch, responses, receipts, *, allow_answers=True, reply_language="match",
+    monkeypatch, responses, receipts, *, reply_language="match",
     instruction="调整任务", cron=None,
 ):
     """Exercise real management with controlled model responses and operation receipts."""
@@ -103,7 +103,7 @@ async def run_queue(
     monkeypatch.setattr(queue_manager, "request_step", step)
     result = await queue_manager.manage_queue(
         SimpleNamespace(operate=operate), "alice", "voice", management_call(instruction),
-        instruction, allow_answers=allow_answers, reply_language=reply_language, cron=cron,
+        instruction, reply_language=reply_language, cron=cron,
     )
     return result, operate, step
 

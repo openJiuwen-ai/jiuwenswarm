@@ -19,7 +19,11 @@ import { requestManageView } from '../ConnectorMarket';
 import { usePendingConnectorFlow, PendingConnectorModals } from '../ConnectorMarket/usePendingConnectorFlow';
 import { Switch } from '../Switch';
 import { Tabs, toast } from '../ui';
-import { isPluginBlockedInWorkMode, resolvePluginPickerIdentifiers } from '../../features/equipmentMarketplace';
+import {
+  isPluginBlockedInWorkMode,
+  isPresetConnectorSource,
+  resolvePluginPickerIdentifiers,
+} from '../../features/equipmentMarketplace';
 import { pruneEnabledExtensions } from '../../utils/enabledExtensions';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
@@ -402,7 +406,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
           tab === 'mcp' &&
           filteredMcps.map((connector) => {
             const avatar = getSkillAvatar(connector.displayName);
-            const linked = connector.connectionState === 'connected';
+            // Preset chrome is enterprise-only; personal edition UI stays unchanged.
+            const isPreset = isEnterprise() && isPresetConnectorSource(connector.source);
+            // Presets are template-delivered: always session-togglable, never Connect CTA.
+            const linked = isPreset || connector.connectionState === 'connected';
             const isEnabled = enabledMcps.includes(connector.name);
             const busy = Boolean(busyMap[connector.name]);
             return (
@@ -411,6 +418,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                 className="chat-skill-select__item chat-extension-picker__item"
                 data-testid="chat-panel-extension-picker-item"
                 data-variant={connector.name}
+                data-source={connector.source}
               >
                 <EntityAvatar
                   iconUrl={connector.icon ?? undefined}
@@ -418,7 +426,14 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                   className="chat-skill-select__avatar"
                 />
                 <ItemDescCell text={connector.description ?? undefined} handlers={tooltipHandlers}>
-                  <div className="chat-skill-select__item-name">{connector.displayName}</div>
+                  <div className="chat-skill-select__item-name">
+                    {connector.displayName}
+                    {isPreset ? (
+                      <span className="chat-extension-picker__preset-tag">
+                        {t('connectorMarket.filters.preset', { defaultValue: '预置' })}
+                      </span>
+                    ) : null}
+                  </div>
                 </ItemDescCell>
                 {busy ? (
                   <Loader2 className="chat-extension-picker__spinner" size={16} />

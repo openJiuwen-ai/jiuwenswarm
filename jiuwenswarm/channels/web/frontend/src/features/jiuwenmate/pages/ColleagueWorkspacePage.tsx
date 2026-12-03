@@ -31,6 +31,7 @@ import type { GroupDirectory } from '../../groupChat/useGroupDirectory';
 import { mergeChatEntries } from '../chatEntries';
 import { ColleagueAvatar } from '../components/ColleagueAvatar';
 import { ConversationComposer } from '../components/ConversationComposer';
+import { PrivateChatReasoning } from '../components/PrivateChatReasoning';
 import { GroupSharingInbox } from '../components/GroupSharingInbox';
 import { MAX_STARTER_PROMPTS } from '../components/StarterPromptsEditor';
 import { SHARING_CONVERSATION_ID } from '../groupSharingApi';
@@ -817,8 +818,15 @@ export function ColleagueWorkspacePage({
     const control = request.control;
     const awaiting = request.recovery?.decision === 'awaiting_continuation';
     const unverified = request.recovery?.unverifiedToolCalls.length ?? 0;
+    const draft = isPending(request) && request.draft?.text ? request.draft.text : null;
+    const hasVisibleProgress = Boolean(
+      draft?.trim() || request.replies.some((reply) => reply.trim()) || request.files.length
+      || request.reasoning?.some((segment) => segment.text.trim()) || request.tools?.length,
+    );
     const note =
-      awaiting
+      approval?.status === 'pending'
+        ? t('jiuwenmate.chat.approval.waiting')
+        : awaiting
         ? unverified > 0
           ? t('jiuwenmate.chat.recovery.awaitingUnverified', { count: unverified })
           : t('jiuwenmate.chat.recovery.awaiting')
@@ -830,14 +838,22 @@ export function ColleagueWorkspacePage({
             ? request.replies.length === 0 && request.files.length === 0
               ? t('jiuwenmate.chat.noReply')
               : null
-            : t(`jiuwenmate.chat.status.${phase}`);
-    const draft = isPending(request) && request.draft?.text ? request.draft.text : null;
+            : phase === 'running' && hasVisibleProgress
+              ? null
+              : t(`jiuwenmate.chat.status.${phase}`);
     return (
       <li key={request.requestId} data-testid="jiuwenmate-chat-request" data-phase={phase}>
         <p className="jiuwenmate-chat-message jiuwenmate-chat-message--user">{request.text}</p>
+        <PrivateChatReasoning requestId={request.requestId} segments={request.reasoning ?? []}
+          tools={request.tools} pending={isPending(request)} />
         {approval ? (
           <article className="jiuwenmate-chat-approval" data-testid="jiuwenmate-chat-permission-approval" data-status={approval.status}>
             <strong>{t('jiuwenmate.chat.approval.title')}</strong>
+            {approval.status === 'pending' && approval.intercepted.length > 1 ? (
+              <small data-testid="jiuwenmate-chat-permission-approve-hint">
+                {t('jiuwenmate.chat.approval.approveHint')}
+              </small>
+            ) : null}
             {approval.intercepted.map((call, index) => (
               <div className="jiuwenmate-chat-approval__call" key={`${approval.approvalId}-${index}`}>
                 <code>{call.toolName} · {call.toolCallId}</code>

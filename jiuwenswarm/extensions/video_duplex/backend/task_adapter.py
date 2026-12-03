@@ -526,15 +526,12 @@ class VideoSearchManager:
         *,
         normalize_media_attachments=None,
         log_event,
-        realtime_active=None,
-        qwen_active=None,
         max_concurrency=2,
         path=None,
         authorize=task_identity,
         scheduled_jobs=gateway_scheduled_jobs,
     ):
         self.channel, self.log_event = channel, log_event
-        self.realtime_active = realtime_active if realtime_active is not None else qwen_active
         self.client, self.normalize_media = agent_client, normalize_media_attachments
         self.path, self.authorize, self.concurrency = path, authorize, max_concurrency
         self._service = None
@@ -931,8 +928,6 @@ class VideoSearchManager:
     async def handle_realtime_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if not self.realtime_active():
-                raise ValueError("Realtime mode is not active")
             call = parse_realtime_tool_call(params)
             if call.name == "jiuwen_queue_manage":
                 instruction = str(params.get("question") or call.task).strip()
@@ -996,13 +991,13 @@ class VideoSearchManager:
     # Compatibility entry point for existing gateway integrations.
     handle_qwen_tool = handle_realtime_tool
 
-    async def manage_queue_call(self, owner, scope, call, instruction, *, allow_answers=True, reply_language="match"):
+    async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language="match"):
         """Share deduplication and lifecycle for provider queue management calls."""
         from .cron_control import CronControl
         from .queue_manager import manage_queue
 
         key = (owner, scope, call.call_id)
-        signature = (call.task, instruction, allow_answers, reply_language)
+        signature = (call.task, instruction, reply_language)
         existing = self._queue_requests.get(key)
         if existing is not None and existing[0] != signature:
             raise ValueError("Queue command ID reused with different instructions")
@@ -1014,17 +1009,15 @@ class VideoSearchManager:
                 del self._queue_requests[expired]
             task = asyncio.create_task(manage_queue(
                 self, owner, scope, call, instruction,
-                allow_answers=allow_answers, reply_language=reply_language,
+                reply_language=reply_language,
                 cron=CronControl(owner),
             ))
             self._queue_requests[key] = (signature, task)
         return await asyncio.shield(self._queue_requests[key][1])
 
-    async def operate(self, owner, scope, call, *, ws=None, approvals_only=False, user_instruction=""):
+    async def operate(self, owner, scope, call, *, ws=None, user_instruction=""):
         args = call.arguments
         if call.name == "jiuwen_form_answer":
-            if approvals_only:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
             with self.service.store.transaction() as db:
                 tasks = self.service.store.rows(db, owner, scope)
                 replay, pending = [], []
@@ -1154,8 +1147,6 @@ class VideoSearchManager:
                     ws, owner, scope, args["interaction_id"], args["answers"]
                 )
             interaction = self.service.get(owner, scope, args["job_id"]).get("interaction")
-            if approvals_only and approval_cards(interaction) is None:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
             try:
                 result = await self.service.answer(
                     owner,
