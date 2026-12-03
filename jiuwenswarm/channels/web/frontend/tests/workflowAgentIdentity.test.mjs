@@ -16,7 +16,7 @@ import {
   partitionWorkflowRunsByLiveness,
 } from '../node_modules/.cache/workflow-agent-identity/workflowTypes.js';
 
-test('empty workflow phases reach 100% only when the phase settles or its run succeeds', () => {
+test('empty workflow phases reach 100% only when completed or settled by a successful run', () => {
   assert.equal(workflowAgentProgressPercent(0, 0, 'running'), 0);
   assert.equal(workflowAgentProgressLabel(0, 0, 'running'), '0%');
   assert.equal(workflowAgentProgressPercent(0, 0, 'completed'), 100);
@@ -26,9 +26,26 @@ test('empty workflow phases reach 100% only when the phase settles or its run su
   assert.equal(workflowAgentProgressLabel(0, 0, 'planned', 'completed'), '100%');
   assert.equal(workflowAgentProgressLabel(0, 0, 'pending', 'completed'), '100%');
   assert.equal(workflowAgentProgressLabel(0, 0, 'planned', 'running'), '0%');
-  assert.equal(workflowAgentProgressLabel(0, 0, 'failed', 'running'), '100%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'failed', 'running'), '0%');
   assert.equal(workflowAgentProgressLabel(0, 3), '0/3 (0%)');
   assert.equal(workflowAgentProgressLabel(2, 4), '2/4 (50%)');
+});
+
+test('empty author phases and subworkflows keep stopped or failed progress at zero', () => {
+  for (const phaseType of [null, 'child']) {
+    for (const status of ['stopped', 'failed']) {
+      for (const runStatus of ['running', 'completed', 'stopped', 'failed']) {
+        const phase = { status, phase_type: phaseType, agent_count: 0, agents: [] };
+        const displayStatus = workflowPhaseDisplayStatus(phase, runStatus);
+        assert.equal(displayStatus, status);
+        assert.equal(workflowAgentProgressLabel(0, 0, status, runStatus), '0%');
+        assert.equal(workflowAgentProgressLabel(0, 0, displayStatus, runStatus), '0%');
+      }
+    }
+    const phase = { status: 'completed', phase_type: phaseType, agent_count: 0, agents: [] };
+    assert.equal(workflowPhaseDisplayStatus(phase, 'stopped'), 'completed');
+    assert.equal(workflowAgentProgressLabel(0, 0, phase.status, 'stopped'), '100%');
+  }
 });
 
 test('a planned empty phase is shown completed only after its parent run completes successfully', () => {

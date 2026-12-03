@@ -3,7 +3,7 @@ import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './feat
 import { gatewayFetch } from './services/gatewayFetch';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
-import { HistoryRefreshQueue } from './features/historyRefreshQueue';
+import { hasPendingPlanApproval, HistoryRefreshQueue } from './features/historyRefreshQueue';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
@@ -56,6 +56,7 @@ import { TeamPanel } from './components/TeamPanel';
 import { RsiPage } from './features/rsi/RsiPage';
 import { ReaSetupPage } from './features/reaSetup/ReaSetupPage';
 import {
+  isREAPlatformSupported,
   normalizeREAEnabled,
   setREAFeatureEnabled,
   useREAFeatureEnabled,
@@ -89,7 +90,7 @@ import type { ExternalCliInstallStatuses } from './components/ExternalCliInstall
 import { PersonalContextPanel } from './components/PersonalContext';
 import { LoadingSpinner, ToastStack, toast } from './components/ui';
 import { SettingsPage } from './features/settings/SettingsPage';
-import type { SettingsPageDefinition } from './features/settings/registry/types';
+import type { SettingsPageDefinition, SettingsSectionAccessNode } from './features/settings/registry/types';
 import { usePluginSettingsCatalogWarmup } from './features/settings/registry/usePluginSettings';
 import type { SettingsRequest } from './features/settings/services/settingsContract';
 import {
@@ -238,6 +239,7 @@ import { toDisplaySessionTitle } from './utils/documentMessage';
 import {
   getHiddenNavItemsForPlatform,
   resolveFrontendPlatform,
+  resolveRuntimeOS,
   type SidebarNavKey,
 } from './utils/frontendPlatform';
 import {
@@ -1411,9 +1413,23 @@ function AppContent({
     import.meta.env.MODE,
     typeof serverConfig?.runtime_platform === 'string' ? serverConfig.runtime_platform : undefined,
   );
+  const runtimeOS = resolveRuntimeOS(
+    typeof serverConfig?.runtime_os === 'string' ? serverConfig.runtime_os : undefined,
+    typeof serverConfig?.runtime_platform === 'string' ? serverConfig.runtime_platform : undefined,
+  );
   const rsiFeatureEnabled = useRSIFeatureEnabled();
   const reaFeatureEnabled = useREAFeatureEnabled();
+  const reaPlatformSupported = isREAPlatformSupported(runtimeOS);
+  const reaEntryEnabled = reaFeatureEnabled && reaPlatformSupported;
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
+  const hiddenSettingsSections = useMemo<SettingsSectionAccessNode[]>(
+    () => (
+      reaPlatformSupported
+        ? []
+        : [{ kind: 'section', moduleId: 'experimental', sectionId: 'rea' }]
+    ),
+    [reaPlatformSupported],
+  );
   const hiddenNavItems = useMemo<MainNavKey[]>(() => {
     const base: MainNavKey[] = [
       ...getHiddenNavItemsForPlatform(frontendPlatform),
@@ -1426,7 +1442,7 @@ function AppContent({
     }
     const hiddenFeatureItems: MainNavKey[] = [
       ...(rsiFeatureEnabled ? [] : ['experiments' as const]),
-      ...(reaFeatureEnabled ? [] : ['rea' as const]),
+      ...(reaEntryEnabled ? [] : ['rea' as const]),
     ];
     const rsiFiltered: MainNavKey[] = hiddenFeatureItems.length > 0
       ? [...base, ...hiddenFeatureItems]
@@ -1438,7 +1454,7 @@ function AppContent({
     // 总开关关闭时隐藏导航入口（设置页入口保留，供打开总开关）
     if (!masterEnabled) return [...rsiFiltered, 'personalContext'];
     return rsiFiltered;
-  }, [frontendPlatform, masterEnabled, memoryEnabled, reaFeatureEnabled, rsiFeatureEnabled, workspaceQuotaEnabled]);
+  }, [frontendPlatform, masterEnabled, memoryEnabled, reaEntryEnabled, rsiFeatureEnabled, workspaceQuotaEnabled]);
   const jiuwenMateHiddenPages = useMemo<JiuwenMateExistingPage[]>(
     () => [
       ...(FEATURE_PERSONAL_CONTEXT_UI && masterEnabled ? [] : ['personalContext' as const]),
@@ -1468,10 +1484,10 @@ function AppContent({
   }, [activeNav, rsiFeatureEnabled]);
 
   useEffect(() => {
-    if (!reaFeatureEnabled && activeNav === 'rea') {
+    if (!reaEntryEnabled && activeNav === 'rea') {
       setActiveNav('chat');
     }
-  }, [activeNav, reaFeatureEnabled]);
+  }, [activeNav, reaEntryEnabled]);
 
   useEffect(() => {
     if (!serverConfig) {
@@ -3141,7 +3157,9 @@ function AppContent({
         typeof payload.runtime_recovery_revision === 'number' ||
         !historyRefreshQueueRef.current.has(sessionId)
       ) return;
-      const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (hasPendingPlanApproval(runtime?.pendingQuestions)) return;
+      const turnRevision = runtime?.turnRevision;
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         if (useChatStore.getState().getRuntime(sessionId)?.turnRevision !== turnRevision) return;
@@ -3156,21 +3174,19 @@ function AppContent({
 
   useEffect(() => {
     if (!isConnected || !sessionId) return;
-    // A recovered old request must not clear a newer turn's stream buffers.
     const currentRuntime = useChatStore.getState().getRuntime(sessionId);
-    if (!historyRefreshQueueRef.current.take(sessionId, (currentRuntime?.isProcessing ?? false) || isLoadingHistory)) return;
+    // The approval ACK can remove the card before the resumed turn reports processing.
+    if (hasPendingPlanApproval(currentRuntime?.pendingQuestions)) return;
+    const isBusy = (currentRuntime?.isProcessing ?? false) || isLoadingHistory;
+    if (!historyRefreshQueueRef.current.take(sessionId, isBusy)) return;
     recoveryHistoryRefreshRef.current.add(sessionId);
-    disposeInFlightHistoryHandles(sessionId);
-    setHistoryPagerMeta(sessionId, null);
     forcedHistoryRefreshRef.current.add(sessionId);
     setHistoryBootstrapKey((key) => key + 1);
   }, [
-    disposeInFlightHistoryHandles,
     historyRecoveryRevision,
     isConnected,
     isLoadingHistory,
     sessionId,
-    setHistoryPagerMeta,
   ]);
 
   // 聊天处理完成后更新本地会话元数据，以便拾取自动生成的标题等更新。
@@ -3224,6 +3240,12 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     const forceRefresh = forcedHistoryRefreshRef.current.delete(sessionId);
     const recoveryRefresh = recoveryHistoryRefreshRef.current.delete(sessionId);
+    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
+    // An approval can arrive between scheduling recovery and starting the request.
+    if (recoveryRefresh && hasPendingPlanApproval(existingRuntime?.pendingQuestions)) {
+      historyRefreshQueueRef.current.request(sessionId);
+      return;
+    }
     
     if (!forceRefresh && sessionIdsCreatedInThisPageRef.current.has(sessionId)) {
       releasePendingSessionEvents(sessionId);
@@ -3245,7 +3267,6 @@ function AppContent({
 
     // 当前页面新建的会话已在上方复用实时内存数据；对于其他会话，
     // historyPagerMeta 表示已完成 history 首屏恢复，可直接复用并继续补齐剩余分页。
-    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
     const subagentRuntime = useSubagentStore.getState().getRuntime(sessionId);
     const hasStorageOnlySubagentCache = Object.keys(subagentRuntime?.cacheOnlySubagentIds ?? {}).length > 0;
     // 只有“真的显示了内容”才能复用已恢复状态。登录回跳/断线重连时网关会丢弃没有
@@ -3354,7 +3375,9 @@ function AppContent({
       sessionId: sessionId,
       shouldApply: recoveryRefresh ? () => {
         const runtime = useChatStore.getState().getRuntime(sessionId);
-        return runtime?.turnRevision === recoveryTurnRevision && !runtime?.isProcessing;
+        return runtime?.turnRevision === recoveryTurnRevision
+          && !runtime?.isProcessing
+          && !hasPendingPlanApproval(runtime?.pendingQuestions);
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
       requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
@@ -5668,6 +5691,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           externalCliDetectResults={externalCliDetectResults}
           onExternalCliDetectResultsChange={setExternalCliDetectResults}
           initialModuleId={settingsNavigation?.moduleId}
+          hiddenSections={hiddenSettingsSections}
           navigationTarget={settingsNavigation}
         />
       </div>
@@ -6089,7 +6113,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             />
           </div>
         )}
-        {activeNav === 'rea' && (
+        {reaEntryEnabled && activeNav === 'rea' && (
           <div className="app-section">
             <ReaSetupPage
               onUseRea={(prompt) =>
@@ -6205,6 +6229,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               externalCliDetectResults={externalCliDetectResults}
               onExternalCliDetectResultsChange={setExternalCliDetectResults}
               initialModuleId={requestedSettingsNavigation?.moduleId}
+              hiddenSections={hiddenSettingsSections}
               navigationTarget={requestedSettingsNavigation ?? undefined}
               sidebar={{
                 isActive: activeNav === 'settings',

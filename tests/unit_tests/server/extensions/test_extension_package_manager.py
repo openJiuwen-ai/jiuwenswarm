@@ -1746,6 +1746,25 @@ def _write_src_zip(root: Path, kind: str, package_id: str) -> Path:
     return zip_path
 
 
+def _write_plugin_zip_with_mcps(
+    root: Path, package_id: str, mcps: list
+) -> Path:
+    manifest = {"package_type": "plugin", "id": package_id, "mcps": mcps}
+    zip_path = root / f"{package_id}.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(f"{package_id}/manifest.json", json.dumps(manifest))
+        archive.writestr(f"{package_id}/README.md", "Connector plugin.")
+    return zip_path
+
+
+def _write_plugin_zip_with_connector(
+    root: Path, package_id: str, connector: str
+) -> Path:
+    return _write_plugin_zip_with_mcps(
+        root, package_id, [{"connector": connector}]
+    )
+
+
 @pytest.mark.parametrize("provider_name", ["gemini", "dsh"])
 def test_install_imported_expert_lists_only_supported_providers(
     extension_workspace: Path, tmp_path: Path, provider_name: str
@@ -1851,6 +1870,152 @@ class TestImportLocal:
         dest = extension_workspace / "plugins" / kind / "local"
         assert not dest.exists() or not any(dest.iterdir())
         assert marketplace_entries(kind) == []
+
+    def test_import_rolls_back_when_a_connector_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def missing(name: str, **_kwargs) -> dict:
+            raise HubNotFoundError(f"mcp '{name}' not found")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", missing)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-ghost", "ghost-mcp")
+
+        with pytest.raises(ValueError, match="mcp 'ghost-mcp' not found"):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-ghost"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "needs-ghost" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
+
+    def test_import_keeps_a_package_whose_connector_resolves_on_the_hub(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def found(name: str, **_kwargs) -> dict:
+            return {"name": name, "source": "hub"}
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", found)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-hub", "hub-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-hub"}
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-hub"
+        assert dest.is_dir()
+        entry = next(
+            entry for entry in marketplace_entries(PLUGIN_PACKAGES) if entry["id"] == "needs-hub"
+        )
+        assert entry["installed"] is False
+
+    def test_import_trusts_a_connector_known_to_the_local_registry(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def unexpected(name: str, **_kwargs) -> dict:
+            raise AssertionError(f"hub must not be queried for {name}")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: {"name": name})
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", unexpected)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-local", "local-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-local"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-local"
+        ).is_dir()
+
+    def test_import_survives_an_unavailable_connector_catalog(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def broken(name: str, **_kwargs) -> dict:
+            raise RuntimeError("hub unreachable")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", broken)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-offline", "offline-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-offline"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-offline"
+        ).is_dir()
+
+    def test_import_rolls_back_when_connector_entries_are_malformed(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        zip_path = _write_plugin_zip_with_mcps(
+            tmp_path, "bad-connector", [{"connector": 123}]
+        )
+
+        with pytest.raises(ValueError, match="connector entry must be"):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "bad-connector"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "bad-connector" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
+
+    def test_import_keeps_the_package_when_the_hub_probe_times_out(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def slow(name: str, **_kwargs) -> dict:
+            await _asyncio.sleep(0.2)
+            return {"name": name}
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", slow)
+        monkeypatch.setattr(catalog, "_CONNECTOR_PROBE_BUDGET_S", 0.05)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "slow-hub", "slow-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "slow-hub"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "slow-hub"
+        ).is_dir()
+
+    def test_import_rolls_back_when_the_probe_is_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def cancelled(name: str, **_kwargs) -> dict:
+            raise _asyncio.CancelledError
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", cancelled)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "cancelled-probe", "some-mcp")
+
+        with pytest.raises(_asyncio.CancelledError):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "cancelled-probe"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "cancelled-probe" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
 
     def test_import_rejects_missing_persona(
         self, extension_workspace: Path, tmp_path: Path

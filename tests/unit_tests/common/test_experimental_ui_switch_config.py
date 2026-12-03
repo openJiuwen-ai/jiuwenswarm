@@ -5,7 +5,7 @@
 import pytest
 import yaml
 
-from jiuwenswarm.common import config
+from jiuwenswarm.common import config, runtime_platform
 from jiuwenswarm.common.config_panel.config_set_handlers import ConfigChangeSet
 from jiuwenswarm.server.control import config_service
 
@@ -14,6 +14,29 @@ SWITCHES = [
     ("team_organization_ui_enabled", config.update_team_organization_ui_in_config),
 ]
 SWITCH_IDS = [flag for flag, _ in SWITCHES]
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [
+        ("win32", "windows"),
+        ("cygwin", "windows"),
+        ("darwin", "macos"),
+        ("linux", "linux"),
+        ("linux2", "linux"),
+        ("freebsd14", "unknown"),
+    ],
+)
+def test_runtime_os_maps_host_platform(monkeypatch, platform, expected):
+    monkeypatch.setattr(runtime_platform.sys, "platform", platform)
+
+    assert runtime_platform.get_runtime_os() == expected
+
+
+def test_panel_exposes_runtime_os(monkeypatch):
+    monkeypatch.setattr(runtime_platform.sys, "platform", "linux")
+
+    assert config_service.get_panel()["runtime_os"] == "linux"
 
 
 @pytest.mark.parametrize(

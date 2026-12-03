@@ -38,6 +38,7 @@ from openjiuwen.core.foundation.llm import ProviderType
 
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
 from jiuwenswarm.common.config import (
     DEFAULT_SWARMFLOW_ENABLED,
@@ -1965,6 +1966,7 @@ async def config_get_handler(
     payload["app_version"] = get_runtime_version()
     runtime_platform = (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     payload["runtime_platform"] = runtime_platform
+    payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
     payload.update(cua_backend_settings())
     # 合并 config.yaml 中的配置项

@@ -203,6 +203,7 @@ async def test_cancelled_supervisor_resolves_its_pending_stream(monkeypatch):
     loop = asyncio.create_task(supervisor._supervise())
     supervisor._loop_task = loop
     try:
+        await _until(lambda: bool(conn.frames))
         await entered.wait()
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)

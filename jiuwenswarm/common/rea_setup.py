@@ -2335,7 +2335,10 @@ def ensure_node_runtime(
     if not isinstance(platform_data, dict):
         raise RuntimeError(f"没有适用于 {_platform_id()} 的受管 Node 运行时")
 
-    version = str(manifest.get("version") or "").strip()
+    version = str(platform_data.get("version") or manifest.get("version") or "").strip()
+    npm_version = str(
+        platform_data.get("npm_version") or manifest.get("npm_version") or ""
+    ).strip()
     extract_to = str(platform_data.get("extract_to") or "").strip()
     if not version or not extract_to:
         raise RuntimeError("受管 Node 运行时清单不完整")
@@ -2387,7 +2390,7 @@ def ensure_node_runtime(
         npx=npx.resolve(),
         npx_cli=npx_cli.resolve(),
         version=detected,
-        npm_version=str(manifest.get("npm_version") or "").strip() or None,
+        npm_version=npm_version or None,
     )
 
 
