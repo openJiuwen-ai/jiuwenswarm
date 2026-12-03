@@ -1292,6 +1292,121 @@ async def test_shared_portrait_reaches_only_matched_character_requests(
     assert len(requests) == 3
 
 
+def _group_reference_graph(
+    tmp_path: Path,
+    matches: dict[str, str],
+    cast: list[dict],
+) -> tuple[dict, Path]:
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import stamp_creative_intent
+    from jiuwenswarm.server.runtime.designer.smart_graph import build_smart_video_graph
+    from jiuwenswarm.server.runtime.designer.user_references import (
+        attach_user_references_to_graph,
+        normalize_user_references,
+    )
+
+    photo = tmp_path / "group.png"
+    photo.write_bytes(_png_bytes())
+    refs = normalize_user_references(
+        [{"kind": "image", "path": str(photo)}], dest_dir=tmp_path / "refs"
+    )
+    analysis = {
+        "source": "llm",
+        "characters": cast,
+        "clips": [
+            {
+                "clip_index": 1,
+                "action": "the group meets",
+                "on_screen": [cast[0]["id"]],
+                "setting_id": "hall",
+            }
+        ],
+        "scenes": [{"id": "hall", "name": "Hall"}],
+    }
+    analysis = stamp_creative_intent(
+        analysis,
+        [{"slot": 1, "subject": "character", "character_matches": matches}],
+        refs,
+    )
+    graph = build_smart_video_graph(project_id="group", prompt="the group meets", analysis=analysis)
+    attach_user_references_to_graph(graph, refs)
+    return graph, Path(refs[0]["path"])
+
+
+def _character_cards(graph: dict) -> dict[str, dict]:
+    from jiuwenswarm.common.schema.designer_graph import node_pipeline
+
+    return {
+        str(node["config"].get("character_id")): node
+        for node in graph["nodes"]
+        if node_pipeline(node) == "character"
+    }
+
+
+def test_group_reference_extra_ids_are_ignored(tmp_path: Path) -> None:
+    from jiuwenswarm.server.runtime.designer.user_references import (
+        identity_reference_image_paths,
+    )
+
+    cast = [
+        {"id": "a", "name": "Ada", "description": "the bride"},
+        {"id": "b", "name": "Ben", "description": "the groom"},
+    ]
+    graph, photo = _group_reference_graph(
+        tmp_path,
+        {"a": "left", "b": "right", "z": "unknown extra person"},
+        cast,
+    )
+
+    cards = _character_cards(graph)
+    assert set(cards) == {"a", "b"}
+    wired = {edge["target"] for edge in graph["edges"] if edge["source"] == "n_ref_01"}
+    assert wired == {"n_brief", cards["a"]["id"], cards["b"]["id"]}
+    assert photo.resolve() in identity_reference_image_paths(graph, visible_cast={"a"})
+    assert photo.resolve() in identity_reference_image_paths(graph, visible_cast={"b"})
+
+
+def test_group_reference_with_only_unknown_ids_does_not_seed_a_card(tmp_path: Path) -> None:
+    from jiuwenswarm.server.runtime.designer.user_references import (
+        identity_reference_image_paths,
+    )
+
+    cast = [
+        {"id": "a", "name": "Ada", "description": "the bride"},
+        {"id": "b", "name": "Ben", "description": "the groom"},
+    ]
+    graph, photo = _group_reference_graph(
+        tmp_path,
+        {"z": "left", "y": "right"},
+        cast,
+    )
+
+    cards = _character_cards(graph)
+    assert set(cards) == {"a", "b"}
+    wired = {edge["target"] for edge in graph["edges"] if edge["source"] == "n_ref_01"}
+    assert wired == {"n_brief"}
+    assert photo.resolve() not in identity_reference_image_paths(graph, visible_cast={"a"})
+
+
+def test_group_reference_matching_one_card_keeps_the_other_text_only(tmp_path: Path) -> None:
+    from jiuwenswarm.server.runtime.designer.user_references import (
+        identity_reference_image_paths,
+    )
+
+    cast = [
+        {"id": "a", "name": "Ada", "description": "the bride"},
+        {"id": "b", "name": "Ben", "description": "the groom"},
+    ]
+    graph, photo = _group_reference_graph(tmp_path, {"a": "left"}, cast)
+
+    cards = _character_cards(graph)
+    wired = {edge["target"] for edge in graph["edges"] if edge["source"] == "n_ref_01"}
+    assert wired == {"n_brief", cards["a"]["id"]}
+    assert "n_ref_01" in (cards["a"]["config"].get("inputs") or [])
+    assert "n_ref_01" not in (cards["b"]["config"].get("inputs") or [])
+    assert photo.resolve() in identity_reference_image_paths(graph, visible_cast={"a"})
+    assert photo.resolve() not in identity_reference_image_paths(graph, visible_cast={"b"})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", ["Cannot determine file type", "InvalidParameter: content rejected", "181001"])
 async def test_image_rejection_reports_error_without_retry(

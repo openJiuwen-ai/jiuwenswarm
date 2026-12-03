@@ -378,3 +378,44 @@ def test_clip_scopes_matched_upload_to_its_visible_cast(
     clip["config"]["offscreen"] = offscreen
     refs = collect_clip_reference_slots(_ctx(graph), 1, clip)
     assert (upload in [s.path for s in refs]) == included
+
+
+@pytest.mark.parametrize("subject", ["object", "scene"])
+def test_non_character_upload_is_not_scoped_by_stray_character_matches(
+    subject: str, tmp_path: Path,
+) -> None:
+    character, scene, upload = (tmp_path / name for name in ("ada.png", "library.png", "product.png"))
+    for path in (character, scene, upload):
+        path.write_bytes(b"img")
+    graph = _wired_clip_graph(character, scene)
+    graph["metadata"] = {"user_references": [{
+        "kind": "image",
+        "path": str(upload),
+        "subject": subject,
+        "character_matches": {"ada": "left"},
+    }]}
+    clip = graph["nodes"][2]
+    clip["config"]["on_screen"] = ["chris"]
+
+    refs = collect_clip_reference_slots(_ctx(graph), 1, clip)
+
+    assert upload in [slot.path for slot in refs]
+
+
+def test_character_upload_stays_scoped_by_visible_cast(tmp_path: Path) -> None:
+    character, scene, upload = (tmp_path / name for name in ("ada.png", "library.png", "couple.png"))
+    for path in (character, scene, upload):
+        path.write_bytes(b"img")
+    graph = _wired_clip_graph(character, scene)
+    graph["metadata"] = {"user_references": [{
+        "kind": "image",
+        "path": str(upload),
+        "subject": "character",
+        "character_matches": {"ada": "left"},
+    }]}
+    clip = graph["nodes"][2]
+    clip["config"]["on_screen"] = ["chris"]
+
+    refs = collect_clip_reference_slots(_ctx(graph), 1, clip)
+
+    assert upload not in [slot.path for slot in refs]

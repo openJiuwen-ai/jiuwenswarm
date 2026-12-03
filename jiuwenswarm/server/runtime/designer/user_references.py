@@ -202,7 +202,18 @@ def identity_reference_image_paths(
         cast_ids = set(matches) if isinstance(matches, dict) else set()
         if not cast_ids and item.get("character_id"):
             cast_ids.add(str(item["character_id"]))
-        if not style_only and (visible_cast is None or not cast_ids or visible_cast.intersection(cast_ids)):
+        subject = str(item.get("subject") or "").strip().lower()
+        character_ref = subject == "character" or (
+            not subject and bool(cast_ids)
+        )
+        # Visible-cast scoping only applies to people. Product, scene, and
+        # motion uploads remain available to every clip that needs them.
+        if not style_only and (
+            visible_cast is None
+            or not character_ref
+            or not cast_ids
+            or visible_cast.intersection(cast_ids)
+        ):
             continue
         candidate = _existing_file(str(item.get("path") or item.get("uri") or ""))
         if candidate is not None:
