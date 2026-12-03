@@ -553,9 +553,17 @@ def _strip_flags(
             # --output=..\escaped.txt / --file=../x
             raw = raw.split("=", 1)[1]
         else:
-            # -o../escaped.txt / -o/abs/x / -oC:\x 这类粘连写法：切出值校验
+            # -o../escaped.txt / -o/abs/x / -oC:\x 这类粘连写法：切出值校验。
+            # 只认带真实选项名的前缀：``--- sub/output.txt ---`` 这类带空白
+            # 的引号文本（echo 参数）不是粘连选项，里面的 ``/`` 也不能当成
+            # 绝对路径拒绝
             offset = _option_path_offset(raw)
-            if offset < 0:
+            prefix = raw[:offset] if offset >= 0 else ""
+            if (
+                offset < 0
+                or not prefix.lstrip("-")
+                or any(char.isspace() for char in prefix)
+            ):
                 return None
             raw = raw[offset:]
     elif (os.name == "nt" or cmd_flags) and _WINDOWS_SHORT_FLAG.fullmatch(raw):
@@ -697,6 +705,7 @@ def _apply_cd(
     roots: list[Path],
     env: dict[str, str],
     cd_index: int = 0,
+    previous: Path | None = None,
 ) -> tuple[str | None, Path | None]:
     """跟踪段内 cd/Set-Location/pushd；返回 (错误, 新 cwd)。"""
     match = _CD_COMMANDS.match(tokens[cd_index])
@@ -709,14 +718,23 @@ def _apply_cd(
     if command == "popd":
         # 目录栈目标无法静态确定
         return None, None
+    if command in ("cd", "chdir") and any(arg == "-" for arg in args):
+        # ``cd -`` 回到 OLDPWD：只有本次命令里已经解析过上一次 cd 时
+        # 才能静态确定目标（管道/后台子 shell 里 OLDPWD 不可靠，调用方
+        # 传 previous=None，仍按无法确定拒绝）
+        if previous is not None:
+            return None, previous
+        return (
+            "shell working directory change cannot be resolved inside the sandbox",
+            cwd,
+        )
     args = [arg for arg in args if not _is_option(arg)]
     if not args:
         # 裸 `cd` 在 bash 下回到 HOME、在 cmd 下仅打印；无法静态确定
         return None, None
     target = args[0]
     expanded, unresolved = _expand_vars(target, env, cwd)
-    # ``cd -``（回 OLDPWD）的 ``-`` 在上方已被 _is_option 过滤进不了这里；
-    # 落到本分支的都是真实目标，unresolved/空串按无法确定拒绝
+    # 落到本分支的都是已确认的目标；unresolved/空串按无法确定拒绝
     if unresolved or not expanded.strip().strip("\"'"):
         return (
             "shell working directory change cannot be resolved inside the sandbox",
@@ -1113,39 +1131,44 @@ def check_command_paths(
     # 续行在分词前就合并成一条命令；POSIX 的分词期反斜杠也要先剥，
     # 否则续行/转义都能把一条越界命令拆成"各自在沙箱内"的片段
     command = _join_line_continuations(command)
-    if os.name != "nt":
-        command = _strip_posix_escapes(command)
-    command = _strip_cmd_escapes(command)
-    # $'...' 里的反斜杠转义（\x2e\x2e/）无法静态还原，直接拒绝；
-    # 不含转义时按普通引号串分析
-    if _ANSI_C_ESCAPE_QUOTING.search(command):
-        return (
-            "shell ANSI-C quoting contains escape sequences that cannot be "
-            "verified inside the sandbox"
-        )
-    command = command.replace("$'", "'").replace('$"', '"')
-    # 括号分组里的 cd 在 POSIX 是子 shell（不改变外层目录）、在 cmd 是普通
-    # 分组（改变目录），作用域平台语义不确定——命令串里出现"括号内 cd"时，
-    # 其后段的相对路径无法可靠判定，整条命令 fail-closed 拒绝
-    if re.search(r"\(\s*(?:cd|chdir|pushd|set-location)\b", command, re.IGNORECASE):
-        return (
-            "shell command changes working directory inside a grouping "
-            "whose scope cannot be verified inside the sandbox"
-        )
+    if os.name == "nt":
+        candidates = [command]
+    else:
+        # POSIX 语义剥掉 ``\`` 转义后，``%VAR%\x`` / ``$env:VAR\x`` 这类
+        # Windows 形态会退化成不含分隔符的文件名而漏判；保留原始反斜杠
+        # 按 Windows 语义复核，两种语义任一越界即拒（与下方 PowerShell
+        # 反引号双语义同策略）
+        candidates = [_strip_posix_escapes(command)]
+        if "\\" in command:
+            candidates.append(command)
+    variants: list[str] = []
+    for candidate in candidates:
+        candidate = _strip_cmd_escapes(candidate)
+        # $'...' 里的反斜杠转义（\x2e\x2e/）无法静态还原，直接拒绝；
+        # 不含转义时按普通引号串分析
+        if _ANSI_C_ESCAPE_QUOTING.search(candidate):
+            return (
+                "shell ANSI-C quoting contains escape sequences that cannot be "
+                "verified inside the sandbox"
+            )
+        candidate = candidate.replace("$'", "'").replace('$"', '"')
+        if candidate not in variants:
+            variants.append(candidate)
+        # PowerShell 反引号转义双语义：shell_type=powershell（显式传入或
+        # Windows auto 判定）时执行期反引号会被吃掉——含反引号的 token 按
+        # "字面文件名"解析时 `` .. `` 组件挂在不存在目录后不会被收敛，越界
+        # 形态被遮蔽放行（``Get-Content `../../../x``）。bash 语义下反引号是
+        # 命令替换，已有递归校验。两种语义任一越界即拒。
+        if "`" in candidate:
+            escaped = _strip_ps_escapes(candidate)
+            if escaped not in variants:
+                variants.append(escaped)
     environment = env if env is not None else _environment_view()
     try:
         base: Path = Path(os.path.normpath(str(cwd))).resolve(strict=False)
     except OSError:
         return "shell workdir cannot be resolved"
 
-    # PowerShell 反引号转义双语义：shell_type=powershell（显式传入或
-    # Windows auto 判定）时执行期反引号会被吃掉——含反引号的 token 按
-    # "字面文件名"解析时 `` .. `` 组件挂在不存在目录后不会被收敛，越界
-    # 形态被遮蔽放行（``Get-Content `../../../x``）。bash 语义下反引号是
-    # 命令替换，已有递归校验。两种语义任一越界即拒。
-    variants = [command]
-    if "`" in command:
-        variants.append(_strip_ps_escapes(command))
     for variant in variants:
         error = _check_variant(variant, base, roots, environment, depth)
         if error:
@@ -1161,6 +1184,14 @@ def _check_variant(
     depth: int,
 ) -> str | None:
     """单语义（原样 / PowerShell 转义剥离后）的逐段校验。"""
+    # 括号分组里的 cd 在 POSIX 是子 shell（不改变外层目录）、在 cmd 是普通
+    # 分组（改变目录），作用域平台语义不确定——命令串里出现"括号内 cd"时，
+    # 其后段的相对路径无法可靠判定，整条命令 fail-closed 拒绝
+    if re.search(r"\(\s*(?:cd|chdir|pushd|set-location)\b", command, re.IGNORECASE):
+        return (
+            "shell command changes working directory inside a grouping "
+            "whose scope cannot be verified inside the sandbox"
+        )
     # 引号包裹的子进程调用（awk system()、python open() 等）：Windows 上
     # 单引号不是 cmd 的引号，_split_segments 会把括号切开，引号内的命令串
     # 退化为"带空格的单个 token"按文件名解析而漏判。下面这条不依赖引号
@@ -1172,6 +1203,8 @@ def _check_variant(
             "outside the sandbox"
         )
     current = base
+    # 上一个普通段解析出的 cwd（OLDPWD），供同一命令后续的 ``cd -`` 使用
+    previous: Path | None = None
     # 进入本段前生效的分隔符：`` | ``（管道）与单个 `` & ``（后台）两侧在
     # 子 shell 中执行，段内的 cd 不改变外层后续段的 cwd。
     entering = ""
@@ -1216,8 +1249,16 @@ def _check_variant(
         if cd_index is not None:
             # cd 的目标已由 _apply_cd 结合当前目录校验；不能再按"cd 之后的
             # 新目录"重复解析一遍（`cd ..` 会因此被误判为越界）。
+            subshell = separator in ("|", "&") or came_from_pipe
             cd_error, next_cwd = _apply_cd(
-                tokens, current, roots, environment, cd_index=cd_index
+                tokens,
+                current,
+                roots,
+                environment,
+                cd_index=cd_index,
+                # 子 shell 的 OLDPWD 继承自父级但后续 cd 不回传，cd - 不按
+                # 外层记录解析，仍走 fail-closed
+                previous=None if subshell else previous,
             )
             if cd_error:
                 return cd_error
@@ -1228,8 +1269,8 @@ def _check_variant(
                 )
             # 管道/后台段内的 cd 不影响外层后续段的 cwd（``cd sub | cat ;
             # cat ../x`` 不能借"进入子目录"让越界路径通过校验）
-            if separator not in ("|", "&") and not came_from_pipe:
-                current = next_cwd
+            if not subshell:
+                previous, current = current, next_cwd
             continue
 
         for token in tokens:

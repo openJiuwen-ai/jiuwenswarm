@@ -103,6 +103,8 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "grep -r 'cd ../' docs",
         # 续行拼接后仍在沙箱内
         "cat sub\\\n/nested.txt",
+        # echo 的引号文本以 --- 开头且含 /，不是粘连选项的路径值
+        'echo "--- sub/output.txt ---"',
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -133,6 +135,8 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "echo `cat ../secret.txt`",
         "type %UNKNOWN_DIR%\\secret.txt",
         "type ~/secret.txt",
+        # cd - 回到已知的上一层目录后，后续越界读取仍要拦
+        "cd sub && cd - && cat ../secret.txt",
         # PowerShell 反引号转义的三条形态依赖 Windows 的 \ 分隔符语义，
         # 已移入下方 Windows 门控列表（SF-11234-04 二轮残留）
         # 顶层反引号转义：字面形态把 .. 挂在不存在目录后放行，剥离语义
@@ -354,6 +358,30 @@ def test_posix_backslash_escapes_are_normalized(sandbox: Path) -> None:
     assert _check(sandbox, "cat ..\\/secret.txt") is not None
     assert _check(sandbox, "cat \\.\\./secret.txt") is not None
     assert _check(sandbox, "cat .\\/inside.txt") is None
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX 会吃掉 \\、%VAR%/$env: 也不展开，需按 Windows 语义复核",
+)
+def test_posix_keeps_windows_style_paths_fail_closed(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    # POSIX 分词后这两条会退化成不含分隔符的文件名；保留原始反斜杠按
+    # Windows 语义复核，任一语义越界即拒
+    env = {"JW88_DIR": str(tmp_path)}
+    assert _check(sandbox, "type %UNKNOWN_DIR%\\secret.txt", env) is not None
+    assert (
+        _check(sandbox, "Get-Content $env:JW88_DIR\\secret.txt", env) is not None
+    )
+
+
+def test_cd_dash_uses_tracked_previous_directory(sandbox: Path) -> None:
+    # 先 cd 再 cd - 时 OLDPWD 可静态确定（test_native_path_alignment 的
+    # ``cd ../logs ... && cd -`` 依赖该行为，不能整体拒绝）
+    assert _check(sandbox, "cd sub && cd - && cat nested.txt") is None
+    # 没有先做过 cd 时 OLDPWD 未知，仍 fail-closed
+    assert _check(sandbox, "cd - && cat secret.txt") is not None
 
 
 def test_bare_cd_makes_relative_paths_unverifiable(sandbox: Path) -> None:
