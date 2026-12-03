@@ -328,6 +328,11 @@ async def _run(host: str, port: int) -> None:
     from jiuwenswarm.server.runtime.mcp.cli_env_patch import install_shell_patch
 
     install_shell_patch()
+    # code 工具解释器路由：冻结环境 sys.executable 是 GUI 主程序而非 Python，
+    # 启动时解析真实解释器替换 CodeOperation 的执行命令（幂等，非冻结不动）。
+    from jiuwenswarm.server.runtime.code_operation_patch import apply_code_operation_patch
+
+    apply_code_operation_patch()
     _end_startup_phase(
         trace_recorder, "startup.phase.front_init", front_init_start_ns
     )

@@ -750,10 +750,15 @@ def _dispatch() -> int | None:
                 sys.argv = original_argv
             return 0
 
-        # 其他有参数的情况：直接执行，不检查单实例锁
-        # 例如 code 工具、browser tools 等
-        # 让子进程自己处理参数或报错
-        return 0
+        # 其他有参数的情况：未知参数，显式报错退出（exit 1）。
+        # 不允许静默 exit 0：code 工具在冻结环境误把 sys.executable
+        # （本 exe）当 Python 解释器调用时，静默 0 会伪装成
+        # "执行成功但无输出"，极难排查。
+        os.write(2, (
+            f"unknown arguments: {sys.argv[1:]!r}; "
+            f"this exe is not a Python interpreter\n"
+        ).encode("utf-8", errors="replace"))
+        return 1
 
     # 只有无参数时才检查单实例锁（双击启动桌面应用）
     if not _acquire_single_instance_lock():

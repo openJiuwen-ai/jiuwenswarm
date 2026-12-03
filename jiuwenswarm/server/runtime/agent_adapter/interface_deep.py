@@ -517,6 +517,7 @@ from jiuwenswarm.common.mcp_config import (
     preflight_mcp_server_reachable,
 )
 from jiuwenswarm.server.runtime.mcp.call_timeout_patch import apply_mcp_call_timeout_patch
+from jiuwenswarm.common.shell_utf8_patch import apply_shell_utf8_patch
 from jiuwenswarm.server.runtime.agent_adapter.task_tool_events import apply_task_tool_event_patch
 from jiuwenswarm.common.task_loop_config import (
     resolve_task_loop_completion_timeout,
@@ -2694,6 +2695,10 @@ class JiuWenSwarmDeepAdapter:
         # killed remote MCP server fails fast instead of hanging on the MCP
         # SDK's 300s SSE read timeout. Idempotent (module-level _PATCHED guard).
         apply_mcp_call_timeout_patch()
+        # Force UTF-8 on bash/sh shell calls (Chinese Windows: the stock
+        # package injects LANG=C.GBK, so Cygwin re-encodes argv to GBK and
+        # heredocs land garbled on disk). Idempotent.
+        apply_shell_utf8_patch()
         self._execution_driver = None
         self._session_assembler = None
         self._model_factory = None
