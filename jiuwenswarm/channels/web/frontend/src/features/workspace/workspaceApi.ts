@@ -266,8 +266,12 @@ export async function downloadWorkspaceEntry(
     },
   });
 
+  // 成功下载会带 Content-Disposition: attachment；.json 文件的 Content-Type
+  // 也是 application/json，不能仅凭 content-type 当成错误信封（否则会报 invalid http envelope）。
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  if (!response.ok || contentType.includes('application/json')) {
+  const disposition = response.headers.get('content-disposition') || '';
+  const isAttachment = /(?:^|;)\s*attachment\b/i.test(disposition);
+  if (!response.ok || (contentType.includes('application/json') && !isAttachment)) {
     const text = await response.text();
     let message = `download failed (${response.status})`;
     try {
@@ -283,7 +287,7 @@ export async function downloadWorkspaceEntry(
 
   const blob = await response.blob();
   const filename =
-    parseFilenameFromDisposition(response.headers.get('content-disposition')) ||
+    parseFilenameFromDisposition(disposition) ||
     relativePath.split('/').pop() ||
     'download.bin';
   const objectUrl = URL.createObjectURL(blob);
