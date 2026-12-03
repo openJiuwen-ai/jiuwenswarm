@@ -71,7 +71,9 @@ export type LocalSkillOriginRef = {
 
 /**
  * 解析广场技能对应的本地已安装技能名。
- * ClawHub / TeamSkillsHub / SkillNet 优先按 origin 匹配；再回退到 name。
+ * ClawHub / SkillNet 按 origin 匹配，未命中再回退到 name。
+ * TeamSkillsHub 带有 asset_id 或 identifier 时只认 teamskillshub:<id>，
+ * 同名的另一条商品不能显示为已安装。
  */
 export function resolveMarketplaceInstalledLocalName(
   skill: MarketplaceInstallRef,
@@ -101,11 +103,14 @@ export function resolveMarketplaceInstalledLocalName(
       }
     }
   } else if (source === "teamskillshub") {
-    const hubOrigin = normalizeSkillNetUrl(`teamskillshub:${identifier}`);
+    const assetIdentity = String(skill.identifier || skill.asset_id || "").trim();
+    const hubOrigin = normalizeSkillNetUrl(`teamskillshub:${assetIdentity || identifier}`);
     for (const local of localSkills) {
       const origin = local.origin?.trim();
       if (origin && normalizeSkillNetUrl(origin) === hubOrigin) return local.name;
     }
+    // 有独立商品身份时不再按 SKILL.md name 兜底。
+    if (assetIdentity) return null;
   } else if (source === "skillnet") {
     const url = normalizeSkillNetUrl(identifier);
     for (const local of localSkills) {
