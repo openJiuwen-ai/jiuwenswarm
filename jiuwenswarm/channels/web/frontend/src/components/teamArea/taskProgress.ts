@@ -19,6 +19,70 @@ export function getTaskEstimateLimit(task: TeamTask): number {
   return task.status === 'pending' ? 0.1 : 0;
 }
 
+const ESTIMATE_STORAGE_PREFIX = 'jiuwenclaw_team_progress_estimates:';
+
+/**
+ * Restore estimates persisted by saveTaskProgressEstimates. Refresh drops the in-memory store, so the
+ * board would otherwise show 0% until the tasks advance again (issue #7144).
+ * Entries without a known limit are returned as-is: the board may not have restored their task yet,
+ * and dropping them here would lose the estimate permanently.
+ */
+export function loadTaskProgressEstimates(
+  conversationId: string,
+  limits: Record<string, number>,
+): Record<string, number> {
+  try {
+    // Reading the property itself throws when storage is blocked, so the probe must stay inside.
+    if (typeof sessionStorage === 'undefined') return {};
+    const stored = JSON.parse(sessionStorage.getItem(`${ESTIMATE_STORAGE_PREFIX}${conversationId}`) || 'null');
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+    const restored: Record<string, number> = {};
+    for (const [taskId, value] of Object.entries(stored as Record<string, unknown>)) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const limit = limits[taskId];
+      restored[taskId] = limit === undefined ? value : Math.min(limit, Math.max(0, value));
+    }
+    return restored;
+  } catch {
+    return {};
+  }
+}
+
+/** Persist estimates for the current tab so an F5 keeps the frozen progress (issue #7144). */
+export function saveTaskProgressEstimates(
+  conversationId: string,
+  estimates: Record<string, number>,
+): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const key = `${ESTIMATE_STORAGE_PREFIX}${conversationId}`;
+    if (Object.keys(estimates).length) sessionStorage.setItem(key, JSON.stringify(estimates));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Storage may be unavailable; the in-memory estimate still works.
+  }
+}
+
+/**
+ * Merge stored estimates into the live task list: keep entries whose task the board has not restored
+ * yet, clamp candidates to their current limits, and drop live tasks that are no longer candidates
+ * (completed/cancelled), so a stale entry cannot come back.
+ */
+export function mergeTaskProgressEstimates(
+  liveIds: string[],
+  limits: Record<string, number>,
+  saved: Record<string, number>,
+  persisted: Record<string, number>,
+): Record<string, number> {
+  const live = new Set(liveIds);
+  return {
+    ...Object.fromEntries(Object.entries(persisted).filter(([id]) => !live.has(id))),
+    ...Object.fromEntries(Object.entries(limits).map(([id, limit]) => [
+      id, Math.min(limit, Math.max(0, saved[id] ?? persisted[id] ?? 0)),
+    ])),
+  };
+}
+
 /** A workflow is one work item; its mirrored phase tasks must not be counted again. */
 export function getExecutionProgress(
   tasks: TeamTask[],
