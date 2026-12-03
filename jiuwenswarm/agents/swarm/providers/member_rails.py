@@ -32,6 +32,7 @@ from openjiuwen.agent_teams.rails.team_context import (
 )
 
 from jiuwenswarm.agents.harness.common.plugins.rail_manager import get_rail_manager
+from jiuwenswarm.agents.harness.common.rails.image_summary_rail import ImageSummaryRail
 from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import (
     RuntimePromptRail,
 )
@@ -515,29 +516,35 @@ class ContextProcessorInput(ConstructionInput):
 @harness_element(
     kind=ElementKind.RAIL,
     name=CONTEXT_PROCESSOR,
-    description="Context-compression rail, mounted only when the context engine "
-    "is enabled in config.",
+    description="Context-compression and image-summary rails, mounted only when "
+    "the context engine is enabled in config.",
     input_model=ContextProcessorInput,
 )
 def _build_context_processor(
     params: dict[str, Any],
     context: SwarmBuildContext,
-) -> Any | None:
-    """Build the context-compression rail when the context engine is enabled.
+) -> list[Any] | None:
+    """Build context compression and its image-summary producer when enabled.
 
     Args:
-        params: Spec params (unused; kept for the provider contract).
+        params: Config-derived context-engine settings.
         context: Per-member build context.
 
     Returns:
-        A preset ``ContextProcessorRail`` when enabled, otherwise ``None``.
+        The context processor and summary rail when enabled, otherwise ``None``.
     """
     inp = ContextProcessorInput.resolve(params, context)
     if not inp.context_engine_enabled:
         return None
-    return _build_context_processor_rail(
-        {"context_engine_config": inp.context_engine_config}
-    )
+    rails = [
+        _build_context_processor_rail(
+            {"context_engine_config": inp.context_engine_config}
+        )
+    ]
+    window_cfg = inp.context_engine_config.get("image_window_offloader_config", {})
+    if not (isinstance(window_cfg, dict) and window_cfg.get("enabled") is False):
+        rails.append(ImageSummaryRail())
+    return rails
 
 
 @harness_element(

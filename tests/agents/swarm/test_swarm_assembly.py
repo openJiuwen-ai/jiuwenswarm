@@ -1077,6 +1077,51 @@ def test_context_processor_returns_none_when_engine_disabled() -> None:
     )
 
 
+def test_context_processor_includes_image_summary_rail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Folding and its summary producer are mounted together for swarm members."""
+    context_rail = object()
+    summary_rail = object()
+    monkeypatch.setattr(
+        member_rails,
+        "_build_context_processor_rail",
+        lambda params: context_rail,
+    )
+    monkeypatch.setattr(member_rails, "ImageSummaryRail", lambda: summary_rail)
+
+    assert member_rails._build_context_processor({}, SwarmBuildContext()) == [
+        context_rail,
+        summary_rail,
+    ]
+
+
+def test_context_processor_skips_image_summary_when_folding_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The summary rail follows the existing image-offloader enabled gate."""
+    context_rail = object()
+    summary_factory = MagicMock(return_value=object())
+    monkeypatch.setattr(
+        member_rails,
+        "_build_context_processor_rail",
+        lambda params: context_rail,
+    )
+    monkeypatch.setattr(member_rails, "ImageSummaryRail", summary_factory)
+
+    built = member_rails._build_context_processor(
+        {
+            "context_engine_config": {
+                "image_window_offloader_config": {"enabled": False}
+            }
+        },
+        SwarmBuildContext(),
+    )
+
+    assert built == [context_rail]
+    summary_factory.assert_not_called()
+
+
 def test_team_workspace_report_path_returns_none_without_root() -> None:
     """The report-path rail is skipped when no team workspace root is set."""
     ctx = SwarmBuildContext(team_ws_root=None)
