@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_05 |
 | 状态 | 当前实现的真实描述（含未装配遗留的登记） |
-| 修订日期 | 2026-11-24 |
+| 修订日期 | 2026-12-03 |
 | 关联模块 | `jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（code 侧装配 rail，~290 行）<br>`jiuwenswarm/agents/harness/code/tools/code_todo_tools.py`（四子类，115 行）<br>`jiuwenswarm/agents/harness/code/prompt/code_todo_tool_prompts.py`（CC 对齐描述与 schema，174 行）<br>`jiuwenswarm/agents/harness/flash/tools/flash_todo.py`（UnifiedTodoTool 4 合 1，222 行）<br>`jiuwenswarm/agents/harness/flash/rails/flash_todo_rail.py`（flash 侧挂载 rail，310 行）<br>`jiuwenswarm/agents/harness/flash/permissions/tool_policy_projection.py`（统一名权限投影，~95-126）<br>`jiuwenswarm/agents/harness/common/tools/todo_compat.py`（openjiuwen 兼容 shim + 持久提醒，404 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_resume.py`（持久提醒 / 代际 token / 续跑词汇层，476 行）<br>`jiuwenswarm/agents/harness/common/tools/user_todo_tool.py`（用户个人待办，400 行）<br>`jiuwenswarm/agents/harness/common/tools/todo_toolkits.py`（markdown 行式工具链，**未装配遗留**，367 行） |
 | 装配点 | code：`server/runtime/agent_adapter/interface_code.py` `_build_code_task_planning_rail()`（~885）+ `agents/swarm/providers/code_rails.py`（~434，swarm 编排路径）<br>flash：`server/runtime/agent_adapter/interface_flash.py` `_build_task_planning_rail()`（~994，替换 stock `TaskPlanningRail` 的 4→1 位点）<br>compat：`interface_deep.py` 模块级 `install_todo_modify_compat_patch()`（~744，import 时执行，详见 [[S_01]]）<br>user_todos：`interface_code.py` 工具构建映射 `"user_todos" → _build_user_todos_tool`（~309/~1593）+ `agents/swarm/providers/tools.py` `build_user_todos`（~565）+ `resources/config*.yaml` 三份的工具清单 |
 | 消费点 | 前端 `channels/web/frontend/src/utils/toolProtocol.ts`（工具名白名单 + `todo_` 前缀兜底）、`AvatarPermEditor.tsx`（权限编辑器列五个历史名）、subagent 展示层（`includes('todo')` 宽匹配） |
@@ -13,7 +13,7 @@
 
 本 spec 管 **"同一任务规划域在不同 profile 下的工具形态分叉，以及 common 侧三条与主线并存的支线"**：
 
-- **code profile**：openjiuwen stock todo 工具的子类化——CC（Claude Code）对齐发生在 **prompt 层**（描述 / schema 换装），行为完全继承；外加一个 task_reminder 附件机制
+- **code profile**：openjiuwen stock todo 工具的子类化。CC（Claude Code）对齐在工具描述和 schema 层完成，工具执行行为继承 Core。`CodeTaskPlanningRail` 提供 task_reminder 附件，单代理 Code 还提供问答跳过后的收尾保护。
 - **flash profile**：4 合 1 统一工具 `todo(action=...)` + 独立挂载 rail——形态从"四个工具"收敛为"一个工具四动作"，且有意绕开外层 task-loop 的 `todo_` 前缀钩子
 - **common 支线一（compat）**：`todo_compat.py` + `todo_resume.py`——openjiuwen 工具的 monkeypatch 兼容层与持久提醒词汇层（装配时序在 [[S_01]]，本 spec 管持久提醒语义与代际 token 分工）
 - **common 支线二（user_todos）**：用户个人待办——与 agent 内部任务规划**域界分离**的独立存储树
@@ -44,7 +44,14 @@
 `turns_since_management ≥ 10` **且** `turns_since_reminder ≥ 10` 才注入附件（`section="task_reminder"`，`kind=TODO_REMINDER`，`priority=60`，`source="jiuwenswarm.code_task_planning.task_reminder"`）；任一 `todo_` 前缀工具调用即清零 management 计数并清除附件。跟踪会话数上限 1000（LRU 式列表裁剪）。code 模式**不用**父类的静态 todo system section——提示面只保留这一个动态附件。
 
 **N5 todo 工具调用识别用前缀**
-`_is_todo_tool_call` 以 `tool_name.startswith("todo_")` 判定——code 侧保持四工具名不变（与 flash 统一名形成对照，见 N7）。
+`_is_todo_tool_call` 以 `tool_name.startswith("todo_")` 判定——code 侧保持四工具名不变（与 flash 统一名形成对照，见 N7）。恢复轮的内部催办不进入待办同步或管理计数。
+
+**N21 单代理 Code 问答跳过后可续跑一次**
+Code adapter 的 `StructuredAskUserRail` 在消费真实问答的 `skipped` 答复后，把续跑标记写入本次请求的 `RunContext.extra`。普通工具结果提示按会话语言生成，指引模型按当前模式和权限继续，JSON 结果维持原有结构。恢复轮的 `CodeTaskPlanningRail` 读取同会话已持久化的 `in_progress` 待办，并应用既有代际及持久提醒过滤。模型只有正文、仍有迭代预算且 `todo_modify` 对模型可见时，按 [[S_03]] 暂存正文并补一次内部催办。`[TODO_CLOSE_REQUIRED]` 沿用英文，作为仅返回给模型的内部提示。
+
+催办按本次注册的调用 ID 和工具名匹配。有权限轨时，由权限钩子返回提示并跳过工具体。无权限轨时，由 Code 工具回调返回同一条提示并跳过工具体。工具结束回调使该登记失效。本轮的一次性预算随内层 ReAct 的 `AgentCallbackContext.extra` 释放。
+
+计划模式按 [[S_04]] 继续规划，跳过问答本身不触发待办催办。已作答、计划审批、等待交互、强制收尾和团队 Code 装配不进入该路径。截断响应和已有真实工具调用的响应按既有规则处理。
 
 ### 2.2 flash profile（统一工具层）
 
@@ -185,6 +192,7 @@ adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron �
 | todo 投影历史 fallback 名 | `tests/unit_tests/agentserver/test_flash_permission_actions.py`（~369-375：modify + todo_insert / todo_remove / todo_complete） |
 | 持久提醒全链路 | `tests/unit_tests/agentserver/rails/test_persistent_todo.py` |
 | 代际 token 过滤（跨 [[S_01]]/[[S_02]]） | `tests/unit_tests/agentserver/rails/test_todo_updated_stale_filter.py`、`test_stale_todo_skip_flag_on_runtime_session.py` |
+| Code 单代理跳过问答后继续执行 | `tests/unit_tests/agents/harness/code/test_code_ask_user_resume.py` |
 | 前端内联协议清洗白名单 | `channels/web/frontend/src/utils/toolProtocol.ts`（五历史名 + `todo_` 前缀兜底） |
 
 ## 8. 修改检查单
@@ -203,5 +211,5 @@ adapter 构建时 `set_global_workspace_dir` + `set_global_channel_id`（cron �
 - **[[S_01]]**：本 spec 的 compat 层与代际 token 是 S_01 主线（todo.json + openjiuwen 工具链）之上的行为覆写；monkeypatch 装配时序详见 S_01
 - **[[S_02]]**：`filter_todos_for_execution` 是 TaskExecutionRail 绑定执行地图的输入；flash 统一名绕过的正是 S_02 域的外层钩子（有意设计，非缺陷）
 - **[[S_03]]**：收口判定只走 todo.json 主线；统一名 / 历史名投影不影响收口语义
-- **[[S_04]]**：无直接耦合（计划审批域）；code 侧 plan 白名单排除的 task_tool 与本 spec 工具族无交集
+- **[[S_04]]**：规划阶段遵循现有工具白名单及审批。问答跳过继续规划时不启用待办催办。
 - **[[S_06]]**：deepresearch 的 todo 落盘变体（下一份）

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from openjiuwen.core.foundation.llm import ToolCall
 from openjiuwen.core.session.stream import OutputSchema
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     TODO_CLOSE_NUDGE_ID_PREFIX,
@@ -17,6 +19,34 @@ from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import (
     TODO_CLOSE_HOLD_STREAM_TYPE,
     TODO_CLOSE_RELEASE_STREAM_TYPE,
 )
+
+_PENDING_NUDGE_KEY = "_pending_todo_close_nudge"
+
+
+@dataclass
+class _PendingNudge:
+    call_id: str | None
+    tool_name: str
+    feedback: str
+
+
+def register_todo_close_nudge(ctx: AgentCallbackContext, call: ToolCall, feedback: str) -> None:
+    """Share the internally generated call and its feedback between tool callbacks."""
+    ctx.extra[_PENDING_NUDGE_KEY] = _PendingNudge(call.id, call.name, feedback)
+
+
+def todo_close_nudge_feedback(ctx: AgentCallbackContext, *, consume: bool = False) -> str | None:
+    pending = ctx.extra.get(_PENDING_NUDGE_KEY)
+    call = getattr(ctx.inputs, "tool_call", None)
+    if not isinstance(pending, _PendingNudge) or not pending.call_id or call is None:
+        return None
+    if call.id != pending.call_id or call.name != pending.tool_name:
+        return None
+    if consume:
+        # Tool callbacks can receive a shallow copy of extra. Invalidate the shared record as well.
+        pending.call_id = None
+        ctx.extra.pop(_PENDING_NUDGE_KEY)
+    return pending.feedback
 
 
 class TodoCloseGate:
@@ -111,4 +141,4 @@ class TodoCloseGate:
         return True
 
 
-__all__ = ["TodoCloseGate"]
+__all__ = ["TodoCloseGate", "register_todo_close_nudge", "todo_close_nudge_feedback"]

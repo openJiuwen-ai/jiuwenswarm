@@ -41,6 +41,8 @@ from jiuwenswarm.common.schema.ask_user import (
 
 logger = logging.getLogger(__name__)
 
+ASK_USER_SKIPPED_RESUME_KEY = "_jiuwenswarm_ask_user_skipped_resume"
+
 # 上限 8：供再改改两轮卡一次发 5 题（不影响其它调用发更少题）。
 MAX_STRUCTURED_QUESTIONS = 8
 
@@ -272,10 +274,13 @@ class StructuredAskUserRail(AskUserRail):
         self,
         tool_names: Optional[Iterable[str]] = None,
         language: Optional[str] = None,
+        *,
+        continue_after_skip: bool = False,
     ):
         super().__init__(tool_names=tool_names)
         self._structured_tools: list[StructuredAskUserTool] = []
         self._language = language
+        self._continue_after_skip = continue_after_skip
 
     def init(self, agent):
         """Register the extended ask_user tool with structured questions schema."""
@@ -468,6 +473,12 @@ class StructuredAskUserRail(AskUserRail):
                 )
             return self.reject(tool_result=self._build_skipped_tool_result())
 
+        if response.status == "skipped" and self._continue_after_skip:
+            # 权限回调可能复制工具级 extra，RunContext 仍与模型回调共享。
+            run_extra = getattr(ctx.extra.get("run_context"), "extra", None)
+            if isinstance(run_extra, dict):
+                run_extra[ASK_USER_SKIPPED_RESUME_KEY] = True
+
         machine_payload = response.to_dict(include_original_request=False)
         if is_structured and return_json:
             return self.reject(
@@ -480,6 +491,18 @@ class StructuredAskUserRail(AskUserRail):
 
         if response.status == "skipped":
             answer_text = "用户已跳过本次问答，未提供回答。"
+            if self._continue_after_skip:
+                if (self._language or resolve_language()) == "en":
+                    answer_text = (
+                        "The user skipped the question. Continue the original task using the tools allowed "
+                        "in the current mode if the available information is sufficient. Use a safe default "
+                        "where possible, and explain any required information or approval that is missing."
+                    )
+                else:
+                    answer_text += (
+                        "如现有信息足够，请使用当前模式允许的工具继续原任务，有安全的默认选项时可采用。"
+                        "仍需信息或授权时，请说明阻塞。"
+                    )
         elif is_structured:
             answer_text = response.to_readable_text()
         else:
