@@ -428,6 +428,21 @@ interface ChatState {
   stopStreaming: (sessionId: string, streamKey?: string) => void;
   finalizeStreamSegment: (sessionId: string, streamKey?: string) => void;
   finalizeTeamLeaderSegment: (sessionId: string, requestId?: string) => void;
+  finalizeRequestOutput: (
+    sessionId: string,
+    requestId: string,
+    options?: {
+      content?: string;
+      finalId?: string;
+      timestampIso?: string;
+      outputOrder?: OutputOrder;
+      kind?: 'agent' | 'team';
+      segmentId?: string;
+      append?: boolean;
+      replaceTurn?: boolean;
+      error?: string;
+    },
+  ) => void;
   clearStreamSplit: (sessionId: string) => void;
   collapseTurnFinal: (
     sessionId: string,
@@ -1004,6 +1019,80 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
               msg.id === targetId ? { ...msg, isStreaming: false, teamStream: undefined } : msg
             ),
             assistantStreamSplit: true,
+          },
+        },
+      };
+    });
+  },
+
+  finalizeRequestOutput: (sessionId, requestId, options = {}) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const inputIndex = runtime.messages.findIndex((message) => message.role === 'user' &&
+        (message.inputRequestId === requestId || message.outputOrder?.requestId === requestId));
+      const nextInput = runtime.messages.findIndex((message, index) =>
+        index > inputIndex && message.role === 'user' && !message.supplementalInput);
+      const end = nextInput < 0 ? runtime.messages.length : nextInput;
+      const ownsOutput = (message: Message, index: number) => {
+        if (message.role !== 'assistant' && !message.id.startsWith('team-leader-')) return false;
+        const owner = message.outputOrder?.requestId || message.teamStream?.requestId;
+        return owner ? owner === requestId : inputIndex >= 0 && index > inputIndex && index < end;
+      };
+      const owned = runtime.messages.filter(ownsOutput);
+      const target = options.append
+        ? undefined
+        : options.segmentId ? owned.find((message) => message.id === options.segmentId) : owned[owned.length - 1];
+      const hasContent = Boolean(options.content?.trim());
+      const displayContent = options.kind === 'team'
+        ? `team.leader:${JSON.stringify({ content: options.content, timestamp: Date.parse(options.timestampIso || '') || Date.now() })}`
+        : options.content;
+      let messages = runtime.messages.map((message, index) => {
+        if (index === inputIndex && options.error) return { ...message, turnError: options.error };
+        if (!ownsOutput(message, index)) return message;
+        return {
+          ...message,
+          isStreaming: false,
+          teamStream: undefined,
+          ...(options.timestampIso ? { completedAt: options.timestampIso } : {}),
+          ...(hasContent && message.id === target?.id ? { content: displayContent! } : {}),
+        };
+      });
+      if (options.replaceTurn && hasContent && target) {
+        const removed = new Set(owned.filter((message) => message.id !== target.id).map((message) => message.id));
+        messages = messages.filter((message) => !removed.has(message.id)).map((message) => {
+          const streamId = message.supplementalInput?.streamMessageId;
+          return streamId && removed.has(streamId)
+            ? { ...message, supplementalInput: { ...message.supplementalInput!, streamMessageId: target.id } }
+            : message;
+        });
+      }
+      let messageRenderKeySeq = runtime.messageRenderKeySeq;
+      if (hasContent && !target && (inputIndex >= 0 || owned.length)) {
+        const finalId = options.finalId || `request-final-${requestId}`;
+        if (!messages.some((message) => message.id === finalId)) {
+          const assigned = assignMessageRenderKeys(runtime, [{
+            id: finalId, role: options.kind === 'team' ? 'system' : 'assistant', content: displayContent!,
+            timestamp: options.timestampIso || new Date().toISOString(), completedAt: options.timestampIso,
+            outputOrder: options.outputOrder, isStreaming: false,
+          }]);
+          const insertAt = inputIndex >= 0
+            ? end : messages.findIndex((message) => message.id === owned[owned.length - 1].id) + 1;
+          messages.splice(insertAt, 0, ...assigned.messages);
+          messageRenderKeySeq = assigned.messageRenderKeySeq;
+        }
+      }
+      const ownsCursor = owned.some((message) => message.id === runtime.currentStreamId);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime, messages, messageRenderKeySeq,
+            ...(ownsCursor ? {
+              currentStreamId: null,
+              currentStreamContent: '',
+              streamBuffers: new Map(runtime.streamBuffers).set('default', ''),
+            } : {}),
           },
         },
       };

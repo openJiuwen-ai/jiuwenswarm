@@ -143,9 +143,15 @@ async function mountConnection(context, sessionIds, setup = () => {}) {
   assert.equal(dom.sockets.length, 1);
   const socket = dom.sockets[0];
   return {
+    socket,
     requests: socket.requests,
-    async respond(request, payload) {
-      await act(async () => socket.onmessage({ data: JSON.stringify({ type: 'res', id: request.id, ok: true, payload }) }));
+    async respond(request, payload, ok = true) {
+      await act(async () => socket.onmessage({ data: JSON.stringify({ type: 'res', id: request.id, ok, payload, ...(!ok ? { error: 'send rejected', code: 'SEND_REJECTED' } : {}) }) }));
+    },
+    beginSend(content, sessionId = sessionIds[0]) {
+      let pending;
+      act(() => { pending = api.sendMessage(content, sessionId); });
+      return pending;
     },
     async send(content, sessionId = sessionIds[0]) {
       let pending;
@@ -1026,73 +1032,282 @@ for (const activity of ['member', 'task']) {
 }
 
 for (const workMode of ['work', 'code']) {
-  for (const boundary of ['empty final', 'idle status']) {
-    for (const phase of ['pending start', 'running']) {
-      test(`queued ${workMode} turns ignore an older ${boundary} while the next turn is ${phase}`, async (context) => {
-        const sid = `queue-${workMode}-${boundary}-${phase}`;
-        const connection = await mountConnection(context, [sid], () => {
-          useSessionStore.getState().setCurrentSession({ session_id: sid, mode: 'agent', work_mode: workMode });
-        });
-        const sends = () => connection.requests.filter((request) => request.method === 'chat.send');
-        const event = (name, requestId, payload = {}) => connection.receive(name, {
-          event_type: name, session_id: sid, request_id: requestId, ...payload,
-        });
-        const flush = () => act(async () => {});
-        const start = (requestId) => {
-          event('runtime.accepted', requestId, { accepted: true });
-          event('chat.processing_status', requestId, { is_processing: true });
-        };
-        try {
-          await connection.send('guide', sid);
-          const first = sends().at(-1).id;
-          assert.equal(sends()[0].params.mode, `agent.${workMode}.normal`);
-          start(first);
-          act(() => {
-            useChatStore.getState().addToTaskQueue(sid, 'hello');
-            useChatStore.getState().addToTaskQueue(sid, 'weather');
+  for (const boundary of ['empty final', 'idle status', 'execution error', 'chat error']) {
+    for (const identity of ['top-level', 'output order']) {
+      for (const phase of ['pending start', 'running']) {
+        test(`queued ${workMode} turns ignore an older ${boundary} while the next turn is ${phase} (${identity})`, async (context) => {
+          const sid = `queue-${workMode}-${boundary}-${phase}`;
+          const connection = await mountConnection(context, [sid], () => {
+            useSessionStore.getState().setCurrentSession({ session_id: sid, mode: 'agent', work_mode: workMode });
           });
-          event('chat.final', first, { content: 'guide reply' });
-          await flush();
-          const second = sends().at(-1).id;
-          assert.notEqual(first, second);
-          assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
-          if (phase === 'running') start(second);
-          if (boundary === 'empty final') {
-            event('chat.final', first, { event_type: '', content: '', is_complete: true });
-          } else {
-            event('chat.processing_status', first, { is_processing: false });
+          const sends = () => connection.requests.filter((request) => request.method === 'chat.send');
+          const event = (name, requestId, payload = {}) => connection.receive(name, {
+            event_type: name, session_id: sid, request_id: requestId, ...payload,
+          });
+          const flush = () => act(async () => {});
+          const start = (requestId) => {
+            event('runtime.accepted', requestId, { accepted: true });
+            event('chat.processing_status', requestId, { is_processing: true });
+          };
+          try {
+            await connection.send('guide', sid);
+            const first = sends().at(-1).id;
+            assert.equal(sends()[0].params.mode, `agent.${workMode}.normal`);
+            start(first);
+            act(() => {
+              useChatStore.getState().addToTaskQueue(sid, 'hello');
+              useChatStore.getState().addToTaskQueue(sid, 'weather');
+            });
+            event('chat.final', first, { content: 'guide reply' });
+            await flush();
+            const second = sends().at(-1).id;
+            assert.notEqual(first, second);
+            assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
+            if (phase === 'running') start(second);
+            const oldIdentity = identity === 'output order'
+              ? { request_id: undefined, output_order: { request_id: first, sequence: 9 } } : {};
+            if (boundary === 'empty final') {
+              event('chat.final', first, { event_type: '', content: '', is_complete: true, ...oldIdentity });
+            } else if (boundary === 'idle status') {
+              event('chat.processing_status', first, { is_processing: false, ...oldIdentity });
+            } else if (boundary === 'execution error') {
+              event('execution.error', first, { message: 'old failure', goal: null, ...oldIdentity });
+            } else {
+              event('chat.error', first, { code: 'MODEL_ERROR', error: 'old failure', ...oldIdentity });
+            }
+            await flush();
+            assert.equal(connection.runtime().isProcessing, true, 'the old terminal cannot settle hello');
+            assert.equal(connection.runtime().executionError, null);
+            assert.equal(connection.runtime().error, null);
+            assert.equal(connection.runtime().messages.some((message) =>
+              message.role === 'system' && message.content.includes('old failure')), false);
+            assert.deepEqual(connection.runtime().taskQueue.map((task) => task.content), ['weather']);
+            assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
+            if (phase === 'pending start') start(second);
+            connection.delta(sid, 'hello reply');
+            event('chat.final', second, { content: 'hello reply' });
+            await flush();
+            const third = sends().at(-1).id;
+            assert.notEqual(second, third);
+            assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello', 'weather']);
+            start(third);
+            event('chat.processing_status', second, { is_processing: false });
+            assert.equal(connection.runtime().isProcessing, true, 'hello cleanup cannot settle weather');
+            connection.delta(sid, 'weather reply');
+            event('chat.final', third, { content: 'weather reply' });
+            await flush();
+            assert.equal(connection.runtime().isProcessing, false);
+            assert.equal(connection.runtime().taskQueue.length, 0);
+            const replies = connection.runtime().messages.filter((message) => message.role === 'assistant').map((message) => message.content);
+            for (const reply of ['guide reply', 'hello reply', 'weather reply']) {
+              assert.ok(replies.includes(reply), `a complete reply must remain for ${reply}`);
+            }
+            assert.equal(connection.requests.filter((request) => request.method === 'chat.interrupt').length, 0);
+            for (const request of connection.requests.filter((request) => request.method === 'tts.synthesize')) {
+              await connection.respond(request, {});
+            }
+          } finally {
+            await connection.dispose();
           }
-          await flush();
-          assert.equal(connection.runtime().isProcessing, true, 'the old terminal cannot settle hello');
-          assert.deepEqual(connection.runtime().taskQueue.map((task) => task.content), ['weather']);
-          assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
-          if (phase === 'pending start') start(second);
-          connection.delta(sid, 'hello reply');
-          event('chat.final', second, { content: 'hello reply' });
-          await flush();
-          const third = sends().at(-1).id;
-          assert.notEqual(second, third);
-          assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello', 'weather']);
-          start(third);
-          event('chat.processing_status', second, { is_processing: false });
-          assert.equal(connection.runtime().isProcessing, true, 'hello cleanup cannot settle weather');
-          connection.delta(sid, 'weather reply');
-          event('chat.final', third, { content: 'weather reply' });
-          await flush();
-          assert.equal(connection.runtime().isProcessing, false);
-          assert.equal(connection.runtime().taskQueue.length, 0);
-          const replies = connection.runtime().messages.filter((message) => message.role === 'assistant').map((message) => message.content);
-          for (const reply of ['guide reply', 'hello reply', 'weather reply']) {
-            assert.ok(replies.includes(reply), `a complete reply must remain for ${reply}`);
-          }
-          assert.equal(connection.requests.filter((request) => request.method === 'chat.interrupt').length, 0);
-          for (const request of connection.requests.filter((request) => request.method === 'tts.synthesize')) {
-            await connection.respond(request, {});
-          }
-        } finally {
-          await connection.dispose();
-        }
-      });
+        });
+      }
     }
+  }
+}
+
+for (const failure of ['rejected', 'timeout', 'transport']) {
+  test(`failed ordinary replacement restores its predecessor (${failure})`, async (context) => {
+    const sid = `replacement-${failure}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      await c.send('first');
+      const first = sends().at(-1);
+      event('runtime.accepted', first.id, { accepted: true });
+      event('chat.processing_status', first.id, { is_processing: true });
+      event('chat.delta', first.id, { content: 'first prefix' });
+      c.tick(100);
+      const originalStream = c.runtime().currentStreamId;
+      const originalSend = c.socket.send.bind(c.socket);
+      if (failure === 'transport') c.socket.send = raw => {
+        if (JSON.parse(raw).method === 'chat.send') throw new Error('transport send failed');
+        originalSend(raw);
+      };
+      const second = await c.send('replacement');
+      if (failure === 'rejected') await c.respond(sends().at(-1), {}, false);
+      if (failure === 'timeout') { c.tick(16000); await act(async () => {}); }
+      assert.equal(await second.pending, false);
+      c.socket.send = originalSend;
+      assert.equal(c.runtime().isProcessing, true, 'the still-running predecessor retains ownership');
+      assert.equal(c.runtime().currentStreamId, originalStream);
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'queued after predecessor'));
+      event('chat.final', first.id, { content: 'first final' });
+      await act(async () => {});
+      assert.equal(c.runtime().messages.find(m => m.id === originalStream).content, 'first final');
+      assert.equal(c.runtime().messages.find(m => m.id === originalStream).isStreaming, false);
+      assert.equal(sends().at(-1).params.content, 'queued after predecessor');
+    } finally { await c.dispose(); }
+  });
+}
+
+test('an older rejected send cannot roll back a newer ordinary turn', async (context) => {
+  const sid = 'older-failed-send';
+  const c = await mountConnection(context, [sid]);
+  const sends = () => c.requests.filter(r => r.method === 'chat.send');
+  try {
+    await c.send('first');
+    const first = sends().at(-1);
+    c.receive('runtime.accepted', { session_id: sid, request_id: first.id, accepted: true });
+    c.receive('chat.processing_status', { session_id: sid, request_id: first.id, is_processing: true });
+    const failed = await c.send('will reject');
+    const rejected = sends().at(-1);
+    await c.send('newer');
+    const newer = sends().at(-1);
+    c.receive('runtime.accepted', { session_id: sid, request_id: newer.id, accepted: true });
+    c.receive('chat.processing_status', { session_id: sid, request_id: newer.id, is_processing: true });
+    await c.respond(rejected, {}, false);
+    assert.equal(await failed.pending, false);
+    assert.equal(c.runtime().isProcessing, true);
+    act(() => useChatStore.getState().addToTaskQueue(sid, 'wait for newer'));
+    c.receive('chat.final', { session_id: sid, request_id: first.id, content: '' });
+    await act(async () => {});
+    assert.equal(c.runtime().isProcessing, true);
+    assert.deepEqual(c.runtime().taskQueue.map(t => t.content), ['wait for newer']);
+    assert.equal(sends().length, 3);
+  } finally { await c.dispose(); }
+});
+
+for (const mode of ['agent', 'team']) {
+  for (const streamed of [false, true]) {
+    test(`superseded ${mode} final retains its own output (streamed=${streamed})`, async (context) => {
+      const sid = `old-final-${mode}-${streamed}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+      try {
+        await c.send('first');
+        const first = sends().at(-1).id;
+        event('runtime.accepted', first, { accepted: true });
+        event('chat.processing_status', first, { is_processing: true });
+        if (streamed) { event('chat.delta', first, { content: 'old prefix', output_order: { request_id: first, sequence: 1 } }); c.tick(100); }
+        await c.send('newer');
+        const newer = sends().at(-1).id;
+        event('runtime.accepted', newer, { accepted: true });
+        event('chat.processing_status', newer, { is_processing: true });
+        event('chat.delta', newer, { content: 'new prefix', output_order: { request_id: newer, sequence: 1 } });
+        c.tick(100);
+        const newCursor = c.runtime().currentStreamId;
+        const newBubble = c.runtime().messages.find(m => m.content === 'new prefix');
+        assert.ok(newBubble);
+        event('chat.final', first, { content: 'old complete final', output_order: { request_id: first, sequence: 2 } });
+        await act(async () => {});
+        const oldBubble = c.runtime().messages.find(m => m.content.includes('old complete final'));
+        assert.ok(oldBubble, 'the old final remains visible under its own input');
+        assert.equal(oldBubble.isStreaming, false);
+        assert.ok(c.runtime().messages.indexOf(oldBubble) < c.runtime().messages.findIndex(m => m.content === 'newer'));
+        assert.equal(c.runtime().messages.find(m => m.id === newBubble.id).content, 'new prefix');
+        assert.equal(c.runtime().messages.find(m => m.id === newBubble.id).isStreaming, true);
+        assert.equal(c.runtime().currentStreamId, newCursor);
+        assert.equal(c.runtime().isProcessing, true);
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+test('a predecessor final during request preparation is retained without releasing the pending turn', async (context) => {
+  const sid = 'final-during-send-preparation';
+  const c = await mountConnection(context, [sid]);
+  const sends = () => c.requests.filter(r => r.method === 'chat.send');
+  try {
+    await c.send('first');
+    const first = sends().at(-1).id;
+    c.receive('runtime.accepted', { session_id: sid, request_id: first, accepted: true });
+    c.receive('chat.processing_status', { session_id: sid, request_id: first, is_processing: true });
+    const pending = c.beginSend('preparing');
+    c.receive('chat.final', { session_id: sid, request_id: first, content: 'first preparation final' });
+    assert.ok(c.runtime().messages.some(m => m.content === 'first preparation final'));
+    assert.equal(c.runtime().isProcessing, true);
+    await act(async () => {});
+    await c.respond(sends().at(-1), {}, false);
+    assert.equal(await pending, false);
+    assert.equal(c.runtime().isProcessing, false, 'a completed predecessor must not be resurrected by rollback');
+  } finally { await c.dispose(); }
+});
+
+
+test('a completed predecessor is not resumed when its replacement later rejects', async (context) => {
+  const sid = 'predecessor-completed-before-rejection';
+  const c = await mountConnection(context, [sid]);
+  const sends = () => c.requests.filter(r => r.method === 'chat.send');
+  try {
+    await c.send('first');
+    const first = sends().at(-1).id;
+    c.receive('runtime.accepted', { session_id: sid, request_id: first, accepted: true });
+    c.receive('chat.processing_status', { session_id: sid, request_id: first, is_processing: true });
+    const second = await c.send('replacement');
+    const replacement = sends().at(-1);
+    c.receive('chat.final', { session_id: sid, request_id: first, content: 'completed predecessor' });
+    assert.ok(c.runtime().messages.some(m => m.content === 'completed predecessor'));
+    await c.respond(replacement, {}, false);
+    assert.equal(await second.pending, false);
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().currentStreamId, null);
+  } finally { await c.dispose(); }
+});
+
+for (const mode of ['agent', 'team']) {
+  for (const finalMode of ['append', 'patch_segment', 'replace_turn']) {
+    test(`superseded ${mode} final preserves ${finalMode} within its own input`, async (context) => {
+      const sid = `scoped-mode-${mode}-${finalMode}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+      try {
+        await c.send('first');
+        const first = sends().at(-1).id;
+        event('runtime.accepted', first, { accepted: true });
+        event('chat.processing_status', first, { is_processing: true });
+        event('chat.delta', first, { content: 'old first', output_order: { request_id: first, sequence: 1 } });
+        c.tick(100);
+        const firstId = c.runtime().messages.find(m => m.content === 'old first').id;
+        act(() => mode === 'team'
+          ? useChatStore.getState().finalizeTeamLeaderSegment(sid, first)
+          : useChatStore.getState().finalizeStreamSegment(sid));
+        event('chat.delta', first, { content: 'old second', output_order: { request_id: first, sequence: 2 } });
+        c.tick(100);
+        const secondId = c.runtime().messages.find(m => m.content === 'old second').id;
+        await c.send('newer');
+        const newer = sends().at(-1).id;
+        event('runtime.accepted', newer, { accepted: true });
+        event('chat.processing_status', newer, { is_processing: true });
+        event('chat.delta', newer, { content: 'new output', output_order: { request_id: newer, sequence: 1 } });
+        c.tick(100);
+        const newId = c.runtime().messages.find(m => m.content === 'new output').id;
+        const cursor = c.runtime().currentStreamId;
+        event('chat.final', first, {
+          content: 'scoped final', final_mode: finalMode, segment_id: firstId,
+          output_order: { request_id: first, sequence: 3 },
+        });
+        const messages = c.runtime().messages;
+        if (finalMode === 'append') {
+          assert.equal(messages.find(m => m.id === firstId).content, 'old first');
+          assert.equal(messages.find(m => m.id === secondId).content, 'old second');
+        } else if (finalMode === 'patch_segment') {
+          assert.ok(messages.find(m => m.id === firstId).content.includes('scoped final'));
+          assert.equal(messages.find(m => m.id === secondId).content, 'old second');
+        } else {
+          assert.ok(!messages.some(m => m.id === firstId));
+          assert.ok(messages.find(m => m.id === secondId).content.includes('scoped final'));
+        }
+        const output = messages.find(m => m.content.includes('scoped final'));
+        assert.ok(messages.indexOf(output) < messages.findIndex(m => m.content === 'newer'));
+        assert.equal(output.isStreaming, false);
+        assert.equal(messages.find(m => m.id === newId).content, 'new output');
+        assert.equal(messages.find(m => m.id === newId).isStreaming, true);
+        assert.equal(c.runtime().currentStreamId, cursor);
+        assert.equal(c.runtime().isProcessing, true);
+      } finally { await c.dispose(); }
+    });
   }
 }

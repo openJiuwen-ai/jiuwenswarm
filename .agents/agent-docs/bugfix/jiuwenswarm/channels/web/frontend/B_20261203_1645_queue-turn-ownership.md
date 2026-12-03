@@ -8,6 +8,7 @@ modules:
   - jiuwenswarm/channels/web/frontend
 files:
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+  - jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
   - jiuwenswarm/channels/web/frontend/tests/webSocketStreamBoundary.test.mjs
 designs: []
 design_note: 修复既有等待队列按序执行契约，无独立设计；复用普通聊天请求身份，不改变 Goal 或 Gateway 协议。
@@ -70,3 +71,29 @@ npm run test:interrupt-settle。修复前对照使用目标分支原始 hook，�
 未重跑事故 WHL 的真实模型及浏览器全量用例；本证据证明实际前端组装链的队列时序。
 原分支的 5 项会话测试失败保留，远端 CI 状态另行核对。跨仓空事件默认映射 final 的兼容
 路径未修改。请求身份、恢复协议或队列发送路径变化时，需重验上述竞态与恢复兼容场景。
+
+## 2026-12-03 评审修正
+
+针对 !11669 的两条、!11670 的三条行内意见，以及摘要中的准备窗口建议，进一步复核并修正：
+
+- 请求身份采用 getPayloadRequestId，并回退 readOutputOrder(payload).requestId；只在
+  output_order 中携带单号的旧 final、idle、execution.error 和 chat.error 同样不能释放新轮的队列。
+- 普通发送在占位前保留前任状态，分配单号时记录前任身份和流光标。发送拒绝、超时或同步
+  transport 异常时，只有失败尝试仍持有该轮 revision / owner 才能撤回自己的替代登记，
+  恢复仍运行的前任；晚失败不能抹掉更新的发送。已观察到前任终态时不将它重新置忙。
+- 普通新发送在 dispatch 边界 flush 并关闭旧正文游标，使新 delta 建立独立气泡；失败回滚
+  可以恢复旧游标。旧 final 仅按 request 身份或对应输入的边界收尾旧消息，保留其最终正文，
+  无 delta 的 final 也插回旧输入下。append / patch_segment 保留独立或定向消息语义；
+  replace_turn 仅合并该旧轮的输出，并迁移其补充输入引用。
+- scoped 收尾不改变新轮的 currentStreamId、isProcessing、thinking 或全局错误；旧
+  execution.error / chat.error 只把错误留在旧输入。chat.error 的守卫位于全局 thinking、
+  reasoning、MoA 和错误状态修改之前。旧 idle 收尾自己的消息；旧 final 不完成新轮压缩。
+- 新发送尚未分配单号时，前任 final 仍可收尾自己的正文，但不释放正在准备的发送占位。
+  即使该准备或后续发送失败，已经完成的前任也不会被回滚逻辑重新激活。
+
+将原 8 个场景扩展为 48 个：原 PR 版本两分支均为 8 通过、40 失败；修正后 48 项全部通过。
+真实 hook / store / WebClient 整文件回归为 develop 104/104、release 101/101；chat-store-streaming
+两分支均 12/12。session-input 仍分别为 124/129、129/134，失败清单与原始目标分支及前一版
+PR 完全一致。测试仍使用模拟 WebSocket 传输，不能替代事故 WHL 的真实模型和浏览器验收。
+本轮两分支 Vite 生产构建均通过；此前 runtime-ack 的失败记录属于前一版验证，本轮未重跑，
+不作为本轮通过证据。
