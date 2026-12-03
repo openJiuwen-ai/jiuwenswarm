@@ -250,13 +250,6 @@ var
 begin
   Result := False;
 
-  if MsgBox('检测到旧版本（管理员安装，位于 Program Files）。' + #13#10 +
-            '安装新版前将卸载旧版本，期间会弹出权限确认，请点击“是”。' + #13#10 +
-            '若应用正在运行，请先关闭后再继续。' + #13#10 + #13#10 +
-            '是否现在卸载旧版本？',
-            mbConfirmation, MB_YESNO) <> IDYES then
-    Exit;
-
   if not PreserveWindowsCli(ExtractFileDir(ExePath), 'Preserve') then
     Exit;
   if not PreserveWindowsCli(ExtractFileDir(ExePath), 'PreserveConfig') then
@@ -289,6 +282,7 @@ begin
   // Do not remove the installed app until the user confirms installation.
   // This also leaves it intact when a distribution's license is declined.
   Result := '';
+  LegacyMigrationFailure := '';
   #if Ver < EncodeVer(7,0,0,0)
     // Inno 6 cannot install long paths. Check before touching the old install.
     if Length(ExpandConstant('{app}')) + 1 + {#MaxPayloadRelativePath} > 249 then
@@ -304,10 +298,14 @@ begin
     Exit;
   end;
   // Same-AppId per-user installs update in place. Only migrate an early admin install.
-  if GetLegacyAdminUninstaller(AdminUninstaller) then
-    if not RunLegacyAdminUninstaller(AdminUninstaller) then
+  if (ConfirmedLegacyUninstaller <> '') and GetLegacyAdminUninstaller(AdminUninstaller) then
+    if (CompareText(AdminUninstaller, ConfirmedLegacyUninstaller) <> 0) or
+       not RunLegacyAdminUninstaller(AdminUninstaller) then
     begin
-      Result := 'The previous version was not uninstalled. Installation has stopped.';
+      if LegacyMigrationFailure <> '' then
+        Result := LegacyMigrationFailure
+      else
+        Result := 'The previous version was not uninstalled. Installation has stopped.';
       AbortCliProgress;
       Exit;
     end;
@@ -322,7 +320,7 @@ begin
       Log('[CLI] Setup continues after CLI initialization failure.');
     #ifndef ELECTRON_FRONTEND_ONLY
     if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\resources\backend\{#BackendExecutableName}')) then
-      RaiseException('External CLI configuration recovery failed.');
+      RaiseException('Legacy agent configuration could not be restored. See the setup log for the recovery result.');
     #endif
     FinishCliProgress;
   end;
