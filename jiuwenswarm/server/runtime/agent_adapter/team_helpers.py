@@ -3684,12 +3684,16 @@ def _sync_team_plan_exit(session_id: str) -> str | None:
 def _quiet_round_status_payload(
     session_id: str,
     round_id: str,
+    *,
+    request_id: str | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
     """End-of-round lamp frame. Enterprise keeps the SSE open with ``idle``.
 
     A frame without ``idle`` still means the stream itself has finished.
-    Personal payloads stay unchanged.
+    Personal payloads stay unchanged. ``request_id`` attributes the frame to
+    the round that owns it when known (the synthesized terminal carries the
+    same field); the inter-round duplicate guard compares on it (#7303).
     """
     payload: dict[str, Any] = {
         "event_type": "chat.processing_status",
@@ -3698,6 +3702,8 @@ def _quiet_round_status_payload(
         "is_processing": False,
         "is_complete": True,
     }
+    if request_id:
+        payload["request_id"] = str(request_id)
     payload.update(extra)
     from jiuwenswarm.enterprise.edition import is_enterprise
 
@@ -7382,21 +7388,28 @@ async def _consume_stream_with_query(
                     # per-member execution_changed convergence frames. The
                     # close-up frame below is what clients treat as the end
                     # of the round; replay the converged execution states
-                    # from the
-                    # database (leader included) BEFORE it so consumers
-                    # tracking the migration sequence settle on idle at
-                    # round close. Kept lightweight on this hot close-up path;
-                    # the full state snapshot stays in the stream's finally
-                    # fallback for terminal-less exits.
+                    # from the database (leader included) BEFORE it so
+                    # consumers tracking the migration sequence settle on
+                    # idle at round close. Kept lightweight on this hot
+                    # close-up path; the full state snapshot stays in the
+                    # stream's finally fallback for terminal-less exits.
                     await _broadcast_member_execution_snapshot(
                         channel_id,
                         session_id,
                         roster_team_name,
                     )
+                    # Attribute the close-up to the round that owns it: the
+                    # synthesized terminal carries the same field and the
+                    # TeamManager compares ownership to drop stale close-ups
+                    # (#7303). A session whose last finalized round is unknown
+                    # (cold-start mailbox rounds) stays unattributed so the
+                    # guard keeps the legacy behavior.
+                    closeup_request_id = tm.last_terminal_broadcast(session_id)
                     await _deliver(
                         _quiet_round_status_payload(
                             session_id,
                             round_id,
+                            request_id=closeup_request_id,
                             member_count=parsed.get("member_count"),
                         ),
                     )
