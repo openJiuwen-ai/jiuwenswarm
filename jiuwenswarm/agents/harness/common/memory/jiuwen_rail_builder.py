@@ -58,6 +58,7 @@ import time
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from inspect import signature
 from pathlib import Path
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -685,6 +686,41 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
+def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
+
+    from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+    base_url = options["base_url"]
+
+    class ManagedHttpClient(_HttpClient):
+        """Wrap the transport where the adapter creates it, before the first request."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._transport: Any = None
+            super().__init__(*args, **kwargs)
+
+        @property
+        def _http(self) -> Any:
+            return self._transport
+
+        @_http.setter
+        def _http(self, transport: Any) -> None:
+            # Keep the transport available for shutdown if the listener has changed.
+            self._transport = transport
+            if transport is not None:
+                self._transport = managed_memory_http.coordinate_writes(base_url, transport)
+
+    kwargs = {key: options[key] for key in ("api_key", "identity_org", "identity_user") if key in options}
+    if "managed_http" in signature(_HttpClient).parameters:
+        kwargs["managed_http"] = True
+    client = ManagedHttpClient(base_url, **kwargs)
+    bind_coordinates = getattr(client, "bind_collective_coordinates", None)
+    if coordinates.get("team") and callable(bind_coordinates):
+        bind_coordinates(coordinates)
+    return client
+
+
 def _instantiate_memory_provider(
     config: dict[str, Any] | None, *, options: dict[str, Any], markdown_root: str | None,
     scene: str, provider_options: dict[str, Any], agent_id: str, space: str | None = None,
@@ -703,22 +739,21 @@ def _instantiate_memory_provider(
     class SwarmMemoryProvider(AgentMemoryMemoryProvider):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
 
+        def _ensure_client(self) -> Any:
+            if self._client is None and options.get("managed_http"):
+                coordinates = provider_options.get("collective_coordinates") or {}
+                self._client = _managed_http_client(options, coordinates)
+            return super()._ensure_client()
+
         async def initialize(self, **kwargs: Any) -> None:
             if markdown_root:
                 _archive_stock_memory_template(markdown_root)
-            await super().initialize(**kwargs)
-            if self.is_initialized and options.get("managed_http"):
-                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
-
-                client = self._client
-                try:
-                    http = client._http
-                    if http is None:
-                        raise RuntimeError("Built-in memory HTTP client was not initialized")
-                    client._http = managed_memory_http.coordinate_writes(options["base_url"], http)
-                except (AttributeError, RuntimeError):
+            try:
+                await super().initialize(**kwargs)
+            except (AttributeError, RuntimeError):
+                if options.get("managed_http"):
                     await self.shutdown()
-                    raise
+                raise
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)

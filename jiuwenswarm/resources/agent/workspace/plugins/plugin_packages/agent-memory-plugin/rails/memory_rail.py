@@ -89,6 +89,8 @@ class _DocumentMemoryClose:
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._initialized = False
+        self._closed = False
         self._write_close_deadline: float | None = None
         # Core's Team Rail owns its own background close task.
         self._document_close_task: asyncio.Task[None] | None = None
@@ -134,14 +136,16 @@ class _DocumentMemoryClose:
         await asyncio.shield(task)
 
     async def _close_document_memory(self) -> None:
-        await super().aclose()
-        if not self._closed:
-            # A failed registration can leave a provider without an owner.
-            await self.drain()
-            await self._provider.shutdown()
-            self._initialized = False
-            self._closed = True
-        self._write_close_deadline = None
+        try:
+            await super().aclose()
+            if not self._closed:
+                # A failed registration can leave a provider without an owner.
+                await self.drain()
+                await self._provider.shutdown()
+                self._initialized = False
+                self._closed = True
+        finally:
+            self._write_close_deadline = None
 
 
 def _code_lifecycle(base: type) -> type:
