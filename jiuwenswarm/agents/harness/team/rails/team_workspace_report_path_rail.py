@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
@@ -16,6 +17,8 @@ try:
 except ImportError:
     # Support runtimes that still load an older agent-core build.
     team_workspace_access_path = None
+
+logger = logging.getLogger(__name__)
 
 
 class TeamWorkspaceReportPathRail(DeepAgentRail):
@@ -44,7 +47,11 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
         operation = getattr(getattr(agent, "deep_config", None), "sys_operation", None)
         self._operation_mode = getattr(operation, "mode", None)
         if team_workspace_access_path is not None and self._operation_mode == OperationMode.LOCAL:
-            self._access_root = team_workspace_access_path(self._root_dir)
+            try:
+                self._access_root = team_workspace_access_path(self._root_dir) or self._root_dir
+            except (OSError, RuntimeError) as exc:
+                logger.warning("Team workspace path resolver failed (%s); using the original path", type(exc).__name__)
+                self._access_root = self._root_dir
 
     def uninit(self, agent) -> None:
         if self.system_prompt_builder is not None:
@@ -91,9 +98,10 @@ class TeamWorkspaceReportPathRail(DeepAgentRail):
             "path of the file on disk (prefer the path returned by `write_file`, the generator, "
             "or realpath). That path must be under the session project directory when set, "
             "otherwise under the cwd / task work path above. "
+            "Send each file once even if it is reachable through multiple path aliases.\n"
             "- A file name or path in `send_message`, the final response, or a task-completion "
             "summary does not deliver the file and must not replace `send_file_to_user`.\n"
-            "- For final deliverables, report to teammates the same project-directory path used for user delivery.\n"
+            "- For final deliverables, report to teammates the same absolute project path used for user delivery.\n"
         )
         self.system_prompt_builder.add_section(
             PromptSection(
