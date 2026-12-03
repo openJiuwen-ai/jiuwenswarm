@@ -14,6 +14,8 @@ files:
   - tests/unit_tests/extensions_v2/test_server_run_command_adapter.py
   - jiuwenswarm/extensions_v2/docs/specs/S_17_server-run-command.md
   - jiuwenswarm/extensions_v2/docs/features/F_30_server-run-command.md
+  - pyproject.toml
+  - uv.lock
 ---
 
 # server.run_command 未传递会话目录和模型快照
@@ -58,6 +60,18 @@ files:
 - 本次将 !11268 的评审提交 `9b78785c4` 补入 develop，并跟进到上游基线 `f38d1220bca16c3afad63a44d65825955c14704d`。命令入口和测试内容与已验证的评审修订保持一致，依赖仍为 develop 锁定的 Core `4f6a92b4` / Gateway `463c4dcf`。
 - Windows / Python 3.12.10 下重新执行上述六个测试文件，223 项通过。用户原始 ZIP 保持同一 SHA256，经真实 DeepAdapter/EventBus/Ops/历史入口执行 8 组受控验收全部通过：首次未应用模型、保存名称、保存 ID、已应用模型、请求覆盖、项目 cwd、projectless cwd、已有历史。此前错误返回构建默认 A 的保存选择场景已恢复为保存名称 B 或合法的未知值。
 - 本轮只提交 develop 的补齐，不改 0.2.10；验证边界继续为锁定源码和受控 Agent 资源，未重放原安装版或完整进程链。Issue #7360 保持开启，不使用自动关闭关联。
+
+### 2026-12-03：额外空 chat.final 的独立收尾问题
+
+- 同请求的额外空 final 来自内部结束标记携带 `execution_id` 后漏过 Gateway 过滤，原 2026-11-27 日志已存在。Gateway 根因、协议约束及回归维护在 [agent-gateway !555](https://gitcode.com/openJiuwen/agent-gateway/merge_requests/555)，与上文命令上下文取值修复分别归因。
+- Gateway !555 已通过 squash 提交 `243086d92e659a5ee34a57fa0466694460e38346` 合入官方 develop，正式合入点为 `6426e3b93cb7b5dd9550b53b40906e9d9f950e3d`。其中包含评审补齐的 push 完成标记与取消指令区分、WeChat 缓冲区标记兼容。
+- 母仓基于最新 develop `fa32e12d2840349e7ebad69f39359ce87eee338b` 更新普通依赖、Harmony extra 和 uv source 三处声明，统一固定官方 `openJiuwen/agent-gateway` 的正式合入提交，并重新生成 `uv.lock`。Core `a3153f529f70af16ec3576f2a289a3845f28dce3` 与协议 `15146004031aa4b8328b944491d6c3b8473bcfea` 沿用该基线，不保留个人 fork 生产依赖。
+- 锁文件同步 Gateway 的上游依赖元数据，包括取消已被上游移除的直接 `h11` 声明；其他依赖版本不随此次更新升级。
+- 早期候选记录：develop `ff079ac0` / Gateway `2eff764b` 的 frozen 环境曾有四个下游文件 342 项通过，并以未修改的原 ZIP 验证首次命令、真实 GLM-5.2 回合后的命令各仅一条有内容的 final。该结果限定于早期候选，不作为最新 develop 和正式安装依赖的验证结论。
+- 本轮 `uv sync --frozen --group dev` 成功，普通安装、Harmony 和 uv source 三处声明及锁文件均指向官方提交。独立读取实际安装分发的 `direct_url.json`：Gateway 为 `6426e3b`，Core 为 `a3153f5`，协议为 `1514600`；模块均来自当前 `.venv`，不使用 Gateway 源码路径覆盖。`uv lock --check --offline` 通过。
+- Windows / Python 3.12.10 的上述正式安装环境中，流完成边界、命令事件、命令适配、Session Delivery、Session Query、DeepAdapter 流结束与 Runtime 七个文件共 449 项通过；发布依赖及构建门禁另有 52 项通过。旧 PR CI 报告中的失败明确为发布门禁拒绝个人 fork，本轮已通过相同入口及其构建回归。
+- 原始 ZIP（SHA256 `45cd27baea95ba01d42799a5a019fa848d018f216b4153587ff60f653bf42702`）原样安装，通过真实 WebSocket → 已安装 Gateway → Front/Supervisor → Windows IPC → Worker/AgentRuntime 连续执行两次命令，每次仅一条非空 final，保留执行标识、cwd 与会话历史；尚未确定模型时为合法的 null。本轮未调用远端模型。Worker 正常退出，相关进程、监听、IPC 和锁均清理。
+- 验证使用隔离数据目录和公开 `JIUWENSWARM_DATA_LAYOUT=legacy` 设置；Harmony 声明已核对，但本轮没有进行 Harmony 平台打包、Windows 新布局迁移或现场安装包验证。Issue #7360 保持开启。
 
 ## 防错模式与资料同步
 
