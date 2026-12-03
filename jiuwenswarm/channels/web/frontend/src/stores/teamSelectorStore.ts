@@ -7,6 +7,8 @@
 import { create } from 'zustand';
 import { webClient } from '../services/webClient';
 import { useChatStore } from './chatStore';
+import { useSessionStore } from './sessionStore';
+import type { TeamRosterSnapshot } from '../features/teamMemberDeparture';
 import {
   clearOrganizationRequests, organizationProcessingRevision, reconcileOrganizationRequests,
   type ExpertRequest, type OrganizationRequest,
@@ -68,7 +70,7 @@ export interface TeamSnapshotTask {
   updated_at?: number | string | null;
 }
 
-export interface TeamSnapshotPayload {
+export interface TeamSnapshotPayload extends TeamRosterSnapshot {
   /** 在册成员（新后端已排除 shut_down；旧后端可能混有离队成员）。 */
   members?: TeamSnapshotMember[];
   /** 已离队成员，只用于按 member_id 查名字 / 头像，不进名册。 */
@@ -80,6 +82,7 @@ export interface TeamSnapshotPayload {
 /** 一个 session 的选择器运行态。 */
 interface TeamSelectorRuntime {
   teams: RuntimeTeamInfo[];
+  selectionRequest?: symbol;
   /** 当前选中的 team_id；为空表示"跟随后端默认" */
   selectedTeamId: string | null;
   /** 后端给的默认选中项（通常是 running 的第一个） */
@@ -180,7 +183,7 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...existing, selectedTeamId: null, defaultTeamId: null },
+          [sessionId]: { ...existing, selectedTeamId: null, defaultTeamId: null, selectionRequest: undefined },
         },
       };
     });
@@ -214,13 +217,15 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
 
       set((state) => {
         const previous = state.runtimes[sessionId] ?? createEmptyRuntime();
+        const selectedTeamId = resolveSelectedTeamId(previous.selectedTeamId, teams, defaultTeamId);
         return {
           runtimes: {
             ...state.runtimes,
             [sessionId]: {
+              selectionRequest: selectedTeamId === previous.selectedTeamId ? previous.selectionRequest : undefined,
               teams,
               defaultTeamId,
-              selectedTeamId: resolveSelectedTeamId(previous.selectedTeamId, teams, defaultTeamId),
+              selectedTeamId,
               loading: false,
               error: null,
               loaded: true,
@@ -247,12 +252,20 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
 
   selectTeam: async (sessionId, teamId) => {
     if (!sessionId) return;
+    const previous = get().runtimes[sessionId];
+    const isOwner = previous?.teams.some(team => team.team_id === teamId && team.is_owner) ?? false;
+    const refreshingOwner = isOwner && previous?.selectedTeamId === teamId;
+    const ownerRoster = refreshingOwner
+      ? useSessionStore.getState().getRuntime(sessionId) ?? { teamMembers: [], teamDepartedMembers: [] }
+      : undefined;
+    const selectionRequest = Symbol();
     set((state) => ({
       runtimes: {
         ...state.runtimes,
         [sessionId]: {
           ...(state.runtimes[sessionId] ?? createEmptyRuntime()),
           selectedTeamId: teamId,
+          selectionRequest,
         },
       },
     }));
@@ -275,9 +288,10 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
         { session_id: sessionId, team_name: teamId },
         { timeoutMs: 8000 }
       );
-      // A 的慢响应不能覆盖用户随后切换到的 B。
-      if (get().runtimes[sessionId]?.selectedTeamId !== teamId) return;
-      applyTeamSnapshotToSession(sessionId, teamId, snapshot);
+      const current = get().runtimes[sessionId];
+      if (current?.selectionRequest !== selectionRequest || current.selectedTeamId !== teamId) return;
+      if (current.teams.some(team => team.team_id === teamId && team.is_owner) !== isOwner) return;
+      applyTeamSnapshotToSession(sessionId, teamId, snapshot, ownerRoster);
     } catch {
       // 拉不到快照时保留当前 Team 的空投影；不恢复上一个 Team 的数据。
     }

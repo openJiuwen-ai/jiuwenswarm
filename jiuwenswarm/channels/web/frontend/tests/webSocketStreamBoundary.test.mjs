@@ -15,6 +15,7 @@ const fullContent = prefix + tail;
 let useWebSocket;
 let useChatStore;
 let useSessionStore;
+let useTeamSelectorStore;
 let webClient;
 let loadTeamHistoryPanelState;
 let settleUnavailableTeamRuntime;
@@ -30,6 +31,7 @@ before(async () => {
       { in: 'src/hooks/useWebSocket.ts', out: 'hook' },
       { in: 'src/stores/chatStore.ts', out: 'chatStore' },
       { in: 'src/stores/sessionStore.ts', out: 'sessionStore' },
+      { in: 'src/stores/teamSelectorStore.ts', out: 'teamSelector' },
       { in: 'src/services/webClient.ts', out: 'webClient' },
       { in: 'src/features/teamHistoryPanelRestore.ts', out: 'teamHistory' },
       { in: 'src/features/teamRuntimeInterruption.ts', out: 'teamInterruption' },
@@ -49,6 +51,7 @@ before(async () => {
   ({ useWebSocket } = await import(pathToFileURL(join(cacheDir, 'hook.js')).href));
   ({ useChatStore } = await import(pathToFileURL(join(cacheDir, 'chatStore.js')).href));
   ({ useSessionStore } = await import(pathToFileURL(join(cacheDir, 'sessionStore.js')).href));
+  ({ useTeamSelectorStore } = await import(pathToFileURL(join(cacheDir, 'teamSelector.js')).href));
   ({ webClient } = await import(pathToFileURL(join(cacheDir, 'webClient.js')).href));
   ({ loadTeamHistoryPanelState } = await import(pathToFileURL(join(cacheDir, 'teamHistory.js')).href));
   ({ settleUnavailableTeamRuntime } = await import(pathToFileURL(join(cacheDir, 'teamInterruption.js')).href));
@@ -947,6 +950,155 @@ function rosterSnapshot(source, runtimeAvailable) {
     members: ['writer', 'reviewer'].map(member_id => ({ member_id, status: 'busy' })),
   };
 }
+
+for (const activation of ['resume', 'cold_recover']) {
+  test(`an empty Team panel recovers its roster on ${activation} without a leader identity`, async (context) => {
+    const sid = `roster-ready-${activation}`;
+    const connection = await mountConnection(context, [sid], () => {
+      useSessionStore.getState().setMode(sid, 'team');
+      if (activation === 'resume') {
+        useSessionStore.getState().addTeamMember(sid, { member_id: 'team_leader', status: 'idle', timestamp: 1 });
+      }
+    });
+    try {
+      connection.receive('team.runtime_ready', { session_id: sid, activation_kind: activation });
+      connection.receive('team.runtime_ready', { session_id: sid, activation_kind: activation });
+      await act(async () => {});
+      const requests = connection.requests.filter(frame => frame.method === 'team.snapshot');
+      assert.equal(requests.length, 1);
+      connection.receive('team.member', { session_id: sid, event: {
+        type: 'team.member.registered', member_id: 'writer', status: 'idle',
+      } });
+      await connection.respond(requests[0], {
+        members_source: 'live', members_live: true,
+        members: [{ member_id: 'reviewer', status: 'idle' }],
+        departed_members: [{ member_id: 'writer', status: 'shut_down' }],
+      });
+      const runtime = useSessionStore.getState().getRuntime(sid);
+      assert.deepEqual(runtime.teamMembers.map(member => member.member_id).sort(), ['reviewer', 'writer']);
+      assert.equal(runtime.teamDepartedMembers.some(member => member.member_id === 'writer'), false);
+      connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'resume' });
+      await act(async () => {});
+      assert.equal(connection.requests.filter(frame => frame.method === 'team.snapshot').length, 1);
+    } finally { await connection.dispose(); }
+  });
+}
+
+test('activity received before a member identity is applied only to confirmed teammates', async (context) => {
+  const sid = 'team-activity-before-roster';
+  const connection = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, 'team'));
+  try {
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    for (const member_id of ['writer', 'former', 'unknown']) {
+      connection.receive('team.member', { session_id: sid, event: {
+        type: 'team.member.status_changed', member_id, new_status: 'busy',
+      } });
+      connection.receive('team.member', { session_id: sid, event: {
+        type: 'team.member.execution_changed', member_id, execution_status: 'running',
+      } });
+    }
+    const request = connection.requests.find(frame => frame.method === 'team.snapshot');
+    await connection.respond(request, {
+      members_source: 'live', members_live: true,
+      members: [{ member_id: 'writer', name: 'Writer', status: 'idle' }],
+      departed_members: [{ member_id: 'former', status: 'shut_down' }],
+    });
+    const runtime = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(runtime.teamMembers.map(member => [member.name, member.status, member.execution_status]),
+      [['Writer', 'busy', 'running']]);
+    assert.deepEqual(runtime.teamDepartedMembers.map(member => member.member_id), ['former']);
+  } finally { await connection.dispose(); }
+});
+
+test('a late team list redirects roster recovery to the confirmed owner', async (context) => {
+  const sid = 'roster-late-owner';
+  const originalSession = useSessionStore.getState().currentSession;
+  const connection = await mountConnection(context, [sid], () => {
+    useSessionStore.getState().setMode(sid, 'team');
+    useSessionStore.setState({ currentSession: { session_id: sid, team_name: 'old-team' } });
+  });
+  try {
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    const first = connection.requests.find(frame => frame.method === 'team.snapshot');
+    assert.equal(first.params.team_name, 'old-team');
+    useTeamSelectorStore.setState(state => ({ runtimes: {
+      ...state.runtimes, [sid]: { teams: [{ team_id: 'current-team', is_owner: true }] },
+    } }));
+    await connection.respond(first, { members_source: 'live', members: [{ member_id: 'expert', status: 'idle' }] });
+    assert.deepEqual(useSessionStore.getState().getRuntime(sid).teamMembers, []);
+    const next = connection.requests.find(frame => frame.method === 'team.snapshot' && frame !== first);
+    assert.equal(next.params.team_name, 'current-team');
+    await connection.respond(next, rosterSnapshot('live', true));
+    assert.deepEqual(useSessionStore.getState().getRuntime(sid).teamMembers.map(member => member.member_id),
+      ['writer', 'reviewer']);
+  } finally {
+    useSessionStore.setState({ currentSession: originalSession });
+    useTeamSelectorStore.getState().removeRuntime(sid);
+    await connection.dispose();
+  }
+});
+
+test('a shutdown confirmed by a tool is preserved when an older roster arrives', async (context) => {
+  const sid = 'team-tool-shutdown';
+  const connection = await mountConnection(context, [sid], () => {
+    const store = useSessionStore.getState();
+    store.setMode(sid, 'team');
+    store.addTeamMember(sid, { member_id: 'writer', status: 'idle', timestamp: 1 });
+  });
+  try {
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    const request = connection.requests.find(frame => frame.method === 'team.snapshot');
+    connection.receive('chat.tool_result', { session_id: sid, tool_result: {
+      tool_name: 'shutdown_member', rendered_result: 'Member shutdown: member_name=writer', success: true,
+    } });
+    await connection.respond(request, rosterSnapshot('live', true));
+    const runtime = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(runtime.teamMembers.map(member => member.member_id), ['reviewer']);
+    assert.deepEqual(runtime.teamDepartedMembers.map(member => member.member_id), ['writer']);
+  } finally { await connection.dispose(); }
+});
+
+test('a shutdown received before roster hydration records the departure time for that session', async (context) => {
+  const sessions = ['visible-team', 'reopened-team'];
+  const connection = await mountConnection(context, sessions, () => {
+    for (const sid of sessions) useSessionStore.getState().setMode(sid, 'team');
+  });
+  try {
+    const seconds = 1789000000;
+    connection.receive('team.member', { session_id: sessions[1], event: {
+      type: 'team.member.shutdown', member_id: 'writer', timestamp: seconds,
+    } });
+    const store = useSessionStore.getState();
+    assert.deepEqual(store.getRuntime(sessions[0]).teamDepartedMembers, []);
+    const [writer] = store.getRuntime(sessions[1]).teamDepartedMembers;
+    assert.equal(writer.member_id, 'writer');
+    assert.equal(writer.timestamp, seconds * 1000);
+  } finally { await connection.dispose(); }
+});
+
+test('runtime activation replaces a pending snapshot of the stopped team', async (context) => {
+  const sid = 'roster-overlapping-activations';
+  const connection = await mountConnection(context, [sid], () => {
+    useSessionStore.getState().setMode(sid, 'team');
+    useSessionStore.getState().setTeamConnectionPresentation(sid, { memberIds: ['writer'] });
+  });
+  try {
+    const previous = connection.requests.find(frame => frame.method === 'team.snapshot');
+    assert.ok(previous);
+    connection.receive('team.runtime_ready', { session_id: sid, activation_kind: 'cold_recover' });
+    await act(async () => {});
+    const fresh = connection.requests.filter(frame => frame.method === 'team.snapshot' && frame !== previous);
+    assert.equal(fresh.length, 1);
+    await connection.respond(fresh[0], rosterSnapshot('live', true));
+    await connection.respond(previous, { members_source: 'empty', members: [], runtime_available: false });
+    const runtime = useSessionStore.getState().getRuntime(sid);
+    assert.deepEqual(runtime.teamMembers.map(member => member.member_id), ['writer', 'reviewer']);
+    assert.equal(runtime.teamConnectionPresentation, null);
+  } finally { await connection.dispose(); }
+});
 
 for (const [source, available] of [['db', null], ['db', true], ['live-scoped', true], ['live', true]]) {
   for (const partial of [false, true]) {

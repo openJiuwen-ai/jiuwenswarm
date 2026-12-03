@@ -965,6 +965,12 @@ function AppContent({
   /** 离开新建任务页后，仍未发送的临时会话可以被再次打开。 */
   const pendingNewConversationRef = useRef(route.kind === 'chat-new');
   const sessionIdsCreatedInThisPageRef = useRef(new Set<string>());
+  const pendingTeamPanelPromotionRef = useRef<string | null>(null);
+  const consumeNewSessionPromotion = useCallback((id: string) => {
+    if (pendingTeamPanelPromotionRef.current !== id) return false;
+    pendingTeamPanelPromotionRef.current = null;
+    return true;
+  }, []);
   const shareExportMonitorTokensRef = useRef(new Map<string, symbol>());
   const preserveSelectedProjectOnChatNewRef = useRef(false);
   const newConversationPreviousSessionRef = useRef<PendingPreviousSession | null>(null);
@@ -1142,6 +1148,13 @@ function AppContent({
   const sessions = useSessionStore((s) => s.sessions);
   const currentSession = useSessionStore((s) => s.currentSession);
   const routeSessionId = route.kind === 'chat-session' ? route.sessionId : null;
+  useEffect(() => {
+    if (activeNav !== 'chat' || !routeSessionId) return;
+    // A visit can end before the team panel mounts or connects.
+    return () => {
+      if (pendingTeamPanelPromotionRef.current === routeSessionId) pendingTeamPanelPromotionRef.current = null;
+    };
+  }, [activeNav, routeSessionId]);
   useEffect(() => {
     if (!routeSessionId) return;
     const session = currentSession?.session_id === routeSessionId
@@ -4324,6 +4337,7 @@ function AppContent({
       createdSession.is_processing = false;
       useWorkspaceStore.getState().upsertSession(createdSession, { isNew: true });
       sessionIdsCreatedInThisPageRef.current.add(newSid);
+      pendingTeamPanelPromotionRef.current = runtimeSettings.mode === 'team' ? newSid : null;
       useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
       useChatStore.getState().setProcessing(newSid, false);
       adoptConversationPanelState(newSid);
@@ -4602,6 +4616,7 @@ function AppContent({
         usePlanStore.getState().removeRuntime(NEW_CONVERSATION_ID);
         useWorkspaceStore.getState().upsertSession(createdSession, { isNew: true });
         sessionIdsCreatedInThisPageRef.current.add(newSid);
+        pendingTeamPanelPromotionRef.current = runtimeSettings.mode === 'team' ? newSid : null;
         useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
         adoptConversationPanelState(newSid);
         sessionIdRef.current = newSid;
@@ -5659,7 +5674,6 @@ function AppContent({
     && isConversationMissing(routeSessionId, true, sessions);
   const showConversationNotFound = route.kind === 'not-found' || routeSessionMissing;
 const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFound && !shouldFullscreen;
-  const isNewSessionPromotion = Boolean(sessionId && sessionIdsCreatedInThisPageRef.current.has(sessionId));
   const composerFocusKey = showConversationNotFound ? null : `${sessionId}:${composerFocusNonce}`;
   const activeApplicationPlugin = visibleApplicationPlugins.find(
     (plugin) => plugin.nav_key === activeNav,
@@ -6174,7 +6188,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     webUIPanels={webUIPanels}
                     sessionId={sessionId}
                     project={sessionProject}
-                    isNewSessionPromotion={isNewSessionPromotion}
+                    consumeNewSessionPromotion={consumeNewSessionPromotion}
                     teamAreaExpanded={panelExpanded}
                     teamAreaActiveTab={teamAreaActiveTab}
                     teamAreaActiveDetailTab={teamAreaActiveDetailTab}
