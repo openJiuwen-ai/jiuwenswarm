@@ -1,6 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -540,6 +541,416 @@ def test_request_permission_confirmation_still_interrupts_on_web_main_agent(
 
     outcome = asyncio.run(hook(req))
     assert outcome == "interrupt"
+
+
+def test_request_permission_confirmation_rejects_cron_unattended_without_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """cron 无人值守会话：ASK 不弹卡、不挂起，返回 None 让 rail 明确拒绝。
+
+    定时任务运行期间无人应答审批卡；若照常返回 ``"interrupt"``，首个需要确认的
+    工具就会让任务永久挂起。无人值守下命中 ASK 必须转为非交互拒绝，并把拒绝
+    原因记入审计日志，供调度器与用户排查。
+    """
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.get_effective_permissions_config",
+        lambda **_kwargs: {"enabled": True, "tools": {}, "rules": []},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.resolve_subagent_permission_parent_session",
+        lambda _ctx: None,
+    )
+    # 企业版：无人值守拒绝只对企业定时任务生效，标准版保持原行为。
+    monkeypatch.setattr("jiuwenswarm.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise",
+        lambda: True,
+    )
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+    req = PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "cron_1730000000_job-1")),
+        tool_call=SimpleNamespace(
+            id="call_cron_1", name="bash", arguments={"command": "rm -rf build"}
+        ),
+        result=PermissionResult(
+            permission=PermissionLevel.ASK,
+            reason="dangerous rm flags",
+            matched_rule="shell_fs_recursive_or_forced_delete",
+        ),
+        auto_confirm_key="bash",
+    )
+
+    outcome = asyncio.run(hook(req))
+    # None → rail 以明确原因拒绝工具调用，而非抛 ConfirmInterrupt 挂起任务。
+    assert outcome is None
+
+
+def test_request_permission_confirmation_cron_unattended_reject_is_enterprise_only(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """标准版不启用无人值守拒绝：cron 会话 ASK 仍走内置 interrupt 流程。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.get_effective_permissions_config",
+        lambda **_kwargs: {"enabled": True, "tools": {}, "rules": []},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.resolve_subagent_permission_parent_session",
+        lambda _ctx: None,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise",
+        lambda: False,
+    )
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+    req = PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "cron_1730000000_job-1")),
+        tool_call=SimpleNamespace(id="call_cron_2", name="bash", arguments={"command": "ls"}),
+        result=PermissionResult(permission=PermissionLevel.ASK, reason="ask", matched_rule="bash"),
+        auto_confirm_key="bash",
+    )
+
+    assert asyncio.run(hook(req)) == "interrupt"
+
+
+def _session_authorization_hook(
+    monkeypatch: pytest.MonkeyPatch,
+    session_id: str,
+    *,
+    full_access: bool = True,
+):
+    """构建真实宿主确认回调，只隔离授权文件和无关的父卡通道。"""
+    monkeypatch.setattr("jiuwenswarm.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.get_effective_permissions_config",
+        lambda **_kwargs: {"enabled": True, "tools": {}, "rules": []},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.resolve_subagent_permission_parent_session",
+        lambda _ctx: None,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.is_enterprise",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.get_session_authorization_mode",
+        lambda _sid: "full_access" if full_access else "default",
+    )
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    def request(*, tool_name="bash", matched_rule="tools.bash", ask_accesses=None, risk_level="none"):
+        from openjiuwen.harness.security.host import PermissionConfirmationRequest
+        from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+        return PermissionConfirmationRequest(
+            ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: session_id)),
+            tool_call=SimpleNamespace(
+                id=f"call_{tool_name}", name=tool_name, arguments={"command": "npm test"}
+            ),
+            result=PermissionResult(
+                permission=PermissionLevel.ASK,
+                reason="requires approval",
+                matched_rule=matched_rule,
+                ask_accesses=list(ask_accesses or []),
+                risk_level=risk_level,
+            ),
+            auto_confirm_key=tool_name,
+        )
+
+    return hook, request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "ask_accesses", "cross_tenant", "expected"),
+    [
+        ("full_access", None, False, "allow"),
+        ("default", None, False, "interrupt"),
+            # 同一会话不得把本租户的完全授权传播到其它租户根。
+            ("full_access", None, True, "interrupt"),
+        ("cross_root_isolated", None, False, "interrupt"),
+            # 即使命中 tools 基线，敏感文件守卫仍是完全授权的红线。
+        ("full_access", [("/workspace/.env", "read")], False, "interrupt"),
+    ],
+)
+async def test_session_authorization_hook_uses_request_tenant_root(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    ask_accesses: list[tuple[str, str]] | None,
+    cross_tenant: bool,
+    expected: str,
+):
+    """宿主回调显式使用可信租户根，不依赖工具协程继承 ContextVar。"""
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import (
+        PermissionConfirmResponse,
+        PermissionLevel,
+        PermissionResult,
+    )
+
+    from jiuwenswarm.agents.harness.common.rails.permissions import config_loader
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        PermissionRailBuildOptions,
+    )
+
+    session_id = "web-full-access"
+    tenant_root = tmp_path / "workspace_tenant" / "agent" / "sessions"
+    monkeypatch.setattr(config_loader, "is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.resolve_subagent_permission_parent_session",
+        lambda _ctx: None,
+    )
+    # 本用例只隔离通用宿主回调；开发机全局开启的 skill_turbo 会另装子类，
+    # 不应决定这条权限契约回归能否执行。
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"react": {"skill_turbo": {"enabled": False}}},
+    )
+    if mode == "full_access":
+        (tenant_root / session_id).mkdir(parents=True)
+        (tenant_root / session_id / "permissions_authorization.json").write_text(
+            json.dumps({"mode": "full_access"}), encoding="utf-8"
+        )
+    elif mode == "cross_root_isolated":
+        # 同名会话在其它租户已授权，也不影响当前未授权租户（N13）。
+        other_root = tmp_path / "workspace_other" / "agent" / "sessions"
+        (other_root / session_id).mkdir(parents=True)
+        (other_root / session_id / "permissions_authorization.json").write_text(
+            json.dumps({"mode": "full_access"}), encoding="utf-8"
+        )
+
+    rail = build_permission_rail(
+        {"permissions": {"enabled": True}},
+        PermissionRailBuildOptions(
+            permission_config={"enabled": True, "tools": {"write_file": "ask"}},
+            resolve_sessions_dir=lambda: None if cross_tenant else tenant_root,
+            group_id="__none__",
+            bot_id="default",
+            user_id="user1",
+        ),
+    )
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+    request = PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: session_id)),
+        tool_call=SimpleNamespace(
+            id="call_write_file",
+            name="write_file",
+            arguments={"file_path": "/work/permission_demo.txt", "content": "hello"},
+        ),
+        result=PermissionResult(
+            permission=PermissionLevel.ASK,
+            reason="write_file requires approval",
+            matched_rule="tools.write_file",
+            ask_accesses=list(ask_accesses or []),
+        ),
+        auto_confirm_key="write_file",
+    )
+
+    # 明确制造本次生产现象：工具回调没有请求 Task 的租户 ContextVar。
+    token = config_loader.PERMISSIONS_SESSIONS_ROOT.set(None)
+    try:
+        outcome = await hook(request)
+    finally:
+        config_loader.PERMISSIONS_SESSIONS_ROOT.reset(token)
+    assert outcome == (
+        PermissionConfirmResponse(
+            approved=True, auto_confirm=False, persist_allow=False, feedback=""
+        )
+        if expected == "allow"
+        else "interrupt"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", ["full-access-session", "cron_1730000000_job-1"])
+async def test_session_authorization_hook_grants_routine_baseline_once(
+    monkeypatch: pytest.MonkeyPatch,
+    session_id: str,
+):
+    """full_access / cron 对真实工具基线 ASK 单次放行，不扩大授权记忆。"""
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    hook, make_request = _session_authorization_hook(monkeypatch, session_id)
+    for tool_name, matched_rule in (
+        ("bash", "tools.bash"),
+        ("write_file", "tools.write_file"),
+        ("bash", "tiered_policy:fallback(no_config)"),
+    ):
+        outcome = await hook(make_request(tool_name=tool_name, matched_rule=matched_rule))
+        assert outcome == PermissionConfirmResponse(
+            approved=True, auto_confirm=False, persist_allow=False, feedback=""
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "matched_rule", "ask_accesses", "risk_level"),
+    [
+        ("bash", "tiered_policy:rules:shell_ask_rm", None, "none"),
+        ("bash", "tiered_policy:builtin:shell_fs_recursive_or_forced_delete", None, "none"),
+        ("read_file", "tools.read_file", [("/workspace/.env", "read")], "none"),
+        ("bash", "tools.bash", None, "high"),
+        ("mcp_exec_command", "tools.mcp_exec_command", None, "none"),
+        ("create_terminal", "tools.create_terminal", None, "none"),
+        ("acp_chat", "tools.acp_chat", None, "none"),
+        ("skill_acceleration_exec", "tools.skill_acceleration_exec", None, "none"),
+        ("unknown_tool_xyz", "defaults.*", None, "none"),
+        ("bash", None, None, "none"),
+    ],
+)
+async def test_session_authorization_hook_preserves_full_access_redlines(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    matched_rule: str | None,
+    ask_accesses: list[tuple[str, str]] | None,
+    risk_level: str,
+):
+    """规则 / 守卫 / 高风险 / 任意命令工具 / defaults 仍由用户审批。"""
+    hook, make_request = _session_authorization_hook(monkeypatch, "full-access-session")
+    outcome = await hook(
+        make_request(
+            tool_name=tool_name,
+            matched_rule=matched_rule,
+            ask_accesses=ask_accesses,
+            risk_level=risk_level,
+        )
+    )
+    assert outcome == "interrupt"
+
+
+@pytest.mark.asyncio
+async def test_session_authorization_hook_rejects_cron_redline_without_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """cron 的同类红线直接拒绝并审计，不产生无人应答的审批卡。"""
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "cron_1730000000_job-1", full_access=False
+    )
+    with caplog.at_level("WARNING"):
+        outcome = await hook(
+            make_request(matched_rule="tiered_policy:rules:shell_ask_rm", risk_level="high")
+        )
+    assert outcome is None
+    assert "[permission.unattended.reject]" in caplog.text
+    assert "session_id=cron_1730000000_job-1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_session_authorization_hook_default_mode_keeps_routine_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "default-session", full_access=False
+    )
+    assert await hook(make_request()) == "interrupt"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redline", [False, True])
+async def test_session_authorization_hook_cron_subagent_never_waits_for_parent_card(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    redline: bool,
+):
+    """子 Agent 按可信父会话派生 cron，不因子会话 ID 绕过无人值守分支。"""
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "child-session", full_access=False
+    )
+    parent = SimpleNamespace(
+        get_session_id=lambda: "cron_1730000000_job-1",
+        write_stream=lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers."
+        "resolve_subagent_permission_parent_session",
+        lambda _ctx: parent,
+    )
+
+    async def _unexpected_parent_card(*_a, **_k):
+        raise AssertionError("cron 子 Agent 不得发送父会话审批卡")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers."
+        "request_subagent_hosted_permission_confirmation",
+        _unexpected_parent_card,
+    )
+    with caplog.at_level("WARNING"):
+        outcome = await hook(
+            make_request(
+                matched_rule=(
+                    "tiered_policy:rules:shell_ask_rm" if redline else "tools.bash"
+                )
+            )
+        )
+    if redline:
+        assert outcome is None
+        assert "[permission.unattended.reject]" in caplog.text
+        assert "session_id=cron_1730000000_job-1" in caplog.text
+    else:
+        assert outcome == PermissionConfirmResponse(
+            approved=True, auto_confirm=False, persist_allow=False, feedback=""
+        )
+        assert "[permission.unattended.reject]" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_session_authorization_hook_interactive_subagent_keeps_parent_card(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """非 cron 父会话的常规 ASK 仍由父卡审批，不能套用无人值守豁免。"""
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "child-session", full_access=False
+    )
+    parent = SimpleNamespace(
+        get_session_id=lambda: "interactive-parent",
+        write_stream=lambda *_a, **_k: None,
+    )
+    hosted = AsyncMock(return_value="hosted-parent-card")
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers."
+        "resolve_subagent_permission_parent_session",
+        lambda _ctx: parent,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers."
+        "request_subagent_hosted_permission_confirmation",
+        hosted,
+    )
+    assert await hook(make_request()) == "hosted-parent-card"
+    hosted.assert_awaited_once()
 
 
 @pytest.mark.asyncio

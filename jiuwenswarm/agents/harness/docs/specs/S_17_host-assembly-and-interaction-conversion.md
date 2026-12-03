@@ -8,7 +8,7 @@
 | 编号 / slug | S_17 / host-assembly-and-interaction-conversion |
 | 关联模块（agent-core 仓） | `openjiuwen/harness/security/host.py`（`ToolPermissionHost` 回调接口——本 spec 管宿主侧实现）、`openjiuwen/harness/security/models.py`（`PermissionConfirmResponse`）、`openjiuwen/harness/security/skill_authorization`（`SKILL_APPROVAL_CARD_EXTENSION_KEY` / 子代理审批注册表） |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py`（1757 行：`build_permission_rail` / `convert_interactions_to_ask_user_question` / scene hook / hosted confirm 闭包族）、`common/rails/permissions/config_loader.py`（`get_effective_permissions_config` / `merge_session_permissions_overlay` / `persist_permissions_mutate`）、`common/rails/permissions/owner_scopes.py`（`TOOL_PERMISSION_CONTEXT` / `check_avatar_permission`）、`common/rails/permissions/tool_permission_context.py`（`TOOL_PERMISSION_CHANNEL_ID`）、`common/rails/subagent_skill_authorization_rail.py`（`emit_subagent_approval`）、`openjiuwen_streaming_tool_patch.py`（`streaming_tool_wait_timeout_paused`）、`code/rails/code_plan_approval_interrupt_rail.py`（plan approval 提取） |
-| 最近一次修订日期 | 2026-12-04（新增 N9.1：DeepResearch 答复归属与等待保持；2026-11-30 N1 边界改写：team 权限链路接入 always_on 底线，team 级 `enable_permissions` 不再门控装配、只折算进引擎 enabled，见 F_03；2026-11-28 曾改写 N1 + 新增 N23，见 F_02） |
+| 最近一次修订日期 | 2026-12-08（cron 子 Agent 优先于 hosted 父卡，见 [[S_29]] N9 / F_04）；2026-12-04（新增 N9.1：DeepResearch 答复归属与等待保持）；2026-11-30（N1 边界改写：team 权限链路接入 always_on 底线，team 级 `enable_permissions` 不再门控装配、只折算进引擎 enabled，见 F_03；2026-11-28 曾改写 N1 + 新增 N23，见 F_02） |
 | 关联 feature | issue #1976（ask_user 豁免）、#2331（非数组 options 防字符迭代）、F_02_permission-always-on-components.md（disabled 底线白名单）、F_03_team-permission-always-mounted-floor.md（team 链路接入） |
 
 ## 范围 / 边界
@@ -39,7 +39,7 @@
 - **N1（配置来源二分）**：`build_permission_rail` 收到 dict 型 `permission_config`（Agent 模板 body）→ 企业版叠加当前会话 overlay（`merge_session_permissions_overlay`）、非企业版 deepcopy，`config_source="agent_template"`；未收到 → `get_effective_permissions_config()`，`config_source="effective"`。**enabled 不门控装配**：enabled 为假时 rail 照常构建并发布 `enabled:false + always_on_components`——总开关裁决下沉 agent_shield 引擎（`engine.check_permission`：disabled 时仅 `always_on_components` 白名单内组件继续判定，其余快速 ALLOW；组件名白名单 host_guard / file_guard / deletion_guard / high_risk_command）。`always_on_components` 真源是三份 yaml 模板（`resources/config.yaml` / `config.team.distributed.leader.yaml` / `config.team.distributed.teammate.yaml`），默认 `["host_guard"]`；session overlay 不含该键（不可经会话放宽底线）。**disabled 缺键兜底播种**：配置源（含企业部署侧旧模板 body）未携带该键时宿主播种 `["host_guard"]`；显式 `[]`（键存在）表示主动关闭底线，不被覆盖；非 list 值（YAML 误配标量）与缺键/null **同向兜底播种** `["host_guard"]` 并告警（引擎对非 list 静默置空，只告警透传会让字符级误配重新打开底线缺口——失效方向必须一致，检视意见 2）；list 内封闭集外未知名告警（宿主侧 `_ALWAYS_ON_COMPONENT_NAMES` 封闭集、strip 归一比对，引擎会静默跳过 → 底线收窄）。**快照归一**：`_get_permissions_snapshot` 的 effective 分支在 persist 合并（agent-core `_persist_allow_always` 以快照为 base_cfg 整体 update_config）等刷新点被重新消费，返回前经 `_normalize_disabled_always_on_floor` 同源兜底——配置源缺键/误配时不归一，构建期播种的底线会被无键快照冲掉（检视意见 1）。**挂起例外**：`_suspend_subagent_permission_rails`（spawn_fallback headless 子代理）置 `enabled=False` 时**显式清空** `always_on_components`——挂起契约 = 子代理完全不参与审批（S_03 N13），保留底线会让 headless 上下文被 host_guard 重新 DENY/ASK（ASK 无人作答 → RuntimeError）；显式 `[]` 是把"全放行"裁决交回引擎，与用户总开关路径刻意不同（检视意见 3）。仅构建失败返回 None（warning + None，fail-open 不变）。**team 权限链路同语义（F_03 接入，此前为已知不对称）**：team member（TeamPermissionRail）与 leader（PERMISSION_INTERRUPT / TEAM_PERMISSION_POLICY）的 spec 装配（`swarm/config_specs.py` chat / code.team 两 builder）**无条件发生**——team 级 `enable_permissions`（`harness/team/config_loader.py` `_resolve_enable_permissions` 与全局 enabled 的 AND）不再门控装配，只经 `_team_permissions_config` 折算进传给引擎的 `enabled`；disabled 时 `member_rails.py` 对 `always_on_components` 经 `_normalize_disabled_always_on_floor` 同源归一（缺键/误配播种 `["host_guard"]`，显式 `[]` 尊重），TEAM_PERMISSION_POLICY rail 对 enabled=False 返回 None（无审批流不注入审批提示词，非底线缺口）。**floor 白名单边界（F_03 已知边界）**：floor 模式（enabled=False）下白名单扩展到能产出 ASK 的组件（file_guard 默认即 ASK）时，teammate ASK 会 suspend 等 leader 解除，但 agent-core leader 工具工厂在 `team_permissions_enabled=False` 时剔除 `approve_tool`——leader 无法解除该中断；默认白名单 `["host_guard"]` 纯 DENY 不受影响，在 agent-core 把 approve_tool 保留条件改为"team 权限 rail 装配即保留"之前，floor 白名单只应配置纯 DENY 组件。
 - **N2（tool_names 仅标签）**：`_collect_optional_tool_tags` 从 tools 键 + rules[].tools 收集，仅作展示 / 日志——拦截范围由 rail 本体决定（[[S_16]] N1）。
 - **N3（persist 只 mutate 三键）**：`_persist_allow_rule` 经 `persist_permissions_mutate` 只把 `approval_overrides` / `file_guard` / `external_directory` 三键 deepcopy 进持久化目标 body（yaml `agents[id]` 命中时，否则 global）——**不得整盘替换**（会复活已删工具或丢 `agents` 表）。persist_scope：企业版 `session`、否则 `base`。失败返回 False（触发 [[S_16]] N8 回滚）。
-- **N4（hosted 通道白名单）**：`_HOSTED_PERMISSION_CHANNELS = {web, officeclaw, tui}`——hosted 卡片需 `chat.ask_user_question` 渲染；**ACP 保留原生 `session/request_permission` JSON-RPC，不得劫持**。parent-card 路径仅当 `resolve_subagent_permission_parent_session` 返回非 None（嵌套代理 + 会话 id 不同 + parent 可 write_stream）且 channel ∈ 白名单。
+- **N4（hosted 通道白名单）**：`_HOSTED_PERMISSION_CHANNELS = {web, officeclaw, tui}`——hosted 卡片需 `chat.ask_user_question` 渲染；**ACP 保留原生 `session/request_permission` JSON-RPC，不得劫持**。parent-card 路径仅当 `resolve_subagent_permission_parent_session` 返回非 None（嵌套代理 + 会话 id 不同 + parent 可 write_stream）且 channel ∈ 白名单。企业版 cron 父会话的工具 ASK 在本通道前按 [[S_29]] N9 单次放行 / 非交互拒绝，不进入无人应答的父卡。
 - **N5（非 ACP 回落 interrupt）**：channel 非 acp 且无 parent-card → 返回 `"interrupt"`（走 [[S_15]] 弹卡路径）；ACP → JSON-RPC 请求（选项 allow-once / allow-always / reject-once）。
 - **N6（ACP 预算保护）**：ACP 权限 HITL 与子代理 hosted 审批都包在 `streaming_tool_wait_timeout_paused()` 上下文中——**不得消耗 StreamingToolExecutor.wait_all 预算**。
 - **N7（ACP 响应三分类）**：error dict → reject（`[PERMISSION_DENIED] {message}`）；`outcome=="selected"` → allow-once（approved, 无记忆）/ allow-always（approved + auto_confirm）/ 其它 reject；`outcome=="cancelled"` → reject（`[PERMISSION_REJECTED] ... cancelled`）；请求异常或非 dict → None（[[S_16]] N10 按宿主失败拒绝）。
@@ -75,7 +75,7 @@
 | 闭包 | 契约 |
 |---|---|
 | `_persist_allow_rule(permissions) -> bool` | N3 只 mutate 三键；scope 企业 session / 否则 base |
-| `_request_permission_confirmation(req)` | N4 通道分流：parent-card（hosted 白名单）→ N19；非 acp → `"interrupt"`；acp → N5/N6/N7 JSON-RPC |
+| `_request_permission_confirmation(req)` | N4 通道分流：企业版 cron 父会话按 [[S_29]] 先非交互裁决；其它 parent-card（hosted 白名单）→ N19；非 acp → `"interrupt"`；acp → N5/N6/N7 JSON-RPC |
 | `_permission_scene_hook(inp) -> tuple \| None` | N8 ask_user 豁免 → N9 workflow 状态 → N10 数字分身 → N11 owner_scopes；None 回落主序 |
 | `_get_permissions_snapshot() -> dict \| None` | N12 agent_template 返回 None；effective 源返回 get_effective 并经 `_normalize_disabled_always_on_floor` 快照归一（disabled 缺键/误配兜底，显式 [] 尊重） |
 | `resolve_workspace_dir` / `permission_yaml_path` | 默认 `get_workspace_dir` / `get_config_file()` |
@@ -107,7 +107,7 @@
 ## 执行路径
 
 1. **P1 rail 构建**：装配点调 `build_permission_rail` → N1 配置二分 →（disabled 记可观测日志，不返回）→ **meta-tool 展开契约注册**（B_06；无论 enabled 与否注册，失败告警降级仅外层判定，不阻断构建）→ tool_names 标签 → 闭包族（persist / confirm / scene_hook / snapshot）→ host 组装 → N13 三级 rail 选择 → 实例化（失败 None）
-2. **P2 hosted confirm**：rail ASK → `_request_permission_confirmation` → channel 读取（`TOOL_PERMISSION_CHANNEL_ID`，默认 web）→ parent_session 解析 → N4 分流：hosted parent-card（N19 注册表审批）/ 非 acp `"interrupt"` / acp JSON-RPC（N6 预算保护 + N7 响应分类）
+2. **P2 hosted confirm**：rail ASK → `_request_permission_confirmation` → channel 读取（`TOOL_PERMISSION_CHANNEL_ID`，默认 web）→ parent_session 解析 → 企业版 cron 父会话先按 [[S_29]] 放行常规 / 拒绝红线 → N4 分流：hosted parent-card（N19 注册表审批）/ 非 acp `"interrupt"` / acp JSON-RPC（N6 预算保护 + N7 响应分类）
 3. **P3 scene hook 豁免**：rail 首查先过 hook → N8 ask_user → N9 workflow → N10 数字分身 → N11 owner_scopes → None 回落 [[S_16]] N3 主序
 4. **P4 交互转换**：agent 返回 interrupt dict → `convert_interactions_to_ask_user_question` → N14 三轮扫描 → structured / plain / permission-confirm 分类 → N15 plan 附加 / N16 Skill 卡透传 → 前端 `chat.ask_user_question` 事件
 5. **P5 用户作答回流**：前端回 source + request_id + answers → `is_interrupt_resume_payload` 判定 → resume 路径（[[S_15]] P2 / [[S_18]]）
@@ -127,7 +127,7 @@
 | 场景 | 行为 | 依据 |
 |---|---|---|
 | 企业版 Agent 模板 + supervisor Task 工具校验 | snapshot 返回 None 保 _static_config | N12 |
-| OfficeClaw worker 嵌套代理 ASK | parent-card hosted 审批（web/officeclaw/tui） | N4 |
+| OfficeClaw worker 嵌套代理 ASK | parent-card hosted 审批（web/officeclaw/tui）；cron 父会话例外见 [[S_29]] | N4 |
 | ACP 客户端权限请求 | 原生 JSON-RPC，不劫持为 ask_user 卡 | N4/N5 |
 | ask_user 答案回流被权限 rail 截获 | scene hook 豁免 approve | N8 |
 | deepresearch_execute 结构化答案 | 状态豁免直达 workflow rail；仅当前交互 ID 的答案可恢复 | N9 / N9.1 |
@@ -159,6 +159,7 @@
 - [ ] plan_actions 与 TUI options 双轨并存未被合并（N15）？
 - [ ] 企业版永久记住三处降级一致（N17）？
 - [ ] 子代理 hosted 审批仍永不返回 "interrupt"（N19）？
+- [ ] cron 父会话的子 Agent 不进入 hosted 等待，普通父会话仍走父卡（[[S_29]] N9）？
 - [ ] 序号后缀剥离未用于账本去重 key（N20）？
 - [ ] 新增 resume source 时 `is_interrupt_resume_source` 的排除语义复核（N21）？
 - [ ] enabled=false 时 rail 照常构建并发布 always_on_components（N1）？

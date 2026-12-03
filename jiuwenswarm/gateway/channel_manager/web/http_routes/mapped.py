@@ -452,6 +452,18 @@ _PERMISSIONS_ROUTES: tuple[WebHttpMappedRoute, ...] = (
         "permissions", "删除一条覆盖项",
         path_to_param={"id": "id"},
     ),
+    WebHttpMappedRoute(
+        "GET", "/permissions/session-authorization-mode",
+        "permissions.session.authorization_mode.get",
+        "permissions", "读取企业版当前会话授权模式（query.session_id）",
+        query_keys=_SKILL_SESSION_QUERY,
+    ),
+    WebHttpMappedRoute(
+        "POST", "/permissions/session-authorization-mode",
+        "permissions.session.authorization_mode.set",
+        "permissions", "设置企业版当前会话授权模式（body.session_id + body.mode）",
+        accept_body=True,
+    ),
 )
 
 # ---------------------------------------------------------------------------

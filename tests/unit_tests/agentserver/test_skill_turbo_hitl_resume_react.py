@@ -180,7 +180,7 @@ async def test_process_stream_does_not_persist_ambiguous_model_identity(monkeypa
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.setup_permissions_session_scope",
-        lambda _session_id: None,
+        lambda _session_id, *, sessions_root=None: None,
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.is_enterprise",

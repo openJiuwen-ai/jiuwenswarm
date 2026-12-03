@@ -88,6 +88,8 @@ const ROUTES: Record<string, RouteRow> = {
   'locale.set_conf': { verb: 'PUT', path: '/locale', kind: 'unary' },
   'sensitive_mask.get_conf': { verb: 'GET', path: '/sensitive-mask', kind: 'unary' },
   'sensitive_mask.set_conf': { verb: 'PUT', path: '/sensitive-mask', kind: 'unary' },
+  'permissions.session.authorization_mode.get': { verb: 'GET', path: '/permissions/session-authorization-mode', kind: 'unary' },
+  'permissions.session.authorization_mode.set': { verb: 'POST', path: '/permissions/session-authorization-mode', kind: 'unary' },
   'cron.job.list': { verb: 'GET', path: '/cron/jobs', kind: 'unary' },
   'cron.job.create': { verb: 'POST', path: '/cron/jobs', kind: 'unary' },
   'cron.job.meta': { verb: 'GET', path: '/cron/jobs/meta', kind: 'unary' },

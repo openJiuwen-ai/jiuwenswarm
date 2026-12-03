@@ -3,13 +3,20 @@
 """Permissions 配置加载：Agent template 槽位优先，否则回落 config.yaml。"""
 
 from __future__ import annotations
-from jiuwenswarm.edition import is_enterprise
 
 import asyncio
 import contextvars
 import copy
+import json
 import logging
+import os
+import threading
+import time
+from pathlib import Path
 from typing import Any, Callable, Literal
+
+from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +32,22 @@ _cached_agents: dict[str, dict[str, Any]] = {}
 _cached_template_permissions: dict[str, Any] | None = None
 _cache_source: str | None = None
 _session_overlays: dict[str, dict[str, Any]] = {}
+# 授权模式与 stat 水合状态按“租户 sessions 根 + 会话 ID”隔离，防止同名会话串授权。
+_session_authorization_modes: dict[tuple[str, str], str] = {}
+# 已水合（从会话目录读取或本进程写入）过授权模式的会话 → 最近一次观测到的持久化
+# 文件状态 ``(st_mtime_ns, st_size)``（文件不存在为 ``None``）。多实例部署下其它
+# 进程可能改写 / 删除该文件，每次解析先 stat 比对，状态变化即重新读取，避免本进程
+# 水合一次后永远沿用陈旧的内存态（例如用户已在另一实例撤销授权）。
+# dict 保持插入顺序，超限时淘汰最旧会话，避免长期运行的 AgentServer 无限增长。
+_session_authorization_hydrated: dict[tuple[str, str], tuple[int, int] | None] = {}
+_MAX_TRACKED_SESSION_AUTHORIZATIONS = 4096
 
 PERMISSIONS_SESSION_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "jiuwenclaw_permissions_session_id",
+    default=None,
+)
+PERMISSIONS_SESSIONS_ROOT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "jiuwenclaw_permissions_sessions_root",
     default=None,
 )
 
@@ -38,14 +58,50 @@ PERMISSIONS_AGENT_BASE: contextvars.ContextVar[dict[str, Any] | None] = contextv
 )
 
 
-def setup_permissions_session_scope(session_id: str | None) -> contextvars.Token:
-    """绑定当前 asyncio Task 的 permissions 会话 scope（供 overlay 读写）。"""
+def setup_permissions_session_scope(
+    session_id: str | None,
+    *,
+    sessions_root: str | Path | None = None,
+) -> tuple[contextvars.Token, contextvars.Token]:
+    """绑定当前 asyncio Task 的权限会话身份及其租户存储根。"""
     normalized = (session_id or "").strip() or None
-    return PERMISSIONS_SESSION_ID.set(normalized)
+    sid_token = PERMISSIONS_SESSION_ID.set(normalized)
+    root_token = PERMISSIONS_SESSIONS_ROOT.set(str(sessions_root) if sessions_root else None)
+    return sid_token, root_token
 
 
-def reset_permissions_session_scope(token: contextvars.Token) -> None:
-    PERMISSIONS_SESSION_ID.reset(token)
+def reset_permissions_session_scope(
+    token: tuple[contextvars.Token, contextvars.Token],
+) -> None:
+    sid_token, root_token = token
+    PERMISSIONS_SESSION_ID.reset(sid_token)
+    PERMISSIONS_SESSIONS_ROOT.reset(root_token)
+
+
+def _resolve_session_authorization_root(
+    sessions_root: str | Path | None = None,
+) -> Path:
+    """显式租户根优先；工具调用次之；旧调用保持默认目录兼容。"""
+    if sessions_root is not None:
+        return Path(sessions_root).expanduser()
+    scoped_root = PERMISSIONS_SESSIONS_ROOT.get()
+    return Path(scoped_root).expanduser() if scoped_root else get_agent_sessions_dir()
+
+
+def _session_authorization_cache_key(
+    session_id: str,
+    sessions_root: str | Path | None = None,
+) -> tuple[str, str]:
+    if sessions_root is not None:
+        root = Path(sessions_root).expanduser()
+    else:
+        scoped_root = PERMISSIONS_SESSIONS_ROOT.get()
+        root = (
+            Path(scoped_root).expanduser()
+            if scoped_root
+            else get_agent_sessions_dir().expanduser()
+        )
+    return str(root.resolve()), session_id
 
 
 def get_permissions_session_id() -> str | None:
@@ -79,14 +135,25 @@ def clear_permissions_config_cache() -> None:
 
 
 def clear_session_permissions_overlay(session_id: str | None = None) -> None:
-    """清除企业版会话级 runtime overlay（可选：单会话或全部）。"""
+    """清除企业版会话级 runtime overlay（可选：单会话或全部）。
+
+    指定会话时同时撤销该会话已持久化的「完全授权」（删除会话目录下的授权文件），
+    否则下一次解析会从磁盘重新水合、让授权“复活”。不带 ``session_id`` 的整体清理
+    只清内存缓存、不触碰磁盘：持久化真值必须跨进程重启保留。
+    """
     if session_id is None:
         _session_overlays.clear()
+        _session_authorization_modes.clear()
+        _session_authorization_hydrated.clear()
         _refresh_published_session_overlays(None, remove=True)
         return
     normalized = session_id.strip()
     if normalized:
         _session_overlays.pop(normalized, None)
+        cache_key = _session_authorization_cache_key(normalized)
+        _session_authorization_modes.pop(cache_key, None)
+        _session_authorization_hydrated.pop(cache_key, None)
+        _revoke_persisted_session_authorization_mode(normalized)
         _refresh_published_session_overlays(normalized, remove=True)
 
 
@@ -556,13 +623,376 @@ def _extract_session_overlay(base: dict[str, Any], effective: dict[str, Any]) ->
     return overlay
 
 
-def has_session_permissions_overlay(session_id: str | None = None) -> bool:
-    """企业版当前会话是否有相对用户基线的内存 overlay。"""
+
+# 完全授权（full_access）模式下仍保持逐次确认的工具：它们可执行任意命令或驱动
+# 外部 Agent，不属于"常规操作"，不随 full_access 放宽。
+_FULL_ACCESS_PRESERVE_ASK_TOOLS: frozenset[str] = frozenset({
+    "mcp_exec_command",
+    "create_terminal",
+    "acp_chat",
+    "skill_acceleration_exec",
+})
+
+
+# full_access / cron 由宿主确认回调豁免常规工具基线，内置
+# shell_fs_recursive_or_forced_delete 只覆盖
+# 绝对路径 / 通配符 / ~ / $HOME / ``.`` 前缀形态，``rm -rf build`` 这类**无路径分隔符的
+# 裸相对目标**会直通放行。会话级规则补齐该缺口：``rm`` + 递归/强制标志 + 至少一个不以
+# ``/``、``\``、``~``、``*`` 开头的目标（允许 ``--`` 结束选项、多个目标、``$VAR`` 目标，
+# 以及 ``2>&1`` 等尾部重定向），命中后保持 ASK（不 deny，让用户仍可在交互会话中确认；
+# cron 无人值守则由非交互拒绝分支处理）。
+#
+# 口径与内置规则保持一致：
+# - ``rm`` 允许出现在空白或 ``;&|()`` 之后——``sudo rm`` / ``cd x && rm`` 等前缀形态同样命中，
+#   代价是 ``echo rm -rf build`` 这类未加引号的文本也会多问一次（宁可多问，不可漏问）；
+# - 标志语法相同：短标志需同时含 r 与 f，或 ``--recursive`` / ``--force``；仅 ``-r`` 不在覆盖内。
+# 规则不锚定命令结尾：``rm -rf build/``、``rm -rf ./build`` 等带路径标记的目标会与内置规则
+# 同时命中（同为 ASK，取最严结果不变），但不会因尾部形态（重定向 / 多目标）而漏判。
+_FULL_ACCESS_SESSION_RULES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "session_relative_recursive_delete",
+        "description": "递归 / 强制删除裸相对路径目录（full_access 会话级补齐规则）",
+        "tools": ("bash", "powershell", "core.powershell"),
+        "match_type": "command",
+        "pattern": (
+            r"re:(?i)(?:^|[\s;&|()])rm\s+"
+            r"(?:-[A-Za-z]*[rR][A-Za-z]*[fF]|-[A-Za-z]*[fF][A-Za-z]*[rR]|--recursive\b|--force\b|"
+            r"-[rR]\b[^;&|]*-[fF]\b|-[fF]\b[^;&|]*-[rR]\b)"
+            r"(?:\s+--)?"
+            r"(?:\s+(?![/\\~*])(?=[^\s;&|]*[A-Za-z0-9_])[^\s;&|/\\~*]+)+"
+        ),
+        "severity": "HIGH",
+        "action": "ask",
+    },
+)
+
+
+def _add_full_access_session_rules(config: dict[str, Any]) -> None:
+    """把 full_access 会话级补齐规则追加到 ``rules``（幂等，不覆盖管理员规则）。"""
+    rules = config.get("rules")
+    if not isinstance(rules, list):
+        rules = []
+        config["rules"] = rules
+    existing_ids = {
+        entry.get("id") for entry in rules if isinstance(entry, dict) and entry.get("id")
+    }
+    for rule in _FULL_ACCESS_SESSION_RULES:
+        if rule["id"] not in existing_ids:
+            rules.append(copy.deepcopy(rule))
+
+
+def _track_session_authorization_sid(
+    sid: tuple[str, str],
+    file_state: tuple[int, int] | None,
+) -> None:
+    """记录会话授权跟踪状态（最近一次观测到的持久化文件状态），并按插入顺序淘汰最旧会话。"""
+    _session_authorization_hydrated.pop(sid, None)
+    _session_authorization_hydrated[sid] = file_state
+    while len(_session_authorization_hydrated) > _MAX_TRACKED_SESSION_AUTHORIZATIONS:
+        oldest = next(iter(_session_authorization_hydrated))
+        _session_authorization_hydrated.pop(oldest, None)
+        _session_authorization_modes.pop(oldest, None)
+
+
+# 会话授权模式独立持久化文件（与会话目录下 metadata.json 同级）。
+#
+# 为什么不写进 metadata.json：Gateway 与 AgentServer 是不同进程，metadata.json
+# 有多条「读进程内缓存 → 整份回写」的路径（rename / pin / team / session_ops 等），
+# 另一进程刚写入的字段会被旧缓存冲掉，甚至把用户已撤销的 full_access 从旧缓存
+# 复活。独立文件只由本模块读写，天然免疫这些回写路径。
+_SESSION_AUTHORIZATION_MODE_FILENAME = "permissions_authorization.json"
+_SESSION_AUTHORIZATION_MODES = frozenset({"default", "full_access"})
+
+
+def _session_authorization_mode_path(
+    session_id: str,
+    sessions_root: str | Path | None = None,
+) -> Path | None:
+    """返回会话授权模式文件路径；会话目录无法解析时返回 ``None``（不创建目录）。"""
+    from jiuwenswarm.server.runtime.session.session_metadata import resolve_session_subdir
+
+    session_dir = resolve_session_subdir(
+        session_id,
+        sessions_root=_resolve_session_authorization_root(sessions_root),
+    )
+    if session_dir is None:
+        return None
+    return session_dir / _SESSION_AUTHORIZATION_MODE_FILENAME
+
+
+def _session_authorization_file_state(
+    session_id: str,
+    sessions_root: str | Path | None = None,
+) -> tuple[int, int] | None:
+    """持久化文件的 ``(st_mtime_ns, st_size)``；文件不存在或无法 stat 时返回 ``None``。"""
+    try:
+        path = _session_authorization_mode_path(session_id, sessions_root)
+        if path is None:
+            return None
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _load_persisted_session_authorization_mode(
+    session_id: str,
+    sessions_root: str | Path | None = None,
+) -> str | None:
+    """从会话目录读取已持久化的授权模式。
+
+    仅 ``full_access`` 是有意义的持久化状态；``default``（占位）、非法值、文件缺失
+    或读取失败均返回 ``None``（等价未授权）。
+    """
+    try:
+        path = _session_authorization_mode_path(session_id, sessions_root)
+        if path is None or not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        raw = str(data.get("mode") or "").strip() if isinstance(data, dict) else ""
+        return raw if raw == "full_access" else None
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[permissions_config] session authorization mode load failed session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+        return None
+
+
+_SESSION_AUTHORIZATION_REPLACE_ATTEMPTS = 6
+
+
+def _replace_session_authorization_mode_file(tmp_path: Path, path: Path) -> None:
+    """``os.replace`` 覆盖目标文件，对瞬时占用做有界重试。
+
+    Windows 下目标文件被其它线程 / 进程短暂打开（读取）或并发 replace 交错时，
+    ``MoveFileEx`` 会报 ``PermissionError``；NFS 上 rename 也可能瞬时失败。
+    持续失败则原样抛出，由调用方按落盘失败处理。
+    """
+    for attempt in range(_SESSION_AUTHORIZATION_REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError:
+            if attempt == _SESSION_AUTHORIZATION_REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
+def _fsync_session_authorization_dir(directory: Path) -> None:
+    """POSIX 下 fsync 目录，让 rename 本身在崩溃后也可见；Windows 不支持，跳过。"""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_session_authorization_mode_file(
+    session_id: str,
+    mode: str,
+    sessions_root: str | Path | None = None,
+) -> None:
+    """原子写入授权模式文件（临时文件 + ``os.replace``），不留下半写状态。
+
+    临时文件 ``flush`` + ``fsync`` 后再 replace，进程崩溃 / 掉电不会留下空的授权文件；
+    POSIX 下再 fsync 目录，保证 rename 本身持久。
+    """
+    path = _session_authorization_mode_path(session_id, sessions_root)
+    if path is None:
+        raise ValueError(f"cannot resolve session directory for {session_id!r}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"mode": mode}, ensure_ascii=False))
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace_session_authorization_mode_file(tmp_path, path)
+        _fsync_session_authorization_dir(path.parent)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _persist_session_authorization_mode(
+    session_id: str,
+    mode: str,
+    sessions_root: str | Path | None = None,
+) -> bool:
+    """把会话授权模式落盘到会话目录，供 AgentServer 重启 / Pod 漂移后恢复。
+
+    仅在会话已存在时写入（会话由 Gateway 进程创建，这里以 ``cache_bust=True``
+    读磁盘确认，避免为不存在的会话创建目录）。返回是否真正落盘。
+    """
+    try:
+        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+        existing = get_session_metadata(
+            session_id,
+            cache_bust=True,
+            enable_writeback=False,
+            sessions_root=sessions_root,
+        )
+        if not isinstance(existing, dict) or not existing:
+            logger.warning(
+                "[permissions_config] session authorization mode not persisted: "
+                "session not found session_id=%s",
+                session_id,
+            )
+            return False
+        _write_session_authorization_mode_file(session_id, mode, sessions_root)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[permissions_config] session authorization mode persist failed session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+        return False
+
+
+def set_session_authorization_mode(
+    session_id: str,
+    mode: str,
+    *,
+    sessions_root: str | Path | None = None,
+) -> bool:
+    """设置已验证会话的授权模式（内存 + 会话目录独立文件双写）。
+
+    返回是否成功持久化。持久化失败时以落盘结果回滚内存态，避免出现
+    “前端显示默认、当前进程仍按完全授权执行”的不一致；调用方应据此提示用户。
+    """
+    sid = _resolve_session_id(session_id)
+    if not is_enterprise() or not sid or mode not in _SESSION_AUTHORIZATION_MODES:
+        raise ValueError("Invalid enterprise session authorization mode")
+    root = _resolve_session_authorization_root(sessions_root)
+    cache_key = _session_authorization_cache_key(sid, root)
+    if mode == "full_access":
+        _session_authorization_modes[cache_key] = mode
+    else:
+        _session_authorization_modes.pop(cache_key, None)
+    persisted_ok = _persist_session_authorization_mode(sid, mode, root)
+    if not persisted_ok:
+        # 以落盘结果为准回滚内存态，保证当前进程与其它进程 / 前端显示一致。
+        persisted = _load_persisted_session_authorization_mode(sid, root)
+        if persisted is None:
+            _session_authorization_modes.pop(cache_key, None)
+        else:
+            _session_authorization_modes[cache_key] = persisted
+    # 记录写入 / 回滚后对应的文件状态：后续解析只 stat 比对，不再重复读盘；
+    # 其它进程随后改写文件时状态变化会触发重新水合。
+    _track_session_authorization_sid(cache_key, _session_authorization_file_state(sid, root))
+    return persisted_ok
+
+
+def resolve_session_authorization_mode(
+    session_id: str | None = None,
+    *,
+    sessions_root: str | Path | None = None,
+) -> tuple[str, str]:
+    """返回 ``(mode, source)``，``source`` 用于区分状态来源。
+
+    - ``memory``：当前进程内设置过（含从会话目录恢复后的缓存）；
+    - ``metadata``：本次从会话目录的持久化文件恢复（含其它进程改写后重新水合）；
+    - ``unset``：未设置过（等价 ``default``）。
+
+    每次解析先 stat 持久化文件并与上次观测状态比对：多实例部署下其它进程可能已
+    改写 / 删除文件，状态变化即以磁盘为准重新水合，内存缓存只在文件未变化时命中。
+    """
+    sid = _resolve_session_id(session_id)
+    if not is_enterprise() or not sid:
+        return "default", "unset"
+    root = _resolve_session_authorization_root(sessions_root)
+    cache_key = _session_authorization_cache_key(sid, root)
+    file_state = _session_authorization_file_state(sid, root)
+    if (
+        cache_key in _session_authorization_hydrated
+        and _session_authorization_hydrated[cache_key] == file_state
+    ):
+        mode = _session_authorization_modes.get(cache_key)
+        return (mode, "memory") if mode is not None else ("default", "unset")
+    # 首次解析，或其它进程已改写 / 删除持久化文件：以磁盘为准重新水合。
+    persisted = _load_persisted_session_authorization_mode(sid, root)
+    # 记录读取前的观测状态：若读取期间文件又被改写，下次解析会再次发现变化并重读。
+    _track_session_authorization_sid(cache_key, file_state)
+    if persisted is None:
+        _session_authorization_modes.pop(cache_key, None)
+        return "default", "unset"
+    _session_authorization_modes[cache_key] = persisted
+    return persisted, "metadata"
+
+
+def _revoke_persisted_session_authorization_mode(
+    session_id: str,
+    sessions_root: str | Path | None = None,
+) -> None:
+    """删除会话目录下的授权文件（撤销已持久化的「完全授权」）。
+
+    删除失败时以磁盘真值回填内存态并告警，保证本进程的判定与前端显示仍与
+    其它进程 / 重启后的结果一致，而不是“内存已清、下次解析又复活”。
+    """
+    if not is_enterprise():
+        return
+    root = _resolve_session_authorization_root(sessions_root)
+    cache_key = _session_authorization_cache_key(session_id, root)
+    path = _session_authorization_mode_path(session_id, root)
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+        _track_session_authorization_sid(cache_key, None)
+    except OSError:
+        logger.warning(
+            "[permissions_config] session authorization mode revoke failed session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+        persisted = _load_persisted_session_authorization_mode(session_id, root)
+        if persisted is None:
+            _session_authorization_modes.pop(cache_key, None)
+        else:
+            _session_authorization_modes[cache_key] = persisted
+        _track_session_authorization_sid(
+            cache_key,
+            _session_authorization_file_state(session_id, root),
+        )
+
+
+def get_session_authorization_mode(
+    session_id: str | None = None,
+    *,
+    sessions_root: str | Path | None = None,
+) -> str:
+    return resolve_session_authorization_mode(session_id, sessions_root=sessions_root)[0]
+
+
+def has_session_permissions_overlay(
+    session_id: str | None = None,
+    *,
+    sessions_root: str | Path | None = None,
+) -> bool:
+    """企业版当前会话是否有相对用户基线的内存 overlay。
+
+    包含两类：
+    1. 技能/命令审批产生的 tools/file_guard/net_guard overlay
+    2. 用户选择的"完全授权"模式（full_access）——宿主确认回调按真实 ASK 来源裁决
+    """
     if not is_enterprise():
         return False
     sid = _resolve_session_id(session_id)
     if not sid:
         return False
+    # 完全授权模式表示存在宿主裁决语义，不把派生豁免写进工具配置 overlay。
+    if get_session_authorization_mode(sid, sessions_root=sessions_root) == "full_access":
+        return True
     overlay = _session_overlays.get(sid)
     return bool(overlay)
 
@@ -570,17 +1000,35 @@ def has_session_permissions_overlay(session_id: str | None = None) -> bool:
 def merge_session_permissions_overlay(
     base_config: dict[str, Any],
     session_id: str | None = None,
+    *,
+    sessions_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """将 base 配置与会话 overlay 合并（供 PermissionInterruptRail 判定）。"""
+    """返回生效的 ``permissions`` 段；full_access / cron 的常规工具豁免由宿主确认回调处理。
+
+    这里只合并技能 / 命令审批 overlay，并追加会话级递归删除补齐规则。
+    ``tools`` / ``defaults`` 原样进入引擎，避免配置投影覆盖管理员的显式策略；
+    引擎命中 ASK 后，由 ``_request_permission_confirmation`` 按实际
+    ``matched_rule`` 区分常规工具基线与红线规则 / 安全组件。
+    """
     if not is_enterprise():
         return copy.deepcopy(base_config)
     sid = _resolve_session_id(session_id)
     if not sid:
         return copy.deepcopy(base_config)
+
+    merged = copy.deepcopy(base_config)
+
+    # 完全授权与企业定时任务只追加递归删除补齐规则；常规工具基线的 ASK 由
+    # 宿主确认回调一次性豁免，不在这里改写管理员配置。
+    if get_session_authorization_mode(sid, sessions_root=sessions_root) == "full_access" or sid.startswith("cron_"):
+        _add_full_access_session_rules(merged)
+
+    # 合并技能/命令审批产生的 overlay
     overlay = _session_overlays.get(sid)
-    if not overlay:
-        return copy.deepcopy(base_config)
-    return _merge_permissions_config(base_config, overlay)
+    if overlay:
+        merged = _merge_permissions_config(merged, overlay)
+
+    return merged
 
 
 def resolve_permissions_body_from_enterprise(

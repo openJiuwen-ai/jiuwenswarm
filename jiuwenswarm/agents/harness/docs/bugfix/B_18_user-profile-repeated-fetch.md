@@ -8,7 +8,7 @@
 | 编号 / slug | B_18 / user-profile-repeated-fetch |
 | 日期 | 2026-12-08 |
 | 关联模块 | `common/rails/office_ace_user_profile/` |
-| 关联 spec | [S_27](../specs/S_27_user-profile-refresh-cache.md) |
+| 关联 spec | [S_28](../specs/S_28_user-profile-refresh-cache.md) |
 | 状态 | 实现与本地验证完成；未做真实云端联调 |
 
 ## 现象与根因
@@ -70,7 +70,7 @@
 | CR-003 | 初始化时只做一次缓存路径字符串规范化，不再在模型调用链中逐轮执行 `resolve()`；身份及凭据维度仍动态参与刷新键。 |
 | CR-004 | 补齐 text/plain 空/非空、JSON 数组、实际原子写入 OSError、读缓存 OSError、公开单次拉取返回值等行为测试。 |
 | CR-005 | 修正 adapter、配置模板和配置解析器中仍描述后台任务的注释；只改说明，不改装配或模板字段。 |
-| CR-006 | 完整补齐 S_26/S_27 入口索引及覆盖声明，将画像刷新说明归入术语表。 |
+| CR-006 | 补齐 S_26 及后续 S_28 入口索引及覆盖声明，将画像刷新说明归入术语表。 |
 
 NT-001 的既有 `verify=False` 不属于本次引入；TLS/CA 部署策略需要单独评估，
 本次不改变，避免将连接兼容性调整混入性能修复。

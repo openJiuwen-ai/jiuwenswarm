@@ -64,6 +64,10 @@ from jiuwenswarm.agents.harness.common.rails.leader_exclusive_tools import (
 from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import (
     get_effective_permissions_config,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+    is_routine_session_ask,
+    reject_unattended_ask,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
     TOOL_PERMISSION_CONTEXT,
     _resolve_owner_scope_level,
@@ -476,6 +480,7 @@ class SubagentPermissionRail(ConfirmInterruptRail):
                     tool_name=tool_name,
                     tool_args=tool_args,
                     reason=result.reason,
+                    result=result,
                     skill_name=active_skill_name,
                     call_fingerprint=call_fingerprint,
                 )
@@ -497,9 +502,33 @@ class SubagentPermissionRail(ConfirmInterruptRail):
         tool_name: str,
         tool_args: dict[str, Any],
         reason: str | None,
+        result: PermissionResult,
         skill_name: str,
         call_fingerprint: str,
     ):
+        # 此 rail 不走通用宿主确认回调，必须使用 wiring 绑定的可信主会话
+        # 身份补齐 cron 无人值守裁决；子会话 ID 或工具参数都不是身份依据。
+        from jiuwenswarm.edition import is_enterprise
+
+        unattended_session_id = self._approval_session_id or session_id
+        unattended = is_enterprise() and unattended_session_id.startswith("cron_")
+        if unattended and is_routine_session_ask(result, tool_name):
+            return self.approve()
+        if unattended:
+            reject_unattended_ask(
+                session_id=unattended_session_id,
+                tool_name=tool_name,
+                tool_args=tool_args,
+                result=result,
+                audit_logger=logger,
+            )
+            return self.reject(
+                tool_result=(
+                    f"[PERMISSION_DENIED] 定时任务无人值守，操作未获执行授权："
+                    f"{result.reason or '需要权限确认'}"
+                ),
+            )
+
         from openjiuwen.harness.security.skill_authorization import (
             get_skill_authorization_generation,
         )
