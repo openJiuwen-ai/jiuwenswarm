@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / request-pipeline-dispatch |
 | 关联模块 | jiuwenswarm/server/{dispatch.py, pipeline.py, context.py, wire_parse.py, wire_truncate.py, ws_send.py, handlers/, transports/} |
-| 最近一次修订日期 | 2026-11-25 |
+| 最近一次修订日期 | 2026-12-03 |
 | 关联 feature | F_01_outbound-event-stream-hook.md |
 
 ## 范围 / 边界
@@ -148,6 +148,13 @@ class ResponseSink:
 ```
 
 三大家族：WSSink（WebSocket 二进制推送，最终调 send_wire_payload）/ UnaryHTTPSink（HTTP 单次，HTTP status code 回写）/ SSESink（HTTP SSE 推送，按 session 过滤，有 budget 截断）。
+
+发送预算采用最终 JSON 的 UTF-8 字节数。`enforce_send_budget` 区分原样发送、缩减后发送、终止错误；Sink 的布尔返回值表示是否可以继续（前两种为 True，终止错误为 False）。HTTP/SSE 必须保存并输出预算处理后的消息，不能因可继续而重新使用原始大对象。
+
+仅对已知契约的 `chat.tool_result` 中间帧缩减发送副本：`fetch_webpage` / `mcp_fetch_webpage` 省略原始网页数据；`deepresearch_execute` / `deepresearch_stream` 保留终态、错误、用量与报告关联字段，省略正文。未知工具或未知深度研究信封不猜测裁剪；不能安全缩减时保留 `response_too_large` 终止错误。
+
+缩减消息保留身份、序号、路由、真实工具状态和原有终止标志，带 `result_truncated=true` 和可见提示；完整省略原始数据时另带 `raw_output_omitted=true`，仅保留结构化控制字段时带 `raw_output_truncated=true`。展示正文最多保留前 60000 字符，仍超预算时按最终整帧大小进一步缩短。不得原地修改模型工具结果或共享的 raw_output 对象；不得把交互态改成完成或把失败改成成功。
+
 `send_raw` 语义：WS 把 `data` 序列化为 JSON 文本直发；SSE 入队 `{"type": "raw", "data": ...}`，由 `_pump_sse` 只发 `data:` 行；一元 HTTP 无流语义，返回 `False`。
 `send_raw` 的 `data` 必须可 JSON 序列化：序列化在 sink 内部完成、处于扩展失败隔离之外，因此 `InterceptingSink._validate` 在发送前探测（含 `data` 字段存在性），不可序列化按"扩展返回非法"降级，不允许异常漏到传输层。
 WS 增量背压（`chat.delta` / `chat.reasoning` 的 32KiB 积压闸门）在 `WSSink.send_wire` 内按 `body.event_type` 判定，扩展改写后的帧同样经过；`send_raw` 无法判别语义，无条件过闸门。

@@ -1055,12 +1055,12 @@ async def _handle_stream_impl(
                     # 监控汇总日志（#6745）：tenant pool 分支与 _emit_agent
                     # 同口径，按实际写出的 chunk 数计（逐 chunk 记录）。
                     record_chunk_sent(request.request_id)
-                    sent_original = await ctx.sink.send_chunk(
+                    can_continue = await ctx.sink.send_chunk(
                         outgoing,
                         sequence=chunk_count - 1,
                         response_id=request.request_id,
                     )
-                    if not sent_original:
+                    if not can_continue:
                         return False
                 return True
 
@@ -1189,7 +1189,7 @@ async def _handle_stream_impl(
                     list(wire.keys())[:10] if isinstance(wire, dict) else "non-dict",
                 )
             try:
-                sent_original = await ctx.sink.send_chunk(
+                can_continue = await ctx.sink.send_chunk(
                     outgoing,
                     sequence=chunk_count - 1,
                     response_id=request.request_id,
@@ -1203,7 +1203,7 @@ async def _handle_stream_impl(
                     ),
                 )
                 return False
-            if not sent_original:
+            if not can_continue:
                 logger.warning(
                     "[AgentWebSocketServer] 流式响应因单个 chunk 超限而停止: "
                     "request_id=%s seq=%s",

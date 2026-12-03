@@ -14,7 +14,7 @@ from jiuwenswarm.common.e2a.wire_codec import (
     encode_agent_response_for_wire,
 )
 from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
-from jiuwenswarm.server.ws_send import enforce_send_budget, send_wire_payload
+from jiuwenswarm.server.ws_send import SendBudgetStatus, enforce_send_budget, send_wire_payload
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class ResponseSink(Protocol):
     """业务层出口协议。实现方负责编码与实际发送。"""
 
     async def send_unary(self, resp: AgentResponse, *, response_id: str | None = None) -> bool:
-        """发送非流式响应。返回是否原样送出。"""
+        """发送非流式响应。返回是否可以继续，安全缩减也返回 True。"""
         ...
 
     async def send_chunk(
@@ -48,7 +48,7 @@ class ResponseSink(Protocol):
         sequence: int,
         response_id: str | None = None,
     ) -> bool:
-        """发送一个流式分片。返回是否原样送出。"""
+        """发送一个流式分片。仅终止错误替换时返回 False。"""
         ...
 
     async def send_error(
@@ -189,7 +189,7 @@ class UnaryHTTPSink:
        ===============================  =========================
 
        三个出口方法（``send_unary`` / ``send_chunk`` / ``send_wire``）都做判定，
-       返回值与 :class:`WSSink` 同义：``False`` = 已降级。依赖这个信号中止后续
+       返回值与 :class:`WSSink` 同义：``False`` = 终止错误替换。依赖这个信号中止后续
        发送的流式 handler 在 HTTP 下才有同样行为。
        守护：``test_all_sinks_share_one_send_budget_semantics``。
     """
@@ -214,8 +214,8 @@ class UnaryHTTPSink:
         wire = encode_agent_response_for_wire(
             resp, response_id=response_id or resp.request_id or ""
         )
-        payload, sent_original = enforce_send_budget(wire)
-        if sent_original:
+        payload, status = enforce_send_budget(wire)
+        if status is SendBudgetStatus.ORIGINAL:
             self.response = resp
             # 预算判定已经把 wire 算出来了，留下它 —— 路由层渲染响应正好要用，
             # 省掉「序列化→反序列化」那一次往返（见类 docstring 的次数对比表）。
@@ -226,22 +226,23 @@ class UnaryHTTPSink:
             self.response = None
             self.wire = degraded
             self.frames.append(degraded)
-        return sent_original
+        return status is not SendBudgetStatus.TERMINAL_ERROR
 
     async def send_chunk(
         self, chunk: AgentResponseChunk, *, sequence: int, response_id: str | None = None
     ) -> bool:
         """非流式入口收到 chunk：保留但不覆盖 response，交由路由层决定如何合并。
 
-        同样施加预算 —— 返回值必须与 ``WSSink`` 同义，否则依赖 ``False`` 中止
+        同样施加预算，安全缩减后必须记录缩减帧并返回 True；终止错误返回 False。
+        返回值必须与 ``WSSink`` 同义，否则依赖 ``False`` 中止
         后续发送的流式 handler 在 HTTP 下会继续推。
         """
         wire = encode_agent_chunk_for_wire(
             chunk, response_id=response_id or chunk.request_id or "", sequence=sequence
         )
-        payload, sent_original = enforce_send_budget(wire)
-        self.frames.append(chunk if sent_original else json.loads(payload))
-        return sent_original
+        payload, status = enforce_send_budget(wire)
+        self.frames.append(chunk if status is SendBudgetStatus.ORIGINAL else json.loads(payload))
+        return status is not SendBudgetStatus.TERMINAL_ERROR
 
     async def send_error(
         self, request_id: str, message: str, *, code: str = "INTERNAL_ERROR", channel_id: str = ""
@@ -275,7 +276,7 @@ class UnaryHTTPSink:
     async def send_wire(self, wire: dict[str, Any]) -> bool:
         """记下帧并施加与 WS 相同的发送预算。
 
-        返回值必须和 ``WSSink`` 同义（``False`` = 已降级），否则依赖这个信号
+        返回值必须和 ``WSSink`` 同义（``False`` = 终止错误替换），否则依赖这个信号
         中止后续发送的流式 handler 在 HTTP 下会继续推 —— 本模块 docstring 把这条
         列为「关键」。此前这里无条件 ``return True``，是个只等着被踩的陷阱
         （当时本类尚无生产使用点，所以一直没暴露）。
@@ -284,11 +285,11 @@ class UnaryHTTPSink:
         取舍是**正确性优先** —— 真要免掉这次序列化，得先决定「HTTP 是否仍受
         WS 帧预算约束」，那是产品口径问题，不是实现细节。
         """
-        payload, sent_original = enforce_send_budget(wire)
-        recorded = wire if sent_original else json.loads(payload)
+        payload, status = enforce_send_budget(wire)
+        recorded = wire if status is SendBudgetStatus.ORIGINAL else json.loads(payload)
         self.wire = recorded
         self.frames.append(recorded)
-        return sent_original
+        return status is not SendBudgetStatus.TERMINAL_ERROR
 
     async def send_raw(self, data: Any) -> bool:
         """一元 HTTP 没有"流"，无法发送 raw 帧：明确返回 ``False``。"""
@@ -338,9 +339,9 @@ class SSESink:
         一个 6MB+ 的 payload 会被原样吐给 SSE 客户端，而 WS 侧收到的是降级后的
         oversized 错误帧。两个传输对同一次推送分叉，正是要避免的情况。
         """
-        payload, sent_original = enforce_send_budget(wire)
-        await self.queue.put(wire if sent_original else json.loads(payload))
-        return sent_original
+        payload, status = enforce_send_budget(wire)
+        await self.queue.put(wire if status is SendBudgetStatus.ORIGINAL else json.loads(payload))
+        return status is not SendBudgetStatus.TERMINAL_ERROR
 
     async def send_raw(self, data: Any) -> bool:
         """入队一条 raw 帧；SSE 泵识别后只发 ``data:`` 行（不带 ``event:``）。"""
