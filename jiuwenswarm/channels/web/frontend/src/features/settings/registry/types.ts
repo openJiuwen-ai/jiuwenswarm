@@ -67,6 +67,8 @@ export type SettingItemDefinition =
       key: string;
       options: readonly SettingSelectOption[];
       optionsFromSource?: boolean;
+      placeholderKey?: I18nKey;
+      controlSuffix?: ComponentType;
       configure?: ComponentType<{ onClose: () => void }>;
     })
   | (SettingItemBase & {

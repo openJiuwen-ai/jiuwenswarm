@@ -89,6 +89,9 @@ async def test_missing_provider_does_not_disable_other_provider(monkeypatch, mis
     routes = plugin.websocket_routes()
     assert len(routes) == 1
     assert routes[0].path == realtime_gateway.get_provider(remaining).PROXY_PATH
+    monkeypatch.delenv("VIDEO_REALTIME_MODEL_ID", raising=False)
+    monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "wss://example.test/realtime")
+    monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "test-model")
     monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", remaining)
     monkeypatch.setenv("QWEN_OMNI_API_KEY", "test-key")
     monkeypatch.setenv("DOUBAO_REALTIME_API_KEY", "test-key")

@@ -12,6 +12,7 @@ from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
 
 SETTING_ENV_KEYS = {
+    "realtime_model_id": "VIDEO_REALTIME_MODEL_ID",
     "qwen_omni_realtime_url": "QWEN_OMNI_REALTIME_URL",
     "qwen_omni_api_key": "QWEN_OMNI_API_KEY",
     "qwen_omni_model": "QWEN_OMNI_MODEL_NAME",
@@ -33,6 +34,7 @@ FIELD_DEFAULTS = {
 SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
+    "realtime_model_id": "",
     "qwen_omni_realtime_url": "",
     "qwen_omni_api_key": "",
     "qwen_omni_model": "",
@@ -80,6 +82,7 @@ def _persist_env_updates(updates: Mapping[str, str]) -> None:
 
 
 def realtime_provider() -> str:
+    _apply_selected_model()
     selected = (os.getenv("VIDEO_REALTIME_PROVIDER") or "").strip().casefold()
     return "doubao" if selected == "doubao" else "qwen_omni"
 
@@ -89,8 +92,13 @@ def _provider() -> str:
 
 
 def settings_payload(*, enabled: bool) -> dict[str, Any]:
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+
     values = dict(DEFAULTS)
-    values["video_live_provider"] = _provider()
+    try:
+        values["video_live_provider"] = _provider()
+    except (ValueError, KeyError, MultimodalError):
+        values["video_live_provider"] = os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni")
     configured_secret_lengths: dict[str, int] = {}
     for key, env_key in SETTING_ENV_KEYS.items():
         raw = os.getenv(env_key)
@@ -124,7 +132,7 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
             raise ValueError(f"setting {key!r} must be a string")
         normalized[key] = value.strip()
 
-    provider = normalized.get("video_live_provider", _provider())
+    provider = normalized.get("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
     if provider not in {"qwen_omni", "doubao"}:
         raise ValueError("video_live_provider must be qwen_omni or doubao")
     if "reply_language" in normalized:
@@ -140,7 +148,10 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
 
 def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -> None:
     normalized = _validated_values(values)
-    provider = normalized.pop("video_live_provider", _provider())
+    model_id = normalized.get("realtime_model_id")
+    if model_id:
+        _selected_model(model_id)
+    provider = normalized.pop("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
     updates = {
         "VIDEO_REALTIME_PROVIDER": provider,
     }
@@ -150,6 +161,31 @@ def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -
         updates[SETTING_ENV_KEYS[key]] = value
     os.environ.update(updates)
     _persist_env_updates(updates)
+
+
+def _selected_model(model_id: str) -> dict:
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+
+    model = MultimodalStore().read(model_id)["model"]
+    if model.get("purpose") != "realtime":
+        raise ValueError("Selected model does not support realtime sessions")
+    return model
+
+
+def _apply_selected_model() -> None:
+    model_id = os.getenv("VIDEO_REALTIME_MODEL_ID", "").strip()
+    if not model_id:
+        return
+    connection = _selected_model(model_id)["connection"]
+    provider = connection["provider"]
+    prefix = "DOUBAO_REALTIME" if provider == "doubao" else "QWEN_OMNI"
+    os.environ.update({
+        "VIDEO_REALTIME_PROVIDER": provider,
+        ("DOUBAO_REALTIME_URL" if provider == "doubao" else "QWEN_OMNI_REALTIME_URL"): connection["api_base"],
+        prefix + "_API_KEY": connection["api_key"],
+        ("DOUBAO_REALTIME_MODEL" if provider == "doubao" else "QWEN_OMNI_MODEL_NAME"): connection["model_name"],
+        prefix + "_VOICE": connection.get("voice", ""),
+    })
 
 
 def reply_language() -> str:
@@ -177,3 +213,11 @@ def set_enabled(enabled: bool) -> None:
     value = "true" if enabled else "false"
     os.environ["VIDEO_DUPLEX_ENABLED"] = value
     _persist_env_updates({"VIDEO_DUPLEX_ENABLED": value})
+
+
+def image_input_enabled() -> bool:
+    model_id = os.getenv("VIDEO_REALTIME_MODEL_ID", "").strip()
+    if not model_id:
+        return True
+    capabilities = _selected_model(model_id).get("capabilities", [])
+    return not capabilities or "realtime_vision" in capabilities

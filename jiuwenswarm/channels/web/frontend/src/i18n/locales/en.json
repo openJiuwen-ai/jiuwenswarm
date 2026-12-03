@@ -808,6 +808,8 @@
     "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings."
   },
   "settingsPanel": {
+    "realtimeModel": {
+      "imageNotConfigured": "Image understanding is disabled for this realtime model. Enable it in model settings.","provider": "Provider", "api_base": "WebSocket URL", "api_key": "API key", "model_name": "Model name", "voice": "Voice", "add": "Add realtime model", "select": "Select a realtime model"},
     "memory": {
       "reconnect": "Reconnect",
       "copyFailed": "Unable to copy automatically. Select the text and copy it manually.",
@@ -820,6 +822,7 @@
       }
     },
     "multimodal": {
+      "realtime": "Realtime audio and video",
       "tab": "Multimodal models",
       "tabHelp": "Manage models for image, audio and video understanding, and image and video generation. Adjust tool switches and model bindings in Settings → Agent → Tools.",
       "purpose": "Model purpose",
@@ -852,6 +855,8 @@
       "empty": "No multimodal models configured",
       "emptyDescription": "Add a model and select its capabilities. If any matching tools are off, you can choose to enable them or keep them off when you save.",
       "tools": {
+        "realtime": "Realtime conversation",
+        "realtime_vision": "Image understanding",
         "vision": "Image processing",
         "audio": "Audio processing",
         "video": "Video understanding",
@@ -1382,6 +1387,8 @@
       "requiredFields": "Only the API key is required. Leave other fields blank to use the defaults shown in gray. Saved keys do not need to be entered again."
     },
     "fields": {
+      "realtime_model_id": {"title": "Realtime model", "description": "", "placeholder": "Select a realtime model"},
+      "realtime_reply_language": {"title": "Reply language", "description": "", "placeholder": ""},
       "vision_enabled": {
         "title": "Image processing",
         "description": "Use the selected model for this media type. Turning this off retains the model selection."
@@ -1701,7 +1708,7 @@
         "description": "Stop adding periodic Todo reminders to the context of Code agents in scheduled teams. Members can still use Todo tools."
       },
       "task_full_duplex_enabled": {
-        "title": "Enable Full-duplex in task chat",
+        "title": "Full-duplex realtime conversation",
         "description": "Full-duplex is only available in single-Agent mode; its entry is hidden in swarm/team mode. Show a Full-duplex action when the composer is empty. Start a continuous voice conversation; the switch below controls optional screen sharing."
       },
       "kv_cache_affinity_enabled": {

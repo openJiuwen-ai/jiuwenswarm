@@ -591,3 +591,27 @@ for (const operation of ['models.upsert', 'tools.update', 'models.delete', 'conf
     else assert.equal(store.getSnapshot().error.cause, error);
   });
 }
+
+
+for (const language of ['zh', 'en']) {
+  for (const imageEnabled of [true, false]) {
+    test(`realtime uses shared fields and saves optional image capability (${language}, ${imageEnabled})`, async (t) => {
+      const state = await mountDialog(t, 'understanding', language, { add: true });
+      await selectPurpose('realtime');
+      assert.equal(document.querySelectorAll('.setting-row').length, 0);
+      assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime')));
+      assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
+      if (!imageEnabled) await selectCapability('realtime_vision');
+      await inputField('api_key', 'realtime-key');
+      await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(
+        new dom.window.FocusEvent('focusout', { bubbles: true }),
+      ));
+      await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+      assert.equal(state.writes.length, 1);
+      assert.equal(state.writes[0].model.purpose, 'realtime');
+      assert.deepEqual(state.writes[0].model.capabilities, imageEnabled ? ['realtime', 'realtime_vision'] : ['realtime']);
+      assert.equal(state.writes[0].model.connection.protocol, 'realtime');
+      assert.equal(state.closed(), 1);
+    });
+  }
+}

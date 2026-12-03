@@ -239,7 +239,9 @@ async def test_failed_write_keeps_session_order_when_retried(tmp_path, monkeypat
 
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(session_metadata, "_METADATA_CACHE", {})
-    sid = "retry-voice"
+    from uuid import uuid4
+
+    sid = "retry-voice-" + uuid4().hex
     session_metadata.init_session_metadata(session_id=sid, channel_id="web", user_id="alice")
     original = session_history.commit_history_record
     fail = True

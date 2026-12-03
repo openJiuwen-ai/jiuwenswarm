@@ -97,6 +97,7 @@ export interface AgentAction {
 }
 
 export interface VideoSessionConfig {
+  image_input_enabled?: boolean;
   context_restore?: { token: string; instructions: string };
   provider?: 'qwen_omni' | 'doubao';
   url?: string;

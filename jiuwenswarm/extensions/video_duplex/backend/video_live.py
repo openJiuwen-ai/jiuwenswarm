@@ -208,6 +208,7 @@ def register_video_live_handler(
                 "voice": voice,
                 "tools": tools,
                 "reply_language": settings.reply_language(),
+                "image_input_enabled": settings.image_input_enabled(),
                 **context_payload,
             },
         )
