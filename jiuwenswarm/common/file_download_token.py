@@ -55,11 +55,21 @@ PURPOSE_ASSET_EXPORT = "asset_export"
 
 
 def _get_secret_file_path() -> Path:
-    # 密钥文件随业务配置目录（数据根 config/，真目录；老 infra/ 分区已废弃）
-    workspace = os.getenv("JIUWENSWARM_WORKSPACE")
-    if workspace:
-        return Path(workspace) / "config" / _SECRET_FILE_NAME
-    return Path.home() / ".jiuwenswarm" / "config" / _SECRET_FILE_NAME
+    # 密钥文件随业务配置目录（数据根 config/，真目录；老 infra/ 分区已废弃）。
+    # 走统一路径解析（JIUWENSWARM_DATA_DIR / 企业租户等均已覆盖），
+    # 不再读取已废弃的 JIUWENSWARM_WORKSPACE，也不绕过解析硬编码 ~/.jiuwenswarm。
+    #
+    # 注意 get_config_dir() 在数据根 config/ 尚未落位时会回退到包内
+    # resources/源码目录（paths._resolve_paths）：共享密钥必须落在可写的
+    # 数据根下，否则只读安装目录会写失败退化为各进程独立密钥，或把密钥
+    # 写进安装包目录（升级/重装即失效、多用户共享同一密钥）。此时强制
+    # 指向数据根 config/（_load_or_create_secret 会负责建目录）。
+    from jiuwenswarm.common.paths import get_config_dir, get_user_workspace_dir
+
+    config_dir = get_config_dir()
+    if config_dir != get_user_workspace_dir() / "config":
+        return get_user_workspace_dir() / "config" / _SECRET_FILE_NAME
+    return config_dir / _SECRET_FILE_NAME
 
 
 def _load_or_create_secret() -> str:
