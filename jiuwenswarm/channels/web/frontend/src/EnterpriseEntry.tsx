@@ -184,18 +184,9 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   }, [enterprise, provider]);
 
   useEffect(() => {
-    if (!enterprise || simulateLogin || phase !== 'ready') return;
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    void maintainBrowserSession().then((cleanup) => {
-      if (disposed) cleanup();
-      else stop = cleanup;
-    }).catch(() => undefined);
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, [enterprise, simulateLogin, phase]);
+    if (!enterprise || simulateLogin) return;
+    return maintainBrowserSession();
+  }, [enterprise, simulateLogin]);
 
   const contextValue = useMemo<EnterpriseContextValue | null>(() => {
     if (!context || !provider) return null;

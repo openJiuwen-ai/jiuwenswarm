@@ -8,6 +8,7 @@
     "unknownVersion": "未知"
   },
   "userLogin": {
+    "expired": "登录授权已过期，请重新登录",
     "language": "界面语言",
     "title": "JiuwenSwarm 登录",
     "username": "用户名",
