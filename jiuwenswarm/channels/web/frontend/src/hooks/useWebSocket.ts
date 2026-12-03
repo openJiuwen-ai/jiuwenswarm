@@ -6,7 +6,7 @@
 
 import { freezeTeamExecutionPresentation, settleUnavailableTeamRuntime } from '../features/teamRuntimeInterruption';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
-import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
+import { mayProcessingTrueFrameRelight, ProcessingRoundGuard } from '../features/interruptSettleGuard';
 import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/sessionMode/modeSwitchGate';
 import {
   forgetSessionExecutionMode,
@@ -1082,6 +1082,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const teamCancelLiveSuppressRef = useRef(new Set<string>());
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const processingRequestIdsRef = useRef(new Map<string, string>());
+  const processingRoundGuardRef = useRef(new ProcessingRoundGuard());
   // command.goal has no Gateway-generated processing=true frame. Remember its
   // request id at send time so segment finals and terminal status frames can be
   // attributed to the exact Goal stream without changing ordinary chat.send.
@@ -5408,7 +5409,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           payload.source !== 'org_expert_direct' && payload.team_id) return;
         // A supplemental request never owns the original execution's lifecycle.
         if (handleTaskInputReceipt('chat.processing_status', payload)) return;
-        const sessionId = resolveEventSessionId(payload);
+        // Resolve routing before attribution, without letting a rejected old
+        // terminal replace the execution id used by steer/stop on the new turn.
+        const sessionId = resolveEventSessionId({ ...payload, execution_id: undefined });
         if (!sessionId) return;
         const recoveryRevision = payload.runtime_recovery_revision;
         if (
@@ -5429,8 +5432,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 用户轮的 processing，更不该触发 setThinking/stopStreaming/taskQueue 自动排空。
         if (isProactiveRecommendationPayload(payload)) return;
         const statusRuntime = useChatStore.getState().getRuntime(sessionId);
-        // 切换模式或加载历史时，普通 processing 状态保持原有忽略语义。
+        // Mode switching still owns its lifecycle. History only owns rendering.
         if (statusRuntime?.switchingMode) return;
+        if (!processingRoundGuardRef.current.accepts(sessionId, payload, {
+          revision: statusRuntime?.turnRevision ?? 0,
+          ownerRequestId: processingRequestIdsRef.current.get(sessionId),
+          localSendPending: localSendPendingRef.current.has(sessionId),
+          pendingRequestId: localSendPendingRef.current.get(sessionId),
+        })) return;
         const completedLiveRound =
           payload.is_processing === false &&
           payload.is_complete === true &&
@@ -5441,17 +5450,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // and synthetic recovery event must not reopen this settled round.
           useChatStore.getState().markInterruptSettled(sessionId);
         }
-        if (statusRuntime?.isLoadingHistory) {
-          if (completedLiveRound) {
-            // History owns message rendering, not the live execution's lifecycle.
-            useChatStore.getState().setProcessing(sessionId, false);
-            useChatStore.getState().setThinking(sessionId, false);
-            updateSession(sessionId, { is_processing: false });
-            useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
-          }
-          return;
-        }
         const isProcessingNow = Boolean(payload.is_processing);
+        if (statusRuntime?.isLoadingHistory && !isProcessingNow && !completedLiveRound) return;
         // Delayed foreground status must not relight an explicitly stopped Owner.
         if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;
         if (isProcessingNow && teamCancelLiveSuppressRef.current.has(sessionId)) return;
@@ -5460,7 +5460,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 追加为一个新 user turn，并关闭可能残留的旧 stream 游标；历史消息本身
         // 不做替换。稳定 message_id 让重复推送/重连不会生成重复气泡。
         const crossSession = extractCrossSessionMessage(payload);
-        if (crossSession && isProcessingNow) {
+        if (crossSession && isProcessingNow && !statusRuntime?.isLoadingHistory) {
           const prompt =
             typeof payload.content === 'string' && payload.content.trim()
               ? payload.content
@@ -5477,7 +5477,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 用 payload.content upsert 本轮 user 消息（id=heartbeat-user-<run_id>）。
         // 不走全局 currentStreamId，避免覆盖上一条普通回答。
         const hbAutomation = extractAutomation(payload);
-        if (hbAutomation && isProcessingNow) {
+        if (hbAutomation && isProcessingNow && !statusRuntime?.isLoadingHistory) {
           // bug003：触发瞬间后端 claim_run 已推进 next_run_at 并把 job 置 running，
           // 这里立即派发一次心跳列表刷新（面板没打开时没有 listener，事件本身无副作用），
           // 让卡片上的「下次触发时间/状态」在本轮执行期间就更新，而不是等本轮结束。
@@ -5550,15 +5550,25 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           (!isRecord(marker) || marker.replayed !== true) && processingRequestId !== undefined &&
           processingRequestId !== processingRequestIdsRef.current.get(sessionId);
         useChatStore.getState().setProcessing(sessionId, isProcessingNow, { newTurn });
+        if (isProcessingNow && typeof payload.execution_id === 'string' && payload.execution_id) {
+          useChatStore.getState().setActiveExecutionId(sessionId, payload.execution_id);
+        }
         if (isProcessingNow && processingRequestId) {
           processingRequestIdsRef.current.set(sessionId, processingRequestId);
         }
+        processingRoundGuardRef.current.observe(
+          sessionId, payload, useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
+        );
         const sessionPatch: Partial<Session> = {
           is_processing: isProcessingNow,
           updated_at: new Date().toISOString(),
         };
         updateSession(sessionId, sessionPatch);
         useWorkspaceStore.getState().patchSession(sessionId, sessionPatch);
+        if (statusRuntime?.isLoadingHistory) {
+          if (!isProcessingNow) useChatStore.getState().setThinking(sessionId, false);
+          return;
+        }
         // 企业版 cron 整趟结束以 processing=false 为准（中间段 chat.final 不亮蓝点）
         if (!isProcessingNow) {
           const cronMeta = payload.cron as Record<string, unknown> | undefined;

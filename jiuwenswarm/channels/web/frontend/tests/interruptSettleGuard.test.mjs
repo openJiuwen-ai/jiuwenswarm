@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   mayProcessingTrueFrameRelight,
   maySnapshotRelightProcessing,
+  ProcessingRoundGuard,
   shouldReportWorkerInterruption,
 } from '../node_modules/.cache/interrupt-settle/interruptSettleGuard.mjs';
 import { useChatStore } from '../node_modules/.cache/interrupt-settle/chatStore.mjs';
@@ -172,4 +173,19 @@ test('an immediate cron run clears the previous settle barrier before becoming b
   assert.ok(gate > clear, 'non-live non-web targets skip optimistic busy');
   assert.ok(clear < mark && mark < processing, 'barrier clear precedes cron busy state');
   assert.match(source, /cronLiveCanSettle:\s*shouldDiscoverCronActiveSessions\(\)/);
+});
+
+test('settled round attribution is scoped to the session and resets with its runtime', () => {
+  const guard = new ProcessingRoundGuard();
+  const completed = {
+    request_id: 'old-request',
+    is_processing: false,
+    is_complete: true,
+    runtime_event: { worker_instance: 'worker', sequence: 1 },
+  };
+  guard.observe('first-session', completed, 10);
+  const current = { revision: 11, ownerRequestId: 'new-request', localSendPending: false, pendingRequestId: undefined };
+  assert.equal(guard.accepts('first-session', completed, current), false);
+  assert.equal(guard.accepts('another-session', completed, current), true);
+  assert.equal(guard.accepts('first-session', completed, { ...current, revision: 1 }), true);
 });

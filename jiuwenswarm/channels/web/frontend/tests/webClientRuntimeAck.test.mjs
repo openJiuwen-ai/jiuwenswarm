@@ -48,7 +48,7 @@ globalThis.WebSocket = FakeWebSocket;
 
 const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
-const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing } = await import(
+const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing, ProcessingRoundGuard } = await import(
   '../node_modules/.cache/web-client-runtime-ack/interruptSettleGuard.mjs'
 );
 
@@ -98,7 +98,9 @@ function roundLifecycleFixture(client, sessionId) {
     setOrganizationOwnerStopped: noop,
     isTeamOrganizationUiEnabled: () => false,
     handleTaskInputReceipt: () => false,
-    resolveEventSessionId: (payload) => payload.session_id,
+    getPayloadSessionId: (payload) => payload.session_id,
+    expertTeamId: () => null,
+    ensureSessionRuntimes: (id) => useChatStore.getState().ensureRuntime(id),
     shouldDropDuplicatedEvent: () => false,
     isProactiveRecommendationPayload: () => false,
     isCompletedResumeResult: () => false,
@@ -107,8 +109,9 @@ function roundLifecycleFixture(client, sessionId) {
     isRecord: (value) => value !== null && typeof value === 'object',
     isReplayedFrame: (payload) => payload.runtime_event?.replayed === true,
     teamCancelLiveSuppressRef: { current: new Set() },
-    localSendPendingRef: { current: new Set() },
+    localSendPendingRef: { current: new Map() },
     processingRequestIdsRef: { current: new Map([[sessionId, 'original-request']]) },
+    processingRoundGuardRef: { current: new ProcessingRoundGuard() },
     pauseSettleGuardRef: { current: new Map() },
     goalSteerPendingRef: { current: new Map() },
     flushPendingStreamDelta: noop,
@@ -143,8 +146,10 @@ function roundLifecycleFixture(client, sessionId) {
     setThinking: (...args) => useChatStore.getState().setThinking(...args),
     console: { warn: (...args) => errors.push(args.map(String).join(' ')) },
   };
+  bindings.resolveEventSessionId = loadCallback('hooks/useWebSocket.ts', 'resolveEventSessionId', bindings);
   const handler = loadProcessingStatusHandler(bindings);
   return {
+    bindings,
     handler,
     errors,
     listProcessing,
@@ -1021,6 +1026,151 @@ for (const timing of ['idle-before-query', 'idle-during-query', 'idle-during-his
       });
       assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a real new round must start normally');
       assert.equal(store.getRuntime(sessionId).turnRevision, revision + 1);
+    } finally {
+      off();
+      await client.disconnect();
+      store.removeRuntime(sessionId);
+      FakeWebSocket.instance = previousSocket;
+    }
+  });
+}
+
+for (const timing of [
+  'history-retry',
+  'previous-round-terminal',
+  'reused-request-round',
+  'previous-observer-round',
+  'optimistic-local-send',
+  'unidentified-local-send',
+  'worker-replacement',
+]) {
+  test(`next Team round remains busy after ${timing}`, async () => {
+    const previousSocket = FakeWebSocket.instance;
+    const client = new webClient.constructor();
+    const sessionId = `next-team-${timing}`;
+    const store = useChatStore.getState();
+    store.ensureRuntime(sessionId);
+    store.setProcessing(sessionId, true);
+    const fixture = roundLifecycleFixture(client, sessionId);
+    const off = client.on('chat.processing_status', fixture.handler);
+    try {
+      await client.connect();
+      const socket = FakeWebSocket.instance;
+      const status = (requestId, processing, sequence, extra = {}) => socket.receive({
+        type: 'event',
+        event: 'chat.processing_status',
+        payload: {
+          session_id: sessionId,
+          request_id: requestId,
+          event_type: 'chat.processing_status',
+          is_processing: processing,
+          is_complete: !processing,
+          runtime_event: { worker_instance: 'worker', sequence },
+          ...extra,
+        },
+      });
+      let releaseHistory;
+      if (timing === 'history-retry') {
+        store.setLoadingHistory(sessionId, true);
+        releaseHistory = client.suspendSessionEvents(sessionId);
+      }
+      const nextRequest = timing === 'reused-request-round' ? 'original-request' : 'next-request';
+      status('original-request', false, 10, { rid: 1 });
+      if (timing.endsWith('local-send')) {
+        store.setProcessing(sessionId, true, { newTurn: true });
+        store.clearInterruptSettled(sessionId);
+        fixture.bindings.localSendPendingRef.current.set(
+          sessionId, timing === 'unidentified-local-send' ? undefined : nextRequest,
+        );
+        status('original-request', false, 11, { rid: 1 });
+      }
+      const nextMarker = { worker_instance: timing === 'worker-replacement' ? 'replacement' : 'worker', sequence: 12 };
+      status(nextRequest, true, 12, { rid: 2, runtime_event: nextMarker, execution_id: 'next-execution' });
+      if (releaseHistory) {
+        // Empty-history retries release the gate while loading stays true.
+        releaseHistory();
+        await new Promise((resolve) => queueMicrotask(resolve));
+      } else {
+        status(timing === 'previous-observer-round' ? 'observer-request' : 'original-request', false, 13, {
+          rid: 1, execution_id: 'old-execution',
+        });
+      }
+      store.setLoadingHistory(sessionId, false);
+      const pending = fixture.refresh(sessionId);
+      await new Promise((resolve) => setImmediate(resolve));
+      const busy = {
+        session_id: sessionId,
+        title: 'Next round is running',
+        status: 'processing',
+        is_processing: true,
+        runtime: { worker_instance: 'worker', cursor: 12, is_processing: true, history_required: false },
+      };
+      socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(socket.lastRequest.params.runtime_resume);
+      socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
+      const metadata = await pending;
+      assert.deepEqual(fixture.errors, []);
+      assert.equal(metadata.is_processing, true, 'real new work must survive metadata recovery');
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+      assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, null);
+      assert.equal(store.getRuntime(sessionId).activeExecutionId, 'next-execution');
+      status(nextRequest, false, 14, { rid: 2, runtime_event: { ...nextMarker, sequence: 14 } });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false, 'the new round can finish');
+    } finally {
+      off();
+      await client.disconnect();
+      store.removeRuntime(sessionId);
+      FakeWebSocket.instance = previousSocket;
+    }
+  });
+}
+
+for (const identity of ['observer', 'shared-request', 'canonical-request', 'legacy']) {
+  test(`current Team completion stays valid with ${identity}`, async () => {
+    const previousSocket = FakeWebSocket.instance;
+    const client = new webClient.constructor();
+    const sessionId = `current-team-${identity}`;
+    const store = useChatStore.getState();
+    store.ensureRuntime(sessionId);
+    store.setProcessing(sessionId, true);
+    const fixture = roundLifecycleFixture(client, sessionId);
+    const off = client.on('chat.processing_status', fixture.handler);
+    try {
+      await client.connect();
+      const socket = FakeWebSocket.instance;
+      const status = (payload) => socket.receive({
+        type: 'event',
+        event: 'chat.processing_status',
+        payload: { session_id: sessionId, event_type: 'chat.processing_status', ...payload },
+      });
+      status({ request_id: 'original-request', is_processing: false, is_complete: true });
+      const requestId = identity === 'shared-request' ? 'original-request' : 'next-request';
+      status({
+        request_id: requestId,
+        is_processing: true,
+        runtime_event: { worker_instance: 'worker', sequence: 20 },
+      });
+      // An older frame that was not previously seen can arrive during replay.
+      status({
+        request_id: 'original-request',
+        is_processing: false,
+        is_complete: true,
+        runtime_event: { worker_instance: 'worker', sequence: 19, replayed: true },
+      });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+      const terminal = { is_processing: false, is_complete: true };
+      if (identity !== 'legacy') {
+        terminal.request_id = identity.endsWith('request') ? requestId : 'observer-request';
+        terminal.runtime_event = { worker_instance: 'worker', sequence: 21 };
+      }
+      if (identity === 'canonical-request') {
+        terminal.request_id = 'observer-request';
+        terminal.turn_request_id = requestId;
+      }
+      status(terminal);
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+      assert.notEqual(store.getRuntime(sessionId).interruptSettledEpoch, null);
     } finally {
       off();
       await client.disconnect();
