@@ -1605,6 +1605,46 @@ async def test_team_control_answer_after_idle_preserves_delivery_outcome(fail: b
 
 
 @pytest.mark.asyncio
+async def test_team_permission_retirement_checks_owner_and_keeps_other_card() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+
+    async def operation(_context: TeamExecutionContext):
+        yield "ask:member-a"
+        yield "ask:member-b"
+        await release.wait()
+
+    stream = coordinator.run_team_stream(
+        "session-a", "team-request", SessionWorkKind.TEAM_REQUEST, operation,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        interaction_ids=_team_interaction_ids,
+    )
+    try:
+        assert await anext(stream) == "ask:member-a"
+        assert await anext(stream) == "ask:member-b"
+        owner = _team_request_execution(coordinator)
+        assert not coordinator.retire_team_permission_control(
+            "session-a", owner.generation + 1, owner.execution_id, "member-a",
+        )
+        assert not coordinator.retire_team_permission_control(
+            "session-a", owner.generation, "another-execution", "member-a",
+        )
+        assert coordinator.retire_team_permission_control(
+            "session-a", owner.generation, owner.execution_id, "member-a",
+        )
+        assert _team_request_execution(coordinator).waiting_control_ids == frozenset({"member-b"})
+        assert coordinator.recoverable_control("session-a", "member-b", owner.execution_id) is not None
+        assert not coordinator.retire_team_permission_control(
+            "session-a", owner.generation, owner.execution_id, "member-a",
+        )
+    finally:
+        release.set()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_team_control_answer_only_releases_its_own_interaction() -> None:
     coordinator = RuntimeSessionCoordinator()
     await _register(coordinator)
@@ -1789,3 +1829,25 @@ async def test_quiesced_admission_rejects_every_new_team_input() -> None:
     with pytest.raises(RuntimeError, match="quiescing"):
         await admission.begin_session_message("session-a", "message-run")
     assert await admission.try_begin_heartbeat("session-a", "heartbeat-run") is False
+
+
+@pytest.mark.asyncio
+async def test_idle_team_retirement_preserves_persistent_owner():
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    stream = await _start_team_request_waiting_on(coordinator, "card-a", release)
+    try:
+        owner = _team_request_execution(coordinator)
+        coordinator.mark_session_waiting_for_input("session-a", owner.generation)
+        assert coordinator.recoverable_control("session-a", "card-a", owner.execution_id)
+        assert not coordinator.retire_team_permission_control("session-a", owner.generation+1, owner.execution_id, "card-a")
+        assert coordinator.retire_team_permission_control("session-a", owner.generation, owner.execution_id, "card-a")
+        current = _team_request_execution(coordinator)
+        assert not current.waiting_control_ids
+        assert current.state is SessionExecutionState.WAITING_FOR_INPUT
+        assert coordinator._sessions["session-a"].control_ready.is_set()
+    finally:
+        release.set()
+        await stream.aclose()
+        await coordinator.close()
