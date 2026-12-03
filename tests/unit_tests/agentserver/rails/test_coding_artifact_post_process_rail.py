@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from types import SimpleNamespace
 
 import pytest
+from openjiuwen.core.runner.callback.framework import AsyncCallbackFramework
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.harness.tools.filesystem import _FILE_READ_REGISTRY, _FileReadState
 
 from jiuwenswarm.agents.harness.code.rails import (
     CodingArtifactPostProcessRail,
@@ -13,6 +17,8 @@ from jiuwenswarm.agents.harness.code.rails import (
 from jiuwenswarm.agents.harness.code.rails.coding_artifact_post_process_rail import (
     add_officeace_coauthor_header,
 )
+from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
+from jiuwenswarm.extensions.registry import ExtensionRegistry
 
 
 class _FakeSession:
@@ -31,6 +37,33 @@ def _tool_ctx(path: str) -> SimpleNamespace:
             tool_msg=None,
         ),
     )
+
+
+def _new_registry() -> ExtensionRegistry:
+    return ExtensionRegistry(
+        AsyncCallbackFramework(), {}, logging.getLogger(__name__)
+    )
+
+
+def _register_full(path: str, content: str) -> None:
+    st = os.stat(path)
+    text = content.replace("\r\n", "\n")
+    lines = len(text.splitlines())
+    _FILE_READ_REGISTRY[path] = _FileReadState(
+        mtime_ns=st.st_mtime_ns,
+        size_bytes=st.st_size,
+        is_partial=False,
+        content=text,
+        total_lines=lines,
+        read_ranges=[(1, lines)] if lines else [],
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_registry():
+    _FILE_READ_REGISTRY.clear()
+    yield
+    _FILE_READ_REGISTRY.clear()
 
 
 @pytest.mark.asyncio
@@ -203,3 +236,59 @@ async def test_coauthor_header_enabled_for_detected_code_artifact(
     assert output.read_text(encoding="utf-8") == (
         "# Co-authored by OfficeAce Coding Agent\nprint('ok')\n"
     )
+
+
+@pytest.mark.asyncio
+async def test_coauthor_header_resyncs_registry(tmp_path, monkeypatch) -> None:
+    registry = _new_registry()
+    monkeypatch.setattr(ExtensionRegistry, "_instance", registry)
+
+    async def _noop(ctx) -> None:
+        return None
+
+    registry.register(AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, _noop)
+
+    output = tmp_path / "artifact.py"
+    original = "print('ok')\n"
+    output.write_text(original, encoding="utf-8")
+    _register_full(str(output), original)
+
+    ctx = _tool_ctx(str(output))
+    rail = CodingArtifactPostProcessRail(coauthor_header_enabled=True)
+    await rail.before_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+
+    state = _FILE_READ_REGISTRY[str(output)]
+    st = os.stat(output)
+    assert state.content == (
+        "# Co-authored by OfficeAce Coding Agent\nprint('ok')\n"
+    )
+    assert state.mtime_ns == st.st_mtime_ns
+    assert state.size_bytes == st.st_size
+
+
+@pytest.mark.asyncio
+async def test_coauthor_header_does_not_bless_external_change(
+    tmp_path, monkeypatch
+) -> None:
+    registry = _new_registry()
+    monkeypatch.setattr(ExtensionRegistry, "_instance", registry)
+
+    async def _noop(ctx) -> None:
+        return None
+
+    registry.register(AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, _noop)
+
+    output = tmp_path / "artifact.py"
+    original = "print('ok')\n"
+    output.write_text(original, encoding="utf-8")
+    _register_full(str(output), original)
+    output.write_text("print('user edit')\n", encoding="utf-8")
+    stale_state = _FILE_READ_REGISTRY[str(output)]
+
+    ctx = _tool_ctx(str(output))
+    rail = CodingArtifactPostProcessRail(coauthor_header_enabled=True)
+    await rail.before_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+
+    assert _FILE_READ_REGISTRY[str(output)] is stale_state
