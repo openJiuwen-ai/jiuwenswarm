@@ -1641,6 +1641,14 @@ def _web_graph_payload(
     def artifact_ref(value: Any) -> str:
         return str(value or "") if mixed else _capability_id(value)
 
+    skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
+    try:
+        skillpacks = scan_skillpacks(skills_dir)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to scan skillpacks for the web graph: %s", type(exc).__name__)
+        skillpacks = []
+    skillpack_ids = {definition.name for definition in skillpacks}
+
     skills = []
     web_skill_refs: dict[str, str] = {}
     web_node_refs: dict[str, str] = {}
@@ -1650,7 +1658,7 @@ def _web_graph_payload(
         for value in disabled_skill_names
         if _normalize_capability_ref(value)
     }
-    disabled_ids: set[str] = set()
+    excluded_ids: set[str] = set()
     for raw_capability in artifact.get("capabilities") or []:
         if not isinstance(raw_capability, dict):
             continue
@@ -1665,11 +1673,12 @@ def _web_graph_payload(
         capability["type"] = capability_type
         layer = "expert" if capability_type == "expert" else "skill"
         artifact_id = f"{layer}:{capability_id}" if mixed else capability_id
-        if capability_type != "expert" and (
+        is_disabled = (
             _normalize_capability_ref(capability_id) in disabled_refs
             or _normalize_capability_ref(capability.get("name")) in disabled_refs
-        ):
-            disabled_ids.add(artifact_id)
+        )
+        if capability_type != "expert" and (capability_id in skillpack_ids or is_disabled):
+            excluded_ids.add(artifact_id)
             continue
         web_type = capability_type if capability_type in {"skill", "expert"} else "capability"
         web_ref = f"{web_type}:{capability_id}"
@@ -1684,7 +1693,7 @@ def _web_graph_payload(
         if not isinstance(node, dict):
             continue
         capability_id = artifact_ref(node.get("id"))
-        if capability_id in disabled_ids:
+        if capability_id in excluded_ids:
             continue
         web_node = dict(node)
         if capability_id in web_node_refs:
@@ -1698,9 +1707,7 @@ def _web_graph_payload(
             continue
         source_id = artifact_ref(edge.get("source"))
         target_id = artifact_ref(edge.get("target"))
-        if source_id in disabled_ids:
-            continue
-        if target_id in disabled_ids:
+        if source_id in excluded_ids or target_id in excluded_ids:
             continue
         web_edge = dict(edge)
         web_edge["source"] = web_node_refs.get(
@@ -1715,69 +1722,61 @@ def _web_graph_payload(
 
     graph = {"nodes": nodes, "edges": edges}
 
-    # Scan installed SkillPacks from the workspace skills directory; the graph,
-    # the skills page, and the execution-disabled check all read one source.
-    pack_nodes = []
-    pack_edges = []
-    pack_member_nodes = []  # Track member skill nodes that need to be added
-    try:
-        skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
-        for definition in scan_skillpacks(skills_dir):
-            pack_id = definition.name
-            member_ids = list(definition.members)
-            pack_node_id = f"pack:{pack_id}"
-            description = definition.description or pack_id
-            # 节点 label 用包名（display_name 优先，frontmatter name 兜底），
-            # 描述保留在 properties 里由详情面板展示
-            label_source = definition.display_name or pack_id
-            label = label_source[:50] + "..." if len(label_source) > 50 else label_source
-            pack_dir = skills_dir / pack_id
-            pack_nodes.append({
-                "id": pack_node_id,
-                "type": "skill_pack",
-                "label": label,
-                "properties": {
-                    "pack_id": pack_id,
-                    "member_ids": member_ids,
-                    "description": description,
-                    "task_description": description,
-                    "execution_narrative": read_skillpack_section(
-                        pack_dir, "Execution Process"
-                    ),
-                },
-            })
-            # Create contains edges from pack to each member
-            for member_id in member_ids:
-                member_ref = web_skill_refs.get(member_id)
-                if not member_ref:
-                    # Member skill not in main graph, create a node for it
-                    member_ref = f"skill:{member_id}"
-                    pack_member_nodes.append({
-                        "id": member_ref,
-                        "type": "skill",
-                        "label": member_id,
-                        "properties": {"id": member_id, "name": member_id},
-                    })
-                pack_edges.append({
-                    "source": pack_node_id,
-                    "target": member_ref,
-                    "type": "contains",
-                    "confidence": 1.0,
+    skillpack_nodes = []
+    skillpack_edges = []
+    skillpack_member_nodes = []
+    for definition in skillpacks:
+        skillpack_id = definition.name
+        member_ids = list(definition.members)
+        skillpack_node_id = f"pack:{skillpack_id}"
+        description = definition.description or skillpack_id
+        label_source = definition.display_name or skillpack_id
+        label = label_source[:50] + "..." if len(label_source) > 50 else label_source
+        try:
+            execution_narrative = read_skillpack_section(skills_dir / skillpack_id, "Execution Process")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to read execution narrative for skillpack %s: %s", skillpack_id, type(exc).__name__)
+            execution_narrative = ""
+        skillpack_nodes.append({
+            "id": skillpack_node_id,
+            "type": "skill_pack",
+            "label": label,
+            "properties": {
+                "pack_id": skillpack_id,
+                "member_ids": member_ids,
+                "description": description,
+                "task_description": description,
+                "execution_narrative": execution_narrative,
+            },
+        })
+        for member_id in member_ids:
+            if member_id in skillpack_ids:
+                continue
+            member_ref = web_skill_refs.get(member_id)
+            if not member_ref:
+                member_ref = f"skill:{member_id}"
+                skillpack_member_nodes.append({
+                    "id": member_ref,
+                    "type": "skill",
+                    "label": member_id,
+                    "properties": {"id": member_id, "name": member_id},
                 })
-    except Exception:  # noqa: BLE001
-        # If pack scanning fails, continue without packs
-        pass
+            skillpack_edges.append({
+                "source": skillpack_node_id,
+                "target": member_ref,
+                "type": "contains",
+                "confidence": 1.0,
+            })
 
-    result_graph = graph
-
-    # Add pack member nodes that are not in the main graph
-    existing_node_ids = {node.get("id") for node in result_graph.get("nodes", [])}
-    for member_node in pack_member_nodes:
+    # Add member skills that are missing from the ordinary graph.
+    existing_node_ids = {node.get("id") for node in nodes}
+    for member_node in skillpack_member_nodes:
         if member_node["id"] not in existing_node_ids:
-            result_graph["nodes"].append(member_node)
+            nodes.append(member_node)
+            existing_node_ids.add(member_node["id"])
 
-    result_graph["pack_nodes"] = pack_nodes
-    result_graph["pack_edges"] = pack_edges
+    graph["pack_nodes"] = skillpack_nodes
+    graph["pack_edges"] = skillpack_edges
 
     return {
         "success": True,
@@ -1785,7 +1784,7 @@ def _web_graph_payload(
         "graph_manifest": dict(artifact.get("config") or {}),
         "orchestration_min_edge_confidence": min_edge_confidence,
         "skills": skills,
-        "graph": result_graph,
+        "graph": graph,
         "diagnostics": {"diagnostics": list(artifact.get("diagnostics") or [])},
     }
 
