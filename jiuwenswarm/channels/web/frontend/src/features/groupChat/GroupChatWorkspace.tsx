@@ -441,11 +441,16 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
 
   function mention(memberName: string) {
     const member = group?.members.find((item) => item.member_name === memberName);
-    if (!member) return;
-    setInput((value) => `${value.replace(/@$/, '')}@${member.display_name || member.member_name} `);
+    const composer = textarea.current;
+    if (!member || !composer) return;
+    const { value, selectionStart, selectionEnd } = composer;
+    const start = selectionStart === selectionEnd && value[selectionStart - 1] === '@'
+      ? selectionStart - 1 : selectionStart;
+    composer.setRangeText(`@${member.display_name || member.member_name} `, start, selectionEnd, 'end');
+    setInput(composer.value);
     setMentions((value) => [...new Set([...value, member.member_name])]);
     setMentionMenu(false);
-    textarea.current?.focus();
+    composer.focus();
   }
 
   function quoteFile(reference: string) {
@@ -690,9 +695,10 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
               aria-controls={mentionMenu ? 'group-chat-mention-list' : undefined}
               aria-activedescendant={mentionMenu ? `group-chat-mention-${mentionIndex}` : undefined}
               onChange={(event) => {
-                setInput(event.target.value);
+                const { value, selectionStart, selectionEnd } = event.currentTarget;
+                setInput(value);
                 setMentionIndex(0);
-                setMentionMenu(event.target.value.endsWith('@'));
+                setMentionMenu(selectionStart === selectionEnd && value[selectionStart - 1] === '@');
               }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
