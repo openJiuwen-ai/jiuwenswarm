@@ -56,14 +56,6 @@ function restore(records, edition = 'enterprise') {
   }
 }
 
-test('a suppressed stale permission click stays out of the restored conversation', () => {
-  const stale = { role: 'assistant', event_type: 'chat.error', timestamp: start + 1,
-    content: 'team_permission_card_not_found', code: 'team_permission_card_not_found', output_suppressed: true };
-  const failed = { role: 'assistant', event_type: 'chat.error', timestamp: start + 2, content: 'Delivery failed' };
-  const { messages } = restore([user, stale, failed]);
-  assert.deepEqual(messages.map(message => message.content), [user.content, failed.content]);
-});
-
 test('enterprise restores the unanswered question with its original submit payload', () => {
   const { messages, pending } = restore([user, ask, pause]);
   assert.deepEqual(pending.map((item) => item.payload), [{

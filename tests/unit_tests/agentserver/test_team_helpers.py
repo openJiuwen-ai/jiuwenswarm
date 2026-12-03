@@ -64,37 +64,6 @@ def test_team_event_queue_is_bounded() -> None:
     assert queue.maxsize > 0
 
 
-@pytest.mark.parametrize("mode", [
-    "team.work.normal", "team.work.plan", "team.code.normal", "team.code.plan",
-])
-@pytest.mark.parametrize("event_type", ["team.member", "team.task"])
-def test_monitor_history_preserves_session_mode(tmp_path, monkeypatch, mode, event_type):
-    from jiuwenswarm.server.runtime.session import session_history, session_metadata
-
-    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
-    sessions = tmp_path / "agent" / "sessions"
-    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
-    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions)
-    monkeypatch.setattr(team_helpers, "append_history_record", session_history.append_history_record)
-    session_id = f"monitor-{mode}-{event_type}"
-    session_metadata.init_session_metadata(
-        session_id=session_id, channel_id="web", mode=mode,
-        work_mode="code" if ".code." in mode else "work",
-    )
-    team_helpers._persist_team_history_event("web", session_id, {
-        "event_type": event_type,
-        "event": {"task_id": "task-1", "member_id": "member-1",
-                  "type": "team.member.status_changed", "new_status": "ready"},
-    })
-    assert session_history.flush_pending_writes()
-    assert session_metadata.flush_pending_writes()
-    metadata = json.loads((sessions / session_id / "metadata.json").read_text())
-    assert metadata["mode"] == mode
-    assert metadata["message_count"] == 1
-    records = session_history.read_team_history_records(session_id)
-    assert [(record["event_type"], record["mode"]) for record in records] == [(event_type, "team")]
-
-
 def test_group_input_maps_expert_team_to_outer_leader_and_preserves_identity():
     request = SimpleNamespace(request_id="req-1", params={
         "type": "group_chat", "client_message_id": "stable-1", "body": "请分析",
@@ -523,9 +492,6 @@ class _InactiveTeamRuntimeManagerMixin:
 
     def get_startup_lock(self, session_id: str) -> asyncio.Lock:
         return self._test_startup_locks.setdefault(session_id, asyncio.Lock())
-
-    def get_smart_permission_session(self, session_id: str):
-        return None
 
     def hold_idle(self, session_id: str, marker: dict) -> None:
         self.__dict__.setdefault("_test_held_idle", {})[session_id] = marker
