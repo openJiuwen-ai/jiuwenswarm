@@ -1547,12 +1547,25 @@ def _tool_stats_write_state(state_path: Path, state: dict[str, Any]) -> None:
     os.replace(tmp, state_path)
 
 
+_TOOL_STATS_FAILURE_PREFIXES = (
+    "[PERMISSION_DENIED]",
+    "[INVALID_ARGUMENT]",
+    "[ERROR]",
+)
+
+
 def _tool_stats_is_failed(result: Any, status: Any) -> bool:
     if status == "error":
         return True
     text = result if isinstance(result, str) else (
         json.dumps(result, ensure_ascii=False) if result is not None else "")
-    return text[:30].find("success=False") >= 0
+    head = text[:30]
+    if head.find("success=False") >= 0:
+        return True
+    # Rails that reject before execution return a plain prefixed string
+    # (e.g. Flash permission rail); it is a failure even though no
+    # ``success=False`` marker is present.
+    return text.lstrip().startswith(_TOOL_STATS_FAILURE_PREFIXES)
 
 
 def _tool_stats_finalize(stats: dict[str, Any], by_tool: dict[str, Any]) -> None:

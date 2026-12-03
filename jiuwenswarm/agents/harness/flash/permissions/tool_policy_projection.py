@@ -48,6 +48,16 @@ def project_operations(name: str, args: dict, config: dict) -> list[Operation]:
         from ..tools.web_flash import normalize_web_action
 
         action, inner = normalize_web_action(args)
+        if action == "images":
+            # ``images`` runs the same image channel as the harness
+            # ``web_image_search`` tool (search + download), so it is a
+            # projected operation like search/fetch, not an invalid action. It
+            # also goes through the web search backends, so a ``web_search``
+            # deny must block it as well (strongest decision wins).
+            return [
+                Operation("web_image_search", dict(inner)),
+                Operation("web_search", {"query": inner.get("query")}),
+            ]
         if (
             action not in {"search", "fetch"}
             or not isinstance(inner, dict)
