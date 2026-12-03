@@ -1919,6 +1919,22 @@ def test_leader_cli_agent_reaches_the_team_spec(raw: str | None, expected: str |
     assert spec.leader.display_name == "CLI Leader"
 
 
+def test_scheduled_cli_leader_accepts_fork() -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team.update({
+        "dispatch_mode": "scheduled",
+        "enable_fork": True,
+        "external_cli_agents": [{"cli_agent": "claude"}],
+        "leader": {"cli_agent": "claude"},
+    })
+    spec = TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+    assert spec.leader.cli_agent == "claude"
+    assert spec.enable_fork is True
+
+
 def test_undeclared_leader_cli_agent_is_rejected_by_core() -> None:
     from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
 
