@@ -98,13 +98,23 @@ def _load_audio_as_base64(file_path: str) -> tuple[str, str]:
     return b64_str, fmt
 
 
-def _download_audio_to_tempfile(url: str) -> str:
+def _download_audio_to_tempfile(url: str, on_created=None) -> str:
+    """Download *url* to a temp file and return its path.
+
+    ``on_created`` is called with the path as soon as the file exists, before
+    any bytes are written. The caller needs this: the download runs in a worker
+    thread, and cancelling the awaiting coroutine does not stop that thread, so
+    the returned path may never reach the caller. Registering the path up front
+    lets the caller clean it up even when the await is cancelled.
+    """
     hdrs = {"User-Agent": DEFAULT_USER_AGENT}
     resp = requests.get(url, headers=hdrs, timeout=HTTP_TIMEOUT, stream=True, verify=get_requests_verify())
     resp.raise_for_status()
     ct = resp.headers.get("content-type", "")
     ext = _resolve_audio_extension(url, ct)
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
+    if on_created is not None:
+        on_created(tmp.name)
     total = 0
     try:
         for chunk in resp.iter_content(chunk_size=64 * 1024):
@@ -122,6 +132,18 @@ def _download_audio_to_tempfile(url: str) -> str:
         raise
     tmp.close()
     return tmp.name
+
+
+def _discard_tempfiles(*paths) -> None:
+    """Best-effort removal of paths that may not have been created yet."""
+    for path in paths:
+        if not path:
+            continue
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            logger.warning("failed to remove temp audio file %s", path, exc_info=True)
 
 
 def _create_openai_client_for_audio():
@@ -171,24 +193,34 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
         prompt_text = f"Answer the following question based on the given audio information:\n\n{question}"
         cleanup_needed = False
         target_path = audio_path_or_url
+        # Registered by the worker thread as soon as the temp file exists, so a
+        # cancelled await still has a path to clean up (see _download_audio_to_tempfile).
+        downloaded = []
 
         if os.path.exists(audio_path_or_url):
             pass
         elif "home/user" in audio_path_or_url:
             return _build_sandbox_unavailable_msg("audio_question_answering")
         else:
-            target_path = await asyncio.to_thread(
-                _download_audio_to_tempfile,
-                audio_path_or_url,
-            )
+            try:
+                target_path = await asyncio.to_thread(
+                    _download_audio_to_tempfile,
+                    audio_path_or_url,
+                    downloaded.append,
+                )
+            finally:
+                # Reached on success and on CancelledError alike; ``target_path``
+                # is still the original URL when the await was cancelled.
+                if downloaded and target_path not in downloaded:
+                    _discard_tempfiles(*downloaded)
             cleanup_needed = True
 
         try:
             b64_data, fmt = _load_audio_as_base64(target_path)
             duration = _compute_audio_length_seconds(target_path)
         finally:
-            if cleanup_needed and os.path.exists(target_path):
-                os.remove(target_path)
+            if cleanup_needed:
+                _discard_tempfiles(target_path)
 
         if not b64_data or not fmt:
             return (
@@ -234,6 +266,7 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
 async def audio_metadata(audio_path_or_url: str) -> str:
     cleanup = False
     local_path = audio_path_or_url
+    downloaded = []
 
     try:
         if os.path.exists(audio_path_or_url):
@@ -246,10 +279,15 @@ async def audio_metadata(audio_path_or_url: str) -> str:
                 "the local path instead."
             )
         else:
-            local_path = await asyncio.to_thread(
-                _download_audio_to_tempfile,
-                audio_path_or_url,
-            )
+            try:
+                local_path = await asyncio.to_thread(
+                    _download_audio_to_tempfile,
+                    audio_path_or_url,
+                    downloaded.append,
+                )
+            finally:
+                if downloaded and local_path not in downloaded:
+                    _discard_tempfiles(*downloaded)
             cleanup = True
 
         duration = _compute_audio_length_seconds(local_path)
@@ -334,5 +372,5 @@ async def audio_metadata(audio_path_or_url: str) -> str:
         return f"[ERROR]: Audio metadata identification failed: {err}\n"
 
     finally:
-        if cleanup and os.path.exists(local_path):
-            os.remove(local_path)
+        if cleanup:
+            _discard_tempfiles(local_path)
