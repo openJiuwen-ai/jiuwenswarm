@@ -743,7 +743,13 @@ def _dispatch() -> int | None:
             if script_abs.exists():
                 sys.argv.remove(script_path)
                 sys.argv[0] = str(script_abs)
-                runpy.run_path(str(script_abs), run_name="__main__")
+                # Match direct Python script execution for imports beside the script.
+                original_sys_path = sys.path
+                sys.path = [str(script_abs.parent), *original_sys_path]
+                try:
+                    runpy.run_path(str(script_abs), run_name="__main__")
+                finally:
+                    sys.path = original_sys_path
                 return 0
 
         if sys.argv[1] == "-m" and len(sys.argv) >= 3:
