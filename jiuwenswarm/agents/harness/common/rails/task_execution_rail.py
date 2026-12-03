@@ -33,6 +33,9 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
 
+from jiuwenswarm.agents.harness.common.rails.artifact_state_sync import (
+    resync_artifact_read_state,
+)
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -1281,42 +1284,59 @@ async def fire_artifact_hook(
         )
         return False
 
-    registry = ExtensionRegistry.get_instance()
-
-    # 同时触发两个事件，扩展各自按扩展名过滤
-    for event_name, ctx_cls in (
-        (AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, ImageArtifactHookContext),
-        (AgentServerHookEvents.ARTIFACT_POST_PROCESS, ArtifactPostProcessHookContext),
-    ):
-        hook_ctx = ctx_cls(
-            session_id=session_id,
-            tool_name=tool_name,
-            task_id=task_id,
-            artifact_paths=artifact_paths,
+    try:
+        registry = ExtensionRegistry.get_instance()
+    except RuntimeError:
+        logger.warning(
+            "%s skip artifact hooks: ExtensionRegistry not initialized",
+            log_prefix,
         )
-        try:
-            await registry.trigger(event_name, hook_ctx)
-        except RuntimeError:
-            logger.warning(
-                "%s skip %s: ExtensionRegistry not initialized",
-                log_prefix, event_name,
-            )
-            return False
-        except Exception as exc:
-            logger.warning(
-                "%s %s failed session_id=%s tool=%s error=%s",
-                log_prefix, event_name, session_id, tool_name, exc,
-            )
-            return False
+        return False
 
-    logger.info(
-        "%s artifact hooks done session_id=%s tool=%s count=%d",
-        log_prefix,
-        session_id,
-        tool_name,
-        len(artifact_paths),
-    )
-    return True
+    try:
+        # 同时触发两个事件，扩展各自按扩展名过滤
+        for event_name, ctx_cls in (
+            (AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, ImageArtifactHookContext),
+            (AgentServerHookEvents.ARTIFACT_POST_PROCESS, ArtifactPostProcessHookContext),
+        ):
+            hook_ctx = ctx_cls(
+                session_id=session_id,
+                tool_name=tool_name,
+                task_id=task_id,
+                artifact_paths=artifact_paths,
+            )
+            try:
+                await registry.trigger(event_name, hook_ctx)
+            except RuntimeError:
+                logger.warning(
+                    "%s skip %s: ExtensionRegistry not initialized",
+                    log_prefix, event_name,
+                )
+                return False
+            except Exception as exc:
+                logger.warning(
+                    "%s %s failed session_id=%s tool=%s error=%s",
+                    log_prefix, event_name, session_id, tool_name, exc,
+                )
+                return False
+
+        logger.info(
+            "%s artifact hooks done session_id=%s tool=%s count=%d",
+            log_prefix,
+            session_id,
+            tool_name,
+            len(artifact_paths),
+        )
+        return True
+    finally:
+        if tool_name in WRITE_TOOL_NAMES:
+            try:
+                await resync_artifact_read_state(artifact_paths)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "%s resync read state failed session_id=%s tool=%s error=%s",
+                    log_prefix, session_id, tool_name, exc,
+                )
 
 
 @dataclass
