@@ -1028,7 +1028,7 @@ def _run_command_background(
         "支持 Windows cmd/PowerShell 与 macOS/Linux bash/sh。"
         "可选 shell_type=auto|cmd|powershell|bash|sh。"
         "设置 background=True 可非阻塞运行（如启动服务）；成功立即返回，失败返回错误。"
-        "设置 max_output_chars=0 可禁用输出截断。"
+        "输出默认截断到 20000 字符；设置 max_output_chars=0 可显式禁用截断。"
         "长时间命令可增大 timeout_seconds。"
         "返回 JSON：exit_code/stdout/stderr（阻塞）或 pid/status（后台）。"
     ),
@@ -1037,7 +1037,7 @@ async def mcp_exec_command(
     command: str,
     timeout_seconds: int = 300,
     workdir: str = ".",
-    max_output_chars: int = 0,
+    max_output_chars: int = 20_000,
     shell_type: str = "auto",
     background: bool = False,
     env: dict[str, str] | None = None,

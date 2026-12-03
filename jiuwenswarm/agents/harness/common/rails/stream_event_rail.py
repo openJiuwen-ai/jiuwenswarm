@@ -80,6 +80,7 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     business_failure_signal,
+    clip_tool_text,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -236,6 +237,35 @@ def _structured_tool_result_payload(result: Any) -> Any | None:
     if isinstance(result, (dict, list)):
         return result
     return None
+
+
+# raw_output 是前端结构化渲染用的原对象；它不受 result 的 60000 字符截断
+# 约束，必须单独设上限，否则超大结构化结果仍能把事件帧撑爆。
+_MAX_RAW_OUTPUT_CHARS = 200_000
+
+
+def _bound_raw_output(raw_output: Any) -> Any:
+    """Bound ``raw_output`` so it cannot dominate the event frame.
+
+    Strings keep head/tail; oversized structured payloads are replaced by a
+    small summary because truncating arbitrary JSON mid-structure is not
+    renderable.
+    """
+    if raw_output is None:
+        return None
+    if isinstance(raw_output, str):
+        return clip_tool_text(raw_output, _MAX_RAW_OUTPUT_CHARS)
+    try:
+        serialized = json.dumps(raw_output, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        serialized = str(raw_output)
+    if len(serialized) <= _MAX_RAW_OUTPUT_CHARS:
+        return raw_output
+    return {
+        "_truncated": True,
+        "_original_chars": len(serialized),
+        "_preview": clip_tool_text(serialized, 2_000),
+    }
 
 
 def _parse_tool_call_arguments(tool_call: Any) -> dict[str, Any]:
@@ -2074,7 +2104,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             # raw_output 用归一前原对象：归一产物把 data 业务键平铺到顶层，
             # 整份塞进帧会让大载荷出现两份且绕过 result 的 60000 字符截断。
             raw_source = raw_result if raw_result is not None else result
-            raw_output = _structured_tool_result_payload(raw_source)
+            raw_output = _bound_raw_output(_structured_tool_result_payload(raw_source))
             tool_result_payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
@@ -2095,10 +2125,15 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     tool_result_payload["is_error"] = True
             if isinstance(result, dict):
                 # T1 统一 schema：成败明细键提升到帧顶层（前端白名单已含
-                # error_code/error_message/display），原始形状保留在 raw_output
+                # error_code/error_message/display），原始形状保留在 raw_output。
+                # result 已按 60000 字符截断，提升字段必须走同一上限，否则
+                # error_message/display 的全文会绕过 result 的截断把帧撑爆。
                 for key in ("error_code", "error_message", "display"):
                     if key in result and key not in tool_result_payload:
-                        tool_result_payload[key] = result[key]
+                        value = result[key]
+                        if key in ("error_message", "display") and isinstance(value, str):
+                            value = clip_tool_text(value)
+                        tool_result_payload[key] = value
             source_skill = _resolve_source_skill(session)
             if source_skill:
                 tool_result_payload["source_skill"] = source_skill

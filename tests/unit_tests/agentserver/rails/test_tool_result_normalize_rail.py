@@ -14,6 +14,8 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    MAX_TOOL_DATA_TEXT_CHARS,
+    MAX_TOOL_TEXT_CHARS,
     STATUS_ERROR,
     STATUS_SUCCESS,
     normalize_tool_result,
@@ -1221,3 +1223,69 @@ def test_tool_result_dict_text_json_fallback_dedupes_flattened_keys() -> None:
     assert text is not None
     assert text.count("B" * 100) == 1
     assert '"summary": "ok"' in text
+
+
+# ── 超大工具文本上限（E-1129-2146-84c7） ─────────────────────
+
+def test_huge_error_message_is_clipped() -> None:
+    huge = "E" * 8_000_000
+    normalized = normalize_tool_result({"success": False, "error": huge})
+
+    assert len(normalized["error_message"]) <= MAX_TOOL_TEXT_CHARS
+    assert "truncated" in normalized["error_message"]
+    assert normalized["error_message"].startswith("E")
+    assert normalized["error_message"].endswith("E")
+    assert normalized["error"] == normalized["error_message"]
+
+
+def test_huge_data_content_is_clipped_without_mutating_original() -> None:
+    huge = "C" * 8_000_000
+    payload = {"success": True, "data": {"content": huge}}
+
+    normalized = normalize_tool_result(payload)
+
+    assert len(normalized["data"]["content"]) <= MAX_TOOL_DATA_TEXT_CHARS
+    assert "truncated" in normalized["data"]["content"]
+    # 原始工具结果对象留给 raw_output，不能被就地改写
+    assert payload["data"]["content"] is huge
+    assert len(payload["data"]["content"]) == 8_000_000
+
+
+def test_data_content_within_read_file_limit_is_not_clipped() -> None:
+    """read_file 上限 256KB，不能在归一阶段被 60000 字符裁掉。"""
+    content = "R" * (256 * 1024)
+    normalized = normalize_tool_result({"success": True, "data": {"content": content}})
+
+    assert normalized["data"]["content"] == content
+
+
+def test_huge_top_level_content_is_clipped() -> None:
+    huge = "C" * 8_000_000
+    normalized = normalize_tool_result(
+        {"success": True, "content": huge, "data": {"content": huge}}
+    )
+
+    assert len(normalized["content"]) <= MAX_TOOL_TEXT_CHARS
+    assert len(normalized["data"]["content"]) <= MAX_TOOL_DATA_TEXT_CHARS
+
+
+def test_llm_render_is_clipped_for_json_view() -> None:
+    huge = "X" * 8_000_000
+    normalized = normalize_tool_result({"success": True, "data": {"blob": huge}})
+
+    rendered = render_tool_result_for_llm(normalized)
+
+    assert len(rendered) <= MAX_TOOL_TEXT_CHARS
+    assert "truncated" in rendered
+
+
+def test_huge_nested_stdout_stderr_is_clipped_without_mutating_original() -> None:
+    huge = "S" * 8_000_000
+    payload = {"success": True, "data": {"stdout": huge, "stderr": huge}}
+
+    normalized = normalize_tool_result(payload)
+
+    assert len(normalized["data"]["stdout"]) <= MAX_TOOL_DATA_TEXT_CHARS
+    assert len(normalized["data"]["stderr"]) <= MAX_TOOL_DATA_TEXT_CHARS
+    assert payload["data"]["stdout"] is huge
+    assert payload["data"]["stderr"] is huge

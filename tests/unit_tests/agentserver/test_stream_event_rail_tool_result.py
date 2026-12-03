@@ -21,6 +21,9 @@ from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     _structured_tool_result_payload,
     extract_tool_interrupt,
 )
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    MAX_TOOL_TEXT_CHARS,
+)
 from jiuwenswarm.agents.harness.common.tools.deepresearch.execution import (
     EXECUTION_SCHEMA,
 )
@@ -226,3 +229,34 @@ async def test_emit_tool_result_deepresearch_completed_emits_content_result_and_
     assert isinstance(payload["raw_output"], dict)
     assert payload["raw_output"]["kind"] == "completed"
     assert payload["raw_output"]["workflow_llm_token_usage"] == sdk_usage
+
+
+@pytest.mark.asyncio
+async def test_emit_tool_result_bounds_promoted_fields_and_raw_output() -> None:
+    """提升到帧顶层的 error_message/display 与 raw_output 必须有界。
+
+    回归 E-1129-2146-84c7：result 已截到 60000，但 error_message 仍是
+    8.36M 字符，提升后组装出 16.7MB 单帧，被 6MB 发送预算拒绝。
+    """
+    session = _FakeSession()
+    huge = "E" * 8_000_000
+    result = {
+        "status": "error",
+        "success": False,
+        "error_message": huge,
+        "display": huge,
+        "data": {"content": huge},
+    }
+    tool_call = SimpleNamespace(id="call_1", name="bash", arguments={})
+
+    await JiuSwarmStreamEventRail()._emit_tool_result(session, tool_call, result)
+
+    assert len(session.outputs) == 1
+    payload = session.outputs[0].payload["tool_result"]
+    assert len(payload["result"]) <= 60_000
+    assert len(payload["error_message"]) <= MAX_TOOL_TEXT_CHARS
+    assert len(payload["display"]) <= MAX_TOOL_TEXT_CHARS
+    assert payload["raw_output"]["_truncated"] is True
+    assert payload["raw_output"]["_original_chars"] > 8_000_000
+    frame_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    assert frame_bytes < 6 * 2**20
