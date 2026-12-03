@@ -48,6 +48,7 @@ globalThis.WebSocket = FakeWebSocket;
 
 const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
+const { isRestoredOutputReplay } = await import('../node_modules/.cache/web-client-runtime-ack/sessionOutput.mjs');
 const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing, ProcessingRoundGuard } = await import(
   '../node_modules/.cache/web-client-runtime-ack/interruptSettleGuard.mjs'
 );
@@ -70,10 +71,11 @@ test('HTTP Team sessions do not submit a persistent WebSocket attachment', async
 
 await webClient.connect();
 
-function roundLifecycleFixture(client, sessionId) {
+function roundLifecycleFixture(client, sessionId, full = false) {
   const noop = () => {};
   const errors = [];
   const listProcessing = {};
+  const effects = { compression: 0, queue: 0 };
   const sessionApi = new Proxy(
     { getRuntime: () => ({ mode: 'team' }) },
     {
@@ -108,6 +110,7 @@ function roundLifecycleFixture(client, sessionId) {
     extractAutomation: () => null,
     isRecord: (value) => value !== null && typeof value === 'object',
     isReplayedFrame: (payload) => payload.runtime_event?.replayed === true,
+    isRestoredOutputReplay,
     teamCancelLiveSuppressRef: { current: new Set() },
     localSendPendingRef: { current: new Map() },
     processingRequestIdsRef: { current: new Map([[sessionId, 'original-request']]) },
@@ -144,15 +147,22 @@ function roundLifecycleFixture(client, sessionId) {
     request: client.request.bind(client),
     setProcessing: (...args) => useChatStore.getState().setProcessing(...args),
     setThinking: (...args) => useChatStore.getState().setThinking(...args),
+    eventTimestampMs: () => Date.now(),
+    settleTodosIfTurnEnded: noop,
+    finishContextCompressionTurn: () => { effects.compression += 1; },
+    pendingPlanExecuteRef: { current: new Set() },
+    sendMessageRef: { current: noop },
+    drainTaskQueueIfIdle: () => { effects.queue += 1; },
     console: { warn: (...args) => errors.push(args.map(String).join(' ')) },
   };
   bindings.resolveEventSessionId = loadCallback('hooks/useWebSocket.ts', 'resolveEventSessionId', bindings);
-  const handler = loadProcessingStatusHandler(bindings);
+  const handler = loadProcessingStatusHandler(bindings, full);
   return {
     bindings,
     handler,
     errors,
     listProcessing,
+    effects,
     refresh: loadCallback('App.tsx', 'fetchSessionMetadata', bindings),
     restoreOutput: loadCallback('hooks/useWebSocket.ts', 'restoreForegroundProcessing', bindings),
   };
@@ -1179,3 +1189,120 @@ for (const identity of ['observer', 'shared-request', 'canonical-request', 'lega
     }
   });
 }
+
+for (const loading of [false, true]) {
+  test(`unmarked restored terminal cannot settle the current Team round: loading=${loading}`, async () => {
+    const previousSocket = FakeWebSocket.instance;
+    const client = new webClient.constructor();
+    const sessionId = `unmarked-restored-terminal-${loading}`;
+    const store = useChatStore.getState();
+    store.ensureRuntime(sessionId);
+    store.addMessage(sessionId, {
+      id: 'restored-answer', role: 'assistant', content: 'Previous round', timestamp: new Date().toISOString(),
+      outputOrder: { requestId: 'previous-request', sequence: 10 },
+      outputPhaseId: 'previous-phase', outputReplayUntil: Date.now(),
+    });
+    const fixture = roundLifecycleFixture(client, sessionId);
+    const off = client.on('chat.processing_status', fixture.handler);
+    try {
+      await client.connect();
+      const socket = FakeWebSocket.instance;
+      store.setLoadingHistory(sessionId, loading);
+      socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+        session_id: sessionId, event_type: 'chat.processing_status', request_id: 'new-request', is_processing: true,
+      } });
+      socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+        session_id: sessionId, event_type: 'chat.processing_status', request_id: 'previous-request',
+        is_processing: false, is_complete: true, output_phase_id: 'previous-phase',
+        output_order: { request_id: 'previous-request', sequence: 9 },
+      } });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true);
+      assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, null);
+      store.setLoadingHistory(sessionId, false);
+      socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+        session_id: sessionId, event_type: 'chat.processing_status', request_id: 'new-request',
+        is_processing: false, is_complete: true,
+        output_phase_id: 'new-phase', output_order: { request_id: 'new-request', sequence: 11 },
+      } });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false, 'current completion remains valid');
+    } finally {
+      off();
+      await client.disconnect();
+      store.removeRuntime(sessionId);
+      FakeWebSocket.instance = previousSocket;
+    }
+  });
+}
+
+test('distinct idle frames settle lifecycle but run completion effects once per round', async () => {
+  const previousSocket = FakeWebSocket.instance;
+  const client = new webClient.constructor();
+  const sessionId = 'idle-effects-once';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  store.setProcessing(sessionId, true);
+  store.addToTaskQueue(sessionId, 'Next task');
+  const fixture = roundLifecycleFixture(client, sessionId, true);
+  const off = client.on('chat.processing_status', fixture.handler);
+  try {
+    await client.connect();
+    const socket = FakeWebSocket.instance;
+    const idle = (sequence) => socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+      session_id: sessionId, event_type: 'chat.processing_status', request_id: 'original-request',
+      is_processing: false, is_complete: true, runtime_event: { worker_instance: 'worker', sequence },
+    } });
+    idle(10);
+    idle(11);
+    assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+    assert.deepEqual(fixture.effects, { compression: 1, queue: 1 });
+    socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+      session_id: sessionId, event_type: 'chat.processing_status', request_id: 'next-request', is_processing: true,
+      runtime_event: { worker_instance: 'worker', sequence: 12 },
+    } });
+    idle(13);
+    assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'old idle does not end the next round');
+    socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+      session_id: sessionId, event_type: 'chat.processing_status', request_id: 'next-request',
+      is_processing: false, is_complete: true, runtime_event: { worker_instance: 'worker', sequence: 14 },
+    } });
+    assert.deepEqual(fixture.effects, { compression: 2, queue: 2 }, 'each real round runs its effects');
+  } finally {
+    off();
+    await client.disconnect();
+    store.removeRuntime(sessionId);
+    FakeWebSocket.instance = previousSocket;
+  }
+});
+
+test('history loading does not consume completion effects for the settled round', async () => {
+  const previousSocket = FakeWebSocket.instance;
+  const client = new webClient.constructor();
+  const sessionId = 'history-idle-effects';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  store.setProcessing(sessionId, true);
+  store.setLoadingHistory(sessionId, true);
+  store.addToTaskQueue(sessionId, 'Next task');
+  const fixture = roundLifecycleFixture(client, sessionId, true);
+  const off = client.on('chat.processing_status', fixture.handler);
+  try {
+    await client.connect();
+    const socket = FakeWebSocket.instance;
+    const idle = (sequence) => socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+      session_id: sessionId, event_type: 'chat.processing_status', request_id: 'original-request',
+      is_processing: false, is_complete: true, runtime_event: { worker_instance: 'worker', sequence },
+    } });
+    idle(10);
+    assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+    assert.deepEqual(fixture.effects, { compression: 0, queue: 0 });
+    store.setLoadingHistory(sessionId, false);
+    idle(11);
+    idle(12);
+    assert.deepEqual(fixture.effects, { compression: 1, queue: 1 });
+  } finally {
+    off();
+    await client.disconnect();
+    store.removeRuntime(sessionId);
+    FakeWebSocket.instance = previousSocket;
+  }
+});

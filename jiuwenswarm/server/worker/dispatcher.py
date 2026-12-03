@@ -276,7 +276,9 @@ class WorkerDispatcher:
                 # A lagging RUNNING ledger entry must not revive that same round.
                 # A real processing(true) frame clears this marker for a new round.
                 record.is_processing = False
-                record.interactions.clear()
+                record.retain_pending_user_questions()
+                if not record.active:
+                    self._bridge.events.finish(record.dispatch_id)
                 continue
             executions = self._record_executions(record, state.executions)
             if not executions:
@@ -696,6 +698,15 @@ class WorkerDispatcher:
                 snapshot["recovery_reason"] = "control_owner_unavailable"
                 return None
             current = resolve(session_id, control_id, execution_id)
+            if current is None and record is not None:
+                pending = record.interactions.get(control_id)
+                pending_execution = (pending.get("execution_id") or record.last_execution_id) if pending else ""
+                # A resolved old frame must not retire a newer question reusing
+                # its control id on another execution of this dispatch.
+                if pending_execution == execution_id:
+                    record.interactions.pop(control_id, None)
+                    if not record.active:
+                        self._bridge.events.finish(record.dispatch_id)
             return (current.generation, current.execution_id, control_id) if current else None
 
         # Use all retained scoped frames to select the latest current question,
