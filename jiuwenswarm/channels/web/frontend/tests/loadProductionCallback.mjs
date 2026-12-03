@@ -19,6 +19,8 @@ export function loadCallback(path, name, bindings) {
         initializer && ts.isCallExpression(initializer) && initializer.expression.getText(source) === 'useCallback'
       ) {
         callback = initializer.arguments[0].getText(source);
+      } else if (initializer && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+        callback = initializer.getText(source);
       }
     }
     ts.forEachChild(node, visit);

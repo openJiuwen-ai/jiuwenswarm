@@ -23,6 +23,7 @@ const dependencies = [
   'NEW_CONVERSATION_ID', 'isEnterprise', 'route', 'isConversationModelGroupBlocked',
   'isMultiModelCollaborationEnabled', 'disposeInFlightHistoryHandles', 'restoreUnsentInput',
   'parsePersistSessionCommand', 'creatingSessionRef', 'submitDesignComposer', 'navigate', 'toast', 't',
+  'normalizeComposerSkillOrder',
 ];
 const { createSend } = await compile(`
   export function createSend(dependencies) {
@@ -49,19 +50,24 @@ function sendFixture({ accepted = true, sessionId = 'session-1', design = false 
     refreshSessionWorkspace: async (session) => { refreshed.push(session.session_id); },
   };
   const creatingSessionRef = { current: false };
+  let chatRuntime;
   const fn = createSend({
     sessionIdRef: { current: sessionId },
-    sendMessage: async (...args) => { sent.push(args); return accepted; },
+    sendMessage: async (...args) => {
+      chatRuntime ??= { isProcessing: false, sendStopRevision: 1 };
+      sent.push(args); return accepted;
+    },
     useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }),
       currentSession: { session_id: sessionId }, sessions: [] }) },
     useWorkspaceStore: { getState: () => workspace },
-    useChatStore: { getState: () => ({ getRuntime: () => ({ isProcessing: false }),
+    useChatStore: { getState: () => ({ getRuntime: () => chatRuntime,
       setProcessing: (...args) => processing.push(args) }) },
     NEW_CONVERSATION_ID: 'new', isEnterprise: () => false,
     route: { kind: sessionId === 'new' ? 'chat-new' : 'chat-session' },
     isConversationModelGroupBlocked: () => false, isMultiModelCollaborationEnabled: () => true,
     disposeInFlightHistoryHandles: () => {},
     restoreUnsentInput: (...args) => restored.push(args),
+    normalizeComposerSkillOrder: content => content,
     parsePersistSessionCommand: (content) => ({ content, persistSession: false }),
     creatingSessionRef,
     submitDesignComposer: async () => ({ projectId: 'project-1', sessionId: 'design-1' }),
@@ -80,7 +86,7 @@ test('existing conversation returns its accepted session identity and refreshes 
 test('rejected send returns no accepted session and restores the unsent input', async () => {
   const fixture = sendFixture({ accepted: false });
   assert.equal(await fixture.fn('keep this draft'), undefined);
-  assert.deepEqual(fixture.restored, [['session-1', 'keep this draft']]);
+  assert.deepEqual(fixture.restored, [['session-1', 'keep this draft', 1]]);
   assert.deepEqual(fixture.refreshed, []);
 });
 
@@ -226,3 +232,19 @@ test('rejected input restores the store and notifies the mounted composer', () =
   assert.equal(events[0].type, 'chat-input-sync');
   assert.deepEqual(events[0].detail, { sessionId: 'saved', value: 'keep my draft' });
 });
+
+for (const scenario of ['stopped', 'removed', 'current']) {
+  test(`draft restoration respects the send stop revision (${scenario})`, () => {
+    const writes = [];
+    const events = [];
+    const runtime = scenario === 'removed' ? undefined : { sendStopRevision: 1 };
+    const restoreInput = createRestore({ getState: () => ({
+      getRuntime: () => runtime,
+      setInputValue: (...args) => writes.push(args),
+    }) }, { dispatchEvent: event => events.push(event) }, CustomEvent);
+    restoreInput('saved', 'older draft', scenario === 'current' ? 1 : 0);
+    assert.deepEqual(writes, scenario === 'current' ? [['saved', 'older draft']] : [],
+      'a stopped or removed send cannot replace the current composer draft');
+    assert.equal(events.length, scenario === 'current' ? 1 : 0);
+  });
+}
