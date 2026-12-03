@@ -30,6 +30,13 @@ _WORK_MODES = frozenset({"work", "code"})
 #: The events that ask the user, or the user's client, for an answer the turn waits on.
 USER_INTERACTION_EVENTS = frozenset({"chat.ask_user_question", EventType.CHAT_CLIENT_TOOL_REQUEST.value})
 
+
+def expired_permission_card_payload() -> dict[str, Any]:
+    """Return a terminal refusal for an obsolete Web permission card."""
+    code = "permission_card_expired"
+    return {"event_type": "chat.error", "error": code, "code": code, "output_suppressed": True}
+
+
 # The id an answer names, per event that asks for one.
 _INTERACTION_ID_KEYS: dict[str, str] = {
     **dict.fromkeys(USER_INTERACTION_EVENTS, "request_id"),

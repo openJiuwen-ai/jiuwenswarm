@@ -138,7 +138,7 @@ from jiuwenswarm.runtime.host_services import (
 from jiuwenswarm.runtime.plan import PlanModeController
 from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
-from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS
+from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
 from jiuwenswarm.server.client_attachments import (
     CLIENT_ATTACH_REQ_METHODS,
     close_client_attachments,
@@ -4138,6 +4138,15 @@ class AgentWebSocketServer:
             async with send_lock:
                 await send_wire_payload(ws, wire)
         except Exception as e:
+            if self._is_expired_web_permission_answer(request, e):
+                await self._send_runtime_event(
+                    ws, RuntimeEvent(
+                        request_id=request.request_id, channel_id=request.channel_id,
+                        session_id=request.session_id, payload=expired_permission_card_payload(),
+                        is_complete=True, ok=False,
+                    ), send_lock, streaming=True, sequence=0,
+                )
+                return
             logger.exception(
                 "[AgentWebSocketServer] 处理请求失败: request_id=%s: %s",
                 request.request_id,
@@ -7166,6 +7175,27 @@ class AgentWebSocketServer:
         if react_agent is None:
             return None
         return (deep_agent, react_agent)
+
+    @staticmethod
+    def _is_expired_web_permission_answer(request: AgentRequest, error: Exception) -> bool:
+        if (
+            not isinstance(error, NoControlTargetError) or isinstance(error, AnswerInFlightError)
+            or request.channel_id != "web" or not request.is_stream or request.req_method is not ReqMethod.CHAT_SEND
+        ):
+            return False
+        params = request.params or {}
+        answers = params.get("answers")
+        if (
+            params.get("source") != "permission_interrupt"
+            or not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict)
+        ):
+            return False
+        card_id = answers[0].get("card_id")
+        return (
+            isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512
+            and card_id == params.get("request_id")
+            and resolve_request_runtime_mode(request).canonical_mode in {"agent.work.normal", "agent.code.normal"}
+        )
 
     @staticmethod
     def _send_error_response(ws: Any, request: AgentRequest,
