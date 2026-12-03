@@ -9,7 +9,7 @@ author: chickeyton
 author_email: ngton2014@gmail.com
 reviewers: []
 created: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-03
 domain: protocol
 modules:
   - jiuwenswarm/extensions/video_duplex
@@ -59,6 +59,40 @@ sequenceDiagram
 - 新增 `VllmOmniDuplexProtocol extends OmniModelProtocol`，由现有工厂按 `vllm_omni_ws` 装配。它描述浏览器与受管端点的握手、媒体、文本、播放回执及关闭报文。共享会话继续负责真实音频设备、VAD、消息展示、生命周期。协议扩展点使用缺省行为兼容千问和豆包，Node 测试的适配器发现与 Vite 一起更新。
 - 模型工具的唯一执行入口在受管端点。该端点自己发出上游会话配置，只接受浏览器媒体、用户输入及播放控制。共享前端的 `onFunctionCall → video.qwen.tool` 和工具结果提示队列只服务于客户端执行的适配器。这样避免同一投影在浏览器和服务端分别创建任务，也能在浏览器异常断开时清理执行。
 - `video.realtime.config` 从已认证请求解析 owner、会话和恢复上下文，返回同源 `/ws/video/vllm-omni` 短期单次票据。服务端从保存的设置解析上游和 Bearer 密钥，票据和上游密钥均从前端诊断中去除。设置页、连接测试、实际会话使用同一组配置和能力约束。
+
+## 类继承与接口实现
+
+### 浏览器端（TypeScript）
+
+`VllmOmniDuplexProtocol` 是本次新增的子类。它与千问、豆包的适配器直接继承同一个抽象基类。`RealtimeProtocol` 持有一个 `OmniModelProtocol` 实例，由工厂根据提供商选择具体类型。
+
+```mermaid
+classDiagram
+    direction TB
+    class OmniModelProtocol {
+        <<abstract>>
+    }
+    OmniModelProtocol <|-- QwenOmniProtocol
+    OmniModelProtocol <|-- DoubaoOmniProtocol
+    OmniModelProtocol <|-- VllmOmniDuplexProtocol
+```
+
+### 服务端（Python）
+
+图中的 `Protocol` 指 `typing.Protocol`。实线空心三角表示显式继承，虚线空心三角表示具体类按方法签名满足对应协议。
+
+```mermaid
+classDiagram
+    direction TB
+    Protocol <|-- ToolCallAdapter
+    Protocol <|-- ToolExecutor
+    Protocol <|-- ToolExecution
+    ToolCallAdapter <|.. VllmOmniToolAdapter
+    ToolExecutor <|.. JiuwenTaskExecutor
+    ToolExecution <|.. JiuwenTaskExecution
+```
+
+`ToolCallCoordinator` 通过 `ToolCallAdapter` 提交结果，通过 `ToolExecutor.start()` 获取一个 `ToolExecution`，随后调用它的 `wait()` 或 `cancel()`。`JiuwenTaskExecutor.start()` 返回的具体类型是 `JiuwenTaskExecution`。其余新增类型承担会话登记（`DuplexBridgeRegistry`）、配置（`VllmOmniConfig`）和数据传递或状态记录（`ToolCall`、`ToolEvent`、`ToolResult`、`ToolExecutionContext`、`_Entry`），均没有显式业务基类。
 
 ## 握手、媒体与配置
 
