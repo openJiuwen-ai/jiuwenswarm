@@ -3592,12 +3592,25 @@ class JiuWenSwarm:
                 for name in sorted(after_names - before_names)
                 if name not in skip_names
             ]
-            try:
-                result = self._skill_manager.finalize_create_from_knowledge(
+            finalize_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._skill_manager.finalize_create_from_knowledge,
                     output_dir,
                     workspace_candidates=workspace_candidates,
                     existing_skill_names=before_names,
                 )
+            )
+            try:
+                result = await asyncio.shield(finalize_task)
+            except asyncio.CancelledError:
+                try:
+                    await finalize_task
+                except Exception as exc:
+                    logger.warning(
+                        "skills.create_from_knowledge finalize failed during cancellation: %s",
+                        exc,
+                    )
+                raise
             except SkillRpcError as exc:
                 if stream_error:
                     raise SkillRpcError(
