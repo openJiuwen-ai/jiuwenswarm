@@ -1121,6 +1121,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const supersededChatRequestIdsRef = useRef(new Set<string>());
   const supersededChatStreamIdsRef = useRef(new Map<string, string>());
   const ordinarySendAttemptsRef = useRef(new Map<string, OrdinarySendAttempt>());
+  const ordinarySendPreparationsRef = useRef(new Map<string, {
+    ready: Promise<void>;
+    attempt: OrdinarySendAttempt;
+  }>());
   // command.goal has no Gateway-generated processing=true frame. Remember its
   // request id at send time so segment finals and terminal status frames can be
   // attributed to the exact Goal stream without changing ordinary chat.send.
@@ -2592,7 +2596,54 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         closeActiveTeamLeaderMessages(sessionId);
         useChatStore.getState().closeReasoning(sessionId);
       }
+      // Preserve submission order across attachment/asset RPCs, without waiting
+      // for chat.send acknowledgement. Goal steering has its own input lifecycle.
+      const previousPreparation = ordinaryAttempt ? ordinarySendPreparationsRef.current.get(sessionId) : undefined;
+      let releasePreparation: (() => void) | undefined;
+      const preparation = ordinaryAttempt ? {
+        ready: new Promise<void>((resolve) => { releasePreparation = resolve; }),
+        attempt: ordinaryAttempt,
+      } : undefined;
+      if (preparation) ordinarySendPreparationsRef.current.set(sessionId, preparation);
+      const finishPreparation = () => {
+        releasePreparation?.();
+        releasePreparation = undefined;
+        if (ordinarySendPreparationsRef.current.get(sessionId) === preparation) {
+          ordinarySendPreparationsRef.current.delete(sessionId);
+        }
+      };
       try {
+        if (previousPreparation && ordinaryAttempt) {
+          await previousPreparation.ready;
+          const predecessor = previousPreparation.attempt;
+          if (!predecessor.requestId && predecessor.status === 'failed' &&
+            processingRequestIdsRef.current.get(sessionId) === predecessor.previousRequestId) {
+            // A failed preparation never replaced its own predecessor. Carry
+            // that snapshot forward instead of restoring its optimistic busy flag.
+            ordinaryAttempt.previousRequestId = predecessor.previousRequestId;
+            ordinaryAttempt.previousProcessing = predecessor.previousProcessing;
+            ordinaryAttempt.previousThinking = predecessor.previousThinking;
+            ordinaryAttempt.previousWasSuperseded = predecessor.previousWasSuperseded;
+            ordinaryAttempt.previousStream = predecessor.previousStream;
+            ordinaryAttempt.previousAttempt = predecessor.previousAttempt;
+          } else {
+            const owner = processingRequestIdsRef.current.get(sessionId);
+            const runtime = useChatStore.getState().getRuntime(sessionId);
+            ordinaryAttempt.previousRequestId = owner;
+            ordinaryAttempt.previousProcessing = owner
+              ? !finalizedRequestIdsRef.current.has(owner) : predecessor.previousProcessing;
+            ordinaryAttempt.previousThinking = runtime?.isThinking ?? false;
+            ordinaryAttempt.previousWasSuperseded = Boolean(owner && supersededChatRequestIdsRef.current.has(owner));
+            ordinaryAttempt.previousStream = runtime?.currentStreamId
+              ? { id: runtime.currentStreamId, content: runtime.currentStreamContent } : undefined;
+            ordinaryAttempt.previousAttempt = owner
+              ? ordinarySendAttemptsRef.current.get(owner) || (predecessor.requestId === owner ? predecessor : undefined)
+              : undefined;
+          }
+          // The earlier dispatch temporarily set this marker to its request id.
+          // Reserve the preparation window again before yielding to another RPC.
+          localSendPendingRef.current.set(sessionId, undefined);
+        }
         let outgoingContent = content.replace(/\{\{skill:([^}]+)\}\}/g, '$1');
         let outgoingMediaItems: Record<string, unknown>[] | undefined;
         let outgoingFiles: Record<string, unknown> | undefined;
@@ -2789,6 +2840,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               if (oldest !== undefined) registry.delete(oldest);
             }
             registry.set(requestId, { sessionId, messageId: userMessageId });
+            finishPreparation();
           },
         });
         if (ordinaryAttempt) {
@@ -2891,6 +2943,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
         if (drainRecoveredQueue) drainTaskQueueIfIdle(sessionId);
         return false;
+      } finally {
+        finishPreparation();
       }
     },
     [
@@ -5727,6 +5781,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           return;
         }
+        if (!isProcessingNow && statusRequestId &&
+          localSendPendingRef.current.get(sessionId) === statusRequestId) {
+          // A matching idle can arrive without its start frame. It completes
+          // this send rather than signalling the previous request's interrupt.
+          rememberFinalizedRequest(statusRequestId);
+          localSendPendingRef.current.delete(sessionId);
+        }
         // Delayed foreground status must not relight an explicitly stopped Owner.
         if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;
         if (isProcessingNow && teamCancelLiveSuppressRef.current.has(sessionId)) return;
@@ -5801,7 +5862,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const localSendPending = isProcessingNow && localSendPendingRef.current.has(sessionId);
         // 后端确认 processing=true 时清除本地发送标记——新任务已由后端接管
         if (isProcessingNow) {
-          localSendPendingRef.current.delete(sessionId);
+          if (!ordinarySendPreparationsRef.current.has(sessionId) ||
+            localSendPendingRef.current.get(sessionId) !== undefined) {
+            localSendPendingRef.current.delete(sessionId);
+          }
           // 新的执行帧到达即脱离暂停窗口：此后终态帧按正常口径结算 todo。
           pauseSettleGuardRef.current.delete(sessionId);
           useChatStore.getState().clearInterruptSettled(sessionId);

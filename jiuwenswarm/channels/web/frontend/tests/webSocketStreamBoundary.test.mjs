@@ -1828,3 +1828,246 @@ for (const accepted of [false, true]) {
     } finally { await c.dispose(); }
   });
 }
+
+const orderedPreparationDocument = [{ type: 'document', filename: 'note.txt', base64Data: 'bm90ZQ==' }];
+const orderedPreparationResult = { media_items: [{ type: 'document', filename: 'note.txt', path: 'C:/session/uploads/note.txt' }] };
+
+for (const mode of ['agent', 'team']) {
+  for (const started of [false, true]) {
+    for (const failure of ['rejection', 'timeout']) {
+      test(`attachment preparation preserves ordinary send order (mode=${mode}, started=${started}, failure=${failure})`, async (context) => {
+        const sid = `ordered-preparation-${mode}-${started}-${failure}`;
+        const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+        const sends = () => c.requests.filter(r => r.method === 'chat.send');
+        const event = (name, id, payload = {}) => c.receive(name, { event_type: name, session_id: sid, request_id: id, ...payload });
+        try {
+          const a = await c.send('original A');
+          const requestA = sends().at(-1);
+          await c.respond(requestA, {}); await a.pending;
+          event('chat.processing_status', requestA.id, { is_processing: true });
+          const b = await c.send('older B attachment', sid, orderedPreparationDocument);
+          const persist = c.requests.find(r => r.method === 'document.persist');
+          assert.ok(persist);
+          const d = await c.send('newer C');
+          assert.equal(sends().length, 1, 'a later prompt waits for the older attachment to dispatch');
+          await c.respond(persist, orderedPreparationResult);
+          await act(async () => {});
+          assert.equal(sends().length, 3, 'C dispatches before the B RPC acknowledgement');
+          const requestB = sends()[1];
+          const requestC = sends()[2];
+          assert.ok(requestB.params.content.startsWith('older B attachment'));
+          assert.equal(requestC.params.content, 'newer C');
+          await c.respond(requestC, {}); assert.equal(await d.pending, true);
+          if (started) event('chat.processing_status', requestC.id, { is_processing: true });
+          if (mode === 'agent') act(() => useChatStore.getState().addToTaskQueue(sid, 'after C'));
+          if (failure === 'rejection') await c.respond(requestB, {}, false);
+          else { c.tick(16000); await act(async () => {}); }
+          assert.equal(await b.pending, false);
+          assert.equal(c.runtime().isProcessing, true, 'the rejected older request cannot settle C');
+          event('chat.processing_status', requestC.id, { is_processing: false });
+          await act(async () => {});
+          if (mode === 'agent') assert.equal(sends().at(-1).params.content, 'after C');
+          else assert.equal(c.runtime().isProcessing, false);
+        } finally { await c.dispose(); }
+      });
+    }
+  }
+}
+
+for (const original of ['idle', 'running', 'completed']) {
+  for (const failure of ['rejection', 'timeout']) {
+    test(`failed preparation releases the next ordinary send (original=${original}, failure=${failure})`, async (context) => {
+      const sid = `failed-preparation-${original}-${failure}`;
+      const c = await mountConnection(context, [sid]);
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      const event = (name, id, payload = {}) => c.receive(name, { event_type: name, session_id: sid, request_id: id, ...payload });
+      try {
+        let requestA;
+        if (original !== 'idle') {
+          const a = await c.send('original A'); requestA = sends().at(-1);
+          await c.respond(requestA, {}); await a.pending;
+          event('chat.processing_status', requestA.id, { is_processing: true });
+        }
+        const initialCount = sends().length;
+        const b = await c.send('B attachment', sid, orderedPreparationDocument);
+        const persist = c.requests.find(r => r.method === 'document.persist');
+        const d = await c.send('C');
+        assert.equal(sends().length, initialCount);
+        if (original === 'completed') event('chat.final', requestA.id, { content: 'A final' });
+        await c.respond(persist, {}, false); assert.equal(await b.pending, false);
+        await act(async () => {});
+        const requestC = sends().at(-1);
+        assert.equal(requestC.params.content, 'C', 'an upload failure cannot strand later preparation');
+        if (failure === 'rejection') await c.respond(requestC, {}, false);
+        else { c.tick(16000); await act(async () => {}); }
+        assert.equal(await d.pending, false);
+        assert.equal(c.runtime().isProcessing, original === 'running', 'only a still-running predecessor is restored');
+        if (original === 'running') {
+          act(() => useChatStore.getState().addToTaskQueue(sid, 'after original'));
+          event('chat.final', requestA.id, { content: 'A final' });
+          await act(async () => {});
+          assert.equal(sends().at(-1).params.content, 'after original');
+        } else {
+          const next = await c.send('after failures');
+          const requestNext = sends().at(-1);
+          assert.equal(requestNext.params.content, 'after failures', 'all failed preparation gates are released');
+          await c.respond(requestNext, {}); assert.equal(await next.pending, true);
+        }
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+for (const original of ['idle', 'running']) {
+  test(`consecutive failed preparations retain the effective predecessor (${original})`, async (context) => {
+    const sid = `consecutive-preparations-${original}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    try {
+      let requestA;
+      if (original === 'running') {
+        const a = await c.send('A'); requestA = sends().at(-1);
+        await c.respond(requestA, {}); await a.pending;
+        c.receive('chat.processing_status', { session_id: sid, request_id: requestA.id, is_processing: true });
+      }
+      const initialCount = sends().length;
+      const b = await c.send('B attachment', sid, orderedPreparationDocument);
+      const d = await c.send('C attachment', sid, orderedPreparationDocument);
+      const e = await c.send('D');
+      const persists = () => c.requests.filter(r => r.method === 'document.persist');
+      assert.equal(persists().length, 1, 'preparations keep the same submission order');
+      assert.equal(sends().length, initialCount);
+      await c.respond(persists()[0], {}, false); assert.equal(await b.pending, false);
+      await act(async () => {});
+      assert.equal(persists().length, 2);
+      assert.equal(sends().length, initialCount, 'D cannot overtake C preparation');
+      await c.respond(persists()[1], {}, false); assert.equal(await d.pending, false);
+      await act(async () => {});
+      const requestD = sends().at(-1);
+      assert.equal(requestD.params.content, 'D');
+      await c.respond(requestD, {}, false); assert.equal(await e.pending, false);
+      assert.equal(c.runtime().isProcessing, original === 'running');
+      if (requestA) {
+        act(() => useChatStore.getState().addToTaskQueue(sid, 'after A'));
+        c.receive('chat.final', { session_id: sid, request_id: requestA.id, content: 'A final' });
+        await act(async () => {});
+        assert.equal(sends().at(-1).params.content, 'after A');
+      }
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const completed of [false, true]) {
+  test(`waiting attachment preserves the dispatched predecessor (${completed})`, async (context) => {
+    const sid = `waiting-preparation-${completed}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const persists = () => c.requests.filter(r => r.method === 'document.persist');
+    const event = (name, id, payload = {}) => c.receive(name, { event_type: name, session_id: sid, request_id: id, ...payload });
+    try {
+      const a = await c.send('A'); const requestA = sends().at(-1);
+      await c.respond(requestA, {}); await a.pending;
+      event('chat.processing_status', requestA.id, { is_processing: true });
+      const b = await c.send('B attachment', sid, orderedPreparationDocument);
+      const d = await c.send('C attachment', sid, orderedPreparationDocument);
+      assert.equal(persists().length, 1);
+      await c.respond(persists()[0], orderedPreparationResult);
+      await act(async () => {});
+      assert.equal(persists().length, 2);
+      const requestB = sends().at(-1);
+      await c.respond(requestB, {}); assert.equal(await b.pending, true);
+      event('chat.processing_status', requestB.id, { is_processing: true });
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'after B'));
+      if (completed) event('chat.final', requestB.id, { content: 'B final' });
+      assert.equal(sends().length, 2, 'the next upload still reserves its turn');
+      await c.respond(persists()[1], {}, false); assert.equal(await d.pending, false);
+      if (!completed) {
+        assert.equal(c.runtime().isProcessing, true);
+        event('chat.final', requestB.id, { content: 'B final' });
+      }
+      await act(async () => {});
+      assert.equal(sends().at(-1).params.content, 'after B', 'preparation rollback restores B, rather than A');
+    } finally { await c.dispose(); }
+  });
+}
+
+test('attachment preparation is isolated per session', async (context) => {
+  const c = await mountConnection(context, ['preparing-session', 'other-session']);
+  try {
+    const b = await c.send('attachment', 'preparing-session', orderedPreparationDocument);
+    const persist = c.requests.find(r => r.method === 'document.persist');
+    const d = await c.send('other input', 'other-session');
+    const request = c.requests.find(r => r.method === 'chat.send');
+    assert.equal(request.params.session_id, 'other-session');
+    await c.respond(request, {}); assert.equal(await d.pending, true);
+    await c.respond(persist, {}, false); assert.equal(await b.pending, false);
+  } finally { await c.dispose(); }
+});
+
+test('Goal steering bypasses an ordinary attachment preparation', async (context) => {
+  const sid = 'preparing-with-goal';
+  const c = await mountConnection(context, [sid]);
+  try {
+    const b = await c.send('ordinary attachment', sid, orderedPreparationDocument);
+    const persist = c.requests.find(r => r.method === 'document.persist');
+    c.receive('goal.updated', { session_id: sid, goal: { goal_id: 'goal-preparing', session_id: sid, objective: 'goal', status: 'active' } });
+    const d = await c.send('goal supplement');
+    const request = c.requests.find(r => r.method === 'chat.send');
+    assert.ok(request, 'Goal steering does not wait for ordinary preparation');
+    assert.equal(request.params.input_mode, 'steer');
+    await c.respond(request, {}); assert.equal(await d.pending, true);
+    await c.respond(persist, {}, false); assert.equal(await b.pending, false);
+  } finally { await c.dispose(); }
+});
+
+for (const failure of ['rejection', 'timeout']) {
+  test(`matching idle without a start cannot revive the previous request (${failure})`, async (context) => {
+    const sid = `idle-before-ack-${failure}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    try {
+      const a = await c.send('A'); const requestA = sends().at(-1);
+      await c.respond(requestA, {}); await a.pending;
+      c.receive('chat.processing_status', { session_id: sid, request_id: requestA.id, is_processing: true });
+      const b = await c.send('B'); const requestB = sends().at(-1);
+      c.receive('chat.processing_status', { session_id: sid, request_id: requestB.id, is_processing: false });
+      assert.equal(c.runtime().isProcessing, false);
+      if (failure === 'rejection') await c.respond(requestB, {}, false);
+      else { c.tick(16000); await act(async () => {}); }
+      assert.equal(await b.pending, false);
+      assert.equal(c.runtime().isProcessing, false, 'a completed send cannot roll back to A on a late RPC failure');
+      assert.equal(c.runtime().isThinking, false);
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const original of ['idle', 'running']) {
+  test(`waiting preparation retains a backend-admitted owner (${original})`, async (context) => {
+    const sid = `backend-during-preparation-${original}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    try {
+      if (original === 'running') {
+        const a = await c.send('A'); const requestA = sends().at(-1);
+        await c.respond(requestA, {}); await a.pending;
+        c.receive('chat.processing_status', { session_id: sid, request_id: requestA.id, is_processing: true });
+      }
+      const count = sends().length;
+      const b = await c.send('B attachment', sid, orderedPreparationDocument);
+      const persist = c.requests.find(r => r.method === 'document.persist');
+      const d = await c.send('C');
+      assert.equal(sends().length, count);
+      c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: 'backend-owner', is_processing: true });
+      await c.respond(persist, {}, false); assert.equal(await b.pending, false);
+      await act(async () => {});
+      const requestC = sends().at(-1);
+      assert.equal(requestC.params.content, 'C');
+      await c.respond(requestC, {}, false); assert.equal(await d.pending, false);
+      assert.equal(c.runtime().isProcessing, true, 'a backend-admitted turn replaces the failed preparation snapshot');
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'after backend'));
+      c.receive('chat.final', { session_id: sid, request_id: 'backend-owner', content: 'backend final' });
+      await act(async () => {});
+      assert.equal(sends().at(-1).params.content, 'after backend');
+    } finally { await c.dispose(); }
+  });
+}
