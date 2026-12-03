@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_08 / tool-loop-circuit-breaking |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`） |
-| 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
-| 最近一次修订日期 | 2026-11-26 |
+| 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`、`openjiuwen.harness.agent_ras.window.stable_result_hash`（空视图回退时的完整载荷哈希，N11）；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
+| 最近一次修订日期 | 2026-12-03 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -43,6 +43,7 @@
 - **N8（per-session 历史隔离与生命周期）**：sid 解析优先级 = `_invoke_sid` ContextVar → `ctx.extra["__jiuwenswarm_cb_session_id__"]` → `ctx.extra["__jiuwenswarm_session_id__"]`（stream 侧键，须与 invoke sid 一致才复用）→ `"default"`。`before_invoke`（InvokeInputs）置 sid + **清空该 sid 历史**（每条新消息重开窗口）；`after_invoke` 清理该 sid 历史 / 锁并复位 ContextVar；`cleanup_session(sid)` 显式清理。append + detect 全程持 per-sid `asyncio.Lock`。
 - **N9（history_size 派生）**：`max(4 × critical_threshold, 2 × global_breaker_threshold, 2 × unknown_tool_threshold)`——窗口为最苛检测器保 2 倍、为 critical 保 4 倍采样余量；超窗截尾（保留最近）。
 - **N10（裸前缀契约）**：`_PLAIN_ERROR_PREFIXES` 只放项目级通用约定（当前仅 `[ERROR]:`，search / image / audio / video / pdf / web_fetch 等纯文本工具的失败约定）；功能专属前缀必须经 `register_plain_error_prefix` 注册（类级共享 set，strip + upper 归一，大小写不敏感、须开头匹配）。新前缀准入标准：**失败结果独有，成功输出绝不以其开头**——一个坏前缀会同时污染所有复用方。裸错误散文（如 `"Error happened"`）不匹配，只有前缀形态算。
+- **N11（outcome 哈希须反映业务正文）**：dict 结果先取 content / output / error 业务视图；三者**全为空**（`invoke_tool` 代理信封、原生 MCP 的 `{result: ...}`、嵌套 `data` 正文）时，追加完整载荷的 `stable_result_hash` 参与哈希。只按四键计算会让内容各异的结果折叠成同一常量，使 global_breaker / ping-pong 的 no_progress 退化为"只看调用次数"；空视图回落只影响原本哈希恒定的场景，已提供业务文本的工具口径不变。
 
 ### 终态失败快停：`ProgressiveToolRail.tool_failure_loop`（默认开）
 
@@ -71,7 +72,7 @@
 - `set_language(language)`：per-request 更新文案语言（builder 每次装配调 `_resolve_runtime_language` 传入）。
 - 四挂点：`before_invoke`（N8 置 sid + 清史）/ `before_tool_call`（把解析出的 sid 回写 ctx.extra）/ `after_tool_call`（记录 + 检测 + 动作）/ `after_invoke`（清理）。
 - `_hash_args`：`sha256(f"{tool_name}:{canonical}")`，canonical = `json.dumps(sort_keys=True, default=str)` 且经 N3 剥离。
-- `_hash_outcome` / `_normalize_result`：dict 取 content / output / error / status 四键 str 化（strip）；非 dict 包成 `{"raw": str}`；None 结果 → hash 为 None。
+- `_hash_outcome` / `_normalize_result`：dict 取 content / output / error / status 四键 str 化（strip）；**三者为空时追加完整载荷哈希**（N11）；非 dict 包成 `{"raw": str}`；None 结果 → hash 为 None。
 
 ### ToolResultErrorDetector（共享，其它模块可 import）
 
@@ -165,6 +166,7 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 | generic_repeat 达 10 | 只 WARNING 日志，不中断 | 误期断路 | `test_generic_repeat_warns_without_force_finish` |
 | no_progress 尾部遇不同调用 | streak 立即停 | 长历史误累 | `test_no_progress_streak_stops_at_a_different_call` |
 | 尾部 result_hash 缺失 | streak 停（N4） | None 当同结果误判停滞 | `test_no_progress_streak_stops_when_result_hash_is_missing` |
+| 正文在嵌套键（代理 / 原生 MCP） | 四键视图为空 → 完整载荷哈希（N11） | 四键恒定把不同内容判成无进展 | `test_outcome_hash_distinguishes_nested_payload`、`test_global_breaker_uses_nested_payload_progress` |
 | 同参同结果 30 连 | global CRITICAL force-finish | —— | `test_global_breaker_interrupts_no_progress` |
 | 同名工具连续报错 10 | unknown CRITICAL force-finish | 成功调用重置 streak | `test_unknown_tool_repeat_interrupts_error_streak`、`test_after_tool_call_force_finishes_unknown_tool` |
 | 两工具交替、双侧结果不变 | ping-pong CRITICAL | 单侧变动即有进展（N5） | `test_ping_pong_critical_when_both_sides_stall` |
