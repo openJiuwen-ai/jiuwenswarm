@@ -15,6 +15,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Button, Checkbox, Segmented } from 'antd';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -662,47 +663,43 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
             </div>
           </div>
 
-          {/* Center macOS-style segmented view switcher */}
-          <div className={css.viewSegment} role="tablist" aria-label={t('trajectory.replay.viewSwitch')}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'graph'}
-              className={css.viewSegmentBtn}
-              data-active={viewMode === 'graph' ? 'true' : 'false'}
-              onClick={() => setViewMode('graph')}
-              data-testid="trajectory-replay-view-graph"
-            >
-              <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t('trajectory.replay.viewGraph')}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'swimlanes'}
-              className={css.viewSegmentBtn}
-              data-active={viewMode === 'swimlanes' ? 'true' : 'false'}
-              onClick={() => setViewMode('swimlanes')}
-              data-testid="trajectory-replay-view-swimlanes"
-            >
-              <LayoutList size={13} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t('trajectory.replay.viewSwimlanes')}</span>
-            </button>
-            {timeline.lanes.length >= 2 ? (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'sequence'}
-                className={css.viewSegmentBtn}
-                data-active={viewMode === 'sequence' ? 'true' : 'false'}
-                onClick={() => setViewMode('sequence')}
-                data-testid="trajectory-replay-view-sequence"
-              >
-                <ListTree size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{t('trajectory.replay.viewSequence')}</span>
-              </button>
-            ) : null}
-          </div>
+          {/* Center segmented view switcher powered by Ant Design */}
+          <Segmented<ReplayViewMode>
+            value={viewMode}
+            onChange={value => setViewMode(value)}
+            aria-label={t('trajectory.replay.viewSwitch')}
+            options={[
+              {
+                value: 'graph',
+                label: (
+                  <span className={css.segLabel} data-testid="trajectory-replay-view-graph">
+                    <GitFork size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t('trajectory.replay.viewGraph')}</span>
+                  </span>
+                ),
+              },
+              {
+                value: 'swimlanes',
+                label: (
+                  <span className={css.segLabel} data-testid="trajectory-replay-view-swimlanes">
+                    <LayoutList size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t('trajectory.replay.viewSwimlanes')}</span>
+                  </span>
+                ),
+              },
+              ...(timeline.lanes.length >= 2
+                ? [{
+                  value: 'sequence' as const,
+                  label: (
+                    <span className={css.segLabel} data-testid="trajectory-replay-view-sequence">
+                      <ListTree size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{t('trajectory.replay.viewSequence')}</span>
+                    </span>
+                  ),
+                }]
+                : []),
+            ]}
+          />
 
           <div className={css.headerRight}>
             <dl className={css.kpiRow}>
@@ -757,36 +754,31 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                 : t('trajectory.replay.exportPngHint')}
               placement="bottom"
             >
-              <button
-                type="button"
-                className={css.headerActionBtn}
+              <Button
+                size="small"
+                className={css.exportBtn}
+                icon={exportState === 'done'
+                  ? <Check size={14} strokeWidth={2} aria-hidden="true" />
+                  : <Camera size={14} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={handleExportPng}
-                disabled={exportState === 'saving'}
+                loading={exportState === 'saving'}
                 aria-label={t('trajectory.replay.exportPng')}
                 data-done={exportState === 'done' ? 'true' : 'false'}
                 data-testid="trajectory-replay-export-png"
               >
-                {exportState === 'done'
-                  ? <Check size={14} strokeWidth={2} aria-hidden="true" />
-                  : <Camera size={14} strokeWidth={1.75} aria-hidden="true" />}
-                <span>
-                  {exportState === 'done'
-                    ? t('trajectory.replay.exportedPng')
-                    : t('trajectory.replay.exportPng')}
-                </span>
-              </button>
+                {exportState === 'done' ? t('trajectory.replay.exportedPng') : t('trajectory.replay.exportPng')}
+              </Button>
             </ReplayTooltip>
 
             <ReplayTooltip title={t('trajectory.replay.close')} placement="bottom">
-              <button
-                type="button"
-                className={css.closeButton}
+              <Button
+                size="small"
+                type="text"
+                icon={<X size={16} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={onClose}
                 aria-label={t('trajectory.replay.close')}
                 data-testid="trajectory-replay-close"
-              >
-                <X size={16} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
           </div>
         </header>
@@ -1233,109 +1225,90 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
         <footer className={css.transportBar}>
           <div className={css.transportGroup}>
             <ReplayTooltip title={t('trajectory.replay.prevMilestone')}>
-              <button
-                type="button"
-                className={css.iconBtn}
+              <Button
+                size="small"
+                icon={<SkipBack size={14} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={() => jumpMilestone('prev')}
                 disabled={!hasPrevMilestone}
                 aria-label={t('trajectory.replay.prevMilestone')}
                 data-testid="trajectory-replay-prev-milestone"
-              >
-                <SkipBack size={14} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
             <ReplayTooltip title={t('trajectory.replay.stepBack')}>
-              <button
-                type="button"
-                className={css.iconBtn}
+              <Button
+                size="small"
+                icon={<ChevronLeft size={15} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={() => seekTo(frame.playheadMs - STEP_MS)}
                 aria-label={t('trajectory.replay.stepBack')}
-              >
-                <ChevronLeft size={15} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
-            <button
-              type="button"
-              className={css.playBtn}
-              onClick={togglePlay}
-              data-testid="trajectory-replay-play"
-            >
-              {clock.playing
+            <Button
+              type="primary"
+              shape="round"
+              icon={clock.playing
                 ? <Pause size={14} strokeWidth={2} aria-hidden="true" />
                 : atEnd
                   ? <RotateCcw size={14} strokeWidth={2} aria-hidden="true" />
                   : <Play size={14} strokeWidth={2} aria-hidden="true" />}
-              <span>
-                {clock.playing
-                  ? t('trajectory.replay.pause')
-                  : atEnd
-                    ? t('trajectory.replay.restart')
-                    : t('trajectory.replay.play')}
-              </span>
-            </button>
+              onClick={togglePlay}
+              data-testid="trajectory-replay-play"
+            >
+              {clock.playing
+                ? t('trajectory.replay.pause')
+                : atEnd
+                  ? t('trajectory.replay.restart')
+                  : t('trajectory.replay.play')}
+            </Button>
             <ReplayTooltip title={t('trajectory.replay.stepForward')}>
-              <button
-                type="button"
-                className={css.iconBtn}
+              <Button
+                size="small"
+                icon={<ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={() => seekTo(frame.playheadMs + STEP_MS)}
                 aria-label={t('trajectory.replay.stepForward')}
-              >
-                <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
             <ReplayTooltip title={t('trajectory.replay.nextMilestone')}>
-              <button
-                type="button"
-                className={css.iconBtn}
+              <Button
+                size="small"
+                icon={<SkipForward size={14} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={() => jumpMilestone('next')}
                 disabled={!hasNextMilestone}
                 aria-label={t('trajectory.replay.nextMilestone')}
                 data-testid="trajectory-replay-next-milestone"
-              >
-                <SkipForward size={14} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
           </div>
 
-          <div className={css.segmentedSpeeds} role="group" aria-label={t('trajectory.replay.speed')}>
-            {REPLAY_SPEEDS.map(speed => (
-              <button
-                key={speed}
-                type="button"
-                className={css.speedOption}
-                aria-pressed={clock.speed === speed}
-                data-selected={clock.speed === speed ? 'true' : 'false'}
-                onClick={() => setClock(current => setReplaySpeed(current, speed))}
-                data-testid={`trajectory-replay-speed-${speed}`}
-              >
-                {speed}×
-              </button>
-            ))}
-          </div>
+          <Segmented<number>
+            size="small"
+            value={clock.speed}
+            onChange={value => setClock(current => setReplaySpeed(current, value))}
+            aria-label={t('trajectory.replay.speed')}
+            options={REPLAY_SPEEDS.map(speed => ({
+              value: speed,
+              label: <span data-testid={`trajectory-replay-speed-${speed}`}>{speed}×</span>,
+            }))}
+          />
 
           <div className={css.togglesGroup}>
-            <label className={css.toggleItem}>
-              <input
-                type="checkbox"
-                checked={clock.skipIdle}
-                onChange={event => setClock(current => setReplaySkipIdle(current, event.target.checked))}
-                data-testid="trajectory-replay-skip-idle"
-              />
-              <span>{t('trajectory.replay.skipIdle')}</span>
-            </label>
-            <label className={css.toggleItem}>
-              <input
-                type="checkbox"
-                checked={showDetails}
-                onChange={event => {
-                  const checked = event.target.checked;
-                  setShowDetails(checked);
-                  setIoOpen(checked);
-                }}
-                data-testid="trajectory-replay-details"
-              />
-              <span>{t('trajectory.replay.showDetails')}</span>
-            </label>
+            <Checkbox
+              checked={clock.skipIdle}
+              onChange={event => setClock(current => setReplaySkipIdle(current, event.target.checked))}
+              data-testid="trajectory-replay-skip-idle"
+            >
+              {t('trajectory.replay.skipIdle')}
+            </Checkbox>
+            <Checkbox
+              checked={showDetails}
+              onChange={event => {
+                const checked = event.target.checked;
+                setShowDetails(checked);
+                setIoOpen(checked);
+              }}
+              data-testid="trajectory-replay-details"
+            >
+              {t('trajectory.replay.showDetails')}
+            </Checkbox>
           </div>
 
           <div className={css.legendRow} aria-hidden="true">
@@ -1390,17 +1363,17 @@ export const ReplayStage = memo(function ReplayStage({
 
   return (
     <div className={css.entryBar} data-testid="trajectory-replay-entry">
-      <button
-        type="button"
-        className={css.openButton}
+      <Button
+        size="small"
+        shape="round"
+        icon={<Play size={13} strokeWidth={2} aria-hidden="true" />}
         disabled={!canPlay}
         title={canPlay ? t('trajectory.replay.openTitle') : t('trajectory.replay.unavailable')}
         onClick={() => setOpen(true)}
         data-testid="trajectory-replay-open"
       >
-        <Play size={13} strokeWidth={2} aria-hidden="true" />
-        <span>{t('trajectory.replay.open')}</span>
-      </button>
+        {t('trajectory.replay.open')}
+      </Button>
 
       {open && timeline !== null && timeline.hasTiming && timeline.lanes.length > 0 ? (
         <ReplayTheaterDialog

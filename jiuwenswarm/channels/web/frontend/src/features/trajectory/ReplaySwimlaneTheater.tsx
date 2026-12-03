@@ -22,6 +22,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { Button } from 'antd';
 import { Focus, ZoomIn, ZoomOut } from 'lucide-react';
 import { replayDetailText } from './replayDetail';
 import { deriveReplayFrame, type ReplayFrame, type ReplayLaneFrame, type ReplayTaskFrame } from './replayFrame';
@@ -34,6 +35,7 @@ import {
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph } from './replayIcons';
 import { ReplayTooltip } from './ReplayMarkdown';
+import { ReplayHoverPreview } from './ReplayScrubber';
 import {
   interactionStableKey,
   REPLAY_INSTANT_HOLD_MS,
@@ -567,27 +569,25 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
               {formatClock(winStart)} – {formatClock(winEnd)}
             </span>
             <ReplayTooltip title={t('trajectory.replay.zoomOut')}>
-              <button
-                type="button"
-                className={css.minimapIconBtn}
+              <Button
+                size="small"
+                type="text"
+                icon={<ZoomOut size={13} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={() => applyZoom(zoomFactor / 1.5)}
                 disabled={zoomFactor <= 1.02}
                 aria-label={t('trajectory.replay.zoomOut')}
-              >
-                <ZoomOut size={13} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
             <span className={css.minimapZoomBadge}>{zoomFactor.toFixed(1)}×</span>
             <ReplayTooltip title={t('trajectory.replay.zoomIn')}>
-              <button
-                type="button"
-                className={css.minimapIconBtn}
+              <Button
+                size="small"
+                type="text"
+                icon={<ZoomIn size={13} strokeWidth={1.75} aria-hidden="true" />}
                 onClick={() => applyZoom(zoomFactor * 1.5)}
                 disabled={zoomFactor >= MAX_ZOOM - 0.1}
                 aria-label={t('trajectory.replay.zoomIn')}
-              >
-                <ZoomIn size={13} strokeWidth={1.75} aria-hidden="true" />
-              </button>
+              />
             </ReplayTooltip>
           </div>
         </div>
@@ -1088,30 +1088,15 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
       </div>
 
       {/* Floating hover scrub preview card */}
-      {hoverState !== null && hoverFrame !== null ? (() => {
-        const hoverRows = hoverFrame.lanes.filter(candidate => candidate.current !== null);
-        const hoverCount = Math.max(hoverFrame.activeLaneCount, hoverRows.length);
-        return (
-          <div className={css.hoverPreviewDock} aria-hidden="true">
-            <div className={css.hoverCard}>
-              <div className={css.hoverHead}>
-                <span className={css.hoverTime}>{formatClock(hoverState.ms)}</span>
-                <span className={css.hoverCount}>
-                  {t('trajectory.replay.hoverActive', { count: hoverCount })}
-                </span>
-              </div>
-              {hoverRows.slice(0, 3).map(candidate => (
-                <div key={candidate.subjectId} className={css.hoverRow}>
-                  <span className={css.hoverAgent}>{candidate.label}</span>
-                  <span className={css.hoverAction}>
-                    {activityText(candidate.current!.kind, candidate.current!.toolName)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        );
-      })() : null}
+      {hoverState !== null && hoverFrame !== null ? (
+        <ReplayHoverPreview
+          hoverMs={hoverState.ms}
+          hoverFrame={hoverFrame}
+          formatClock={formatClock}
+          activityText={activityText}
+          t={t}
+        />
+      ) : null}
 
       <input
         type="range"

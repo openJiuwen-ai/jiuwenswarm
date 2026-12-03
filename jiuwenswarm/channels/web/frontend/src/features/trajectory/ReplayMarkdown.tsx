@@ -39,8 +39,9 @@ export interface ReplayMarkdownProps {
 }
 
 export const ReplayMarkdown = memo(function ReplayMarkdown({ text, className }: ReplayMarkdownProps) {
+  const base = `prose prose-sm max-w-none ${css.replayMd}`;
   return (
-    <div className={className === undefined ? css.replayMd : `${css.replayMd} ${className}`}>
+    <div className={className === undefined ? base : `${base} ${className}`}>
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
         {text}
       </ReactMarkdown>

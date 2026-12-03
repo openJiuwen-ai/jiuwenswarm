@@ -17,10 +17,9 @@ import {
   useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { Button, Segmented } from 'antd';
 import {
   Background,
   BackgroundVariant,
@@ -46,19 +45,17 @@ import dagre from '@dagrejs/dagre';
 import { Clock, GitBranch, Layers, RotateCcw, Share2 } from 'lucide-react';
 import { replayDetailText } from './replayDetail';
 import {
-  deriveReplayFrame,
   type ReplayInteractionEdgeFrame,
   type ReplayLaneFrame,
   type ReplayTaskFrame,
 } from './replayFrame';
-import { skippableIdleGaps } from './replayClock';
 import {
   activityProgress,
-  sampleConcurrencyCurve,
   summarizeLaneTelemetry,
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph } from './replayIcons';
 import { ReplayTooltip } from './ReplayMarkdown';
+import { ReplayTimelineScrubber } from './ReplayScrubber';
 import type { ReplayStageRendererProps } from './ReplaySwimlaneTheater';
 import type { ReplayActivity, ReplayInteractionKind, ReplayLane } from './replayTimeline';
 import { formatTokenCount } from './trajectory/record';
@@ -74,7 +71,6 @@ const INTERACTION_ARROW_KINDS: readonly ReplayInteractionKind[] = [
 
 const NODE_W = 280;
 const NODE_H = 148;
-const SCRUBBER_TICKS = 6;
 
 type GraphTopologyMode = 'hub' | 'mesh';
 
@@ -737,16 +733,12 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
   t,
 }: ReplayStageRendererProps) {
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const sparkGradId = `rf-spark-${rawId}`;
   const arrowId = `rf-arrow-${rawId}`;
-  const scrubberRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
 
   const [layoutOverride, setLayoutOverride] = useState<'auto' | GraphTopologyMode>('auto');
   const [draggedPositions, setDraggedPositions] = useState<Map<string, { x: number; y: number }>>(() => new Map());
   const [measuredSizes, setMeasuredSizes] = useState<Map<string, { width: number; height: number }>>(() => new Map());
   const [fitTrigger, setFitTrigger] = useState(0);
-  const [hoverState, setHoverState] = useState<{ pct: number; ms: number } | null>(null);
 
   const canUseMesh = timeline.lanes.length >= 3;
   const autoLayout: GraphTopologyMode =
@@ -1151,88 +1143,6 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
     visibleInspectedEdge,
   ]);
 
-  // Synchronized bottom scrubber calculations.
-  const idleGaps = useMemo(() => skippableIdleGaps(timeline), [timeline]);
-  const concurrencyCurve = useMemo(() => sampleConcurrencyCurve(timeline, 72), [timeline]);
-  const maxConcurrency = useMemo(
-    () => Math.max(1, ...concurrencyCurve.map(pt => pt.activeCount)),
-    [concurrencyCurve],
-  );
-  const sparkPaths = useMemo(() => {
-    const count = concurrencyCurve.length;
-    if (count < 2) return { area: '', line: '' };
-    const pts = concurrencyCurve.map((pt, idx) => {
-      const x = (idx / (count - 1)) * 1000;
-      const y = 30 - (pt.activeCount / maxConcurrency) * 24;
-      return { x, y };
-    });
-    const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    return { area: `${line} L1000,32 L0,32 Z`, line };
-  }, [concurrencyCurve, maxConcurrency]);
-
-  const scrubberTicks = useMemo(
-    () => Array.from({ length: SCRUBBER_TICKS }, (_, idx) => {
-      const ratio = idx / (SCRUBBER_TICKS - 1);
-      return { pct: ratio * 100, label: formatClock(timeline.totalMs * ratio) };
-    }),
-    [formatClock, timeline.totalMs],
-  );
-
-  const hoverFrame = useMemo(
-    () => (hoverState === null ? null : deriveReplayFrame(timeline, hoverState.ms)),
-    [hoverState, timeline],
-  );
-
-  const ratioFromPointer = useCallback((clientX: number): number => {
-    const el = scrubberRef.current;
-    if (el === null) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-  }, []);
-
-  const handleScrubDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    draggingRef.current = true;
-    const ratio = ratioFromPointer(event.clientX);
-    onSeek(ratio * timeline.totalMs);
-    setHoverState({ pct: ratio * 100, ms: ratio * timeline.totalMs });
-  }, [onSeek, ratioFromPointer, timeline.totalMs]);
-
-  const handleScrubMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const ratio = ratioFromPointer(event.clientX);
-    setHoverState({ pct: ratio * 100, ms: ratio * timeline.totalMs });
-    if (draggingRef.current) onSeek(ratio * timeline.totalMs);
-  }, [onSeek, ratioFromPointer, timeline.totalMs]);
-
-  const handleScrubUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (draggingRef.current) {
-      draggingRef.current = false;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-      const rect = event.currentTarget.getBoundingClientRect();
-      if (
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom
-      ) {
-        setHoverState(null);
-      }
-    }
-  }, []);
-
-  const handleScrubLostCapture = useCallback(() => {
-    draggingRef.current = false;
-    setHoverState(null);
-  }, []);
-
-  const handleScrubLeave = useCallback(() => {
-    if (!draggingRef.current) setHoverState(null);
-  }, []);
-
   const fitKey = `${effectiveLayout}\u0000${subjectSignature}`;
 
   return (
@@ -1252,41 +1162,41 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
       {/* Floating topology layout switcher + layout reset dock in top-right corner */}
       <div className={css.topologySwitchDock} role="group" aria-label={t('trajectory.replay.layoutSwitch')}>
         {orderedSubjectIds.length >= 3 ? (
-          <>
-            <button
-              type="button"
-              className={css.topologySwitchBtn}
-              aria-pressed={effectiveLayout === 'hub'}
-              data-active={effectiveLayout === 'hub' ? 'true' : 'false'}
-              onClick={() => setLayoutOverride('hub')}
-              data-testid="trajectory-replay-layout-hub"
-            >
-              <GitBranch size={12} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t('trajectory.replay.layoutHub')}</span>
-            </button>
-            <button
-              type="button"
-              className={css.topologySwitchBtn}
-              aria-pressed={effectiveLayout === 'mesh'}
-              data-active={effectiveLayout === 'mesh' ? 'true' : 'false'}
-              onClick={() => setLayoutOverride('mesh')}
-              data-testid="trajectory-replay-layout-mesh"
-            >
-              <Share2 size={12} strokeWidth={1.75} aria-hidden="true" />
-              <span>{t('trajectory.replay.layoutMesh')}</span>
-            </button>
-          </>
+          <Segmented<GraphTopologyMode>
+            size="small"
+            value={effectiveLayout}
+            onChange={value => setLayoutOverride(value)}
+            options={[
+              {
+                value: 'hub',
+                label: (
+                  <span className={css.segLabel} data-testid="trajectory-replay-layout-hub">
+                    <GitBranch size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t('trajectory.replay.layoutHub')}</span>
+                  </span>
+                ),
+              },
+              {
+                value: 'mesh',
+                label: (
+                  <span className={css.segLabel} data-testid="trajectory-replay-layout-mesh">
+                    <Share2 size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t('trajectory.replay.layoutMesh')}</span>
+                  </span>
+                ),
+              },
+            ]}
+          />
         ) : null}
         <ReplayTooltip title={t('trajectory.replay.resetLayout')} placement="bottom">
-          <button
-            type="button"
-            className={css.topologySwitchBtn}
+          <Button
+            size="small"
+            type="text"
+            icon={<RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />}
             onClick={handleResetLayout}
             aria-label={t('trajectory.replay.resetLayout')}
             data-testid="trajectory-replay-layout-reset"
-          >
-            <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
-          </button>
+          />
         </ReplayTooltip>
       </div>
 
@@ -1355,135 +1265,15 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
         </ReactFlow>
       </div>
 
-      {/* Synchronized bottom timeline scrubber dock */}
-      <div className={css.graphScrubberDock}>
-        <div className={css.graphScrubberMeta}>
-          <span className={css.rulerLeadTitle}>{t('trajectory.replay.timelineScrubber')}</span>
-          <span className={css.rulerLeadMeta}>{t('trajectory.replay.concurrencyLabel')}</span>
-        </div>
-
-        <div
-          ref={scrubberRef}
-          className={css.graphScrubberTrack}
-          onPointerDown={handleScrubDown}
-          onPointerMove={handleScrubMove}
-          onPointerUp={handleScrubUp}
-          onPointerCancel={handleScrubUp}
-          onLostPointerCapture={handleScrubLostCapture}
-          onPointerLeave={handleScrubLeave}
-        >
-          {idleGaps.map(gap => {
-            const left = (gap.startMs / total) * 100;
-            const width = Math.max(0.4, ((gap.endMs - gap.startMs) / total) * 100);
-            return (
-              <span
-                key={`sgap-${gap.startMs}`}
-                className={css.idleGapBand}
-                data-skip-active={skipIdle ? 'true' : 'false'}
-                style={{ left: `${left}%`, width: `${width}%` }}
-                aria-hidden="true"
-              />
-            );
-          })}
-
-          <svg className={css.sparklineSvg} viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
-            <defs>
-              <linearGradient id={sparkGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="currentColor" stopOpacity="0.18" />
-                <stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-            {sparkPaths.area === '' ? null : (
-              <>
-                <path d={sparkPaths.area} fill={`url(#${sparkGradId})`} />
-                <path d={sparkPaths.line} className={css.sparklineStroke} />
-              </>
-            )}
-          </svg>
-
-          {scrubberTicks.map((tick, idx) => (
-            <span
-              key={tick.pct}
-              className={css.rulerTick}
-              data-edge={idx === 0 ? 'start' : idx === scrubberTicks.length - 1 ? 'end' : 'mid'}
-              data-occluded={Math.abs(tick.pct - progressPct) < 7 ? 'true' : undefined}
-              style={{ left: `${tick.pct}%` }}
-            >
-              {tick.label}
-            </span>
-          ))}
-
-          {milestones.map(milestone => {
-            const left = Math.min(100, Math.max(0, (milestone.timeMs / total) * 100));
-            const label = `${formatClock(milestone.timeMs)} · ${t(`trajectory.replay.milestone.${milestone.kind}`, { subject: milestone.subject })}`;
-            return (
-              <ReplayTooltip key={milestone.id} title={label}>
-                <button
-                  type="button"
-                  className={css.milestonePin}
-                  data-kind={milestone.kind}
-                  style={{ left: `${left}%` }}
-                  aria-label={label}
-                  onPointerDown={event => event.stopPropagation()}
-                  onClick={event => {
-                    event.stopPropagation();
-                    onSeek(milestone.timeMs);
-                  }}
-                />
-              </ReplayTooltip>
-            );
-          })}
-
-          {hoverState !== null ? (
-            <span className={css.hoverGuideLine} style={{ left: `${hoverState.pct}%` }} aria-hidden="true" />
-          ) : null}
-
-          <div
-            className={css.rulerPlayhead}
-            data-edge={progressPct < 6 ? 'start' : progressPct > 94 ? 'end' : 'mid'}
-            style={{ left: `${progressPct}%` }}
-          >
-            <span className={css.playheadBadge}>{formatClock(frame.playheadMs)}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Floating hover preview card */}
-      {hoverState !== null && hoverFrame !== null ? (() => {
-        const hoverRows = hoverFrame.lanes.filter(candidate => candidate.current !== null);
-        const hoverCount = Math.max(hoverFrame.activeLaneCount, hoverRows.length);
-        return (
-          <div className={css.hoverPreviewDock} aria-hidden="true">
-            <div className={css.hoverCard}>
-              <div className={css.hoverHead}>
-                <span className={css.hoverTime}>{formatClock(hoverState.ms)}</span>
-                <span className={css.hoverCount}>
-                  {t('trajectory.replay.hoverActive', { count: hoverCount })}
-                </span>
-              </div>
-              {hoverRows.slice(0, 3).map(candidate => (
-                <div key={candidate.subjectId} className={css.hoverRow}>
-                  <span className={css.hoverAgent}>{candidate.label}</span>
-                  <span className={css.hoverAction}>
-                    {activityText(candidate.current!.kind, candidate.current!.toolName)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        );
-      })() : null}
-
-      <input
-        type="range"
-        className={css.srSlider}
-        min={0}
-        max={Math.max(1, Math.ceil(timeline.totalMs))}
-        step={1}
-        value={Math.round(frame.playheadMs)}
-        onChange={event => onSeek(Number(event.target.value))}
-        aria-label={t('trajectory.replay.progress')}
-        data-testid="trajectory-replay-slider"
+      <ReplayTimelineScrubber
+        timeline={timeline}
+        frame={frame}
+        milestones={milestones}
+        skipIdle={skipIdle}
+        onSeek={onSeek}
+        formatClock={formatClock}
+        activityText={activityText}
+        t={t}
       />
     </div>
   );

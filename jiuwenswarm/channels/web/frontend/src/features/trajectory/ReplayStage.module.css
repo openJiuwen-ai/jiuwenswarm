@@ -6,36 +6,6 @@
   padding: 6px 8px 2px;
 }
 
-.openButton {
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 999px;
-  padding: 0 12px;
-  background: var(--color-surface-card);
-  color: var(--color-text-primary);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  box-shadow: var(--effect-shadow-sm);
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
-}
-
-.openButton:hover:not(:disabled) {
-  border-color: var(--color-border-accent);
-  background: var(--color-tag-info-surface);
-  color: var(--color-tag-info-text);
-}
-
-.openButton:disabled {
-  background: var(--color-surface-muted);
-  color: var(--color-text-disabled);
-  box-shadow: none;
-  cursor: not-allowed;
-}
-
 .openButton:focus-visible,
 .playBtn:focus-visible,
 .iconBtn:focus-visible,
@@ -46,16 +16,19 @@
 .taskRow:focus-visible,
 .feedRow:focus-visible,
 .interactionPill:focus-visible,
-.topologySwitchBtn:focus-visible,
-.viewSegmentBtn:focus-visible,
 .ioToggleBar:focus-visible,
-.focusZoomBtn:focus-visible,
 .sectionActionBtn:focus-visible,
 .swimlaneInteractionPin:focus-visible,
 .edgeThreadJumpBtn:focus-visible,
 .edgeThreadBodyToggle:focus-visible {
   outline: 2px solid var(--color-border-focus);
   outline-offset: 2px;
+}
+
+.exportBtn[data-done='true'] {
+  border-color: var(--color-border-success);
+  background: var(--color-connector-toast-success-surface);
+  color: var(--color-connector-toast-success-text);
 }
 
 /* Modal Theater Overlay: 100% native host semantic tokens */
@@ -220,26 +193,6 @@
   width: 1px;
   height: 24px;
   background: var(--color-border-default);
-}
-
-.closeButton {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border-default);
-  border-radius: 8px;
-  background: var(--color-surface-card);
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.closeButton:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-strong);
 }
 
 /* Main Split Workspace */
@@ -479,33 +432,7 @@
   box-shadow: var(--effect-focus-ring);
 }
 
-.laneMainRow {
-  display: flex;
-  min-height: 76px;
-  align-items: stretch;
-}
-
 /* Left Member Identity Column */
-.laneIdentity {
-  position: relative;
-  display: flex;
-  width: 292px;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  border: 0;
-  border-right: 1px solid var(--color-border-default);
-  padding: 12px 14px 12px 16px;
-  background: transparent;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  text-align: left;
-  transition: background 140ms ease;
-}
-
-.laneIdentity:hover {
-  background: var(--color-surface-highlight);
-}
 
 .laneAccentBar {
   position: absolute;
@@ -708,15 +635,6 @@
 }
 
 /* Right Spacious Track Area */
-.laneTrackArea {
-  position: relative;
-  min-width: 0;
-  flex: 1;
-  background: var(--color-surface-card);
-  cursor: ew-resize;
-  touch-action: none;
-  user-select: none;
-}
 
 .trackGridLine {
   position: absolute;
@@ -747,108 +665,9 @@
   border-right: 1px dashed var(--color-border-accent);
 }
 
-.spawnMarker {
-  position: absolute;
-  top: 14px;
-  bottom: 14px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--color-feedback-success);
-  opacity: 0.55;
-  transform: translateX(-1px);
-  pointer-events: none;
-}
-
 /* Modern Rounded Activity Capsules (lifted slightly so bottom sub-track hosts interaction markers cleanly) */
-.activityPill {
-  position: absolute;
-  top: 38%;
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  border: 1px solid var(--color-border-accent);
-  border-radius: 6px;
-  background: var(--color-tag-info-surface);
-  color: var(--color-tag-info-text);
-  overflow: hidden;
-  transform: translateY(-50%);
-  pointer-events: none;
-  transition: opacity 150ms ease, transform 150ms ease, box-shadow 150ms ease;
-}
-
-.activityPill[data-tone='tool'] {
-  border-color: var(--color-border-warning);
-  background: var(--color-feedback-warning-subtle);
-  color: var(--color-feedback-warning);
-}
-
-.activityPill[data-tone='error'] {
-  border-color: var(--color-border-danger);
-  background: var(--color-connector-toast-error-surface);
-  color: var(--color-connector-toast-error-text);
-}
-
-.activityPill[data-tone='message'] {
-  height: 22px;
-  border-color: var(--color-border-success);
-  background: var(--color-connector-toast-success-surface);
-  color: var(--color-connector-toast-success-text);
-}
-
-.activityPill[data-instant='true'] {
-  border-radius: 999px;
-}
 
 /* Temporal hierarchy: future softly dimmed, past crisp, active spotlighted */
-.activityPill[data-temporal='future'] {
-  opacity: 0.28;
-}
-
-.activityPill[data-temporal='past'] {
-  opacity: 0.85;
-}
-
-.activityPill[data-current='true'] {
-  z-index: 3;
-  opacity: 1;
-  transform: translateY(-52%);
-  box-shadow: var(--effect-shadow-md);
-}
-
-.activityPill[data-current='true'][data-tone='thinking'] {
-  border-color: var(--color-action-primary);
-}
-
-.activityPill[data-current='true'][data-tone='tool'] {
-  border-color: var(--color-feedback-warning);
-}
-
-.activityPill[data-current='true'][data-tone='error'] {
-  border-color: var(--color-feedback-danger);
-}
-
-.pillInner {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 5px;
-  padding: 0 8px;
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pillProgress {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 2.5px;
-  background: currentColor;
-  opacity: 0.7;
-  transition: width 90ms linear;
-}
 
 .hoverGuideLine {
   position: absolute;
@@ -1254,96 +1073,12 @@
   gap: 6px;
 }
 
-.playBtn {
-  display: inline-flex;
-  height: 32px;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  border-radius: 999px;
-  padding: 0 16px;
-  background: var(--color-action-primary);
-  color: var(--color-action-primary-text);
-  cursor: pointer;
-  font-size: 12.5px;
-  font-weight: 600;
-  box-shadow: var(--effect-button-primary-shadow);
-  transition: background 140ms ease;
-}
-
-.playBtn:hover {
-  background: var(--color-action-primary-hover);
-}
-
-.iconBtn {
-  display: inline-flex;
-  width: 30px;
-  height: 30px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border-default);
-  border-radius: 8px;
-  background: var(--color-surface-card);
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.iconBtn:hover:not(:disabled) {
-  background: var(--color-surface-hover);
-  color: var(--color-text-strong);
-}
-
-.iconBtn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 /* Segmented Speed Selector */
-.segmentedSpeeds {
-  display: inline-flex;
-  gap: 2px;
-  border-radius: 8px;
-  padding: 3px;
-  background: var(--color-surface-muted);
-}
-
-.speedOption {
-  height: 24px;
-  border: 0;
-  border-radius: 6px;
-  padding: 0 9px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  font-size: 11.5px;
-  font-weight: 600;
-  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.speedOption[data-selected='true'] {
-  background: var(--color-surface-card);
-  color: var(--color-text-strong);
-  box-shadow: var(--effect-shadow-sm);
-}
 
 .togglesGroup {
   display: inline-flex;
   align-items: center;
   gap: 14px;
-}
-
-.toggleItem {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-  font-size: 12.5px;
-}
-
-.toggleItem input {
-  accent-color: var(--color-action-primary);
 }
 
 .legendRow {
@@ -1407,86 +1142,8 @@
 }
 
 /* Apple macOS-style Center Segmented View Switcher */
-.viewSegment {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 10px;
-  padding: 3px;
-  background: var(--color-surface-muted);
-}
-
-.viewSegmentBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  border-radius: 7px;
-  padding: 5px 12px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, box-shadow 180ms ease;
-}
-
-.viewSegmentBtn:hover {
-  color: var(--color-text-strong);
-}
-
-.viewSegmentBtn[data-active='true'] {
-  background: var(--color-surface-card);
-  color: var(--color-text-strong);
-  font-weight: 600;
-  box-shadow: var(--effect-shadow-sm);
-}
 
 /* Swimlane Focus-Collab Zoom Pill & Pre-Spawn Dormant Rail */
-.focusZoomBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 999px;
-  padding: 2px 9px;
-  background: var(--color-surface-card);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
-}
-
-.focusZoomBtn:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-strong);
-}
-
-.focusZoomBtn[data-active='true'] {
-  border-color: var(--color-border-accent);
-  background: var(--color-tag-info-surface);
-  color: var(--color-tag-info-text);
-  font-weight: 600;
-}
-
-.preSpawnRail {
-  position: absolute;
-  top: 10px;
-  bottom: 22px;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 7px;
-  border: 1px dashed var(--color-border-strong);
-  background: var(--color-surface-page);
-  opacity: 0.78;
-  pointer-events: none;
-  overflow: hidden;
-}
 
 .preSpawnLabel {
   display: inline-flex;
@@ -1866,59 +1523,6 @@
   background: var(--color-surface-page);
 }
 
-.graphViewport {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  flex: 1 1 0;
-  align-items: flex-start;
-  justify-content: center;
-  overflow: auto;
-  padding: 24px 36px;
-}
-
-.graphViewport[data-has-switch='true'] {
-  padding-top: 48px;
-}
-
-.graphDotGrid {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  color: var(--color-text-meta);
-  pointer-events: none;
-}
-
-.graphBoard {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex: none;
-  width: 100%;
-  min-width: min-content;
-  max-width: 1020px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 112px;
-  margin: auto;
-  box-sizing: border-box;
-}
-
-.graphBoard[data-hub-gutter='true'] {
-  padding-right: 176px;
-}
-
-.graphEdgeLayer {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-}
-
 .graphEdgeGroup {
   color: var(--color-border-strong);
 }
@@ -1991,36 +1595,12 @@
   color: var(--color-feedback-danger);
 }
 
-.graphLeaderCol {
-  position: relative;
-  z-index: 2;
-  width: 310px;
-  flex: none;
-}
-
-.graphMembersCol {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  min-width: 280px;
-  flex: 1;
-  max-width: 560px;
-  flex-direction: column;
-  gap: 12px;
-}
-
 @media (max-width: 1200px) {
-  .graphViewport {
-    padding: 20px 24px;
-  }
+  
 
-  .graphBoard {
-    gap: 56px;
-  }
+  
 
-  .graphLeaderCol {
-    width: 264px;
-  }
+  
 
   .inspector {
     width: 300px;
@@ -2090,11 +1670,6 @@
 
 .graphCard[data-dimmed='true']:hover {
   opacity: 0.78;
-}
-
-.graphLeaderCard {
-  padding: 15px 16px 14px 19px;
-  border-radius: 16px;
 }
 
 .graphCardTop {
@@ -2369,128 +1944,9 @@
   box-shadow: var(--effect-shadow-sm);
 }
 
-.topologySwitchBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  border-radius: 7px;
-  padding: 4px 9px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.topologySwitchBtn:hover {
-  color: var(--color-text-strong);
-}
-
-.topologySwitchBtn[data-active='true'] {
-  background: var(--color-tag-info-surface);
-  color: var(--color-tag-info-text);
-  font-weight: 600;
-}
-
 /* Peer-to-Peer Mesh / Orbital Ring Board with Open Central Interaction Atrium */
-.graphMeshBoard {
-  position: relative;
-  z-index: 2;
-  display: grid;
-  flex: none;
-  width: 100%;
-  min-width: min-content;
-  max-width: 1080px;
-  margin: auto;
-  align-items: center;
-  justify-items: center;
-  gap: 56px 64px;
-  grid-template-columns: repeat(3, minmax(240px, 1fr));
-}
-
-.graphMeshCard {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  max-width: 272px;
-}
-
-.graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='0'] {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='1'] {
-  grid-column: 1;
-  grid-row: 2;
-}
-
-.graphMeshBoard[data-mesh-count='3'] .graphMeshCard[data-mesh-slot='2'] {
-  grid-column: 3;
-  grid-row: 2;
-}
-
-.graphMeshBoard[data-mesh-count='4'] {
-  gap: 50px 76px;
-}
-
-.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='0'] {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='1'] {
-  grid-column: 1;
-  grid-row: 2;
-}
-
-.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='2'] {
-  grid-column: 3;
-  grid-row: 2;
-}
-
-.graphMeshBoard[data-mesh-count='4'] .graphMeshCard[data-mesh-slot='3'] {
-  grid-column: 2;
-  grid-row: 3;
-}
-
-.graphMeshBoard[data-mesh-count='5'] {
-  gap: 42px 56px;
-}
-
-.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='0'] {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='1'] {
-  grid-column: 1;
-  grid-row: 2;
-}
-
-.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='2'] {
-  grid-column: 3;
-  grid-row: 2;
-}
-
-.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='3'] {
-  grid-column: 1;
-  grid-row: 3;
-}
-
-.graphMeshBoard[data-mesh-count='5'] .graphMeshCard[data-mesh-slot='4'] {
-  grid-column: 3;
-  grid-row: 3;
-}
 
 /* 6+ nodes: 2-column perimeter ring preserving an open central atrium with zero middle-column cards */
-.graphMeshBoard[data-mesh-count='many'] {
-  grid-template-columns: minmax(240px, 340px) minmax(240px, 340px);
-  justify-content: space-between;
-  gap: 36px 140px;
-}
 
 .graphEdgeGroup[data-quiet='true'] .graphEdgePath {
   opacity: 0.2;
@@ -2790,15 +2246,6 @@
   line-height: 1.4;
 }
 
-.edgeThreadBodyText {
-  margin: 0;
-  color: var(--color-text-primary);
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .edgeThreadEmptyBody {
   color: var(--color-text-meta);
   font-size: 11px;
@@ -2871,24 +2318,6 @@
   background: var(--color-connector-toast-error-surface);
 }
 
-@media (max-width: 1200px) {
-  .graphBoard[data-hub-gutter='true'] {
-    padding-right: 128px;
-  }
-
-  .graphMeshBoard,
-  .graphMeshBoard[data-mesh-count='4'],
-  .graphMeshBoard[data-mesh-count='5'] {
-    gap: 32px 28px;
-    grid-template-columns: repeat(3, minmax(210px, 1fr));
-  }
-
-  .graphMeshBoard[data-mesh-count='many'] {
-    grid-template-columns: minmax(210px, 300px) minmax(210px, 300px);
-    gap: 28px 72px;
-  }
-}
-
 .graphScrubberDock {
   display: flex;
   flex: none;
@@ -2932,30 +2361,18 @@
     gap: 3px;
   }
 
-  .graphViewport {
-    padding: 14px 24px;
-  }
+  
 
-  .graphViewport[data-has-switch='true'] {
-    padding-top: 42px;
-  }
+  
 
   .edgeLegendDock,
   .topologySwitchDock {
     top: 8px;
   }
 
-  .graphMeshBoard,
-  .graphMeshBoard[data-mesh-count='4'],
-  .graphMeshBoard[data-mesh-count='5'] {
-    gap: 20px 74px;
-    grid-template-columns: repeat(3, minmax(200px, 230px));
-    justify-content: center;
-  }
+  
 
-  .graphMeshCard {
-    max-width: 230px;
-  }
+  
 
   .interactionPill {
     padding: 1px 7px;
@@ -3135,30 +2552,6 @@
   color: var(--color-text-meta);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-}
-
-.minimapIconBtn {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border-default);
-  border-radius: 6px;
-  background: var(--color-surface-card);
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.minimapIconBtn:hover:not(:disabled) {
-  background: var(--color-surface-hover);
-  color: var(--color-text-strong);
-}
-
-.minimapIconBtn:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
 }
 
 .minimapZoomBadge {
@@ -3562,139 +2955,44 @@
    Step 2: Export PNG Action, Compact Markdown Renderer, Mermaid Sequence Theater
    ============================================================================ */
 
-.headerActionBtn {
+/* Compact XSS-safe Markdown inside Edge Thread & Member I/O Inspector */
+.segLabel {
   display: inline-flex;
-  height: 30px;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 8px;
-  padding: 0 10px;
-  background: var(--color-surface-card);
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.headerActionBtn:hover:not(:disabled) {
-  border-color: var(--color-border-accent);
-  background: var(--color-surface-hover);
-  color: var(--color-text-strong);
-}
-
-.headerActionBtn[data-done='true'] {
-  border-color: var(--color-feedback-success);
-  background: var(--color-connector-toast-success-surface);
-  color: var(--color-connector-toast-success-text);
-}
-
-.headerActionBtn:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
-/* Compact XSS-safe Markdown inside Edge Thread & Member I/O Inspector */
 .replayMd {
-  color: var(--color-text-primary);
   font-size: 11.5px;
   line-height: 1.55;
   word-break: break-word;
 }
 
-.replayMd p {
-  margin: 0 0 6px;
+.replayMd :is(p, ul, ol) {
+  margin: 0 0 5px;
 }
 
-.replayMd p:last-child {
+.replayMd :is(p, ul, ol):last-child {
   margin-bottom: 0;
 }
 
-.replayMd h1,
-.replayMd h2,
-.replayMd h3,
-.replayMd h4 {
-  margin: 8px 0 4px;
-  color: var(--color-text-strong);
+.replayMd :is(h1, h2, h3, h4) {
+  margin: 6px 0 3px;
   font-size: 12px;
-  font-weight: 600;
   line-height: 1.35;
 }
 
-.replayMd h1:first-child,
-.replayMd h2:first-child,
-.replayMd h3:first-child,
-.replayMd h4:first-child {
-  margin-top: 0;
-}
-
-.replayMd ul,
-.replayMd ol {
-  margin: 0 0 6px;
-  padding-left: 16px;
-}
-
-.replayMd li {
-  margin: 2px 0;
+.replayMd code::before,
+.replayMd code::after {
+  content: none;
 }
 
 .replayMd code {
   border-radius: 4px;
   padding: 1px 4px;
   background: var(--color-surface-muted);
-  color: var(--color-text-strong);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10.5px;
-}
-
-.replayMd pre {
-  margin: 6px 0;
-  border: 1px solid var(--color-border-default);
-  border-radius: 6px;
-  padding: 7px 9px;
-  background: var(--color-surface-page);
-  overflow-x: auto;
-}
-
-.replayMd pre code {
-  padding: 0;
-  background: transparent;
-  font-size: 10.5px;
-  line-height: 1.45;
-}
-
-.replayMd blockquote {
-  margin: 6px 0;
-  border-left: 2px solid var(--color-border-accent);
-  padding-left: 8px;
-  color: var(--color-text-secondary);
-}
-
-.replayMd table {
-  width: 100%;
-  margin: 6px 0;
-  border-collapse: collapse;
-  font-size: 10.5px;
-}
-
-.replayMd th,
-.replayMd td {
-  border: 1px solid var(--color-border-default);
-  padding: 3px 6px;
-  text-align: left;
-}
-
-.replayMd th {
-  background: var(--color-surface-muted);
-  color: var(--color-text-strong);
-  font-weight: 600;
-}
-
-.replayMd a {
-  color: var(--color-action-primary);
-  text-decoration: underline;
+  font-weight: 500;
 }
 
 .edgeThreadMarkdown {
@@ -3755,34 +3053,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.sequenceCopyBtn {
-  display: inline-flex;
-  height: 24px;
-  align-items: center;
-  gap: 5px;
-  margin-left: 4px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 6px;
-  padding: 0 9px;
-  background: var(--color-surface-card);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.sequenceCopyBtn:hover:not(:disabled) {
-  border-color: var(--color-border-accent);
-  background: var(--color-surface-hover);
-  color: var(--color-text-strong);
-}
-
-.sequenceCopyBtn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .sequenceViewport {
