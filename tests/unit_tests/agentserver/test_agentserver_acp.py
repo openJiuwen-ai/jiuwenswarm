@@ -863,7 +863,13 @@ async def test_handle_initialize_falls_back_to_default_capabilities(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("request_metadata", "expected_user_id"),
+    [({}, ""), ({"user_id": "wire_user"}, "wire_user")],
+)
+async def test_handle_session_create_returns_session_id(
+    monkeypatch, tmp_path, request_metadata, expected_user_id,
+):
     server = AgentWebSocketServerHarness()
     fake_manager = FakeAgentManager(session_id="acp_session_001")
     server.set_agent_manager_for_test(fake_manager)
@@ -877,7 +883,8 @@ async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
         request_id="req-session-create",
         channel_id="acp",
         req_method=ReqMethod.SESSION_CREATE,
-        params={"create_token": "create-acp-001"},
+        params={"create_token": "create-acp-001", "user_id": "params_user"},
+        metadata=request_metadata,
     )
 
     await server.handle_session_create_for_test(fake_ws, request, asyncio.Lock())
@@ -887,6 +894,7 @@ async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
     assert fake_manager.claim_session_calls[0]["create_token"] == "create-acp-001"
     metadata = json.loads((sessions_root / "acp_session_001" / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["mode"] == "agent"
+    assert metadata["user_id"] == expected_user_id
     assert fake_ws.sent == [
         {
             "response_id": "req-session-create",

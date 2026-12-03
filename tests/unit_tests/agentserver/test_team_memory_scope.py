@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,13 +22,12 @@ def agent_home(tmp_path: Path):
     """Point core's agent-teams home at a temp dir for the duration of a test."""
     from openjiuwen.agent_teams import paths
 
-    original = paths.get_openjiuwen_home()
     home = tmp_path / "jiuwen_home"
-    paths.configure_openjiuwen_home(home)
+    token = paths.set_task_openjiuwen_home(home)
     try:
         yield home
     finally:
-        paths.configure_openjiuwen_home(original)
+        paths.reset_task_openjiuwen_home(token)
 
 
 @pytest.fixture(autouse=True)
@@ -356,11 +356,6 @@ def test_seed_does_not_overwrite_existing_shared_memory(
 def test_team_home_deletion_does_not_touch_shared_memory(agent_home, tmp_path):
     from jiuwenswarm.server.runtime.team_entity_store import TeamEntityStore
 
-    # Importing the server package re-runs the agent-teams home bootstrap;
-    # re-pin the temp home before building paths under test.
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     shared = scope.shared_team_memory_dir(
         "team_a", scope._tenant_token(sessions_root), scope._user_token("u1")
@@ -382,9 +377,6 @@ def test_team_home_deletion_does_not_touch_shared_memory(agent_home, tmp_path):
 
 @pytest.mark.asyncio
 async def test_team_delete_helper_removes_only_caller_namespace(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     tenant = scope._tenant_token(sessions_root)
     caller = scope.shared_team_memory_dir("team_a", tenant, scope._user_token("u1"))
@@ -406,9 +398,6 @@ async def test_team_delete_helper_removes_only_caller_namespace(agent_home, tmp_
 
 @pytest.mark.asyncio
 async def test_team_delete_helper_keeps_other_tenants(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     root_a = _sessions_root(tmp_path, "tenant_a")
     root_b = _sessions_root(tmp_path, "tenant_b")
     caller = scope.shared_team_memory_dir(
@@ -439,9 +428,6 @@ async def test_team_delete_helper_keeps_other_tenants(agent_home, tmp_path):
 
 
 def test_lossy_team_names_do_not_share_a_directory(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     tenant = scope._tenant_token(sessions_root)
     user = scope._user_token("u1")
@@ -528,7 +514,6 @@ async def test_team_delete_handler_cleans_caller_shared_memory(tmp_path, monkeyp
     cleanup.assert_awaited_once_with(
         logical_team_name="team_a",
         request_metadata={"user_id": "u1"},
-        user_id="u1",
         sessions_root=sessions_root,
     )
     # Memory cleanup must happen before entity/binding deletion so a failure
@@ -642,7 +627,6 @@ async def test_installed_extractor_lock_serializes_cross_session_runs(
     from openjiuwen.agent_teams.memory import extractor
 
     scope._reset_extraction_patch_for_tests()
-    original = extractor.run_team_memory_extraction
     active = 0
     max_active = 0
 
@@ -656,6 +640,10 @@ async def test_installed_extractor_lock_serializes_cross_session_runs(
     monkeypatch.setattr(extractor, "run_team_memory_extraction", fake)
     try:
         assert scope.install_team_memory_extraction_lock() is True
+        wrapper = extractor.run_team_memory_extraction
+        assert wrapper is not fake
+        assert scope.install_team_memory_extraction_lock() is True
+        assert extractor.run_team_memory_extraction is wrapper
         await asyncio.gather(
             *(
                 extractor.run_team_memory_extraction(
@@ -669,7 +657,8 @@ async def test_installed_extractor_lock_serializes_cross_session_runs(
         )
         assert max_active == 1
     finally:
-        monkeypatch.setattr(extractor, "run_team_memory_extraction", original)
+        scope._reset_extraction_patch_for_tests()
+    assert extractor.run_team_memory_extraction is fake
 
 
 
@@ -683,11 +672,9 @@ def _memory_file_for(logical_team: str) -> Path:
 
 @pytest.mark.asyncio
 async def test_session_reset_keeps_shared_team_memory(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
     from jiuwenswarm.server import agent_ws_server as mod
     from jiuwenswarm.server.handlers import team as team_handlers
 
-    paths.configure_openjiuwen_home(agent_home)
     memory_file = _memory_file_for("team_a")
 
     request = SimpleNamespace(
@@ -727,10 +714,8 @@ async def test_session_reset_keeps_shared_team_memory(agent_home, tmp_path):
 
 @pytest.mark.asyncio
 async def test_runtime_dissolve_keeps_shared_team_memory(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
     from jiuwenswarm.server.handlers import team as team_handlers
 
-    paths.configure_openjiuwen_home(agent_home)
     memory_file = _memory_file_for("team_b")
 
     request = SimpleNamespace(
@@ -782,9 +767,6 @@ def test_user_tokens_are_collision_proof():
 
 @pytest.mark.asyncio
 async def test_late_extraction_after_delete_is_skipped(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     old_dir = scope.shared_team_memory_dir(
         "team_a", scope._tenant_token(sessions_root), scope._user_token("u1")
@@ -817,9 +799,6 @@ async def test_late_extraction_after_delete_is_skipped(agent_home, tmp_path):
 
 
 def test_recreated_team_reads_a_fresh_generation(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     tenant = scope._tenant_token(sessions_root)
     user = scope._user_token("u1")
@@ -851,9 +830,6 @@ def test_hardlink_fallback_never_overwrites_newer_memory(tmp_path, monkeypatch):
 async def test_delete_keeps_new_generation_written_concurrently(
     agent_home, tmp_path, monkeypatch
 ):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     tenant = scope._tenant_token(sessions_root)
     user = scope._user_token("u1")
@@ -863,10 +839,12 @@ async def test_delete_keeps_new_generation_written_concurrently(
     (old_dir / scope.TEAM_MEMORY_FILENAME).write_text("old", encoding="utf-8")
 
     original_bump = scope._bump_generation
+    event_loop_thread = threading.get_ident()
     new_file = None
 
     def _bump_and_publish_new_generation(state_path):
         nonlocal new_file
+        assert threading.get_ident() != event_loop_thread
         generation = original_bump(state_path)
         # state_path = <team_root>/.state/<tenant>/<user>.json
         team_root = state_path.parent.parent.parent
@@ -888,6 +866,84 @@ async def test_delete_keeps_new_generation_written_concurrently(
     assert not (old_dir / scope.TEAM_MEMORY_FILENAME).exists()
     assert new_file is not None
     assert new_file.read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_memory_delete_keeps_lock_until_file_cleanup_finishes(
+    agent_home, tmp_path, monkeypatch,
+):
+    sessions_root = _sessions_root(tmp_path)
+    metadata = {"user_id": "owner"}
+    owner = scope.resolve_team_memory_owner(request_metadata=metadata, sessions_root=sessions_root)
+    assert owner is not None
+    old_dir = scope.shared_team_memory_dir("team_a", *owner)
+    assert old_dir is not None
+    old_dir.mkdir(parents=True)
+    file_lock = scope._async_lock_for(str(old_dir.resolve()))
+    original_bump = scope._bump_generation
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    finish = threading.Event()
+
+    def wait_before_bump(path):
+        loop.call_soon_threadsafe(started.set)
+        assert finish.wait(timeout=5)
+        return original_bump(path)
+
+    monkeypatch.setattr(scope, "_bump_generation", wait_before_bump)
+    deletion = asyncio.create_task(scope.delete_shared_team_memory_dir(
+        logical_team_name="team_a", request_metadata=metadata, sessions_root=sessions_root,
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        deletion.cancel()
+        await asyncio.sleep(0)
+        assert file_lock.locked()
+        assert not deletion.done()
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(deletion, timeout=5)
+    assert not file_lock.locked()
+    assert not old_dir.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_state", ["{", "[]", '{"generation": -1}'])
+async def test_invalid_generation_does_not_reuse_or_delete_gen_zero(
+    agent_home, tmp_path, monkeypatch, invalid_state,
+):
+    sessions_root = _sessions_root(tmp_path)
+    metadata = {"user_id": "owner"}
+    owner = scope.resolve_team_memory_owner(request_metadata=metadata, sessions_root=sessions_root)
+    assert owner is not None
+    old_dir = scope.shared_team_memory_dir("team_a", *owner)
+    assert old_dir is not None
+    old_dir.mkdir(parents=True)
+    old_file = old_dir / scope.TEAM_MEMORY_FILENAME
+    old_file.write_text("stale", encoding="utf-8")
+    guard = scope._generation_guard(old_dir)
+    assert guard is not None
+    state_path, _ = guard
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(invalid_state, encoding="utf-8")
+
+    monkeypatch.setattr(scope, "_get_session_metadata", lambda *_: metadata)
+    spec = _make_spec()
+    assert scope.apply_shared_team_memory_dir(
+        spec, session_id="s1", logical_team_name="team_a", runtime_team_name="team_a_s1",
+        request_metadata=metadata, sessions_root=sessions_root,
+    ) is None
+    assert spec.memory.team_memory_dir is None
+
+    extraction = AsyncMock()
+    assert await scope.run_serialized_team_memory_operation(old_dir, extraction) is None
+    extraction.assert_not_awaited()
+    assert await scope.delete_shared_team_memory_dir(
+        logical_team_name="team_a", request_metadata=metadata, sessions_root=sessions_root,
+    ) == scope.MEMORY_DELETE_FAILED
+    assert state_path.read_text(encoding="utf-8") == invalid_state
+    assert old_file.read_text(encoding="utf-8") == "stale"
 
 
 def test_user_token_uses_full_digest():
@@ -954,30 +1010,6 @@ async def test_team_delete_can_retry_after_memory_cleanup_failure(
         assert responses[-1].payload["deleted"] is True
         entity_store.delete_team_directory.assert_called_once_with("team_a")
         binding_store.delete.assert_called_once_with("team_a")
-
-
-@pytest.mark.asyncio
-async def test_delete_resolves_params_only_user_id(agent_home, tmp_path):
-    from openjiuwen.agent_teams import paths
-
-    paths.configure_openjiuwen_home(agent_home)
-    sessions_root = _sessions_root(tmp_path)
-    target = scope.shared_team_memory_dir(
-        "team_a", scope._tenant_token(sessions_root), scope._user_token("params_user")
-    )
-    assert target is not None
-    target.mkdir(parents=True)
-    (target / scope.TEAM_MEMORY_FILENAME).write_text("memory", encoding="utf-8")
-
-    # Compatibility requests carry the id in params only; the session-create
-    # path persists it, and delete must resolve the same identity.
-    assert await scope.delete_shared_team_memory_dir(
-        logical_team_name="team_a",
-        request_metadata={},
-        user_id="params_user",
-        sessions_root=sessions_root,
-    ) == scope.MEMORY_DELETE_DELETED
-    assert not (target / scope.TEAM_MEMORY_FILENAME).exists()
 
 
 @pytest.mark.asyncio
@@ -1051,16 +1083,36 @@ async def test_with_sessions_delete_checks_memory_before_history(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_team_delete_handler_uses_params_only_user_id(tmp_path):
+@pytest.mark.parametrize(
+    ("memory_tenant", "params_user_id", "should_delete"),
+    [
+        ("tenant_a", None, False),
+        ("tenant_a", "owner", False),
+        ("tenant_b", None, True),
+        (None, None, True),
+    ],
+)
+async def test_team_delete_without_routing_identity(
+    agent_home, tmp_path, memory_tenant, params_user_id, should_delete,
+):
     from jiuwenswarm.server.handlers import team as team_handlers
 
     sessions_root = _sessions_root(tmp_path)
+    memory_file = None
+    if memory_tenant:
+        memory_root = _sessions_root(tmp_path, memory_tenant)
+        target = scope.shared_team_memory_dir(
+            "team_a", scope._tenant_token(memory_root), scope._user_token("owner")
+        )
+        assert target is not None
+        target.mkdir(parents=True)
+        memory_file = target / scope.TEAM_MEMORY_FILENAME
+        memory_file.write_text("memory", encoding="utf-8")
+    params = {"team_name": "team_a", "mode": "team"}
+    if params_user_id:
+        params["user_id"] = params_user_id
     request = SimpleNamespace(
-        params={
-            "team_name": "team_a",
-            "mode": "team",
-            "user_id": "params_user",
-        },
+        params=params,
         request_id="req-delete-params",
         channel_id="officeclaw",
         metadata={},
@@ -1072,7 +1124,6 @@ async def test_team_delete_handler_uses_params_only_user_id(tmp_path):
     binding_store.get.return_value = SimpleNamespace(team_name="team_a")
     entity_store = MagicMock()
     entity_store.exists.return_value = True
-    cleanup = AsyncMock(return_value=scope.MEMORY_DELETE_DELETED)
 
     with patch.object(
         team_handlers, "_find_team_session_ids", new=AsyncMock(return_value=[]),
@@ -1085,13 +1136,96 @@ async def test_team_delete_handler_uses_params_only_user_id(tmp_path):
     ), patch.object(
         team_handlers, "_sessions_dir_for_request", return_value=sessions_root,
     ), patch.object(
-        team_handlers, "delete_shared_team_memory_dir", new=cleanup,
-    ), patch.object(
-        team_handlers, "encode_agent_response_for_wire", return_value=b"wire",
+        team_handlers, "encode_agent_response_for_wire", side_effect=lambda resp, **_: resp,
     ):
         await team_handlers.handle_team_delete(ctx)
 
-    assert cleanup.await_args.kwargs["user_id"] == "params_user"
+    response = ctx.sink.send_wire.await_args.args[0]
+    assert response.ok is should_delete
+    assert response.payload["deleted"] is should_delete
+    if should_delete:
+        entity_store.delete_team_directory.assert_called_once_with("team_a")
+        binding_store.delete.assert_called_once_with("team_a")
+    else:
+        assert response.payload["reason"] == "TEAM_MEMORY_IDENTITY_REQUIRED"
+        assert response.payload["team_memory_deleted"] is False
+        entity_store.delete_team_directory.assert_not_called()
+        binding_store.delete.assert_not_called()
+    if memory_file is not None:
+        assert memory_file.read_text(encoding="utf-8") == "memory"
+
+
+@pytest.mark.asyncio
+async def test_first_shared_load_and_ownerless_delete_use_the_same_tenant_gate(
+    agent_home, tmp_path, monkeypatch,
+):
+    sessions_root = _sessions_root(tmp_path)
+    metadata = {"user_id": "owner"}
+    monkeypatch.setattr(scope, "_get_session_metadata", lambda *_: metadata)
+    monkeypatch.setattr(scope, "LIFECYCLE_LOAD_TIMEOUT_SECONDS", 0.05)
+    arguments = {
+        "session_id": "s1",
+        "logical_team_name": "team_a",
+        "runtime_team_name": "team_a_s1",
+        "request_metadata": metadata,
+        "sessions_root": sessions_root,
+    }
+    with scope.shared_team_memory_lifecycle(
+        "team_a", None, deleting=True, sessions_root=sessions_root,
+    ):
+        assert await asyncio.to_thread(scope.apply_shared_team_memory_dir, _make_spec(), **arguments) is None
+
+    shared = await asyncio.to_thread(scope.apply_shared_team_memory_dir, _make_spec(), **arguments)
+    assert shared is not None
+    assert not (Path(shared) / scope.TEAM_MEMORY_FILENAME).exists()
+    with pytest.raises(scope.TeamMemoryLifecycleError, match="Retry with the owner's identity"):
+        with scope.shared_team_memory_lifecycle(
+            "team_a", None, deleting=True, sessions_root=sessions_root,
+        ):
+            pytest.fail("delete must not pass the tenant gate before the first extraction")
+
+
+@pytest.mark.asyncio
+async def test_team_spec_retries_lifecycle_lock_without_blocking_loop(
+    agent_home, tmp_path, monkeypatch,
+):
+    import portalocker
+
+    sessions_root = _sessions_root(tmp_path)
+    metadata = {"user_id": "u1"}
+    owner = scope.resolve_team_memory_owner(
+        request_metadata=metadata, sessions_root=sessions_root,
+    )
+    _install_spec_loader(monkeypatch, {"sess_1": ("team_a", "team_a_sess_1")})
+    monkeypatch.setattr(scope, "_get_session_metadata", lambda *_: metadata)
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.enrich_team_spec_for_swarm", lambda *_, **__: None)
+    manager = TeamManager()
+    monkeypatch.setattr(manager, "_ensure_postgresql_for_leader", AsyncMock())
+    monkeypatch.setattr(manager, "apply_team_plan_mode", lambda *_, **__: None)
+    loop = asyncio.get_running_loop()
+    contended = asyncio.Event()
+    lock = portalocker.Lock._get_lock
+
+    def signal_contention(self, file_handle):
+        try:
+            return lock(self, file_handle)
+        except portalocker.exceptions.LockException:
+            loop.call_soon_threadsafe(contended.set)
+            raise
+
+    monkeypatch.setattr(portalocker.Lock, "_get_lock", signal_contention)
+    with scope.shared_team_memory_lifecycle("team_a", owner, deleting=True):
+        load = asyncio.create_task(manager.get_swarm_enriched_team_spec(
+            "sess_1", mode="team", request_metadata=metadata,
+            config_base={}, sessions_root=sessions_root,
+        ))
+        await asyncio.wait_for(contended.wait(), timeout=5)
+        pending_while_locked = not load.done()
+
+    spec = await asyncio.wait_for(load, timeout=5)
+    assert pending_while_locked
+    assert spec.team_name == "team_a_sess_1"
+    assert spec.memory.team_memory_dir
 
 
 @pytest.mark.asyncio
@@ -1103,13 +1237,13 @@ async def test_team_delete_fences_memory_load_and_reports_partial_cleanup(
 
     from jiuwenswarm.server.handlers import team as team_handlers
 
-    paths.configure_openjiuwen_home(agent_home)
     sessions_root = _sessions_root(tmp_path)
     session_dir = sessions_root / "sess_1"
     session_dir.mkdir()
     history = session_dir / "history.txt"
     history.write_text("history", encoding="utf-8")
     metadata = {"user_id": "u1"}
+    monkeypatch.setattr(scope, "LIFECYCLE_LOAD_TIMEOUT_SECONDS", 0.05)
     arguments = {
         "session_id": "sess_1",
         "logical_team_name": "team_a",
@@ -1131,8 +1265,9 @@ async def test_team_delete_fences_memory_load_and_reports_partial_cleanup(
 
     async def resume_during_delete(*args, **kwargs):
         assert not old_file.exists()
-        with pytest.raises(scope.TeamMemoryLifecycleError, match="busy"):
-            scope.apply_shared_team_memory_dir(_make_spec(), **arguments)
+        spec = _make_spec()
+        assert await asyncio.to_thread(scope.apply_shared_team_memory_dir, spec, **arguments) is None
+        assert not spec.memory.team_memory_dir
         # Another owner's session can still resolve memory for the same preset.
         assert scope.apply_shared_team_memory_dir(
             _make_spec(),

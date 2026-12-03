@@ -1028,14 +1028,14 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             binding_store = get_team_binding_store()
             entity_store = get_team_entity_store()
             sessions_root = _sessions_dir_for_request(request)
-            user_id = _request_user_id(request)
             memory_owner = resolve_team_memory_owner(
                 request_metadata=request.metadata,
-                user_id=user_id,
                 sessions_root=sessions_root,
             )
             memory_lifecycle.enter_context(
-                shared_team_memory_lifecycle(team_name, memory_owner, deleting=True)
+                shared_team_memory_lifecycle(
+                    team_name, memory_owner, deleting=True, sessions_root=sessions_root,
+                )
             )
             team_session_ids = await _find_team_session_ids(
                 team_name,
@@ -1056,7 +1056,6 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                         memory_result = await delete_shared_team_memory_dir(
                             logical_team_name=team_name,
                             request_metadata=request.metadata,
-                            user_id=user_id,
                             sessions_root=sessions_root,
                         )
                     except Exception:  # noqa: BLE001
@@ -1105,7 +1104,6 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                         memory_result = await delete_shared_team_memory_dir(
                             logical_team_name=team_name,
                             request_metadata=request.metadata,
-                            user_id=user_id,
                             sessions_root=sessions_root,
                         )
                     except Exception:  # noqa: BLE001
@@ -1263,9 +1261,10 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                 payload={
                     "error": str(exc),
                     "code": "DELETE_FAILED",
-                    "reason": "TEAM_MEMORY_DELETE_FAILED",
+                    "reason": exc.reason,
                     "team_name": team_name,
                     "deleted": False,
+                    "team_memory_deleted": False,
                 },
                 metadata=request.metadata,
             )

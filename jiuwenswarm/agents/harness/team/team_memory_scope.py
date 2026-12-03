@@ -35,6 +35,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, TypeVar
 
+from jiuwenswarm.common.request_identity import web_routing_identity
+
 logger = logging.getLogger(__name__)
 
 TEAM_MEMORY_FILENAME = "TEAM_MEMORY.md"
@@ -45,12 +47,14 @@ LOGICAL_TEAM_PREFIX_MAX = 32
 USER_PREFIX_MAX = 16
 GENERATION_PREFIX = "gen-"
 STATE_DIRNAME = ".state"
+LIFECYCLE_LOAD_TIMEOUT_SECONDS = 2
 EXTRACTION_LOCK_TIMEOUT_SECONDS = 300
 MEMORY_DELETE_DELETED = "deleted"
 MEMORY_DELETE_ABSENT = "absent"
 MEMORY_DELETE_FAILED = "failed"
 
 _T = TypeVar("_T")
+_Extraction = Callable[..., Awaitable[None]]
 
 # One asyncio.Lock per (event loop, resolved dir).  Keying by loop keeps the
 # module usable from tests that create a fresh loop per function.
@@ -59,7 +63,8 @@ _LOOP_LOCKS: "weakref.WeakKeyDictionary[Any, dict[str, asyncio.Lock]]" = (
 )
 _LOOP_LOCKS_GUARD = threading.Lock()
 _PATCH_GUARD = threading.Lock()
-_EXTRACTION_PATCHED = False
+# Keep the installed wrapper and the original together for test teardown.
+_EXTRACTION_PATCH: tuple[_Extraction, _Extraction] | None = None
 
 
 def _full_digest(value: str) -> str:
@@ -88,18 +93,6 @@ def _safe_segment(value: Any, *, fallback: str = "_") -> str:
         normalized = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)
         normalized = normalized.strip("._-")
         return normalized[:96] or fallback
-
-
-def _request_user_id(metadata: Any) -> str:
-    """Read the authoritative wire user id from request metadata."""
-    if not isinstance(metadata, dict):
-        return ""
-    try:
-        from jiuwenswarm.common.request_identity import web_routing_identity
-
-        return str(web_routing_identity(metadata).get("user_id") or "").strip()
-    except Exception:  # noqa: BLE001
-        return str(metadata.get("user_id") or "").strip()
 
 
 def _tenant_token(sessions_root: str | Path | None) -> str:
@@ -190,7 +183,6 @@ def resolve_team_memory_owner(
     request_metadata: Any = None,
     session_metadata: Any = None,
     sessions_root: str | Path | None = None,
-    user_id: str | None = None,
 ) -> tuple[str, str] | None:
     """Return ``(tenant_token, user_token)`` for the shared memory namespace.
 
@@ -200,7 +192,7 @@ def resolve_team_memory_owner(
     team memory to the next account using the same install.  Without a user id
     we return ``None`` and keep the previous session-scoped behavior.
     """
-    resolved_user_id = str(user_id or "").strip() or _request_user_id(request_metadata)
+    resolved_user_id = web_routing_identity(request_metadata).get("user_id", "")
     if not resolved_user_id and isinstance(session_metadata, dict):
         resolved_user_id = str(session_metadata.get("user_id") or "").strip()
     user_token = _user_token(resolved_user_id)
@@ -210,7 +202,13 @@ def resolve_team_memory_owner(
 
 
 class TeamMemoryLifecycleError(RuntimeError):
-    """The shared memory owner is being deleted or its lock is unavailable."""
+    """Shared memory cannot safely complete a lifecycle operation."""
+
+    reason = "TEAM_MEMORY_DELETE_FAILED"
+
+
+class _TeamMemoryIdentityRequired(TeamMemoryLifecycleError):
+    reason = "TEAM_MEMORY_IDENTITY_REQUIRED"
 
 
 @contextmanager
@@ -219,27 +217,68 @@ def shared_team_memory_lifecycle(
     owner: tuple[str, str] | None,
     *,
     deleting: bool = False,
+    sessions_root: str | Path | None = None,
 ) -> Iterator[None]:
-    """Fence spec loading while a delete changes the owner's generation."""
-    if owner is None:
+    """Serialize owner deletion and fence deletion without a known owner."""
+    if owner is None and not deleting:
         yield
         return
     team_root = _logical_team_memory_root(logical_team_name)
     if team_root is None:
         raise TeamMemoryLifecycleError("Could not resolve the shared team memory directory.")
+    tenant_token = owner[0] if owner is not None else _tenant_token(sessions_root)
+    tenant_dir = team_root / tenant_token
+    tenant_lock = team_root / LOCKS_DIRNAME / f"{tenant_token}.tenant-lifecycle.lock"
+    if owner is None:
+        with _memory_lifecycle_lock(tenant_lock, deleting=True, exclusive=True):
+            if _tenant_memory_is_registered(team_root, tenant_token):
+                raise _TeamMemoryIdentityRequired(
+                    "Team memory exists for this tenant. Retry with the owner's identity."
+                )
+            yield
+        return
 
+    # Register the tenant before returning a spec that can later write memory.
+    # An ownerless delete holds this same gate until team and session cleanup
+    # finish. The directory remains after owner-specific deletion.
+    if not _tenant_memory_is_registered(team_root, tenant_token):
+        with _memory_lifecycle_lock(tenant_lock, deleting=deleting, exclusive=True):
+            try:
+                tenant_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise TeamMemoryLifecycleError("Could not register shared team memory.") from exc
+    owner_digest = _full_digest(f"{tenant_token}/{owner[1]}")
+    owner_lock = team_root / LOCKS_DIRNAME / f"{owner_digest}.lifecycle.lock"
+    with _memory_lifecycle_lock(owner_lock, deleting=deleting):
+        yield
+
+
+def _tenant_memory_is_registered(team_root: Path, tenant_token: str) -> bool:
+    for path in (team_root / tenant_token, team_root / STATE_DIRNAME / tenant_token):
+        try:
+            path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise TeamMemoryLifecycleError("Could not inspect shared team memory.") from exc
+        return True
+    return False
+
+
+@contextmanager
+def _memory_lifecycle_lock(
+    lock_path: Path, *, deleting: bool, exclusive: bool = False,
+) -> Iterator[None]:
     import portalocker
 
-    tenant_token, user_token = owner
-    owner_digest = _full_digest(f"{tenant_token}/{user_token}")
-    lock_path = team_root / LOCKS_DIRNAME / f"{owner_digest}.lifecycle.lock"
     # Shared Windows locks can require the optional pywin32 dependency.
-    flags = portalocker.LOCK_EX if deleting or os.name == "nt" else portalocker.LOCK_SH
+    flags = portalocker.LOCK_EX if exclusive or deleting or os.name == "nt" else portalocker.LOCK_SH
     lock = portalocker.Lock(
         str(lock_path),
         mode="a+",
         flags=flags | portalocker.LOCK_NB,
-        timeout=0,
+        timeout=0 if deleting else LIFECYCLE_LOAD_TIMEOUT_SECONDS,
+        check_interval=0.05,
     )
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -270,9 +309,14 @@ def _state_path(team_root: Path, tenant_token: str, user_token: str) -> Path:
 def _read_generation(state_path: Path) -> int:
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
-        return max(0, int(data.get("generation", 0)))
-    except (OSError, ValueError, TypeError):
+    except FileNotFoundError:
         return 0
+    except (OSError, ValueError) as exc:
+        raise TeamMemoryLifecycleError(f"Could not read shared memory generation: {state_path}") from exc
+    generation = data.get("generation") if isinstance(data, dict) else None
+    if type(generation) is not int or generation < 0:
+        raise TeamMemoryLifecycleError(f"Invalid shared memory generation: {state_path}")
+    return generation
 
 
 def _bump_generation(state_path: Path) -> int:
@@ -474,9 +518,8 @@ def _seed_from_legacy(shared_dir: Path, legacy_dir: Path | None) -> None:
     only copy the current session's file (which necessarily belongs to the same
     thread/owner).  Other old threads are intentionally not merged.
 
-    This runs inline on the request path, so it must never wait on the
-    extraction lock: blocking there would freeze the event loop while the
-    lock holder (a different session's extraction) is itself awaiting I/O.
+    Atomic publication lets seeding proceed without waiting on the extraction
+    lock, which can be held across a model call.
     """
     if legacy_dir is None:
         return
@@ -517,9 +560,7 @@ async def delete_shared_team_memory_dir(
     *,
     logical_team_name: str,
     request_metadata: Any = None,
-    session_metadata: Any = None,
     sessions_root: str | Path | None = None,
-    user_id: str | None = None,
 ) -> str:
     """Delete only the caller's owner namespace for one logical team.
 
@@ -540,18 +581,8 @@ async def delete_shared_team_memory_dir(
     """
     owner = resolve_team_memory_owner(
         request_metadata=request_metadata,
-        session_metadata=session_metadata,
         sessions_root=sessions_root,
-        user_id=user_id,
     )
-    if owner is None:
-        logger.warning(
-            "[TeamMemoryScope] no reliable owner identity; skip shared memory "
-            "delete: team=%s",
-            logical_team_name,
-        )
-        return MEMORY_DELETE_ABSENT
-    tenant_token, user_token = owner
     team_root = _logical_team_memory_root(logical_team_name)
     if team_root is None:
         logger.warning(
@@ -559,13 +590,27 @@ async def delete_shared_team_memory_dir(
             logical_team_name,
         )
         return MEMORY_DELETE_FAILED
+    if owner is None:
+        tenant_token = _tenant_token(sessions_root)
+        try:
+            if await asyncio.to_thread(_tenant_memory_is_registered, team_root, tenant_token):
+                return MEMORY_DELETE_FAILED
+        except TeamMemoryLifecycleError as exc:
+            logger.warning("[TeamMemoryScope] %s", exc)
+            return MEMORY_DELETE_FAILED
+        return MEMORY_DELETE_ABSENT
+    tenant_token, user_token = owner
     state_path = _state_path(team_root, tenant_token, user_token)
     owner_dir = team_root / tenant_token / user_token
 
     # Retry when a concurrent delete bumped the generation between our read and
     # lock acquisition: the lock must always cover the generation we delete.
     for _attempt in range(3):
-        current_generation = _read_generation(state_path)
+        try:
+            current_generation = await asyncio.to_thread(_read_generation, state_path)
+        except TeamMemoryLifecycleError as exc:
+            logger.warning("[TeamMemoryScope] %s", exc)
+            return MEMORY_DELETE_FAILED
         generation_dir = owner_dir / f"{GENERATION_PREFIX}{current_generation}"
         path_key = str(generation_dir.resolve())
         async with _async_lock_for(path_key):
@@ -582,36 +627,12 @@ async def delete_shared_team_memory_dir(
                 )
                 return MEMORY_DELETE_FAILED
             try:
-                if _read_generation(state_path) != current_generation:
+                removed_any = await _finish_file_operation(
+                    _delete_locked_generation, state_path, owner_dir, current_generation,
+                )
+                if removed_any is None:
                     continue
-                _bump_generation(state_path)
-                removed_any = False
-                if owner_dir.is_dir():
-                    for child in list(owner_dir.iterdir()):
-                        if child.is_symlink() or not child.name.startswith(
-                            GENERATION_PREFIX
-                        ):
-                            continue
-                        try:
-                            child_generation = int(
-                                child.name[len(GENERATION_PREFIX):]
-                            )
-                        except ValueError:
-                            continue
-                        if child_generation > current_generation:
-                            # Written by a concurrent process after our bump;
-                            # it belongs to the recreated generation.
-                            continue
-                        if child.is_dir():
-                            shutil.rmtree(child)
-                        else:
-                            child.unlink()
-                        removed_any = True
-                    try:
-                        owner_dir.rmdir()
-                    except OSError:
-                        pass
-            except OSError as exc:
+            except (OSError, TeamMemoryLifecycleError) as exc:
                 logger.warning(
                     "[TeamMemoryScope] failed to delete shared team memory: "
                     "team=%s dir=%s error=%s",
@@ -646,6 +667,52 @@ async def delete_shared_team_memory_dir(
     return MEMORY_DELETE_FAILED
 
 
+def _delete_locked_generation(state_path: Path, owner_dir: Path, generation: int) -> bool | None:
+    if _read_generation(state_path) != generation:
+        return None
+    _bump_generation(state_path)
+    try:
+        children = list(owner_dir.iterdir())
+    except FileNotFoundError:
+        return False
+    removed_any = False
+    for child in children:
+        if child.is_symlink() or not child.name.startswith(GENERATION_PREFIX):
+            continue
+        try:
+            child_generation = int(child.name[len(GENERATION_PREFIX):])
+        except ValueError:
+            continue
+        if child_generation > generation:
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+        removed_any = True
+    try:
+        owner_dir.rmdir()
+    except OSError:
+        pass
+    return removed_any
+
+
+async def _finish_file_operation(operation: Callable[..., _T], *args: Any) -> _T:
+    """Let a started filesystem mutation finish before callers release locks."""
+    task = asyncio.create_task(asyncio.to_thread(operation, *args))
+    cancelled = False
+    try:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+        return task.result()
+    finally:
+        if cancelled:
+            raise asyncio.CancelledError
+
+
 def apply_shared_team_memory_dir(
     spec: Any,
     *,
@@ -658,7 +725,7 @@ def apply_shared_team_memory_dir(
     """Set ``spec.memory.team_memory_dir`` to the logical-team owner directory.
 
     Returns the directory string when applied, ``None`` when the spec keeps its
-    default (temporary team, disabled/shared_memory=false, missing identity).
+    default (ineligible team, missing identity or unavailable shared storage).
     """
     if not _shared_memory_enabled(spec) or not logical_team_name:
         return None
@@ -679,36 +746,41 @@ def apply_shared_team_memory_dir(
         )
         return None
 
-    with shared_team_memory_lifecycle(logical_team_name, owner):
-        # Durable heal for sessions created before the host persisted wire identity
-        # (officeclaw session metadata user_id is otherwise empty).
-        wire_user_id = _request_user_id(request_metadata)
-        stored_user_id = str(session_metadata.get("user_id") or "").strip()
-        if wire_user_id and stored_user_id != wire_user_id:
-            _persist_user_id(session_id, wire_user_id, sessions_root)
+    try:
+        with shared_team_memory_lifecycle(logical_team_name, owner):
+            # Heal sessions created before the host persisted wire identity.
+            wire_user_id = web_routing_identity(request_metadata).get("user_id")
+            stored_user_id = str(session_metadata.get("user_id") or "").strip()
+            if wire_user_id and stored_user_id != wire_user_id:
+                _persist_user_id(session_id, wire_user_id, sessions_root)
 
-        tenant_token, user_token = owner
-        shared_dir = shared_team_memory_dir(logical_team_name, tenant_token, user_token)
-        if shared_dir is None:
-            return None
+            tenant_token, user_token = owner
+            shared_dir = shared_team_memory_dir(logical_team_name, tenant_token, user_token)
+            memory = getattr(spec, "memory", None)
+            if shared_dir is None or memory is None:
+                return None
 
-        memory = getattr(spec, "memory", None)
-        if memory is None:
-            return None
-        try:
-            memory.team_memory_dir = str(shared_dir)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[TeamMemoryScope] failed to set team_memory_dir: team=%s error=%s",
-                logical_team_name,
-                exc,
-            )
-            return None
-
-        # Legacy files predate shared memory and carry no deletion generation.
-        if shared_dir.name == f"{GENERATION_PREFIX}0":
-            _seed_from_legacy(shared_dir, _bound_legacy_memory_dir(runtime_team_name))
-        install_team_memory_extraction_lock()
+            # Legacy files predate shared memory and carry no deletion generation.
+            if shared_dir.name == f"{GENERATION_PREFIX}0":
+                _seed_from_legacy(shared_dir, _bound_legacy_memory_dir(runtime_team_name))
+            try:
+                memory.team_memory_dir = str(shared_dir)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[TeamMemoryScope] failed to set team_memory_dir: team=%s error=%s",
+                    logical_team_name,
+                    exc,
+                )
+                return None
+    except (OSError, TeamMemoryLifecycleError) as exc:
+        logger.warning(
+            "[TeamMemoryScope] keep session-scoped memory: session_id=%s team=%s error=%s",
+            session_id,
+            logical_team_name,
+            exc,
+        )
+        return None
+    install_team_memory_extraction_lock()
     logger.info(
         "[TeamMemoryScope] shared team memory: session_id=%s logical_team=%s "
         "runtime_team=%s dir=%s",
@@ -755,7 +827,6 @@ async def run_serialized_team_memory_operation(
     path_key = str(Path(team_memory_dir).resolve())
     guard = _generation_guard(path_key)
     async with _async_lock_for(path_key):
-        file_lock = None
         try:
             file_lock = await _acquire_file_lock(path_key)
         except Exception as exc:  # noqa: BLE001
@@ -767,7 +838,14 @@ async def run_serialized_team_memory_operation(
             )
             return None
         try:
-            if guard is not None and _read_generation(guard[0]) != guard[1]:
+            try:
+                current_generation = (
+                    await asyncio.to_thread(_read_generation, guard[0]) if guard else None
+                )
+            except TeamMemoryLifecycleError as exc:
+                logger.warning("[TeamMemoryScope] skip extraction: %s", exc)
+                return None
+            if guard is not None and current_generation != guard[1]:
                 # The team was deleted/recreated while this extraction was
                 # queued; writing now would resurrect deleted memory.
                 logger.info(
@@ -795,9 +873,9 @@ def install_team_memory_extraction_lock() -> bool:
     method, so replacing the module attribute is effective for both the
     background fire-and-forget path and ``extract_team_memories``.
     """
-    global _EXTRACTION_PATCHED
+    global _EXTRACTION_PATCH
     with _PATCH_GUARD:
-        if _EXTRACTION_PATCHED:
+        if _EXTRACTION_PATCH is not None:
             return True
         try:
             from openjiuwen.agent_teams.memory import extractor
@@ -815,9 +893,6 @@ def install_team_memory_extraction_lock() -> bool:
                 "extraction lock not installed"
             )
             return False
-        if getattr(original, "_jiuwenswarm_locked", False):
-            _EXTRACTION_PATCHED = True
-            return True
 
         async def _locked_run_team_memory_extraction(
             *,
@@ -839,28 +914,26 @@ def install_team_memory_extraction_lock() -> bool:
                 _operation,
             )
 
-        _locked_run_team_memory_extraction._jiuwenswarm_locked = True  # type: ignore[attr-defined]
-        _locked_run_team_memory_extraction._jiuwenswarm_original = original  # type: ignore[attr-defined]
         extractor.run_team_memory_extraction = _locked_run_team_memory_extraction
-        _EXTRACTION_PATCHED = True
+        _EXTRACTION_PATCH = (_locked_run_team_memory_extraction, original)
         logger.info("[TeamMemoryScope] installed team memory extraction lock")
         return True
 
 
 def _reset_extraction_patch_for_tests() -> None:
     """Restore the core extractor function (tests only)."""
-    global _EXTRACTION_PATCHED
+    global _EXTRACTION_PATCH
     with _PATCH_GUARD:
+        if _EXTRACTION_PATCH is None:
+            return
+        wrapper, original = _EXTRACTION_PATCH
+        _EXTRACTION_PATCH = None
         try:
             from openjiuwen.agent_teams.memory import extractor
         except Exception:  # noqa: BLE001
-            _EXTRACTION_PATCHED = False
             return
-        current = getattr(extractor, "run_team_memory_extraction", None)
-        original = getattr(current, "_jiuwenswarm_original", None)
-        if original is not None:
+        if getattr(extractor, "run_team_memory_extraction", None) is wrapper:
             extractor.run_team_memory_extraction = original
-        _EXTRACTION_PATCHED = False
 
 
 __all__ = [

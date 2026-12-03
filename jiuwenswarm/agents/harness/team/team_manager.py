@@ -1229,7 +1229,8 @@ class TeamManager:
             session_context["config_base"] = runtime_config
         if sessions_root is not None:
             session_context["sessions_root"] = sessions_root
-        spec, has_binding = self._load_session_team_spec(
+        spec, has_binding = await asyncio.to_thread(
+            self._load_session_team_spec,
             session_id,
             requested_model_name=requested_model_name,
             requested_model_ref=requested_model_ref,
@@ -1700,7 +1701,8 @@ class TeamManager:
         load_kwargs: dict[str, Any] = {}
         if bootstrap.sessions_root is not None:
             load_kwargs["sessions_root"] = bootstrap.sessions_root
-        spec, has_binding = self._load_session_team_spec(
+        spec, has_binding = await asyncio.to_thread(
+            self._load_session_team_spec,
             session_id,
             request_metadata=bootstrap.request_metadata,
             **load_kwargs,

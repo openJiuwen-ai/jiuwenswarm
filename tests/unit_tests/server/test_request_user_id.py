@@ -17,9 +17,9 @@ def test_prefers_wire_metadata_over_params() -> None:
     assert _request_user_id(request) == "wire_user"
 
 
-def test_falls_back_to_params() -> None:
+def test_ignores_params_only_user_id() -> None:
     request = SimpleNamespace(metadata={}, params={"user_id": "params_user"})
-    assert _request_user_id(request) == "params_user"
+    assert _request_user_id(request) is None
 
 
 def test_returns_none_when_absent() -> None:
@@ -29,4 +29,4 @@ def test_returns_none_when_absent() -> None:
 
 def test_ignores_non_mapping_metadata() -> None:
     request = SimpleNamespace(metadata=None, params={"user_id": "params_user"})
-    assert _request_user_id(request) == "params_user"
+    assert _request_user_id(request) is None
