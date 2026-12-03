@@ -153,7 +153,7 @@ async def test_original_team_automatically_continues_after_worker_replacement(
         await until(pending_second.is_set, "the original worker's second model request")
         assert [json.loads(line)["step"] for line in effects.read_text().splitlines()] == [1]
         original_record = await asyncio.to_thread(read_recovery_record)
-        assert original_record["desired"] is True
+        assert original_record.get("desired") is True, f"Expected an active Team recovery intent: {original_record}"
         assert original_record["owner"]["pid"] == old_pid
         before_replacement = len(requests)
         if failure == "process-exit":

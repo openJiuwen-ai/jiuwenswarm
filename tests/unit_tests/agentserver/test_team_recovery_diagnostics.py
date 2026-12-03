@@ -62,10 +62,12 @@ def test_fault_file_is_closed_after_handlers_or_failed_enable(monkeypatch, tmp_p
     opened = []
     events = []
     original_open = Path.open
+    fault_directory = tmp_path / "runtime_diagnostics"
 
     def open_file(path, *args, **kwargs):
         output = original_open(path, *args, **kwargs)
-        opened.append(output)
+        if path.parent == fault_directory:
+            opened.append(output)
         return output
 
     def enable(*, file=None, all_threads=True):

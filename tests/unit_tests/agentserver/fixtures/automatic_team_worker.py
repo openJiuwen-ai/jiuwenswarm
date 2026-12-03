@@ -18,13 +18,14 @@ def configure() -> None:
     from jiuwenswarm.server.worker import service
 
     async def load_runtime(_host, _port, signals, dispatcher, loaded, _trace_state=None):
+        from agent_gateway.common.mode_matrix import NEW_TEAM_WORK_NORMAL
         from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
         from openjiuwen.harness.schema.deep_agent_spec import register_tool_provider
         from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
         from jiuwenswarm.common.utils import get_agent_root_dir
         from jiuwenswarm.runtime.checkpointer import ensure_persistent_checkpointer
         from jiuwenswarm.server.runtime.agent_adapter import team_helpers as helpers
-        from jiuwenswarm.server.runtime.session.session_metadata import update_session_metadata
+        from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata
         from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
         from jiuwenswarm.runtime.service import AgentRuntime
         from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
@@ -112,11 +113,16 @@ def configure() -> None:
                 import time
                 from jiuwenswarm.server.runtime.session.session_history import append_history_record, flush_history_writes
 
+                # Match session creation before history can enqueue a default route.
+                init_session_metadata(
+                    session_id="original",
+                    channel_id=request.channel_id,
+                    mode=NEW_TEAM_WORK_NORMAL,
+                    team_name=spec.team_name,
+                )
                 append_history_record(session_id="original", request_id=request.request_id, channel_id="web",
                                       role="user", content=request.params["content"], timestamp=time.time())
                 await asyncio.to_thread(flush_history_writes)
-                update_session_metadata(session_id="original", team_name=spec.team_name,
-                                        mode="team", sync_write=True, touch_last_message_at=False)
                 await helpers._start_team_stream_round(
                     channel_id="web", session_id="original", request_id=request.request_id,
                     team_manager=manager, team_name=spec.team_name, team_spec=spec,
