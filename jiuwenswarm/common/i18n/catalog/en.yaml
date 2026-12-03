@@ -31,6 +31,8 @@ tools.cron.proactive_protected_reason: "Maintained by the proactive recommendati
 tools.cron.proactive_cannot_delete: "The proactive recommendation cron job is controlled by Settings → Proactive recommendation and cannot be deleted. Turn the switch off there."
 tools.cron.proactive_cannot_toggle: "The proactive recommendation cron job is controlled by Settings → Proactive recommendation and cannot be toggled manually. Use that setting instead."
 
+symphony.graph.cancel_other_worker: "Another worker is building the skill graph. You can continue to follow its progress."
+
 enterprise.team.create_user_full: "Create failed. A user can have at most {limit} teams"
 enterprise.team.create_org_full: "Create failed. An organization can have at most {limit} teams"
 enterprise.team.teammate_full: "Team is full: at most {limit} members including the Leader; cannot add more teammates"
