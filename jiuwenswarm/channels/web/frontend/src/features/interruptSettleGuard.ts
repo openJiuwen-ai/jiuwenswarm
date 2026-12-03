@@ -66,6 +66,7 @@ interface ProcessingRoundIdentity {
   roundId: string | undefined;
   executionId: string | undefined;
   ownerExecutionId?: string;
+  ownerRequestId?: string;
   worker: string | undefined;
   sequence: number | undefined;
   revision: number;
@@ -162,6 +163,7 @@ export class ProcessingRoundGuard {
       state.settlementEpoch = undefined;
     } else if (payload.is_processing === false && payload.is_complete === true) {
       identity.ownerExecutionId = state.start?.revision === revision ? state.start.executionId : undefined;
+      identity.ownerRequestId = state.start?.revision === revision ? state.start.requestId : undefined;
       state.settled.push(identity);
       state.settlementEpoch = settlementEpoch;
       if (state.settled.length > 32) state.settled.shift();
@@ -198,25 +200,47 @@ export class ProcessingRoundGuard {
       ? value.map(record).filter((item): item is Record<string, unknown> => item !== undefined) : [];
     const text = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined;
     const executions = records(payload.executions);
-    const owners = new Set(state.settled.flatMap((item) => [item.executionId, item.ownerExecutionId]).filter(Boolean));
-    if (state.start?.revision === revision && state.start.executionId) owners.add(state.start.executionId);
-    const requests = new Set(state.settled.map((item) => item.requestId).filter(Boolean));
+    const isObserver = (execution: Record<string, unknown>): boolean =>
+      execution.work_kind === 'goal_attach' || record(execution.team)?.observation_only === true;
+    const observers = executions.filter(isObserver);
+    const observerIds = new Set(observers.map((item) => text(item.execution_id)).filter(Boolean));
+    const observerRequests = new Set(observers.map((item) => text(item.request_id)).filter(Boolean));
+    const currentIdentities = [...settled];
+    if (state.start?.revision === revision) currentIdentities.push(state.start);
+    const identities = [...state.settled, ...currentIdentities];
+    const owners = new Set(identities.flatMap((item) => [item.executionId, item.ownerExecutionId]).filter(Boolean));
+    const requests = new Set(identities.flatMap((item) => [item.requestId, item.ownerRequestId]).filter(Boolean));
+    // A different execution is new only relative to this round's business
+    // owner. An observer or an older round cannot supply that evidence.
+    const currentOwners = new Set(currentIdentities.flatMap((item) => [item.executionId, item.ownerExecutionId])
+      .filter((id) => id && !observerIds.has(id)));
+    const currentRequests = new Set(currentIdentities.flatMap((item) => [item.requestId, item.ownerRequestId])
+      .filter((id) => id && !observerRequests.has(id)));
     const dispatches = records(payload.dispatches);
     for (const dispatch of dispatches) {
       const executionId = text(dispatch.execution_id);
       if (requests.has(text(dispatch.request_id)) && executionId) owners.add(executionId);
-    }
-    if (!owners.size) return;
-    for (const execution of executions) {
-      if (owners.has(text(execution.execution_id))) {
-        requests.add(text(execution.root_request_id) ?? text(execution.request_id));
+      if (currentRequests.has(text(dispatch.request_id)) && executionId && !observerIds.has(executionId)) {
+        currentOwners.add(executionId);
       }
     }
+    for (const execution of executions) {
+      const executionId = text(execution.execution_id);
+      const requestId = text(execution.request_id);
+      const rootRequestId = text(execution.root_request_id) ?? requestId;
+      if (owners.has(executionId)) requests.add(rootRequestId);
+      if (requests.has(requestId) || requests.has(rootRequestId)) {
+        if (executionId) owners.add(executionId);
+      }
+      if (currentRequests.has(requestId) || currentRequests.has(rootRequestId)) {
+        if (executionId && !isObserver(execution)) currentOwners.add(executionId);
+      }
+    }
+    if (!currentOwners.size) return;
     const current = executions.find((execution) => {
       if (execution.session_id !== undefined && execution.session_id !== sessionId) return false;
       if (!['queued', 'running', 'waiting_for_control'].includes(String(execution.state))) return false;
-      if (execution.work_kind === 'goal_attach') return false;
-      if (record(execution.team)?.observation_only === true || execution.cancellation_requested === true) return false;
+      if (isObserver(execution) || execution.cancellation_requested === true) return false;
       const executionId = text(execution.execution_id);
       const requestId = text(execution.root_request_id) ?? text(execution.request_id);
       if (!executionId || !requestId) return false;

@@ -59,6 +59,52 @@ for (const scenario of ['new', 'mixed', 'goal-observer', 'same-owner', 'old-chil
   });
 }
 
+for (const scenario of [
+  'observer-owner', 'observer-history', 'observer-new-task', 'goal-owner', 'legacy-start',
+  'legacy-child', 'legacy-new-task', 'legacy-execution-map', 'legacy-unresolved', 'canonical-new-task',
+]) {
+  test(`snapshot recovery requires this round's business owner: ${scenario}`, () => {
+    const guard = new ProcessingRoundGuard();
+    const marker = sequence => ({ worker_instance: 'worker', sequence });
+    if (scenario === 'observer-history') {
+      guard.observe('session', { event_type: 'chat.processing_status', request_id: 'previous',
+        execution_id: 'previous-execution', is_processing: true, runtime_event: marker(1) }, 0);
+      guard.observe('session', { event_type: 'chat.processing_status', request_id: 'previous',
+        execution_id: 'previous-execution', is_processing: false, is_complete: true, runtime_event: marker(2) }, 0, 5);
+    }
+    const legacy = scenario.startsWith('legacy');
+    const start = { event_type: 'chat.processing_status', request_id: legacy ? 'owner-A' : 'observer-A',
+      execution_id: legacy ? undefined : 'observer-execution', is_processing: true, runtime_event: marker(3) };
+    const terminal = { event_type: 'chat.processing_status', request_id: 'observer-A',
+      execution_id: 'observer-execution', is_processing: false, is_complete: true, runtime_event: marker(4) };
+    if (scenario === 'canonical-new-task') {
+      start.turn_request_id = 'owner-A';
+      terminal.turn_request_id = 'owner-A';
+    }
+    guard.observe('session', start, 1);
+    guard.observe('session', terminal, 1, 10);
+    const old = { session_id: 'session', execution_id: 'execution-A', request_id: 'owner-A', state: 'running' };
+    const observer = { ...old, execution_id: 'observer-execution', request_id: 'observer-A',
+      work_kind: scenario === 'goal-owner' ? 'goal_attach' : 'team_request',
+      team: { observation_only: scenario !== 'goal-owner' } };
+    const next = { ...old, execution_id: 'execution-B', request_id: 'owner-B' };
+    const snapshot = { is_processing: true, worker_instance: 'worker', cursor: 6,
+      runtime_recovery_revision: 1, runtime_recovery_settlement: 10,
+      dispatches: [{ request_id: 'owner-A', execution_id: 'execution-A' },
+        { request_id: 'observer-A', execution_id: 'observer-execution' }], executions: [observer, old] };
+    if (scenario.includes('new-task') || scenario === 'legacy-execution-map') snapshot.executions.push(next);
+    if (scenario === 'legacy-child') Object.assign(old, { execution_id: 'old-child', request_id: 'old-child', root_request_id: 'owner-A' });
+    if (scenario === 'legacy-execution-map') snapshot.dispatches = [];
+    if (scenario === 'legacy-unresolved') {
+      snapshot.dispatches = [];
+      snapshot.executions = [observer, next];
+    }
+    const recovered = guard.recoverFromSnapshot('session', snapshot, 1, 10);
+    const mayRecover = ['legacy-new-task', 'legacy-execution-map', 'canonical-new-task'].includes(scenario);
+    assert.equal(recovered?.executionId, mayRecover ? 'execution-B' : undefined);
+  });
+}
+
 test('authoritative settlement tokens change even within one clock tick', () => {
   const store = useChatStore.getState();
   const sessionId = 'settlement-token';

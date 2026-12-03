@@ -66,6 +66,7 @@ for (const scenario of [
   'new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running', 'same-execution', 'old-child',
   'observer', 'missing-identity', 'pending-budget', 'pause-during-query', 'terminal-during-query',
   'live-closed-during-query',
+  'observer-owner', 'legacy-start', 'legacy-new-execution', 'observer-canonical',
 ]) {
   test(`Team live recovery: ${scenario}`, async () => {
     const sessionId = 'team-live-' + scenario;
@@ -79,6 +80,13 @@ for (const scenario of [
     if (scenario === 'same-execution') Object.assign(execution, { execution_id: 'execution-A', request_id: 'round-A' });
     if (scenario === 'old-child') execution.root_request_id = 'round-A';
     if (scenario === 'observer') execution.team = { observation_only: true };
+    const legacy = scenario.startsWith('legacy-');
+    const observerOwner = scenario === 'observer-owner' || scenario === 'observer-canonical';
+    const ownerProbe = legacy || observerOwner;
+    const old = { ...execution, execution_id: 'execution-A', request_id: 'round-A' };
+    const observer = { ...execution, execution_id: 'observer-execution', request_id: 'observer-A',
+      team: { observation_only: true } };
+    if (scenario === 'observer-owner' || scenario === 'legacy-start') Object.assign(execution, old);
     const fixture = {
       peers: new Set(), connections: 0, reads: 0, reply: null,
       hold: scenario.endsWith('during-query'),
@@ -87,8 +95,11 @@ for (const scenario of [
         runtime: {
           worker_instance: scenario === 'worker-changed' ? 'replacement' : 'worker', cursor: 4,
           is_processing: true,
+          dispatches: ownerProbe ? [{ request_id: 'round-A', execution_id: 'execution-A' },
+            { request_id: 'observer-A', execution_id: 'observer-execution' }] : [],
           recovery_pending: scenario === 'pending-budget' || (scenario === 'pending-then-running' && fixture.reads < 3),
           executions: scenario === 'missing-identity' ? [] : [
+            ...(ownerProbe ? [observer, old] : []),
             ...(scenario === 'mixed-executions' ? [
               { ...execution, execution_id: 'goal-observer', request_id: 'goal-observer', work_kind: 'goal_attach' },
               { ...execution, execution_id: 'team-observer', request_id: 'team-observer', team: { observation_only: true } },
@@ -106,8 +117,11 @@ for (const scenario of [
     const off = webClient.on('runtime.snapshot', ({ payload }) => snapshots.push(payload));
     const status = (requestId, busy, sequence) => {
       for (const peer of fixture.peers) peer.write(`event: chat.processing_status\ndata: ${JSON.stringify({
-        session_id: sessionId, event_type: 'chat.processing_status', request_id: requestId,
-        execution_id: requestId === 'round-A' ? 'execution-A' : 'execution-B',
+        session_id: sessionId, event_type: 'chat.processing_status',
+        request_id: requestId === 'round-A' && (observerOwner || (legacy && !busy)) ? 'observer-A' : requestId,
+        execution_id: requestId === 'round-A'
+          ? legacy && busy ? undefined : ownerProbe ? 'observer-execution' : 'execution-A' : 'execution-B',
+        ...(scenario === 'observer-canonical' && requestId === 'round-A' ? { turn_request_id: 'round-A' } : {}),
         is_processing: busy, is_complete: !busy, runtime_event: { worker_instance: 'worker', sequence },
       })}\n\n`);
     };
@@ -126,7 +140,7 @@ for (const scenario of [
       for (const peer of fixture.peers) peer.end();
       await until(() => fixture.peers.size === 0, 'live stream ends');
       // B starts while no live subscriber exists. The control connection stays ready.
-      status('round-B', true, 3);
+      if (execution.execution_id === 'execution-B') status('round-B', true, 3);
       assert.equal(webClient.getState(), 'ready');
       await until(() => fixture.connections > initialConnections && fixture.reads >= 1, 'independent live recovery query');
       if (fixture.hold) {
@@ -143,7 +157,8 @@ for (const scenario of [
         }
         fixture.reply();
       }
-      const resumes = ['new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running'].includes(scenario);
+      const resumes = ['new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running',
+        'legacy-new-execution', 'observer-canonical'].includes(scenario);
       if (scenario !== 'live-closed-during-query') {
         const count = scenario.startsWith('pending-') ? 3 : 1;
         await until(() => snapshots.length >= count, 'snapshot delivery');
@@ -156,8 +171,11 @@ for (const scenario of [
       if (resumes) {
         assert.equal(store.getRuntime(sessionId).activeExecutionId, 'execution-B');
         assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, null);
+      } else if (ownerProbe) {
+        assert.equal(store.getRuntime(sessionId).turnRevision, 1, 'cleanup cannot create a new turn');
+        assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, settledEpoch);
       }
-      if (scenario === 'new-execution') {
+      if (scenario === 'new-execution' || scenario === 'legacy-new-execution' || scenario === 'observer-canonical') {
         status('round-A', false, 5);
         await act(async () => pause(30));
         assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'old A terminal cannot end recovered B');
