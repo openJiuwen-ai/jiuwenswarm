@@ -1,0 +1,313 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Team member assembly for the external-memory rail (``swarm.team_external_memory``).
+
+Covers the rail-name projection, the gate chain, the role folding policy
+(leader reports / members search-only), the identity keys (``thread_id`` only
+for ``officeace_cloud``) and the facade's behaviour contract itself.
+
+Keeps imports narrow so the suite does not depend on interface_deep / RSI.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from jiuwenswarm.agents.swarm import SwarmBuildContext, register_swarm_providers
+from jiuwenswarm.agents.swarm import registry
+from jiuwenswarm.agents.swarm.config_specs import (
+    _CODE_RAIL_NAMES,
+    _COMMON_RAIL_NAMES,
+    build_member_capability_specs,
+)
+from jiuwenswarm.agents.swarm.providers import external_memory
+
+_CFG_MOD = "jiuwenswarm.agents.harness.common.memory.external_memory_config"
+_BUILDER_MOD = "jiuwenswarm.agents.harness.common.memory.external_memory_builder"
+
+
+class _FakeProvider:
+    """Records sync / prefetch calls; every other method is a stub."""
+
+    def __init__(self) -> None:
+        self.sync_calls: list[tuple[str, str]] = []
+        self.prefetch_calls: list[str] = []
+        self.shutdown_called = False
+        self.initialized = False
+
+    @property
+    def name(self) -> str:
+        return "fake"
+
+    def is_available(self) -> bool:
+        return True
+
+    async def initialize(self, **kwargs: Any) -> None:
+        self.initialized = True
+
+    def get_tool_schemas(self) -> list[dict[str, Any]]:
+        return [{"name": "external_memory_search", "parameters": {}}]
+
+    async def handle_tool_call(self, tool_name: str, args: dict) -> str:
+        return "{}"
+
+    def system_prompt_block(self) -> str:
+        return ""
+
+    async def prefetch(self, query: str, **kwargs: Any) -> str:
+        self.prefetch_calls.append(query)
+        return "recalled"
+
+    async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> None:
+        self.sync_calls.append((user_msg, assistant_msg))
+
+    async def shutdown(self) -> None:
+        self.shutdown_called = True
+
+
+def _patch_gates(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    external: bool = True,
+    team: bool = True,
+    leader_sync: bool = True,
+    member_prefetch: bool = False,
+    provider: str = "officeace_cloud",
+) -> None:
+    monkeypatch.setattr(
+        f"{_CFG_MOD}.is_external_memory_enabled", lambda _config=None: external
+    )
+    monkeypatch.setattr(
+        f"{_CFG_MOD}.is_team_external_memory_enabled", lambda _config=None: team
+    )
+    monkeypatch.setattr(
+        f"{_CFG_MOD}.team_leader_sync_enabled", lambda _config=None: leader_sync
+    )
+    monkeypatch.setattr(
+        f"{_CFG_MOD}.team_member_prefetch_enabled", lambda _config=None: member_prefetch
+    )
+    monkeypatch.setattr(
+        f"{_CFG_MOD}.get_external_memory_config",
+        lambda _config=None: {
+            "provider": provider,
+            "user_id": "user-1",
+            "scope_id": "scope-1",
+            "allowed_plugins": [],
+            "team": {},
+        },
+    )
+
+
+def _patch_builder(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
+    monkeypatch.setattr(
+        f"{_BUILDER_MOD}.build_memory_provider",
+        lambda _config=None, session_id=None: provider,
+    )
+
+
+def _ctx(**kwargs: Any) -> SwarmBuildContext:
+    kwargs.setdefault("config", {"stub": True})
+    kwargs.setdefault("session_id", "sess-1")
+    return SwarmBuildContext(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Rail-name projection
+# ---------------------------------------------------------------------------
+
+
+def test_team_external_memory_in_common_and_code_rail_names() -> None:
+    assert registry.TEAM_EXTERNAL_MEMORY in _COMMON_RAIL_NAMES
+    assert registry.TEAM_EXTERNAL_MEMORY in _CODE_RAIL_NAMES
+    assert registry.TEAM_EXTERNAL_MEMORY == "swarm.team_external_memory"
+
+
+@pytest.mark.parametrize(
+    ("mode", "role"),
+    [
+        ("team", "leader"),
+        ("team", "teammate"),
+        ("code.team", "leader"),
+        ("code.team", "teammate"),
+        ("team.plan", "leader"),
+    ],
+)
+def test_team_external_memory_declared_for_team_profiles(mode: str, role: str) -> None:
+    rails_specs, _ = build_member_capability_specs({}, mode, role)
+    rail_names = {spec.type for spec in rails_specs}
+    assert registry.TEAM_EXTERNAL_MEMORY in rail_names
+
+
+# ---------------------------------------------------------------------------
+# Gate chain — any miss returns None (zero residue)
+# ---------------------------------------------------------------------------
+
+
+def test_provider_returns_none_when_external_memory_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_swarm_providers()
+    _patch_gates(monkeypatch, external=False)
+    _patch_builder(monkeypatch, _FakeProvider())
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+    assert rail is None
+
+
+def test_provider_returns_none_when_team_section_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_swarm_providers()
+    _patch_gates(monkeypatch, team=False)
+    _patch_builder(monkeypatch, _FakeProvider())
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+    assert rail is None
+
+
+def test_provider_returns_none_when_builder_yields_no_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_swarm_providers()
+    _patch_gates(monkeypatch)
+    _patch_builder(monkeypatch, None)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+    assert rail is None
+
+
+# ---------------------------------------------------------------------------
+# Role folding — leader reports, members search-only
+# ---------------------------------------------------------------------------
+
+
+async def test_member_mount_folds_sync_and_prefetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_swarm_providers()
+    from openjiuwen.harness.rails import ExternalMemoryRail
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, member_prefetch=False)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="teammate"))
+
+    assert isinstance(rail, ExternalMemoryRail)
+    assert isinstance(rail._provider, TeamScopedProviderFacade)
+    assert rail._provider.inner is fake
+
+    # sync_turn is a no-op: members never report leader-dispatched task prompts.
+    await rail._provider.sync_turn("task prompt", "task result")
+    assert fake.sync_calls == []
+    # prefetch disabled by default: no external recall per member turn.
+    assert await rail._provider.prefetch("query") == ""
+    assert fake.prefetch_calls == []
+
+
+async def test_member_prefetch_enabled_delegates_prefetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_swarm_providers()
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, member_prefetch=True)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="teammate"))
+
+    assert await rail._provider.prefetch("query") == "recalled"
+    assert fake.prefetch_calls == ["query"]
+    # Prefetch on does not turn sync on for members.
+    await rail._provider.sync_turn("task prompt", "task result")
+    assert fake.sync_calls == []
+
+
+def test_leader_mount_keeps_raw_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_swarm_providers()
+    from openjiuwen.harness.rails import ExternalMemoryRail
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, leader_sync=True)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+
+    assert isinstance(rail, ExternalMemoryRail)
+    # No facade on the leader: the round pair is reported by design.
+    assert rail._provider is fake
+    assert not isinstance(rail._provider, TeamScopedProviderFacade)
+
+
+def test_leader_sync_disabled_folds_facade(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_swarm_providers()
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, leader_sync=False)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+
+    assert isinstance(rail._provider, TeamScopedProviderFacade)
+    assert rail._provider.inner is fake
+
+
+# ---------------------------------------------------------------------------
+# Identity keys — mirror the single-agent builder policy
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("provider", "expect_thread_id"),
+    [
+        ("officeace_cloud", "t-123"),
+        ("mem0", None),
+    ],
+)
+def test_thread_id_forwarded_only_for_officeace(
+    monkeypatch: pytest.MonkeyPatch, provider: str, expect_thread_id: str | None
+) -> None:
+    register_swarm_providers()
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, provider=provider)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail(
+        {}, _ctx(role="leader", request_metadata={"thread_id": "t-123"})
+    )
+
+    assert rail is not None
+    assert rail._thread_id == expect_thread_id
+    # session_id is likewise per-session only for officeace_cloud.
+    assert rail._session_id == ("sess-1" if provider == "officeace_cloud" else "__default__")
+
+
+# ---------------------------------------------------------------------------
+# Facade behaviour contract
+# ---------------------------------------------------------------------------
+
+
+async def test_facade_delegates_tool_face_and_lifecycle() -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=True, allow_sync=True)
+
+    assert facade.name == "fake"
+    assert facade.is_available() is True
+    assert facade.get_tool_schemas() == fake.get_tool_schemas()
+    assert facade.system_prompt_block() == fake.system_prompt_block()
+    assert await facade.handle_tool_call("external_memory_search", {}) == "{}"
+
+    await facade.initialize()
+    assert fake.initialized is True
+    await facade.sync_turn("u", "a")
+    assert fake.sync_calls == [("u", "a")]
+    await facade.prefetch("q")
+    assert fake.prefetch_calls == ["q"]
+    await facade.shutdown()
+    assert fake.shutdown_called is True
