@@ -3,6 +3,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { isRestoredOutputReplay, readOutputOrder } from './sessionOutput';
 import { extractHistoryMediaItems } from './historyRestore';
 import { steerImageMediaRecords } from './sessionInputMedia';
+import { isTeamLeaderSegmentId } from './teamLeaderMessages';
 import { describeChatError } from './free-models/chatError';
 import i18n from '../i18n';
 import { extractCrossSessionMessage } from '../utils/crossSessionMessage';
@@ -176,6 +177,12 @@ export function shouldIgnoreSessionOutput(payload: Record<string, unknown>): boo
   if (typeof phase !== 'string' || typeof sessionId !== 'string') return false;
   const runtime = useChatStore.getState().getRuntime(sessionId);
   if (isRestoredOutputReplay(runtime?.messages ?? [], payload)) return true;
+  // Team deltas carry a segment ID in the phase field for transport compatibility.
+  if (
+    payload.role === 'leader'
+    && isTeamLeaderSegmentId(phase)
+    && useSessionStore.getState().getRuntime(sessionId)?.mode === 'team'
+  ) return false;
   const current = runtime?.outputPhaseId;
   return Boolean(current && current !== phase);
 }

@@ -17,15 +17,19 @@ function isTeamLeaderMessage(message: Message): boolean {
 
 const TEAM_LEADER_SEGMENT_PREFIX = 'team-leader-segment-';
 
+export function isTeamLeaderSegmentId(id: unknown): id is string {
+  return typeof id === 'string' && id.startsWith(TEAM_LEADER_SEGMENT_PREFIX);
+}
+
 export function teamLeaderSegmentMessageId(payload: Record<string, unknown>): string | undefined {
   const wireId = payload.segment_id ?? payload.output_phase_id;
-  if (typeof wireId === 'string' && wireId.startsWith(TEAM_LEADER_SEGMENT_PREFIX)) return wireId;
+  if (isTeamLeaderSegmentId(wireId)) return wireId;
   const id = payload.team_output_segment_id;
   return typeof id === 'string' && id ? `${TEAM_LEADER_SEGMENT_PREFIX}${id}` : undefined;
 }
 
 export function isTeamLeaderSegment(message: Message): boolean {
-  return message.id.startsWith(TEAM_LEADER_SEGMENT_PREFIX);
+  return isTeamLeaderSegmentId(message.id);
 }
 
 export function readTeamLeaderEvent(payload: Record<string, unknown>) {
