@@ -61,6 +61,7 @@ import { TeamPanel } from './components/TeamPanel';
 import { RsiPage } from './features/rsi/RsiPage';
 import { ReaSetupPage } from './features/reaSetup/ReaSetupPage';
 import {
+  isREAPlatformSupported,
   normalizeREAEnabled,
   setREAFeatureEnabled,
   useREAFeatureEnabled,
@@ -93,7 +94,7 @@ import type { ExternalCliInstallStatuses } from './components/ExternalCliInstall
 import { PersonalContextPanel } from './components/PersonalContext';
 import { Button, LoadingSpinner, ToastStack, toast } from './components/ui';
 import { SettingsPage } from './features/settings/SettingsPage';
-import type { SettingsPageDefinition } from './features/settings/registry/types';
+import type { SettingsPageDefinition, SettingsSectionAccessNode } from './features/settings/registry/types';
 import { usePluginSettingsCatalogWarmup } from './features/settings/registry/usePluginSettings';
 import type { SettingsRequest } from './features/settings/services/settingsContract';
 import {
@@ -239,6 +240,7 @@ import { toDisplaySessionTitle } from './utils/documentMessage';
 import {
   getHiddenNavItemsForPlatform,
   resolveFrontendPlatform,
+  resolveRuntimeOS,
   type SidebarNavKey,
 } from './utils/frontendPlatform';
 import {
@@ -1428,9 +1430,23 @@ function AppContent({
     import.meta.env.MODE,
     typeof serverConfig?.runtime_platform === 'string' ? serverConfig.runtime_platform : undefined,
   );
+  const runtimeOS = resolveRuntimeOS(
+    typeof serverConfig?.runtime_os === 'string' ? serverConfig.runtime_os : undefined,
+    typeof serverConfig?.runtime_platform === 'string' ? serverConfig.runtime_platform : undefined,
+  );
   const rsiFeatureEnabled = useRSIFeatureEnabled();
   const reaFeatureEnabled = useREAFeatureEnabled();
+  const reaPlatformSupported = isREAPlatformSupported(runtimeOS);
+  const reaEntryEnabled = reaFeatureEnabled && reaPlatformSupported;
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
+  const hiddenSettingsSections = useMemo<SettingsSectionAccessNode[]>(
+    () => (
+      reaPlatformSupported
+        ? []
+        : [{ kind: 'section', moduleId: 'experimental', sectionId: 'rea' }]
+    ),
+    [reaPlatformSupported],
+  );
   const hiddenNavItems = useMemo<MainNavKey[]>(() => {
     const base: MainNavKey[] = [
       ...getHiddenNavItemsForPlatform(frontendPlatform),
@@ -1443,7 +1459,7 @@ function AppContent({
     }
     const hiddenFeatureItems: MainNavKey[] = [
       ...(rsiFeatureEnabled ? [] : ['experiments' as const]),
-      ...(reaFeatureEnabled ? [] : ['rea' as const]),
+      ...(reaEntryEnabled ? [] : ['rea' as const]),
     ];
     const rsiFiltered: MainNavKey[] = hiddenFeatureItems.length > 0
       ? [...base, ...hiddenFeatureItems]
@@ -1455,7 +1471,7 @@ function AppContent({
     // 总开关关闭时隐藏导航入口（设置页入口保留，供打开总开关）
     if (!masterEnabled) return [...rsiFiltered, 'personalContext'];
     return rsiFiltered;
-  }, [frontendPlatform, masterEnabled, memoryEnabled, reaFeatureEnabled, rsiFeatureEnabled, workspaceQuotaEnabled]);
+  }, [frontendPlatform, masterEnabled, memoryEnabled, reaEntryEnabled, rsiFeatureEnabled, workspaceQuotaEnabled]);
   const jiuwenMateHiddenPages = useMemo<JiuwenMateExistingPage[]>(
     () => [
       ...(FEATURE_PERSONAL_CONTEXT_UI && masterEnabled ? [] : ['personalContext' as const]),
@@ -1485,10 +1501,10 @@ function AppContent({
   }, [activeNav, rsiFeatureEnabled]);
 
   useEffect(() => {
-    if (!reaFeatureEnabled && activeNav === 'rea') {
+    if (!reaEntryEnabled && activeNav === 'rea') {
       setActiveNav('chat');
     }
-  }, [activeNav, reaFeatureEnabled]);
+  }, [activeNav, reaEntryEnabled]);
 
   useEffect(() => {
     if (!serverConfig) {
@@ -5763,6 +5779,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           externalCliDetectResults={externalCliDetectResults}
           onExternalCliDetectResultsChange={setExternalCliDetectResults}
           initialModuleId={settingsNavigation?.moduleId}
+          hiddenSections={hiddenSettingsSections}
           navigationTarget={settingsNavigation}
         />
       </div>
@@ -6199,7 +6216,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             />
           </div>
         )}
-        {activeNav === 'rea' && (
+        {reaEntryEnabled && activeNav === 'rea' && (
           <div className="app-section">
             <ReaSetupPage
               onUseRea={(prompt) =>
@@ -6315,6 +6332,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               externalCliDetectResults={externalCliDetectResults}
               onExternalCliDetectResultsChange={setExternalCliDetectResults}
               initialModuleId={requestedSettingsNavigation?.moduleId}
+              hiddenSections={hiddenSettingsSections}
               navigationTarget={requestedSettingsNavigation ?? undefined}
               sidebar={{
                 isActive: activeNav === 'settings',
