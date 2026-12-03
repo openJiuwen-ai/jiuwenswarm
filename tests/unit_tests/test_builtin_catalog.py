@@ -102,6 +102,77 @@ def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch
     assert (skills / "external" / "SKILL.md").is_file()
 
 
+def test_builtin_install_rejects_catalog_member_name(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    shutil.rmtree(skills / "sample")
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    manager._skills_dir = skills
+    manager._state_file = state_file
+    manager.reload_state()
+
+    result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
+    assert result["success"] is False
+    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "sample").exists()
+
+    bare = asyncio.run(manager.handle_skills_install({"spec": "sample"}))
+    assert bare["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "sample").exists()
+
+
+def test_builtin_install_rejects_catalog_member_before_workspace_migration(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    shutil.rmtree(skills / BUILTIN_CATALOG_NAME)
+    shutil.rmtree(skills / "sample")
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    manager._skills_dir = skills
+    manager._state_file = state_file
+    manager.reload_state()
+
+    result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
+    assert result["success"] is False
+    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "sample").exists()
+
+
+def test_builtin_install_still_allows_catalog_entry(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    shutil.rmtree(skills / BUILTIN_CATALOG_NAME)
+    shutil.rmtree(skills / "sample")
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    manager._skills_dir = skills
+    manager._state_file = state_file
+    manager.reload_state()
+
+    result = asyncio.run(manager.handle_skills_install_builtin({"name": BUILTIN_CATALOG_NAME}))
+    assert result["success"] is True
+    assert (skills / BUILTIN_CATALOG_NAME / "SKILL.md").is_file()
+
+
 def test_skill_sync_rejects_catalog_child_during_preflight(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.skill import skill_manager
 

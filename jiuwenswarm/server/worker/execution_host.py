@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, TYPE_CHECKING
 import logging
 from typing import Any
 from typing import Optional
@@ -10,6 +10,9 @@ import asyncio
 import sys
 import time
 from weakref import WeakValueDictionary
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
 
 from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
@@ -257,6 +260,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._sandbox_start_task: asyncio.Task[None] | None = None
         # checkpointer 后台预热任务 (start() 里 fire-and-forget, stop() 时 cancel)
         self._checkpointer_warmup_task: Optional[asyncio.Task] = None
+        self._team_recovery_service: TeamRecoveryService | None = None
         self._team_session_reconcile_task: Optional[asyncio.Task] = None
         # MCP 连接缓存预热任务 (同上, 建 Runner.resource_mgr 供首轮对话命中)
         self._mcp_prewarm_task: Optional[asyncio.Task] = None
@@ -651,12 +655,30 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 from jiuwenswarm.enterprise.team.session_cleanup import (
                     bind_startup_sweep,
                     run_startup_sweep,
+                    wait_for_startup_sweep,
                 )
 
                 self._team_session_reconcile_task = asyncio.create_task(
                     run_startup_sweep(), name="team-session-reconcile",
                 )
                 bind_startup_sweep(self._team_session_reconcile_task)
+                from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                    publish_team_recovery,
+                    recover_interrupted_team,
+                )
+                from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
+
+                async def restore_team(session_id: str, record: dict[str, Any]) -> None:
+                    await wait_for_startup_sweep()
+                    await self._runtime.recover_team_execution(
+                        session_id,
+                        record["recipe"]["channel_id"],
+                        f"recovery-{record['token']}",
+                        lambda generation: recover_interrupted_team(session_id, record, generation=generation),
+                    )
+
+                self._team_recovery_service = TeamRecoveryService(restore_team, publish_team_recovery)
+                self._team_recovery_service.start()
                 return
 
         self._checkpointer_warmup_task = asyncio.create_task(
@@ -1051,6 +1073,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
         close_client_attachments()
+        recovery = getattr(self, "_team_recovery_service", None)
+        if recovery is not None:
+            await recovery.close()
+            self._team_recovery_service = None
         await self._stop_recommendation_host()
         from jiuwenswarm.server.runtime.memory_portal import close_memory_portal_services
 

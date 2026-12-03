@@ -624,17 +624,32 @@ export function ConnectorMarketPanel({
           }}
           onConfirm={async (filePath) => {
             setUploadError(null);
-            // 上传弹窗同时服务普通插件与系统插件：系统插件页直接走 extensions.v2；普通插件页
-            // 先按系统插件清单探测（package_type=extension），探测不到才回落到 plugin_packages 导入。
+            // 上传弹窗同时服务普通插件与系统插件：按 zip 内的包清单探测（package_type=extension）。
+            // 探测有三种结果：命中系统插件、确认不是系统插件（package_id=null）、探测不可用。
+            // 探测报错（RPC 超时、CONTEXT_CHANGED、该版本没有 extensions.v2）不能当成普通插件，
+            // 否则系统插件页签的包会被投给 plugin_packages 并报一条与真实原因无关的错；此时沿用
+            // 页签语义，与 UploadFileCreateModal 冲突检查“探测不可用保留原路径”的约定一致。
+            let inspectedPackageId: string | null = null;
+            let probeUnavailable = false;
+            try {
+              inspectedPackageId = await systemPluginApi.inspectImportPath(filePath);
+            } catch {
+              probeUnavailable = true;
+            }
             const systemPackage =
-              pluginKind === 'system' ||
-              Boolean(await systemPluginApi.inspectImportPath(filePath).catch(() => null));
+              inspectedPackageId !== null || (probeUnavailable && pluginKind === 'system');
             const result = systemPackage
               ? await importPackagePath(filePath)
               : await importPluginLocal({ path: filePath });
             if (result.ok) {
               setUploadModalOpen(false);
-              setSuccessToast(t('connectorMarket.upload.importSuccess'));
+              // 内容确属普通插件且当前在系统插件页签：导入成功后再切回普通插件页签，让用户能在
+              // 当前列表看到新插件；导入失败则保持页签不动，不把失败后的界面也换掉。
+              if (!systemPackage && pluginKind === 'system') setPluginKind('agent');
+              // pending：插件包已导入但依赖 connector 尚未就绪，连接续跑会给出最终结果，
+              // 这里不提前弹“导入成功”，避免和续跑失败的错误弹窗同时出现。
+              const pendingConnector = !systemPackage && 'pending' in result && result.pending === true;
+              if (!pendingConnector) setSuccessToast(t('connectorMarket.upload.importSuccess'));
               void loadPluginList(equipmentListFilter('plugin', 'mine'));
               return;
             }

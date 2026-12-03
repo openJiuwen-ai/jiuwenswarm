@@ -80,7 +80,9 @@ import { watchCronExecutionSessions, watchCronRunUpdates } from './features/cron
 import {
   markCronOptimisticProcessing,
   shouldKeepLocalCronProcessing,
+  shouldMarkCronOptimisticProcessing,
 } from './features/cron/cronProcessingGuard';
+import type { CronSelectSessionOptions } from './components/CronPanel';
 import { maySnapshotRelightProcessing } from './features/interruptSettleGuard';
 import { mergeCronRunUserSeed } from './features/cron/cronSeedMessage';
 import HeartbeatPanel from './components/HeartbeatPanel';
@@ -4806,7 +4808,13 @@ function AppContent({
   ]);
 
   const performSessionRestore = useCallback(
-    async (targetSessionId: string, targetMode?: string, targetSession?: Session, seedUserMessage?: string, options?: { canActivate?: () => boolean }) => {
+    async (
+      targetSessionId: string,
+      targetMode?: string,
+      targetSession?: Session,
+      seedUserMessage?: string,
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
+    ) => {
       if (options?.canActivate && !options.canActivate()) return;
       for (const sid of pendingSessionEventReleasesRef.current.keys()) {
         if (sid !== targetSessionId) releasePendingSessionEvents(sid);
@@ -4896,12 +4904,18 @@ function AppContent({
       // 「立即执行」跳进会话时同样立刻标上，对话里才会马上出现「任务执行 Xs」提示。
       // 必须放在上面 ensureRuntime 默认 setProcessing(false) 之后，否则会被盖掉。
       // mark 开启宽限期：挡住紧随其后的 metadata 误报，超时后仍放行以免永久卡住。
+      // 个人版非 web 推送渠道不亮灯：结果只去飞书等渠道，网页收不到终态会一直转圈。
       if (seedUserMessage?.trim()) {
         // An immediate cron run is a new execution. Do not let a settle barrier
         // retained from the previous Goal rewrite its busy metadata to idle.
         useChatStore.getState().clearInterruptSettled(targetSessionId);
-        markCronOptimisticProcessing(targetSessionId);
-        setProcessing(targetSessionId, true);
+        if (shouldMarkCronOptimisticProcessing({
+          isEnterprise: isEnterprise(),
+          targets: options?.cronDeliveryChannel,
+        })) {
+          markCronOptimisticProcessing(targetSessionId);
+          setProcessing(targetSessionId, true);
+        }
       }
       // 确保 session runtime 存在；否则 useSessionStore.setMode 会因找不到 runtime 而直接跳过，
       // 导致从会话页签恢复后前端 mode 不会切换到目标会话对应的 mode。
@@ -4973,7 +4987,7 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
     ): Promise<void> => {
       // WebSocket requests are processed concurrently by AgentServer. Queue
       // navigation here so rapid A -> B -> C clicks cannot race and let an
@@ -6266,9 +6280,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               <CronPanel
                   sessionId={sessionId}
                   onCreateViaChat={(initialInputValue) => requestSessionNavigation('new', { initialInputValue })}
-                  onSelectSession={(session, seedUserMessage) => {
+                  onSelectSession={(session, seedUserMessage, selectOptions?: CronSelectSessionOptions) => {
                   if (typeof session === 'string') {
-                    return handleRestoreSession(session, undefined, undefined, seedUserMessage);
+                    return handleRestoreSession(session, undefined, undefined, seedUserMessage, {
+                      cronDeliveryChannel: selectOptions?.deliveryChannel,
+                    });
                   }
                   requestSessionNavigation(session);
                   }}

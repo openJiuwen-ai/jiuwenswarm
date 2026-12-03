@@ -388,7 +388,7 @@ async def test_saved_scope_queries_routed_metadata_and_checks_owner(monkeypatch,
         return SimpleNamespace(ok=True, payload={"user_id": "alice"})
 
     manager = task_adapter.VideoSearchManager(
-        None, SimpleNamespace(send_request=send), log_event=lambda _: None, qwen_active=lambda: True,
+        None, SimpleNamespace(send_request=send), log_event=lambda _: None,
     )
     ws = SimpleNamespace(_web_connection_user_id=owner)
     if owner == "alice":

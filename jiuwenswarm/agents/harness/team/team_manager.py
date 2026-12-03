@@ -56,6 +56,9 @@ from jiuwenswarm.agents.harness.observability_runtime import (
     remember_observability_demand,
     sync_observability_export_policy,
 )
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+    has_pending_skill_evolution_approval,
+)
 from jiuwenswarm.agents.harness.team.config_loader import (
     get_effective_team_model_entries,
     load_team_spec_dict,
@@ -556,6 +559,7 @@ class TeamManager:
         # handling and other request hot paths must consult this snapshot
         # instead of re-reading config.yaml.
         self._team_evolution_enabled: dict[str, bool] = {}
+        self._team_evolution_auto_save: bool | None = None
         # session_id → teammate contexts used to rebuild member rails after a
         # disabled → enabled hot toggle without recreating the team runtime.
         self._team_member_rail_contexts: dict[str, WeakRegistryList] = {}
@@ -934,7 +938,9 @@ class TeamManager:
         waiters = self._select_broadcast_waiters(session_id)
 
         if not waiters:
-            if self._is_workflow_terminal_event(event):
+            if self._is_workflow_terminal_event(event) or event_type == "team.recovery":
+                # Recovery runs without an interactive waiter. Its state must
+                # still reach the page through the existing server-push path.
                 # A cancel/stop kills the chat stream (and with it the waiters)
                 # before the engine unwinds and emits the terminal workflow
                 # status ~1s later; the normal broadcast has nowhere to land and
@@ -1284,6 +1290,10 @@ class TeamManager:
                 f"{current.request_id}"
             )
         self._teammate_quota_notice_emitted.pop(session_id, None)
+        evolution_rail = self._team_skill_rails.get(session_id)
+        auto_save = self._team_evolution_auto_save
+        if auto_save is not None and evolution_rail is not None and evolution_rail.auto_save != auto_save:
+            self._sync_leader_evolution_auto_save(session_id, evolution_rail, auto_save)
         self._active_rounds[session_id] = _ActiveTeamRound(
             request_id=request_id,
             generation=generation or self._session_generations.get(session_id, 0),
@@ -3279,6 +3289,7 @@ class TeamManager:
         session_id: str,
         context: TeamRailMountContext,
         *,
+        config: dict[str, Any] | None,
         mount_team_skill_rail: bool,
         mount_team_skill_create_rail: bool,
         mount_skill_evolution_rail: bool,
@@ -3287,8 +3298,7 @@ class TeamManager:
         agent = context.agent
         if agent is None:
             return None, None
-        latest_config = get_config()
-        context.team_workspace.config = latest_config
+        context.team_workspace.config = config
         member_rails = build_member_rails(
             member_info=context.member_info,
             runtime=context.runtime,
@@ -3301,9 +3311,7 @@ class TeamManager:
                 agent.add_rail(rail)
                 self.register_team_live_rail(session_id, agent, rail)
                 team_skill_rail = rail
-            elif isinstance(rail, EvolutionInterruptRail) and (
-                mount_team_skill_rail or mount_skill_evolution_rail
-            ):
+            elif isinstance(rail, EvolutionInterruptRail) and mount_team_skill_rail:
                 agent.add_rail(rail)
                 self.register_team_live_rail(session_id, agent, rail)
             elif isinstance(rail, SkillEvolutionRail) and mount_skill_evolution_rail:
@@ -3321,10 +3329,25 @@ class TeamManager:
             self.register_team_skill_create_rail(session_id, team_skill_create_rail)
         return team_skill_rail, team_skill_create_rail
 
+    def _sync_leader_evolution_auto_save(
+        self, session_id: str, rail: TeamSkillEvolutionRail, auto_save: bool,
+    ) -> None:
+        """Apply the leader policy without bypassing an outstanding answer."""
+        live_rails = self._team_live_rails.get(session_id, [])
+        leader = next((owner for owner, live_rail in live_rails if live_rail is rail), None)
+        if auto_save:
+            round_requires_approval = not getattr(rail, "auto_save", False) and self.is_round_active(session_id)
+            auto_save = not (round_requires_approval or has_pending_skill_evolution_approval(leader))
+        rail.auto_save = auto_save
+        for owner, live_rail in live_rails:
+            if owner is leader and isinstance(live_rail, EvolutionInterruptRail):
+                live_rail.auto_save = auto_save
+
     async def update_evolution_config(self, config: dict[str, Any] | None) -> None:
         """Hot-update team evolution rails for existing team runtimes."""
         enabled = get_skill_evolution_enabled(config)
         auto_save = get_evolution_auto_save_enabled(config)
+        self._team_evolution_auto_save = auto_save
         known_sessions = set(self._team_rail_contexts)
         known_sessions.update(self._team_member_rail_contexts)
         known_sessions.update(self._team_skill_rails)
@@ -3351,11 +3374,11 @@ class TeamManager:
 
         # Existing rails receive the fixed role trigger policy and canonical
         # auto-save value; neither role policy is user-configurable.
-        for rail in self._team_skill_rails.values():
+        for session_id, rail in self._team_skill_rails.items():
             try:
                 rail.signal_trigger = False
                 rail.review_trigger = True
-                rail.auto_save = auto_save
+                self._sync_leader_evolution_auto_save(session_id, rail, auto_save)
             except Exception as exc:
                 logger.debug("[TeamManager] team auto_save update failed: %s", exc)
         for rails in self._team_member_skill_evolution_rails.values():
@@ -3376,6 +3399,7 @@ class TeamManager:
             self._build_and_mount_member_rails_for_context(
                 session_id,
                 context,
+                config=config,
                 mount_team_skill_rail=not has_team_rail,
                 mount_team_skill_create_rail=not has_create_rail,
                 mount_skill_evolution_rail=True,
@@ -3387,6 +3411,7 @@ class TeamManager:
                 self._build_and_mount_member_rails_for_context(
                     session_id,
                     context,
+                    config=config,
                     mount_team_skill_rail=False,
                     mount_team_skill_create_rail=False,
                     mount_skill_evolution_rail=True,
@@ -3998,6 +4023,10 @@ class TeamManager:
         """
         if not self.generation_matches(session_id, generation):
             return False
+        if workflow_disposition == "stop":
+            from jiuwenswarm.server.runtime.team_recovery import stop as stop_recovery
+
+            await asyncio.to_thread(stop_recovery, session_id, "cancelled")
         logger.info(
             "[TeamManager] cancel_session_runtime 入口: session_id=%s reason=%s",
             session_id, reason,
@@ -4537,6 +4566,33 @@ class TeamManager:
                 outcome="generation_mismatch",
             )
         async with self._get_lifecycle_lock(session_id):
+            # Round fence: consecutive rounds share one session generation, so
+            # the generation check alone cannot tell the paused round from a
+            # newer one admitted while this request was in flight.
+            active_round = self._active_rounds.get(session_id)
+            if (
+                expected_request_ids is not None
+                and active_round is not None
+                and active_round.request_id not in expected_request_ids
+            ):
+                logger.info(
+                    "[TeamManager] %s pause refused by round fence: session_id=%s "
+                    "active_request_id=%s expected_request_ids=%s",
+                    reason,
+                    session_id,
+                    active_round.request_id,
+                    sorted(expected_request_ids),
+                )
+                return PauseSessionResult(
+                    work_stopped=False,
+                    resumable=False,
+                    outcome="round_fence_refused",
+                )
+
+            if not self._cancel_requested.get(session_id):
+                from jiuwenswarm.server.runtime.team_recovery import stop as stop_recovery
+
+                await asyncio.to_thread(stop_recovery, session_id, "paused")
             has_stream_task = session_id in self._stream_tasks
             has_local_team_runtime = self._has_local_team_runtime(session_id)
             has_team_runtime = (
@@ -4576,29 +4632,6 @@ class TeamManager:
                     work_stopped=False,
                     resumable=False,
                     outcome="cancel_preempted",
-                )
-
-            # Round fence: consecutive rounds share one session generation, so
-            # the generation check alone cannot tell the paused round from a
-            # newer one admitted while this request was in flight.
-            active_round = self._active_rounds.get(session_id)
-            if (
-                expected_request_ids is not None
-                and active_round is not None
-                and active_round.request_id not in expected_request_ids
-            ):
-                logger.info(
-                    "[TeamManager] %s pause refused by round fence: session_id=%s "
-                    "active_request_id=%s expected_request_ids=%s",
-                    reason,
-                    session_id,
-                    active_round.request_id,
-                    sorted(expected_request_ids),
-                )
-                return PauseSessionResult(
-                    work_stopped=False,
-                    resumable=False,
-                    outcome="round_fence_refused",
                 )
 
             logger.info(

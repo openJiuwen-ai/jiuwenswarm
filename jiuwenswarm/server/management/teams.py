@@ -928,6 +928,17 @@ class TeamsManagement:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+        if session_id:
+            from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+            from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
+
+            try:
+                payload["recovery"] = await asyncio.to_thread(recovery_snapshot, session_id)
+            except (LifecycleError, OSError, ValueError):
+                logger.warning(
+                    "[AgentWebSocketServer] team.snapshot recovery state unavailable session_id=%s",
+                    session_id, exc_info=True,
+                )
         members = payload.get("members") if isinstance(payload, dict) else []
         tasks = _snapshot_tasks(payload if isinstance(payload, dict) else None)
         logger.info(

@@ -304,6 +304,18 @@ Python：`e2a.merge_params_to_acp_prompt(envelope)`。
 
 ---
 
+### 11.6 每次请求的 `workspace_dir`
+
+外部客户端可在 `params` 中传入 `workspace_dir`。AgentServer 将路径转为绝对路径并尝试创建，
+成功后将它作为当前请求的工作目录；创建失败时沿用已有 cwd/默认目录回退。
+
+对于独立 `minimal` 模式，首次业务请求必须使用同一份归一化后的项目/工作目录信息完成运行时绑定、
+权限和工具装配，以及后续请求校验。创建会话时未传项目目录的旧客户端，可以在首次
+`chat.send` 中使用 `workspace_dir`；不能因为默认项目的 `project_dir` 为空而误绑定到另一个临时目录。
+裸 `cwd` 不自动提升为项目根目录。会话运行后，其根目录保持不变；需要切换根目录时新建会话。
+
+---
+
 ## 12. E2A 响应协议（`E2AResponse`）
 
 Agent → 网关 → 客户端的**每一条**出站记录（含流式多帧）使用 **`E2AResponse`** 表达，与 **`E2AEnvelope`** 字段命名对称（`snake_case`、RFC 3339 `timestamp`、复用 **`E2AProvenance`**）。
@@ -478,6 +490,8 @@ SDK 先发 usage 时，适配器最多暂存一条用量事件，等待同次调
 输出消费者取消或关闭时，待发的 usage 保存到会话审计。正常发出的 usage 仍由既有历史写入路径保存。
 
 大型工具结果工件化后，在既有 1 MiB raw_output 预算内保留 `skill_tree`、`beam_search`、`planned_graph`、`graph_status` 和 `graph_build` 等展示字段；MCP Apps 保持既有投影。完整原文仍由 `payload_refs` 引用。实时消息和历史回放均保留引用，并按当前产品会话读取，fork 后使用目标会话范围。
+
+`symphony_compose_graph` 成功且 Beam 搜索完成时，工具结果会同时携带 `planned_graph` 和最终快照 `raw_output.beam_search`。Web 可从已保存的工具结果恢复 Beam 卡片，即使未收到实时 `chat.tool_update` 事件。
 
 对于已转发历史游标的 Gateway 路由，可使用 `history.get`，传入 `cursor: "history-artifact:v1:<sha256>:<offset>"` 和 `limit: 1`。响应包含一条 `history.artifact` 记录，字段与普通工件分块读取一致，随后发送既有历史 done 帧。每次最多读取 8 KiB，并保持 UTF-8 字符边界；非法或缺失工件返回 `HISTORY_ARTIFACT_FAILED`，不接受任意文件路径。普通历史订阅忽略这些工件游标；原 `artifact_sha256` 普通接口继续保留。
 

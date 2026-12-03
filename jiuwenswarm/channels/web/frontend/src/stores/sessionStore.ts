@@ -755,7 +755,7 @@ export interface SessionRuntime {
   teamBootstrapMode?: TeamBootstrapMode;
   /** SwarmFlow 工作流运行列表（树视图渲染） */
   workflowRuns: WorkflowRun[];
-  /** Cosmetic task estimates, scoped to this conversation and never persisted. */
+  /** Cosmetic task estimates, scoped to this conversation; sessionStorage mirrors them for a tab refresh. */
   taskProgressEstimates: Record<string, number>;
 }
 
