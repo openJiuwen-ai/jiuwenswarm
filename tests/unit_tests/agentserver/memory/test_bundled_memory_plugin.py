@@ -760,6 +760,47 @@ async def test_team_memory_reenable_waits_for_cancelled_close_request(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_team_memory_retries_failed_close_before_replacing_rail(monkeypatch):
+    from runpy import run_path
+
+    from openjiuwen.harness.rails import JiuwenTeamMemoryRail
+
+    from jiuwenswarm.agents.swarm.providers import team_memory
+
+    mount = team_memory.TeamMemoryPluginMount(SwarmBuildContext(session_id="team-memory-retry"))
+    plugin.ensure_memory_plugin_installed()
+    package = packages.resolve_plugin_runtime_dir(plugin.MEMORY_PLUGIN_ID)
+    lifecycle = run_path(str(package / "rails/memory_rail.py"))["_team_lifecycle"]
+    enabled = False
+    monkeypatch.setattr(mount, "_enabled", lambda: enabled)
+    shutdown = AsyncMock(side_effect=[RuntimeError("shutdown failed"), None])
+    old = lifecycle(JiuwenTeamMemoryRail, mount._enabled)(SimpleNamespace(shutdown=shutdown))
+    mount._rail = old
+    owner = SimpleNamespace()
+    ctx = SimpleNamespace(agent=owner)
+    # An already mounted Rail from an older package has no closing property.
+    replacement = SimpleNamespace(closed=False, attached_agents=(owner,), before_invoke=AsyncMock())
+
+    def build_replacement(*args):
+        assert old.closed
+        return replacement
+
+    monkeypatch.setattr(team_memory, "_build_plugin_rail", build_replacement)
+    await mount.before_invoke(ctx)
+    shutdown.assert_awaited_once()
+    assert mount._rail is old
+    assert not old.closing
+    assert not old.closed
+
+    enabled = True
+    await mount.before_invoke(ctx)
+    assert shutdown.await_count == 2
+    assert mount._rail is replacement
+    await mount.before_invoke(ctx)
+    assert replacement.before_invoke.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_managed_write_admission_survives_a_disconnected_client():
     writes = managed._ScopedWrites()
     scope = ("local", "", "developer", "main_agent", "session")
@@ -829,16 +870,18 @@ async def test_managed_memory_write_finishes_before_replacement_writes(tmp_path,
     invoke_api = memory_http.invoke_api
 
     def slow_first_write(api, verb, payload, security):
-        if verb != "add":
+        if verb not in {"add", "batch_add"}:
             return invoke_api(api, verb, payload, security)
-        first = "first write" in payload["content"]
+        items = payload["items"] if verb == "batch_add" else [payload]
+        first = any("first write" in item["content"] for item in items)
         if first:
             old_started.set()
             assert release_old.wait(timeout=5)
         else:
             new_started.set()
         # Exercise the actual store without a model call.
-        result = invoke_api(api, verb, {**payload, "system_metadata": {"infer": "false"}}, security)
+        metadata = {**payload.get("system_metadata", {}), "infer": "false"}
+        result = invoke_api(api, verb, {**payload, "system_metadata": metadata}, security)
         committed.append("old" if first else "new")
         assert result
         if first:

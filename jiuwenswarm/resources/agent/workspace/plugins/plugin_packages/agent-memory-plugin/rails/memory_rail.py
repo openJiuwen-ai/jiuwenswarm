@@ -70,8 +70,10 @@ class _DocumentMemoryClose:
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._initialized = False
+        self._closed = False
         self._write_close_deadline: float | None = None
-        self._close_task: asyncio.Task[None] | None = None
+        self._document_close_task: asyncio.Task[None] | None = None
         self._write_drain_lock = asyncio.Lock()
 
     @property
@@ -105,23 +107,25 @@ class _DocumentMemoryClose:
                 await asyncio.gather(*pending, return_exceptions=True)
 
     async def aclose(self, *, timeout: float = _WRITE_CLOSE_TIMEOUT, grace_timeout: float = 5.0) -> None:
-        task = self._close_task
+        task = self._document_close_task
         if task is None or task.done():
             if self._closed and not self.attached_agents:
                 return
             self._write_close_deadline = asyncio.get_running_loop().time() + timeout
-            task = self._close_task = asyncio.create_task(self._close_document_memory())
+            task = self._document_close_task = asyncio.create_task(self._close_document_memory())
         await asyncio.shield(task)
 
     async def _close_document_memory(self) -> None:
-        await super().aclose()
-        if not self._closed:
-            # A failed registration can leave a provider without an owner.
-            await self.drain()
-            await self._provider.shutdown()
-            self._initialized = False
-            self._closed = True
-        self._write_close_deadline = None
+        try:
+            await super().aclose()
+            if not self._closed:
+                # A failed registration can leave a provider without an owner.
+                await self.drain()
+                await self._provider.shutdown()
+                self._initialized = False
+                self._closed = True
+        finally:
+            self._write_close_deadline = None
 
 
 def _code_lifecycle(base: type) -> type:

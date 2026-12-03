@@ -95,6 +95,9 @@ class _ScopedWriteClient:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
 
+    def coordinates_with(self, writes: _ScopedWrites) -> bool:
+        return self._writes is writes
+
     async def post(self, url: str, **kwargs: Any) -> httpx.Response:
         base = self._client.base_url
         target = base.join(url)
@@ -201,7 +204,7 @@ def _listener_handler(server: Any, org: str, user: str) -> Any:
     trusted = server.authenticator.mode() == "trusted"
 
     class LocalMemoryHandler(handler):
-        def do_POST(self) -> None:
+        def do_post(self) -> None:
             token = self.headers.get(_WRITE_TICKET_HEADER)
             if token is None:
                 super().do_POST()
@@ -223,6 +226,8 @@ def _listener_handler(server: Any, org: str, user: str) -> Any:
                     self.headers[name] = value
             return parsed
 
+    # BaseHTTPRequestHandler dispatches POST to this exact attribute name.
+    setattr(LocalMemoryHandler, "do_POST", LocalMemoryHandler.do_post)
     return LocalMemoryHandler
 
 
@@ -389,7 +394,7 @@ class ManagedMemoryHttp:
         if listener is None or listener.url != base_url or not listener.thread.is_alive():
             raise RuntimeError("Built-in memory HTTP listener changed during provider initialization")
         if isinstance(client, _ScopedWriteClient):
-            if client._writes is not listener.httpd.writes:
+            if not client.coordinates_with(listener.httpd.writes):
                 raise RuntimeError("Built-in memory HTTP listener was replaced")
             return client
         return _ScopedWriteClient(client, listener.httpd.writes)
