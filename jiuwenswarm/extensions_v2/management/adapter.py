@@ -935,7 +935,8 @@ def _disable_other_versions(
     for other in store.packages():
         if other.package_id != package_id or other.version == version:
             continue
-        if other.status in {"pending", "uninstalling"}:
+        if other.status in {"pending", "uninstalling", "failed"}:
+            # Keep a failed copy for the retry path, its error and disabled state.
             continue
         store.mark(
             package_id, version=other.version, active=False, enabled=False, status="disabled",
@@ -950,7 +951,7 @@ async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
     without restarting the service.
     """
 
-    install_dir = Path(manager.install_dir)
+    install_dir = Path(resolve_install_dir())
     store = ExtensionInstallState.for_install_dir(install_dir)
     try:
         containers.prune_missing_records(store, install_dir)
@@ -958,17 +959,26 @@ async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
     except Exception:  # noqa: BLE001 - reconciliation must not block the install
         logger.warning("[ExtensionsV2] install state reconciliation failed", exc_info=True)
         return
-    for record in manager.active_packages():
-        root = getattr(record, "root", None)
-        if root is None or Path(root).is_dir():
-            continue
+    active_packages = getattr(manager, "active_packages", None)
+    release_missing = getattr(manager, "release_missing_version", None)
+    if callable(active_packages) and callable(release_missing):
+        for record in active_packages():
+            root = getattr(record, "root", None)
+            if root is None or Path(root).is_dir():
+                continue
+            try:
+                await release_missing(record.package_id, record.version)
+            except Exception:  # noqa: BLE001 - reconciliation must not block the install
+                logger.warning(
+                    "[ExtensionsV2] stale copy %s@%s was not released",
+                    record.package_id, record.version, exc_info=True,
+                )
+    prune_rows = getattr(manager, "prune_missing_report_rows", None)
+    if callable(prune_rows):
         try:
-            await manager.disable_version(record.package_id, record.version)
-        except Exception:  # noqa: BLE001 - the target install decides the result
-            logger.warning(
-                "[ExtensionsV2] stale copy %s@%s could not be released",
-                record.package_id, record.version, exc_info=True,
-            )
+            await prune_rows()
+        except Exception:  # noqa: BLE001 - reconciliation must not block the install
+            logger.warning("[ExtensionsV2] stale report rows were not pruned", exc_info=True)
 
 
 def _installed_entry_by_name(

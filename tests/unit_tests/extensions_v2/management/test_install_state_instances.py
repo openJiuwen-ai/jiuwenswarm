@@ -120,3 +120,29 @@ def test_get_returns_the_last_active_version_after_disable(
 
     assert record is not None and record.version == "1.8.8"
     assert store.last_active_version("demo.pkg") == "1.8.8"
+
+
+def test_last_active_hint_failure_does_not_fail_the_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.marketplace import extension_install_state as state_module
+
+    store = ExtensionInstallState.for_install_dir(tmp_path / "extension_pkgs")
+    store.upsert(ExtensionInstallRecord(
+        package_id="demo.pkg", version="1.0.0", origin="user",
+        active=False, enabled=False, domain="gateway", status="disabled",
+    ))
+
+    real_lock = state_module.portalocker.Lock
+
+    def busy(path: object, *args: object, **kwargs: object) -> object:
+        if "system_plugin_last_active" in str(path):
+            raise state_module.portalocker.exceptions.LockException("busy")
+        return real_lock(path, *args, **kwargs)
+
+    monkeypatch.setattr(state_module.portalocker, "Lock", busy)
+
+    store.switch_active_instance(ActiveInstance("demo.pkg", "1.0.0", "standalone"))
+
+    record = store.get("demo.pkg")
+    assert record is not None and record.active is True
