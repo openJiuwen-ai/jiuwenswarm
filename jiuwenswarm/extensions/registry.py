@@ -11,6 +11,11 @@ from jiuwenswarm.extensions.sdk.crypto_utility import CryptoUtility
 from jiuwenswarm.extensions.sdk.telemetry_provider import TelemetryProviderExtension
 from jiuwenswarm.extensions.sdk.third_agent import ThirdAgentExtension
 from jiuwenswarm.extensions.sdk.skill_source import SkillSourceExtension
+from jiuwenswarm.extensions.sdk.skill_meta import (
+    SkillMeta,
+    SkillMetaSourceExtension,
+    validate_skill_meta,
+)
 from jiuwenswarm.extensions.types import ExtensionConfig
 from jiuwenswarm.common.security.base_crypto import CryptoProvider
 from jiuwenswarm.gateway.routing.third_agent import ThirdAgent
@@ -36,6 +41,9 @@ class ExtensionRegistry:
         self._third_agent: ThirdAgentExtension | None = None
         self._telemetry_provider: TelemetryProviderExtension | None = None
         self._skill_source_extensions: dict[str, SkillSourceExtension] = {}
+        #: 沙箱技能元数据：注册期校验并冻结的清单（装配期喂给 SkillUseRail，运行期零扩展代码执行）。
+        self._skill_meta: list[SkillMeta] = []
+        self._skill_meta_names: set[str] = set()
         #: 出站事件流扩展：name -> OutboundStreamExtension（用户实现映射）。
         self._outbound_stream_extensions: dict[str, Any] = {}
         self.callback_framework = callback_framework
@@ -142,6 +150,36 @@ class ExtensionRegistry:
 
     def list_skill_source_extensions(self) -> list[SkillSourceExtension]:
         return [self._skill_source_extensions[key] for key in sorted(self._skill_source_extensions)]
+
+    def register_skill_meta_source(self, extension: SkillMetaSourceExtension) -> None:
+        """Register one sandbox-skill meta provider; the list freezes at registration.
+
+        注册期调用一次 ``fetch_skills()``，逐条校验并冻结（运行期不再执行扩展代码，
+        详见 ``extensions/sdk/skill_meta.py`` 的 v1 契约）。技能名进程内全局唯一；
+        违例抛 ``ValueError`` —— 该扩展加载失败，不影响其他扩展（与
+        ``register_skill_source_extension`` 同款语义）。校验全部通过之后才写入，
+        失败的注册不会留下部分数据。
+        """
+        metas = extension.fetch_skills()
+        if not isinstance(metas, (list, tuple)):
+            raise ValueError("fetch_skills() must return a list or tuple")
+        frozen: list[SkillMeta] = []
+        names: list[str] = []
+        for meta in metas:
+            normalized = validate_skill_meta(meta)
+            if normalized.name in names or normalized.name in self._skill_meta_names:
+                raise ValueError(f"duplicate skill meta name: {normalized.name}")
+            names.append(normalized.name)
+            frozen.append(normalized)
+        self._skill_meta.extend(frozen)
+        self._skill_meta_names.update(names)
+        _logger.info(
+            "[ExtensionRegistry] skill meta registered: %s", names or "(none)"
+        )
+
+    def list_skill_meta(self) -> list[SkillMeta]:
+        """已注册（冻结）的沙箱技能元数据清单；装配期读取。"""
+        return list(self._skill_meta)
 
     def register_outbound_stream_extension(self, name: str, extension: Any) -> None:
         """登记一个出站事件流扩展（用户实现：把 E2A 事件映射成自己的协议）。

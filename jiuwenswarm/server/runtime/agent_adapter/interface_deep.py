@@ -448,6 +448,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
     _build_heartbeat_rail,
     _build_llm_retry_rail,
     _build_skill_protocol_prompt_rail,
+    _build_remote_skill_read_only_prompt_rail,
     _build_task_execution_rail,
     _build_work_plan_approval_rail,
     _is_sandbox_bound_rail,
@@ -5687,10 +5688,16 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.common.tools.subagent_executor.authorization import (
                 install_subagent_authorization_wiring,
             )
+            from jiuwenswarm.server.runtime.skill.remote_skills import (
+                build_remote_skill_detector,
+            )
 
+            # 远端（沙箱）技能的探测器在装配层构造（依赖方向保持 server → harness）；
+            # agent-core 不支持时它返回 None，子代理闸门按原有方式裁决。
             install_subagent_authorization_wiring(
                 self._instance,
                 config_provider=self._resolve_skill_authorization_base_config,
+                remote_skill_detector_builder=build_remote_skill_detector,
             )
         except Exception:
             logger.warning(
@@ -7326,6 +7333,11 @@ class JiuWenSwarmDeepAdapter:
                     exc,
                 )
 
+    #: 是否向 SkillUseRail 注入沙箱技能元数据 provider。deep / code 为 True；flash 复用
+    #: 同一个 ``_build_skill_rail``，但按设计不注入（flash 的技能选型只处理本地技能），
+    #: 由 flash 适配器覆盖为 False。
+    _remote_skill_provider_enabled: bool = True
+
     def _build_skill_rail(
         self,
         config: dict[str, Any],
@@ -7357,6 +7369,26 @@ class JiuWenSwarmDeepAdapter:
             )
             if enabled_skills is not None:
                 skill_rail_kwargs["enabled_skills"] = enabled_skills
+            # 远端（沙箱）技能：扩展注册的元数据经 provider 进入同一份技能列表（F_07）。
+            # agent-core 不支持或没有注册元数据时不传该参数，保持纯本地扫盘。
+            try:
+                from jiuwenswarm.server.runtime.skill.remote_skills import (
+                    build_skill_meta_provider,
+                )
+
+                skill_meta_provider = (
+                    build_skill_meta_provider()
+                    if self._remote_skill_provider_enabled
+                    else None
+                )
+            except Exception:  # noqa: BLE001 — 远端技能装配失败不得影响本地技能
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] skill meta provider build failed",
+                    exc_info=True,
+                )
+                skill_meta_provider = None
+            if skill_meta_provider is not None:
+                skill_rail_kwargs["skill_meta_provider"] = skill_meta_provider
             try:
                 skill_rail = SkillUseRail(**skill_rail_kwargs)
             except TypeError:
@@ -7440,7 +7472,7 @@ class JiuWenSwarmDeepAdapter:
                 ).strip()
                 return skill_dir, source or fallback_source, version or None
 
-            rail = SkillAuthorizationRail(
+            rail_kwargs = dict(
                 permission_key=getattr(permission_rail, "permission_key", None),
                 skill_resolver=resolve_skill,
                 prebuilt_dirs_provider=self._prebuilt_skill_dirs_snapshot,
@@ -7458,6 +7490,29 @@ class JiuWenSwarmDeepAdapter:
                     and TOOL_PERMISSION_CONTEXT.get().scene == "group_digital_avatar"
                 ),
             )
+            # 远端（沙箱）技能不携带权限声明：闸门识别后按"无声明"显式放行（F_07）。
+            # agent-core 不支持该参数时不传，闸门行为与现状一致。
+            try:
+                from jiuwenswarm.server.runtime.skill.remote_skills import (
+                    build_remote_skill_detector,
+                )
+
+                remote_skill_detector = build_remote_skill_detector(
+                    lambda: (
+                        self._skill_rail.skills_meta
+                        if self._skill_rail is not None
+                        else []
+                    ),
+                )
+            except Exception:  # noqa: BLE001 — 探测器装配失败不得影响授权闸门
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] remote skill detector build failed",
+                    exc_info=True,
+                )
+                remote_skill_detector = None
+            if remote_skill_detector is not None:
+                rail_kwargs["remote_skill_detector"] = remote_skill_detector
+            rail = SkillAuthorizationRail(**rail_kwargs)
             self._bind_skill_permission_scope_resolver(permission_rail, rail)
             logger.info("[JiuWenSwarmDeepAdapter] SkillAuthorizationRail create success")
             return rail
@@ -9407,6 +9462,15 @@ class JiuWenSwarmDeepAdapter:
             )
         else:
             self._skill_protocol_prompt_rail = None
+
+        # RemoteSkillReadOnlyPromptRail: 提示声明为只读的沙箱技能目录（F_07）。
+        # 全部模式挂载（flash 适配器不走本装配链）；没有只读的沙箱技能时 rail 空转（零影响）。
+        rail_infos.append(
+            _RailBuildInfo(
+                "_remote_skill_read_only_prompt_rail",
+                _build_remote_skill_read_only_prompt_rail,
+            )
+        )
 
         rail_infos.insert(
             0,

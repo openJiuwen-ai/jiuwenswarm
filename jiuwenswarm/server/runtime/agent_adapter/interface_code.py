@@ -50,7 +50,10 @@ from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
 
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.config import get_sandbox_runtime
-from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import _build_llm_retry_rail
+from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
+    _build_llm_retry_rail,
+    _build_remote_skill_read_only_prompt_rail,
+)
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
     _AGENT_CARD_ID,
@@ -750,6 +753,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 },
             ),
             _RailBuildInfo("_skill_retrieval_prompt_rail", self._build_skill_retrieval_prompt_rail),
+            # RemoteSkillReadOnlyPromptRail: 提示声明为只读的沙箱技能目录（F_07），
+            # 与 deep 侧同款；没有只读的沙箱技能时 rail 空转（零影响）。
+            _RailBuildInfo(
+                "_remote_skill_read_only_prompt_rail",
+                _build_remote_skill_read_only_prompt_rail,
+            ),
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
             _RailBuildInfo(
                 "_coding_artifact_post_process_rail",
