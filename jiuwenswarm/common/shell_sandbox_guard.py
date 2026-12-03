@@ -131,7 +131,53 @@ _VAR_ONLY = re.compile(
     r"|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)$",
     re.IGNORECASE,
 )
-_DRIVE_ABSOLUTE = re.compile(r"^[A-Za-z]:")
+_DRIVE_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
+# bash 的 $'...'（ANSI-C）与 $"..."（本地化）引号前缀：里面若含反斜杠
+# 转义（$'\x2e\x2e/'），静态无法还原其求值结果，必须 fail-closed
+_ANSI_C_ESCAPE_QUOTING = re.compile(
+    r"\$'[^']*\\[^']*'" + r'|\$"[^"]*\\[^"]*"'
+)
+# 引号里可能是"待执行命令串"的段：外层命令把引号参数当脚本/子命令执行
+_QUOTED_COMMAND_SINKS = frozenset(
+    {
+        "sh", "bash", "zsh", "dash", "ksh", "fish", "busybox", "cmd",
+        "powershell", "pwsh", "eval", "source", ".", "xargs", "watch",
+        "su", "doas", "ssh", "docker", "podman", "flock", "parallel",
+        "script", "chroot", "nsenter", "runuser", "git", "make", "cmake",
+        "ninja", "npm", "yarn", "pnpm", "pip", "pip3", "cargo", "go",
+        "pytest", "tox", "env", "timeout", "nohup", "setsid", "exec",
+        "command", "nice", "ionice", "stdbuf", "start", "call",
+        "python", "python2", "python3", "perl", "ruby", "node", "php",
+        "awk", "gawk", "mawk",
+    }
+)
+# 引号命令串首词若是这些"会读写路径"的命令，按命令递归校验；普通文案
+# （``echo 'see ../docs'``、``git commit -m 'fix ../x'``）不在此列，避免误拒
+_QUOTED_COMMAND_WORDS = frozenset(
+    {
+        "cat", "tac", "type", "more", "less", "head", "tail", "cp", "copy",
+        "mv", "move", "rm", "del", "erase", "dir", "ls", "find", "grep",
+        "rg", "fgrep", "egrep", "sed", "awk", "gawk", "mawk", "dd", "tee",
+        "sort", "uniq", "wc", "cut", "tr", "strings", "python", "python2",
+        "python3", "node", "perl", "ruby", "php", "sh", "bash", "zsh",
+        "dash", "ksh", "fish", "busybox", "cmd", "powershell", "pwsh",
+        "eval", "source", "xargs", "env", "timeout", "sudo", "su", "doas",
+        "ssh", "scp", "rsync", "docker", "podman", "watch", "flock",
+        "parallel", "script", "chroot", "nsenter", "runuser", "git", "make",
+        "cmake", "ninja", "npm", "yarn", "pnpm", "pip", "pip3", "cargo",
+        "go", "pytest", "tox", "tar", "zip", "unzip", "gzip", "gunzip",
+        "7z", "curl", "wget", "chmod", "chown", "ln", "touch", "mkdir",
+        "rmdir", "mount",
+    }
+)
+_LAUNCHER_WORDS = frozenset(
+    {
+        "start", "start.exe", "call", "xargs", "env", "timeout", "nohup",
+        "sudo", "doas", "exec", "command", "nice", "ionice", "stdbuf",
+        "setsid", "time",
+    }
+)
+_QUOTED_STRING = re.compile(r'"([^"]*)"|\'([^\']*)\'')
 
 # PowerShell/其它 shell 的伪变量：不是文件路径，展开为空
 _NON_PATH_VARS = frozenset(
@@ -145,6 +191,98 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _join_line_continuations(command: str) -> str:
+    """合并续行：``\\``/换行（POSIX）、``^``/换行（cmd）、`` ` ``/换行
+    （PowerShell）。
+
+    续行在分词之前就被 shell 吃掉，``cat .\\`` + 换行 + ``./secret.txt``
+    执行时是 ``cat ../secret.txt``；若不先合并，切段会把一条越界命令拆成
+    两个"各自在沙箱内"的片段（``.\\`` 与 ``./secret.txt``）而放行。
+    单引号内的反斜杠/反引号是字面量，不合并；POSIX 双引号内的
+    ``\\``+换行仍是续行。
+    """
+    chars: list[str] = []
+    quote: str | None = None
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if char in ("'", '"'):
+            if quote is None:
+                quote = char
+            elif quote == char:
+                quote = None
+            chars.append(char)
+            index += 1
+            continue
+        if index + 1 < length and command[index + 1] in "\r\n":
+            # 反斜杠续行跨平台（Windows 上也可能跑 bash）；cmd 的 ^ 与
+            # PowerShell 的 ` 只在 nt 下按续行处理
+            is_continuation = char == "\\" or (
+                os.name == "nt" and char in ("^", "`")
+            )
+            # cmd 双引号内的 ^ 是字面量；POSIX 双引号内 \ 仍是续行
+            in_literal_quote = quote == "'" or (quote == '"' and char == "^")
+            if is_continuation and not in_literal_quote:
+                index += 2
+                if (
+                    command[index - 1] == "\r"
+                    and index < length
+                    and command[index] == "\n"
+                ):
+                    index += 1
+                continue
+        chars.append(char)
+        index += 1
+    return "".join(chars)
+
+
+def _strip_posix_escapes(command: str) -> str:
+    """剥掉 POSIX shell 分词期吃掉的 ``\\`` 转义（单引号内保留）。
+
+    ``cat ..\\/secret.txt``、``cat \\.\\./secret.txt`` 执行时都是
+    ``cat ../secret.txt``；不剥的话 token 只是带 ``\\`` 的沙箱内文件名，
+    相对路径防线在 Linux/macOS 上形同虚设。双引号内只剥
+    ``$``/`` ` ``/``"``/``\\`` 前的反斜杠（其余反斜杠是字面量）。
+    """
+    chars: list[str] = []
+    quote: str | None = None
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if quote is not None:
+            if (
+                char == "\\"
+                and quote == '"'
+                and index + 1 < length
+                and command[index + 1] in '$`"\\'
+            ):
+                chars.append(command[index + 1])
+                index += 2
+                continue
+            chars.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            chars.append(char)
+            index += 1
+            continue
+        if char == "\\":
+            if index + 1 < length:
+                chars.append(command[index + 1])
+                index += 2
+            else:
+                index += 1
+            continue
+        chars.append(char)
+        index += 1
+    return "".join(chars)
 
 
 def _strip_cmd_escapes(command: str) -> str:
@@ -365,12 +503,40 @@ def _tokenize(segment: str) -> list[str]:
     return tokens
 
 
-def _strip_flags(token: str, *, cmd_flags: bool = False) -> str | None:
+def _option_path_offset(raw: str) -> int:
+    """``-`` 选项 token 里粘连路径值的起始下标；纯选项返回 -1。
+
+    ``-o../x``、``-o/x``、``-C~``、``-o$HOME/..`` 展开后 ``-o/root/x``
+    以及 ``-oC:\\x`` 都要从值的起始位置切出来校验，否则选项把越界路径
+    藏起来。
+    """
+    offsets: list[int] = []
+    for marker in ("..", "/", "\\", "~"):
+        index = raw.find(marker)
+        if index >= 0:
+            offsets.append(index)
+    drive = _DRIVE_ABSOLUTE.search(raw)
+    if drive is not None:
+        offsets.append(drive.start())
+    return min(offsets) if offsets else -1
+
+
+def _strip_flags(
+    token: str,
+    *,
+    cmd_flags: bool = False,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+) -> str | None:
     """把 token 归一成需要校验的路径；纯选项返回 None。
 
     ``cmd_flags``：本段命中 cmd 族 wrapper 时为 True——``cmd /c dir`` 的
     ``/c`` 在 POSIX 上不是根路径而是 cmd 的 flag，须按选项跳过，否则
     非 Windows 平台会把 cmd 族命令误拒。
+
+    选项先做变量展开再判定：``-o$HOME/.bashrc`` 展开前既没有 ``..`` 也
+    没有绝对路径字面量，不展开就整个跳过；展开后按粘连值切出路径校验。
+    无法解析的变量原样保留，交给 ``_check_token`` 按路径形态 fail-closed。
     """
     raw = _REDIRECTION_PREFIX.sub("", token).strip()
     if not raw:
@@ -379,12 +545,16 @@ def _strip_flags(token: str, *, cmd_flags: bool = False) -> str | None:
     if not raw:
         return None
     if raw.startswith("-"):
+        if env is not None and cwd is not None:
+            expanded, _unresolved = _expand_vars(raw, env, cwd)
+            if expanded.strip():
+                raw = expanded.strip()
         if "=" in raw:
             # --output=..\escaped.txt / --file=../x
             raw = raw.split("=", 1)[1]
         else:
-            # -o../escaped.txt 这类粘连写法：取首个 ".." 之后的部分校验
-            offset = raw.find("..")
+            # -o../escaped.txt / -o/abs/x / -oC:\x 这类粘连写法：切出值校验
+            offset = _option_path_offset(raw)
             if offset < 0:
                 return None
             raw = raw[offset:]
@@ -449,7 +619,11 @@ def _resolve_piece(
 
 
 def _check_token(
-    token: str, cwd: Path, roots: list[Path], env: dict[str, str]
+    token: str,
+    cwd: Path,
+    roots: list[Path],
+    env: dict[str, str],
+    depth: int = 0,
 ) -> str | None:
     if _CMD_DYNAMIC_ENV.search(token):
         # %~dp0/%~f1 等 cmd 批处理动态变量只在批处理里展开为运行时路径，
@@ -464,7 +638,24 @@ def _check_token(
         # 路径形态。后续裸变量引用按不透明值放行会漏判，这里把赋值值
         # 本身按路径校验（值在沙箱内则赋值无害，越界则拒绝）
         value = assignment.group(2).strip().strip("\"'")
+        expanded_value, unresolved_value = _expand_vars(value, env, cwd)
+        if unresolved_value:
+            if _looks_like_path(value):
+                return (
+                    f"command references path {token!r} that cannot be "
+                    "resolved inside the sandbox"
+                )
+            return None
+        value = expanded_value.strip().strip("\"'")
         if value:
+            # `CMD='cat ../secret.txt'; $CMD` / `eval $CMD`：引号把整条
+            # 命令塞进一个 token，按单路径解析会把 `cat ../secret.txt`
+            # 当成 cwd 下带空格的文件名而放行。值里有空白或 shell 元
+            # 字符时按命令串递归校验，shell 执行时怎么分词就怎么检查。
+            if re.search(r"[\s;&|<>`]|\$\(", value):
+                return check_command_paths(
+                    value, cwd, roots, env, depth=depth + 1
+                )
             error = _resolve_piece(value, cwd, roots)
             if error:
                 return error
@@ -829,6 +1020,78 @@ def _check_find_exec(
     return None
 
 
+def _command_word(text: str) -> str:
+    """取文本首个词（去掉包装符号/路径前缀），用于识别命令名。"""
+    stripped = text.strip().lstrip("([{")
+    if not stripped:
+        return ""
+    word = re.split(r"[\s;|&()<>]+", stripped, maxsplit=1)[0]
+    return os.path.basename(word.replace("\\", "/")).lower()
+
+
+def _segment_command_word(tokens: list[str]) -> str:
+    """跳过 launcher 前缀（sudo/env/timeout/nice…）后的首个命令名。"""
+    index = 0
+    word = _command_word(tokens[0])
+    while word in _LAUNCHER_WORDS and index + 1 < len(tokens):
+        index += 1
+        while index < len(tokens):
+            token = tokens[index]
+            if (
+                token.startswith("-")
+                or _ASSIGNMENT_TOKEN.match(token)
+                or token.isdigit()
+            ):
+                index += 1
+                continue
+            break
+        if index >= len(tokens):
+            return ""
+        word = _command_word(tokens[index])
+    return word
+
+
+def _check_quoted_commands(
+    segment: str,
+    tokens: list[str],
+    cwd: Path,
+    roots: list[Path],
+    env: dict[str, str],
+    depth: int,
+) -> str | None:
+    """校验外层命令会当脚本执行、却绕开 wrapper 识别的引号命令串。
+
+    ``watch -n1 'cat ../secret.txt'``、``su -c '...'``、``ssh host '...'``、
+    ``docker exec c sh -c '...'``、``git -c core.pager='...'`` 都不在
+    ``_WRAPPER_SCRIPT`` 的 wrapper 前缀里，引号串退化成带空格的普通参数
+    而按沙箱内文件名放行。这里按外层命令是否为"命令串 sink"、内层首词
+    是否为会读写路径的命令来决定递归校验；``echo 'see ../docs'`` 这类
+    文案参数不递归，避免误拒。
+    """
+    # xargs/nohup 这类本身就在 sink 名单里、又被当作 launcher 跳过的命令，
+    # 原始首词也要认；否则 ``xargs 'cat ../x'`` 会因跳到内层首词而漏判
+    outer_words = {_command_word(tokens[0]), _segment_command_word(tokens)}
+    if not (outer_words & _QUOTED_COMMAND_SINKS):
+        return None
+    for match in _QUOTED_STRING.finditer(segment):
+        inner = match.group(1) if match.group(1) is not None else match.group(2)
+        inner = (inner or "").strip()
+        if not inner:
+            continue
+        if not (
+            _contains_parent_component(inner)
+            or "/" in inner
+            or "\\" in inner
+        ):
+            continue
+        if _command_word(inner) not in _QUOTED_COMMAND_WORDS:
+            continue
+        error = check_command_paths(inner, cwd, roots, env, depth=depth + 1)
+        if error:
+            return error
+    return None
+
+
 def check_command_paths(
     command: str,
     cwd: str | os.PathLike[str],
@@ -847,7 +1110,20 @@ def check_command_paths(
         return None
     if depth > 4:
         return "shell command nesting is too deep to verify inside the sandbox"
+    # 续行在分词前就合并成一条命令；POSIX 的分词期反斜杠也要先剥，
+    # 否则续行/转义都能把一条越界命令拆成"各自在沙箱内"的片段
+    command = _join_line_continuations(command)
+    if os.name != "nt":
+        command = _strip_posix_escapes(command)
     command = _strip_cmd_escapes(command)
+    # $'...' 里的反斜杠转义（\x2e\x2e/）无法静态还原，直接拒绝；
+    # 不含转义时按普通引号串分析
+    if _ANSI_C_ESCAPE_QUOTING.search(command):
+        return (
+            "shell ANSI-C quoting contains escape sequences that cannot be "
+            "verified inside the sandbox"
+        )
+    command = command.replace("$'", "'").replace('$"', '"')
     # 括号分组里的 cd 在 POSIX 是子 shell（不改变外层目录）、在 cmd 是普通
     # 分组（改变目录），作用域平台语义不确定——命令串里出现"括号内 cd"时，
     # 其后段的相对路径无法可靠判定，整条命令 fail-closed 拒绝
@@ -914,6 +1190,12 @@ def _check_variant(
         # cmd 族 wrapper 命中的段：/X 短旗标按 flag 处理（POSIX 上 /c 不是
         # 根路径，``cmd /c dir`` 不能因 /c 被拒）
         cmd_flags = wrapper_matched and wrapper_is_cmd
+        # 不在 wrapper 前缀里的"命令串 sink"（watch/su/ssh/docker/git -c）
+        quoted_error = _check_quoted_commands(
+            segment, tokens, current, roots, environment, depth
+        )
+        if quoted_error:
+            return quoted_error
 
         # PowerShell `$(...)` / bash 反引号子命令：内部内容按命令递归校验
         for pattern in (_SUBSTITUTION, _BACKTICK_SUBSTITUTION):
@@ -951,10 +1233,15 @@ def _check_variant(
             continue
 
         for token in tokens:
-            candidate = _strip_flags(token, cmd_flags=cmd_flags)
+            candidate = _strip_flags(
+                token,
+                cmd_flags=cmd_flags,
+                env=environment,
+                cwd=current,
+            )
             if candidate is None:
                 continue
-            error = _check_token(candidate, current, roots, environment)
+            error = _check_token(candidate, current, roots, environment, depth)
             if error:
                 return error
     return None

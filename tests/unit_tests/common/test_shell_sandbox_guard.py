@@ -96,6 +96,13 @@ def _check(sandbox: Path, command: str, env: dict[str, str] | None = None):
         "awk '{print $1}' inside.txt",
         # sl.py 只是普通可执行名，不是 cd；无路径参数时正常放行
         "sl.py --help",
+        # 普通换行是命令分隔符，不是续行；引号里的文案不是待执行命令
+        "echo a\necho b",
+        "echo 'see ../docs for details'",
+        "git commit -m 'fix ../docs link'",
+        "grep -r 'cd ../' docs",
+        # 续行拼接后仍在沙箱内
+        "cat sub\\\n/nested.txt",
     ],
 )
 def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
@@ -173,6 +180,27 @@ def test_paths_inside_sandbox_are_allowed(sandbox: Path, command: str) -> None:
         "find . -exec sh -c \"cat ../secret.txt\" ;",
         "find . -exec sh -c \"cat ../secret.txt\" {} +",
         "awk 'BEGIN{system(\"cat ../secret.txt\")}'",
+        # 续行在切段之前被 shell 拼回一条命令：cat .\ + 换行 + ./secret.txt
+        # 执行时是 cat ../secret.txt（检视 CharlesWang2030 行级意见）
+        "cat .\\\n./secret.txt",
+        "cd .\\\n./ && cat secret.txt",
+        # bash 的 $'...' / $"..." 引号前缀（ANSI-C 转义无法还原时直接拒绝）
+        "cat $'../secret.txt'",
+        "cat $\"../secret.txt\"",
+        "cat $'\\x2e\\x2e/secret.txt'",
+        # 赋值的值是命令串：不能按单个路径解析，要按 shell 分词递归校验
+        "CMD='cat ../secret.txt'; $CMD",
+        "CMD='cat ../secret.txt'; eval $CMD",
+        "CMD='cat ../secret.txt'; sh -c \"$CMD\"",
+        # 外层命令把引号参数当命令串执行，但不在 wrapper 前缀里
+        "watch -n1 'cat ../secret.txt'",
+        "su -c 'cat ../secret.txt'",
+        "ssh localhost 'cat ../secret.txt'",
+        "docker exec c sh -c 'cat ../secret.txt'",
+        "git -c core.pager='cat ../secret.txt' log",
+        "flock x 'cat ../secret.txt'",
+        "xargs 'cat ../secret.txt'",
+        "nohup 'cat ../secret.txt'",
     ],
 )
 def test_paths_outside_sandbox_are_rejected(
@@ -208,6 +236,8 @@ def test_paths_outside_sandbox_are_rejected(
         "type -o..\\escaped.txt",
         # cmd ^ 转义遮蔽相对路径（引号外 ^ 执行时被吃掉）
         "cd ^.. && type secret.txt",
+        # cmd 的 ^ + 换行是续行，切段前要拼回一条命令
+        "type .^\n./../secret.txt",
         "type .^.\\secret.txt",
         "type ^..\\secret.txt",
         "cd ^..",
@@ -287,6 +317,43 @@ def test_environment_variable_expansion_posix_equivalents(
 
     inside_env = {"JW88_DIR": str(sandbox)}
     assert _check(sandbox, "cat ${JW88_DIR}/inside.txt", inside_env) is None
+
+
+def test_option_attached_variable_paths_are_checked(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """`-` 选项粘连的变量值必须展开后校验（检视 thesky58 行级意见）。"""
+    outside = {"JW88_HOME": str(tmp_path)}
+    assert _check(sandbox, "curl http://x -o$JW88_HOME/secret.txt", outside) is not None
+    assert _check(sandbox, "gcc -I$JW88_HOME/inc a.c", outside) is not None
+    assert _check(sandbox, "tar -C$JW88_HOME -xf a.tar", outside) is not None
+    # 字面量绝对路径同样不能藏在选项里
+    assert _check(sandbox, "cat -o/tmp/out.txt") is not None
+
+    inside = {"JW88_HOME": str(sandbox)}
+    assert _check(sandbox, "curl http://x -o$JW88_HOME/out.txt", inside) is None
+    assert _check(sandbox, "gcc -I$JW88_HOME/inc a.c", inside) is None
+
+
+def test_posix_escape_stripping_helper() -> None:
+    """POSIX 分词期反斜杠剥离：单引号内保留，双引号内只剥特殊字符。"""
+    strip = shell_sandbox_guard._strip_posix_escapes
+    assert strip("cat ..\\/secret.txt") == "cat ../secret.txt"
+    assert strip("cat \\.\\./secret.txt") == "cat ../secret.txt"
+    assert strip("cat 'a\\b'") == "cat 'a\\b'"
+    assert strip('cat "a\\$b"') == 'cat "a$b"'
+    assert strip('cat "a\\qb"') == 'cat "a\\qb"'
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX 上反斜杠是分词期转义（Windows 上 \\ 是路径分隔符）",
+)
+def test_posix_backslash_escapes_are_normalized(sandbox: Path) -> None:
+    # bash 执行时 cat ..\/secret.txt 就是 cat ../secret.txt
+    assert _check(sandbox, "cat ..\\/secret.txt") is not None
+    assert _check(sandbox, "cat \\.\\./secret.txt") is not None
+    assert _check(sandbox, "cat .\\/inside.txt") is None
 
 
 def test_bare_cd_makes_relative_paths_unverifiable(sandbox: Path) -> None:
