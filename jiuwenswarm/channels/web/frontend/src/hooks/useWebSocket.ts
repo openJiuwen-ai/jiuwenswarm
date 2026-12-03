@@ -2444,6 +2444,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // turn that supersedes the Goal.
       const activeGoal = useGoalStore.getState().getRuntime(sessionId)?.goal;
       const inputMode = activeGoal?.status === 'active' ? 'steer' : undefined;
+      const previousRuntime = useChatStore.getState().getRuntime(sessionId);
+      const previousProcessing = previousRuntime?.foregroundIsProcessing ?? false;
+      const previousThinking = previousRuntime?.isThinking ?? false;
+      let previousProcessingRequestId = processingRequestIdsRef.current.get(sessionId);
+      let chatRequestId: string | undefined;
+      let previousWasSuperseded = false;
+      let previousStream: { id: string; content: string } | undefined;
       teamCancelLiveSuppressRef.current.delete(sessionId);
       if (inputMode === 'steer') {
         goalSteerPendingRef.current.add(sessionId);
@@ -2451,6 +2458,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         goalSteerPendingRef.current.delete(sessionId);
       }
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
+      const sendTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       useChatStore.getState().setThinking(sessionId, true);
       // A fresh user send starts a new turn: the previous interrupt settle
       // window no longer applies.
@@ -2631,10 +2639,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
+            chatRequestId = requestId;
             localSendPendingRef.current.set(sessionId, requestId);
             if (inputMode !== 'steer') {
               const previous = processingRequestIdsRef.current.get(sessionId);
+              previousProcessingRequestId = previous;
               const superseded = supersededChatRequestIdsRef.current;
+              previousWasSuperseded = Boolean(previous && superseded.has(previous));
+              flushPendingStreamDelta(sessionId);
+              const runtime = useChatStore.getState().getRuntime(sessionId);
+              if (runtime?.currentStreamId) {
+                previousStream = { id: runtime.currentStreamId, content: runtime.currentStreamContent };
+                useChatStore.getState().stopStreaming(sessionId);
+              }
               if (previous && previous !== requestId) superseded.add(previous);
               if (superseded.size > 256) {
                 const oldest = superseded.values().next().value;
@@ -2665,13 +2682,34 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return true;
       } catch (error) {
         const webError = error as WebError;
-        localSendPendingRef.current.delete(sessionId);
-        goalSteerPendingRef.current.delete(sessionId);
-        if (agentGroupSelectionPayload.agent_group_name) {
-          clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
+        const current = useChatStore.getState().getRuntime(sessionId);
+        const ownsTurn = current?.turnRevision === sendTurnRevision &&
+          (inputMode === 'steer' || !chatRequestId || processingRequestIdsRef.current.get(sessionId) === chatRequestId);
+        if (ownsTurn) {
+          if (chatRequestId && inputMode !== 'steer') {
+            if (previousProcessingRequestId) {
+              processingRequestIdsRef.current.set(sessionId, previousProcessingRequestId);
+              if (!previousWasSuperseded) supersededChatRequestIdsRef.current.delete(previousProcessingRequestId);
+            } else {
+              processingRequestIdsRef.current.delete(sessionId);
+            }
+          }
+          localSendPendingRef.current.delete(sessionId);
+          goalSteerPendingRef.current.delete(sessionId);
+          if (agentGroupSelectionPayload.agent_group_name) {
+            clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
+          }
+          const predecessorCompleted = Boolean(previousProcessingRequestId &&
+            finalizedRequestIdsRef.current.has(previousProcessingRequestId));
+          const restoreProcessing = previousProcessing && !predecessorCompleted;
+          useChatStore.getState().setProcessing(sessionId, restoreProcessing);
+          useChatStore.getState().setThinking(sessionId, restoreProcessing && previousThinking);
+          if (restoreProcessing && previousStream && !current?.currentStreamId) {
+            useChatStore.getState().startStreaming(sessionId, previousStream.id);
+            useChatStore.getState().appendStreamContent(sessionId, previousStream.content);
+            useChatStore.getState().updateMessage(sessionId, previousStream.id, { isStreaming: true });
+          }
         }
-        useChatStore.getState().setProcessing(sessionId, false);
-        useChatStore.getState().setThinking(sessionId, false);
         const errorMsg = webError.code === 'JEV_CONFIGURATION_REQUIRED'
           ? t('chat.modelSelector.jevConfigurationRequired')
           : webError.message || t('network.sendMessageFailed');
@@ -2695,6 +2733,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       persistMedia,
       reconcileAgentGroupBinding,
       request,
+      flushPendingStreamDelta,
       resetContextCompressionTurn,
       clearFailedAgentGroupBinding,
       t,
@@ -3438,12 +3477,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   );
 
   useEffect(() => {
+    const rememberFinalizedRequest = (requestId: string) => {
+      const finalized = finalizedRequestIdsRef.current;
+      finalized.add(requestId);
+      if (finalized.size > 256) {
+        const oldest = finalized.values().next().value;
+        if (oldest) finalized.delete(oldest);
+      }
+    };
+
     const isStaleForegroundTerminal = (sessionId: string, payload: Record<string, unknown>): boolean => {
       const pending = localSendPendingRef.current.has(sessionId);
       const owner = pending
         ? localSendPendingRef.current.get(sessionId)
         : processingRequestIdsRef.current.get(sessionId);
-      const requestId = getPayloadRequestId(payload);
+      const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
       // A local send owns the turn before its first processing_status(true).
       // The previous request's final/idle must not release the next queued item.
       // Recovery and backend-admitted inputs may have independent request IDs.
@@ -4269,7 +4317,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const content = normalizeFinalContent(payload);
         const goalStreamFinal = knownGoalStreamFinal;
-        finishContextCompressionTurn(sessionId);
+        if (goalStreamFinal || !isStaleForegroundTerminal(sessionId, payload)) {
+          finishContextCompressionTurn(sessionId);
+        }
 
         // 与 delta 使用同一稳定 ID，只收尾本次跨会话后台请求。这里不能执行普通
         // final 的 turn collapse/segment rewrite，否则可能重写目标会话已有回复。
@@ -4375,7 +4425,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // Frontend no longer surfaces scheduled proactive recommendation cards.
         if (isProactiveRecommendationPayload(payload)) return;
 
-        if (!goalStreamFinal && isStaleForegroundTerminal(sessionId, payload)) return;
+        if (!goalStreamFinal && isStaleForegroundTerminal(sessionId, payload)) {
+          const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+          if (requestId) {
+            const action = interpretChatFinalAction(payload);
+            if (action.type !== 'append') rememberFinalizedRequest(requestId);
+            useChatStore.getState().finalizeRequestOutput(sessionId, requestId, {
+              content, kind: currentMode === 'team' ? 'team' : 'agent',
+              finalId: stableEventId('request-final', sessionId, requestId, payload.output_phase_id, readOutputOrder(payload)?.sequence, content),
+              timestampIso: normalizeEventTimestampIso(payload.timestamp), outputOrder: readOutputOrder(payload),
+              segmentId: action.type === 'patch_segment' ? action.segmentId : undefined, append: action.type === 'append',
+              replaceTurn: action.type === 'replace_turn',
+            });
+          }
+          return;
+        }
 
         if (currentMode !== 'team' && (!goalStreamFinal || Boolean(content))) {
           useChatStore.getState().setLastFinalReply(sessionId, content, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
@@ -5240,6 +5304,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }),
       webClient.on('execution.error', ({ payload }) => {
         const failedSessionId = getPayloadSessionId(payload);
+        if (failedSessionId && (payload.goal === undefined || payload.goal === null) &&
+          !extractAutomation(payload) && isStaleForegroundTerminal(failedSessionId, payload)) {
+          const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+          if (requestId) {
+            rememberFinalizedRequest(requestId);
+            useChatStore.getState().finalizeRequestOutput(failedSessionId, requestId, {
+              error: typeof payload.message === 'string' ? payload.message : undefined,
+            });
+          }
+          return;
+        }
         if (failedSessionId && !expertTeamId(payload, failedSessionId)) {
           const runtime = useChatStore.getState().getRuntime(failedSessionId);
           if (!payload.execution_id || !runtime?.activeExecutionId || payload.execution_id === runtime.activeExecutionId) {
@@ -5454,7 +5529,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (statusRuntime?.switchingMode) return;
         if (statusRuntime?.isLoadingHistory) return;
         const isProcessingNow = Boolean(payload.is_processing);
-        if (!isProcessingNow && isStaleForegroundTerminal(sessionId, payload)) return;
+        if (!isProcessingNow && isStaleForegroundTerminal(sessionId, payload)) {
+          const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+          if (requestId) {
+            rememberFinalizedRequest(requestId);
+            useChatStore.getState().finalizeRequestOutput(sessionId, requestId);
+          }
+          return;
+        }
         // Delayed foreground status must not relight an explicitly stopped Owner.
         if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;
         if (isProcessingNow && teamCancelLiveSuppressRef.current.has(sessionId)) return;
@@ -5766,7 +5848,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const currentRequestId = localSendPending
           ? localSendPendingRef.current.get(sessionId)
           : processingRequestIdsRef.current.get(sessionId);
-        const errorRequestId = getPayloadRequestId(payload);
+        const errorRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
         // An unattributed or older Worker error cannot own a newer Team turn.
         // A local send has already advanced the turn before processing_status arrives.
         if (
@@ -5778,6 +5860,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           void reconcileAgentGroupBinding(sessionId);
         }
         if (shouldDropDuplicatedEvent('chat.error', payload)) return;
+        const rawErrorMsg =
+          typeof payload.error === 'string' ? payload.error : t('network.unknownError');
+        const errorMsg = describeChatError(payload, rawErrorMsg, t);
+        if (!extractAutomation(payload) &&
+          !(errorRequestId && knownGoalStreamRequestIdsRef.current.has(errorRequestId)) &&
+          isStaleForegroundTerminal(sessionId, payload)) {
+          if (errorRequestId) {
+            rememberFinalizedRequest(errorRequestId);
+            useChatStore.getState().finalizeRequestOutput(sessionId, errorRequestId, { error: errorMsg });
+          }
+          return;
+        }
         useChatStore.getState().clearMoaStatus(sessionId);
         useChatStore.getState().setThinking(sessionId, false);
         // 错误是本轮终态，思考段必须在此封口：MessageList 以 !closed 判定
@@ -5792,9 +5886,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 而非结束帧，若不清 isLoadingHistory 会永久吞掉后续
         // chat.processing_status(is_processing=false)，表现为「一直加载中」。
         useChatStore.getState().setLoadingHistory(sessionId, false);
-        const rawErrorMsg =
-          typeof payload.error === 'string' ? payload.error : t('network.unknownError');
-        const errorMsg = describeChatError(payload, rawErrorMsg, t);
         if (terminalForwardError) {
           // A failed forwarding stream may never deliver processing=false.
           flushPendingStreamDelta(sessionId);
