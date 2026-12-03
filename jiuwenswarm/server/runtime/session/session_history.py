@@ -1525,11 +1525,32 @@ def _tool_stats_empty() -> dict[str, Any]:
     return {"total": 0, "success": 0, "failed": 0, "pending": 0, "by_tool": {}, "updated_at": 0.0}
 
 
+# Version of the failure rule in ``_tool_stats_is_failed``. ``tool_stats.json``
+# persists the scanned ``offset`` and the running totals, so a state written
+# under an older rule must be recomputed from the start of the history instead
+# of being continued (otherwise the same history yields different success rates
+# depending on whether a cached state exists).
+#   1: ``success=False`` / ``status == "error"`` only.
+#   2: plain prefixed rail rejections (``[PERMISSION_DENIED]`` ...) count as failed.
+_TOOL_STATS_RULES_VERSION = 2
+
+
+def _tool_stats_reset_state() -> dict[str, Any]:
+    return {"offset": 0, "open_calls": {}, "stats": _tool_stats_empty()}
+
+
 def _tool_stats_load_state(state_path: Path) -> dict[str, Any]:
     try:
         with state_path.open(encoding="utf-8") as fh:
             state = json.load(fh)
         if isinstance(state, dict) and isinstance(state.get("stats"), dict):
+            if state.get("rules_version", 1) != _TOOL_STATS_RULES_VERSION:
+                logger.info(
+                    "tool_stats failure rule changed (%s -> %s); rescanning session history",
+                    state.get("rules_version", 1),
+                    _TOOL_STATS_RULES_VERSION,
+                )
+                return _tool_stats_reset_state()
             state.setdefault("offset", 0)
             state.setdefault("open_calls", {})
             return state
@@ -1537,7 +1558,7 @@ def _tool_stats_load_state(state_path: Path) -> dict[str, Any]:
         pass
     except Exception as exc:  # noqa: BLE001
         logger.warning("tool_stats 状态读取失败，重置统计: %s", exc)
-    return {"offset": 0, "open_calls": {}, "stats": _tool_stats_empty()}
+    return _tool_stats_reset_state()
 
 
 def _tool_stats_write_state(state_path: Path, state: dict[str, Any]) -> None:
@@ -1669,6 +1690,7 @@ def _tool_stats_scan_once(session_id: str, sessions_root: str | None) -> None:
 
     _tool_stats_write_state(state_path, {
         "session_id": session_id,
+        "rules_version": _TOOL_STATS_RULES_VERSION,
         "offset": new_offset,
         "open_calls": open_calls,
         "stats": stats,
