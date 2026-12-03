@@ -14,7 +14,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { AtSign, CircleX, ClipboardList, FileText, Loader2, Plus, Square, Target, Users, X } from 'lucide-react';
+import { AtSign, CircleQuestionMark, CircleX, ClipboardList, FileText, Loader2, Plus, Square, Target, Users, X } from 'lucide-react';
 import { FileTypeIcon, getFileTypeIconKeyFromFilename, type FileTypeIconKey } from './FileTypeIcon';
 import { useSpeechRecognition } from '../../hooks';
 
@@ -33,7 +33,7 @@ import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types'
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { ProjectCreateMenu, type ProjectCreateMode } from '../../multi-session/sidebar/ProjectCreateMenu';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
-import { AGENT_MODE_OPTIONS, PERMISSION_OPTIONS } from '../../config/chatConfig';
+import { AGENT_MODE_OPTIONS, ENTERPRISE_PERMISSION_OPTIONS, PERMISSION_OPTIONS } from '../../config/chatConfig';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
 import { ModelProviderIcon } from '../ModelProviderIcon';
@@ -182,6 +182,12 @@ interface InputAreaProps {
   /** 跳转到技能管理页 */
   onNavigateToSkills?: () => void;
   permissionsEnabled: boolean;
+  enterprisePermission: Permission;
+  /** 企业版：当前会话的授权模式未能从后端获取（显示“未知”并提供重试） */
+  enterprisePermissionUnknown?: boolean;
+  onEnterprisePermissionChange: (permission: Permission) => void;
+  /** 企业版：重新拉取当前会话的授权模式 */
+  onRetryEnterprisePermission?: () => void;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   /** 目标待设置态（"+"菜单选了「目标」）下发送时调用，取代普通 onSubmit/排队逻辑 */
   onSetGoal?: (sessionId: string, objective: string) => void;
@@ -542,6 +548,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     autoFocusKey = null,
     onNavigateToSkills,
     permissionsEnabled,
+    enterprisePermission,
+    enterprisePermissionUnknown = false,
+    onEnterprisePermissionChange,
+    onRetryEnterprisePermission,
     onSavePermission,
     onSetGoal,
     onClearGoal,
@@ -2817,9 +2827,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               document.body
             )}
           </div>
-          {!isEnterprise() && (
-            <PermissionSelector permissionsEnabled={permissionsEnabled} onSavePermission={onSavePermission} />
-          )}
+          <PermissionSelector
+            disabled={false}
+            permissionsEnabled={permissionsEnabled}
+            enterprisePermission={isEnterprise() ? enterprisePermission : undefined}
+            enterprisePermissionUnknown={enterprisePermissionUnknown}
+            onEnterprisePermissionChange={onEnterprisePermissionChange}
+            onRetryEnterprisePermission={onRetryEnterprisePermission}
+            onSavePermission={onSavePermission}
+          />
 
           <SkillSelector
             isTeamMode={isTeamMode}
@@ -3350,15 +3366,27 @@ function ModelSelector({
 function PermissionSelector({
   disabled = false,
   permissionsEnabled,
+  enterprisePermission,
+  enterprisePermissionUnknown = false,
+  onEnterprisePermissionChange,
+  onRetryEnterprisePermission,
   onSavePermission,
 }: {
   disabled?: boolean;
   permissionsEnabled: boolean;
+  enterprisePermission?: Permission;
+  /** 企业版：当前会话的授权模式未能从后端获取。此时不展示具体档位，点击即重试拉取。 */
+  enterprisePermissionUnknown?: boolean;
+  onEnterprisePermissionChange: (permission: Permission) => void;
+  onRetryEnterprisePermission?: () => void;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
 }) {
   const { t } = useTranslation();
 
-  const permission: Permission = permissionsEnabled ? 'default' : 'full_access';
+  const permission: Permission = enterprisePermission ?? (permissionsEnabled ? 'default' : 'full_access');
+  // 未知态只在企业版生效：后端查询失败 / 响应非法时不能静默显示为“默认权限”，
+  // 否则选择器与后端实际判定可能不一致（如后端仍是会话级全量授权）。
+  const unknown = enterprisePermission !== undefined && enterprisePermissionUnknown;
 
   const [isOpen, setIsOpen] = useState(false);
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -3382,21 +3410,25 @@ function PermissionSelector({
   const handleSelect = useCallback((value: Permission) => {
     setIsOpen(false);
     if (value === permission) return;
-    if (value === 'full_access') {
-      setPendingPermission('full_access');
-    } else {
-      onSavePermission({ permissions_enabled: 'true' });
+    if (enterprisePermission !== undefined) {
+      if (value === 'full_access') setPendingPermission(value);
+      else onEnterprisePermissionChange(value);
+      return;
     }
-  }, [permission, onSavePermission]);
+    if (value === 'full_access') setPendingPermission('full_access');
+    else onSavePermission({ permissions_enabled: 'true' });
+  }, [enterprisePermission, onEnterprisePermissionChange, permission, onSavePermission]);
 
   const handleConfirm = useCallback(() => {
     if (pendingPermission) {
-      onSavePermission({ permissions_enabled: 'false' });
+      if (enterprisePermission !== undefined) onEnterprisePermissionChange('full_access');
+      else onSavePermission({ permissions_enabled: 'false' });
     }
     setPendingPermission(null);
-  }, [pendingPermission, onSavePermission]);
+  }, [enterprisePermission, onEnterprisePermissionChange, pendingPermission, onSavePermission]);
 
-  const currentPerm = PERMISSION_OPTIONS.find((o) => o.value === permission) ?? PERMISSION_OPTIONS[0];
+  const permissionOptions = enterprisePermission !== undefined ? ENTERPRISE_PERMISSION_OPTIONS : PERMISSION_OPTIONS;
+  const currentPerm = permissionOptions.find((o) => o.value === permission) ?? permissionOptions[0];
 
   return (
     <>
@@ -3408,12 +3440,22 @@ function PermissionSelector({
           type="button"
           className={clsx(
             'chat-mode-select__trigger',
-            permission === 'full_access' && !disabled && 'chat-mode-select__trigger--danger',
+            !unknown && permission === 'full_access' && !disabled && 'chat-mode-select__trigger--danger',
           )}
           disabled={disabled}
-          title={disabled ? t('chat.configLockedHistory') : undefined}
+          title={unknown
+            ? t('chat.config.permission.enterpriseUnknownRetry')
+            : disabled ? t('chat.configLockedHistory') : undefined}
+          aria-haspopup={unknown ? undefined : 'menu'}
+          aria-expanded={unknown ? undefined : isOpen}
           onClick={() => {
             if (disabled) return;
+            // 未知态不打开档位菜单：点击即重新向后端拉取当前会话的授权模式。
+            if (unknown) {
+              setIsOpen(false);
+              onRetryEnterprisePermission?.();
+              return;
+            }
             if (!isOpen && menuRef.current) {
               const rect = menuRef.current.getBoundingClientRect();
               setMenuDirection(window.innerHeight - rect.bottom >= 160 ? 'down' : 'up');
@@ -3421,18 +3463,22 @@ function PermissionSelector({
             }
             setIsOpen((v) => !v);
           }}
-          aria-haspopup="menu"
-          aria-expanded={isOpen}
         >
           <span className="chat-mode-select__value">
             <span className="chat-mode-select__icon" aria-hidden="true">
-              <currentPerm.icon className="w-4 h-4" />
+              {unknown
+                ? <CircleQuestionMark className="w-4 h-4" />
+                : <currentPerm.icon className="w-4 h-4" />}
             </span>
-            <span className="chat-mode-select__label">{t(currentPerm.i18nKey)}</span>
+            <span className="chat-mode-select__label">
+              {unknown ? t('chat.config.permission.enterpriseUnknown') : t(currentPerm.i18nKey)}
+            </span>
           </span>
-          <svg className="chat-mode-select__chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 8l4 4 4-4" />
-          </svg>
+          {!unknown && (
+            <svg className="chat-mode-select__chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 8l4 4 4-4" />
+            </svg>
+          )}
         </button>
 
         {isOpen && menuAnchor && createPortal(
@@ -3445,7 +3491,7 @@ function PermissionSelector({
               : { position: 'fixed', top: menuAnchor.bottom + 10, left: menuAnchor.left, zIndex: 9999 }
             }
           >
-            {PERMISSION_OPTIONS.map((opt) => (
+            {permissionOptions.map((opt) => (
               <button
                 type="button"
                 key={opt.value}
@@ -3483,6 +3529,7 @@ function PermissionSelector({
 
       {pendingPermission === 'full_access' && (
         <PermissionWarningDialog
+          enterprise={enterprisePermission !== undefined}
           onConfirm={handleConfirm}
           onCancel={() => setPendingPermission(null)}
         />

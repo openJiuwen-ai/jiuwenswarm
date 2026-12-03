@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+
 from typing import Any, Callable
 
+from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.gateway.config.permissions.access import (
@@ -47,6 +49,8 @@ _PERMISSIONS_CFG_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.PERMISSIONS_WORKSPACE_ENABLE_SET,
         ReqMethod.PERMISSIONS_WORKSPACE_ACCESS_GET,
         ReqMethod.PERMISSIONS_WORKSPACE_ACCESS_SET,
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
     }
 )
 
@@ -304,6 +308,51 @@ def dispatch_permissions_config_request(
     tag = m.value if m is not None else ""
 
     try:
+        if m in {
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
+        }:
+            if not is_enterprise():
+                return _err(request, "enterprise session mode is unavailable", code="FORBIDDEN")
+            session_id = str(getattr(request, "session_id", None) or params.get("session_id") or "").strip()
+            if not session_id:
+                return _err(request, "session_id is required")
+            from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+            # 只读归属校验：不触发元数据推断写盘。
+            metadata = get_session_metadata(session_id, enable_writeback=False)
+            if not isinstance(metadata, dict):
+                return _err(request, "session not found", code="NOT_FOUND")
+            # Route identity must match the persisted session metadata where present.
+            # E2A 身份：user_id 在 request.metadata 顶层，group_id/bot_id 在
+            # metadata["routing"]（见 common/request_identity.web_routing_identity）；
+            # AgentRequest 顶层属性仅作直接构造请求时的兼容回退。
+            from jiuwenswarm.common.request_identity import web_routing_identity
+
+            routing = metadata.get("routing") if isinstance(metadata.get("routing"), dict) else {}
+            requested_identity = web_routing_identity(
+                request.metadata if isinstance(request.metadata, dict) else None
+            )
+            for field in ("user_id", "group_id", "bot_id"):
+                requested = str(requested_identity.get(field) or getattr(request, field, "") or "").strip()
+                owner = str(routing.get(field) or metadata.get(field) or "").strip()
+                if owner and requested and requested != owner:
+                    return _err(request, "session identity mismatch", code="FORBIDDEN")
+            if m == ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET:
+                from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import (
+                    resolve_session_authorization_mode,
+                )
+                mode, source = resolve_session_authorization_mode(session_id)
+                # source: memory | metadata | unset，供前端区分“未设置”与“默认”。
+                return _ok(request, {"mode": mode, "source": source})
+            mode = params.get("mode")
+            if mode not in {"default", "full_access"}:
+                return _err(request, "mode must be default or full_access")
+            from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import set_session_authorization_mode
+            if not set_session_authorization_mode(session_id, mode):
+                # 持久化失败时内存态已回滚，必须明确失败，避免前端误以为已生效。
+                return _err(request, "failed to persist session authorization mode", code="INTERNAL_ERROR")
+            return _ok(request, {"mode": mode, "persisted": True})
+
         if m == ReqMethod.PERMISSIONS_ENABLED_GET:
             enabled = bool(_permissions_body(request).get("enabled", True))
             return _ok(request, {"enabled": enabled})

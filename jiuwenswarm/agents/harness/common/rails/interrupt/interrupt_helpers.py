@@ -898,6 +898,32 @@ def build_permission_rail(
                     parent_session=parent_session,
                 )
 
+            # 企业定时任务无人值守：运行期间无人应答审批卡，照常返回 "interrupt"
+            # 会让首个需要确认的工具把任务永久挂起（客户现场痛点）。命中 ASK 时
+            # 不弹卡、不挂起，直接以非交互方式拒绝（返回 None → rail 带原因拒绝
+            # 工具调用），并记录审计日志供调度器与用户排查。判定与仓库既有
+            # ``cron_`` 前缀会话识别（agent_manager._is_cron_session_request）同源。
+            if is_enterprise():
+                unattended_session = _resolve_session_id(req.ctx)
+                if unattended_session and unattended_session.startswith("cron_"):
+                    _tool_name = str(getattr(getattr(req, "tool_call", None), "name", "") or "")
+                    _result = getattr(req, "result", None)
+                    _args = getattr(getattr(req, "tool_call", None), "arguments", None)
+                    try:
+                        _cmd_summary = json.dumps(_args, ensure_ascii=False)[:200] if _args is not None else ""
+                    except Exception:  # noqa: BLE001
+                        _cmd_summary = "<unserializable>"
+                    logger.warning(
+                        "[permission.unattended.reject] session_id=%s tool=%s matched_rule=%s "
+                        "reason=%s args=%s",
+                        unattended_session,
+                        _tool_name,
+                        getattr(_result, "matched_rule", None),
+                        getattr(_result, "reason", None),
+                        _cmd_summary,
+                    )
+                    return None
+
             if channel != "acp":
                 return "interrupt"
 
