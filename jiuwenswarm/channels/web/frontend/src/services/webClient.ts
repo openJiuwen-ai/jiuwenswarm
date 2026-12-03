@@ -438,7 +438,8 @@ class WebClient {
         reject(error);
       }
     }).then(async (value) => {
-      if (method === 'session.get_metadata' && !params?.runtime_resume && typeof params?.session_id === 'string') {
+      if (method === 'session.get_metadata' && !options.skipExecutionRecovery &&
+          !params?.runtime_resume && typeof params?.session_id === 'string') {
         const metadata = value as RuntimeRecoveryMetadata | null;
         const runtime = metadata?.runtime;
         if (
@@ -671,6 +672,25 @@ class WebClient {
 
   isRecoveringExecution(sessionId: string): boolean {
     return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
+  }
+
+  async reconcileIdleExecution(sessionId: string): Promise<void> {
+    const local = useChatStore.getState().getRuntime(sessionId);
+    if (!local?.foregroundIsProcessing || this.isRecoveringExecution(sessionId)) return;
+    const socket = this.ws;
+    const turnRevision = local.turnRevision;
+    const metadata = await this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
+      session_id: sessionId,
+    }, { skipExecutionRecovery: true });
+    const current = useChatStore.getState().getRuntime(sessionId);
+    if (this.ws !== socket || this.isRecoveringExecution(sessionId) ||
+        current?.turnRevision !== turnRevision || !current.foregroundIsProcessing ||
+        metadata?.runtime?.recovery_pending === true || metadata?.runtime?.is_processing !== false) return;
+    this.dispatchEvent({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: { session_id: sessionId, is_processing: false, runtime_recovery_revision: turnRevision },
+    });
   }
 
   private recoverSessionExecution(

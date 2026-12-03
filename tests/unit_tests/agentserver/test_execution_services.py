@@ -313,3 +313,26 @@ async def test_request_hook_and_error_delegate_to_injected_services():
     request.req_method = ReqMethod.CONFIG_GET
     await ExecutionRequests._trigger_before_chat_request_hook(host, request)
     services.before_chat.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("mode", "source", "card_id", "in_flight", "expired"), [
+    ("agent.work.normal", "permission_interrupt", "original", False, True),
+    ("agent.code.normal", "permission_interrupt", "original", False, True),
+    ("agent.code.normal", "permission_interrupt", "original", True, False),
+    ("agent.code.normal", "permission_interrupt", "different", False, False),
+    ("agent.code.normal", "ask_user_interrupt", "original", False, False),
+    ("team.code.normal", "permission_interrupt", "original", False, False),
+])
+def test_only_missing_native_web_permission_card_gets_expiry_receipt(mode, source, card_id, in_flight, expired):
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
+    from jiuwenswarm.server.worker.execution_requests import ExecutionRequests
+
+    request = AgentRequest(
+        request_id="rpc", channel_id="web", session_id="session", req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={"mode": mode, "source": source, "request_id": "original",
+                                "answers": [{"card_id": card_id}]},
+    )
+    error = AnswerInFlightError("waiting") if in_flight else NoControlTargetError("missing")
+    assert ExecutionRequests._is_expired_web_permission_answer(request, error) is expired
