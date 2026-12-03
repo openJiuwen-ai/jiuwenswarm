@@ -534,6 +534,7 @@ generated: true
 | [B_20261201_1720_pane-borrows-desktop-login](bugfix/jiuwenswarm/channels/web/B_20261201_1720_pane-borrows-desktop-login.md) | B | Office 侧边栏连接不带登录身份，登录送的免费模型不可选 | zhiwen | 无独立 D：网关按握手读取登录身份的既有约定不变；桌面本地服务在转发侧边栏握手时补上桌面窗口的登录。无独立设计文档，取舍记录在本文。 |
 | [B_20261201_1756_startup-spinner-reduced-motion](bugfix/jiuwenswarm/channels/web/B_20261201_1756_startup-spinner-reduced-motion.md) | B | 关闭 Windows 动画效果后启动加载圆圈停转 | Song Haoran | 无独立 D：沿用现有启动流程，修复首屏交接时的加载反馈。 |
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
+| [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue |
 | [B_20261202_1029_team-mcp-round-auth](bugfix/jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261202_1118_system-plugin-version-confirm-contrast](bugfix/jiuwenswarm/channels/web/B_20261202_1118_system-plugin-version-confirm-contrast.md) | B | 系统插件版本切换确认框在壁纸上难以辨认 | Song Haoran | 无独立 D：确认框沿用主题卡片色，只调整面板底色的透明度。 |
 | [B_20261202_1458_plugin-settings-menu-cache](bugfix/jiuwenswarm/channels/web/B_20261202_1458_plugin-settings-menu-cache.md) | B | 返回设置时插件菜单延迟出现 | Song Haoran | 无独立 D：沿用 S_18 设置目录契约，调整宿主前端持有目录的生命周期。 |
@@ -564,6 +565,7 @@ generated: true
 | [F_20261201_1200_todo-write-consumer-migration](features/F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 | [F_20261202_1429_private-web-reasoning-and-tool-activity](features/F_20261202_1429_private-web-reasoning-and-tool-activity.md) | F | Web 私聊原生思考、工具活动与审批等待展示 | cycong_1 | 无独立 D：基于既有 Web 私聊与权限契约补录已实现的展示能力；本次展示旁路没有独立 D 文档，本文不作为事前设计批准记录。 |
 | [F_20261203_1441_federation-session-expiry](features/F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
+| [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
 | [B_20261105_0941_app-stop-graceful-and-page-close](bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md) | B | 应用市场停止强杀跳过应用清理与页面关闭无感知 | kdgmpw | 无独立 D：修复依据既有契约（app-builder SKILL.md 的"应用负责优雅退出和会话清理、市场只终止进程"与扩展 README 的运行描述），无独立 D；新增契约已固化为 specs/jiuwenswarm/extensions/app_market/S_02_app-market-stop-and-page-lifecycle.md。 |
@@ -612,6 +614,8 @@ generated: true
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
 | [B_20261202_1208_todo-progress-stuck](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1208_todo-progress-stuck.md) | B | 对话结束后右侧「最近任务」进度条永久旋转：todo 终态无收敛写入点 | ZHANgPP_ | 无独立 D：依据会话轨迹（history.jsonl）、gateway 日志与前端源码定位；修复范围限定前端 todo 终态收敛与渲染门控。 |
 | [B_20261202_1530_session-error-lifecycle](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1530_session-error-lifecycle.md) | B | 会话条目红叹号在任务成功收尾后不消失——会话级错误的四处收尾清理修复 | gunner_beat | 无独立 D：前端展示层缺陷修复，复用现有 setSessionError / sidebar indicator 数据链；无独立设计文档。 |
+| [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue |
+| [B_20261202_1208_todo-progress-stuck](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1208_todo-progress-stuck.md) | B | 对话结束后右侧「最近任务」进度条永久旋转：todo 终态无收敛写入点 | ZHANgPP_ | 无独立 D：依据会话轨迹（history.jsonl）、gateway 日志与前端源码定位；修复范围限定前端 todo 终态收敛与渲染门控。 |
 | [B_20261202_1702_macos-git-availability](bugfix/jiuwenswarm/server/runtime/session/B_20261202_1702_macos-git-availability.md) | B | 修复 macOS 项目 Git 不可用时的分支名误报 | kdgmpw | 无独立 D：修复现有项目 Git 接口的错误归类，沿用项目与会话管理文档定义的 Git 状态。 |
 | [B_20261203_1615_team-round-status-owner](bugfix/jiuwenswarm/channels/web/frontend/B_20261203_1615_team-round-status-owner.md) | B | Team 终态恢复与下一轮状态归属修复 | 刘瑜 | 无独立 D：修复既有轮次状态契约的竞态，无独立 D；延续 session.get_metadata、processing_status 和按事件身份恢复的现有约定。 |
 | [B_20261202_1208_todo-progress-stuck](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1208_todo-progress-stuck.md) | B | 对话结束后右侧「最近任务」进度条永久旋转：todo 终态无收敛写入点 | ZHANgPP_ | 无独立 D：依据会话轨迹（history.jsonl）、gateway 日志与前端源码定位；修复范围限定前端 todo 终态收敛与渲染门控。 |
@@ -915,6 +919,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
+| [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue |
 
 <a id="module-jiuwenswarm-enterprise-config"></a>
 
@@ -936,6 +941,7 @@ generated: true
 | [B_20261126_0210_enterprise-team-file-live-delivery](bugfix/jiuwenswarm/agents/harness/common/tools/B_20261126_0210_enterprise-team-file-live-delivery.md) | B | 企业版团队会话文件卡片丢失：投递优先级反转与网关补发 | hanxinyang | 无独立 D：针对 Issue |
 | [B_20261126_0212_team-delete-partial-quota-release](bugfix/jiuwenswarm/server/B_20261126_0212_team-delete-partial-quota-release.md) | B | 团队部分删除后配额占用残留：按会话清理与实体保留 | hanxinyang | 无独立 D：针对 Issue |
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
+| [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue |
 
 <a id="module-jiuwenswarm-enterprise-tenant"></a>
 
@@ -945,6 +951,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261130_2207_agent-pool-aging-limits](bugfix/jiuwenswarm/enterprise/tenant/B_20261130_2207_agent-pool-aging-limits.md) | B | 企业版 AgentManager 池不会老化：补容量/TTL 可配与默认槽 pin | hjh0606 | 无独立 D：对齐 issue |
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
+| [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue |
 
 <a id="module-jiuwenswarm-extensions-app_market"></a>
 
@@ -1209,6 +1216,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
 | [B_20261124_2055_tui-config-get-contract](bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 
@@ -1219,6 +1227,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
+
+<a id="module-jiuwenswarm-server-handlers"></a>
+
+## jiuwenswarm/server/handlers
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue |
 
 <a id="module-jiuwenswarm-server-ipc"></a>
 
@@ -1407,6 +1423,7 @@ generated: true
 | [F_20261103_1501_app-role-session](features/app-role-session.md) | F | 保留基础系统提示的轻量 NPC 会话 | kdgmpw | [D-20261103-1444-app-role-session](designs/active/D-20261103-1444-app-role-session/design.md) |
 | [F_20261104_1225_npc-team-member-sessions](features/F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261130_1419_ag-ui-host-execution](features/F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
 | [B_20261125_0115_cron-pin-sidebar-blackhole](bugfix/jiuwenswarm/server/runtime/session/B_20261125_0115_cron-pin-sidebar-blackhole.md) | B | 缺 cron_id 的 cron 执行会话置顶后从侧边栏所有区域消失且无法取消置顶 | CharlesWang2030 | 无独立 D：由缺陷分析归档 JW-78 逆向定位，无独立设计文档；方案取舍（入口拒绝 vs 准入放宽 vs 元数据自愈）记录在本文档决策节。 |
 | [B_20261126_0954_native-npc-team-first-turn](bugfix/jiuwenswarm/server/runtime/session/B_20261126_0954_native-npc-team-first-turn.md) | B | 原生 NPC 队伍首轮发言失败 | kdgmpw | 无独立 D：修复现有原生 NPC Team 装配契约。 |
 | [B_20261126_1308_session-metadata-corrupted-marker](bugfix/jiuwenswarm/server/runtime/session/B_20261126_1308_session-metadata-corrupted-marker.md) | B | 损坏 metadata.json 的会话在列表中伪装成合法旧会话，团队身份字段静默丢失 | zhangpu | 无独立 D：防御性呈现契约修复，复用 _read_metadata 既有读路径补显式失败状态并在合成层打标、投影层透传，无独立设计文档。 |
@@ -1446,6 +1463,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261123_1801_team-worker-automatic-recovery](features/F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
+| [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
 | [B_20261107_1505_6226-forwarding-replay](bugfix/jiuwenswarm/server/supervisor/B_20261107_1505_6226-forwarding-replay.md) | B | 历史回放触发转发队列溢出及前端计时不收尾 | kdgmpw | 无独立 D：对现有有界转发及前端终态处理的小范围修复，无独立设计。 |
 | [B_20261110_1042_issue6191-ipc-recovery](bugfix/jiuwenswarm/server/ipc/B_20261110_1042_issue6191-ipc-recovery.md) | B | IPC 突发积压与降级就绪重连导致 Runtime 失败 | 刘瑜 | 无独立 D：对现有有界 IPC 和 Runtime 恢复状态机的小范围修复，无独立设计。 |
 | [B_20261127_1636_macos-resident-worker-clock-drift](bugfix/jiuwenswarm/server/supervisor/B_20261127_1636_macos-resident-worker-clock-drift.md) | B | macOS 升级后旧 Worker 因创建时间漂移无法退出 | XINCHEN ZHANG | 无独立 D：在现有 Worker HELLO、部署归属和关闭应答契约内修复旧版兼容路径，无独立设计文档。 |
@@ -1459,6 +1477,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261123_1801_team-worker-automatic-recovery](features/F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
+| [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
 | [B_20261105_1518_worker-dispatch-slot-accounting](bugfix/jiuwenswarm/server/worker/B_20261105_1518_worker-dispatch-slot-accounting.md) | B | Worker 派发容量排除已返回的 handler | kdgmpw | 无独立 D：按会话中确认的最小修复方案调整 Worker 内部计数。 |
 | [B_20261124_2055_tui-config-get-contract](bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261130_1426_agent-group-uninstall-session-recovery](bugfix/jiuwenswarm/server/runtime/B_20261130_1426_agent-group-uninstall-session-recovery.md) | B | 专家团卸载后旧会话永久执行中，重装后仍不可对话 | weixin_44262710 | 无独立 D：依据 issue |

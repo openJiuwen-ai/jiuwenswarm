@@ -5555,47 +5555,92 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         usePlanStore.getState().setActive(sessionId, false);
       }),
       webClient.on('chat.processing_status', ({ payload }) => {
+        const diagnosticSessionId = getPayloadSessionId(payload);
+        const diagnosticRuntime = useChatStore.getState().getRuntime(diagnosticSessionId || '');
+        const diagnosticMarker = isRecord(payload.runtime_event) ? payload.runtime_event : {};
+        const logDecision = (decision: string) => console.info('[WebSocket] processing_status', JSON.stringify({
+          session_id: diagnosticSessionId, request_id: getPayloadRequestId(payload),
+          round_id: payload.round_id ?? payload.rid, source: payload.source,
+          worker_instance: diagnosticMarker.worker_instance,
+          sequence: diagnosticMarker.sequence, replayed: diagnosticMarker.replayed, decision,
+          incoming_processing: payload.is_processing,
+          before_processing: diagnosticRuntime?.isProcessing,
+          after_processing: useChatStore.getState().getRuntime(diagnosticSessionId || '')?.isProcessing,
+          turn_revision: diagnosticRuntime?.turnRevision,
+          recovery_revision: payload.runtime_recovery_revision,
+          loading_history: diagnosticRuntime?.isLoadingHistory,
+          switching_mode: diagnosticRuntime?.switchingMode,
+        }));
+        logDecision('received');
         if (payload.session_usage) {
           useSessionStore.getState().receiveSessionTokenUsage(payload.session_usage);
         }
         // Organization background rounds own their lifecycle in useOrganizationEvents.
         // They must not close a concurrent foreground Owner request.
         if (isTeamOrganizationUiEnabled() && String(payload.source ?? '').startsWith('org_') &&
-          payload.source !== 'org_expert_direct' && payload.team_id) return;
+          payload.source !== 'org_expert_direct' && payload.team_id) {
+          logDecision('handled_by_organization');
+          return;
+        }
         // A supplemental request never owns the original execution's lifecycle.
-        if (handleTaskInputReceipt('chat.processing_status', payload)) return;
+        if (handleTaskInputReceipt('chat.processing_status', payload)) {
+          logDecision('handled_input_receipt');
+          return;
+        }
         // Resolve routing before attribution, without letting a rejected old
         // terminal replace the execution id used by steer/stop on the new turn.
         const sessionId = resolveEventSessionId({ ...payload, execution_id: undefined });
-        if (!sessionId) return;
+        if (!sessionId) {
+          logDecision('ignored_missing_session');
+          return;
+        }
         const recoveryRevision = payload.runtime_recovery_revision;
         if (
           typeof recoveryRevision === 'number' &&
           (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) !== recoveryRevision
-        ) return;
+        ) {
+          logDecision('ignored_stale_recovery');
+          return;
+        }
         const isGoalStreamTerminal =
           payload.goal_stream_terminal === true && payload.is_processing === false;
-        if (shouldDropDuplicatedEvent('chat.processing_status', payload)) return;
+        if (shouldDropDuplicatedEvent('chat.processing_status', payload)) {
+          logDecision('ignored_duplicate');
+          return;
+        }
         if (isGoalStreamTerminal) {
           // The matching goal.updated marker normally arrives first. Keep this
           // status frame as an idempotent fallback and never let a rejected old
           // Goal false fall through into the ordinary Session lifecycle.
           settleGoalStreamTerminal(payload);
+          logDecision('handled_goal_terminal');
           return;
         }
         // 主动推荐来源的 processing_status 不参与会话级状态机：它不该拉起/打断
         // 用户轮的 processing，更不该触发 setThinking/stopStreaming/taskQueue 自动排空。
-        if (isProactiveRecommendationPayload(payload)) return;
+        if (isProactiveRecommendationPayload(payload)) {
+          logDecision('ignored_proactive_recommendation');
+          return;
+        }
         const statusRuntime = useChatStore.getState().getRuntime(sessionId);
         // Mode switching still owns its lifecycle. History only owns rendering.
-        if (statusRuntime?.switchingMode) return;
-        if (isRestoredOutputReplay(statusRuntime?.messages ?? [], payload)) return;
+        if (statusRuntime?.switchingMode) {
+          logDecision('ignored_switching_mode');
+          return;
+        }
+        if (isRestoredOutputReplay(statusRuntime?.messages ?? [], payload)) {
+          logDecision('ignored_restored_replay');
+          return;
+        }
         if (!processingRoundGuardRef.current.accepts(sessionId, payload, {
           revision: statusRuntime?.turnRevision ?? 0,
           ownerRequestId: processingRequestIdsRef.current.get(sessionId),
           localSendPending: localSendPendingRef.current.has(sessionId),
           pendingRequestId: localSendPendingRef.current.get(sessionId),
-        })) return;
+        })) {
+          logDecision('rejected_round_guard');
+          return;
+        }
         const completedLiveRound =
           payload.is_processing === false &&
           payload.is_complete === true &&
@@ -5607,10 +5652,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().markInterruptSettled(sessionId);
         }
         const isProcessingNow = Boolean(payload.is_processing);
-        if (statusRuntime?.isLoadingHistory && !isProcessingNow && !completedLiveRound) return;
+        if (statusRuntime?.isLoadingHistory && !isProcessingNow && !completedLiveRound) {
+          logDecision('ignored_loading_history');
+          return;
+        }
         // Delayed foreground status must not relight an explicitly stopped Owner.
-        if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;
-        if (isProcessingNow && teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) {
+          logDecision('ignored_stopped_owner');
+          return;
+        }
+        if (isProcessingNow && teamCancelLiveSuppressRef.current.has(sessionId)) {
+          logDecision('ignored_team_cancel');
+          return;
+        }
 
         // 服务器在跨会话执行前先推送带原始问题的 processing=true。把它显式
         // 追加为一个新 user turn，并关闭可能残留的旧 stream 游标；历史消息本身
@@ -5677,6 +5731,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             typeof payload.event_type === 'string',
             useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch != null,
           )) {
+          logDecision('ignored_settled_interrupt');
           return;
         }
         const localSendPending = isProcessingNow && localSendPendingRef.current.has(sessionId);
@@ -5691,9 +5746,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const interruptResult = useChatStore.getState().getRuntime(sessionId)?.interruptResult;
         const resumeAlreadyCompleted = isCompletedResumeResult(interruptResult);
         if (isProcessingNow && resumeAlreadyCompleted) {
+          logDecision('ignored_completed_resume');
           return;
         }
         if (isProcessingNow && useChatStore.getState().getRuntime(sessionId)?.isPaused) {
+          logDecision('ignored_paused');
           return;
         }
         if (!isProcessingNow) {
@@ -5709,6 +5766,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           processingRequestId !== processingRequestIdsRef.current.get(sessionId);
         // Replay restores the UI, but its idle event can belong to an earlier turn.
         useChatStore.getState().setProcessing(sessionId, isProcessingNow, { newTurn, fromLiveStatus: !replayed });
+        logDecision('applied');
         if (isProcessingNow && typeof payload.execution_id === 'string' && payload.execution_id) {
           useChatStore.getState().setActiveExecutionId(sessionId, payload.execution_id);
         }

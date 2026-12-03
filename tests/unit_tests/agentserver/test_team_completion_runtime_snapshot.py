@@ -271,7 +271,9 @@ async def test_team_recovery_uses_execution_activity_instead_of_handler_lifetime
 
 
 @pytest.mark.asyncio
-async def test_completed_team_submission_clears_busy_after_execution_is_no_longer_retained():
+async def test_completed_team_submission_clears_busy_after_execution_is_no_longer_retained(caplog):
+    caplog.set_level("INFO", logger="jiuwenswarm.server.worker.event_store")
+    caplog.set_level("INFO", logger="jiuwenswarm.server.worker.dispatcher")
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
@@ -306,6 +308,11 @@ async def test_completed_team_submission_clears_busy_after_execution_is_no_longe
     assert snapshot["is_processing"] is False
     assert record.is_processing is False
     assert observer_record.active is True
+    assert "[Worker] session_state_event" in caplog.text
+    assert "[Worker] session_snapshot" in caplog.text
+    assert "is_processing=False" in caplog.text
+    assert "persistent-observer" in caplog.text
+    assert "hello" not in caplog.text
     assert len(bridge.events.replay(request, after=0)) == 2
     bridge.events.register(request, "replacement-input")
     assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True

@@ -81,6 +81,8 @@ class ExecutionAdmission:
             await self._dispatch_cancel(ws, request, send_lock)
             return
         state = self._readiness.state
+        logger.info("[Front] admission request_id=%s session_id=%s channel_id=%s readiness=%s backend_present=%s",
+                    request.request_id, request.session_id, request.channel_id, state.value, self._backend is not None)
         if state is ReadinessState.DRAINING:
             await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
             return
@@ -101,6 +103,8 @@ class ExecutionAdmission:
             if not self._readiness.snapshot()["agent_ready"]:
                 await self._emit_warming(ws, request, send_lock)
             try:
+                logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=False",
+                            request.request_id, request.session_id)
                 await backend.dispatch_parsed_request(ws, request, send_lock)
             finally:
                 await self._registry.complete(tracked.request_id, tracked=tracked)
@@ -124,6 +128,8 @@ class ExecutionAdmission:
             await self._reject(ws, request, send_lock, "DUPLICATE_REQUEST", "duplicate active request_id")
             return
         try:
+            logger.info("[Front] request_queued request_id=%s session_id=%s queue_depth=%s wait_seconds=%s",
+                        request.request_id, request.session_id, self._waiting, self._wait_seconds)
             await self._emit_warming(ws, request, send_lock)
             ready = await self._wait_ready_or_cancel(tracked)
         finally:
@@ -152,6 +158,8 @@ class ExecutionAdmission:
             return
         await self._registry.mark_dispatched(tracked.request_id, tracked=tracked)
         try:
+            logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=True",
+                        request.request_id, request.session_id)
             await self._backend.dispatch_parsed_request(ws, request, send_lock)
         finally:
             await self._registry.complete(tracked.request_id, tracked=tracked)
@@ -175,6 +183,11 @@ class ExecutionAdmission:
             if tracked is not None and tracked not in cancelled:
                 cancelled.append(tracked)
         backend = self._backend
+        logger.info(
+            "[Front] cancel_routed request_id=%s session_id=%s target_request_id=%s "
+            "cancelled_queued_count=%s target=%s",
+            request.request_id, session_id, target_id, len(cancelled), "supervisor" if backend else "local",
+        )
         if backend is not None:
             await backend.dispatch_parsed_request(ws, request, send_lock)
             return
@@ -244,7 +257,9 @@ class ExecutionAdmission:
             return False
         try:
             return bool(ready_task.result())
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Front] readiness_wait_failed request_id=%s session_id=%s error_type=%s",
+                           tracked.request_id, tracked.session_id, type(exc).__name__)
             return False
 
     async def _emit_warming(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
@@ -272,6 +287,8 @@ class ExecutionAdmission:
         code: str,
         error: str,
     ) -> None:
+        logger.warning("[Front] admission_rejected request_id=%s session_id=%s channel_id=%s code=%s readiness=%s",
+                       request.request_id, request.session_id, request.channel_id, code, self._readiness.state.value)
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

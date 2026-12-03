@@ -6,13 +6,14 @@ from __future__ import annotations
 import copy
 import contextvars
 from concurrent.futures import Future
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass, field as dataclass_field, replace as dataclass_replace
 import json
 import logging
 import os
 import queue
 import re
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -64,6 +65,8 @@ class _MetadataWriteOptions:
     expected_fields: dict[str, tuple[bool, Any]] | None = None
     migration_key: tuple[str, str] | None = None
     write_revision: int = 0
+    queued_at: float = dataclass_field(default_factory=time.monotonic)
+    source: str = "direct"
     replace_harness_checkpoint: bool = False
     # Capture caller ContextVars (TenantContext / sessions dir) for async writer.
     context: contextvars.Context = dataclass_field(default_factory=contextvars.copy_context, compare=False, repr=False)
@@ -924,6 +927,11 @@ def _read_metadata_with_status(
                 cached = None
             if cached is not None and _CACHE_DISK_STAMPS.get(key, stamp) == stamp:
                 # 缓存只在成功读取后写入，命中即健康。
+                logger.debug(
+                    "[Runtime] metadata_read session_id=%s pid=%s source=cache generation=%s "
+                    "pending_fields=%s disk_stamp=%s",
+                    session_id, os.getpid(), generation, sorted(_PENDING_FIELDS.get(key, {})), stamp,
+                )
                 return cached.copy(), False
     # cache_bust=True 或缓存没有数据时，强制读磁盘
     fpath = get_agent_sessions_dir() / session_id / "metadata.json"
@@ -971,6 +979,10 @@ def _read_metadata_with_status(
             type(data).__name__, session_id,
         )
         return {}, True
+    logger.debug(
+        "[Runtime] metadata_read session_id=%s pid=%s source=disk cache_bust=%s generation=%s",
+        session_id, os.getpid(), cache_bust, generation,
+    )
     if not cache_bust:
         with _CACHE_LOCK:
             cache_key = _metadata_cache_key(session_id)
@@ -1008,12 +1020,43 @@ def _write_metadata_sync(
 ) -> dict[str, Any]:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     project_id = lc.project_id_for(metadata)
-    with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
-        previous = lc.raw_metadata(session_id)
-        if not previous or lc.project_id_for(previous) != project_id:
-            lc.guard(project_id=project_id)
-        lc.write_guard(session_id, options.lifecycle_generation if options else None)
-        return _write_metadata_unfenced(session_id, metadata, options)
+    unfenced_error: Exception | None = None
+    try:
+        with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
+            previous = lc.raw_metadata(session_id)
+            if not previous or lc.project_id_for(previous) != project_id:
+                lc.guard(project_id=project_id)
+            lc.write_guard(session_id, options.lifecycle_generation if options else None)
+            started = time.monotonic()
+            try:
+                written = _write_metadata_unfenced(session_id, metadata, options)
+            except Exception as exc:
+                unfenced_error = exc
+                raise
+    finally:
+        if unfenced_error is not None:
+            # 日志必须在跨进程锁释放之后发射: 子进程的 stderr 可能指向无人
+            # 排空的管道, 锁内同步写 stderr 一旦阻塞就会放大成其他进程的
+            # 锁获取超时。
+            _log_metadata_write_failure(session_id, options, unfenced_error)
+    # per-write 诊断走 DEBUG: console/file handler 均为 INFO 级, 每次写元数据
+    # 都在 INFO 输出会污染常规日志, 且子进程场景会写满 stderr 管道。
+    changed = sorted(_changed_fields(previous, written))
+    submitted = sorted(options.merge_fields if options and options.merge_fields is not None else metadata)
+    logger.debug(
+        "[Runtime] metadata_committed session_id=%s pid=%s thread=%s source=%s revision=%s "
+        "generation=%s submitted_fields=%s changed_fields=%s preserved_fields=%s "
+        "queue_wait_ms=%.1f write_ms=%.1f",
+        session_id, os.getpid(), threading.current_thread().name,
+        options.source if options and options.source != "direct"
+        else sys._getframe(1).f_code.co_name,  # pylint: disable=protected-access
+        options.write_revision if options else 0,
+        options.lifecycle_generation if options else None, submitted, changed,
+        [key for key in submitted if key in metadata and metadata.get(key) != written.get(key)],
+        (started - options.queued_at) * 1000 if options else 0,
+        (time.monotonic() - started) * 1000,
+    )
+    return written
 
 
 def _write_metadata_unfenced(
@@ -1318,7 +1361,15 @@ def _log_metadata_write_failure(
     if expected_migration_race:
         logger.debug("metadata migration skipped: session=%s reason=%s", session_id, exc)
     else:
-        logger.warning("metadata 异步写入失败: session=%s error=%s", session_id, exc)
+        # 每次失败仅一条告警（既有日志契约），结构化诊断字段并入同一条记录。
+        logger.warning(
+            "metadata 异步写入失败: session=%s error=%s pid=%s source=%s revision=%s fields=%s error_type=%s",
+            session_id, exc, os.getpid(),
+            options.source if options else "direct",
+            options.write_revision if options else 0,
+            sorted(options.merge_fields) if options and options.merge_fields is not None else "snapshot",
+            type(exc).__name__,
+        )
 
 
 def _write_queued_metadata(sid, metadata, options) -> None:
@@ -1469,6 +1520,19 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         write_revision=revision,
         owns_moa_enabled=owns_moa_enabled,
         replace_harness_checkpoint=replace_harness_checkpoint,
+    )
+    caller = sys._getframe(1)  # pylint: disable=protected-access
+    origin = caller.f_back or caller
+    options = dataclass_replace(
+        options, source=f"{caller.f_globals.get('__name__')}.{caller.f_code.co_name}"
+        f"<-{origin.f_globals.get('__name__')}.{origin.f_code.co_name}",
+    )
+    del caller, origin
+    logger.debug(
+        "[Runtime] metadata_submitted session_id=%s pid=%s source=%s revision=%s generation=%s "
+        "sync=%s queue_depth=%s fields=%s",
+        session_id, os.getpid(), options.source, revision, generation, sync_write,
+        _METADATA_QUEUE.qsize(), sorted(merge_fields if merge_fields is not None else metadata),
     )
     if sync_write:
         # P2: sync_write 路径同样需要 rebind 版本检查 —— set_session_pinned 等
@@ -3138,8 +3202,6 @@ def _collect_all_sessions_metadata(
 # ``common.external_providers.provider("session_metadata")`` 反向取用（分层规则 R1）。
 # --------------------------------------------------------------------------- #
 def _register_common_provider() -> None:
-    import sys
-
     from e2a.provider_domains import PROVIDER_DOMAIN_SESSION_METADATA
 
     from jiuwenswarm.common.external_providers import register
