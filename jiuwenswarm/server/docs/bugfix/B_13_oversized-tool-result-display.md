@@ -60,3 +60,9 @@ relay-claw 的 `packages/shared/src/deepresearch-terminal.ts` 从原始信封读
 缩减后继续抓取、读取 offload 文件并输出最终回复，运行摘要为 `status=ok`、`chat_errors=0`。独立解析三份落盘 `.json` 得到 2000 + 2000 + 268 条记录，共 4268 个唯一 CVE ID，与接口 `totalResults` 一致。这证明该入口在真实大结果下已命中发送保护，并保留可供后续分析使用的完整数据。
 
 本轮模型通过正则扫描折行 `.txt` 得到的严重度统计有误，最后一条分析命令耗时约 237 秒；这些属于后续数据分析和命令效率问题，不是客户端发送缩减造成的数据丢失。本轮未覆盖 Flash 模式的 `web_flash`，当前缩减规则不支持该工具名；也未进行 OfficeAce 安装包端到端验证。后续变更字段契约、codec 或 Sink 时需重验。
+
+### 2026-12-03 CodeCheck 条件复杂度修订
+
+PR !11617 的 CodeCheck 导出报告指出工具结果识别条件包含 7 个布尔判断，超过 G.CTL.03 的 3 个限制。将原条件拆为非最终分片、自定义事件、文本工具结果三个命名判断，再组合判断；每处最多 3 个条件，不增加工具范围或改变缩减行为。
+
+沿用上述依赖环境，运行 `test_ws_send.py`、`test_dispatch_matrix.py`、`test_default_path.py`，使用 `-k 'not test_table_covers_expected_method_set and not test_no_orphan_handler_methods'` 排除上述已确认的基线失败，结果为 **498 项通过、2 项排除**。覆盖缩减后继续执行、原对象保持不变、终态字段保留及 WS/HTTP/SSE 行为；远端 CodeCheck 结果以平台重新执行为准。

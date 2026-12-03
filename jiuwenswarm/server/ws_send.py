@@ -122,12 +122,15 @@ def enforce_send_budget(wire: dict[str, Any]) -> tuple[str, SendBudgetStatus]:
 
     body = wire.get("body")
     source = body.get("delta") if isinstance(body, dict) else None
-    if (
+    is_non_final_chunk = (
         wire.get("response_kind") == "e2a.chunk" and not wire.get("is_final")
-        and isinstance(body, dict) and body.get("delta_kind") == "custom"
-        and isinstance(source, dict) and source.get("event_type") == "chat.tool_result"
+    )
+    is_custom_delta = isinstance(body, dict) and body.get("delta_kind") == "custom"
+    is_text_tool_result = (
+        isinstance(source, dict) and source.get("event_type") == "chat.tool_result"
         and isinstance(source.get("result"), str)
-    ):
+    )
+    if is_non_final_chunk and is_custom_delta and is_text_tool_result:
         # Only known contracts may lose data; copy every layer we modify.
         tool_name = source.get("tool_name")
         raw = source.get("raw_output", source.get("rawOutput"))
