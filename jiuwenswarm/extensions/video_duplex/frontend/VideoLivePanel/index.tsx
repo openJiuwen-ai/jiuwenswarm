@@ -13,7 +13,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
 import { createRealtimeDuplexSession, RealtimeDuplexSession } from './qwenOmniSession';
-import { RealtimeProtocol } from './realtimeProtocol';
+import { availableRealtimeProviders, RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { captureVideoFrame, FrameEncoder } from './frameEncoding';
 import { setDuplexVoicePhase } from '../duplexAudioMeter';
@@ -626,8 +626,8 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           model: config.model,
           provider: config.provider || 'realtime',
         });
-        if (config.provider !== 'qwen_omni' && config.provider !== 'doubao') {
-          throw new Error(t('videoLive.qwenOnly'));
+        if (!config.provider || !availableRealtimeProviders.includes(config.provider)) {
+          throw new Error(t('videoLive.realtimeProviderUnavailable'));
         }
         const videoFrames = new RealtimeVideoFrameScheduler(RealtimeProtocol.frameIntervalMs(config.provider));
         startupStage = 'realtime_session_create';

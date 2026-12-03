@@ -98,7 +98,7 @@ export interface AgentAction {
 
 export interface VideoSessionConfig {
   context_restore?: { token: string; instructions: string };
-  provider?: 'qwen_omni' | 'doubao';
+  provider?: import('./realtimeProtocol.js').RealtimeProvider;
   url?: string;
   model: string;
   voice?: string;

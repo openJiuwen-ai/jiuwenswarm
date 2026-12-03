@@ -52,3 +52,11 @@ test('saved JoyAI configurations cannot enable the realtime model settings', () 
   assert.equal(isConfigured({ ...joyai, voice_protocol: 'native_ws', voice_tts_voice: 'speaker' }, {}), false);
   assert.equal(isConfigured({ ...qwen, ...joyai }, { joyai_api_key: 8, voice_api_key: 9 }), false);
 });
+
+test('vLLM accepts a self-hosted socket and model with optional credentials', () => {
+  const draft = { video_live_provider: 'vllm_omni_ws', vllm_omni_realtime_url: 'ws://test/v1/duplex', vllm_omni_model: 'local' };
+  assert.equal(isConfigured(draft, {}), true);
+  assert.equal(isConfigured({ ...draft, vllm_omni_model: '' }, {}), false);
+  assert.equal(isConfigured({ ...draft, vllm_omni_realtime_url: 'https://test/v1/duplex' }, {}), false);
+  assert.equal(isConfigured({ ...draft, vllm_omni_realtime_url: 'ws://user:key@test/v1/duplex' }, {}), false);
+});

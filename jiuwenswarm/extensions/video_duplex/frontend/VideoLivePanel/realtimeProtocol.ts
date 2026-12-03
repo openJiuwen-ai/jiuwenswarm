@@ -5,7 +5,7 @@ import type { OmniModelProtocol } from './omniModelProtocol.js';
 import type { QwenOmniToolResultContext } from './realtimeTools.js';
 import type { RealtimeBrief } from './types.js';
 
-type RealtimeProvider = 'qwen_omni' | 'doubao';
+export type RealtimeProvider = 'qwen_omni' | 'doubao' | 'vllm_omni_ws';
 
 interface ProviderModule {
   providerId: RealtimeProvider;
@@ -14,7 +14,7 @@ interface ProviderModule {
 
 // Vite includes only installed adapters; neither model is a mandatory import.
 const adapters = import.meta.glob<ProviderModule>(
-  ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts'], { eager: true },
+  ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts', './vllmOmniDuplexProtocol.ts'], { eager: true },
 );
 export const availableRealtimeProviders = Object.values(adapters).map(adapter => adapter.providerId);
 
@@ -52,7 +52,7 @@ export class RealtimeProtocol {
     this.model = createOmniModelProtocol(provider, this.media);
   }
 
-  get supportsImageInput(): boolean { return !this.imageRejected; }
+  get supportsImageInput(): boolean { return !this.imageRejected && this.model.capabilities.supportsImageInput !== false; }
 
   rejectUnsupportedImage(event: Record<string, unknown>): boolean {
     if (!this.imageAttempted) return false;
@@ -68,6 +68,12 @@ export class RealtimeProtocol {
     return true;
   }
 
+  get serverManagedTools(): boolean { return this.model.capabilities.serverManagedTools === true; }
+  get supportsInterrupt(): boolean { return this.model.capabilities.supportsInterrupt !== false; }
+  handshake(event: Record<string, unknown>) { return this.model.handshake(event); }
+  playback(responseId: string, playedMs: number, cleared: boolean) {
+    return this.model.playback(responseId, playedMs, cleared);
+  }
   get supportsTextInput(): boolean { return this.model.capabilities.supportsTextInput; }
   get clientControlsReplies(): boolean { return this.model.capabilities.clientControlsReplies; }
   get directSpeech(): boolean { return this.model.capabilities.directSpeech; }
@@ -89,8 +95,8 @@ export class RealtimeProtocol {
     return this.model.normalizeEvents(event, responseId).map(normalizeCardAnswers);
   }
 
-  audio(audio: string, video: boolean, frame: string | null) {
-    const batch = this.model.audio(audio, video && this.supportsImageInput, frame);
+  audio(audio: string, video: boolean, frame: string | null, speaking = false) {
+    const batch = this.model.audio(audio, video && this.supportsImageInput, frame, speaking);
     if (batch.events.some(event => event.type === 'input_image_buffer.append')) this.imageAttempted = true;
     return batch;
   }
@@ -101,7 +107,7 @@ export class RealtimeProtocol {
     return events;
   }
   mute(muted: boolean) { return this.model.mute(muted); }
-  text(text: string) { return this.model.text(text); }
+  text(text: string, frame?: string | null) { return this.model.text(text, frame); }
   context(text: string) { return this.model.context(text); }
   toolOutput(callId: string, output: string) { return this.model.toolOutput(callId, output); }
 

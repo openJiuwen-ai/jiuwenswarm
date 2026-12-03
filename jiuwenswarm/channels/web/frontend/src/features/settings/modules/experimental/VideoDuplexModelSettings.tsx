@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import qwenLogo from '../../../../assets/providers/qwen.svg';
+import vllmLogo from '../../../../assets/providers/vllm-omni.svg';
 import doubaoLogo from '../../../../assets/providers/doubao.svg';
 import { settingsActionIcons } from '../../../../assets/settings';
 import { Button, Select, Switch } from '../../../../components/ui';
@@ -112,29 +113,35 @@ export function VideoDuplexModelSettings({
   const configured = isConfigured(values, secretLengths);
   const isDoubao = values.video_live_provider === 'doubao';
   const doubaoName = t('settingsPanel.videoDuplex.doubaoProvider');
-  const modelField = isDoubao ? 'doubao_model' : 'qwen_omni_model';
+  const isVllm = values.video_live_provider === 'vllm_omni_ws';
+  const modelField = isVllm ? 'vllm_omni_model' : isDoubao ? 'doubao_model' : 'qwen_omni_model';
   const modelName = values[modelField].trim() || fieldDefaults[modelField];
-  const providerName = isDoubao ? doubaoName : 'Qwen Omni Realtime';
+  const providerName = isVllm ? 'vLLM-Omni' : isDoubao ? doubaoName : 'Qwen Omni Realtime';
   const updateDraft = <K extends keyof SettingsValues>(key: K, value: SettingsValues[K]) => {
     setDraft((current) => (current ? { ...current, [key]: value } : current));
   };
 
   const openEditor = () => {
     setError('');
-    setDraft({ ...values, video_live_provider: isDoubao ? 'doubao' : 'qwen_omni' });
+    setDraft({ ...values, video_live_provider: isVllm ? 'vllm_omni_ws' : isDoubao ? 'doubao' : 'qwen_omni' });
   };
 
   const saveDraft = async () => {
     if (!draft || disabled || saving || deleting) return;
     if (!isConfigured(draft, secretLengths)) {
-      setError(t('settingsPanel.videoDuplex.requiredFields'));
+      setError(t(draft.video_live_provider === 'vllm_omni_ws'
+        ? 'settingsPanel.videoDuplex.vllmRequiredFields' : 'settingsPanel.videoDuplex.requiredFields'));
       return;
     }
     setSaving(true);
     setError('');
     const outgoing: Record<string, string> = {
       video_live_provider: draft.video_live_provider,
-      ...(draft.video_live_provider === 'doubao' ? { doubao_api_key: draft.doubao_api_key, doubao_realtime_url: draft.doubao_realtime_url, doubao_model: draft.doubao_model, doubao_voice: draft.doubao_voice } : {
+      ...(draft.video_live_provider === 'vllm_omni_ws' ? {
+        vllm_omni_realtime_url: draft.vllm_omni_realtime_url,
+        vllm_omni_model: draft.vllm_omni_model,
+        vllm_omni_api_key: draft.vllm_omni_api_key,
+      } : draft.video_live_provider === 'doubao' ? { doubao_api_key: draft.doubao_api_key, doubao_realtime_url: draft.doubao_realtime_url, doubao_model: draft.doubao_model, doubao_voice: draft.doubao_voice } : {
         qwen_omni_realtime_url: draft.qwen_omni_realtime_url,
         qwen_omni_api_key: draft.qwen_omni_api_key,
         qwen_omni_model: draft.qwen_omni_model,
@@ -258,7 +265,7 @@ export function VideoDuplexModelSettings({
             <>
               <div className="settings-agent-media__model-card">
                 <img
-                  src={isDoubao ? doubaoLogo : qwenLogo}
+                  src={isVllm ? vllmLogo : isDoubao ? doubaoLogo : qwenLogo}
                   alt=""
                   className="video-duplex-model-settings__model-icon"
                   aria-hidden="true"
@@ -368,7 +375,7 @@ export function VideoDuplexModelSettings({
           title={t('settingsPanel.videoDuplex.dialogTitle')}
           submitting={saving}
           confirmDisabled={disabled || deleting || !isConfigured(draft, secretLengths)}
-          description={t(draft.video_live_provider === 'doubao'
+          description={t(draft.video_live_provider === 'vllm_omni_ws' ? 'settingsPanel.videoDuplex.vllmRequiredFields' : draft.video_live_provider === 'doubao'
             ? 'settingsPanel.videoDuplex.doubaoRequiredFields' : 'settingsPanel.videoDuplex.requiredFields')}
           confirmLabel={t('common.save')}
           cancelLabel={t('common.cancel')}
@@ -393,46 +400,62 @@ export function VideoDuplexModelSettings({
                 options={[
                   { value: 'qwen_omni', label: 'Qwen Omni Realtime' },
                   { value: 'doubao', label: doubaoName },
+                  { value: 'vllm_omni_ws', label: 'vLLM-Omni' },
                 ]}
-                onChange={(value) => updateDraft('video_live_provider', value === 'doubao' ? 'doubao' : 'qwen_omni')}
+                onChange={(value) => updateDraft('video_live_provider', value === 'vllm_omni_ws' ? value : value === 'doubao' ? 'doubao' : 'qwen_omni')}
                 data-testid="settings-video-duplex-provider"
               />
             </SettingRow>
-            <ConfigField
-              field={(draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url')}
-              value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url')]}
-              label={draft.video_live_provider === 'doubao' ? 'Doubao Realtime WebSocket' : 'Qwen Realtime WebSocket'}
+            {draft.video_live_provider === 'vllm_omni_ws' ? (
+              <>
+                <ConfigField field="vllm_omni_realtime_url" value={draft.vllm_omni_realtime_url}
+                  label={t('settingsPanel.videoDuplex.vllmEndpoint')} placeholder="ws://localhost:8000/v1/duplex"
+                  onChange={(value) => updateDraft('vllm_omni_realtime_url', value)} />
+                <ConfigField field="vllm_omni_model" value={draft.vllm_omni_model}
+                  label={t('settingsPanel.videoDuplex.vllmModel')} onChange={(value) => updateDraft('vllm_omni_model', value)} />
+                <ConfigField field="vllm_omni_api_key" value={draft.vllm_omni_api_key} secret required={false}
+                  label={t('settingsPanel.videoDuplex.vllmApiKey')} placeholder={secretPlaceholder(secretLengths.vllm_omni_api_key)}
+                  onChange={(value) => updateDraft('vllm_omni_api_key', value)} />
+              </>
+            ) : (
+              <>
+                <ConfigField
+                  field={(draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url')}
+                  value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url')]}
+                  label={draft.video_live_provider === 'doubao' ? 'Doubao Realtime WebSocket' : 'Qwen Realtime WebSocket'}
 
-              required={false}
-              placeholder={fieldDefaults[draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url']}
-              onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url'), value)}
-            />
-            <ConfigField
-              field={(draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key')}
-              value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key')]}
-              label={draft.video_live_provider === 'doubao' ? 'Doubao API Key' : 'Qwen API Key'}
-              secret
-              placeholder={secretPlaceholder(secretLengths[(draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key')])}
-              onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key'), value)}
-            />
-            <ConfigField
-              field={(draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model')}
-              value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model')]}
-              label={draft.video_live_provider === 'doubao' ? 'Doubao Model' : 'Qwen Model'}
+                  required={false}
+                  placeholder={fieldDefaults[draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url']}
+                  onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_realtime_url' : 'qwen_omni_realtime_url'), value)}
+                />
+                <ConfigField
+                  field={(draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key')}
+                  value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key')]}
+                  label={draft.video_live_provider === 'doubao' ? 'Doubao API Key' : 'Qwen API Key'}
+                  secret
+                  placeholder={secretPlaceholder(secretLengths[(draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key')])}
+                  onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_api_key' : 'qwen_omni_api_key'), value)}
+                />
+                <ConfigField
+                  field={(draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model')}
+                  value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model')]}
+                  label={draft.video_live_provider === 'doubao' ? 'Doubao Model' : 'Qwen Model'}
 
-              required={false}
-              placeholder={fieldDefaults[draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model']}
-              onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model'), value)}
-            />
-            <ConfigField
-              field={(draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice')}
-              value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice')]}
-              label={draft.video_live_provider === 'doubao' ? 'Doubao Voice' : 'Qwen Voice'}
+                  required={false}
+                  placeholder={fieldDefaults[draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model']}
+                  onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_model' : 'qwen_omni_model'), value)}
+                />
+                <ConfigField
+                  field={(draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice')}
+                  value={draft[(draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice')]}
+                  label={draft.video_live_provider === 'doubao' ? 'Doubao Voice' : 'Qwen Voice'}
 
-              required={false}
-              placeholder={fieldDefaults[draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice']}
-              onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice'), value)}
-            />
+                  required={false}
+                  placeholder={fieldDefaults[draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice']}
+                  onChange={(value) => updateDraft((draft.video_live_provider === 'doubao' ? 'doubao_voice' : 'qwen_omni_voice'), value)}
+                />
+              </>
+            )}
           </div>
           {error ? (
             <div className="settings-page__error" role="alert">

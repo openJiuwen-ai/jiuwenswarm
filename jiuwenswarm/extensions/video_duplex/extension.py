@@ -53,6 +53,9 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
     async def shutdown(self) -> None:
         manager = getattr(self, "_task_manager", None)
         if manager is not None:
+            registry = getattr(manager, "duplex_bridges", None)
+            if registry is not None:
+                await registry.close()
             await manager.close()
 
     def bind_web_channel(
@@ -172,7 +175,8 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
 
         return tuple(
             WebSocketRouteContribution(
-                path=adapter.PROXY_PATH, endpoint=adapter.serve_websocket,
+                path=adapter.PROXY_PATH,
+                endpoint=adapter.bind_websocket(self) if hasattr(adapter, "bind_websocket") else adapter.serve_websocket,
                 available_when_disabled=True,
             )
             for adapter in available_providers().values()

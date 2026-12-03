@@ -2371,7 +2371,7 @@ for (const [missing, remaining] of [['qwenOmniProtocol.ts', 'doubao'], ['doubaoR
     const { RealtimeProtocol, RealtimeDuplexSession, availableRealtimeProviders } = await loadModules([
       'VideoLivePanel/realtimeProtocol.ts', 'VideoLivePanel/qwenOmniSession.ts',
     ], { omitProviders: [`./${missing}`] });
-    assert.deepEqual(availableRealtimeProviders, [remaining]);
+    assert.deepEqual(availableRealtimeProviders.sort(), [remaining, 'vllm_omni_ws'].sort());
     const protocol = new RealtimeProtocol(remaining);
     assert.equal(protocol.audio('pcm', false, null).events[0].type, 'input_audio_buffer.append');
     assert.equal(typeof RealtimeDuplexSession, 'function');

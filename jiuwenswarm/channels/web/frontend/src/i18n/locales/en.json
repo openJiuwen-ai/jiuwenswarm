@@ -805,6 +805,7 @@
       "inactivePlaceholder": "Start Full-duplex first…",
       "send": "Send question"
     },
+    "realtimeProviderUnavailable": "The selected realtime provider is unavailable.",
     "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings."
   },
   "settingsPanel": {
@@ -1370,6 +1371,10 @@
       "qwenVoiceLabel": "Qwen voice",
       "doubaoProvider": "Doubao Seed-Realtime",
       "doubaoKeyLabel": "Doubao Voice API Key",
+      "vllmRequiredFields": "Enter the duplex WebSocket endpoint and deployment model. The API key is optional.",
+      "vllmApiKey": "API key (optional)",
+      "vllmEndpoint": "WebSocket endpoint",
+      "vllmModel": "Deployment model",
       "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
       "replyLanguageLabel": "Reply language",
       "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",

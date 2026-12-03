@@ -18,7 +18,9 @@ async def check_saved_connection():
     values = settings_payload(enabled=True)["values"]
     provider = values["video_live_provider"]
     async with asyncio.timeout(15):
-        if provider in {"qwen_omni", "doubao"}:
+        if provider == "vllm_omni_ws":
+            await get_provider(provider).check_connection()
+        elif provider in {"qwen_omni", "doubao"}:
             connection = get_provider(provider).connection_settings()
             key, url, headers = connection["key"], connection["url"], connection["headers"]
             initialize, ready_event = connection["initialize"], connection["ready_event"]

@@ -12,6 +12,9 @@ from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
 
 SETTING_ENV_KEYS = {
+    "vllm_omni_realtime_url": "VLLM_OMNI_REALTIME_URL",
+    "vllm_omni_model": "VLLM_OMNI_MODEL_NAME",
+    "vllm_omni_api_key": "VLLM_OMNI_API_KEY",
     "joyai_api_base": "JOYAI_API_BASE",
     "joyai_api_key": "JOYAI_API_KEY",
     "joyai_model": "JOYAI_MODEL_NAME",
@@ -40,9 +43,12 @@ FIELD_DEFAULTS = {
     "doubao_model": "1.3.0.0",  # NOSONAR: Seed model version identifier, not an IP address.
     "doubao_voice": "zh_female_vv_jupiter_bigtts",
 }
-SECRET_SETTINGS = {"joyai_api_key", "qwen_omni_api_key", "doubao_api_key", "voice_api_key"}
+SECRET_SETTINGS = {"vllm_omni_api_key", "joyai_api_key", "qwen_omni_api_key", "doubao_api_key", "voice_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
+    "vllm_omni_realtime_url": "",
+    "vllm_omni_model": "",
+    "vllm_omni_api_key": "",
     "joyai_api_base": "",
     "joyai_api_key": "",
     "joyai_model": "",
@@ -101,7 +107,7 @@ def _persist_env_updates(updates: Mapping[str, str]) -> None:
 
 def realtime_provider() -> str:
     selected = (os.getenv("VIDEO_REALTIME_PROVIDER") or "").strip().casefold()
-    return "doubao" if selected == "doubao" else "qwen_omni"
+    return selected if selected in {"doubao", "vllm_omni_ws"} else "qwen_omni"
 
 
 def _provider() -> str:
@@ -146,8 +152,8 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
         normalized[key] = value.strip()
 
     provider = normalized.get("video_live_provider", _provider())
-    if provider not in {"joyai", "qwen_omni", "doubao"}:
-        raise ValueError("video_live_provider must be joyai, qwen_omni or doubao")
+    if provider not in {"joyai", "qwen_omni", "doubao", "vllm_omni_ws"}:
+        raise ValueError("video_live_provider must be joyai, qwen_omni, doubao or vllm_omni_ws")
     protocol = normalized.get(
         "voice_protocol",
         (os.getenv("VOICE_PROTOCOL") or "openai_http").strip().casefold(),
