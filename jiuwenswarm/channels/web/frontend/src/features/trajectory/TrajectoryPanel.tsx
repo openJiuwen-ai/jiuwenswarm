@@ -1949,8 +1949,9 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
       sessionKey: replayStageSessionKey,
       snapshots: subjectSnapshots,
       eventRecords: allDisplayedRecords,
+      live: replayArchive === null && sessionIsProcessing,
     }),
-    [allDisplayedRecords, replayStageSessionKey, subjectSnapshots],
+    [allDisplayedRecords, replayArchive, replayStageSessionKey, sessionIsProcessing, subjectSnapshots],
   );
   const teamContent = laneLayout && contentMode !== 'new'
     && contentMode !== 'loading' && contentMode !== 'blocking-error'

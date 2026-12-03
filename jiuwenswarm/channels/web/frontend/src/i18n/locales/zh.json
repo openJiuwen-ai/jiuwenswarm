@@ -2131,6 +2131,10 @@
       "exportPng": "导出快照",
       "exportPngHint": "将当前回放画面导出为高清 PNG 图片",
       "exportedPng": "已导出",
+      "liveFollow": "跟随实时",
+      "liveFollowing": "实时跟随中",
+      "liveFollowHint": "锁定最新时间帧，实时追踪正在运行的协作动态",
+      "liveBadge": "实时运行中",
       "sequenceEventCount": "已渲染 {{count}} 条时序事件",
       "sequenceTruncated": "仅展示最近 80 条",
       "sequenceTaskDone": "完成任务",
@@ -2204,6 +2208,7 @@
         "thinking": "{{agent}} 正在推理与规划",
         "error": "{{agent}} 触发异常并保持错误态",
         "completed": "本轮协作已全部完成",
+        "liveWaiting": "协作实时运行中，等待最新进展…",
         "idle": "等待智能体启动协作",
         "interaction": {
           "message": "{{from}} 向 {{to}} 发送消息",

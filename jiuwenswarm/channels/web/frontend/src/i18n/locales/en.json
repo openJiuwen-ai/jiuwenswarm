@@ -2131,6 +2131,10 @@
       "exportPng": "Export PNG",
       "exportPngHint": "Export current replay stage as a crisp 2x PNG snapshot",
       "exportedPng": "Exported",
+      "liveFollow": "Follow Live",
+      "liveFollowing": "Following Live",
+      "liveFollowHint": "Pin the playhead to the latest live frame as agents run",
+      "liveBadge": "Live",
       "sequenceEventCount": "{{count}} events rendered",
       "sequenceTruncated": "Showing latest 80 events",
       "sequenceTaskDone": "Completed",
@@ -2204,6 +2208,7 @@
         "thinking": "{{agent}} reasoning and planning",
         "error": "{{agent}} encountered an error",
         "completed": "Collaboration completed",
+        "liveWaiting": "Live collaboration running, waiting for the next update…",
         "idle": "Waiting for agents to start",
         "interaction": {
           "message": "{{from}} messaged {{to}}",

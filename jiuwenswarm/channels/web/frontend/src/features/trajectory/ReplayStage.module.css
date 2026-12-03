@@ -31,6 +31,63 @@
   color: var(--color-connector-toast-success-text);
 }
 
+.liveHeaderBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--color-border-success);
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--color-connector-toast-success-surface);
+  color: var(--color-connector-toast-success-text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.liveHeaderBadge[data-following='false'] {
+  border-color: var(--color-border-default);
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+}
+
+.liveFollowBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.liveFollowBtn[data-active='true'],
+.liveEntryBtn {
+  border-color: var(--color-border-success);
+  background: var(--color-connector-toast-success-surface);
+  color: var(--color-connector-toast-success-text);
+}
+
+.liveDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-feedback-success);
+  animation: gentlePulse 1.4s ease-in-out infinite;
+}
+
+.liveHeaderBadge[data-following='false'] .liveDot,
+.liveFollowBtn[data-active='false'] .liveDot {
+  background: var(--color-text-meta);
+  animation: none;
+}
+
+.statusPulse[data-live='true'] {
+  background: var(--color-feedback-success);
+  box-shadow: 0 0 0 3px var(--color-connector-toast-success-surface);
+  animation: gentlePulse 1.4s ease-in-out infinite;
+}
+
 /* Modal Theater Overlay: 100% native host semantic tokens */
 .backdrop {
   position: fixed;

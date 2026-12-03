@@ -4,6 +4,8 @@ import test from 'node:test';
 
 import {
   advancePlayhead,
+  disableLiveFollow,
+  enableLiveFollow,
   INITIAL_REPLAY_CLOCK,
   normalizeReplaySpeed,
   pauseReplay,
@@ -13,6 +15,7 @@ import {
   setReplaySkipIdle,
   setReplaySpeed,
   skippableIdleGaps,
+  syncLivePlayhead,
 } from '../node_modules/.cache/trajectory-replay/replayClock.mjs';
 import {
   clampPlayhead,
@@ -1796,4 +1799,42 @@ test('Step-2 audit regressions: sequence task attribution without completed assi
   assert.ok(!evtIo.latestInput?.input?.includes('<team-event'));
   const emptyToolIo = replayMemberIO(detailSnap, dtl.lanes[0], 4000);
   assert.equal(emptyToolIo.latestStep?.input, '{"path":"a.ts","content":""}');
+});
+
+test('Live Follow: pins playhead to growing live tail, releases on manual seek/play, and settles on run completion', () => {
+  // 1. Opening during a live run pins playhead to current totalMs without running wall-clock playback
+  const liveStart = enableLiveFollow(INITIAL_REPLAY_CLOCK, 12_000);
+  assert.equal(liveStart.followLive, true);
+  assert.equal(liveStart.playing, false);
+  assert.equal(liveStart.playheadMs, 12_000);
+
+  // 2. As live spans stream in and totalMs grows, syncLivePlayhead tracks the latest frame
+  const grown = syncLivePlayhead(liveStart, 18_500, true);
+  assert.equal(grown.followLive, true);
+  assert.equal(grown.playheadMs, 18_500);
+  assert.equal(grown.playing, false);
+
+  // 3. Manual seek or Play immediately releases followLive so user inspection is never overridden
+  const rewound = seekPlayhead(grown, 4_000, 18_500);
+  assert.equal(rewound.followLive, false);
+  assert.equal(rewound.playheadMs, 4_000);
+  const afterMoreSpans = syncLivePlayhead(rewound, 24_000, true);
+  assert.equal(afterMoreSpans.playheadMs, 4_000);
+  assert.equal(afterMoreSpans.followLive, false);
+
+  const replaying = playReplay(grown, 18_500);
+  assert.equal(replaying.followLive, false);
+  assert.equal(replaying.playing, true);
+  assert.equal(replaying.playheadMs, 0);
+
+  // 4. Explicit disableLiveFollow stops tracking without moving playhead
+  const pausedFollow = disableLiveFollow(grown);
+  assert.equal(pausedFollow.followLive, false);
+  assert.equal(pausedFollow.playheadMs, 18_500);
+
+  // 5. When the live session completes (live=false), syncLivePlayhead snaps once to final totalMs and turns follow off
+  const settled = syncLivePlayhead(grown, 25_000, false);
+  assert.equal(settled.followLive, false);
+  assert.equal(settled.playing, false);
+  assert.equal(settled.playheadMs, 25_000);
 });

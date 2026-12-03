@@ -42,6 +42,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import {
   advancePlayhead,
+  disableLiveFollow,
+  enableLiveFollow,
   INITIAL_REPLAY_CLOCK,
   pauseReplay,
   playReplay,
@@ -49,6 +51,7 @@ import {
   seekPlayhead,
   setReplaySkipIdle,
   setReplaySpeed,
+  syncLivePlayhead,
   type ReplayClockState,
 } from './replayClock';
 import { replayInteractionDetail, replayMemberIO } from './replayDetail';
@@ -89,6 +92,8 @@ export type ReplayViewMode = 'graph' | 'swimlanes' | 'sequence';
 export interface ReplayStageProps {
   sessionKey: string;
   active?: boolean;
+  /** True while the backing live session is actively running and streaming new spans. */
+  live?: boolean;
   groups: readonly TrajectorySubjectGroup[];
   snapshots: ReadonlyMap<string, TrajectorySnapshot>;
   eventRecords?: readonly OtlpExportTraceServiceRequest[];
@@ -173,7 +178,7 @@ function activityLabel(t: ReplayTranslate, kind: ReplayActivityKind, toolName: s
   return t(`trajectory.replay.activity.${kind}`);
 }
 
-function narrativeText(t: ReplayTranslate, summary: ReplayNarrativeSummary): string {
+function narrativeText(t: ReplayTranslate, summary: ReplayNarrativeSummary, live = false): string {
   if (summary.kind === 'interaction' && summary.interactionKind !== undefined) {
     return t(`trajectory.replay.narrative.interaction.${summary.interactionKind}`, {
       from: summary.primaryLabel ?? '',
@@ -195,7 +200,7 @@ function narrativeText(t: ReplayTranslate, summary: ReplayNarrativeSummary): str
     return t('trajectory.replay.narrative.error', { agent: summary.primaryLabel ?? '' });
   }
   if (summary.kind === 'completed') {
-    return t('trajectory.replay.narrative.completed');
+    return t(live ? 'trajectory.replay.narrative.liveWaiting' : 'trajectory.replay.narrative.completed');
   }
   return t('trajectory.replay.narrative.idle');
 }
@@ -211,13 +216,16 @@ function laneToneOf(lane: ReplayLaneFrame): 'error' | 'tool' | 'thinking' | 'com
 interface ReplayTheaterDialogProps {
   timeline: ReplayTimeline;
   snapshots: ReadonlyMap<string, TrajectorySnapshot>;
+  live: boolean;
   onClose: () => void;
 }
 
-function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDialogProps) {
+function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheaterDialogProps) {
   const { t } = useTranslation();
   const translate: ReplayTranslate = useCallback((key, options) => t(key, options), [t]);
-  const [clock, setClock] = useState<ReplayClockState>(INITIAL_REPLAY_CLOCK);
+  const [clock, setClock] = useState<ReplayClockState>(() => (
+    live ? enableLiveFollow(INITIAL_REPLAY_CLOCK, timeline.totalMs) : INITIAL_REPLAY_CLOCK
+  ));
   const [viewMode, setViewMode] = useState<ReplayViewMode>('graph');
   const [showDetails, setShowDetails] = useState(false);
   const [ioOpen, setIoOpen] = useState(false);
@@ -257,7 +265,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
 
   const milestones = useMemo(() => deriveReplayMilestones(timeline), [timeline]);
   const frame = useMemo(() => deriveReplayFrame(timeline, clock.playheadMs), [clock.playheadMs, timeline]);
-  const narrative = useMemo(() => narrativeText(translate, summarizeReplayFrame(frame)), [frame, translate]);
+  const narrative = useMemo(() => narrativeText(translate, summarizeReplayFrame(frame), live), [frame, live, translate]);
 
   const memberLabelByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -370,14 +378,20 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     }
   }, [inspectedEdge, selectedSubjectId, timeline.lanes]);
 
-  // Keep clock.playheadMs clamped if live window shrinks totalMs.
+  // Keep playhead pinned to the live tail when following, or clamped if live window shrinks.
   useEffect(() => {
+    setClock(current => syncLivePlayhead(current, timeline.totalMs, live));
+  }, [live, timeline.totalMs]);
+
+  const toggleLiveFollow = useCallback(() => {
+    setFocusedRecordId(null);
+    setFocusedInteractionId(null);
     setClock(current => (
-      current.playheadMs > timeline.totalMs
-        ? seekPlayhead(current, timeline.totalMs, timeline.totalMs)
-        : current
+      current.followLive
+        ? disableLiveFollow(current)
+        : enableLiveFollow(current, timelineRef.current.totalMs)
     ));
-  }, [timeline.totalMs]);
+  }, []);
 
   const clearEdgeThread = useCallback(() => {
     setInspectedEdge(null);
@@ -653,8 +667,23 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
         <header className={css.header}>
           <div className={css.headerLeft}>
             <div className={css.titleCluster}>
-              <span className={css.statusPulse} data-playing={clock.playing ? 'true' : 'false'} aria-hidden="true" />
+              <span
+                className={css.statusPulse}
+                data-playing={clock.playing ? 'true' : 'false'}
+                data-live={live && clock.followLive ? 'true' : 'false'}
+                aria-hidden="true"
+              />
               <h2 className={css.title}>{t('trajectory.replay.title')}</h2>
+              {live ? (
+                <span
+                  className={css.liveHeaderBadge}
+                  data-following={clock.followLive ? 'true' : 'false'}
+                  data-testid="trajectory-replay-live-badge"
+                >
+                  <i className={css.liveDot} aria-hidden="true" />
+                  {clock.followLive ? t('trajectory.replay.liveFollowing') : t('trajectory.replay.liveBadge')}
+                </span>
+              ) : null}
               <span className={css.readOnlyTag}>{t('trajectory.replay.readOnly')}</span>
             </div>
             <div className={css.narrativeLine} data-testid="trajectory-replay-narrative">
@@ -1277,6 +1306,21 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                 data-testid="trajectory-replay-next-milestone"
               />
             </ReplayTooltip>
+            {live ? (
+              <ReplayTooltip title={t('trajectory.replay.liveFollowHint')}>
+                <Button
+                  size="small"
+                  shape="round"
+                  className={css.liveFollowBtn}
+                  data-active={clock.followLive ? 'true' : 'false'}
+                  onClick={toggleLiveFollow}
+                  data-testid="trajectory-replay-live-follow"
+                >
+                  <i className={css.liveDot} aria-hidden="true" />
+                  <span>{clock.followLive ? t('trajectory.replay.liveFollowing') : t('trajectory.replay.liveFollow')}</span>
+                </Button>
+              </ReplayTooltip>
+            ) : null}
           </div>
 
           <Segmented<number>
@@ -1332,6 +1376,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
 export const ReplayStage = memo(function ReplayStage({
   sessionKey,
   active = true,
+  live = false,
   groups,
   snapshots,
   eventRecords,
@@ -1366,13 +1411,16 @@ export const ReplayStage = memo(function ReplayStage({
       <Button
         size="small"
         shape="round"
-        icon={<Play size={13} strokeWidth={2} aria-hidden="true" />}
+        className={live ? css.liveEntryBtn : undefined}
+        icon={live
+          ? <i className={css.liveDot} aria-hidden="true" />
+          : <Play size={13} strokeWidth={2} aria-hidden="true" />}
         disabled={!canPlay}
         title={canPlay ? t('trajectory.replay.openTitle') : t('trajectory.replay.unavailable')}
         onClick={() => setOpen(true)}
         data-testid="trajectory-replay-open"
       >
-        {t('trajectory.replay.open')}
+        {live ? t('trajectory.replay.liveFollow') : t('trajectory.replay.open')}
       </Button>
 
       {open && timeline !== null && timeline.hasTiming && timeline.lanes.length > 0 ? (
@@ -1380,6 +1428,7 @@ export const ReplayStage = memo(function ReplayStage({
           key={sessionKey}
           timeline={timeline}
           snapshots={snapshots}
+          live={live}
           onClose={handleClose}
         />
       ) : null}

@@ -99,7 +99,7 @@ export interface TeamTrajectoryWorkspaceProps {
    * "select all". Whole-lane selection is the separate select-all control.
    */
   /** Read-only playback entry. Absent hides it; the stage reads only these projections. */
-  replayStage?: Pick<ReplayStageProps, 'sessionKey' | 'snapshots' | 'eventRecords'>;
+  replayStage?: Pick<ReplayStageProps, 'sessionKey' | 'snapshots' | 'eventRecords' | 'live'>;
   agentSelection?: {
     isIncluded: (subjectId: string) => boolean;
     onToggle: (subjectId: string) => void;

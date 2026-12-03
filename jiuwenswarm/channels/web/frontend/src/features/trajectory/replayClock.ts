@@ -17,6 +17,8 @@ export interface ReplayClockState {
   playing: boolean;
   speed: ReplaySpeed;
   skipIdle: boolean;
+  /** True while the playhead stays pinned to the live streaming tail of an active session. */
+  followLive?: boolean;
 }
 
 export interface ReplayClockTimeline {
@@ -29,6 +31,7 @@ export const INITIAL_REPLAY_CLOCK: ReplayClockState = {
   playing: false,
   speed: 1,
   skipIdle: false,
+  followLive: false,
 };
 
 export function normalizeReplaySpeed(speed: number): ReplaySpeed {
@@ -110,19 +113,60 @@ export function advancePlayhead(
   return { ...state, playheadMs: playhead, playing: reachedEnd ? false : state.playing };
 }
 
-/** Move the playhead for a drag on the progress bar; play or pause state is kept. */
+/** Move the playhead for a drag on the progress bar; play or pause state is kept and live follow releases. */
 export function seekPlayhead(state: ReplayClockState, targetMs: number, totalMs: number): ReplayClockState {
-  return { ...state, playheadMs: clamp(targetMs, totalMs) };
+  return { ...state, playheadMs: clamp(targetMs, totalMs), followLive: false };
 }
 
 /** Start playback, restarting from zero when the playhead already sits at the end. */
 export function playReplay(state: ReplayClockState, totalMs: number): ReplayClockState {
-  if (totalMs <= 0) return { ...state, playing: false };
-  return { ...state, playing: true, playheadMs: state.playheadMs >= totalMs ? 0 : state.playheadMs };
+  if (totalMs <= 0) return { ...state, playing: false, followLive: false };
+  return {
+    ...state,
+    playing: true,
+    followLive: false,
+    playheadMs: state.playheadMs >= totalMs ? 0 : state.playheadMs,
+  };
 }
 
 export function pauseReplay(state: ReplayClockState): ReplayClockState {
   return state.playing ? { ...state, playing: false } : state;
+}
+
+/** Pin the playhead to the live tail of an actively streaming session. */
+export function enableLiveFollow(state: ReplayClockState, totalMs: number): ReplayClockState {
+  return {
+    ...state,
+    playing: false,
+    followLive: true,
+    playheadMs: Math.max(0, Number.isFinite(totalMs) ? totalMs : 0),
+  };
+}
+
+export function disableLiveFollow(state: ReplayClockState): ReplayClockState {
+  return state.followLive ? { ...state, followLive: false } : state;
+}
+
+/**
+ * Synchronize playhead whenever live trajectory `totalMs` grows/shrinks or the session finishes.
+ * - While `followLive && live`: keeps playhead pinned to the latest `totalMs`.
+ * - When `followLive` and `live` flips false (run completed): snaps once to final `totalMs` and releases follow.
+ * - Otherwise: clamps playhead if retention shrank `totalMs`.
+ */
+export function syncLivePlayhead(
+  state: ReplayClockState,
+  totalMs: number,
+  live: boolean,
+): ReplayClockState {
+  const safeTotal = Math.max(0, Number.isFinite(totalMs) ? totalMs : 0);
+  if (state.followLive) {
+    if (live) {
+      if (state.playheadMs === safeTotal && !state.playing) return state;
+      return { ...state, playheadMs: safeTotal, playing: false, followLive: true };
+    }
+    return { ...state, playheadMs: safeTotal, playing: false, followLive: false };
+  }
+  return state.playheadMs > safeTotal ? { ...state, playheadMs: safeTotal } : state;
 }
 
 export function setReplaySpeed(state: ReplayClockState, speed: number): ReplayClockState {
