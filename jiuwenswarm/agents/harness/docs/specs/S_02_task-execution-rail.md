@@ -4,8 +4,8 @@
 |---|---|
 | Spec ID | S_02 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-10-28 |
-| 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（3,113 行，主体）<br>`jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（304 行）<br>`jiuwenswarm/common/todo_snapshot.py`（串行 overlay + 前端快照，纯函数）<br>`jiuwenswarm/common/todo_generation.py`（代际过滤纯函数；token 语义见 S_01 N5）<br>上游依赖（agent-core，无本仓 AGENTS.md 覆盖）：`openjiuwen/harness/rails/base.py`（DeepAgentRail）、`openjiuwen/harness/rails/task_planning_rail.py`（CodeTaskPlanningRail 的父类） |
+| 修订日期 | 2026-12-03 |
+| 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（3,113 行，主体）<br>`jiuwenswarm/agents/harness/common/rails/artifact_state_sync.py`（产物后处理读登记再观测，N15）<br>`jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（304 行）<br>`jiuwenswarm/common/todo_snapshot.py`（串行 overlay + 前端快照，纯函数）<br>`jiuwenswarm/common/todo_generation.py`（代际过滤纯函数；token 语义见 S_01 N5）<br>上游依赖（agent-core，无本仓 AGENTS.md 覆盖）：`openjiuwen/harness/rails/base.py`（DeepAgentRail）、`openjiuwen/harness/rails/task_planning_rail.py`（CodeTaskPlanningRail 的父类） |
 | 装配点 | deep 侧：`server/runtime/agent_adapter/interface_deep.py` `_build_task_execution_rail` + `_RailBuildInfo("_task_execution_rail", ...)`，config 门控 `enable_task_execution_rail`（默认 **False**），切换需重启实例（by design）；每轮 `bind_request` 经 `set_skill_turbo_request_metadata(meta)` 注入请求 metadata 副本。code 侧：`interface_code.py` 与 `swarm/providers/code_rails.py` 各返回一个 `CodeTaskPlanningRail()` |
 
 ## 1. 范围与边界
@@ -74,6 +74,9 @@
 **N14 CodeTodo* 注册幂等**
 `init()` 先按 `isinstance` 扫描 ability_manager 已注册的 CodeTodo* 实例复用，未注册的才 `add_ability`（stateful 工具 id 限定为 `{name}_{owner_id}`，由 teardown_tools 轮末回收）。
 
+**N15 产物后处理后的读登记再观测**
+`fire_artifact_hook` 在两个事件触发完成后（含 `registry.trigger` 抛错返回 `False` 的 `finally`）**仅对 write/edit 类工具**（`tool_name in WRITE_TOOL_NAMES`）调用 `resync_artifact_read_state`：仅当 `_FILE_READ_REGISTRY` 中登记的 `mtime_ns/size_bytes` 与磁盘不一致时刷新。完整覆盖（`read_ranges` 并集覆盖 `[1,total_lines]`，与 stock WriteFileTool 同口径，不看 `is_partial`）的本地文本文件重读内容并刷新登记；**部分读只同步 `mtime_ns/size_bytes`，保留原 `content`/`read_ranges`/`total_lines`/`is_partial`**，使 `edit_file` 通过外部修改校验，而 `write_file` 仍因覆盖不全被拒。UNC、Office 文档、`mtime_ns==0` 的沙箱/未知 stat、非 UTF-8 二进制保持原守卫；`bash` / `send_file_to_user` 等通道不刷新——其文件可能在 artifact 检测前已被工具改写，刷新会把模型未见过的内容变成新基线、绕过“先读后写”守卫。本函数执行之后发生的真实外部修改仍由原守卫拒绝。未被子处理改写的文件只多一次 stat，不重读。目的：水印、`.py` unicode 归一化、署名头等扩展在工具登记之后原地改写文件，不得让下一次 `edit_file` / `write_file` 把内部改写误判为外部修改。
+
 ## 3. 接口契约
 
 ### 3.1 TaskExecutionRail（DeepAgentRail，priority = 85）
@@ -100,6 +103,7 @@
 | `WorkspaceBaselineState.ensure(tool_name, tool_args, *, log_prefix, workspace_base)` | 基线懒建（N10） |
 | `update_baseline_after_hook(snapshot, fired, paths, workspace_base)` | hook 原地改写后局部刷新基线条目 |
 | `filter_unhooked` / `mark_hooked` / `fire_artifact_hook` | 去重身份维护 / 双事件触发（`IMAGE_ARTIFACT_POST_PROCESS` + `ARTIFACT_POST_PROCESS`） |
+| `resync_artifact_read_state(paths)` | 产物后处理后再观测（N15）：仅刷新被 hook 改写且已完整登记的本地文本文件 |
 | `resolve_workspace_base()` / `extract_effective_project_dir(metadata)` / `pop_tool_start_times` | 工作区解析（ContextVar 回退） |
 | `is_todo_close_nudge(tool_call)` / `get_current_task_id()` | **S_03** 使用 |
 | 公开常量 | `ARTIFACT_DETECT_TIMEOUT_S`、`BASELINE_SNAPSHOT_TIMEOUT_S`、`MAX_SCAN_FILES`、`MAX_HASH_BYTES`、`WorkspaceSnapshot`、`ArtifactDetection`、`ARTIFACT_DETECTION_TOOL_NAMES` 及其组成部分、`SKILL_TURBO_OUTER_TODO_ACTIVE/PENDING_EXTRA_KEY` |
@@ -141,7 +145,7 @@
 
 **P5 串行补发**：flush 在每次非 create 的 todo sync 尾部触发；跨请求经 rebuild 恢复（N4）；UI 一致性由 overlay 保证（N3）。
 
-**P6 产物检测**：before 阶段记 start_time + `baseline.ensure`（N10）→ after 阶段 `detect_artifact_paths_safe`（N9）→ `filter_unhooked`（N11）→ `fire_artifact_hook`（双事件）→ `mark_hooked` + 基线更新（`update_baseline_after_hook` 放线程）。
+**P6 产物检测**：before 阶段记 start_time + `baseline.ensure`（N10）→ after 阶段 `detect_artifact_paths_safe`（N9）→ `filter_unhooked`（N11）→ `fire_artifact_hook`（双事件 + N15 再观测）→ `mark_hooked` + 基线更新（`update_baseline_after_hook` 放线程）。
 
 **P7 ContextVar 绑定链路**：`before_invoke` / `before_model_call` / `before_tool_call`（工作工具）三处 rebind；`_emit_task_start_event` / `_emit_task_complete_event` 内部也 set/clear。`get_current_task_id()`（模块级）供 stream 侧归因。
 
@@ -159,6 +163,7 @@
 | 产物检测超时/异常 | 返回 None 跳过（N9） | 产物 hook 漏一次，不阻塞 |
 | 基线快照超时/超限 | `disabled = True`，降级文本提取（N10） | 检测精度降级，行为与基线引入前一致 |
 | hook 触发失败 | 返回 False，不 mark_hooked（N11） | 下轮重试 |
+| 读登记刷新失败 | warning 后继续（N15） | 退化为修复前的“外部修改”误报，不阻断产物投递 |
 | workspace 路径解析失败 | `_get_todo_workspace_path` 返回 None，下游短路 | rail 静默失效（日志 debug） |
 | CodeTodo* 注册异常 | warning 后继续（已注册的保留） | code 模式缺 todo 工具 |
 | `external_todo_completion_events` 目标缺失 | warning + [] | 调用方拿到空列表自行跳过 |
@@ -180,6 +185,7 @@
 | inherit 标志 | False | `test_inherit_to_subagents_is_false` |
 | 基线：新增/未变/touch/变更/临时文件排除/metadata 解析/hook 刷新/None 透传/无 base | 各自语义 | `test_task_execution_baseline.py` 18 个（`test_detect_via_baseline_*` / `test_diff_snapshot_touch_*` / `test_update_baseline_after_hook_*` 等） |
 | 产物：write 优先 args / py 回退 / 非_py 忽略 / 图像白名单 / 弱键回退正文 / 结构化短路 / 只读内部工具短路 / 超大文本跳过 / 正常 stdout 命中 | 各自语义 | `test_task_execution_artifact_paths.py` 9 个 |
+| 水印/unicode 后处理改写后 edit/write | 不再误判外部修改；部分读 edit 通过而 write 仍拒绝；再观测后的真实外部修改仍拒绝 | `test_artifact_state_sync.py` 12 个（含多段读覆盖、部分读 stat-only、Office/沙箱/二进制跳过、bash 通道不刷新、write_file 回归、安全边界负向） |
 | code rail：progress_repeat 强制关 / 阈值前不注入 / 阈值后注入 / todo 工具清零 / 模型选择保留 / fresh todos / 非正值钳 1 / 状态上限 / 父类清理失败仍清 | 各自语义 | `test_code_task_planning_rail.py` 10 个 |
 
 ## 8. 修改检查单
@@ -193,6 +199,7 @@
 7. 改 CodeTodo* 注册 → 保持 isinstance 复用幂等；确认 teardown 回收路径
 8. 改 reminder 阈值 → 双阈值是 AND 语义（since_management 与 between_reminders 各自计数）
 9. `inherit_to_subagents` 若要放开 → 必须先解决 N8 的重绑问题
+10. 改 `fire_artifact_hook` 收口或新增“原地改写产物文件”的扩展 → 确认 N15 再观测仍覆盖；Office 内容后处理如需刷新读登记，必须按 `_read_office_plain_text_async` 抽取文本口径单独设计，不得复用 raw bytes 路径
 
 ## 9. 与其它 spec 的关系
 
