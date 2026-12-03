@@ -800,6 +800,7 @@
   "settingsPanel": {
     "memory": {
       "reconnect": "重新连接",
+      "copyFailed": "无法自动复制，请选择正文后复制。",
       "errors": {
         "not_enabled": "请在设置中开启记忆管理页面。",
         "disconnected": "Swarm 未连接，请连接后重试。",
