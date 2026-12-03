@@ -1870,6 +1870,11 @@ def prepare_history_record(
     if isinstance(extra, dict) and extra:
         serialized_extra, extra_changed = _serialize_value_with_flag(extra)
         if isinstance(serialized_extra, dict):
+            # Live stream payloads stamp chat.* events with a millisecond
+            # "timestamp" (stream clock for output ordering). The canonical
+            # record timestamp is already set above in seconds; letting extra
+            # overwrite it mixes units within the same record. Drop it.
+            serialized_extra.pop("timestamp", None)
             item.update(serialized_extra)
             if extra_changed:
                 logger.debug(
