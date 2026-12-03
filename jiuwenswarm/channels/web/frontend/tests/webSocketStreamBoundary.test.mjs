@@ -977,3 +977,75 @@ for (const activity of ['member', 'task']) {
     } finally { await connection.dispose(); }
   });
 }
+
+for (const workMode of ['work', 'code']) {
+  for (const boundary of ['empty final', 'idle status']) {
+    for (const phase of ['pending start', 'running']) {
+      test(`queued ${workMode} turns ignore an older ${boundary} while the next turn is ${phase}`, async (context) => {
+        const sid = `queue-${workMode}-${boundary}-${phase}`;
+        const connection = await mountConnection(context, [sid], () => {
+          useSessionStore.getState().setCurrentSession({ session_id: sid, mode: 'agent', work_mode: workMode });
+        });
+        const sends = () => connection.requests.filter((request) => request.method === 'chat.send');
+        const event = (name, requestId, payload = {}) => connection.receive(name, {
+          event_type: name, session_id: sid, request_id: requestId, ...payload,
+        });
+        const flush = () => act(async () => {});
+        const start = (requestId) => {
+          event('runtime.accepted', requestId, { accepted: true });
+          event('chat.processing_status', requestId, { is_processing: true });
+        };
+        try {
+          await connection.send('guide', sid);
+          const first = sends().at(-1).id;
+          assert.equal(sends()[0].params.mode, `agent.${workMode}.normal`);
+          start(first);
+          act(() => {
+            useChatStore.getState().addToTaskQueue(sid, 'hello');
+            useChatStore.getState().addToTaskQueue(sid, 'weather');
+          });
+          event('chat.final', first, { content: 'guide reply' });
+          await flush();
+          const second = sends().at(-1).id;
+          assert.notEqual(first, second);
+          assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
+          if (phase === 'running') start(second);
+          if (boundary === 'empty final') {
+            event('chat.final', first, { event_type: '', content: '', is_complete: true });
+          } else {
+            event('chat.processing_status', first, { is_processing: false });
+          }
+          await flush();
+          assert.equal(connection.runtime().isProcessing, true, 'the old terminal cannot settle hello');
+          assert.deepEqual(connection.runtime().taskQueue.map((task) => task.content), ['weather']);
+          assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
+          if (phase === 'pending start') start(second);
+          connection.delta(sid, 'hello reply');
+          event('chat.final', second, { content: 'hello reply' });
+          await flush();
+          const third = sends().at(-1).id;
+          assert.notEqual(second, third);
+          assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello', 'weather']);
+          start(third);
+          event('chat.processing_status', second, { is_processing: false });
+          assert.equal(connection.runtime().isProcessing, true, 'hello cleanup cannot settle weather');
+          connection.delta(sid, 'weather reply');
+          event('chat.final', third, { content: 'weather reply' });
+          await flush();
+          assert.equal(connection.runtime().isProcessing, false);
+          assert.equal(connection.runtime().taskQueue.length, 0);
+          const replies = connection.runtime().messages.filter((message) => message.role === 'assistant').map((message) => message.content);
+          for (const reply of ['guide reply', 'hello reply', 'weather reply']) {
+            assert.ok(replies.includes(reply), `a complete reply must remain for ${reply}`);
+          }
+          assert.equal(connection.requests.filter((request) => request.method === 'chat.interrupt').length, 0);
+          for (const request of connection.requests.filter((request) => request.method === 'tts.synthesize')) {
+            await connection.respond(request, {});
+          }
+        } finally {
+          await connection.dispose();
+        }
+      });
+    }
+  }
+}

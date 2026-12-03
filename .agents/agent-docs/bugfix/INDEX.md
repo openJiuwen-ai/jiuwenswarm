@@ -317,6 +317,7 @@ generated: true
 | [B_20261201_1423_launcher-composer-overlap](jiuwenswarm/channels/web/frontend/B_20261201_1423_launcher-composer-overlap.md) | B | 应用形态悬浮启动器遮挡会话输入框的发送按钮与模型选择器 | weixin_44262710 | 无独立 D：复用悬浮启动器既有的视口约束与拖动持久化契约，新增基于控件自标记的角位避让，不改拖动位置语义。 |
 | [B_20261202_1139_composer-model-name-overflow](jiuwenswarm/channels/web/frontend/B_20261202_1139_composer-model-name-overflow.md) | B | 过长模型名称撑破输入框操作行并挤压发送按钮 | weixin_44262710 | 无独立 D：纯前端弹性布局缺陷修复，约束模型选择器宽度并固定图标按钮尺寸，不新增组件或状态。 |
 | [B_20261203_0854_team-reply-history](jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
+| [B_20261203_1645_queue-turn-ownership](jiuwenswarm/channels/web/frontend/B_20261203_1645_queue-turn-ownership.md) | B | 旧请求结束事件导致等待队列连续出队并取消首条消息 | 刘瑜 | 无独立 D：修复既有等待队列按序执行契约，无独立设计；复用普通聊天请求身份，不改变 Goal 或 Gateway 协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel"></a>
 

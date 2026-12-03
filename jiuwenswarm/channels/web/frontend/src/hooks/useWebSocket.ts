@@ -1082,6 +1082,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const teamCancelLiveSuppressRef = useRef(new Set<string>());
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const processingRequestIdsRef = useRef(new Map<string, string>());
+  const supersededChatRequestIdsRef = useRef(new Set<string>());
   // command.goal has no Gateway-generated processing=true frame. Remember its
   // request id at send time so segment finals and terminal status frames can be
   // attributed to the exact Goal stream without changing ordinary chat.send.
@@ -2631,6 +2632,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
             localSendPendingRef.current.set(sessionId, requestId);
+            if (inputMode !== 'steer') {
+              const previous = processingRequestIdsRef.current.get(sessionId);
+              const superseded = supersededChatRequestIdsRef.current;
+              if (previous && previous !== requestId) superseded.add(previous);
+              if (superseded.size > 256) {
+                const oldest = superseded.values().next().value;
+                if (oldest) superseded.delete(oldest);
+              }
+              processingRequestIdsRef.current.set(sessionId, requestId);
+            }
             useChatStore.getState().updateMessage(sessionId, userMessageId, { inputRequestId: requestId });
             const registry = optimisticUserBubblesRef.current;
             // 兜底清理：accepted 丢失（发送失败/断连）时登记项不会被消费，限制驻留规模
@@ -3427,6 +3438,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   );
 
   useEffect(() => {
+    const isStaleForegroundTerminal = (sessionId: string, payload: Record<string, unknown>): boolean => {
+      const pending = localSendPendingRef.current.has(sessionId);
+      const owner = pending
+        ? localSendPendingRef.current.get(sessionId)
+        : processingRequestIdsRef.current.get(sessionId);
+      const requestId = getPayloadRequestId(payload);
+      // A local send owns the turn before its first processing_status(true).
+      // The previous request's final/idle must not release the next queued item.
+      // Recovery and backend-admitted inputs may have independent request IDs.
+      // Reject only requests that a newer ordinary local send actually replaced.
+      return (pending && !owner) || Boolean(requestId && supersededChatRequestIdsRef.current.has(requestId));
+    };
+
     const applyTeamMemberShutdown = (memberId: string, sessionId?: string) => {
       const normalizedMemberId = memberId.trim();
       if (!normalizedMemberId) {
@@ -4350,6 +4374,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
         // Frontend no longer surfaces scheduled proactive recommendation cards.
         if (isProactiveRecommendationPayload(payload)) return;
+
+        if (!goalStreamFinal && isStaleForegroundTerminal(sessionId, payload)) return;
 
         if (currentMode !== 'team' && (!goalStreamFinal || Boolean(content))) {
           useChatStore.getState().setLastFinalReply(sessionId, content, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
@@ -5428,6 +5454,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (statusRuntime?.switchingMode) return;
         if (statusRuntime?.isLoadingHistory) return;
         const isProcessingNow = Boolean(payload.is_processing);
+        if (!isProcessingNow && isStaleForegroundTerminal(sessionId, payload)) return;
         // Delayed foreground status must not relight an explicitly stopped Owner.
         if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;
         if (isProcessingNow && teamCancelLiveSuppressRef.current.has(sessionId)) return;
