@@ -208,7 +208,9 @@ export class ProcessingRoundGuard {
       if (incoming.roundId && settled.roundId && incoming.roundId !== settled.roundId) return false;
       const oldExecutions = [settled.executionId, settled.ownerExecutionId, ...(settled.relatedExecutionIds ?? [])];
       const oldRequests = [settled.requestId, settled.ownerRequestId, ...(settled.relatedRequestIds ?? [])];
-      if (incoming.executionId && oldExecutions.includes(incoming.executionId)) {
+      // A canonical request can identify a new round on a reused observer.
+      // Use execution-only evidence only when that request is unavailable.
+      if (!incoming.requestId && incoming.executionId && oldExecutions.includes(incoming.executionId)) {
         if (start?.executionId && start.executionId !== incoming.executionId && sameWorker(start)) return true;
       }
       const matchesRequest = incoming.requestId
