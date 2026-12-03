@@ -20,6 +20,8 @@ export type EnterpriseAgentContext = {
   agent_template_id?: string;
   /** 当前 Agent 配置模板是否允许上传本地 Skill；旧 Manager 缺省按 false */
   allow_local_skill_upload?: boolean;
+  /** 当前 Agent 配置模板是否允许自定义连接器；旧 Manager 缺省按 false */
+  allow_custom_connector?: boolean;
   group_name: string;
 };
 

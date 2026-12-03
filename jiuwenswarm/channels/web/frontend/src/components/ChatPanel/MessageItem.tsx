@@ -1420,16 +1420,15 @@ export function FileDownloadList({
     return () => { cancelled = true; };
   }, [files]);
 
-  // 挂载时从 localStorage 恢复已保存的技能索引
+  // 按当前令牌重建已保存索引。同路径内容变化会换新 token，旧的「已保存」不能残留。
   useEffect(() => {
     const savedTokens = getSavedSkillTokens();
-    if (savedTokens.size === 0) return;
     const restored = new Set<number>();
     files.forEach((file, index) => {
       const token = resolveFileDownloadToken(file);
       if (token && savedTokens.has(token)) restored.add(index);
     });
-    if (restored.size > 0) setSavedIndex(restored);
+    setSavedIndex(restored);
   }, [files]);
 
   const handleDownload = async (file: FileDownloadItem, index: number) => {

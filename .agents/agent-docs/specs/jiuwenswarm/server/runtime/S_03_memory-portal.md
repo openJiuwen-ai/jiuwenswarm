@@ -4,13 +4,13 @@ title: 记忆 Portal 页面开关契约
 type: S
 author: Wang Tao
 author_email: zzyyww0808@gmail.com
-modules: [jiuwenswarm/server/runtime, jiuwenswarm/agents/harness/common/memory, jiuwenswarm/common/config_panel, jiuwenswarm/channels/web/frontend, agent-gateway/agent_gateway/channel_manager/web]
-files: [jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/agents/harness/common/memory/portal_registry.py, jiuwenswarm/common/config_panel/memory_config.py]
+modules: [jiuwenswarm/server/runtime, jiuwenswarm/agents/harness/common/memory, jiuwenswarm/common/config_panel, jiuwenswarm/channels/web/frontend, jiuwenswarm/channels/web, agent-gateway/agent_gateway/channel_manager/web]
+files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memory_portal_endpoint.py, jiuwenswarm/server/runtime/memory_portal.py, jiuwenswarm/agents/harness/common/memory/portal_registry.py, jiuwenswarm/common/config_panel/memory_config.py]
 ---
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-01
+最近一次修订日期：2026-12-02
 
 ## 边界与请求
 
@@ -20,7 +20,7 @@ Gateway 转发 Web 的 `memory.portal.open` 到目标 AgentServer；不开 Memor
 
 响应为 `{status, mode, agent?, code?, url?}`：
 
-- `ready`：返回本次签发的 HTTP(S) URL，仅供当前页面使用。
+- `ready`：返回本次签发的 URL；个人版托管连接为同源 `/portal/` 路径，其他 Provider 为 HTTP(S) URL，仅供当前页面使用。
 - `disabled`：Portal 页面开关关闭或未选择 JiuwenMemory。
 - `unavailable`：依赖缺失、超时或链接获取失败；不返回异常正文或凭据。
 
@@ -28,7 +28,42 @@ Gateway 转发 Web 的 `memory.portal.open` 到目标 AgentServer；不开 Memor
 前端请求等待上限 45 秒。重连重新签发链接。
 URL 不持久化到配置，不进入日志；HTTP 服务 API Key 不返回前端，设置页仅读写 Portal 页面开关。
 
+## 个人版托管 Portal 的同源代理
+
+个人版默认连接使用 Swarm 自带的 Web HTTP 服务转发 Portal，本地桌面和远程浏览器使用相同路径。
+`memory.portal.open` 仍经 Gateway 到 AgentServer 签发链接；托管路径返回 `/portal/#access=...`，
+由浏览器相对于当前 Swarm 站点打开。显式配置的独立 HTTP Provider 及企业版仍返回原 HTTP(S) 地址。
+
+Swarm Web 只转发 `/portal/`、其静态资源、`POST /portal/api/bootstrap` 和单层 `/v1/<verb>` 请求。
+`/portal/api/launch` 不对浏览器开放，Web 不接受请求指定目标 URL，也不添加服务 API Key。
+浏览器会话令牌和 Memory 自身的浏览器操作白名单、身份校验继续生效。
+Swarm 登录凭据和调用方自报的 Memory 身份头不转发；先校验外部同源请求，
+再将 Host/Origin 改成 Memory 监听器要求的回环地址，并强制标记为浏览器请求。
+
+监听器启动后在 `<数据根>/run/memory-portal.json` 原子登记端口、进程及其启动标识和登记代次。
+该文件仅用于同机 AgentServer/Web 进程发现，不存密钥，不进入共享用户数据目录。
+每次请求重新读取，失效进程或畸形记录拒绝使用；停止时仅撤销属于本监听器代次的登记。
+不同 Swarm 数据根互相隔离。新监听器更换端口后重新连接签发新链接，不复用旧授权令牌。
+
+登记文件替换失败最多尝试 5 次，重试间隔依次为 20、40、60、80 毫秒；仅重试登记文件操作，
+不重试记忆业务写入。登记的文件或锁异常仅使 Portal 不可用，不关闭正常运行的 Memory 服务。
+首次登记失败后，打开或重新连接 Portal 在工作线程中补登记，成功后才签发链接；仍失败返回
+`unavailable/portal_unavailable`。补登记与停止使用同一生命周期锁，并核对监听地址和实例密钥，
+拒绝已停止或已替换实例的延迟请求，日志不记录凭据或异常正文。
+
+只对受信任的 Portal 文档设置允许同源脚本和下载的 CSP，并限制 `frame-ancestors 'self'`、
+`connect-src 'self'`；其他代理文档继续使用原有隔离策略。
+HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不保证剪贴板 API 可用。
+
+代理连接等待 5 秒，页面、静态资源和 bootstrap 网络等待 30 秒，Portal 业务 API 网络等待 300 秒。
+这些是网络 I/O 等待限制，不是端到端总时限；`memory.portal.open` 的后端 30 秒、前端 45 秒保持不变。
+无登记返回 503，连接失败返回 502，等待超时返回 504；Memory 业务状态和响应正文原样传递。
+不自动重试写入；超时不意味着服务端操作回滚，应先刷新核实结果。
+独立 HTTP/SDK Provider、记忆工具调用和 `sync_turn` 的超时与生命周期不受本代理改变。
+
 ## 身份与实例
+
+个人版默认托管路径共用内置 Memory HTTP 服务；以下 Provider 选择规则适用于显式独立连接及企业版。
 
 身份沿用 get_jiuwen_memory_scope，运行 Agent 名称不覆盖配置 agent_id，session_id 原样透传。
 普通 Provider 仅在构建时启用 Portal、初始化成功且绑定身份匹配时登记。
@@ -84,7 +119,7 @@ Portal 的模型配置属于 Memory，Swarm 不另存一套。只读状态、应
 ## 回归入口
 
 Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integration/test_memory_portal.py、
-前端 tests/memoryPortal.test.mjs。Gateway 复用协议登记与 Web handler 测试夹具。
+前端 tests/memoryPortal.test.mjs；同源代理与端点生命周期见 tests/unit_tests/channels/web/test_memory_portal_proxy.py。Gateway 复用协议登记与 Web handler 测试夹具。
 设计取舍与边界见 [特性设计](../../../../features/F_20261125_1245_memory-portal-team-migration.md)。
 
 

@@ -268,6 +268,7 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import 
     apply_permission_trusted_dirs,
     build_permission_rail,
     convert_interactions_to_ask_user_question,
+    has_pending_skill_evolution_approval,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interaction import (  # noqa: E402
     contains_permission_interaction,
@@ -2845,6 +2846,7 @@ class JiuWenSwarmDeepAdapter:
         self._plugin_runtime_manager: PluginRuntimeManager | None = None
         self._skill_evolution_rail: SkillEvolutionRail | None = None
         self._evolution_interrupt_rail: EvolutionInterruptRail | None = None
+        self._evolution_auto_save_deferred = False
         self._ttse_rail: Any | None = None
         self._skill_create_rail: SkillCreateRail | None = None
         self._symphony_graph_evolution_rail: Any = None
@@ -2957,6 +2959,8 @@ class JiuWenSwarmDeepAdapter:
         # skill retrieval switch above.
         self._tool_retrieval_session_enabled: bool | None = None
         self._skill_manager: SkillManager | None = None
+        # Injected from JiuWenSwarm facade (same object as plaza); never self-construct.
+        self._connector_source_manager = None
         # Prebuilt skill sync result; filled by enterprise skill sync, not create_instance.
         self._enabled_skills: list[str] = []
         self._prebuilt_skills: set[str] = set()
@@ -3222,6 +3226,12 @@ class JiuWenSwarmDeepAdapter:
         for adapter in getattr(self, "_session_adapters", {}).values():
             adapter.set_skill_manager(skill_manager)
 
+    def set_connector_source_manager(self, manager) -> None:
+        """Inject shared ConnectorSourceManager from facade (plaza + apply)."""
+        self._connector_source_manager = manager
+        for adapter in getattr(self, "_session_adapters", {}).values():
+            adapter.set_connector_source_manager(manager)
+
     def set_permissions_changed_notifier(
         self,
         notifier: Callable[[], None] | None,
@@ -3466,6 +3476,8 @@ class JiuWenSwarmDeepAdapter:
         )
         if self._skill_manager is not None:
             adapter.set_skill_manager(self._skill_manager)
+        if self._connector_source_manager is not None:
+            adapter.set_connector_source_manager(self._connector_source_manager)
         adapter.set_heartbeat_service(self._heartbeat_service)
         checker = getattr(self, "_model_selection_can_access", None)
         if callable(checker):
@@ -6650,9 +6662,11 @@ class JiuWenSwarmDeepAdapter:
         first session-child creation point, it also forwards the current
         request's disk-history boundary into context warmup.
 
-        In enterprise mode, enabled MCP names from the routed Agent policy are
-        unioned with ``needed`` (marketplace / extension-panel selection), not
-        used as a replacement.
+        In enterprise mode, template MCP names from the routed Agent policy are
+        still loaded into the session adapter cache (for register_by_name). When
+        ``chat.send`` omits ``mcp``, those names are unioned with ``needed``
+        (default-on). When ``mcp`` is present (including ``[]``), the explicit
+        list wins so the session ``+`` panel can disable presets.
         """
         if (
             runtime_binding is not None
@@ -6680,20 +6694,33 @@ class JiuWenSwarmDeepAdapter:
             **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
-        # Enterprise: refresh the routed Agent policy cache, then union template
-        # MCPs with the per-message / marketplace selection (chat.send ``mcp`` /
-        # session equipment). Do not replace the picker set — connector market
-        # and the session extension panel must still mount. Never write these
+        # Enterprise: refresh the routed Agent policy cache. Union template MCPs
+        # only when chat.send omitted ``mcp`` (default-on / non-web clients).
+        # An explicit ``mcp`` list (session + panel) is authoritative — including
+        # empty — so users can turn presets off for the session. Never write
         # template entries into shared YAML or marketplace state.
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
         if execution_request is not None and resolve_config_source() == ConfigSource.ENTERPRISE:
             enterprise_names = await child.load_enterprise_mcp_names(execution_request)
-            if enterprise_names is not None:
+            exec_params = (
+                execution_request.params
+                if isinstance(getattr(execution_request, "params", None), dict)
+                else {}
+            )
+            explicit_mcp = "mcp" in exec_params
+            if enterprise_names is not None and not explicit_mcp:
                 needed_set = needed_set | enterprise_names
                 logger.info(
-                    "[EnterpriseMCPReconcile] session=%s template=%s total=%s",
+                    "[EnterpriseMCPReconcile] session=%s template=%s total=%s mode=union",
+                    session_id,
+                    len(enterprise_names),
+                    len(needed_set),
+                )
+            elif enterprise_names is not None:
+                logger.info(
+                    "[EnterpriseMCPReconcile] session=%s template=%s selected=%s mode=explicit",
                     session_id,
                     len(enterprise_names),
                     len(needed_set),
@@ -10608,15 +10635,15 @@ class JiuWenSwarmDeepAdapter:
             return
 
         resolved_language = self._resolve_runtime_language()
-        evolution_auto_save = get_evolution_auto_save_enabled(
-            self._config_base_cache or self._config_cache
-        )
+        evolution_auto_save = get_evolution_auto_save_enabled(self._config_base_cache)
         if (
             self._skill_evolution_rail is not None
             and getattr(self._skill_evolution_rail, "_language", None) != resolved_language
         ):
             await self._unconfigure_active_evolution_rails()
 
+        # Core validates a reused evolution rail before reusing its interrupt.
+        evolution_auto_save = self._set_active_evolution_auto_save(evolution_auto_save)
         disabled_skills = (
             self._skill_manager.list_execution_disabled_skills()
             if self._skill_manager is not None
@@ -10640,8 +10667,26 @@ class JiuWenSwarmDeepAdapter:
             trajectory_span_processor=get_trajectory_span_processor(),
         )
         self._refresh_active_evolution_rail_refs()
-        if self._skill_evolution_rail is not None:
-            self._skill_evolution_rail.auto_save = evolution_auto_save
+
+    def _set_active_evolution_auto_save(self, auto_save: bool) -> bool:
+        """Keep evolution rails in sync and return their effective auto-save value."""
+        # Core clears the pending state before replay and checks auto-save
+        # before the user's answer. Keep approval required through replay.
+        interrupt = self._evolution_interrupt_rail
+        self._evolution_auto_save_deferred = False
+        if auto_save:
+            replay_requires_approval = (
+                interrupt is not None and not interrupt.auto_save
+                and getattr(self._instance, "is_invoke_active", False) is True
+            )
+            self._evolution_auto_save_deferred = replay_requires_approval or has_pending_skill_evolution_approval(
+                self._instance
+            )
+            auto_save = not self._evolution_auto_save_deferred
+        for rail in (self._skill_evolution_rail, self._evolution_interrupt_rail):
+            if rail is not None:
+                rail.auto_save = auto_save
+        return auto_save
 
     async def _unconfigure_active_evolution_rails(self) -> None:
         """Remove cached single-agent evolution rails before rebuilding them."""
@@ -12545,6 +12590,7 @@ class JiuWenSwarmDeepAdapter:
                 self._instance.deep_config.subagents = subagents
                 self._general_purpose_rail_snapshot = gp_snapshot
                 self._config_base_cache = {**self._config_base_cache, "permissions": global_layer}
+                self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(candidate_config))
                 self._enable_auto_permission = smart
                 if smart:
                     self._permission_workspace_root = workspace_root
@@ -12559,6 +12605,8 @@ class JiuWenSwarmDeepAdapter:
     @asynccontextmanager
     async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):
         """Guard cached child references at the last supported Host execution entry."""
+        if self._evolution_auto_save_deferred and not isinstance(inputs.get("query"), InteractiveInput):
+            self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(self._config_base_cache))
         if not self._is_session_scoped_adapter:
             yield
             return
@@ -12692,9 +12740,6 @@ class JiuWenSwarmDeepAdapter:
         # Apply in-place updates to skill_evolution_rail (no re-init needed).
         if self._skill_evolution_rail is not None:
             self._skill_evolution_rail.update_llm(self._model, self._default_model_name)
-            self._skill_evolution_rail.auto_save = get_evolution_auto_save_enabled(
-                config_base or self._config_base_cache or config
-            )
 
         if self._ttse_rail is not None:
             update_llm = getattr(self._ttse_rail, "update_llm", None)
@@ -14007,6 +14052,8 @@ class JiuWenSwarmDeepAdapter:
         if getattr(self, "_voice_agent_task_rail", None) is not None:
             await self.install_voice_task_rail(reload=True)
         self._sync_active_evolution_review_agent_after_reload()
+        if not self._permission_state.permission_update_in_progress:
+            self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(config_base))
 
         await self._sync_mcp_servers_for_runtime(config_base, tag="agent.reload")
 
@@ -24826,14 +24873,29 @@ class JiuWenSwarmDeepAdapter:
                 )
         if loaded is not None and self._skill_manager is not None:
             try:
-                await self._skill_manager.apply_skill_source_configs(
-                    getattr(loaded, "extension_config", None)
-                )
+                await self._apply_skill_sources_from_effective(loaded)
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] skill source config rejected: %s",
                     exc,
                 )
+        if loaded is not None:
+            connector_manager = self._connector_source_manager
+            if connector_manager is None:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] connector source manager not "
+                    "injected; skip apply_connector_source_configs"
+                )
+            else:
+                try:
+                    await self._apply_connector_sources_from_effective(
+                        loaded, connector_manager
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(
+                        "[JiuWenSwarmDeepAdapter] connector source config rejected: %s",
+                        exc,
+                    )
         if loaded is None and request is not None and is_enterprise():
             from jiuwenswarm.common.request_identity import web_routing_identity
 
@@ -24848,6 +24910,70 @@ class JiuWenSwarmDeepAdapter:
                 identity.get("user_id"),
             )
         return result
+
+    @staticmethod
+    def _source_entries_from_source_config(
+        source_config: list[dict[str, Any]] | None,
+        kind: str,
+    ) -> list[dict[str, Any]] | None:
+        """Return source entries for ``kind`` from first-class source_config rows.
+
+        ``None`` means that kind is absent (fall back to extension_config).
+        A list (including empty) means apply that kind from the new slot.
+        """
+        if source_config is None:
+            return None
+        wanted = str(kind or "").strip().lower()
+        # G.EXP.04: 多条件过滤不用跨行推导式，改为显式循环。
+        kind_rows: list[dict[str, Any]] = []
+        for row in source_config:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("kind") or "").strip().lower() == wanted:
+                kind_rows.append(row)
+        if not kind_rows:
+            return None
+        entries: list[dict[str, Any]] = []
+        for row in kind_rows:
+            if not bool(row.get("enabled", True)):
+                continue
+            entry = row.get("source_entry")
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    async def _apply_skill_sources_from_effective(self, loaded: Any) -> None:
+        """Prefer source_config(kind=skill); else extension_config.skill_sources."""
+        entries = self._source_entries_from_source_config(
+            getattr(loaded, "source_config", None), "skill"
+        )
+        skill_manager = self._skill_manager
+        if skill_manager is None:
+            return
+        if entries is not None:
+            await skill_manager.apply_skill_source_configs(
+                [{"custom_config": {"skill_sources": entries}}]
+            )
+            return
+        await skill_manager.apply_skill_source_configs(
+            getattr(loaded, "extension_config", None)
+        )
+
+    async def _apply_connector_sources_from_effective(
+        self, loaded: Any, connector_manager: Any
+    ) -> None:
+        """Prefer source_config(kind=connector); else extension connector_sources."""
+        entries = self._source_entries_from_source_config(
+            getattr(loaded, "source_config", None), "connector"
+        )
+        if entries is not None:
+            await connector_manager.apply_connector_source_configs(
+                [{"custom_config": {"connector_sources": entries}}]
+            )
+            return
+        await connector_manager.apply_connector_source_configs(
+            getattr(loaded, "extension_config", None)
+        )
 
 
     async def _sync_enterprise_skill_prebuilt(self) -> None:

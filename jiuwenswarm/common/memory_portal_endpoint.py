@@ -1,0 +1,98 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Private, per-instance discovery for the managed Memory HTTP listener."""
+
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+import psutil
+from filelock import FileLock
+
+from jiuwenswarm.common import utils
+
+
+def _endpoint_path() -> Path:
+    # This is machine-local IPC state, not user memory or shared profile data.
+    return utils.get_user_workspace_dir() / "run" / "memory-portal.json"
+
+
+def _read_record(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _process_started(process: psutil.Process) -> str:
+    if sys.platform == "linux":
+        # psutil's epoch conversion uses cached boot time, which can differ between
+        # processes after a clock adjustment (notably WSL resume). Kernel ticks do not.
+        stat = Path(f"/proc/{process.pid}/stat").read_text(encoding="utf-8", errors="replace")
+        ticks = stat.rsplit(")", 1)[1].split()[19]
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        return f"{boot}:{ticks}"
+    return str(process.create_time())
+
+
+@dataclass(frozen=True)
+class PortalEndpoint:
+    path: Path
+    generation: str
+
+    def remove(self) -> None:
+        """Only withdraw this listener's registration, never a replacement's."""
+        with FileLock(str(self.path) + ".lock", timeout=1):
+            if _read_record(self.path).get("generation") == self.generation:
+                self.path.unlink(missing_ok=True)
+
+
+def publish_portal_endpoint(port: int) -> PortalEndpoint:
+    """Publish only a loopback port and owner lifetime; no service credentials."""
+    if type(port) is not int or not 0 < port < 65536:
+        raise ValueError("Invalid managed Memory port")
+    path = _endpoint_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    endpoint = PortalEndpoint(path, uuid4().hex)
+    record = {"port": port, "pid": os.getpid(), "started": _process_started(psutil.Process()),
+              "generation": endpoint.generation}
+    with FileLock(str(path) + ".lock", timeout=1):
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(record, temporary)
+        try:
+            # NamedTemporaryFile creates a private file on POSIX; replace is atomic.
+            for attempt in range(5):
+                try:
+                    os.replace(temporary_path, path)
+                    break
+                except OSError:
+                    if attempt == 4:
+                        raise
+                    # Windows readers can briefly prevent replacement.
+                    time.sleep(0.02 * (attempt + 1))
+        finally:
+            temporary_path.unlink(missing_ok=True)
+    return endpoint
+
+
+def read_portal_port() -> int | None:
+    """Reject malformed records and stale/reused owner PIDs on every request."""
+    record = _read_record(_endpoint_path())
+    port, pid = record.get("port"), record.get("pid")
+    if type(port) is not int or not 0 < port < 65536:
+        return None
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        owner = psutil.Process(pid)
+        if _process_started(owner) == record.get("started") and owner.status() != psutil.STATUS_ZOMBIE:
+            return port
+    except (psutil.Error, OSError, IndexError):
+        pass
+    return None

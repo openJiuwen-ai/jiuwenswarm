@@ -30,11 +30,11 @@ import {
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { isEnterprise } from '../../edition';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
 import {
   useChatStore,
   useHarnessStore,
   useSessionStore,
-  useTeamSelectorStore,
   useTodoStore,
   useWorkspaceStore,
 } from '../../stores';
@@ -1255,9 +1255,6 @@ export const ChatPanel = React.memo(function ChatPanel({
   const isProcessing = conversationId === activeSessionId
     ? sessionIsProcessing || organizationIsProcessing
     : expertIsProcessing;
-  const agentGroupUnavailable = useChatStore(
-    (s) => s.runtimes[activeSessionId ?? '']?.agentGroupUnavailable ?? false,
-  );
   const messages = useChatStore((s) => s.runtimes[conversationId]?.messages ?? []);
   const isThinking = useChatStore((s) => s.runtimes[conversationId]?.isThinking ?? false);
   const toolExecutionOrder = useChatStore((s) => s.runtimes[conversationId]?.toolExecutionOrder ?? []);
@@ -1280,32 +1277,19 @@ export const ChatPanel = React.memo(function ChatPanel({
   const boundGroupId = useSessionStore((s) => s.runtimes[conversationId]?.agentGroupBinding ?? null);
   const boundGroupIdentity = useAgentGroupVisualIdentity(boundGroupId)?.identity ?? null;
   const teamGroupIdentity = storedTeamGroupIdentity ?? boundGroupIdentity;
-  const [agentGroupDeletedNoticeOpen, setAgentGroupDeletedNoticeOpen] = useState(false);
-  useEffect(() => {
-    setAgentGroupDeletedNoticeOpen(agentGroupUnavailable);
-  }, [agentGroupUnavailable, activeSessionId]);
   // Reinstalling the AgentGroup must re-enable the conversations the uninstall
-  // blocked. The chat.error handler only latches the flag; the install happens
-  // on the management page, so it announces availability through this event.
+  // blocked. The install action clears the store directly (the chat surface is
+  // unmounted on the management page); this listener keeps other dispatchers
+  // working while the chat surface is mounted.
   useEffect(() => {
     const onAvailabilityChanged = (event: Event) => {
       const changedId = (event as CustomEvent<{ id?: unknown }>).detail?.id;
       const changed = typeof changedId === 'string' ? changedId.trim() : '';
-      if (!changed) return;
-      const chatStore = useChatStore.getState();
-      if (activeSessionId && (!boundGroupId || boundGroupId === changed)) {
-        chatStore.setAgentGroupUnavailable(activeSessionId, false);
-        void useTeamSelectorStore.getState().fetchTeams(activeSessionId);
-      }
-      for (const [sessionId, runtime] of Object.entries(useSessionStore.getState().runtimes)) {
-        if (runtime?.agentGroupBinding === changed) {
-          chatStore.setAgentGroupUnavailable(sessionId, false);
-        }
-      }
+      if (changed) clearAgentGroupUnavailable(changed);
     };
     window.addEventListener('agent-group-availability-changed', onAvailabilityChanged);
     return () => window.removeEventListener('agent-group-availability-changed', onAvailabilityChanged);
-  }, [activeSessionId, boundGroupId]);
+  }, []);
   const hasHarnessProgress = useHarnessStore(
     (s) => mode === 'auto_harness' && (s.runtimes[activeSessionId ?? '']?.stageResults.length ?? 0) > 0,
   );
@@ -2833,19 +2817,6 @@ export const ChatPanel = React.memo(function ChatPanel({
       <div className="chat-ai-disclaimer" data-testid="chat-panel-ai-disclaimer">
         {t('share.aiNotice')}
       </div>
-      {agentGroupDeletedNoticeOpen && (
-        <div className="conversation-dialog" role="dialog" aria-modal="true" aria-label={t('chat.agentGroupDeletedTitle')} data-testid="agent-group-deleted-dialog">
-          <button type="button" className="conversation-dialog__backdrop" onClick={() => setAgentGroupDeletedNoticeOpen(false)} aria-label={t('common.close')} />
-          <div className="conversation-dialog__panel">
-            <button type="button" className="conversation-dialog__close" onClick={() => setAgentGroupDeletedNoticeOpen(false)} aria-label={t('common.close')}><X size={20} /></button>
-            <h2>{t('chat.agentGroupDeletedTitle')}</h2>
-            <p>{t('chat.agentGroupDeletedDescription')}</p>
-            <div className="conversation-dialog__actions">
-              <button type="button" className="is-primary" onClick={() => setAgentGroupDeletedNoticeOpen(false)}>{t('common.confirm')}</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 });

@@ -18,6 +18,8 @@ from .schemas import (
     EXECUTION_GUARD_SLOT,
     REACT_ENTITY_TABLE,
     REACT_SLOT,
+    SOURCE_CONFIG_ENTITY_TABLE,
+    SOURCE_CONFIG_SLOT,
     SLOT_ENTITY_TABLE,
     TemplateRefSlot,
 )
@@ -33,6 +35,9 @@ def _resolve_slot_storage(slot: str) -> tuple[str, str]:
     if slot == ADVANCED_CONFIG_SLOT:
         # e2a 协议包尚未登记 ADVANCED_CONFIG 槽位，仓内字符串接线。
         return ADVANCED_CONFIG_ENTITY_TABLE, "template_id"
+    if slot == SOURCE_CONFIG_SLOT:
+        # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
+        return SOURCE_CONFIG_ENTITY_TABLE, "template_id"
     try:
         slot_key = TemplateRefSlot(slot)
     except ValueError as exc:

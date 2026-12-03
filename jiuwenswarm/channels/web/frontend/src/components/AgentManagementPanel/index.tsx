@@ -54,6 +54,7 @@ import {
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
 import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
@@ -370,6 +371,19 @@ export function AgentManagementPanel({
       showActionNotice(message, true);
     }
   }, [showActionNotice]);
+  const showActionSuccess = useCallback((message: string) => {
+    toast.open({
+      id: 'agent-management-action-success',
+      content: message,
+      variant: 'success',
+      position: 'right',
+      // Match the established resource-action success toast surface (skill
+      // install/uninstall, settings save): light-green semantic background.
+      style: { backgroundColor: 'var(--color-feedback-success-toast)' },
+      testId: 'agent-management-action-notice',
+      dataVariant: 'success',
+    });
+  }, []);
   const markBusy = useCallback((id: string) => {
     setBusyIds((current) => {
       if (current.has(id)) return current;
@@ -1038,9 +1052,10 @@ export function AgentManagementPanel({
   );
 
   // A reinstall restores the AgentGroup for sessions that were blocked by
-  // AGENT_GROUP_NOT_INSTALLED. Chat surfaces clear their local disabled state
-  // on this event instead of requiring a browser refresh.
+  // AGENT_GROUP_NOT_INSTALLED. The chat surface is unmounted on this page, so
+  // release the store directly and then notify any mounted listeners.
   const announceAgentGroupAvailability = (id: string) => {
+    clearAgentGroupUnavailable(id);
     window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
   };
 
@@ -1254,13 +1269,14 @@ export function AgentManagementPanel({
 
   const confirmDeleteAgent = async () => {
     if (!pendingDeleteAgent) return;
-    const { id } = pendingDeleteAgent;
+    const { id, name } = pendingDeleteAgent;
     markBusy(id);
     setActionNotice(null);
     try {
       await client.deleteDefinition(id);
       await loadCatalog();
       setView('mine');
+      showActionSuccess(t('agentManagement.states.deleteSuccess', { name }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {

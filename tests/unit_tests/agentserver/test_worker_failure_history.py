@@ -858,3 +858,134 @@ async def test_slow_failure_writes_do_not_block_revision_reads(sessions, monkeyp
             await asyncio.gather(*writes)
     assert {row["request_id"] for row in history.load_history_records("failed-session")
             if row.get("supervisor_failure_record")} == {f"write-{i}" for i in range(4)}
+
+
+@pytest.mark.parametrize("next_turn", [False, True])
+def test_rewind_fences_queued_user_metadata_and_keeps_new_turn_updates(failure_storage, monkeypatch, next_turn):
+    from jiuwenswarm.agents.harness.common import session_ops_service as ops
+
+    monkeypatch.setattr(ops, "get_agent_sessions_dir", lambda: failure_storage)
+    assert _persist_turn_failure() is not None
+    assert metadata.flush_pending_writes(10)
+    entered, release = threading.Event(), threading.Event()
+    original = metadata._write_metadata_sync
+
+    def delayed(session_id, value, options=None):
+        if session_id == "failed-session" and value.get("last_user_message_at") == 200.0:
+            entered.set()
+            assert release.wait(5), "test did not release old user metadata"
+        return original(session_id, value, options)
+
+    monkeypatch.setattr(metadata, "_write_metadata_sync", delayed)
+    _append_second_user()
+    try:
+        assert entered.wait(2)
+        result = ops.rewind_session(session_id="failed-session", turn_index=2)
+        assert result["remaining_records"] == 2
+        # The pending old write must not mask the durable projection in cache.
+        for bust in (False, True):
+            current = metadata.get_session_metadata("failed-session", cache_bust=bust)
+            assert current["last_user_message_at"] == 100.0
+            assert current["last_turn_error"]["request_id"] == "turn"
+        if next_turn:
+            history.append_history_record(
+                session_id="failed-session", request_id="third", channel_id="web",
+                role="user", content="Continue after rewind", timestamp=300.0,
+            )
+            assert history.flush_pending_writes(10)
+            assert metadata.get_session_metadata("failed-session")["last_user_message_at"] == 300.0
+    finally:
+        release.set()
+        assert metadata.flush_pending_writes(10)
+    info = to_session_info(metadata.get_session_metadata("failed-session", cache_bust=True))
+    assert info["last_user_message_at"] == (300.0 if next_turn else 100.0)
+    assert info["last_turn_error"]["request_id"] == "turn"
+    if next_turn:
+        revision = history.get_history_revision("failed-session")
+        assert _persist_turn_failure("third", 301.0, history_revision=revision) is not None
+        current = metadata.get_session_metadata("failed-session", cache_bust=True)
+        assert current["last_turn_error"]["request_id"] == "third"
+
+
+@pytest.mark.parametrize("clear_cache", [False, True])
+@pytest.mark.parametrize("write_mode", ["queued", "sync", "full"])
+def test_old_snapshot_after_rewind_cannot_restore_user_time(
+    failure_storage, monkeypatch, clear_cache, write_mode,
+):
+    import queue
+
+    assert _persist_turn_failure() is not None
+    _append_second_user()
+    assert metadata.flush_pending_writes(10)
+    stale = metadata.get_session_metadata("failed-session", cache_bust=True).copy()
+    stale["title"] = "Rename may still commit"
+    _rewind_failed_session(failure_storage, monkeypatch, turn_index=2)
+    if clear_cache:
+        metadata.remove_session_metadata_cache("failed-session")
+    entered, release = threading.Event(), threading.Event()
+    original = metadata._write_metadata_sync
+
+    def delayed(session_id, value, options=None):
+        if write_mode == "queued":
+            entered.set()
+            assert release.wait(5), "test did not release the late snapshot"
+        return original(session_id, value, options)
+
+    monkeypatch.setattr(metadata, "_write_metadata_sync", delayed)
+    try:
+        with monkeypatch.context() as patch:
+            if write_mode == "full":
+                def full(item):
+                    raise queue.Full
+                patch.setattr(metadata._METADATA_QUEUE, "put_nowait", full)
+            metadata._enqueue_write("failed-session", stale, sync_write=write_mode == "sync")
+        if write_mode == "queued":
+            assert entered.wait(2)
+        assert metadata.get_session_metadata("failed-session")["last_user_message_at"] == 100.0
+    finally:
+        release.set()
+        assert metadata.flush_pending_writes(10)
+    current = metadata.get_session_metadata("failed-session", cache_bust=True)
+    assert current["last_user_message_at"] == 100.0
+    assert current["last_turn_error"]["request_id"] == "turn"
+    assert current["title"] == "Rename may still commit"
+
+
+def test_old_write_receipt_cannot_cache_removed_user_time(sessions, monkeypatch):
+    assert _persist_turn_failure() is not None
+    _append_second_user()
+    assert metadata.flush_pending_writes(10)
+    written_before_rewind = metadata.get_session_metadata("failed-session", cache_bust=True).copy()
+    _rewind_failed_session(sessions, monkeypatch, turn_index=2)
+    # An independent process has no cache observation of the rewind.
+    metadata.remove_session_metadata_cache("failed-session")
+    metadata._refresh_written_cache("failed-session", written_before_rewind, metadata._MetadataWriteOptions())
+    assert metadata.get_session_metadata("failed-session")["last_user_message_at"] == 100.0
+
+
+def test_metadata_read_snapshot_is_not_bound_to_a_newer_disk_stamp(sessions, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    path = sessions / "failed-session/metadata.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    old["last_user_message_at"] = 200.0
+    lc.atomic_json(path, old)
+    raw_before = path.read_text(encoding="utf-8")
+    replacement = {**old, "history_revision": 1, "last_user_message_at": 100.0}
+    metadata.remove_session_metadata_cache("failed-session")
+    decode = json.loads
+    replaced = False
+
+    def decode_and_replace(raw, *args, **kwargs):
+        nonlocal replaced
+        result = decode(raw, *args, **kwargs)
+        if raw == raw_before and not replaced:
+            replaced = True
+            # Replace after the reader captured bytes, before cache publication.
+            lc.atomic_json(path, replacement)
+        return result
+
+    monkeypatch.setattr(metadata.json, "loads", decode_and_replace)
+    assert metadata._read_metadata("failed-session")["last_user_message_at"] == 200.0
+    assert replaced
+    assert metadata._read_metadata("failed-session")["last_user_message_at"] == 100.0
