@@ -84,6 +84,14 @@ test('storeDesignerUpload rejects files over 32 MB before reading them', async (
   await assert.rejects(storeDesignerUpload(oversized), { message: 'file_too_large' });
 });
 
+test('imported media inputs allow replacement before the first upload', () => {
+  for (const [type, filename] of [['image', 'still.png'], ['video', 'clip.mp4'], ['audio', 'voice.wav']]) {
+    assert.equal(canReplaceUploadedNode({ type, config: { interaction_mode: 'upload', upload: { filename } } }), true);
+    assert.equal(canReplaceUploadedNode({ type, config: { interaction_mode: 'upload' } }), true);
+  }
+  assert.equal(canReplaceUploadedNode({ type: 'text', config: { interaction_mode: 'upload' } }), false);
+});
+
 test('canReplaceUploadedNode rejects generated and chat-reference nodes', () => {
   assert.equal(
     canReplaceUploadedNode({ id: 'n1', type: 'image', config: { interaction_mode: 'generate' } }),
