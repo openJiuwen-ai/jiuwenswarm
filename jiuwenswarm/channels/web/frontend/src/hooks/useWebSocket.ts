@@ -9,6 +9,7 @@ import { isConversationModelGroupBlocked } from '../multi-session/state/conversa
 import { deleteSessionViewport } from '../features/chatTimeline/sessionViewportCache';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
+import { settleTodosIfTurnEnded } from '../features/todoTerminalSettle';
 import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/sessionMode/modeSwitchGate';
 import { isMultiModelCollaborationEnabled } from '../features/multiModelCollaboration/featureConfig';
 import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
@@ -2851,6 +2852,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // 下发 processing=true 帧，这里按 run_id 去重，保证每轮只触发一次列表刷新；
   // Set 会随页面生命周期存在，run_id 含时间戳+随机后缀，不会碰撞，规模也无泄漏之忧。
   const heartbeatStartRefreshedRunIdsRef = useRef<Set<string>>(new Set());
+  // 暂停窗口标记：用户发起 pause 到 ack 落地之间，后端可能先推 processing_status(false)
+  // / chat.error 帧（team pause 的流即以 processing_status(false) 收尾），此时 isPaused
+  // 尚未由 pause ack 置位。靠此标记挡住 todo 终态结算，避免可续跑任务被提前写成
+  // cancelled（暂停契约：pause 不改任务 status）。ack 成功后续跑期间保持；resume /
+  // cancel ack、pause ack 失败、新 processing_status(true) 到达时清除。
+  const pauseSettleGuardRef = useRef<Set<string>>(new Set());
   const closeHeartbeatSessionState = useCallback((sessionId: string, runId: string) => {
     if (heartbeatSessionCloseHandledRunIdsRef.current.has(runId)) return;
     heartbeatSessionCloseHandledRunIdsRef.current.add(runId);
@@ -2861,6 +2868,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (goalStillActive) return;
     useChatStore.getState().setProcessing(sessionId, false);
     useChatStore.getState().setThinking(sessionId, false);
+    // 心跳轮异常终态同样要收敛运行中 todo：统一走终态守卫（暂停态/暂停窗口等
+    // 不结算），口径与 processing_status(false) 一致（settleTodosIfTurnEnded）。
+    settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
     drainTaskQueueIfIdle(sessionId);
   }, [drainTaskQueueIfIdle]);
 
@@ -2899,6 +2909,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           content: newInput,
           timestamp: new Date().toISOString(),
         });
+      }
+      if (intent === 'pause') {
+        // 落暂停窗口标记：ack 之前到达的 processing_status(false) / chat.error 帧
+        // 不得结算运行中 todo（pause ack 才置 isPaused，存在时序缺口）。ack 失败
+        // 或请求异常时在下方清除，避免标记永久阻塞后续正常终态收敛。
+        pauseSettleGuardRef.current.add(sessionId);
       }
       let restoreOwnerProcessing: (() => void) | undefined;
       try {
@@ -2949,6 +2965,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const result = await request<{ success?: boolean }>('chat.interrupt', params);
         if (result?.success === false) {
           restoreOwnerProcessing?.();
+          if (intent === 'pause') pauseSettleGuardRef.current.delete(sessionId);
           return false;
         }
         if (ownerStopTarget) setOrganizationOwnerStopped(sessionId, true);
@@ -2963,6 +2980,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return true;
       } catch (error) {
         restoreOwnerProcessing?.();
+        if (intent === 'pause') pauseSettleGuardRef.current.delete(sessionId);
         const webError = error as WebError;
         onErrorRef.current?.(webError.message || t('network.interruptFailed'));
         return false;
@@ -5510,7 +5528,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 后端确认 processing=true 时清除本地发送标记——新任务已由后端接管
         if (isProcessingNow) {
           localSendPendingRef.current.delete(sessionId);
-          goalSteerPendingRef.current.delete(sessionId);
+          // 新的执行帧到达即脱离暂停窗口：此后终态帧按正常口径结算 todo。
+          pauseSettleGuardRef.current.delete(sessionId);
           useChatStore.getState().clearInterruptSettled(sessionId);
         }
         // 如果 interrupt_result 指示任务已完成，忽略 processing_status=true
@@ -5590,6 +5609,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           });
           useChatStore.getState().stopStreaming(sessionId);
           useChatStore.getState().settleHistoricalToolExecutions(sessionId);
+          // 轮次终态兜底：运行中的 todo 若因本轮异常终止或收尾 todo.updated 丢帧而停在
+          // in_progress，右侧「最近任务」的行内 spinner 会永久旋转（本应随会话一起停下）。
+          // 统一走终态守卫：暂停态 / 暂停窗口 / 历史加载 / 团队 / Goal 续跑均不结算
+          // （settleTodosIfTurnEnded，与 chat.error / 心跳收口共用同一口径）。
+          settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
           // 压缩提示收尾兜底：team pause 的流以 processing_status(false) 收尾
           // 而不是 chat.final，这里对齐"任务真正结束"信号收掉压缩行/展示徽标
           // （finish 内部对 cancelled/paused 运行态不展示完成徽标）。
@@ -5783,6 +5807,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().setProcessing(sessionId, false);
           useChatStore.getState().stopStreaming(sessionId);
           localSendPendingRef.current.delete(sessionId);
+          // 转发流已死，processing_status(false) 可能永远不来：统一走终态守卫
+          // 收敛运行中 todo（暂停态/暂停窗口等不结算，settleTodosIfTurnEnded）。
+          settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
           updateSession(sessionId, { is_processing: false });
           useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
         }
@@ -5887,6 +5914,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             useChatStore.getState().setProcessing(sessionId, false);
             drainTaskQueueIfIdle(sessionId);
             localSendPendingRef.current.delete(sessionId);
+            // 错误即本轮终态（processing_status(false) 丢帧时这里是唯一复位点）：
+            // 统一走终态守卫收敛运行中 todo（暂停态/暂停窗口等不结算，
+            // settleTodosIfTurnEnded，与 processing_status(false) 共用同一口径）。
+            settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
             updateSession(sessionId, { is_processing: false });
             useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
           }
@@ -6100,8 +6131,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             // 不经过 currentStreamId，这里显式收尾，避免光标一直闪。
             closeActiveTeamLeaderMessages(sessionId);
           }
+          if (!resultPayload.success) {
+            // pause ack 失败：暂停未生效（失败回执可能缺 work_stopped 字段，
+            // 不能嵌在 pauseWorkStopped 的 else 里），解除暂停窗口标记，
+            // 不阻塞该会话后续正常的 todo 终态收敛。
+            pauseSettleGuardRef.current.delete(sessionId);
+          }
         } else if (resultPayload.intent === 'resume') {
           if (resultPayload.success) {
+            // 恢复成功：解除暂停窗口标记。本轮此后若以 processing_status(false) /
+            // chat.error 终态收尾，可按正常口径结算。
+            pauseSettleGuardRef.current.delete(sessionId);
             setOrganizationOwnerStopped(sessionId, false);
             // 直接设置所有状态值
             if (hasActiveTask) {
@@ -6114,6 +6154,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               useChatStore.getState().setPaused(sessionId, false);
               useChatStore.getState().setProcessing(sessionId, false);
               useChatStore.getState().setThinking(sessionId, false);
+              // 已无可续跑任务：本轮（含暂停前那一段）就此终局，收敛卡在
+              // in_progress 的 todo，防止右侧任务行在无后续轮次时永久旋转。
+              settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
               if (!settleUnavailableTeamRuntime(sessionId)) {
                 useSessionStore.getState().thawRunningTeamTasks(sessionId);
               }
@@ -6127,6 +6170,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           }
         } else if (resultPayload.intent === 'cancel') {
+          // 取消即本轮终局：解除暂停窗口标记（todo 由下方服务端快照结算）。
+          pauseSettleGuardRef.current.delete(sessionId);
           // The SSE may already be closed; use the authoritative cancel snapshot.
           if (resultPayload.success && Array.isArray(payload.todos)) {
             useTodoStore.getState().setTodos(
