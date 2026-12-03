@@ -10,7 +10,10 @@ await build({
   stdin: {
     contents: `
       export { beginHistoryRestore } from './src/features/historyRestore.ts';
+      export { filterPublishedHistoryBatch } from './src/features/historyPagination.ts';
       export { webClient } from './src/services/webClient.ts';
+      export { useChatStore } from './src/stores/chatStore.ts';
+      export { makeEventDedupKey } from './src/utils/wsEventDedup.ts';
       export { getSessionErrorMessage, getSessionIndicator } from './src/multi-session/sidebar/sidebarModel.ts';
     `,
     resolveDir: frontendRoot,
@@ -65,7 +68,10 @@ class Socket {
 }
 
 globalThis.WebSocket = Socket;
-const { beginHistoryRestore, getSessionErrorMessage, getSessionIndicator, webClient } = await import(pathToFileURL(outfile).href);
+const {
+  beginHistoryRestore, filterPublishedHistoryBatch, getSessionErrorMessage, getSessionIndicator,
+  makeEventDedupKey, useChatStore, webClient,
+} = await import(pathToFileURL(outfile).href);
 await webClient.connect();
 after(() => webClient.disconnect());
 
@@ -120,6 +126,75 @@ function batch(state, cursor, records, nextCursor, extra = {}) {
   for (const message of records) emit(state.sessionId, 'history.message', { ...meta, message });
   emit(state.sessionId, 'history.message', { ...meta, status: 'done' });
 }
+
+test('a stale Team snapshot preserves the diagram and a later restore acknowledges both replies', () => {
+  const chat = useChatStore.getState();
+  const state = restore({ onReady: (messages) => {
+    chat.replaceHistoryMessages(state.sessionId, messages.map((message) => ({ ...message, historyBatchSeq: 1 })), true);
+  } });
+  const { sessionId } = state;
+  chat.ensureRuntime(sessionId);
+
+  const diagram = '```mermaid\nflowchart TD\nA-->B\n```';
+  const final = (segment, content, timestamp) => ({
+    id: `segment-${segment}`, team_output_segment_id: segment, content, timestamp,
+    role: 'assistant', mode: 'team', event_type: 'chat.final', request_id: 'same-turn',
+  });
+  const first = final('diagram', diagram, 1792979998);
+  const second = final('summary', 'Delivery confirmed', 1792979999);
+  chat.addMessage(sessionId, {
+    id: 'team-leader-segment-diagram', role: 'system', content: diagram,
+    timestamp: new Date(first.timestamp * 1000).toISOString(),
+  });
+
+  const messages = () => useChatStore.getState().getRuntime(sessionId).messages;
+  batch(state, null, [second], null);
+  assert.deepEqual(messages().map((message) => message.id), [
+    'team-leader-segment-diagram', 'team-leader-segment-summary',
+  ]);
+  assert.equal(messages()[0].content, diagram);
+
+  const refreshed = beginHistoryRestore({
+    sessionId,
+    requestNextBatch: () => assert.fail('unexpected extra page'),
+    onReady: (items) => chat.replaceHistoryMessages(sessionId, items.map((item) => ({ ...item, historyBatchSeq: 1 })), true),
+  });
+  batch(state, null, [second, first], null);
+  refreshed.dispose();
+  assert.deepEqual(messages().map((message) => [message.id, message.historyBatchSeq]), [
+    ['team-leader-segment-diagram', 1], ['team-leader-segment-summary', 1],
+  ]);
+  assert.match(messages()[0].content, /flowchart TD/);
+  assert.notEqual(makeEventDedupKey('chat.final', first), makeEventDedupKey('chat.final', second));
+});
+
+test('prefetching an unpublished page keeps an already visible Team reply', () => {
+  const chat = useChatStore.getState();
+  const sessionId = 'prefetch-team-reply';
+  const id = 'team-leader-segment-diagram';
+  const live = {
+    id, role: 'system', content: 'flowchart TD', timestamp: '2026-12-01T00:00:01Z',
+    fileItems: [{ name: 'diagram.svg', size: 128, download_url: '/files/diagram.svg' }],
+  };
+  chat.ensureRuntime(sessionId);
+  chat.addMessage(sessionId, live);
+  const visible = (publishedBatchSeq) =>
+    filterPublishedHistoryBatch(chat.getRuntime(sessionId).messages, publishedBatchSeq);
+  const [original] = visible(1);
+  assert.equal(original.id, id);
+
+  const { fileItems, ...archived } = live;
+  chat.prependMessages(sessionId, [
+    { id: 'older', role: 'user', content: 'Earlier user message', timestamp: '2026-12-01T00:00:00Z', historyBatchSeq: 2 },
+    { ...archived, content: 'flowchart TD\nA-->B', historyBatchSeq: 2 },
+  ]);
+
+  assert.deepEqual(visible(1).map((message) => message.id), [id]);
+  assert.equal(visible(1)[0].renderKey, original.renderKey);
+  assert.equal(visible(1)[0].content, 'flowchart TD\nA-->B');
+  assert.deepEqual(visible(1)[0].fileItems, fileItems);
+  assert.deepEqual(visible(2).map((message) => message.id), ['older', id]);
+});
 
 test('a restored model output-limit error drives the sidebar until a newer turn starts', async () => {
   const state = restore();

@@ -170,6 +170,11 @@ export interface Message {
   isStreaming?: boolean;
   /** 未收到工具/final 分段边界的集群输出；暂停只关闭光标，不移除此关联。 */
   teamStream?: { requestId?: string };
+  /** Observed Team segment boundary and the latest accepted transport frame. */
+  teamOutput?: {
+    state?: 'closed' | 'final';
+    frame?: { workerInstance: string; sequence: number };
+  };
   usageSummary?: UsageSummary;
   // Harness message flag for special styling
   isHarnessMessage?: boolean;
