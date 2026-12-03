@@ -208,10 +208,14 @@ export class ProcessingRoundGuard {
       if (incoming.roundId && settled.roundId && incoming.roundId !== settled.roundId) return false;
       const oldExecutions = [settled.executionId, settled.ownerExecutionId, ...(settled.relatedExecutionIds ?? [])];
       const oldRequests = [settled.requestId, settled.ownerRequestId, ...(settled.relatedRequestIds ?? [])];
-      // A canonical request can identify a new round on a reused observer.
-      // Use execution-only evidence only when that request is unavailable.
-      if (!incoming.requestId && incoming.executionId && oldExecutions.includes(incoming.executionId)) {
-        if (start?.executionId && start.executionId !== incoming.executionId && sameWorker(start)) return true;
+      // Confirmed business lineage also covers a child's local control request.
+      // An explicit current request still wins when an observer is reused.
+      const oldBusinessExecutions = settled.relatedExecutionIds ?? [settled.ownerExecutionId ?? settled.executionId];
+      const identifiesCurrentRequest = incoming.requestId && incoming.requestId === (currentRequest ?? start?.requestId);
+      if (incoming.executionId && oldBusinessExecutions.includes(incoming.executionId)) {
+        if (start?.executionId && start.executionId !== incoming.executionId) {
+          if (!identifiesCurrentRequest && sameWorker(start)) return true;
+        }
       }
       const matchesRequest = incoming.requestId
         ? oldRequests.includes(incoming.requestId)
