@@ -122,6 +122,12 @@ class UpdateStatus:
 class UpdaterService:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # Separate from _lock (which _update_status re-acquires, so it must
+        # never be held across start_download's body): serializes the
+        # check-state -> set-state -> spawn-thread critical section so two
+        # concurrent WS calls cannot both start an executor writing the
+        # same .part download file.
+        self._start_lock = threading.Lock()
         self._download_thread: threading.Thread | None = None
         self._status = UpdateStatus(
             current_version=get_runtime_version(),
@@ -162,6 +168,16 @@ class UpdaterService:
         return token[:4] + "****" + token[-4:]
 
     def check(self, manual: bool = False) -> dict[str, Any]:
+        # An in-flight download must not be disturbed: check() would
+        # overwrite state="downloading"/"upgrading" with "checking", and
+        # once the check finished, start_download's state guard no longer
+        # saw an active download and spawned a second executor thread for
+        # the same .part file (observed on macOS: check while downloading,
+        # then click download again).
+        status = self.get_status()
+        if status["state"] in ("downloading", "upgrading"):
+            return status
+
         config = self._load_config()
         if not config["enabled"]:
             self._update_status(state="disabled", error="Updater is disabled.")
@@ -187,50 +203,64 @@ class UpdaterService:
         return self.get_status()
 
     def start_download(self) -> dict[str, Any]:
-        status = self.get_status()
-        install_mode = status.get("install_mode", "desktop")
+        with self._start_lock:
+            status = self.get_status()
+            install_mode = status.get("install_mode", "desktop")
 
-        if status["state"] in ("downloading", "upgrading"):
-            return status
+            if status["state"] in ("downloading", "upgrading"):
+                return status
 
-        if not status.get("has_update"):
-            self._update_status(
-                state="error",
-                error="No update available. Please run an update check first.",
+            # The state guard alone misses one window: a check() that ran
+            # before the state was fixed could have reset it mid-download.
+            # Belt-and-suspenders: if the previous download thread is still
+            # alive, never spawn a second executor for the same .part file,
+            # and restore the active state in case another path reset it.
+            thread = self._download_thread
+            if thread is not None and thread.is_alive():
+                self._update_status(
+                    state="upgrading" if install_mode == "pip" else "downloading",
+                    error="",
+                )
+                return self.get_status()
+
+            if not status.get("has_update"):
+                self._update_status(
+                    state="error",
+                    error="No update available. Please run an update check first.",
+                )
+                return self.get_status()
+
+            if install_mode == "desktop" and not status.get("download_url"):
+                self._update_status(
+                    state="error",
+                    error="No download URL resolved. Please run an update check first.",
+                )
+                return self.get_status()
+
+            config = self._load_config()
+            executor = create_executor(
+                install_mode,
+                {**config, **status},
+                self._executor_callback,
             )
-            return self.get_status()
 
-        if install_mode == "desktop" and not status.get("download_url"):
+            pip_state = "upgrading" if install_mode == "pip" else "downloading"
             self._update_status(
-                state="error",
-                error="No download URL resolved. Please run an update check first.",
+                state=pip_state,
+                error="",
+                downloaded_bytes=0,
+                total_bytes=0,
+                installing=False,
             )
+
+            thread = threading.Thread(
+                target=executor.install,
+                daemon=True,
+                name="JiuwenSwarm-Updater-download",
+            )
+            self._download_thread = thread
+            thread.start()
             return self.get_status()
-
-        config = self._load_config()
-        executor = create_executor(
-            install_mode,
-            {**config, **status},
-            self._executor_callback,
-        )
-
-        pip_state = "upgrading" if install_mode == "pip" else "downloading"
-        self._update_status(
-            state=pip_state,
-            error="",
-            downloaded_bytes=0,
-            total_bytes=0,
-            installing=False,
-        )
-
-        thread = threading.Thread(
-            target=executor.install,
-            daemon=True,
-            name="JiuwenSwarm-Updater-download",
-        )
-        self._download_thread = thread
-        thread.start()
-        return self.get_status()
 
     def start_upgrade(self) -> dict[str, Any]:
         status = self.get_status()
