@@ -3366,6 +3366,53 @@ def test_code_extra_tools_gated_by_config() -> None:
     assert isinstance(tools.build_code_extra_tools({}, enabled), list)
 
 
+def test_code_extra_tools_acp_chat_is_shared_stateless() -> None:
+    """``acp_chat`` is a process-wide singleton, so its card must be stateless.
+
+    The flag only steers registration; the model-facing schema stays identical.
+    """
+    from jiuwenswarm.agents.harness.common.tools.acp_chat import acp_chat
+
+    enabled = SwarmBuildContext(config={})
+    info_before = acp_chat.card.tool_info().model_dump()
+
+    built = tools.build_code_extra_tools({"acp_enabled": True}, enabled)
+
+    assert built == [acp_chat]
+    assert acp_chat.card.stateless is True
+    assert acp_chat.card.tool_info().model_dump() == info_before
+    assert info_before["name"] == "acp_chat"
+
+
+def test_code_extra_tools_acp_chat_survives_sibling_member_teardown() -> None:
+    """Regression: one member's teardown must not drop another member's acp_chat."""
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.single_agent.ability_manager import AbilityManager
+
+    enabled = SwarmBuildContext(config={})
+    tool_a = tools.build_code_extra_tools({"acp_enabled": True}, enabled)[0]
+    tool_b = tools.build_code_extra_tools({"acp_enabled": True}, enabled)[0]
+    assert tool_a is tool_b
+    original_id = tool_a.card.id
+    preexisting = Runner.resource_mgr.get_tool(original_id) is not None
+    am_a = AbilityManager(owner_id="m11_member_a")
+    am_b = AbilityManager(owner_id="m11_member_b")
+    try:
+        am_a.add_ability(tool_a.card, tool_a)
+        am_b.add_ability(tool_b.card, tool_b)
+        assert am_a._tools["acp_chat"].id == original_id
+        assert tool_a.card.id == original_id
+
+        am_b.teardown_tools()
+
+        assert Runner.resource_mgr.get_tool(am_a._tools["acp_chat"].id) is tool_a
+    finally:
+        am_a.teardown_tools()
+        am_b.teardown_tools()
+        if not preexisting and Runner.resource_mgr.get_tool(original_id) is not None:
+            Runner.resource_mgr.remove_tool(original_id)
+
+
 def test_code_coding_memory_provider_keeps_storage_outside_workspace_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
