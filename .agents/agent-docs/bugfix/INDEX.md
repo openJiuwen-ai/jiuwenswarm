@@ -300,6 +300,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261119_1416_builtin-extension-discovery](jiuwenswarm/extensions/app_market/B_20261119_1416_builtin-extension-discovery.md) | B | 本地默认启动未加载 Swarm 内置扩展导致 app_market RPC 不可用 | kdgmpw | 无独立 D：本次为本地启动装配缺陷修复，依据现有应用市场扩展契约与 Gateway 扩展加载实现，无独立设计。 |
+| [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 
 <a id="module-jiuwenswarm-channels-desktop-electron"></a>
 
@@ -348,6 +349,7 @@ generated: true
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261202_1118_system-plugin-version-confirm-contrast](jiuwenswarm/channels/web/B_20261202_1118_system-plugin-version-confirm-contrast.md) | B | 系统插件版本切换确认框在壁纸上难以辨认 | Song Haoran | 无独立 D：确认框沿用主题卡片色，只调整面板底色的透明度。 |
 | [B_20261202_1458_plugin-settings-menu-cache](jiuwenswarm/channels/web/B_20261202_1458_plugin-settings-menu-cache.md) | B | 返回设置时插件菜单延迟出现 | Song Haoran | 无独立 D：沿用 S_18 设置目录契约，调整宿主前端持有目录的生命周期。 |
+| [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
@@ -590,6 +592,7 @@ generated: true
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
 | [B_20261130_1533_team-migration-links](jiuwenswarm/common/B_20261130_1533_team-migration-links.md) | B | 团队 Skill 视图迁移兼容根内成员工作区链接 | 刘瑜 | 无独立 D：修正迁移校验与既有 Core 成员工作区链接布局的兼容性，无独立设计。 |
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
+| [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 | [B_20261203_1615_rea-linux-runtime-and-entry](jiuwenswarm/common/B_20261203_1615_rea-linux-runtime-and-entry.md) | B | REA 在 Linux 使用兼容的受管 Node 运行时并隐藏未验证入口 | zhongxiaotian | 无独立 D：小范围修复现有 REA 安装清单、宿主平台配置契约与入口可见性，无独立设计。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
@@ -971,6 +974,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261130_2035_native-image-input-sdk-context](jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
+| [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 
