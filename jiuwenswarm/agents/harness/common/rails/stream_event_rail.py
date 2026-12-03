@@ -843,7 +843,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # Use the real conversation_id as the session key; fall back to "default"
         # only for the pause/abort state lookup key (sid).  Do NOT store the
         # "default" sentinel as a conversation_id value — after_tool_call uses
-        # truthiness to decide whether to emit todo.updated, and a literal
+        # truthiness to decide whether to publish the task-list update, and a literal
         # "default" would trigger _emit_todo_updated with a bogus session key.
         # The key must be stripped to match the adapter's control calls
         # (pause/resume/cleanup arrive pre-normalized); the stored
@@ -1196,7 +1196,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     usage = getattr(getattr(inputs, "response", None), "usage_metadata", None)
                     counts = {name: getattr(usage, name, None) for name in MODEL_USAGE_COUNTERS}
                     if isinstance(call_id, str) and call_id.strip() and all(
-                        type(count) is int and count >= 0 for count in counts.values()
+                        isinstance(count, int) and not isinstance(count, bool) and count >= 0
+                        for count in counts.values()
                     ):
                         payload[TEAM_LEADER_MODEL_USAGE_FIELD] = {"request_id": call_id, **counts}
             await session.write_stream(
@@ -1328,7 +1329,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 }
 
     # ------------------------------------------------------------------
-    # after_tool_call: emit tool_result + todo.updated
+    # after_tool_call: publish tool results and task-list updates
     # ------------------------------------------------------------------
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
@@ -1338,6 +1339,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         tc = ctx.inputs.tool_call
         tc_id = getattr(tc, "id", "")
+        beam_search = self._symphony_stream_handler.finish_progress(ctx)
         if is_marked_permission_interrupt(ctx, ctx.exception):
             return
         if getattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, None):
@@ -1345,7 +1347,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projecting")
         projected = False
         try:
-            self._symphony_stream_handler.reset_progress(ctx)
             if tc_id:
                 self._inflight_tool_calls.pop((self._resolve_sid(ctx, session), tc_id), None)
             reviewer_metadata = peek_reviewer_tool_result_metadata(
@@ -1365,6 +1366,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     tool_result,
                     rendered_result=resolve_tool_result_text(ctx.inputs, ctx.exception),
                     reviewer_metadata=reviewer_metadata,
+                    beam_search=beam_search,
                 )
                 if projected:
                     setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projected")
@@ -1396,10 +1398,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if not conv_id:
             return
         if tool_name in _TODO_TOOL_NAMES:
-            # Emit the main-agent todo snapshot after every todo tool call.  The
-            # todo tool itself is loaded from the main workspace below, so this
-            # stays authoritative even when a resumed/supplement turn uses a
-            # different stream session object.
+            # Publish the main agent's task-list snapshot from its workspace.
+            # A resumed or supplemented turn may use a different stream session.
             await self._emit_todo_updated(session, conv_id)
 
     # ------------------------------------------------------------------
@@ -1454,6 +1454,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         *,
         rendered_result: str | None = None,
         reviewer_metadata: Mapping[str, Any] | None = None,
+        beam_search: dict[str, Any] | None = None,
     ) -> bool:
         """Emit one ``tool_result`` event.
 
@@ -1467,6 +1468,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """
         try:
             raw_output = _structured_tool_result_payload(result)
+            if beam_search is not None and isinstance(raw_output, dict):
+                planned_graph = raw_output.get("planned_graph")
+                if raw_output.get("success") is True and isinstance(planned_graph, dict):
+                    raw_output = {**raw_output, "beam_search": beam_search}
             tool_result_payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
