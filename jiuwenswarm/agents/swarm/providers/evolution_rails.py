@@ -24,14 +24,14 @@ from typing import Any
 
 from openjiuwen.agent_teams.harness.manifest import (
     ConstructionInput,
-    context_field,
     ElementKind,
+    context_field,
     harness_element,
     param_field,
 )
 from openjiuwen.harness.rails import (
     EvolutionInterruptRail,
-    SkillEvolutionRail,
+    TeamMemberSkillEvolutionRail,
     TeamSkillCreateRail,
     TeamSkillEvolutionRail,
 )
@@ -138,11 +138,12 @@ def _build_team_workspace_info(
     Returns:
         A populated ``TeamWorkspaceInfo``.
     """
-    from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
-        TeamWorkspaceInfo,
-    )
     from openjiuwen.extensions.observability.demand import (
         get_trajectory_span_processor,
+    )
+
+    from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
+        TeamWorkspaceInfo,
     )
     return TeamWorkspaceInfo(
         root_dir=team_ws_root,
@@ -288,7 +289,7 @@ class SwarmTeamSkillEvolutionRail(TeamSkillEvolutionRail):
             )
         except Exception as exc:
             logger.warning(
-                "[swarm.team_skill_evolution] team manager registration failed: %s", exc
+                "[swarm.team_skill_evolution] team manager registration failed: %s", exc, exc_info=True
             )
 
 
@@ -359,11 +360,11 @@ class SwarmTeamSkillCreateRail(TeamSkillCreateRail):
             )
         except Exception as exc:
             logger.warning(
-                "[swarm.team_skill_create] team manager registration failed: %s", exc
+                "[swarm.team_skill_create] team manager registration failed: %s", exc, exc_info=True
             )
 
 
-class SwarmMemberSkillEvolutionRail(SkillEvolutionRail):
+class SwarmMemberSkillEvolutionRail(TeamMemberSkillEvolutionRail):
     """``SkillEvolutionRail`` that self-registers as a teammate evolution rail.
 
     The teammate evolution rail has no approval interrupt, but it is tracked as
@@ -456,7 +457,7 @@ class SwarmMemberSkillEvolutionRail(SkillEvolutionRail):
         except Exception as exc:
             logger.warning(
                 "[swarm.member_skill_evolution] team manager registration failed: %s",
-                exc,
+                exc, exc_info=True
             )
 
 
@@ -472,7 +473,10 @@ def _build_evolution_llm_from(model_config: dict[str, Any]) -> tuple[Any, str]:
         ModelClientConfig,
         ModelRequestConfig,
     )
-    from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
+
+    from jiuwenswarm.common.reasoning_injector import (
+        build_reasoning_model_request_kwargs,
+    )
 
     model_client_config = model_config.get("model_client_config") or {}
     model_config_obj = model_config.get("model_config_obj") or {}
@@ -841,13 +845,13 @@ def build_member_skill_evolution_rail(
 
 
 __all__ = [
-    "SYMPHONY_GRAPH_EVOLUTION",
-    "build_symphony_graph_evolution_rail",
     "EVOLUTION_INTERRUPT",
-    "TEAM_SKILL_EVOLUTION",
-    "TEAM_SKILL_CREATE",
     "MEMBER_SKILL_EVOLUTION",
-    "build_team_skill_evolution_rail",
-    "build_team_skill_create_rail",
+    "SYMPHONY_GRAPH_EVOLUTION",
+    "TEAM_SKILL_CREATE",
+    "TEAM_SKILL_EVOLUTION",
     "build_member_skill_evolution_rail",
+    "build_symphony_graph_evolution_rail",
+    "build_team_skill_create_rail",
+    "build_team_skill_evolution_rail",
 ]
