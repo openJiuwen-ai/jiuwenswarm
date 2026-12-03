@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 from types import SimpleNamespace
 
@@ -186,7 +187,7 @@ async def test_cancel_handler_requests_cooperative_cancellation() -> None:
 
     channel = FakeChannel()
     rea_setup_handlers.register_rea_setup_handlers(channel)
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="base",
         steps=rea_setup_handlers._base_steps(),
     )
@@ -504,7 +505,7 @@ async def test_base_status_rescans_after_mcp_verification_fails(monkeypatch) -> 
 async def test_base_install_runs_hopper_detection_after_reload(monkeypatch) -> None:
     import sys
 
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="base",
         steps=rea_setup_handlers._base_steps(),
     )
@@ -681,7 +682,7 @@ async def test_detected_component_ids_prefer_live_capability_cards(monkeypatch) 
 async def test_enhanced_cancel_during_final_verification_wins(
     monkeypatch,
 ) -> None:
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="enhanced",
         steps=rea_setup_handlers._enhanced_steps([]),
     )
@@ -751,7 +752,7 @@ async def test_enhanced_cancel_during_final_verification_wins(
 async def test_enhanced_cancel_before_verification_refreshes_cards(
     monkeypatch,
 ) -> None:
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="enhanced",
         steps=rea_setup_handlers._enhanced_steps([]),
     )
@@ -810,3 +811,53 @@ async def test_enhanced_cancel_before_verification_refreshes_cards(
 
     rea_setup_handlers._JOBS.pop(job_id, None)
     rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)
+
+
+async def test_reused_queued_job_does_not_spawn_second_runner(monkeypatch) -> None:
+    """A second rea.setup.install while the first runner has not flipped the
+    status out of "queued" yet must reuse the job instead of spawning a
+    duplicate runner for the same job_id (#7738)."""
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.responses: list[dict] = []
+
+        def register_method(self, name, handler) -> None:
+            self.methods[name] = handler
+
+        async def send_response(self, _ws, _req_id, **kwargs) -> None:
+            self.responses.append(kwargs)
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+
+    runner_calls: list[str] = []
+    release = asyncio.Event()
+
+    async def fake_run_base_job(job_id, *, services=None, channel=None):
+        runner_calls.append(job_id)
+        # Park until the test releases: the job status stays "queued",
+        # exactly the window the duplicate-runner bug fired in.
+        try:
+            await asyncio.wait_for(release.wait(), timeout=10)
+        except asyncio.TimeoutError:
+            pass
+
+    monkeypatch.setattr(rea_setup_handlers, "_run_base_job", fake_run_base_job)
+
+    await channel.methods["rea.setup.install"](object(), "req-1", {}, "sess")
+    await asyncio.sleep(0)  # let the spawned runner task start and park
+    payloads = [r.get("payload", {}) for r in channel.responses]
+    assert payloads[0].get("status") == "queued"
+    assert runner_calls == [payloads[0].get("job_id")]
+
+    await channel.methods["rea.setup.install"](object(), "req-2", {}, "sess")
+    await asyncio.sleep(0)
+
+    payloads = [r.get("payload", {}) for r in channel.responses]
+    assert payloads[1].get("job_id") == payloads[0].get("job_id")
+    assert runner_calls == [payloads[0].get("job_id")], runner_calls
+
+    release.set()
+    rea_setup_handlers._JOBS.pop(payloads[0].get("job_id"), None)
+    rea_setup_handlers._JOB_CANCEL_EVENTS.pop(payloads[0].get("job_id"), None)

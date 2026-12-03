@@ -367,7 +367,14 @@ def _create_job(
     kind: str,
     steps: list[dict[str, Any]],
     plan: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], bool]:
+    """Create (or return the existing) job; returns (job, created).
+
+    The second element tells the caller whether a runner must be spawned:
+    a reused job may still report status "queued" (the original runner has
+    not flipped it to "running" yet), so the caller must not branch on the
+    status alone.
+    """
     now = time.time()
     with _JOB_LOCK:
         for old_id, old in list(_JOBS.items()):
@@ -383,7 +390,7 @@ def _create_job(
                 active = item
                 break
         if active is not None:
-            return dict(active)
+            return dict(active), False
         job_id = uuid.uuid4().hex
         minimum, maximum = _job_estimate(steps)
         _JOB_CANCEL_EVENTS[job_id] = threading.Event()
@@ -406,7 +413,7 @@ def _create_job(
             "estimated_seconds_min": minimum,
             "estimated_seconds_max": maximum,
         }
-        return dict(_JOBS[job_id])
+        return dict(_JOBS[job_id]), True
 
 
 async def _request_agent_mcp(
@@ -1005,8 +1012,8 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
         steps: list[dict[str, Any]],
         plan: list[dict[str, Any]] | None = None,
     ) -> None:
-        payload = _create_job(kind=kind, steps=steps, plan=plan)
-        if payload["status"] == "queued":
+        payload, created = _create_job(kind=kind, steps=steps, plan=plan)
+        if created:
             task = asyncio.create_task(runner(payload["job_id"]))
             _JOB_TASKS.add(task)
             task.add_done_callback(_JOB_TASKS.discard)
