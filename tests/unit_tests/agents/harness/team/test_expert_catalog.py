@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
-import builtins
 import asyncio
+import builtins
 import json
-from pathlib import Path
+import threading
 from contextvars import ContextVar
+from pathlib import Path
 
 import pytest
 
@@ -92,12 +93,24 @@ async def test_catalog_does_no_blocking_file_io(roots: dict, monkeypatch: pytest
     _package(local, "mine")
     _marketplace(marketplace, {"id": "mine", "installed": True})
 
-    def _refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("blocking file IO in the expert catalog")
+    # The monkeypatch is process-wide, so only refuse calls from this test's own
+    # thread. Background threads owned by other components (for example the
+    # verified-download sweeper) may legitimately touch the filesystem, and an
+    # exception there would be reported against this test as an unhandled
+    # thread exception.
+    test_thread = threading.get_ident()
 
-    monkeypatch.setattr(builtins, "open", _refuse)
+    def _guard(original):
+        def _refuse(*args: object, **kwargs: object):
+            if threading.get_ident() != test_thread:
+                return original(*args, **kwargs)
+            raise AssertionError("blocking file IO in the expert catalog")
+
+        return _refuse
+
+    monkeypatch.setattr(builtins, "open", _guard(builtins.open))
     for name in ("read_text", "is_dir", "is_file", "exists", "iterdir", "resolve"):
-        monkeypatch.setattr(Path, name, _refuse)
+        monkeypatch.setattr(Path, name, _guard(getattr(Path, name)))
     catalog = JiuwenExpertCatalog()
     reader = catalog.list_group_packages if kind == "agent_group" else catalog.list_expert_packages
     assert [item.name for item in await reader()] == ["mine"]
