@@ -50,6 +50,10 @@ GitCode #7453：集群（Team）会话轮次收尾后，实时渲染的
 - 只取当前用户轮之后的 live 消息，识别 `team-leader-*`、`team-member-*`、
   `team.leader:`、`team.event:` 形态；
 - 与历史回放的平铺消息按归一化正文匹配，命中则原位替换，避免重复气泡；
+- `team.event:` 正文按真实信封锁 `event.content`（兼容 `payload.event.content`
+  与旧扁平 `content`），实时广播与历史还原用同一文本口径；
+- 匹配与同正文去重都限定在历史侧最后一个非补充输入用户轮内，避免跨轮同正文
+  把气泡搬到上一轮或误吞本轮气泡；
 - 没有对应平铺消息才追加；已有同 ID/同正文 team 消息时不重复；
 - 非 team 会话无 team 消息时原样返回，不改动正常历史恢复。
 
@@ -59,10 +63,14 @@ GitCode #7453：集群（Team）会话轮次收尾后，实时渲染的
 
 ## 验证与适用范围
 
-2026-12-02 验证：
+2026-12-03 验证：
 
-- `npm run test:session-live`：8/8 passed，覆盖 leader/成员/team.event 替换平铺行、
-  非 team 不变、无匹配追加、同 ID 不重复、上一轮 team 气泡不复活、空白归一化。
+- `npm run test:session-live`：12/12 passed，覆盖 leader/成员/真实 team.event
+  信封替换平铺行、与历史还原成员行去重、旧扁平 team.event 兼容、非 team 不变、
+  无匹配追加、同 ID 不重复、上一轮 team 气泡不复活、跨轮同正文只替换本轮行、
+  上一轮同正文 team 气泡不吞本轮气泡、空白归一化。
+- 红绿对照：修复前源码上同一组用例 8/12 passed（4 条 team.event 信封与跨轮
+  用例失败），修复后 12/12，两个评审缺陷被用例钉住。
 - `npm run build`（tsc + vite）：通过。
 - 未启动完整服务跑原用例；`test_input_bar_mode_select_001` 与
   `test_work_team_038/094` 的真实 UI 回归待测试实例验证。
