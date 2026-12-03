@@ -100,11 +100,18 @@ _PLACEHOLDER_FINISH_REASONS = frozenset({"", "null", "none"})
 # 给 chat.error 帧补结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。
 _IMAGE_UNSAFE_MARKERS = ("image_url", "unsafe")
 _LOCAL_MEMORY_ERROR_CODE = "local_memory_exhausted"
-_LOCAL_MEMORY_ERROR_MESSAGE = (
-    "本机可用内存或磁盘空间不足（MemoryError），请关闭其他应用或清理 C 盘空间后重试"
+_LOCAL_MEMORY_ERROR_MESSAGE_ZH = (
+    "本机可用内存或磁盘空间不足（MemoryError），请关闭其他应用或清理磁盘空间后重试"
 )
+_LOCAL_MEMORY_ERROR_MESSAGE_EN = (
+    "Local memory or disk space is insufficient (MemoryError). "
+    "Please close other applications or free up disk space, then retry."
+)
+# 只匹配“本进程内存耗尽”的确定特征：Python MemoryError 类名，以及 llm_sse_patch
+# 针对旧版 SDK 裸 MemoryError 注入的文案。禁止泛化匹配 "out of memory"——远端
+# vLLM / 兼容网关 500 的 "CUDA out of memory" 会把远端故障误判为本机内存不足。
 _LOCAL_MEMORY_ERROR_RE = re.compile(
-    r"(?:\bmemoryerror\b|local memory exhausted|\bout of memory\b)",
+    r"(?:\bmemoryerror\b|local memory exhausted)",
     re.IGNORECASE,
 )
 
@@ -120,6 +127,37 @@ def _local_memory_error_code(message: Any) -> str | None:
     if _LOCAL_MEMORY_ERROR_RE.search(str(message or "")):
         return _LOCAL_MEMORY_ERROR_CODE
     return None
+
+
+def _resolve_local_memory_error_lang() -> str:
+    """Resolve the deployment-level runtime language for user-visible text.
+
+    ``preferred_language`` is a global config value (no per-request override),
+    so this reuses the same ``resolve_language`` chain as
+    ``JiuWenSwarmDeepAdapter._resolve_runtime_language`` without threading a
+    language parameter through every ``build_chat_error_event`` caller. Any
+    import/config failure falls back to Chinese on this already-failed path.
+    """
+    try:
+        from openjiuwen.harness.prompts import resolve_language
+
+        from jiuwenswarm.common.config import get_config
+
+        return resolve_language(
+            str(get_config().get("preferred_language", "zh")).strip().lower()
+        )
+    except Exception:
+        return "zh"
+
+
+def _local_memory_error_text(msg_str: str) -> str:
+    is_en = _resolve_local_memory_error_lang().startswith("en")
+    base = (
+        _LOCAL_MEMORY_ERROR_MESSAGE_EN if is_en else _LOCAL_MEMORY_ERROR_MESSAGE_ZH
+    )
+    if not msg_str or msg_str.lower() == "memoryerror":
+        return base
+    return f"{base} ({msg_str})" if is_en else f"{base}（{msg_str}）"
 
 
 def _structured_error_code(source: Any) -> str | None:
@@ -159,7 +197,9 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     (adapter top-level run failure / exception, skill_turbo node error chunks)
     instead of constructing a bare ``{"event_type": "chat.error", "error": ...}``
     dict — otherwise the image_url unsafe lexical fallback is silently lost on
-    those paths.
+    those paths. Memory-error text is localized from the deployment-level
+    language config; downstream consumers should still prefer ``code`` for
+    their own user-visible wording.
     """
     event: dict[str, Any] = {"event_type": "chat.error", "error": message}
     code = _structured_error_code(source)
@@ -169,12 +209,11 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
         code = _image_unsafe_error_code(message) or _local_memory_error_code(message)
     if code == _LOCAL_MEMORY_ERROR_CODE:
         msg_str = str(message or "").strip()
-        if "内存" not in msg_str:
-            event["error"] = (
-                _LOCAL_MEMORY_ERROR_MESSAGE
-                if not msg_str or msg_str.lower() == "memoryerror"
-                else f"{_LOCAL_MEMORY_ERROR_MESSAGE}（{msg_str}）"
-            )
+        # Skip only when the text is already one of our localized messages;
+        # matching the word "memory" here would skip the raw MemoryError text
+        # this notice exists to explain.
+        if "内存" not in msg_str and _LOCAL_MEMORY_ERROR_MESSAGE_EN not in msg_str:
+            event["error"] = _local_memory_error_text(msg_str)
     if code:
         event["code"] = code
     return event

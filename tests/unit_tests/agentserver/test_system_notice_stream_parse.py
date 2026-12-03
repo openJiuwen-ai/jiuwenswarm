@@ -117,8 +117,12 @@ def test_parse_stream_chunk_system_notice_none_content_dropped() -> None:
     assert parsed is None
 
 
-def test_task_failed_memory_error_emits_structured_code() -> None:
+def test_task_failed_memory_error_emits_structured_code(monkeypatch) -> None:
     """controller_output(task_failed) 携带 MemoryError 时必须产出结构化错误码与可读提示。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "cn"},
+    )
     for raw_text in (
         "MemoryError",
         "[181001] model call failed, reason: openAI API async stream error: MemoryError",

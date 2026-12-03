@@ -81,13 +81,19 @@ def _positive_int(value: Any, default: int, *, minimum: int = 1) -> int:
 
 
 def _non_negative_int(value: Any, default: int) -> int:
+    """Parse a byte budget, treating explicit negatives as unlimited (0).
+
+    The shipped config documents ``<= 0`` as "no limit"; normalising negatives
+    here keeps that contract aligned with the file-exporter budget check.
+    Invalid or missing values still fall back to the safe default.
+    """
     if value is None or isinstance(value, bool):
         return default
     try:
         parsed = int(value)
     except (TypeError, ValueError):
         return default
-    return parsed if parsed >= 0 else default
+    return parsed if parsed >= 0 else 0
 
 
 def _resolve_database_path(value: Any, workspace: Path) -> Path:

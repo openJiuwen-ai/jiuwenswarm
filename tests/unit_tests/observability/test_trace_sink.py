@@ -500,3 +500,126 @@ def test_trajectory_store_enforces_max_total_bytes(tmp_path: Path) -> None:
     assert newest_path.exists()
     total_size = sum(p.stat().st_size for p in sessions_root.rglob("*") if p.is_file())
     assert total_size <= 950
+
+
+def test_prune_keeps_sidecars_when_main_database_locked(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """主库删除失败时必须保留 -wal/-shm，避免幸存库丢失未 checkpoint 事务。"""
+    import os
+
+    from jiuwenswarm.observability.sink import _prune_session_databases_by_budget
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    main_path = sessions_root / "session-old.sqlite3"
+    wal_path = sessions_root / "session-old.sqlite3-wal"
+    shm_path = sessions_root / "session-old.sqlite3-shm"
+    main_path.write_bytes(b"m" * 100)
+    wal_path.write_bytes(b"w" * 10)
+    shm_path.write_bytes(b"s" * 10)
+
+    real_unlink = Path.unlink
+
+    def locked_main_unlink(self: Path, *args, **kwargs):
+        if self == main_path:
+            raise PermissionError("locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked_main_unlink)
+    _prune_session_databases_by_budget(sessions_root, 50, set())
+
+    assert main_path.exists()
+    assert wal_path.exists()
+    assert shm_path.exists()
+
+
+def test_prune_accounts_actual_freed_bytes_when_sidecar_locked(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """伴生文件删除失败不得按整组字节扣减预算，否则会提前停止淘汰。"""
+    import os
+
+    from jiuwenswarm.observability.sink import _prune_session_databases_by_budget
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    old_main = sessions_root / "session-old.sqlite3"
+    old_wal = sessions_root / "session-old.sqlite3-wal"
+    mid_main = sessions_root / "session-mid.sqlite3"
+    new_main = sessions_root / "session-new.sqlite3"
+    old_main.write_bytes(b"m" * 10)
+    old_wal.write_bytes(b"w" * 100)
+    mid_main.write_bytes(b"n" * 40)
+    new_main.write_bytes(b"n" * 40)
+
+    now = time.time()
+    os.utime(old_main, (now - 300, now - 300))
+    os.utime(old_wal, (now - 300, now - 300))
+    os.utime(mid_main, (now - 200, now - 200))
+    os.utime(new_main, (now - 100, now - 100))
+
+    real_unlink = Path.unlink
+
+    def locked_wal_unlink(self: Path, *args, **kwargs):
+        if self == old_wal:
+            raise PermissionError("locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked_wal_unlink)
+    # Total = 10 + 100 + 40 + 40 = 190 > 120; the newest group is auto-protected.
+    # Actual freed after the locked WAL is 10, so the middle group must still go.
+    _prune_session_databases_by_budget(sessions_root, 120, set())
+
+    assert not old_main.exists()
+    assert old_wal.exists()
+    assert not mid_main.exists()
+
+
+def test_router_consumption_survives_slow_budget_prune(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """目录扫描不得占用路由线程，否则队列会填满并丢轨迹。"""
+    from jiuwenswarm.observability import sink as sink_module
+    from jiuwenswarm.observability.sink import TrajectorySessionSinkRouter
+
+    prune_entered = threading.Event()
+    release_prune = threading.Event()
+
+    def slow_prune(*args, **kwargs) -> None:
+        prune_entered.set()
+        release_prune.wait(timeout=10)
+
+    monkeypatch.setattr(
+        sink_module, "_prune_session_databases_by_budget", slow_prune
+    )
+    router = TrajectorySessionSinkRouter(_settings(tmp_path / "sessions"))
+    router.start()
+    try:
+        assert prune_entered.wait(timeout=2)
+        router.consume(_record())
+        deadline = time.monotonic() + 3.0
+        while router.stats().committed < 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert router.stats().committed >= 1
+    finally:
+        release_prune.set()
+        assert router.close(timeout=5) is True
+
+
+def test_prune_delete_group_refuses_active_route_database(tmp_path: Path) -> None:
+    """扫描后新建的活跃路由库不得被后台清理线程删除。"""
+    from jiuwenswarm.observability.config import session_database_path
+    from jiuwenswarm.observability.sink import TrajectorySessionSinkRouter
+
+    settings = _settings(tmp_path / "sessions")
+    router = TrajectorySessionSinkRouter(settings)
+    db_path = session_database_path(settings.database_path, "session-1")
+    db_path.parent.mkdir(parents=True)
+    db_path.write_bytes(b"x" * 10)
+    router._routes["session-1"] = SimpleNamespace(database_path=db_path)
+
+    freed = router._delete_pruned_session_group(db_path, (db_path,))
+
+    assert freed == 0
+    assert db_path.exists()

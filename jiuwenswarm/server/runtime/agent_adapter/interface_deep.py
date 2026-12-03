@@ -19371,6 +19371,7 @@ class JiuWenSwarmDeepAdapter:
                     had_reasoning_output=had_reasoning_output,
                     fallback_content=fallback_content,
                     reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
+                    emitted_chat_error=emitted_chat_error,
                 )
                 if str(fallback_content or "").strip():
                     for _delta in _iter_delta_for_unstreamed_final(
