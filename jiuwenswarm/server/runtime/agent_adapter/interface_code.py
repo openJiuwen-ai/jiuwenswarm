@@ -1019,7 +1019,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     def _build_structured_ask_user_rail(self) -> StructuredAskUserRail | None:
         """构建 StructuredAskUserRail."""
         try:
-            return StructuredAskUserRail(language=self._resolve_runtime_language())
+            return StructuredAskUserRail(
+                language=self._resolve_runtime_language(),
+                continue_after_skip=True,
+            )
         except Exception as exc:
             logger.warning("[JiuwenSwarmCodeAdapter] StructuredAskUserRail create failed: %s", exc)
             return None
