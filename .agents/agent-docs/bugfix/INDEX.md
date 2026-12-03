@@ -1037,6 +1037,7 @@ generated: true
 | [B_20261124_2055_tui-config-get-contract](jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261130_1426_agent-group-uninstall-session-recovery](jiuwenswarm/server/runtime/B_20261130_1426_agent-group-uninstall-session-recovery.md) | B | 专家团卸载后旧会话永久执行中，重装后仍不可对话 | weixin_44262710 | 无独立 D：依据 issue |
 | [B_20261203_1615_team-round-status-owner](jiuwenswarm/channels/web/frontend/B_20261203_1615_team-round-status-owner.md) | B | Team 终态恢复与下一轮状态归属修复 | 刘瑜 | 无独立 D：修复既有轮次状态契约的竞态，无独立 D；延续 session.get_metadata、processing_status 和按事件身份恢复的现有约定。 |
+| [B_20261203_2036_worker-send-isolation](jiuwenswarm/server/worker/B_20261203_2036_worker-send-isolation.md) | B | 隔离 Worker 会话重放与送达确认期间的跨会话发送等待 | 刘瑜 | 无独立 D：恢复 bridge 已有的调用方作用域排序契约，属于现有传输链路的小范围缺陷修复，无独立设计文档。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 
