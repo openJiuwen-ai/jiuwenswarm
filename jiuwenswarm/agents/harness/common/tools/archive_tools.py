@@ -49,6 +49,7 @@ def _is_suspicious_entry(name: str) -> bool:
         or posix_path.is_absolute()
         or win_path.is_absolute()
         or bool(win_path.drive)
+        or bool(win_path.root)
         or os.path.isabs(name)
     )
 
