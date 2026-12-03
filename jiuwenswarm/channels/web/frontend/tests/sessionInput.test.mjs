@@ -637,6 +637,39 @@ for (const mode of ['team', 'team.plan']) {
   });
 }
 
+test('a Team leader streams after switching from a single agent in the same session', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    const single = await sendNormalMessage(c);
+    const singlePhase = { request_id: single.requestId, output_phase_id: 'single-agent-phase' };
+    c.receive('chat.output_phase', singlePhase);
+    c.receive('chat.delta', { ...singlePhase, content: 'Single-agent reply' });
+    await c.tick(16);
+    c.receive('chat.final', { ...singlePhase, content: 'Single-agent reply' });
+    c.receive('chat.processing_status', { request_id: single.requestId, is_processing: false });
+    assert.equal(c.runtime().outputPhaseId, singlePhase.output_phase_id);
+
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    const team = await sendNormalMessage(c);
+    const id = 'team-leader-segment-after-switch';
+    const leader = { request_id: team.requestId, role: 'leader', output_phase_id: id };
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    c.receive('chat.delta', { ...leader, output_suppressed: true, content: 'Hidden text' });
+    assert.equal(reply(), undefined);
+
+    c.receive('chat.delta', { ...leader, content: 'Team reply' });
+    assert.equal(reply()?.content, 'Team reply');
+    assert.equal(reply()?.isStreaming, true);
+    c.receive('chat.delta', { ...leader, content: ' keeps streaming' });
+    assert.equal(reply()?.content, 'Team reply keeps streaming');
+    c.receive('chat.final', { request_id: team.requestId, role: 'leader', segment_id: id, content: 'Team reply keeps streaming' });
+    assert.equal(reply()?.isStreaming, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('a second Team model call keeps the previous leader bubble after the final', async (context) => {
   const c = await mount(context);
   try {

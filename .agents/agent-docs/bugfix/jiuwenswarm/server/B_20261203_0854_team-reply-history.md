@@ -14,6 +14,7 @@ files:
   - jiuwenswarm/server/runtime/session/session_history.py
   - jiuwenswarm/channels/web/frontend/src/App.tsx
   - jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
+  - jiuwenswarm/channels/web/frontend/src/features/sessionInput.ts
   - jiuwenswarm/channels/web/frontend/src/features/teamLeaderMessages.ts
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
@@ -37,6 +38,7 @@ Team 同一轮内可以连续发起模型调用。上一段正文只有 `chat.de
 - 实时分段身份通过现有协议字段传输，E2A 文本增量使用 `output_phase_id`，Web 的终稿和调用开始事件使用 `segment_id`。历史保留对应的 `team_output_segment_id`。Web 合并时保留尚未确认的实时段，历史到齐后每段只显示一次。
 - 后台预取命中已显示的同 ID 回复时，沿用气泡的可见批次和渲染标识，并合并附件。附件先到时，同一请求里仍活跃的附件占位会在首个分段增量或终稿到达后取得正式分段标识。
 - 首屏和分页合并时保留活跃分段的正文和流式状态，以及实际收到的终稿。分页批次只控制可见性，分段是否收尾以实际收到的边界或终稿为准。可排序的旧帧按 Worker 和序号去重。顺序不明的重放增量不拼进已显示正文，仍可用完整终稿补齐。
+- 同一会话从单 Agent 切到集群时，先前的 SDK 输出相位会留在 Web 运行态。集群 leader 增量通过 `output_phase_id` 传输分段标识，因此只对集群模式下带该标识的 leader 帧跳过 SDK 相位比较，继续执行输出抑制和重放过滤。
 - 修复复用已有游标快照。单纯推迟恢复只能缩小快照滞后的窗口，也无法补回未写入的正文。
 
 ## 验证范围
@@ -45,4 +47,5 @@ Team 同一轮内可以连续发起模型调用。上一段正文只有 `chat.de
 - Web 定向测试覆盖 Socket 事件处理和历史恢复分页，断言 Mermaid 段保留、同一轮的两条回复具有独立标识、历史到齐后不会重复。
 - 预取和附件回归在修复前均可复现。修复后，未发布页可以补齐同 ID 的正文而不会隐藏气泡，附件先于增量或终稿到达时都保留在同一条回复内。
 - Web 回归覆盖了历史前缀后继续流出正文、首屏和分页恢复与实时流重叠、终稿补齐历史、迟到的重复帧和旧终稿不会回退正文。
+- 在 0.2.10 的 `b38b2fe95c` 复现同一会话切换后首个集群 leader 增量被丢弃。修复后的 Web Socket 回归断言终稿前正文已分两次更新，带抑制标记的增量仍不可见。
 - develop 核对移植差异。原集群用例 0783 仍需在对应部署环境回归。
