@@ -1989,10 +1989,11 @@ def test_xiaoyi_send_file_is_disabled_even_when_config_enabled() -> None:
     assert not runtime_tools._is_send_file_enabled(enabled, "xiaoyi:app")
 
 
-def test_team_send_file_does_not_enable_auto_authorization(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("smart", [False, True])
+def test_team_send_file_enables_execution_authorization_only_in_smart(
+    monkeypatch: pytest.MonkeyPatch, smart: bool,
 ) -> None:
-    """Team assembly keeps the legacy manual send-file execution path."""
+    """Require an exact execution grant when a Smart session is installed."""
     toolkit = MagicMock()
     toolkit.get_tools.return_value = [object()]
     toolkit_type = MagicMock(return_value=toolkit)
@@ -2004,16 +2005,31 @@ def test_team_send_file_does_not_enable_auto_authorization(
         request_metadata={"mode": "team"},
     )
 
+    if smart:
+        ctx.extras["swarm.team_smart_permission_session"] = object()
+
     assert runtime_tools.build_send_file_tools({}, ctx) == toolkit.get_tools.return_value
-    toolkit_type.assert_called_once_with(
-        request_id="request-team",
-        session_id="session-team",
-        channel_id="web",
-        metadata={"mode": "team"},
-        user_id=None,
-        project_dir=None,
-        team_workspace_root=None,
-    )
+    toolkit_type.assert_called_once()
+    assert toolkit_type.call_args.kwargs["require_execution_authorization"] is smart
+    assert toolkit_type.call_args.kwargs["session_id"] == "session-team"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_stored_web_search_spec_preserves_core_factory_except_in_smart_team(role):
+    from openjiuwen.harness.tools import WebFreeSearchTool
+    from jiuwenswarm.agents.harness.common.tools.trusted_web_search import TrustedWebFreeSearchTool
+
+    registry.register_swarm_providers()
+    ctx = SwarmBuildContext(session_id="session-team",
+                            role=role, member_card_id=f"member-{role}")
+    spec = BuiltinToolSpec(type=registry.WEB_SEARCH)
+    ordinary = spec.build(language=ctx.language, context=ctx)
+    ctx.extras["swarm.team_smart_permission_session"] = object()
+    smart = spec.build(language=ctx.language, context=ctx)
+    assert type(ordinary) is WebFreeSearchTool
+    assert type(smart) is TrustedWebFreeSearchTool
+    assert smart.card.id == ordinary.card.id
+    assert smart.card.name == ordinary.card.name == "free_search"
 
 
 def test_cron_tools_built(monkeypatch: pytest.MonkeyPatch) -> None:

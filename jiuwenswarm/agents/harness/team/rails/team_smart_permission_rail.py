@@ -46,10 +46,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_ra
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
 from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import OpenJiuwenPolicyEvaluator
+from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import SessionTrustedSearchUrls
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED, HOST_USER_ORIGIN_EXTERNAL, ROOT_CONTEXT_KEY, ROOT_INTENT_MAX_TURNS,
-    ROOT_INTENT_MAX_TOTAL_CHARS, AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED,
-    RootDecisionContext, RootIntentProjection, RootIntentTurnKind, build_root_intent_projection, root_intent_turn_text,
+    RootDecisionContext, RootIntentProjection, RootIntentTurnKind, append_root_user_intent,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import RootPermissionQueue
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
@@ -201,6 +201,11 @@ class TeamSmartPermissionSession:
     retirement_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     workspace_artifacts: dict[Path, tuple[stat_result, SessionArtifactPaths]] = field(default_factory=dict, repr=False)
 
+    trusted_search_urls: SessionTrustedSearchUrls = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.trusted_search_urls = SessionTrustedSearchUrls(self.session_id)
+
     def member_artifacts(self, workspace_root: Any, operation: Any, config: dict) -> SessionArtifactPaths | None:
         """Borrow evidence for the member's working project, worktree or projectless work directory."""
         try:
@@ -230,7 +235,10 @@ class TeamSmartPermissionSession:
         for root, (_, paths) in self.workspace_artifacts.items():
             paths.configure(root, protected_paths=options["bounded_write_excluded_paths"])
 
-    def dispose_artifacts(self) -> None:
+    def close(self) -> None:
+        self.active = False
+        self.clear_recovery()
+        self.trusted_search_urls.dispose()
         for _, paths in self.workspace_artifacts.values():
             paths.dispose()
         self.workspace_artifacts.clear()
@@ -280,33 +288,33 @@ class TeamSmartPermissionSession:
             return
         if not isinstance(turn.text, str) or not turn.text.strip() or request_id in self.request_ids:
             return
-        projection = build_root_intent_projection(
-            [],
-            context_available=True, current_text=turn.text, current_request_id=request_id,
-            current_kind=RootIntentTurnKind.STEER if self.context or self.paused_intent else RootIntentTurnKind.FRESH,
-        )
         previous = self.paused_intent
         if previous is None and self.context is not None:
             previous = RootIntentProjection(self.context.trusted_turns, self.context.auto_review_block_reason)
-        turns = [*(previous.turns if previous else ()), *projection.turns]
-        block = projection.auto_review_block_reason or (previous.auto_review_block_reason if previous else "")
-        while len(turns) > ROOT_INTENT_MAX_TURNS or sum(
-            len(root_intent_turn_text(item, include_question=True)) for item in turns
-        ) > ROOT_INTENT_MAX_TOTAL_CHARS:
-            turns.pop(0)
-            block = block or AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED
+        projection = append_root_user_intent(
+            previous.turns if previous else (),
+            current_text=turn.text,
+            request_id=request_id,
+            kind=RootIntentTurnKind.STEER if previous is not None else RootIntentTurnKind.FRESH,
+            previous_block_reason=previous.auto_review_block_reason if previous else "",
+        )
         if self.paused_intent is not None:
-            self.paused_intent = RootIntentProjection(tuple(turns), block)
+            self.paused_intent = projection
             if self.context is not None:
                 # Startup can await runtime activation after publishing its binding.
-                # Keep its owner, while immediately honoring newly accepted user constraints.
-                self.context = replace(self.context, trusted_turns=tuple(turns), auto_review_block_reason=block)
+                self.context = replace(
+                    self.context, trusted_turns=projection.turns,
+                    auto_review_block_reason=projection.auto_review_block_reason,
+                )
         else:
-            self.context = RootDecisionContext(self.session_id, request_id, "web", tuple(turns), block)
+            self.context = RootDecisionContext(
+                self.session_id, request_id, "web", projection.turns, projection.auto_review_block_reason,
+            )
         self.revision += 1
         self.request_ids = [*self.request_ids, request_id][-ROOT_INTENT_MAX_TURNS:]
 
     def pause(self, handles: Mapping[str, Any]) -> None:
+        self.trusted_search_urls.revoke_producers()
         native_handles = {name: handle for name, handle in handles.items()
                           if isinstance(handle, InProcessSpawnHandle)}
         expected = {scope.member_name for scope in self.members.values() if scope.role == "teammate"}
@@ -609,6 +617,15 @@ class _TeamPermissionBindingRail(DeepAgentRail):
             self._retire_scope()
             await self.scope.session.flush_retired()
 
+    def _visible_skill_read_roots(self) -> list[Path]:
+        from openjiuwen.agent_teams.rails.team_skill_use_rail import TeamSkillUseRail
+
+        return [
+            skill.directory
+            for rail in self.scope.agent.find_rails_by_type((TeamSkillUseRail,))
+            for skill in rail.skills_meta
+        ]
+
     def _bind(self, ctx: Any) -> None:
         scope = self.scope
         scope.check()
@@ -616,6 +633,7 @@ class _TeamPermissionBindingRail(DeepAgentRail):
             scope.group.verify(scope.agent, smart=True, queue=scope.queue, sys_operation=scope.operation)
             if self.sys_operation is not scope.operation:
                 _stop("execution_provider_changed")
+            scope.group.permission_rail.set_skill_read_roots(self._visible_skill_read_roots)
             scope.verified = True
         run = getattr(ctx.inputs, "run_context", None)
         if run is None:
@@ -797,7 +815,8 @@ def build_team_smart_permission_rails(context: Any, config: dict, backend: Any,
 
     group = build_permission_group(
         config={"permissions": config}, permission_builder=build_permission_rail,
-        permission_inputs=inputs, queue=queue, answer_claimed=answer_claimed,
+        permission_inputs=inputs, trusted_search_urls=session.trusted_search_urls,
+        queue=queue, answer_claimed=answer_claimed,
         sandboxed=operation.mode == OperationMode.SANDBOX, language=context.language,
     )
     group.permission_rail.artifact_writer = object()
