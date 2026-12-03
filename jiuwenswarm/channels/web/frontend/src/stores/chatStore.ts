@@ -381,6 +381,20 @@ function assignMessageRenderKeys(
   };
 }
 
+function requestOutputContext(messages: readonly Message[], requestId: string) {
+  const inputIndex = messages.findIndex((message) => message.role === 'user' &&
+    (message.inputRequestId === requestId || message.outputOrder?.requestId === requestId));
+  const nextInput = messages.findIndex((message, index) =>
+    index > inputIndex && message.role === 'user' && !message.supplementalInput);
+  const end = nextInput < 0 ? messages.length : nextInput;
+  const ownsOutput = (message: Message, index: number) => {
+    if (message.role !== 'assistant' && !message.id.startsWith('team-leader-')) return false;
+    const owner = message.outputOrder?.requestId || message.teamStream?.requestId;
+    return owner ? owner === requestId : inputIndex >= 0 && index > inputIndex && index < end;
+  };
+  return { inputIndex, end, ownsOutput };
+}
+
 interface ChatState {
   runtimes: Record<string, ChatRuntime>;
   activeSessionId: string | null;
@@ -428,6 +442,13 @@ interface ChatState {
   stopStreaming: (sessionId: string, streamKey?: string) => void;
   finalizeStreamSegment: (sessionId: string, streamKey?: string) => void;
   finalizeTeamLeaderSegment: (sessionId: string, requestId?: string) => void;
+  getRequestOutputMessages: (sessionId: string, requestId: string) => Message[];
+  appendRequestOutputDelta: (
+    sessionId: string,
+    requestId: string,
+    delta: Pick<Message, 'id' | 'content' | 'timestamp' | 'outputOrder' | 'agentTemplateName'>,
+    streamId?: string,
+  ) => string | undefined;
   finalizeRequestOutput: (
     sessionId: string,
     requestId: string,
@@ -1029,20 +1050,56 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
+  getRequestOutputMessages: (sessionId, requestId) => {
+    const messages = get().runtimes[sessionId]?.messages ?? [];
+    return messages.filter(requestOutputContext(messages, requestId).ownsOutput);
+  },
+
+  appendRequestOutputDelta: (sessionId, requestId, delta, streamId) => {
+    if (!delta.content) return;
+    let targetId: string | undefined;
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const { inputIndex, end, ownsOutput } = requestOutputContext(runtime.messages, requestId);
+      const target = runtime.messages.find((message, index) =>
+        message.id === streamId && message.role === 'assistant' && ownsOutput(message, index));
+      if (!target && inputIndex < 0) return state;
+      if (target) {
+        targetId = target.id;
+        return {
+          runtimes: {
+            ...state.runtimes,
+            [sessionId]: {
+              ...runtime,
+              messages: runtime.messages.map((message) => message.id === target.id
+                ? { ...message, content: message.content + delta.content }
+                : message),
+            },
+          },
+        };
+      }
+      targetId = delta.id;
+      const assigned = assignMessageRenderKeys(runtime, [{ ...delta, role: 'assistant', isStreaming: false }]);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            messages: [...runtime.messages.slice(0, end), ...assigned.messages, ...runtime.messages.slice(end)],
+            messageRenderKeySeq: assigned.messageRenderKeySeq,
+          },
+        },
+      };
+    });
+    return targetId;
+  },
+
   finalizeRequestOutput: (sessionId, requestId, options = {}) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
-      const inputIndex = runtime.messages.findIndex((message) => message.role === 'user' &&
-        (message.inputRequestId === requestId || message.outputOrder?.requestId === requestId));
-      const nextInput = runtime.messages.findIndex((message, index) =>
-        index > inputIndex && message.role === 'user' && !message.supplementalInput);
-      const end = nextInput < 0 ? runtime.messages.length : nextInput;
-      const ownsOutput = (message: Message, index: number) => {
-        if (message.role !== 'assistant' && !message.id.startsWith('team-leader-')) return false;
-        const owner = message.outputOrder?.requestId || message.teamStream?.requestId;
-        return owner ? owner === requestId : inputIndex >= 0 && index > inputIndex && index < end;
-      };
+      const { inputIndex, end, ownsOutput } = requestOutputContext(runtime.messages, requestId);
       const owned = runtime.messages.filter(ownsOutput);
       const target = options.append
         ? undefined
