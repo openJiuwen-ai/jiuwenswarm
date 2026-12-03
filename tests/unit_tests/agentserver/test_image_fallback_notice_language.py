@@ -141,7 +141,7 @@ async def test_the_streamed_notice_follows_the_configured_language(monkeypatch):
     monkeypatch.setattr(adapter, "_native_image_input_status", lambda *_args: "unknown")
     monkeypatch.setattr(adapter, "_write_runtime_state", lambda **_kwargs: None)
 
-    async def _drain_team_inputs(_request, _inputs, _instance, *, original_user_turn):
+    async def _drain_team_inputs(_request, _inputs, _instance):
         if False:
             yield None
 
