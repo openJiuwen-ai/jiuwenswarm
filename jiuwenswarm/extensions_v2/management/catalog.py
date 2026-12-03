@@ -87,12 +87,14 @@ def build_state_index(state: Any, store: ExtensionInstallState | None = None) ->
     """
 
     member_roots = _bundle_member_roots(store)
-    active = {
-        record.package_id: record
-        for record in state.active
-        if _root_on_disk(getattr(record, "root", None))
-        and _is_standalone_root(getattr(record, "root", None), member_roots)
-    }
+    active: dict[str, Any] = {}
+    for record in state.active:
+        root = getattr(record, "root", None)
+        if not _root_on_disk(root):
+            continue
+        if not _is_standalone_root(root, member_roots):
+            continue
+        active[record.package_id] = record
     installed: dict[str, Path] = {}
     installed_keys: dict[str, tuple[int, int, int, str]] = {}
     roots: dict[str, list[Path]] = {}
@@ -144,6 +146,12 @@ def _root_on_disk(root: Any) -> bool:
         return Path(root).expanduser().is_dir()
     except (OSError, RuntimeError, ValueError):
         return False
+
+
+def _has_live_claim(record: ExtensionInstallRecord, claim: Any) -> bool:
+    """A pending or loaded copy, or one holding the package claim, counts."""
+
+    return record.status == "pending" or record.active or claim is not None
 
 
 def _root_version_key(root: Path, entry: MarketEntry | None) -> tuple[int, int, int, str]:
@@ -653,9 +661,7 @@ def _summary(
     if recorded is not None:
         if recorded.status == "failed":
             enabled = False
-        elif recorded.install_path and (
-            recorded.status == "pending" or recorded.active or claim is not None
-        ):
+        elif recorded.install_path and _has_live_claim(recorded, claim):
             enabled = True
         elif recorded.status in {"standby", "disabled", "uninstalling"}:
             # Only a loaded copy counts as enabled. A standby copy must not keep

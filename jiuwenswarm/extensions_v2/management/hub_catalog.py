@@ -67,6 +67,12 @@ def _claim_on_disk(store: ExtensionInstallState | None, package_name: str) -> bo
     return Path(claim.root).expanduser().is_dir()
 
 
+def _loaded_copy(record: ExtensionInstallRecord, claim_active: bool) -> bool:
+    """A pending or loaded copy, or one holding the package claim, counts."""
+
+    return record.status == "pending" or record.active or claim_active
+
+
 def _record_enabled(record: ExtensionInstallRecord, claim_active: bool) -> bool:
     """Only a loaded (or in-flight) copy counts as enabled.
 
@@ -76,7 +82,7 @@ def _record_enabled(record: ExtensionInstallRecord, claim_active: bool) -> bool:
 
     if record.status == "failed":
         return False
-    if record.install_path and (record.status == "pending" or record.active or claim_active):
+    if record.install_path and _loaded_copy(record, claim_active):
         return True
     if record.status in {"standby", "disabled", "uninstalling"}:
         return False

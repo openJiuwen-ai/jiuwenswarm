@@ -18,9 +18,10 @@ from openjiuwen.core.extension import (
     ActivationReport,
     ActivePackageRecord,
     ExtensionFailure,
+    Manifest,
     PackageInstallState,
 )
-from openjiuwen.core.extension.management import QueryResult
+from openjiuwen.core.extension.management import QueryResult, context_for
 
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
 from e2a.models import E2AEnvelope
@@ -1747,3 +1748,64 @@ async def test_uninstall_keeps_a_failed_version_for_retry(
     failed = store.get("demo.pkg", "1.0.0")
     assert (failed.status, failed.error, failed.enabled) == ("failed", "module import failed", False)
     assert store.active_instance("demo.pkg") is None
+
+
+async def test_reconcile_drops_an_agentserver_report_row_without_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    service = context_for(manager._bus).install_report
+    package_id = "webui.token-weather-glass"
+    manifest = Manifest(
+        1, package_id, "1.2.1", "TokenWeather", None, None, (), (), domain="agentserver",
+    )
+    token = await service.begin_operation(manifest, "install")
+    active = ActivePackageRecord(
+        package_id, "1.2.1", manager.install_dir / package_id / "1.2.1", 1, (), "agentserver",
+    )
+    await service.finish_operation(
+        token,
+        report=ActivationReport("", package_id, "install", "SUCCESS", None, 1),
+        active=active,
+        cleanup_pending=False,
+    )
+    assert (await service.read_packages(package_id))[package_id].active_version == "1.2.1"
+
+    await adapter_module._reconcile_missing_copies(manager)
+
+    assert await service.read_packages(package_id) == {}
+    source = archive_package(
+        write_package(tmp_path / "source", package_id=package_id, version="1.2.1")
+    )
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(source)})
+    )
+    assert response.ok
+    state = (await service.read_packages(package_id)).get(package_id)
+    assert state is not None and state.active_version == "1.2.1"
+
+
+async def test_reconcile_failure_does_not_block_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    stale = write_package(tmp_path / "stale", package_id="demo.stale")
+    reports = await manager.install([stale])
+    assert reports and reports[0].status == "SUCCESS"
+    rmtree(manager.install_dir / "demo.stale")
+
+    async def boom(*_args: object, **_kwargs: object) -> bool:
+        raise RuntimeError("report lock broke")
+
+    monkeypatch.setattr(manager, "release_missing_version", boom)
+    monkeypatch.setattr(manager, "prune_missing_report_rows", boom)
+    source = archive_package(write_package(tmp_path / "fresh", package_id="demo.fresh"))
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(source)})
+    )
+
+    assert response.ok
+    assert (manager.install_dir / "demo.fresh" / "1.0.0").is_dir()

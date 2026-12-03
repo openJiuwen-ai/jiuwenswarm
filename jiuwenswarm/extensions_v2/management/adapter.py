@@ -961,13 +961,24 @@ async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
         return
     active_packages = getattr(manager, "active_packages", None)
     release_missing = getattr(manager, "release_missing_version", None)
-    if not callable(active_packages) or not callable(release_missing):
-        return
-    for record in active_packages():
-        root = getattr(record, "root", None)
-        if root is None or Path(root).is_dir():
-            continue
-        await release_missing(record.package_id, record.version)
+    if callable(active_packages) and callable(release_missing):
+        for record in active_packages():
+            root = getattr(record, "root", None)
+            if root is None or Path(root).is_dir():
+                continue
+            try:
+                await release_missing(record.package_id, record.version)
+            except Exception:  # noqa: BLE001 - reconciliation must not block the install
+                logger.warning(
+                    "[ExtensionsV2] stale copy %s@%s was not released",
+                    record.package_id, record.version, exc_info=True,
+                )
+    prune_rows = getattr(manager, "prune_missing_report_rows", None)
+    if callable(prune_rows):
+        try:
+            await prune_rows()
+        except Exception:  # noqa: BLE001 - reconciliation must not block the install
+            logger.warning("[ExtensionsV2] stale report rows were not pruned", exc_info=True)
 
 
 def _installed_entry_by_name(
