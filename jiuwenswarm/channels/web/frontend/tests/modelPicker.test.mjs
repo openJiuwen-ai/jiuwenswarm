@@ -241,13 +241,129 @@ test('enterprise chat model can switch among defaults but cannot add models', as
   });
 });
 
-test('Team conversations keep the release model-group picker hidden', async () => {
+for (const fresh of [true, false]) {
+  for (const language of ['zh', 'en']) {
+    test(`Team ${fresh ? 'draft' : 'existing'} selects a model group and shows its name in ${language}`, async (t) => {
+      const persisted = [];
+      t.mock.method(webClient, 'request', async (method, params) => {
+        assert.equal(method, 'session.selection.set');
+        persisted.push(params);
+        return { success: true };
+      });
+      await withFixture(async ({ mount, click, byId }) => {
+        setupStableCatalog();
+        const targetId = fresh ? 'new' : sessionId;
+        const selection = { type: 'model_group', id: 'mgp-stable' };
+        if (fresh) {
+          resetNewConversationRuntime({
+            mode: 'team', selectedModelName: null, selectedModelSelection: { type: 'model', id: 'mdl-a' },
+          });
+          // Keep another chat active to verify that the selector uses its bound draft.
+          useChatStore.getState().setActiveSessionId(sessionId);
+        } else {
+          useSessionStore.getState().setMode(targetId, 'team');
+        }
+        await mount(createElement(ChatModelSelector, { sessionId: targetId }));
+        assert.equal(useSessionStore.getState().getRuntime(targetId).mode, 'team');
+        await click(byId('chat-panel-model-selector-trigger'));
+        const sections = [...byId('chat-panel-model-selector-menu')
+          .querySelectorAll('[data-testid="chat-panel-model-selector-section-header"]')]
+          .map((section) => section.dataset.variant);
+        assert.deepEqual(sections, ['configured', 'configuredGroups']);
+        await click(byId('chat-panel-model-selector-group-option'));
+        assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
+        assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(targetId), { model_selection: selection });
+        assert.deepEqual(persisted, fresh ? [] : [{ session_id: targetId, model_selection: selection }]);
+
+        if (fresh) {
+          assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection,
+            { type: 'model', id: 'mdl-a' });
+          const created = registerCreatedConversation('team-group-created', {
+            mode: 'team', selectedModelName: null,
+            selectedModelSelection: useSessionStore.getState().getRuntime(targetId).selectedModelSelection,
+          });
+          try {
+            assert.deepEqual(created.model_selection, selection);
+            assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(created.session_id),
+              { model_selection: selection });
+          } finally {
+            forgetCreatedConversation(created.session_id);
+          }
+        }
+      }, language);
+    });
+  }
+}
+
+test('Team restores a pinned model-group member and persists switching back to the whole group', async (t) => {
+  const persisted = [];
+  t.mock.method(webClient, 'request', async (method, params) => {
+    assert.equal(method, 'session.selection.set');
+    persisted.push(params);
+    return { success: true };
+  });
   await withFixture(async ({ mount, click, byId }) => {
     setupStableCatalog();
-    useSessionStore.getState().setMode(sessionId, 'team');
+    const selection = { type: 'model_group', id: 'mgp-stable', route_id: 'rte-b' };
+    const metadata = {
+      session_id: sessionId, title: 'Restored Team', mode: 'team', model_selection: selection,
+      status: 'active', message_count: 1, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z',
+    };
+    useSessionStore.getState().removeRuntime(sessionId);
+    useSessionStore.getState().setCurrentSession(metadata);
+    await mount(createElement(ChatModelSelector, { includeModelGroups: true }));
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group / Secondary connection');
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), { model_selection: selection });
+    await mount();
+    await mount(createElement(ChatModelSelector, { includeModelGroups: true }));
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group / Secondary connection');
+    assert.deepEqual(persisted, []);
+    await click(byId('chat-panel-model-selector-trigger'));
+    await click(byId('chat-panel-model-selector-group-option'));
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
+    assert.deepEqual(persisted, [{
+      session_id: sessionId, model_selection: { type: 'model_group', id: 'mgp-stable' },
+    }]);
+  });
+});
+
+for (const props of [{ includeModelGroups: false }, { allowModelGroups: false, includeModelGroups: true }]) {
+  test(`Team honors the caller's model-group restriction ${JSON.stringify(props)}`, async () => {
+    await withFixture(async ({ mount, click, byId }) => {
+      setupStableCatalog();
+      useSessionStore.getState().setMode(sessionId, 'team');
+      await mount(createElement(ChatModelSelector, props));
+      await click(byId('chat-panel-model-selector-trigger'));
+      assert.equal(byId('chat-panel-model-selector-group-option'), null);
+      assert.ok(byId('chat-panel-model-selector-option'));
+    });
+  });
+}
+
+test('a caller can hide model-group options without clearing a saved group', async (t) => {
+  const request = t.mock.method(webClient, 'request', async () => ({ success: true }));
+  await withFixture(async ({ mount, click, byId }) => {
+    setupStableCatalog();
+    const selection = { type: 'model_group', id: 'mgp-stable', route_id: 'rte-b' };
+    const session = useSessionStore.getState();
+    session.setMode(sessionId, 'team');
+    session.setSelectedModelSelection(sessionId, selection);
+    await mount(createElement(ChatModelSelector, { showModelGroupOptions: false }));
+    await click(byId('chat-panel-model-selector-trigger'));
+    assert.equal(Boolean(byId('chat-panel-model-selector-group-option')), false);
+    assert.ok(byId('chat-panel-model-selector-option'));
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), { model_selection: selection });
+    assert.equal(request.mock.callCount(), 0);
+  });
+});
+
+test('PTC chat keeps the ordinary model picker', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    setupStableCatalog();
+    useSessionStore.getState().setMode(sessionId, 'ptc');
     await mount(createElement(ChatModelSelector, { includeModelGroups: true }));
     await click(byId('chat-panel-model-selector-trigger'));
-    assert.equal(byId('chat-panel-model-selector-group-option'), null);
+    assert.equal(Boolean(byId('chat-panel-model-selector-group-option')), false);
     assert.ok(byId('chat-panel-model-selector-option'));
   });
 });
@@ -925,7 +1041,10 @@ function setupStableCatalog() {
   state.setSelectedModelSelection(sessionId, { type: 'model', id: 'mdl-a' });
 }
 
-for (const mode of ['agent', 'code', 'code.plan', 'agent.work.normal', 'agent.code.normal', 'agent.work.plan', 'agent.code.plan']) {
+for (const mode of [
+  'agent', 'code', 'code.plan', 'agent.work.normal', 'agent.code.normal', 'agent.work.plan', 'agent.code.plan',
+  'team.work.normal', 'team.code.normal', 'team.work.plan', 'team.code.plan',
+]) {
   test(`${mode} exposes shared model groups by default`, async (t) => {
     const persisted = [];
     t.mock.method(webClient, 'request', async (method, params) => {

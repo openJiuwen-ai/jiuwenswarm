@@ -735,6 +735,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
                 data-testid="group-chat-mention"><AtSign size={17} /></button>
               <span className="group-chat-muted" data-testid="group-chat-send-hint">{t('groupChat.sendHint')}</span>
               {modelReady && <ChatModelSelector sessionId={groupId} includeModelGroups={true}
+                showModelGroupOptions={false}
                 disabled={sending || !connected} locked={modelLocked} lockedTitle={t('groupChat.modelLocked')}
                 testIdPrefix="group-chat-model" />}
               <button type="submit" className="group-chat-send" disabled={!input.trim() || sending || !connected || !modelReady}

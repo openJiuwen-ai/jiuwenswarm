@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { supportsMultiModelCollaboration } from '../../multi-session/state/conversationModelSelection';
+import {
+  supportsConversationModelGroups,
+  supportsMultiModelCollaboration,
+} from '../../multi-session/state/conversationModelSelection';
 import { useTranslation } from 'react-i18next';
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { selectionFromModel } from '../../features/settings/modules/models/modelGroupAdapters';
@@ -37,6 +40,7 @@ export default function ChatModelSelector({
   lockedTitle,
   sessionId,
   includeModelGroups: modelGroupsOverride,
+  showModelGroupOptions = true,
   testIdPrefix = 'chat-panel-model-selector',
   allowModelGroups = true,
   pickerPresentation,
@@ -55,6 +59,8 @@ export default function ChatModelSelector({
   sessionId?: string;
   allowModelGroups?: boolean;
   includeModelGroups?: boolean;
+  /** Hide the menu options while retaining valid saved model-group selections. */
+  showModelGroupOptions?: boolean;
   testIdPrefix?: string;
   pickerPresentation?: ModelPickerPresentation;
   showWhenEmpty?: boolean;
@@ -95,8 +101,7 @@ export default function ChatModelSelector({
   );
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
   const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
-  // This release exposes chat model groups only for single-agent MoA.
-  const includeModelGroups = groupsAllowed && singleAgent;
+  const includeModelGroups = showModelGroupOptions && groupsAllowed && supportsConversationModelGroups(mode, cronId);
   const selectableGroups = groupsAllowed ? modelGroups : [];
 
   // Deleted/disabled model groups must fall back and be written back (#5424).

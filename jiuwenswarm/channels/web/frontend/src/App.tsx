@@ -1,9 +1,9 @@
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
+import { supportsConversationModelGroups } from './multi-session/state/conversationModelSelection';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
 import { SETTINGS_CONFIG_CHANGED_EVENT } from './features/settings/services/settingsContract';
-import { supportsMultiModelCollaboration } from './multi-session/state/conversationModelSelection';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
 import { HistoryRefreshQueue } from './features/historyRefreshQueue';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
@@ -4598,8 +4598,8 @@ function AppContent({
           createParams.previous_mode = previousSession.mode;
         }
         if (
-          runtimeSettings.selectedModelSelection?.type === 'model_group'
-          && supportsMultiModelCollaboration(runtimeSettings.mode)
+          supportsConversationModelGroups(runtimeSettings.mode)
+          && runtimeSettings.selectedModelSelection?.type === 'model_group'
         ) {
           createParams.model_selection = runtimeSettings.selectedModelSelection;
         } else if (runtimeSettings.selectedModelName) {

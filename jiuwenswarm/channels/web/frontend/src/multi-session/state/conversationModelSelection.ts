@@ -8,6 +8,13 @@ export function supportsMultiModelCollaboration(mode: string | undefined, cronId
   );
 }
 
+export function supportsConversationModelGroups(mode: string | undefined, cronId?: string | null): boolean {
+  return !cronId && (
+    supportsMultiModelCollaboration(mode) ||
+    mode === 'team' || mode?.startsWith('team.work.') === true || mode?.startsWith('team.code.') === true
+  );
+}
+
 export function buildConversationModelPayload(settings: {
   mode?: string;
   selectedModelName: string | null;

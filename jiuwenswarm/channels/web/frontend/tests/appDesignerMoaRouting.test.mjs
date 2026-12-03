@@ -29,7 +29,7 @@ await build({
     contents: `
       import { normalizeComposerSkillOrder } from './src/components/ChatPanel/composerDraftHydrate';
       import { parsePersistSessionCommand } from './src/multi-session/state/createConversationSession';
-      import { supportsMultiModelCollaboration } from './src/multi-session/state/conversationModelSelection';
+      import { supportsConversationModelGroups } from './src/multi-session/state/conversationModelSelection';
       const NEW_CONVERSATION_ID = 'new';
       export function createAppSend({ ${dependencyNames.join(', ')} }) {
         return ${sendCallback};
@@ -49,7 +49,7 @@ const { createAppSend } =
 
 function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronId = null } = {}) {
   const selection = { type: 'model_group', id: 'saved-group' };
-  const runtime = { mode, selectedModelSelection: selection };
+  const runtime = { mode, selectedModelSelection: selection, agentGroupSelectionIntent: { kind: 'keep' } };
   const metadata = { session_id: sessionId, cron_id: cronId };
   const processing = { isProcessing: false };
   const calls = { designs: [], sends: [], navigation: [], errors: [], alerts: [], processing: [],
@@ -171,6 +171,59 @@ for (const workMode of ['work', 'code']) {
     assert.deepEqual(state.runtime.selectedModelSelection, state.selection);
   });
 }
+
+for (const workMode of ['work', 'code']) {
+  for (const routeId of [undefined, 'reference-route']) {
+    test(`Team ${workMode} creates with the selected ${routeId ? 'group member' : 'whole group'} before persisting selection`, async (t) => {
+      t.mock.method(console, 'error', () => {});
+      const state = fixture({ workMode, mode: 'team' });
+      const selection = routeId ? { ...state.selection, route_id: routeId } : state.selection;
+      state.runtime.selectedModelSelection = selection;
+      const persisted = [];
+      state.dependencies.request = async (method, params) => {
+        persisted.push({ method, params });
+        return { success: true };
+      };
+      let rejectCreate;
+      state.dependencies.createConversationSession = async (_request, params) => {
+        state.calls.creates.push(params);
+        return new Promise((_resolve, reject) => { rejectCreate = reject; });
+      };
+      const pending = createAppSend(state.dependencies)('first Team group message');
+      try {
+        assert.equal(state.calls.creates.length, 1);
+        const request = state.calls.creates[0];
+        assert.deepEqual(request.model_selection, selection);
+        assert.equal(request.model_name, undefined);
+        assert.equal(request.mode, 'team');
+        assert.equal(request.is_swarm, true);
+        assert.equal(request.work_mode, workMode);
+        assert.deepEqual(persisted, []);
+        assert.deepEqual(state.calls.sends, []);
+      } finally {
+        rejectCreate?.(new Error('fixture stops after the session.create request'));
+        await pending;
+      }
+    });
+  }
+}
+
+test('a first Team message with an ordinary model retains model_name', async () => {
+  const state = fixture({ workMode: 'work', mode: 'team' });
+  state.runtime.selectedModelSelection = { type: 'model', id: 'ordinary-model' };
+  await createAppSend(state.dependencies)('ordinary Team message');
+  assert.equal(state.calls.creates.length, 1);
+  assert.equal(state.calls.creates[0].model_name, 'previous-model');
+  assert.equal(state.calls.creates[0].model_selection, undefined);
+});
+
+test('a first PTC message retains model_name even if a previous model group is in the draft', async () => {
+  const state = fixture({ workMode: 'work', mode: 'ptc' });
+  await createAppSend(state.dependencies)('PTC message');
+  assert.equal(state.calls.creates.length, 1);
+  assert.equal(state.calls.creates[0].model_name, 'previous-model');
+  assert.equal(state.calls.creates[0].model_selection, undefined);
+});
 
 for (const settings of [{ mode: 'team.design' }, { cronId: 'scheduled-task' }]) {
   test(`existing ${settings.mode ?? 'cron'} sessions retain their routing`, async () => {
