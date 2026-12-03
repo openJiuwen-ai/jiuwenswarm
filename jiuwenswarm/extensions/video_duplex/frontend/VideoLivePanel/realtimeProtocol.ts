@@ -97,17 +97,25 @@ export class RealtimeProtocol {
 
   audio(audio: string, video: boolean, frame: string | null, speaking = false) {
     const batch = this.model.audio(audio, video && this.supportsImageInput, frame, speaking);
-    if (batch.events.some(event => event.type === 'input_image_buffer.append')) this.imageAttempted = true;
+    this.trackImageInput(batch.events);
     return batch;
   }
   video(frame: string | null): Array<Record<string, unknown>> {
     if (!this.supportsImageInput) return [];
     const events = this.model.video(frame);
-    if (events.some(event => event.type === 'input_image_buffer.append')) this.imageAttempted = true;
+    this.trackImageInput(events);
     return events;
   }
   mute(muted: boolean) { return this.model.mute(muted); }
-  text(text: string, frame?: string | null) { return this.model.text(text, frame); }
+  text(text: string, frame?: string | null) {
+    const events = this.model.text(text, this.supportsImageInput ? frame : null);
+    this.trackImageInput(events);
+    return events;
+  }
+  private trackImageInput(events: Array<Record<string, unknown>>) {
+    if (events.some(event => event.type === 'input_image_buffer.append' ||
+      (Array.isArray(event.video_frames) && event.video_frames.length > 0))) this.imageAttempted = true;
+  }
   context(text: string) { return this.model.context(text); }
   toolOutput(callId: string, output: string) { return this.model.toolOutput(callId, output); }
 

@@ -21,7 +21,7 @@ class VllmOmniConfig:
     url: str
     model: str
     api_key: str = ""
-    timeout_s: float = 120
+    timeout_s: float = 120.0
     native_turns: bool = False
 
     @classmethod
@@ -36,7 +36,8 @@ class VllmOmniConfig:
 
     def endpoint(self) -> str:
         parts = urlsplit(self.url)
-        if parts.scheme not in {"ws", "wss"} or not parts.hostname or parts.username or parts.password:
+        has_credentials = parts.username is not None or parts.password is not None
+        if parts.scheme not in {"ws", "wss"} or not parts.hostname or has_credentials:
             raise ValueError("VLLM_OMNI_REALTIME_URL must be a ws/wss URL without credentials")
         if not self.model or not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
             raise ValueError("A model and positive finite tool timeout are required")
@@ -62,7 +63,7 @@ class VllmOmniToolAdapter:
         self.abandoned: set[str] = set()
         self.continuations: set[str] = set()
         self.continued: set[str] = set()
-        self._continuation_lock = asyncio.Lock()
+        self._continuation_changed = asyncio.Condition()
         self._camera_item = ""
         self._camera_sequence = 0
 
@@ -95,8 +96,8 @@ class VllmOmniToolAdapter:
             raise ValueError("Backend must support declared tools")
         if caps.get("function_call_output_continuation") not in {"automatic", "client_response_create"}:
             raise ValueError("Unsupported tool-result continuation")
-        maximum = caps.get("max_tools", 0)
-        if maximum is not None and (not isinstance(maximum, int) or tool_count > maximum):
+        maximum = caps.get("max_tools")
+        if maximum is not None and (type(maximum) is not int or tool_count > maximum):
             raise ValueError("Backend tool capacity is insufficient")
         session_id = session.get("id") or session.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -143,8 +144,9 @@ class VllmOmniToolAdapter:
             item = event.get("item") or {}
             call_id = item.get("call_id")
             pending = self.pending.get(call_id)
-            if (item.get("type") == "function_call_output" and pending
-                    and item.get("id") == pending[2] and event.get("created") is not False):
+            if item.get("type") != "function_call_output" or event.get("created") is False:
+                return ()
+            if pending and item.get("id") == pending[2]:
                 # Realtime projection emits the committed item with our id;
                 # the engine-internal `created` flag isn't a GA wire field.
                 if not pending[1].done():
@@ -258,8 +260,11 @@ class VllmOmniToolAdapter:
             await self.flush_continuations()
 
     async def flush_continuations(self) -> None:
-        async with self._continuation_lock:
-            if self.closed or self.responses or self.playback or self.awaiting_response:
+        async with self._continuation_changed:
+            self._continuation_changed.notify_all()
+            if self.closed or not self.continuations:
+                return
+            if self.responses or self.playback or self.awaiting_response:
                 return
             eligible = self.continuations - self.abandoned
             self.continuations.clear()
@@ -270,6 +275,21 @@ class VllmOmniToolAdapter:
                 except BaseException:
                     self.awaiting_response = False
                     raise
+
+    async def monitor_playback(self, timeout_s: float) -> None:
+        """Bound the wait for an authoritative ACK after a tool result is admitted."""
+        def blocked() -> bool:
+            return bool(self.continuations and self.playback and not self.responses)
+
+        async with self._continuation_changed:
+            while True:
+                await self._continuation_changed.wait_for(blocked)
+                try:
+                    async with asyncio.timeout(timeout_s):
+                        await self._continuation_changed.wait_for(lambda: not blocked())
+                except TimeoutError:
+                    if blocked():
+                        raise TimeoutError("Playback acknowledgement timed out before tool continuation") from None
 
     async def close(self) -> None:
         self.closed = True

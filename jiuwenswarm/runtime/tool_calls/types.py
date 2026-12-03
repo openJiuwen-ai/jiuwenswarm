@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Generic, Protocol, TypeVar
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,23 +46,57 @@ class ToolEvent:
     call: ToolCall | None = None
 
 
-class ToolExecution(Protocol):
-    async def wait(self) -> ToolResult: ...
-
-    async def cancel(self, reason: str) -> None: ...
-
-
-class ToolExecutor(Protocol):
-    async def start(self, call: ToolCall, context: ToolExecutionContext) -> ToolExecution: ...
+CallT = TypeVar("CallT")
+ResultT = TypeVar("ResultT")
+CallIn = TypeVar("CallIn", contravariant=True)
+ResultOut = TypeVar("ResultOut", covariant=True)
 
 
-class ToolCallAdapter(Protocol):
-    def normalize(self, event: Mapping[str, object]) -> tuple[ToolEvent, ...]: ...
+class ToolExecution(Protocol[ResultOut]):
+    async def wait(self) -> ResultOut:
+        ...
 
-    async def submit_result(self, call: ToolCall, result: ToolResult) -> bool: ...
+    async def cancel(self, reason: str) -> None:
+        ...
 
-    async def cancel_call(self, call: ToolCall, reason: str) -> None: ...
 
-    async def continue_after_result(self, call: ToolCall) -> None: ...
+class ToolExecutor(Protocol[CallIn, ResultOut]):
+    async def start(self, call: CallIn, context: ToolExecutionContext) -> ToolExecution[ResultOut]:
+        ...
 
-    async def close(self) -> None: ...
+
+class ToolCallAdapter(Protocol[ResultOut]):
+    def normalize(self, event: Mapping[str, object]) -> ResultOut:
+        ...
+
+
+class ManagedToolCallAdapter(ToolCallAdapter[tuple[ToolEvent, ...]], Protocol):
+    """Lifecycle commands for a server-owned connection to the model."""
+
+    async def submit_result(self, call: ToolCall, result: ToolResult) -> bool:
+        ...
+
+    async def cancel_call(self, call: ToolCall, reason: str) -> None:
+        ...
+
+    async def continue_after_result(self, call: ToolCall) -> None:
+        ...
+
+    async def close(self) -> None:
+        ...
+
+
+class ToolInvocation(Generic[CallT, ResultT]):
+    """Own the execution handle for one call, including cleanup on interruption."""
+
+    def __init__(self, executor: ToolExecutor[CallT, ResultT]) -> None:
+        self.executor = executor
+        self.execution: ToolExecution[ResultT] | None = None
+
+    async def run(self, call: CallT, context: ToolExecutionContext) -> ResultT:
+        self.execution = await self.executor.start(call, context)
+        return await self.execution.wait()
+
+    async def close(self) -> None:
+        if self.execution is not None:
+            await self.execution.cancel("call_finished")

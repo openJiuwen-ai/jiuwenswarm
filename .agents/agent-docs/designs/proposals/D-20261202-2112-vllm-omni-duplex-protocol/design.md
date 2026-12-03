@@ -57,7 +57,7 @@ sequenceDiagram
 ```
 
 - 新增 `VllmOmniDuplexProtocol extends OmniModelProtocol`，由现有工厂按 `vllm_omni_ws` 装配。它描述浏览器与受管端点的握手、媒体、文本、播放回执及关闭报文。共享会话继续负责真实音频设备、VAD、消息展示、生命周期。协议扩展点使用缺省行为兼容千问和豆包，Node 测试的适配器发现与 Vite 一起更新。
-- 模型工具的唯一执行入口在受管端点。该端点自己发出上游会话配置，只接受浏览器媒体、用户输入及播放控制。共享前端的 `onFunctionCall → video.qwen.tool` 和工具结果提示队列只服务于客户端执行的适配器。这样避免同一投影在浏览器和服务端分别创建任务，也能在浏览器异常断开时清理执行。
+- vLLM-Omni 的工具调用由受管端点编排。该端点发出上游会话配置，只接受浏览器媒体、用户输入及播放控制。Qwen 由浏览器通过 `onFunctionCall → video.qwen.tool` 转发调用，服务端执行工具，浏览器将回执传回模型。每个提供商使用一个入口，避免重复创建任务。
 - `video.realtime.config` 从已认证请求解析 owner、会话和恢复上下文，返回同源 `/ws/video/vllm-omni` 短期单次票据。服务端从保存的设置解析上游和 Bearer 密钥，票据和上游密钥均从前端诊断中去除。设置页、连接测试、实际会话使用同一组配置和能力约束。
 
 ## 类继承与接口实现
@@ -87,12 +87,16 @@ classDiagram
     Protocol <|-- ToolCallAdapter
     Protocol <|-- ToolExecutor
     Protocol <|-- ToolExecution
-    ToolCallAdapter <|.. VllmOmniToolAdapter
+    ToolCallAdapter <|-- ManagedToolCallAdapter
+    ManagedToolCallAdapter <|.. VllmOmniToolAdapter
+    ToolCallAdapter <|.. QwenRpcToolAdapter
+    ToolExecutor <|.. QwenRpcToolExecutor
+    ToolExecution <|.. QwenRpcToolExecution
     ToolExecutor <|.. JiuwenTaskExecutor
     ToolExecution <|.. JiuwenTaskExecution
 ```
 
-`ToolCallCoordinator` 通过 `ToolCallAdapter` 提交结果，通过 `ToolExecutor.start()` 获取一个 `ToolExecution`，随后调用它的 `wait()` 或 `cancel()`。`JiuwenTaskExecutor.start()` 返回的具体类型是 `JiuwenTaskExecution`。其余新增类型承担会话登记（`DuplexBridgeRegistry`）、配置（`VllmOmniConfig`）和数据传递或状态记录（`ToolCall`、`ToolEvent`、`ToolResult`、`ToolExecutionContext`、`_Entry`），均没有显式业务基类。
+两个入口都经 `ToolCallAdapter.normalize()` 解析输入，由 `ToolInvocation` 通过 `ToolExecutor.start()` 取得执行句柄，并负责等待与清理。Qwen 的输入是浏览器转发的 RPC 请求，返回原调用 ID 和任务受理回执；后台任务可在 RPC 结束后继续运行。vLLM-Omni 的输入为上游事件流，`ToolCallCoordinator` 额外使用 `ManagedToolCallAdapter` 管理去重、结果接纳、取消和续答。
 
 ## 握手、媒体与配置
 
@@ -136,3 +140,7 @@ classDiagram
 - Qwen3-Omni 需要显式提交或服务端 VAD，Nemotron 需要在首次更新中打开 auto_response。开场设置由部署指定，能力回显用于校验和选择后续输入、播放与续答策略。
 
 本次为代码与协议自审；真实模型、浏览器和副作用验证留给实现阶段。
+
+## 2026-12-03 评审修订
+
+Qwen 与 vLLM-Omni 共用服务端工具适配和执行接口。共用的边界止于单次调用的运行与清理。Qwen 继续使用浏览器驱动的工具回执与任务通知；vLLM-Omni 等待最终任务结果和上游播放回执。当已接纳的结果因缺少播放确认而无法显式续答，网关在配置的工具超时后结束会话并报告错误。

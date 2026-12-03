@@ -4142,3 +4142,27 @@ async def test_vllm_config_returns_single_use_media_ticket_without_upstream_cred
     assert payload["model"] == "served-model" and payload["provider"] == "vllm_omni_ws"
     assert payload["tools"] == []
     assert "private-service" not in json.dumps(payload) and "test-key" not in json.dumps(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao", "vllm_omni_ws"])
+async def test_browser_tool_rpc_uses_only_the_selected_transport(monkeypatch, provider):
+    from unittest.mock import AsyncMock
+
+    channel = _video_channel(SimpleNamespace(send_request=AsyncMock()))
+    channel.manager.start = AsyncMock(return_value={"id": "job", "status": "queued"})
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", provider)
+    monkeypatch.setattr(video_live, "_video_live_mode", lambda: "realtime")
+    monkeypatch.setattr(video_live, "_append_video_event_log", lambda event: None)
+    await channel.handlers["video.qwen.tool"](object(), "r", {
+        "name": "jiuwen_delegate", "call_id": "source-call", "arguments": {"task": "measure temperature"},
+        "question": "measure temperature", "search_session_id": "recording", "turn_id": "turn",
+    }, "web-session")
+    receipt = channel.responses[-1][1]
+    if provider == "vllm_omni_ws":
+        assert not receipt["ok"]
+        channel.manager.start.assert_not_awaited()
+    else:
+        assert receipt["payload"] == {"call_id": "source-call", "search_job": {"id": "job", "status": "queued"}}
+        assert channel.manager.start.await_args.kwargs["tool_call_id"] == "source-call"
+        assert channel.manager.start.await_args.kwargs["turn_id"] == "turn"

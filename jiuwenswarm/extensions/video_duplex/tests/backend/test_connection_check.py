@@ -121,7 +121,9 @@ async def test_qwen_created_does_not_hide_later_untyped_access_denied(monkeypatc
     assert connection.closed
 
 
-@pytest.mark.parametrize("missing,remaining", [("qwen_omni", "doubao"), ("doubao", "qwen_omni"), ("vllm_omni_ws", "qwen_omni")])
+@pytest.mark.parametrize("missing,remaining", [
+    ("qwen_omni", "doubao"), ("doubao", "qwen_omni"), ("vllm_omni_ws", "qwen_omni"),
+])
 async def test_missing_provider_does_not_disable_other_provider(monkeypatch, missing, remaining):
     from jiuwenswarm.extensions.video_duplex.backend import realtime_gateway, video_live, settings
     from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin

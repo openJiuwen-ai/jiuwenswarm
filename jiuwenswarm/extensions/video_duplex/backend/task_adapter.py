@@ -21,7 +21,8 @@ from .tasks.prompts import (
     REVISION_CONFLICT_INSTRUCTIONS,
     task_query_instructions,
 )
-from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call
+from jiuwenswarm.runtime.tool_calls.types import ToolExecutionContext
+from .tool_adapters.qwen_rpc import execute_qwen_rpc
 from .core_receipts import receipt_payload
 
 logger = logging.getLogger(__name__)
@@ -955,58 +956,7 @@ class VideoSearchManager:
             owner, scope = await self.scope(ws, params)
             if not self.qwen_active():
                 raise ValueError("Qwen Omni Realtime is not the active provider")
-            call = parse_qwen_omni_tool_call(params)
-            if call.name == "jiuwen_queue_manage":
-                instruction = str(params.get("question") or call.task).strip()
-                result = await self.manage_queue_call(owner, scope, call, instruction)
-                return {"tool_result": result, "call_id": call.call_id}
-            if call.name in {"jiuwen_delegate", "jiuwen_research"}:
-                question = str(params.get("question") or "").strip()
-                if question and not delegate_matches_input(question, call.task):
-                    return {
-                        "tool_result": {
-                            "state": "rejected", "applied": False, "retryable": True,
-                            "code": "TASK_INPUT_MISMATCH",
-                            "message": (
-                                "No task was created. The proposed task does not match the latest user utterance. "
-                                "Read that utterance again and call jiuwen_delegate with the user's actual goal. "
-                                "If the utterance is only a short answer, use the preceding conversation for context."
-                            ),
-                        },
-                        "call_id": call.call_id,
-                    }
-                from .video_search import _frame_media_item, MAX_FRAME_CHARS
-
-                frame = params.get("frame_data_url", "")
-                if frame and (
-                    len(frame) > MAX_FRAME_CHARS or _frame_media_item(frame) is None
-                ):
-                    raise ValueError("Invalid video frame")
-                task = await self.start(
-                    ws,
-                    question=params.get("question") or call.task,
-                    query=call.task,
-                    title=(call.arguments.get("title", "")
-                           if delegate_matches_input(question or call.task, call.arguments.get("title", ""))
-                           else ""),
-                    search_session_id=scope,
-                    frame_data_url=frame,
-                    tool_call_id=call.call_id,
-                    tool_name=call.name,
-                    turn_id=params.get("turn_id", ""),
-                    scheduling={
-                        k: call.arguments[k]
-                        for k in ("independent", "depends_on", "resources")
-                        if k in call.arguments
-                    },
-                )
-                return {"search_job": task, "call_id": call.call_id}
-            return {
-                "tool_result": await self.operate(
-                    owner, scope, call, ws=ws, user_instruction=params.get("question") or "",
-                ),
-                "call_id": call.call_id,
-            }
+            return await execute_qwen_rpc(self, ws, params, ToolExecutionContext(owner, scope))
 
         await self._respond(ws, req_id, run, trace={
             "source": "qwen", "call_id": params.get("call_id"),

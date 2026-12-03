@@ -63,10 +63,23 @@ test('registered shared session waits for managed handshake and leaves execution
     receive({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c', name: 'jiuwen_delegate', arguments: '{}' } });
     session.enqueueOperationResult('c', { state: 'accepted' });
     assert.deepEqual(calls, []);
-    assert.deepEqual(sent, [{ type: 'duplex.user_text', text: 'measure', video_frames: ['data:image/jpeg;base64,jpeg'] }]);
+    assert.deepEqual(sent, [{ type: 'duplex.user_text', text: 'measure' }]);
     assert.doesNotMatch(JSON.stringify(diagnostics), /ticket=private/);
   } finally {
     globalThis.window = originalWindow;
     globalThis.WebSocket = originalSocket;
+  }
+});
+
+
+test('text and audio honor rejected image input on managed sockets', () => {
+  for (const carrier of ['text', 'audio']) {
+    const protocol = new RealtimeProtocol('vllm_omni_ws');
+    protocol.handshake(ready({ supports_text_only_turn: true, supports_image_input: true }));
+    const send = () => carrier === 'text' ? protocol.text('look', 'jpeg') : protocol.audio('pcm', true, 'jpeg').events;
+    assert.deepEqual(send()[0].video_frames, ['data:image/jpeg;base64,jpeg']);
+    assert.equal(protocol.rejectUnsupportedImage({ error: 'image input unsupported' }), true);
+    assert.equal(send()[0].video_frames, undefined);
+    assert.deepEqual(protocol.text('again', 'jpeg'), [{ type: 'duplex.user_text', text: 'again' }]);
   }
 });

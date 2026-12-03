@@ -12,6 +12,7 @@ files:
   - jiuwenswarm/extensions/video_duplex/backend/duplex_task_executor.py
   - jiuwenswarm/extensions/video_duplex/backend/tool_adapters/vllm_omni.py
   - jiuwenswarm/runtime/tool_calls/coordinator.py
+  - jiuwenswarm/extensions/video_duplex/backend/tool_adapters/qwen_rpc.py
   - jiuwenswarm/channels/web/frontend/src/features/settings/modules/experimental/VideoDuplexModelSettings.tsx
   - jiuwenswarm/extensions/video_duplex/tests/backend/test_vllm_omni_live.py
 ---
@@ -34,3 +35,7 @@ files:
 | 任务全双工前端回归 | 71 项通过；原始基线和候选均在 `designerDuplex.test.mjs` 打包时失败，sessionStore 测试替身缺少 `isModelCatalogPending` 导出。 |
 
 实机验证覆盖 Qwen3-Omni 的显式续答；automatic 模式使用协议测试覆盖。交互测试使用浏览器设置组件和模拟 RPC，实机端到端使用无界面媒体端；实体麦克风、扬声器和摄像头体验留待设备验证。模型服务已停止，GPU 1、2 的占用经核对已释放。
+
+## 评审与共享执行接口
+
+首版协议、网关、执行器与实机用例随本 PR 的 `a14cda1a0` 提交交付。上表记录该版实现的验证，类图由后续文档提交补充。评审后，Qwen 的浏览器 RPC 与 vLLM-Omni 受管会话共用服务端的调用、等待及清理接口。各入口分别保留受理回执或最终工具结果的交付时机。网关对下行突发消息施加背压，工具容量缺省、缺失播放确认及未知任务终态均有定向回归用例。

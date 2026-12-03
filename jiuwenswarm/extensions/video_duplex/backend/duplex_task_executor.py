@@ -60,6 +60,9 @@ class JiuwenTaskExecution:
         self.job_id = task["id"]
         while True:
             task = manager.service.get(context.owner_id, context.scope, self.job_id)
+            if task["status"] == "unknown":
+                self.done = True
+                return ToolResult(False, "Task outcome is unknown")
             if task["status"] in {"completed", "failed", "cancelled"}:
                 self.done = True
                 return ToolResult(

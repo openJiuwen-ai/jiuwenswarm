@@ -176,7 +176,8 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
         return tuple(
             WebSocketRouteContribution(
                 path=adapter.PROXY_PATH,
-                endpoint=adapter.bind_websocket(self) if hasattr(adapter, "bind_websocket") else adapter.serve_websocket,
+                endpoint=(adapter.bind_websocket(self) if hasattr(adapter, "bind_websocket")
+                          else adapter.serve_websocket),
                 available_when_disabled=True,
             )
             for adapter in available_providers().values()

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 VLLM_OMNI_PROXY_PATH = "/ws/video/vllm-omni"
 PROXY_PATH = VLLM_OMNI_PROXY_PATH
+_MEDIA_FIELDS = ("type", "audio", "video_frames", "format", "sample_rate_hz", "is_speech")
 
 
 def connection_settings() -> dict:
@@ -117,7 +118,7 @@ class DuplexBridgeRegistry:
             try:
                 await websocket.close(code=1011, reason="Duplex backend connection failed")
             except (RuntimeError, WebSocketDisconnect):
-                pass
+                logger.debug("Browser disconnected during setup")
         finally:
             self.active.discard(task)
 
@@ -185,7 +186,7 @@ async def serve_session(
                     if not configured:
                         adapter.ready = configured = True
                         ready.set()
-                        outgoing.put_nowait({"type": "duplex.ready", "session": {
+                        await outgoing.put({"type": "duplex.ready", "session": {
                             "capabilities": adapter.capabilities,
                         }})
                 elif kind == "error" and not configured:
@@ -194,11 +195,11 @@ async def serve_session(
                     return
                 for normalized in adapter.normalize(event):
                     await coordinator.handle(normalized)
-                    if normalized.kind in {"response_done", "playback_done"}:
+                    if normalized.kind in {"response_done", "playback_done", "settled"}:
                         await adapter.flush_continuations()
                 # The browser never owns protocol configuration, tool output or continuation.
                 if configured and kind not in {"session.created", "session.updated"}:
-                    outgoing.put_nowait(event)
+                    await outgoing.put(event)
 
         async def browser_reader() -> None:
             async with asyncio.timeout(30):
@@ -239,9 +240,7 @@ async def serve_session(
                     raise ValueError("Browser command is not allowed on a managed duplex session")
                 if kind == "input_audio_buffer.append":
                     # Only media fields are accepted; client text never grants execution authority.
-                    event = {key: event[key] for key in (
-                        "type", "audio", "video_frames", "format", "sample_rate_hz", "is_speech",
-                    ) if key in event}
+                    event = {key: event[key] for key in _MEDIA_FIELDS if key in event}
                 elif kind == "input_audio_buffer.commit":
                     event = {"type": kind, "final": True, "create_response": True}
                 for command in map_media(event):
@@ -265,35 +264,39 @@ async def serve_session(
                     return
 
         await adapter.configure(tools(), config, instructions)
-        tasks = [asyncio.create_task(operation()) for operation in (
-            browser_writer, upstream_reader, browser_reader, session_watcher,
-        )]
+        operations = (
+            browser_writer(), upstream_reader(), browser_reader(), session_watcher(),
+            adapter.monitor_playback(config.timeout_s),
+        )
+        tasks = [asyncio.create_task(operation) for operation in operations]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
         except (WebSocketDisconnect, websockets.ConnectionClosed):
-            pass
+            logger.debug("Duplex peer disconnected")
         except Exception:
             logger.exception("Managed duplex session failed")
             try:
-                await websocket.send_text(json.dumps({
-                    "type": "error", "error": {"code": "DUPLEX_SESSION_FAILED",
-                    "message": "Duplex session failed. Check server configuration and diagnostics."},
-                }))
-            except (RuntimeError, WebSocketDisconnect):
-                pass
+                async with asyncio.timeout(5):
+                    await websocket.send_text(json.dumps({
+                        "type": "error", "error": {"code": "DUPLEX_SESSION_FAILED",
+                        "message": "Duplex session failed. Check server configuration and diagnostics."},
+                    }))
+            except (TimeoutError, RuntimeError, WebSocketDisconnect):
+                logger.debug("Browser unavailable for duplex failure notification")
         finally:
             await adapter.close()
             try:
                 await send({"type": "session.close"})
-            except Exception:
-                pass
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await coordinator.close()
-            try:
-                await websocket.close(code=1000)
-            except (RuntimeError, WebSocketDisconnect):
-                pass
+            except (TimeoutError, websockets.ConnectionClosed, OSError) as exc:
+                logger.debug("Could not send upstream session.close: %s", type(exc).__name__)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await coordinator.close()
+                try:
+                    await websocket.close(code=1000)
+                except (RuntimeError, WebSocketDisconnect):
+                    logger.debug("Browser socket already closed")

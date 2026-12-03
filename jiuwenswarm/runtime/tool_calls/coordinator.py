@@ -6,7 +6,9 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from .types import ToolCall, ToolCallAdapter, ToolEvent, ToolExecution, ToolExecutionContext, ToolExecutor
+from .types import (
+    ManagedToolCallAdapter, ToolCall, ToolEvent, ToolExecutionContext, ToolExecutor, ToolInvocation, ToolResult,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -15,20 +17,26 @@ logger = logging.getLogger(__name__)
 class _Entry:
     call: ToolCall
     task: asyncio.Task[None] | None = None
-    execution: ToolExecution | None = None
     open: bool = True
     cancel_requested: bool = False
     cleaning: bool = False
+
+    def cancel_running_task(self) -> None:
+        if self.task is None or self.task.done():
+            return
+        if not self.cancel_requested and not self.cleaning:
+            self.cancel_requested = True
+            self.task.cancel()
 
 
 class ToolCallCoordinator:
     def __init__(
         self,
-        adapter: ToolCallAdapter,
-        executor: ToolExecutor,
+        adapter: ManagedToolCallAdapter,
+        executor: ToolExecutor[ToolCall, ToolResult],
         context: ToolExecutionContext,
         *,
-        timeout_s: float = 120,
+        timeout_s: float = 120.0,
         max_calls: int = 4096,
     ) -> None:
         self.adapter, self.executor, self.context = adapter, executor, context
@@ -55,9 +63,7 @@ class ToolCallCoordinator:
             entry = self.entries.get(event.call_id)
             if entry is not None:
                 entry.open = False
-                if entry.task is not None and not entry.task.done() and not entry.cleaning and not entry.cancel_requested:
-                    entry.cancel_requested = True
-                    entry.task.cancel()
+                entry.cancel_running_task()
             return
         if event.kind != "call" or event.call is None:
             return
@@ -81,10 +87,10 @@ class ToolCallCoordinator:
 
     async def _run(self, entry: _Entry) -> None:
         call = entry.call
+        invocation = ToolInvocation(self.executor)
         try:
             async with asyncio.timeout(self.timeout_s):
-                entry.execution = await self.executor.start(call, self.context)
-                result = await entry.execution.wait()
+                result = await invocation.run(call, self.context)
                 if not entry.open or self.closed:
                     return
                 if not result.success:
@@ -113,11 +119,10 @@ class ToolCallCoordinator:
         finally:
             entry.open = False
             entry.cleaning = True
-            if entry.execution is not None:
-                try:
-                    await entry.execution.cancel("call_finished")
-                except Exception:
-                    logger.exception("Duplex execution cleanup remains unsettled: %s", call.command_id)
+            try:
+                await invocation.close()
+            except Exception:
+                logger.exception("Duplex execution cleanup remains unsettled: %s", call.command_id)
 
     async def _cancel_backend(self, call: ToolCall) -> None:
         try:
@@ -131,8 +136,6 @@ class ToolCallCoordinator:
         for entry in self.entries.values():
             entry.open = False
             if entry.task is not None and not entry.task.done():
-                if not entry.cancel_requested and not entry.cleaning:
-                    entry.cancel_requested = True
-                    entry.task.cancel()
+                entry.cancel_running_task()
                 tasks.append(entry.task)
         await asyncio.gather(*tasks, return_exceptions=True)

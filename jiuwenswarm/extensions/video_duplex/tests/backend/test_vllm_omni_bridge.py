@@ -207,3 +207,53 @@ async def test_tool_result_is_accepted_before_continuation_and_media_keeps_flowi
         finally:
             await browser.incoming.put({"type": "duplex.stop"})
             await asyncio.wait_for(task, 3)
+
+
+async def test_slow_browser_receives_a_burst_in_order(monkeypatch):
+    from jiuwenswarm.extensions.video_duplex.backend.tool_adapters.vllm_omni import VllmOmniToolAdapter
+
+    full_queue = asyncio.Event()
+    release = asyncio.Event()
+    browser = Browser()
+    normalize = VllmOmniToolAdapter.normalize
+
+    def observe(instance, event):
+        if event.get("delta") == "129":
+            full_queue.set()
+        return normalize(instance, event)
+
+    monkeypatch.setattr(VllmOmniToolAdapter, "normalize", observe)
+    send_text = browser.send_text
+
+    async def slow_send(text):
+        if json.loads(text).get("type") == "response.output_text.delta":
+            await release.wait()
+        await send_text(text)
+
+    monkeypatch.setattr(browser, "send_text", slow_send)
+
+    async def backend(socket):
+        await socket.recv()
+        await socket.send(json.dumps({"type": "session.created", "session": {
+            "id": "backend",
+            "capabilities": {"tool_mode": "declared", "function_call_output_continuation": "automatic"},
+        }}))
+        for index in range(192):
+            await socket.send(json.dumps({"type": "response.output_text.delta", "delta": str(index)}))
+        await socket.wait_closed()
+
+    async with websockets.serve(backend, "127.0.0.1", 0) as server:
+        monkeypatch.setenv("VLLM_OMNI_REALTIME_URL", f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+        monkeypatch.setenv("VLLM_OMNI_MODEL_NAME", "test")
+        task = asyncio.create_task(serve_session(browser, SimpleNamespace(), ToolExecutionContext("owner", "scope")))
+        try:
+            async with asyncio.timeout(5):
+                assert (await browser.outgoing.get())["type"] == "duplex.ready"
+                await full_queue.wait()
+                release.set()
+                for index in range(192):
+                    assert (await browser.outgoing.get())["delta"] == str(index)
+        finally:
+            release.set()
+            await browser.incoming.put({"type": "duplex.stop"})
+            await asyncio.wait_for(task, 3)

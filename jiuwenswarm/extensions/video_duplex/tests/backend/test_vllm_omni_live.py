@@ -14,7 +14,7 @@ import math
 import os
 import socket
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, WebSocket
@@ -56,8 +56,9 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
         authorize=lambda _ws, scope: ("alice", scope), scheduled_jobs=AsyncMock(return_value=[]),
     )
     manager.duplex_bridges = DuplexBridgeRegistry(manager)
-    plugin = extension.VideoDuplexApplicationPlugin(SimpleNamespace(video_duplex_enabled=lambda: True))
-    plugin._task_manager = manager
+    backend = SimpleNamespace(video_duplex_enabled=lambda: True, register_video_live_handler=Mock(return_value=manager))
+    plugin = extension.VideoDuplexApplicationPlugin(backend)
+    plugin.bind_web_channel(Mock(), Mock())
     route = next(item for item in plugin.websocket_routes() if item.path == "/ws/video/vllm-omni")
     app = FastAPI()
 
@@ -71,6 +72,11 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
     serving = asyncio.create_task(server.serve(sockets=[listener]))
     events = []
+    answer_events = {
+        "response.output_text.delta", "response.output_text.done",
+        "response.output_audio_transcript.delta", "response.output_audio_transcript.done",
+    }
+    answer_parts = []
     audio_bytes: dict[str, int] = {}
     acknowledged: set[str] = set()
     try:
@@ -89,7 +95,8 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
                     assert event.get("type") != "error", event
                     response_id = str(event.get("response_id") or event.get("response", {}).get("id") or "")
                     if event.get("type") == "response.output_audio.delta":
-                        audio_bytes[response_id] = audio_bytes.get(response_id, 0) + len(base64.b64decode(event["delta"]))
+                        chunk_size = len(base64.b64decode(event["delta"]))
+                        audio_bytes[response_id] = audio_bytes.get(response_id, 0) + chunk_size
                     if (event.get("type") in {"response.output_audio.done", "response.done"}
                             and response_id in audio_bytes and response_id not in acknowledged):
                         # The headless sink consumes PCM immediately; a real
@@ -101,10 +108,10 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
                         await browser.send(json.dumps({"type": "duplex.user_text", "text":
                             "Please delegate this as background work using jiuwen_delegate: measure the test value. "
                             "Wait for its result, then tell me the measured number.", "video_frames": [camera_frame]}))
+                    if event.get("type") in answer_events:
+                        answer_parts.append(str(event.get("delta") or event.get("text") or ""))
                     if artifact.exists() and event.get("type") == "response.done":
-                        text = "".join(str(item.get("delta") or item.get("text") or "") for item in events
-                                       if item.get("type") in {"response.output_text.delta", "response.output_text.done",
-                                           "response.output_audio_transcript.delta", "response.output_audio_transcript.done"})
+                        text = "".join(answer_parts)
                         if "17" in text or "seventeen" in text.lower():
                             break
             await browser.send(json.dumps({"type": "duplex.stop"}))
@@ -115,7 +122,8 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
             tasks = manager.service.store.rows(db, "alice", "live-e2e")
         assert len(tasks) == 1 and tasks[0]["status"] == "completed"
         assert tasks[0]["request"]["tool_call_id"].startswith("duplex:")
-        assert any(item.get("type") in {"conversation.item.added", "conversation.item.created", "conversation.item.done"}
+        admitted_events = {"conversation.item.added", "conversation.item.created", "conversation.item.done"}
+        assert any(item.get("type") in admitted_events
                    and item.get("item", {}).get("type") == "function_call_output"
                    and item.get("item", {}).get("id", "").startswith("item-tool-") for item in events)
         (tmp_path / "e2e-evidence.json").write_text(json.dumps({

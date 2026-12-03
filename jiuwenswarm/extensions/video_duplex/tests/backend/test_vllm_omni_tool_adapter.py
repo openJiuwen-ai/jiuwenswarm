@@ -373,3 +373,41 @@ async def test_settlement_before_completion_projection_does_not_execute():
     assert instance.normalize({"type": "response.output_item.done", "item": {
         "type": "function_call", "call_id": "late", "name": "jiuwen_delegate", "arguments": '{}',
     }}) == ()
+
+
+@pytest.mark.parametrize("capacity", [None, 2, 0, -1, True, "2"])
+def test_optional_tool_capacity(capacity):
+    instance, _ = adapter()
+    caps = {"tool_mode": "declared", "function_call_output_continuation": "automatic"}
+    if capacity is not None:
+        caps["max_tools"] = capacity
+    if capacity in (None, 2):
+        instance.adopt({"id": "backend", "capabilities": caps}, tool_count=2)
+    else:
+        with pytest.raises(ValueError, match="capacity"):
+            instance.adopt({"id": "backend", "capabilities": caps}, tool_count=2)
+
+
+async def test_missing_playback_ack_expires_without_sending_a_continuation():
+    instance, sent = adapter()
+    instance.normalize({"type": "response.output_audio.delta", "response_id": "r", "delta": "AA=="})
+    instance.normalize({"type": "response.done", "response": {"id": "r", "status": "completed"}})
+    instance.accepted.add(call().call_id)
+    await instance.continue_after_result(call())
+    with pytest.raises(TimeoutError, match="Playback acknowledgement"):
+        await instance.monitor_playback(0.02)
+    assert sent == []
+
+
+async def test_unknown_task_outcome_finishes_without_submitting_or_cancelling_again():
+    from jiuwenswarm.extensions.video_duplex.backend.duplex_task_executor import JiuwenTaskExecutor
+
+    manager = Mock(client=None)
+    manager.submit_task.return_value = {"id": "job"}
+    manager.service.get.return_value = {"status": "unknown"}
+    execution = await JiuwenTaskExecutor(manager).start(call(), ToolExecutionContext("owner", "scope"))
+    result = await asyncio.wait_for(execution.wait(), 1)
+    assert not result.success and "unknown" in result.content
+    await execution.cancel("call_finished")
+    manager.submit_task.assert_called_once()
+    manager.service.cancel.assert_not_called()

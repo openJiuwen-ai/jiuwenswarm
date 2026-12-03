@@ -215,7 +215,9 @@ def register_video_live_handler(
         normalize_media_attachments=normalize_media_attachments,
         # Resolve the logger at execution time so runtime/test overrides remain effective.
         log_event=lambda event: _append_video_event_log(event),
-        qwen_active=lambda: _video_live_mode() == "realtime",
+        qwen_active=lambda: (
+            _video_live_mode() == "realtime" and settings.realtime_provider() in {"qwen_omni", "doubao"}
+        ),
     )
     voice_handlers = video_voice.create_voice_handlers(
         channel,
