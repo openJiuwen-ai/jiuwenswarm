@@ -1992,18 +1992,33 @@ class RuntimeSupervisor:
 
     async def _recover_after_backoff(self) -> None:
         delay = _RECOVERY_BACKOFF_INITIAL
+        attempts = 0
         while not self._stopping and not self._closing:
             delay = max(delay, self._crash_retry_at - time.monotonic())
             logger.warning("[Supervisor] runtime recovery pending; retrying in %.1fs", delay)
             await asyncio.sleep(delay)
             if self._stopping or self._closing or self._readiness.state is not ReadinessState.FAILED:
                 return
+            attempts += 1
             try:
                 if await self.recover_from_failed():
                     return
             except Exception:  # noqa: BLE001
                 logger.exception("[Supervisor] automatic runtime recovery failed")
             if not self._retryable_failure:
+                return
+            # recover_from_failed() resets _restart_count for the replacement
+            # Worker, so the bounded restart budget would never stop this loop.
+            # Keep a local attempt count: a permanent failure (bad config,
+            # missing model files) must stop churning and stay FAILED until an
+            # operator-triggered reload.
+            if attempts >= self._max_restarts:
+                logger.warning(
+                    "[Supervisor] automatic recovery budget exhausted after %s attempt(s); "
+                    "leaving runtime FAILED: %s",
+                    attempts,
+                    self._fatal_reason or "unknown failure",
+                )
                 return
             delay = min(_RECOVERY_BACKOFF_MAX, delay * 2)
 

@@ -97,3 +97,33 @@ async def test_worker_failed_readiness_respects_stop_and_zero_restarts():
     stopped._apply_readiness({"state": "FAILED", "reason": "import error"})
     assert stopped._automatic_recovery_task is None
     await stopped.stop()
+
+
+@pytest.mark.asyncio
+async def test_automatic_recovery_stops_after_restart_budget(monkeypatch):
+    """A permanent FAILED reason must not churn forever.
+
+    ``recover_from_failed`` resets ``_restart_count`` for each replacement, so
+    the bounded restart budget cannot stop the automatic loop; the loop keeps
+    its own attempt count and leaves the runtime FAILED for a manual reload.
+    """
+    from jiuwenswarm.server.supervisor import runtime_supervisor as module
+
+    monkeypatch.setattr(module, "_RECOVERY_BACKOFF_INITIAL", 0.01)
+    monkeypatch.setattr(module, "_RECOVERY_BACKOFF_MAX", 0.02)
+    readiness = Readiness()
+    supervisor = RuntimeSupervisor(readiness, max_restarts=2)
+    attempts = []
+
+    async def recover():
+        attempts.append(True)
+        return False
+
+    monkeypatch.setattr(supervisor, "recover_from_failed", recover)
+    supervisor._retryable_failure = True
+    readiness.mark_failed("permanent config error")
+    async with asyncio.timeout(5):
+        await supervisor._recover_after_backoff()
+    assert len(attempts) == 2
+    assert readiness.state is ReadinessState.FAILED
+    await supervisor.stop()
