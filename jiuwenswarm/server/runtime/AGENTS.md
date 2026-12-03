@@ -33,7 +33,7 @@ Agent 运行时域：负责 agent 实例的**装配、缓存、借用、预热�
 | [team_entity_store.py](team_entity_store.py) | 494 | team 实体存取 |
 | [sync_agents_configs.py](sync_agents_configs.py) | 462 | agent 配置同步（磁盘 ↔ 池） |
 | [reload_result.py](reload_result.py) | 390 | 热更新结果类型、日志 helper、env 影响域判定表（4 个 frozenset） |
-| [memory_init_patch.py](memory_init_patch.py) | 370 | 企业版记忆库初始化 patch（空库拷模板、建库放线程） |
+| [memory_init_patch.py](memory_init_patch.py) | 391 | 记忆库初始化 patch（空库拷模板、建库放线程；个人版/企业版均启用） |
 | [tool_catalog.py](tool_catalog.py) | 330 | 工具目录构建 |
 | [team_binding_store.py](team_binding_store.py) | 376 | team 绑定存取 |
 | [proactive_adapter.py](proactive_adapter.py) | 281 | 主动会话适配 |
