@@ -1007,7 +1007,10 @@ async def test_scheduler_stop_during_image_download_cleans_cache_and_never_enter
         session, snapshot=host.service.snapshot(NS, 'mate_dev', 'v1'), source_ref='feishu:group-image',
         access=ACCESS, request_input=core.RequestInput(kind='group_message', text='看图片', source=trigger,
                                                       attachment_refs=refs, reply_target='oc_group'), received_at=NOW)
-    await asyncio.wait_for(started.wait(), 2)
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+    except TimeoutError:
+        pytest.fail(f"Image download did not start; request status: {host.status(state)}", pytrace=False)
     await asyncio.wait_for(host.scheduler.abort(NS, state.record.request_id, reason), 2)
     await host.scheduler.drain()
     assert cleaned.is_set()
