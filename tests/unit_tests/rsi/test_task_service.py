@@ -74,8 +74,61 @@ class TestTaskCreate:
         with pytest.raises(RsiScenarioNotSupported):
             ctx.task_service.create(params)
 
+    def test_presentation_persists_max_runtime_seconds(self, ctx):
+        result = ctx.task_service.create(
+            {
+                "scenario": "ARTIFACT",
+                "artifact_type": "PRESENTATION",
+                "name": "ppt-runtime",
+                "model_refs": {"optimizer": "opt-model"},
+                "optimization_instruction": "做一页汇报",
+                "max_iterations": 3,
+                "max_runtime_seconds": 7200,
+            }
+        )
+        task = ctx.store.get(result["task_id"])
+        assert task.config["max_runtime_seconds"] == 7200
+        ctx.projector.register_root(result["task_id"])
+        data = ctx.task_service.get(
+            {"task_id": result["task_id"]},
+            projector=ctx.projector,
+            usage_recorder=ctx.usage_recorder,
+            artifact_service=ctx.artifact_service,
+        )
+        assert data["config"]["max_runtime_seconds"] == 7200
 
+    def test_presentation_assets_require_uploads_from_the_same_session(self, ctx, tmp_path, monkeypatch):
+        from jiuwenswarm.server.rsi import ppt_brief
 
+        monkeypatch.setattr(ppt_brief, "_draft_workspace", lambda session: tmp_path / session)
+        template = ppt_brief.save_ppt_asset("session-1", "theme.html", b"template", "template")
+        materials = ppt_brief.save_ppt_material_directory(
+            "session-1", [("docs/figures.csv", b"metric,value")]
+        )
+        outside = tmp_path / "outside.html"
+        outside.write_text("outside", encoding="utf-8")
+        params = {
+            "scenario": "ARTIFACT", "artifact_type": "PRESENTATION", "name": "ppt-assets",
+            "model_refs": {"optimizer": "opt-model"}, "optimization_instruction": "做一页汇报",
+            "template_path": str(template), "materials_path": str(materials), "session_id": "session-1",
+        }
+        for overrides in (
+            {"template_path": str(outside)},
+            {"template_path": str(template.with_suffix(".pptx"))},
+            {"materials_path": str(template)},
+            {"session_id": "session-2"},
+        ):
+            with pytest.raises(RsiBadRequest):
+                ctx.task_service.create({**params, **overrides})
+        result = ctx.task_service.create(params)
+        config = ctx.store.get(result["task_id"]).config
+        assert config["template_path"] == str(template)
+        assert (Path(config["materials_path"]) / "docs" / "figures.csv").read_bytes() == b"metric,value"
+
+    def test_harness_rejects_max_runtime_seconds(self, ctx):
+        params = _harness_create_params(max_runtime_seconds=3600)
+        with pytest.raises(RsiBadRequest):
+            ctx.task_service.create(params)
 
 
 

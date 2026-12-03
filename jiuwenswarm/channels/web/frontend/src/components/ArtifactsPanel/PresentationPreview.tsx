@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
+import { resolveApiUrl } from '../../utils/env';
 import { categoryCenter, categoryPoint, clusteredCategoryBand, ensureNonZeroAxisSpan, linearPosition, spanFromBaseline } from './chartGeometry';
 import {
   MAX_PRESENTATION_PREVIEW_BYTES,
@@ -20,7 +21,7 @@ import {
   type PresentationWorkerResponse,
 } from './pptxPreviewModel';
 
-type PreviewState = 'loading' | 'ready' | 'error' | 'resource-limit' | 'too-large';
+type PreviewState = 'loading' | 'ready' | 'error' | 'load-error' | 'resource-limit' | 'too-large';
 
 function PreviewMessage({ children, danger = false }: { children: string; danger?: boolean }) {
   return (
@@ -39,12 +40,18 @@ export function PresentationPreview({
   url,
   title,
   size,
+  /** 工作台嵌入时收紧画布边距，减少幻灯片四周空白。 */
+  compact = false,
+  /** 缩略图：bottom 横条（默认）/ left 左侧竖排。 */
+  thumbnails = 'bottom',
   onStructureInvalidChange,
 }: {
   artifactId: string;
   url: string;
   title: string;
   size?: number;
+  compact?: boolean;
+  thumbnails?: 'bottom' | 'left';
   onStructureInvalidChange?: (artifactId: string, invalid: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -61,6 +68,7 @@ export function PresentationPreview({
     const controller = new AbortController();
     const worker = new Worker(new URL('./pptxPreview.worker.ts', import.meta.url), { type: 'module' });
     let cancelled = false;
+    let requestFailure: { status?: number; contentType?: string } | undefined;
     setState('loading');
     setPresentation(null);
     worker.onmessage = (event: MessageEvent<PresentationWorkerResponse>) => {
@@ -73,7 +81,7 @@ export function PresentationPreview({
           event.data.presentation.slides.some(slide => slide.status === 'invalid'),
         );
       } else {
-        console.error('Failed to parse presentation preview', event.data.message);
+        console.error('Failed to parse presentation preview', event.data.code, event.data.message);
         setState(event.data.code === 'resource-limit' ? 'resource-limit' : 'error');
       }
       worker.terminate();
@@ -85,12 +93,14 @@ export function PresentationPreview({
       }
       worker.terminate();
     };
-    void fetch(url, { cache: 'no-store', signal: controller.signal })
+    void fetch(resolveApiUrl(url), { cache: 'no-store', signal: controller.signal })
       .then(async response => {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
         const contentLength = Number(response.headers.get('content-length'));
-        if (!response.ok || contentType.includes('text/html') || contentType.includes('application/json'))
+        if (!response.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
+          requestFailure = { status: response.status, contentType };
           throw new Error(`PPTX request failed with HTTP ${response.status}`);
+        }
         if (Number.isFinite(contentLength) && contentLength > MAX_PRESENTATION_PREVIEW_BYTES) throw new Error('presentation_too_large');
         return readLimitedResponse(response);
       })
@@ -99,7 +109,15 @@ export function PresentationPreview({
       })
       .catch(error => {
         if (cancelled || controller.signal.aborted) return;
-        setState(error instanceof Error && error.message === 'presentation_too_large' ? 'too-large' : 'error');
+        const tooLarge = error instanceof Error && error.message === 'presentation_too_large';
+        if (!tooLarge) {
+          console.error('Presentation preview could not be downloaded', {
+            reason: error instanceof Error ? error.message : String(error),
+            status: requestFailure?.status,
+            contentType: requestFailure?.contentType,
+          });
+        }
+        setState(tooLarge ? 'too-large' : 'load-error');
         worker.terminate();
       });
     return () => {
@@ -115,6 +133,7 @@ export function PresentationPreview({
         className="flex h-full min-h-[240px] items-center justify-center gap-2 text-sm text-text-muted"
         aria-label={title}
         data-testid="artifact-presentation-preview"
+        data-variant="loading"
       >
         <LoaderCircle className="animate-spin" size={16} />
         {t('common.loading')}
@@ -123,23 +142,36 @@ export function PresentationPreview({
   }
   if (state === 'too-large')
     return (
-      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview">
+      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview" data-variant="too-large">
         <PreviewMessage danger>{t('artifacts.presentationTooLarge', { size: '50 MiB' })}</PreviewMessage>
+      </div>
+    );
+  if (state === 'load-error')
+    return (
+      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview" data-variant="load-error">
+        <PreviewMessage danger>{t('artifacts.presentationLoadFailed', { defaultValue: t('artifacts.presentationPreviewFailed') })}</PreviewMessage>
       </div>
     );
   if (state === 'resource-limit')
     return (
-      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview">
+      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview" data-variant="resource-limit">
         <PreviewMessage danger>{t('artifacts.presentationResourceLimitExceeded')}</PreviewMessage>
       </div>
     );
   if (state === 'error' || !presentation)
     return (
-      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview">
+      <div className="h-full" aria-label={title} data-testid="artifact-presentation-preview" data-variant="error">
         <PreviewMessage danger>{t('artifacts.presentationPreviewFailed')}</PreviewMessage>
       </div>
     );
-  return <PresentationViewer presentation={presentation} title={title} />;
+  return (
+    <PresentationViewer
+      presentation={presentation}
+      title={title}
+      compact={compact}
+      thumbnails={thumbnails}
+    />
+  );
 }
 
 async function readLimitedResponse(response: Response): Promise<ArrayBuffer> {
@@ -166,8 +198,19 @@ async function readLimitedResponse(response: Response): Promise<ArrayBuffer> {
   return result.buffer;
 }
 
-function PresentationViewer({ presentation, title }: { presentation: PresentationData; title: string }) {
+function PresentationViewer({
+  presentation,
+  title,
+  compact = false,
+  thumbnails = 'bottom',
+}: {
+  presentation: PresentationData;
+  title: string;
+  compact?: boolean;
+  thumbnails?: 'bottom' | 'left';
+}) {
   const { t } = useTranslation();
+  const verticalThumbs = thumbnails === 'left';
   const [slideIndex, setSlideIndex] = useState(0);
   const canvasRef = useRef<HTMLDivElement>(null);
   const thumbnailListRef = useRef<HTMLDivElement>(null);
@@ -178,7 +221,16 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
   useEffect(() => {
     const element = canvasRef.current;
     if (!element) return;
-    const update = () => setViewport({ width: element.clientWidth, height: element.clientHeight });
+    // 忽略滚动条显隐带来的 1~2px 抖动，避免 fit 缩放 ↔ scrollbar 正反馈循环。
+    const update = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      setViewport((prev) =>
+        Math.abs(prev.width - width) < 2 && Math.abs(prev.height - height) < 2
+          ? prev
+          : { width, height },
+      );
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -190,6 +242,22 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
   const updateThumbnailScrollState = useCallback(() => {
     const element = thumbnailListRef.current;
     if (!element) return;
+    if (verticalThumbs) {
+      const isOverflowing = element.scrollHeight > element.clientHeight;
+      const next = {
+        isOverflowing,
+        canScrollBack: isOverflowing && element.scrollTop > 0,
+        canScrollForward: isOverflowing && element.scrollTop < element.scrollHeight - element.clientHeight,
+      };
+      setThumbnailScrollState(current =>
+        current.isOverflowing === next.isOverflowing &&
+        current.canScrollBack === next.canScrollBack &&
+        current.canScrollForward === next.canScrollForward
+          ? current
+          : next,
+      );
+      return;
+    }
     const isOverflowing = element.scrollWidth > element.clientWidth;
     const next = {
       isOverflowing,
@@ -203,7 +271,7 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
         ? current
         : next,
     );
-  }, []);
+  }, [verticalThumbs]);
   useLayoutEffect(() => {
     const element = thumbnailListRef.current;
     if (!element) return;
@@ -215,80 +283,140 @@ function PresentationViewer({ presentation, title }: { presentation: Presentatio
   const scrollThumbnailList = useCallback((direction: -1 | 1) => {
     const element = thumbnailListRef.current;
     if (!element) return;
+    if (verticalThumbs) {
+      element.scrollBy({ top: direction * element.clientHeight, behavior: 'smooth' });
+      return;
+    }
     element.scrollBy({ left: direction * element.clientWidth, behavior: 'smooth' });
-  }, []);
-  const fit = Math.min(Math.max(0.05, (viewport.width - 48) / presentation.width), Math.max(0.05, (viewport.height - 48) / presentation.height));
+  }, [verticalThumbs]);
+  const inset = compact ? 16 : 48;
+  const fit = Math.min(
+    Math.max(0.05, (viewport.width - inset) / presentation.width),
+    Math.max(0.05, (viewport.height - inset) / presentation.height),
+  );
   const scale = fit;
   const goTo = (next: number) => setSlideIndex(Math.min(Math.max(next, 0), presentation.slides.length - 1));
+  const thumbnailButtons = presentation.slides.map((slide, index) => (
+    <button
+      key={slide.id}
+      type="button"
+      className={clsx(
+        'flex w-fit shrink-0 flex-col items-center gap-1 rounded border p-1 transition-colors',
+        index === slideIndex ? 'border-accent bg-accent-subtle' : 'border-transparent hover:border-border hover:bg-secondary',
+      )}
+      onClick={() => goTo(index)}
+      aria-current={index === slideIndex ? 'page' : undefined}
+      aria-label={t('artifacts.presentationGoToSlide', { index: index + 1 })}
+    >
+      <SlideThumbnail presentation={presentation} slide={slide} active={Math.abs(index - slideIndex) <= 1} />
+      <span className="text-[11px] leading-none tabular-nums text-text-muted" aria-hidden="true">
+        {index + 1}
+      </span>
+    </button>
+  ));
   return (
     <div
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden border border-border bg-card"
+      className={clsx(
+        'flex h-full min-h-0 w-full overflow-hidden border border-border bg-card',
+        verticalThumbs ? 'flex-row' : 'flex-col',
+      )}
       aria-label={title}
       data-testid="artifact-presentation-preview"
+      data-compact={compact ? 'true' : undefined}
+      data-thumbnails={thumbnails}
     >
+      {verticalThumbs ? (
+        <nav
+          className="flex h-full w-[168px] shrink-0 flex-col border-r border-border bg-panel"
+          aria-label={t('artifacts.presentationSlides')}
+        >
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={thumbnailListRef}
+              id={thumbnailListId}
+              className="flex h-full min-h-0 flex-col gap-2 overflow-x-hidden overflow-y-auto p-2 [overscroll-behavior-block:contain]"
+              onScroll={updateThumbnailScrollState}
+            >
+              {thumbnailButtons}
+            </div>
+            {thumbnailScrollState.isOverflowing && (
+              <>
+                <button
+                  type="button"
+                  className="absolute left-1/2 top-2 -translate-x-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(-1)}
+                  disabled={!thumbnailScrollState.canScrollBack}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsPrevious')}
+                >
+                  <ChevronUp size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(1)}
+                  disabled={!thumbnailScrollState.canScrollForward}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsNext')}
+                >
+                  <ChevronDown size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
+        </nav>
+      ) : null}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div ref={canvasRef} className="min-h-0 flex-1 overflow-auto bg-bg-muted p-6">
-          <div
-            className="flex min-h-full min-w-full items-center justify-center"
-            style={{ width: Math.max(viewport.width - 48, presentation.width * scale), height: Math.max(viewport.height - 48, presentation.height * scale) }}
-          >
+        <div
+          ref={canvasRef}
+          className={clsx(
+            'min-h-0 flex-1 overflow-hidden bg-bg-muted',
+            compact ? 'p-2' : 'p-6',
+          )}
+        >
+          <div className="flex h-full w-full items-center justify-center">
             <SlideCanvas presentation={presentation} slide={activeSlide} scale={scale} />
           </div>
         </div>
       </section>
-      <nav className="shrink-0 border-t border-border bg-panel" aria-label={t('artifacts.presentationSlides')}>
-        <div className="relative">
-          <div
-            ref={thumbnailListRef}
-            id={thumbnailListId}
-            className="flex min-w-0 gap-2 overflow-x-auto overflow-y-hidden p-2 [overscroll-behavior-inline:contain]"
-            onScroll={updateThumbnailScrollState}
-          >
-            {presentation.slides.map((slide, index) => (
-              <button
-                key={slide.id}
-                type="button"
-                className={clsx(
-                  'flex w-fit shrink-0 flex-col items-center gap-1 rounded border p-1 transition-colors',
-                  index === slideIndex ? 'border-accent bg-accent-subtle' : 'border-transparent hover:border-border hover:bg-secondary',
-                )}
-                onClick={() => goTo(index)}
-                aria-current={index === slideIndex ? 'page' : undefined}
-                aria-label={t('artifacts.presentationGoToSlide', { index: index + 1 })}
-              >
-                <SlideThumbnail presentation={presentation} slide={slide} active={Math.abs(index - slideIndex) <= 1} />
-                <span className="text-[11px] leading-none tabular-nums text-text-muted" aria-hidden="true">
-                  {index + 1}
-                </span>
-              </button>
-            ))}
+      {!verticalThumbs ? (
+        <nav className="shrink-0 border-t border-border bg-panel" aria-label={t('artifacts.presentationSlides')}>
+          <div className="relative">
+            <div
+              ref={thumbnailListRef}
+              id={thumbnailListId}
+              className="flex min-w-0 gap-2 overflow-x-auto overflow-y-hidden p-2 [overscroll-behavior-inline:contain]"
+              onScroll={updateThumbnailScrollState}
+            >
+              {thumbnailButtons}
+            </div>
+            {thumbnailScrollState.isOverflowing && (
+              <>
+                <button
+                  type="button"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(-1)}
+                  disabled={!thumbnailScrollState.canScrollBack}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsPrevious')}
+                >
+                  <ChevronLeft size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => scrollThumbnailList(1)}
+                  disabled={!thumbnailScrollState.canScrollForward}
+                  aria-controls={thumbnailListId}
+                  aria-label={t('artifacts.presentationScrollThumbnailsNext')}
+                >
+                  <ChevronRight size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
           </div>
-          {thumbnailScrollState.isOverflowing && (
-            <>
-              <button
-                type="button"
-                className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
-                onClick={() => scrollThumbnailList(-1)}
-                disabled={!thumbnailScrollState.canScrollBack}
-                aria-controls={thumbnailListId}
-                aria-label={t('artifacts.presentationScrollThumbnailsPrevious')}
-              >
-                <ChevronLeft size={16} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full border border-border bg-card p-1 text-text-muted shadow-sm transition-colors hover:bg-secondary hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
-                onClick={() => scrollThumbnailList(1)}
-                disabled={!thumbnailScrollState.canScrollForward}
-                aria-controls={thumbnailListId}
-                aria-label={t('artifacts.presentationScrollThumbnailsNext')}
-              >
-                <ChevronRight size={16} aria-hidden="true" />
-              </button>
-            </>
-          )}
-        </div>
-      </nav>
+        </nav>
+      ) : null}
     </div>
   );
 }
@@ -573,6 +701,9 @@ function TextBox({ text }: { text: PresentationText }) {
       cancelled = true;
     };
   }, [text]);
+  // resize: shape grows with text. wrap=none: single-line may spill horizontally (PowerPoint).
+  // Otherwise clip to the frame so wrapped lines in a short box do not stack on neighbors.
+  const allowSpill = text.autoFit === 'resize' || text.wrap === 'none';
   const style: CSSProperties = {
     position: 'absolute',
     inset: 0,
@@ -581,7 +712,7 @@ function TextBox({ text }: { text: PresentationText }) {
     justifyContent: text.anchor === 'middle' ? 'center' : text.anchor === 'bottom' ? 'flex-end' : 'flex-start',
     boxSizing: 'border-box',
     padding: `${text.margin.top}px ${text.margin.right}px ${text.margin.bottom}px ${text.margin.left}px`,
-    overflow: text.autoFit === 'resize' ? 'visible' : 'hidden',
+    overflow: allowSpill ? 'visible' : 'hidden',
     color: text.color ?? '#000000',
     fontFamily: fontStack(text.fontFamily, text.eastAsianFontFamily, text.complexScriptFontFamily),
     fontSize: scaledFontSize(text.fontSize),
@@ -602,6 +733,7 @@ function TextBox({ text }: { text: PresentationText }) {
 function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagraph; defaults: PresentationText }) {
   const largestFontSize = Math.max(defaults.fontSize ?? 0, ...paragraph.runs.map(run => run.fontSize ?? 0)) || undefined;
   const hangingIndent = paragraph.bullet && (paragraph.indent ?? 0) < 0 ? -(paragraph.indent ?? 0) : undefined;
+  const nowrap = defaults.wrap === 'none';
   const style: CSSProperties = {
     margin: 0,
     paddingLeft: paragraph.marginLeft,
@@ -609,12 +741,12 @@ function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagra
     textAlign: paragraph.align,
     marginTop: paragraphSpacing(paragraph.spaceBefore),
     marginBottom: paragraphSpacing(paragraph.spaceAfter),
-    lineHeight: presentationLineHeight(paragraph.lineSpacing),
+    lineHeight: presentationLineHeight(paragraph.lineSpacing, largestFontSize),
     fontSize: scaledFontSize(largestFontSize),
-    whiteSpace: 'pre-wrap',
+    whiteSpace: nowrap ? 'nowrap' : 'pre-wrap',
     lineBreak: 'strict',
     overflowWrap: 'normal',
-    wordBreak: 'normal',
+    wordBreak: nowrap ? 'keep-all' : 'normal',
   };
   const content = paragraph.runs.map((run, index) => <TextRun key={index} run={run} defaults={defaults} />);
   if (!paragraph.bullet) return <p style={style}>{content}</p>;
@@ -630,6 +762,7 @@ function TextParagraph({ paragraph, defaults }: { paragraph: PresentationParagra
 
 function TextRun({ run, defaults }: { run: PresentationParagraph['runs'][number]; defaults: PresentationText }) {
   const fontSize = run.fontSize ?? defaults.fontSize;
+  const nowrap = defaults.wrap === 'none';
   const style: CSSProperties = {
     color: run.color ?? defaults.color,
     fontFamily: fontStack(
@@ -645,7 +778,7 @@ function TextRun({ run, defaults }: { run: PresentationParagraph['runs'][number]
     fontStyle: run.italic ? 'italic' : undefined,
     textDecoration: run.underline ? 'underline' : undefined,
     verticalAlign: run.baseline ? `${run.baseline / 1_000}%` : undefined,
-    whiteSpace: 'pre-wrap',
+    whiteSpace: nowrap ? 'nowrap' : 'pre-wrap',
   };
   return <span style={style}>{run.text}</span>;
 }
@@ -659,9 +792,13 @@ function scaledFontSize(value: number | undefined): string | undefined {
   return value === undefined ? undefined : `calc(${value}px * var(--ppt-text-scale, 1))`;
 }
 
+const CJK_FALLBACK_FONTS = ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Source Han Sans SC'] as const;
+
 function fontStack(...fonts: Array<string | undefined>): string {
   const declared = [...new Set(fonts.map(font => font?.trim()).filter((font): font is string => Boolean(font)))];
-  return [...declared.map(font => `"${font.replace(/"/g, '')}"`), 'sans-serif'].join(', ');
+  const fallbacks = CJK_FALLBACK_FONTS.filter(font => !declared.includes(font));
+  const named = [...declared, ...fallbacks].map(font => `"${font.replace(/"/g, '')}"`);
+  return [...named, 'sans-serif'].join(', ');
 }
 
 function ImageNode({ image }: { image: PresentationImage }) {

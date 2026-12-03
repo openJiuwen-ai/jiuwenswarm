@@ -39,6 +39,8 @@ flowchart TB
 
 AgentServer 始终响应 `rsi.capabilities`。`rsi.enabled` 默认为 `false`，此时其它 RSI 请求返回 `RSI_DISABLED`；需在实例 `config/config.yaml` 中显式配置 `rsi.enabled: true` 后使用实验功能。该开关与 `METHOD_NOT_FOUND` 是不同的错误边界。
 
+PPT RSI 的模板和素材通过 `POST /file-api/ppt-asset` 暂存，表单字段包括 `conversation_id`、`kind`（`template` 或 `material`）和 `file`。上传素材文件夹时传 `directory=true`，每个文件使用同名 `file` 字段，文件名携带目录内的相对路径。创建任务时将响应的 `path` 传入 `template_path` 或 `materials_path`，并使用与上传相同的会话 ID。AgentServer 校验路径存在、用途匹配且位于该会话的暂存目录。
+
 
 
 | 项目       | 说明                                                                                  |

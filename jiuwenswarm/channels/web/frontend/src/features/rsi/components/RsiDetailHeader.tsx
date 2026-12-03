@@ -141,6 +141,13 @@ export function RsiDetailHeader({
           const res = await rsiTrainingPause(task.task_id);
           patchTaskStatus(task.task_id, res.status);
         } else if (action === 'resume') {
+          // 演示文稿 Brief 等待：打开确认弹窗，由 brief.answer 负责 resume。
+          if (task.artifact_type === 'PRESENTATION') {
+            window.dispatchEvent(
+              new CustomEvent('rsi-ppt-open-brief', { detail: { taskId: task.task_id } }),
+            );
+            return;
+          }
           const res = await rsiTrainingResume(task.task_id);
           patchTaskStatus(task.task_id, res.status);
         } else if (action === 'stop') {
@@ -205,6 +212,7 @@ export function RsiDetailHeader({
     },
     [
       task.task_id,
+      task.artifact_type,
       task.best_artifact,
       report,
       patchTaskStatus,
@@ -214,6 +222,7 @@ export function RsiDetailHeader({
       onOpenArtifact,
       clearActionMessages,
       showActionMessage,
+      t,
     ],
   );
 
@@ -256,13 +265,32 @@ export function RsiDetailHeader({
   const typeLabel = typeDisplayLabel(task.scenario, task.artifact_type);
   const badge = statusBadgeInfo(task.status);
   const maxIter = t('rsi.detail.tagMaxIterations') + '：' + task.config.max_iterations;
+  const maxRuntimeSeconds = task.config.max_runtime_seconds;
+  const maxRuntimeLabel =
+    task.artifact_type === 'PRESENTATION' && maxRuntimeSeconds != null && maxRuntimeSeconds > 0
+      ? (() => {
+          const hours = maxRuntimeSeconds / 3600;
+          const hoursText = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
+          return (
+            t('rsi.detail.tagMaxRuntime') +
+            '：' +
+            hoursText +
+            ' ' +
+            t('rsi.createDialog.maxRuntimeUnit')
+          );
+        })()
+      : null;
   const createdLabel = t('rsi.detail.tagCreatedAt', { defaultValue: '创建时间' }) + '：' + formatDateTime(createdAt);
   const failureReason = badge.kind === 'failed' ? task.failure_reason : null;
+
+  const displayName = (task.name || '').trim() || task.task_id;
 
   return (
     <div className="rsi-detail__header">
       <div className="rsi-detail__title-row">
-        <div className="rsi-detail__name">{task.name}</div>
+        <div className="rsi-detail__name" title={displayName}>
+          {displayName}
+        </div>
         <div className="rsi-detail__header-actions">
           {actionSuccess && (
             <div className="rsi-detail__action-success" role="status">
@@ -358,6 +386,12 @@ export function RsiDetailHeader({
         </span>
         <span className="rsi-detail__divider" />
         <span className="rsi-detail__tag rsi-detail__tag--meta">{maxIter}</span>
+        {maxRuntimeLabel ? (
+          <>
+            <span className="rsi-detail__divider" />
+            <span className="rsi-detail__tag rsi-detail__tag--meta">{maxRuntimeLabel}</span>
+          </>
+        ) : null}
         <span className="rsi-detail__divider" />
         <span className="rsi-detail__tag rsi-detail__tag--meta">{createdLabel}</span>
       </div>

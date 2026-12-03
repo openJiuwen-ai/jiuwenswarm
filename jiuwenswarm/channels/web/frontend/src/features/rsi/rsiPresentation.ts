@@ -421,7 +421,9 @@ export interface RsiNodePresentation {
 
 function artifactObjectLabel(scenario: RsiScenario, artifactType: RsiArtifactType | null): string {
   if (scenario === 'HARNESS') return 'Harness';
-  return artifactType === 'PROGRAM' ? '程序' : '论文';
+  if (artifactType === 'PROGRAM') return '程序';
+  if (artifactType === 'PRESENTATION') return '演示文稿';
+  return '论文';
 }
 
 export const SKIPPED_TARGET_REACHED = 'SKIPPED_TARGET_REACHED';
@@ -687,6 +689,10 @@ export function formatScore(score: number | null, digits = 1): string {
   return score.toFixed(digits);
 }
 
+export function formatPresentationScore(score: number | null | undefined): string {
+  return score == null ? '—' : formatScore(score, Number.isInteger(score) ? 0 : 1);
+}
+
 // 程序演进的分数按百分制显示：×100 后保留 1 位小数（0.5524531 → 55.2）。
 // 引擎给的是归一化到 [0,1] 的分数，常在 0.5 附近以千分位变化
 // （relative_to_baseline 下 2x 的改进也只到 0.667），百分制正好把那一档变化摆到小数点前。
@@ -763,17 +769,34 @@ export function formatDateTime(iso: string | null | undefined): string {
   );
 }
 
+/** 运行时长：秒 → `45s` / `12m 05s` / `1h 03m`。 */
+export function formatElapsedDuration(totalSeconds: number | null | undefined): string {
+  if (totalSeconds == null || !Number.isFinite(totalSeconds) || totalSeconds < 0) return '--';
+  const sec = Math.floor(totalSeconds);
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  const seconds = sec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
+  if (minutes > 0) return `${minutes}m ${pad(seconds)}s`;
+  return `${seconds}s`;
+}
+
 // 场景显示名：面向用户的名称不再使用“产物优化|论文”这种技术分隔符。
 export function scenarioLabel(scenario: 'HARNESS' | 'ARTIFACT'): string {
   return scenario === 'HARNESS' ? 'Harness优化' : '产物优化';
 }
-export function artifactTypeLabel(type: 'PAPER' | 'PROGRAM'): string {
-  return type === 'PAPER' ? '论文' : '程序';
+export function artifactTypeLabel(type: RsiArtifactType): string {
+  if (type === 'PROGRAM') return '程序';
+  if (type === 'PRESENTATION') return '演示文稿';
+  return '论文';
 }
-// 完整类型标签：Harness优化 / 论文优化 / 程序优化
-export function typeDisplayLabel(scenario: 'HARNESS' | 'ARTIFACT', artifactType: 'PAPER' | 'PROGRAM' | null): string {
+// 完整类型标签：Harness优化 / 论文优化 / 程序优化 / 演示文稿优化
+export function typeDisplayLabel(scenario: 'HARNESS' | 'ARTIFACT', artifactType: RsiArtifactType | null): string {
   if (scenario === 'HARNESS') return 'Harness优化';
-  return artifactType === 'PROGRAM' ? '程序优化' : '论文优化';
+  if (artifactType === 'PROGRAM') return '程序优化';
+  if (artifactType === 'PRESENTATION') return '演示文稿优化';
+  return '论文优化';
 }
 
 // 状态徽章信息：i18n 标签 key + 图标类型
@@ -811,6 +834,7 @@ export function nodeDisplayName(
   if (type === 'ROOT') {
     if (scenario === 'HARNESS') return '基线Harness';
     if (artifactType === 'PAPER') return '基线论文';
+    if (artifactType === 'PRESENTATION') return '基线演示文稿';
     return '基线程序';
   }
   const objectLabel = artifactObjectLabel(scenario, artifactType);

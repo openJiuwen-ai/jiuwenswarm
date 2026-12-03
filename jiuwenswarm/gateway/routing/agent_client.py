@@ -40,11 +40,25 @@ logger = logging.getLogger(__name__)
 _STREAM_TRAILING_MESSAGE_GRACE_SECONDS = 0.7
 AGENT_REQUEST_TIMEOUT_SECONDS: float = 600.0
 _UNARY_REQUEST_TIMEOUT_SECONDS = AGENT_REQUEST_TIMEOUT_SECONDS
+_PPT_FLOW_TIMEOUT_SECONDS = 3600.0
 
 
 class _ReceiverFailure:
     def __init__(self, exc: BaseException) -> None:
         self.exc = exc
+
+
+def _unary_timeout_seconds(envelope: E2AEnvelope) -> float:
+    """Return the Gateway's wait limit for the AgentServer response.
+
+    After one hour, Gateway stops waiting for the PPT flow response. This
+    timeout does not cancel the run. AgentServer applies the flow's own
+    runtime budget (12 hours by default). Other unary calls wait up to 600s.
+    """
+    method = getattr(envelope, "method", None)
+    if method == "rsi.ppt.flow":
+        return _PPT_FLOW_TIMEOUT_SECONDS
+    return _UNARY_REQUEST_TIMEOUT_SECONDS
 
 
 def _wire_request_id_key(request_id: Any) -> str:
@@ -432,18 +446,19 @@ class WebSocketAgentServerClient(AgentServerClient):
                 payload = _e2a_to_wire(envelope)
                 await self._send_wire_payload(payload)
 
+            timeout_seconds = _unary_timeout_seconds(envelope)
             try:
-                data = await asyncio.wait_for(queue.get(), timeout=_UNARY_REQUEST_TIMEOUT_SECONDS)
+                data = await asyncio.wait_for(queue.get(), timeout=timeout_seconds)
                 if isinstance(data, _ReceiverFailure):
                     raise RuntimeError("AgentServer WebSocket connection closed") from data.exc
             except asyncio.TimeoutError as e:
                 logger.warning(
                     "[WebSocketAgentServerClient] 非流式请求超时: request_id=%s timeout=%ss",
                     rid,
-                    _UNARY_REQUEST_TIMEOUT_SECONDS,
+                    timeout_seconds,
                 )
                 raise RuntimeError(
-                    f"AgentServer 非流式请求超时 (request_id={rid}, timeout={_UNARY_REQUEST_TIMEOUT_SECONDS}s)"
+                    f"AgentServer 非流式请求超时 (request_id={rid}, timeout={timeout_seconds}s)"
                 ) from e
             resp = parse_agent_server_wire_unary(data)
             return resp

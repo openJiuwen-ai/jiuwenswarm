@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from jiuwenswarm.agents.harness.common.rsi.errors import (
+    RsiBadRequest,
     RsiNotReady,
     RsiPathInvalid,
     RsiScenarioNotSupported,
@@ -49,6 +50,14 @@ def _plain(value: Any) -> Any:
         return [_plain(item) for item in value]
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
+    # Attribute bags (e.g. SimpleNamespace from presentation read_state).
+    raw_dict = getattr(value, "__dict__", None)
+    if isinstance(raw_dict, dict) and raw_dict:
+        return {
+            str(key): _plain(item)
+            for key, item in raw_dict.items()
+            if not str(key).startswith("_")
+        }
     return str(value)
 
 
@@ -276,12 +285,16 @@ def provider_state_to_progress(state: Any) -> dict[str, Any]:
             "score": None,
             "baseline": None,
         }
-    return {
+    progress = {
         "iteration": _safe_int(raw.get("iteration")),
         "total_iterations": _safe_int(raw.get("total_iterations")),
         "score": _safe_float_or_none(raw.get("score")),
         "baseline": _safe_float_or_none(raw.get("baseline")),
     }
+    started = str(raw.get("generate_started_at") or "").strip()
+    if started:
+        progress["generate_started_at"] = started
+    return progress
 
 
 class ArtifactEngineAdapter:
@@ -297,7 +310,7 @@ class ArtifactEngineAdapter:
         tasks_root: str | Path | None = None,
     ) -> None:
         normalized = str(artifact_type or "").strip().upper()
-        if normalized not in {"PROGRAM", "PAPER"}:
+        if normalized not in {"PROGRAM", "PAPER", "PRESENTATION"}:
             raise RsiScenarioNotSupported(f"不支持的 artifact_type: {artifact_type}")
         self.artifact_type = normalized
         self.provider = provider
@@ -366,13 +379,34 @@ class ArtifactEngineAdapter:
                     or task.config.get("optimization_instruction")
                     or task.config.get("instruction")
                 )
-                if self.artifact_type == "PAPER"
+                if self.artifact_type in {"PAPER", "PRESENTATION"}
                 else None
             ),
         }
         web_proxy = str(task.config.get("web_proxy") or "").strip() or None
         if web_proxy and self.artifact_type == "PAPER":
             kwargs["web_proxy"] = web_proxy
+        if self.artifact_type == "PRESENTATION":
+            from jiuwenswarm.server.rsi.ppt_brief import resolve_ppt_asset
+
+            session_id = str(task.config.get("rsi_session_id") or "").strip()
+            template_path = str(task.config.get("template_path") or "").strip()
+            materials_path = str(task.config.get("materials_path") or "").strip()
+            try:
+                if template_path:
+                    kwargs["template_path"] = resolve_ppt_asset(session_id, template_path, "template")
+                if materials_path:
+                    kwargs["materials_path"] = resolve_ppt_asset(session_id, materials_path, "material")
+            except ValueError as exc:
+                raise RsiBadRequest(str(exc)) from exc
+            raw_runtime = task.config.get("max_runtime_seconds")
+            if raw_runtime is not None and raw_runtime != "":
+                try:
+                    runtime = float(raw_runtime)
+                except (TypeError, ValueError):
+                    runtime = None
+                if runtime is not None and runtime > 0 and "max_runtime_seconds" in request_fields:
+                    kwargs["max_runtime_seconds"] = runtime
         if "resume" in request_fields:
             kwargs["resume"] = resume
 

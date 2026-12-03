@@ -7,7 +7,21 @@
  */
 
 import { webRequest } from '../../services/webClient';
+import { buildRuntimeIdentityHeaders } from '../../services/runtimeScope';
 import { rsiMock } from './mockData';
+import {
+  buildPptLocalSimReport,
+  buildPptLocalSimTaskGet,
+  buildPptLocalSimTree,
+  buildPptLocalSimUsage,
+  createPptLocalSimTask,
+  getPptLocalSimTask,
+  isPresentationUnsupportedError,
+  isPptLocalSimTask,
+  listPptLocalSimTasks,
+  patchPptLocalSimStatus,
+  removePptLocalSimTask,
+} from './pptLocalSim';
 import type {
   RsiArtifactDownloadResult,
   RsiArtifactFileGetResult,
@@ -150,7 +164,9 @@ export function normalizeRsiArtifactType(value: unknown): RsiArtifactType | null
   const normalized = String(value ?? '')
     .trim()
     .toUpperCase();
-  return normalized === 'PAPER' || normalized === 'PROGRAM' ? normalized : null;
+  return normalized === 'PAPER' || normalized === 'PROGRAM' || normalized === 'PRESENTATION'
+    ? (normalized as RsiArtifactType)
+    : null;
 }
 
 export function normalizeRsiStatus(value: unknown, fallback: RsiTaskStatus = 'CREATED'): RsiTaskStatus {
@@ -195,6 +211,7 @@ function normalizeProgress(value: unknown, defaults?: { total?: number }): RsiTa
     total_iterations: asNumber(raw.total_iterations ?? raw.total ?? defaults?.total),
     score: asNullableNumber(raw.score),
     baseline: asNullableNumber(raw.baseline ?? raw.base),
+    generate_started_at: asNullableString(raw.generate_started_at),
   };
 }
 
@@ -316,14 +333,19 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
       },
       input_file: asNullableString(config.input_file),
       max_iterations: asNumber(config.max_iterations, 1),
+      max_runtime_seconds: asNullableNumber(config.max_runtime_seconds),
       optimization_instruction: asNullableString(config.optimization_instruction),
       artifact_path: asNullableString(config.artifact_path),
+      template_path: asNullableString(config.template_path),
+      materials_path: asNullableString(config.materials_path),
       web_proxy_configured: config.web_proxy_configured === true,
     },
     progress,
     best_artifact: normalizeBestArtifact(raw.best_artifact),
     usage: normalizeUsage(raw.usage),
     failure_reason: asNullableString(raw.failure_reason),
+    created_at: asNullableString(raw.created_at),
+    updated_at: asNullableString(raw.updated_at),
   };
 }
 
@@ -585,6 +607,10 @@ export function rsiDatasetValidate(params: RsiDatasetValidateParams): Promise<Rs
 
 export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreateResult> {
   if (isMockEnabled()) {
+    if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION') {
+      const sim = createPptLocalSimTask(params);
+      return rsiMock.delay({ task_id: sim.task_id, status: sim.status });
+    }
     return rsiMock.delay({
       task_id: 'rsi-task-001',
       status: 'CREATED',
@@ -604,16 +630,58 @@ export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreat
     wire.input_file = params.input_file;
   }
   if (params.artifact_path?.trim()) wire.artifact_path = params.artifact_path;
+  if (params.scenario === 'ARTIFACT' && params.template_path?.trim()) {
+    wire.template_path = params.template_path.trim();
+  }
+  if (params.scenario === 'ARTIFACT' && params.materials_path?.trim()) {
+    wire.materials_path = params.materials_path.trim();
+  }
   if (params.max_iterations != null) wire.max_iterations = params.max_iterations;
+  if (params.max_runtime_seconds != null) wire.max_runtime_seconds = params.max_runtime_seconds;
   if (params.optimization_instruction?.trim()) wire.optimization_instruction = params.optimization_instruction;
   if (params.web_proxy?.trim()) wire.web_proxy = params.web_proxy.trim();
-  return webRequest<unknown>(METHOD.taskCreate, withRsiSession(wire)).then((value) => {
-    const raw = asRecord(value) ?? {};
-    return {
-      task_id: asString(raw.task_id),
-      status: normalizeRsiStatus(raw.status),
-    };
+  return webRequest<unknown>(METHOD.taskCreate, withRsiSession(wire))
+    .then((value) => {
+      const raw = asRecord(value) ?? {};
+      return {
+        task_id: asString(raw.task_id),
+        status: normalizeRsiStatus(raw.status),
+      };
+    })
+    .catch((error: unknown) => {
+      // PRESENTATION 已接真实后端：不再静默回落本地模拟，避免「创建即完成+示意稿」。
+      if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION' && isPresentationUnsupportedError(error)) {
+        throw new Error(
+          error instanceof Error
+            ? `演示文稿任务创建失败（后端未接受 PRESENTATION）：${error.message}`
+            : '演示文稿任务创建失败（后端未接受 PRESENTATION）',
+        );
+      }
+      throw error;
+    });
+}
+
+export async function uploadRsiPptAsset(files: File[], kind: 'template' | 'material'): Promise<string> {
+  if (isMockEnabled()) return files[0].name;
+  const sessionId = getRsiSessionId();
+  const form = new FormData();
+  form.append('conversation_id', sessionId);
+  form.append('kind', kind);
+  if (kind === 'material') form.append('directory', 'true');
+  for (const file of files) {
+    form.append('file', file, file.webkitRelativePath || file.name);
+  }
+  const response = await fetch('/file-api/ppt-asset', {
+    method: 'POST',
+    headers: buildRuntimeIdentityHeaders(`req_ppt_asset_${Date.now().toString(36)}`, { session_id: sessionId }),
+    body: form,
   });
+  const result = asRecord(await response.json());
+  const path = asString(result?.path);
+  if (!response.ok || !path) {
+    throw new Error(asString(result?.error) || `PPT upload failed (${response.status})`);
+  }
+  return path;
 }
 
 const normalizeTaskListPayload = (value: unknown): RsiTaskListItem[] => {
@@ -625,11 +693,32 @@ const normalizeTaskListPayload = (value: unknown): RsiTaskListItem[] => {
 };
 
 export function rsiTaskList(params: RsiTaskListParams = {}): Promise<RsiTaskListItem[]> {
+  const mergeLocalPresentation = (list: RsiTaskListItem[]): RsiTaskListItem[] => {
+    const local = listPptLocalSimTasks().map((sim) => ({
+      task_id: sim.task_id,
+      name: sim.name,
+      scenario: 'ARTIFACT' as const,
+      artifact_type: 'PRESENTATION' as const,
+      status: sim.status,
+      iter: { current: 1, total: sim.max_iterations },
+      score: 86,
+      best: 'V2',
+      base: 71,
+      gain: 15,
+      running: sim.status === 'RUNNING',
+      created_at: sim.created_at,
+    }));
+    const merged = [...local, ...list.filter((item) => !isPptLocalSimTask(item.task_id))];
+    if (params.scenario) return merged.filter((item) => item.scenario === params.scenario);
+    if (params.artifact_type) return merged.filter((item) => item.artifact_type === params.artifact_type);
+    return merged;
+  };
+
   if (isMockEnabled()) {
     let list = [...rsiMock.tasks];
     if (params.scenario) list = list.filter((item) => item.scenario === params.scenario);
     if (params.artifact_type) list = list.filter((item) => item.artifact_type === params.artifact_type);
-    return rsiMock.delay({ tasks: list }).then(normalizeTaskListPayload);
+    return rsiMock.delay({ tasks: list }).then((value) => mergeLocalPresentation(normalizeTaskListPayload(value)));
   }
   const wire: Record<string, unknown> = {};
   if (params.scenario) wire.scenario = toWireScenario(params.scenario);
@@ -639,13 +728,14 @@ export function rsiTaskList(params: RsiTaskListParams = {}): Promise<RsiTaskList
 
 export function rsiTaskGet(taskId: string): Promise<RsiTaskGetResult> {
   if (isMockEnabled()) {
-    return rsiMock.delay(rsiMock.taskGet(taskId) ?? rsiMock.taskGet('rsi-task-001'));
+    return rsiMock.delay(buildPptLocalSimTaskGet(taskId) ?? rsiMock.taskGet(taskId) ?? rsiMock.taskGet('rsi-task-001'));
   }
   return webRequest<unknown>(METHOD.taskGet, withRsiSession({ task_id: taskId })).then(normalizeTask);
 }
 
 export function rsiTaskDelete(taskId: string): Promise<{ ok: boolean }> {
   if (isMockEnabled()) {
+    if (isPptLocalSimTask(taskId)) removePptLocalSimTask(taskId);
     return rsiMock.delay({ ok: true });
   }
   return webRequest<unknown>(METHOD.taskDelete, withRsiSession({ task_id: taskId })).then((value) => ({
@@ -661,7 +751,9 @@ function trainingControl(method: string, taskId: string): Promise<RsiTrainingCon
       [METHOD.trainingResume]: 'QUEUED',
       [METHOD.trainingTerminate]: 'TERMINATED',
     };
-    return rsiMock.delay({ status: statuses[method] ?? 'RUNNING' });
+    const status = statuses[method] ?? 'RUNNING';
+    if (isPptLocalSimTask(taskId)) patchPptLocalSimStatus(taskId, status);
+    return rsiMock.delay({ status });
   }
   return webRequest<unknown>(method, withRsiSession({ task_id: taskId })).then((value) => ({
     status: normalizeRsiStatus(asRecord(value)?.status),
@@ -686,27 +778,38 @@ export function rsiTrainingTerminate(taskId: string): Promise<RsiTrainingControl
 
 export function rsiReportGet(taskId: string): Promise<RsiReportGetResult | null> {
   if (isMockEnabled()) {
-    return rsiMock.delay(rsiMock.report(taskId) ?? null);
+    return rsiMock.delay(buildPptLocalSimReport(taskId) ?? rsiMock.report(taskId) ?? null);
   }
   return webRequest<unknown>(METHOD.reportGet, withRsiSession({ task_id: taskId })).then(normalizeReport);
 }
 
 export function rsiUsageGet(taskId: string): Promise<RsiUsageGetResult | null> {
   if (isMockEnabled()) {
-    return rsiMock.delay(rsiMock.usage(taskId) ?? null);
+    return rsiMock.delay(buildPptLocalSimUsage(taskId) ?? rsiMock.usage(taskId) ?? null);
   }
   return webRequest<unknown>(METHOD.usageGet, withRsiSession({ task_id: taskId }))
     .then(normalizeUsageResult)
     .catch((error: unknown) => {
       // CREATED 阶段还没有 usage snapshot；服务层目前用 TASK_NOT_FOUND 表示该状态。
       const code = asRecord(error)?.code;
-      if (code === 'TASK_NOT_FOUND' || code === 'INTERNAL_ERROR') return null;
+      if (code === 'TASK_NOT_FOUND') return null;
       throw error;
     });
 }
 
 export function rsiArtifactDownload(taskId: string, artifactId?: string): Promise<RsiArtifactDownloadResult> {
   if (isMockEnabled()) {
+    const sim = getPptLocalSimTask(taskId);
+    if (sim) {
+      const path = sim.artifact_path || 'presentation.pptx';
+      return rsiMock.delay({
+        path,
+        kind: 'artifact_package',
+        is_best: true,
+        filename: path.split(/[\\/]/).pop() || 'presentation.pptx',
+        is_directory: false,
+      });
+    }
     return rsiMock.delay(rsiMock.artifactDownload(taskId, artifactId));
   }
   const params: Record<string, unknown> = { task_id: taskId };
@@ -760,7 +863,7 @@ export function rsiArtifactFilesGet(taskId: string, path: string): Promise<RsiAr
 
 export function rsiTreeGet(taskId: string): Promise<RsiTreeGetResult> {
   if (isMockEnabled()) {
-    return rsiMock.delay(rsiMock.tree(taskId));
+    return rsiMock.delay(buildPptLocalSimTree(taskId) ?? rsiMock.tree(taskId));
   }
   return webRequest<unknown>(METHOD.treeGet, withRsiSession({ task_id: taskId })).then(normalizeTree);
 }
