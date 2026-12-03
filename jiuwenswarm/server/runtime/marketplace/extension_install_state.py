@@ -11,6 +11,7 @@ member records are written by the host that loaded the member.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 import tempfile
 import time
@@ -19,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import portalocker
+
+logger = logging.getLogger(__name__)
 
 _LOCK_TIMEOUT = 5.0
 _PACKAGE_STATUSES = {"pending", "active", "standby", "disabled", "failed", "uninstalling"}
@@ -309,9 +312,13 @@ class ExtensionInstallState:
                     json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                 )
                 staging.replace(path)
-        except OSError:
-            # Remembering the hint must never fail the state mutation.
-            return
+        except (OSError, portalocker.exceptions.LockException) as exc:
+            # The ledger mutation already committed; a hint failure must stay a
+            # hint and never surface as a failed management operation.
+            logger.warning(
+                "[ExtensionsV2] could not remember last active %s@%s: %s",
+                package_id, version, exc,
+            )
 
     # ── file access ───────────────────────────────────────────────────────
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from shutil import copytree
+from shutil import copytree, rmtree
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -1623,8 +1623,12 @@ async def test_import_recovers_from_a_manually_deleted_copy(
     assert store.get("demo.ghost").active is True
 
 
-async def test_reconcile_releases_a_loaded_copy_that_was_deleted(tmp_path: Path) -> None:
+async def test_reconcile_releases_a_loaded_copy_that_was_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from jiuwenswarm.extensions_v2.management.adapter import _reconcile_missing_copies
+
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: tmp_path / "installed")
 
     class _Manager:
         def __init__(self) -> None:
@@ -1641,8 +1645,9 @@ async def test_reconcile_releases_a_loaded_copy_that_was_deleted(tmp_path: Path)
                 )
             ]
 
-        async def disable_version(self, package_id: str, version: str) -> None:
+        async def release_missing_version(self, package_id: str, version: str) -> bool:
             self.released.append((package_id, version))
+            return True
 
     manager = _Manager()
 
@@ -1687,3 +1692,58 @@ async def test_uninstalling_the_active_version_keeps_the_others_off(
     assert store.active_instance(package_id) is None
     remaining = store.get(package_id, "1.8.9")
     assert (remaining.active, remaining.enabled, remaining.status) == (False, False, "disabled")
+
+
+async def test_reconcile_releases_a_loaded_copy_from_a_real_manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    source = write_package(tmp_path / "source", package_id="demo.gone")
+    archive = archive_package(source)
+    reports = await manager.install([source])
+    assert reports and reports[0].status == "SUCCESS"
+    assert any(record.package_id == "demo.gone" for record in manager.active_packages())
+    rmtree(manager.install_dir / "demo.gone")
+
+    await adapter_module._reconcile_missing_copies(manager)
+
+    assert not any(record.package_id == "demo.gone" for record in manager.active_packages())
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    assert store.get("demo.gone") is None
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive)})
+    )
+    assert response.ok
+    assert any(record.package_id == "demo.gone" for record in manager.active_packages())
+
+
+async def test_uninstall_keeps_a_failed_version_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id="demo.pkg", version="2.0.0", origin="user",
+        active=True, enabled=True, domain="gateway", status="active",
+        install_path=str(manager.install_dir / "demo.pkg" / "2.0.0"),
+    ))
+    store.upsert(ExtensionInstallRecord(
+        package_id="demo.pkg", version="1.0.0", origin="user",
+        active=False, enabled=False, domain="gateway", status="failed",
+        error="module import failed",
+        install_path=str(manager.install_dir / "demo.pkg" / "1.0.0"),
+    ))
+
+    response = await PackageManagementAdapter().handle(
+        _request(
+            ReqMethod.EXTENSIONS_V2_UNINSTALL,
+            {"package_id": "demo.pkg", "version": "2.0.0"},
+        )
+    )
+
+    assert response.ok
+    failed = store.get("demo.pkg", "1.0.0")
+    assert (failed.status, failed.error, failed.enabled) == ("failed", "module import failed", False)
+    assert store.active_instance("demo.pkg") is None
