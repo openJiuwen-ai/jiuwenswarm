@@ -708,6 +708,12 @@ create request takes precedence over the policy field. Accepted values are
   policy's egress allow-list; `host` shares the host network namespace, in which
   case in-sandbox egress/ingress rules are not installed (as with the default
   runtime). Use `isolated` when you need egress restrictions.
+- Egress `allowed_ips` under `isolated`: only single-host public IPs are
+  accepted (IPv4 `/32` or a bare address, IPv6 `/128` or a bare address).
+  CIDR ranges that cover more than one address are rejected at sandbox
+  creation (also when an existing Lite sandbox is started or restarted with
+  such a stored policy; recreate it with explicit hosts). `0.0.0.0/0`, `::/0`
+  and non-public IPv6 entries are ignored.
 - Capabilities and LSM: the lite runtime does not ask for extra Linux
   capabilities. In container deployments you may need to relax seccomp,
   AppArmor, and system-path restrictions so that the nested isolation can start;

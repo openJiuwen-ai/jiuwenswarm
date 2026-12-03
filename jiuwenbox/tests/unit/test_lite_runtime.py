@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import shutil
 import subprocess
@@ -1197,3 +1198,89 @@ class TestConcurrency:
         assert rt._policies == {}  # noqa
         assert rt._engines == {}  # noqa
         assert rt._pending == {}  # noqa
+
+
+# allowed_ips CIDR / IPv6 mapping (N5-03)
+_IP_NET = ".".join(("1", "1", "1"))                          # 1.1.1.x, public
+_IP_SUPERNET = f"{'.'.join(('1', '1', '0', '0'))}/16"       # contains _IP_NET.0/24
+_IP6_HOST = ":".join(("2606", "4700", "4700", "", "1111"))  # public IPv6 host
+_IP6_NET = f"{':'.join(('2606', '4700', '', ''))}/32"
+_IP6_ULA_HOST = ":".join(("fd00", "", "1"))                 # non-public IPv6 host
+_IP6_ULA_NET = f"{':'.join(('fd00', ''))}:/8"
+
+
+def _cidr_spec(egress: dict) -> SecurityPolicy:
+    return SecurityPolicy.model_validate({
+        **cl_BASE, "network": {"mode": "isolated", "egress": {"allowed_ports": [443], **egress}},
+    })
+
+
+@pytest.mark.parametrize("entry", [f"{_IP_NET}.0/24", _IP6_NET, f"{_IP_B}.0/24"])
+def test_allowed_ip_range_rejected_at_create_not_truncated(entry):
+    spec = _cidr_spec({"allowed_domains": ["api.example.com"], "allowed_ips": [entry]})
+    dep = cl_dep(backing_root="/tmp/lite-cidr")
+    policy = to_sandbox_policy(spec, "s1", None, dep)
+    ip_endpoints = [e.address for e in policy.network.endpoints if e.kind == "ip"]
+    # The range is never narrowed to its network address (or any single host).
+    assert ip_endpoints == [str(ipaddress.ip_network(entry, strict=False))]
+    with pytest.raises(PolicyValidationError, match="is a CIDR range.*single-host public IPs"):
+        check_deployment(policy, dep)
+
+
+@pytest.mark.asyncio
+async def test_allowed_ip_range_fails_lite_create():
+    dep = cx_dep()
+    rt = LiteRuntime(dep, engine=CxFakeEngine(dep))
+    with TemporaryDirectory() as td:
+        pf = cx_pf(Path(td), network={"mode": "isolated", "egress": {
+            "allowed_ips": [f"{_IP_NET}.0/24"], "allowed_ports": [443],
+        }})
+        with pytest.raises(PolicyValidationError, match="CIDR range"):
+            await rt.create("s1", pf)
+    assert "s1" not in rt._policies  # noqa
+
+
+@pytest.mark.parametrize("entry,expected", [
+    (f"{_IP6_HOST}/128", _IP6_HOST),
+    (_IP6_HOST, _IP6_HOST),
+    (f"{_IP_NET}.1/32", f"{_IP_NET}.1"),
+    (f"{_IP_NET}.1", f"{_IP_NET}.1"),
+])
+def test_allowed_single_host_ipv4_and_ipv6_become_endpoints(entry, expected):
+    spec = _cidr_spec({"allowed_ips": [entry]})
+    dep = cl_dep(backing_root="/tmp/lite-host")
+    policy = to_sandbox_policy(spec, "s1", None, dep)
+    assert [(e.kind, e.address, e.port) for e in policy.network.endpoints] == [("ip", expected, 443)]
+    check_deployment(policy, dep)
+
+
+@pytest.mark.parametrize("entry", [
+    "0.0.0.0", "0.0.0.0/0", "::", "::/0", "::/128",
+    "::1/128", _IP6_ULA_HOST, _IP6_ULA_NET,
+    "not-an-ip", f"{_IP_NET}.1/33",
+])
+def test_unspecified_non_public_ipv6_or_unparseable_allowed_ip_dropped(entry):
+    assert _endpoints_from_egress(_cidr_spec({"allowed_ips": [entry]})) == ()
+
+
+@pytest.mark.parametrize("entry", ["0.0.0.0/0", "::/0", _IP6_ULA_HOST])
+def test_dropped_allowed_ip_does_not_block_create(entry):
+    spec = _cidr_spec({"allowed_domains": ["api.example.com"], "allowed_ips": [entry]})
+    dep = cl_dep(backing_root="/tmp/lite-drop")
+    policy = to_sandbox_policy(spec, "s1", None, dep)
+    assert [e.address for e in policy.network.endpoints] == ["api.example.com"]
+    check_deployment(policy, dep)
+
+
+def test_blocked_ipv6_host_dropped():
+    spec = _cidr_spec({"allowed_ips": [_IP6_HOST], "blocked_ips": [_IP6_NET]})
+    assert _endpoints_from_egress(spec) == ()
+
+
+@pytest.mark.parametrize("blocked,dropped", [
+    ([_IP_SUPERNET], True),
+    (["bogus", _IP6_NET, f"{_IP_NET}.128/25"], False),
+])
+def test_allowed_range_inside_blocked_range_dropped(blocked, dropped):
+    spec = _cidr_spec({"allowed_ips": [f"{_IP_NET}.0/24"], "blocked_ips": blocked})
+    assert (_endpoints_from_egress(spec) == ()) is dropped
