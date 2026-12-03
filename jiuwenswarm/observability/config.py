@@ -22,6 +22,7 @@ DEFAULT_FLUSH_INTERVAL_MS = 200
 DEFAULT_RETENTION_DAYS = 7
 DEFAULT_POLL_INTERVAL_MS = 2000
 DEFAULT_DETAIL_MAX_BYTES = 4 * 1024 * 1024
+DEFAULT_STORE_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 DEFAULT_SESSION_DATABASE_DIRECTORY = "sessions"
 
 DEFAULT_DIAGNOSIS_KEEP_DAYS = 7
@@ -41,6 +42,7 @@ class TrajectoryStoreSettings:
     flush_interval_ms: int
     poll_interval_ms: int
     detail_max_bytes: int = DEFAULT_DETAIL_MAX_BYTES
+    max_total_bytes: int = DEFAULT_STORE_MAX_TOTAL_BYTES
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,16 @@ def _positive_int(value: Any, default: int, *, minimum: int = 1) -> int:
     except (TypeError, ValueError):
         return default
     return parsed if parsed >= minimum else default
+
+
+def _non_negative_int(value: Any, default: int) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
 
 
 def _resolve_database_path(value: Any, workspace: Path) -> Path:
@@ -150,6 +162,10 @@ def load_trajectory_store_settings(
             DEFAULT_DETAIL_MAX_BYTES,
             minimum=64 * 1024,
         ),
+        max_total_bytes=_non_negative_int(
+            section.get("max_total_bytes"),
+            DEFAULT_STORE_MAX_TOTAL_BYTES,
+        ),
     )
 
 
@@ -203,6 +219,7 @@ def load_diagnosis_settings(
 __all__ = [
     "DEFAULT_DETAIL_MAX_BYTES",
     "DEFAULT_SESSION_DATABASE_DIRECTORY",
+    "DEFAULT_STORE_MAX_TOTAL_BYTES",
     "DiagnosisSettings",
     "TrajectoryStoreSettings",
     "load_diagnosis_settings",

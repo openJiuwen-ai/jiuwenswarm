@@ -743,9 +743,35 @@ def apply_huawei_maas_span_id_patch() -> None:
             return
         kwargs["custom_headers"] = _write_span_id(headers, uuid.uuid4().hex)
 
+    def _handle_maas_memory_error(
+        self_obj: Any,
+        exc: MemoryError,
+        *,
+        phase: str,
+        model_kw: Any,
+        span: str = "-",
+    ) -> None:
+        _mc = getattr(self_obj, "model_config", None)
+        logger.error(
+            "[MODEL_HTTP] %s MemoryError span=%s model=%s",
+            phase,
+            span,
+            model_kw or getattr(_mc, "model_name", "") or "-",
+        )
+        if not str(exc).strip():
+            raise MemoryError(
+                "MemoryError: local memory exhausted during LLM request"
+            ) from exc
+
     async def _invoke_with_maas_span(self: Any, *args, **kwargs):
         _maybe_inject_maas_span_id(self, kwargs)
-        return await _orig_invoke(self, *args, **kwargs)
+        try:
+            return await _orig_invoke(self, *args, **kwargs)
+        except MemoryError as exc:
+            _handle_maas_memory_error(
+                self, exc, phase="invoke", model_kw=kwargs.get("model")
+            )
+            raise
 
     async def _stream_with_maas_span(self: Any, *args, **kwargs):
         _maybe_inject_maas_span_id(self, kwargs)
@@ -802,6 +828,10 @@ def apply_huawei_maas_span_id_patch() -> None:
         except BaseException as exc:
             _status = "error"
             _exc_name = type(exc).__name__
+            if isinstance(exc, MemoryError):
+                _handle_maas_memory_error(
+                    self, exc, phase="stream", model_kw=kwargs.get("model"), span=_span
+                )
             raise
         finally:
             # 正常结束、超时、取消都打：失败时也要留下本次尝试的汇总

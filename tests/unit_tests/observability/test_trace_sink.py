@@ -442,3 +442,61 @@ def test_sink_close_during_startup_cannot_reopen_acceptance(tmp_path: Path) -> N
     assert stats.dropped == 1
     assert stats.queued == 0
     test_logger.info("startup could not reopen a sink after concurrent close")
+
+
+def test_trajectory_store_enforces_max_total_bytes(tmp_path: Path) -> None:
+    """Historical session SQLite databases are pruned oldest-first once over budget."""
+    import os
+
+    from jiuwenswarm.observability.config import (
+        load_trajectory_store_settings,
+        session_database_path,
+    )
+    from jiuwenswarm.observability.sink import TrajectorySessionSinkRouter
+
+    assert (
+        load_trajectory_store_settings({"trajectory_ui": {"max_total_bytes": 950}}, workspace=tmp_path)
+        .max_total_bytes
+        == 950
+    )
+
+    sessions_root = tmp_path / "sessions"
+    now = time.time()
+    oldest_path = session_database_path(sessions_root, "session-old")
+    middle_path = session_database_path(sessions_root, "session-mid")
+    newest_path = session_database_path(sessions_root, "session-new")
+
+    for offset, db_path in ((300, oldest_path), (200, middle_path), (100, newest_path)):
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        db_path.write_bytes(b"x" * 400)
+        wal_path = db_path.with_name(f"{db_path.name}-wal")
+        wal_path.write_bytes(b"y" * 50)
+        os.utime(db_path, (now - offset, now - offset))
+        os.utime(wal_path, (now - offset, now - offset))
+
+    router = TrajectorySessionSinkRouter(
+        TrajectoryStoreSettings(
+            enabled=True,
+            database_path=sessions_root,
+            retention_days=7,
+            queue_size=16,
+            batch_size=8,
+            flush_interval_ms=10,
+            poll_interval_ms=2000,
+            max_total_bytes=950,
+        )
+    )
+    router.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while oldest_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        assert router.close(timeout=5) is True
+
+    assert not oldest_path.exists()
+    assert not oldest_path.with_name(f"{oldest_path.name}-wal").exists()
+    assert middle_path.exists()
+    assert newest_path.exists()
+    total_size = sum(p.stat().st_size for p in sessions_root.rglob("*") if p.is_file())
+    assert total_size <= 950

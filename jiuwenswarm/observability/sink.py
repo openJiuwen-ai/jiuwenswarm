@@ -12,6 +12,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 from jiuwenswarm.observability.config import (
     TrajectoryStoreSettings,
@@ -37,6 +38,55 @@ _WRITE_RETRY_DELAYS_SECONDS = (0.05,)
 _SESSION_WRITER_IDLE_SECONDS = 300.0
 
 _QueuedRecord = tuple[OtlpSpanRecordLike | OtlpSpanSnapshotRecordLike, bool]
+
+
+def _prune_session_databases_by_budget(
+    database_root: Path,
+    max_total_bytes: int,
+    active_paths: set[Path],
+) -> None:
+    """Prune oldest inactive session ``*.sqlite3`` files once directory exceeds budget."""
+    if max_total_bytes <= 0 or not database_root.is_dir():
+        return
+    entries: list[tuple[float, Path, tuple[Path, Path, Path], int]] = []
+    for db_path in database_root.rglob("*.sqlite3"):
+        sidecars = (
+            db_path,
+            db_path.with_name(f"{db_path.name}-wal"),
+            db_path.with_name(f"{db_path.name}-shm"),
+        )
+        try:
+            mtime = db_path.stat().st_mtime
+        except OSError:
+            continue
+        group_bytes = 0
+        for candidate in sidecars:
+            try:
+                group_bytes += candidate.stat().st_size
+            except OSError:
+                continue
+        entries.append((mtime, db_path, sidecars, group_bytes))
+    total_bytes = sum(item[3] for item in entries)
+    if total_bytes <= max_total_bytes or not entries:
+        return
+
+    entries.sort(key=lambda item: (item[0], str(item[1])))
+    protected = {path.resolve() for path in active_paths}
+    if not protected and len(entries) > 1:
+        protected.add(entries[-1][1].resolve())
+
+    for _mtime, db_path, sidecars, group_bytes in entries:
+        if db_path.resolve() in protected:
+            continue
+        for candidate in sidecars:
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Skipped locked session database file %s: %s", candidate, exc)
+        if not db_path.exists():
+            total_bytes -= group_bytes
+        if total_bytes <= max_total_bytes:
+            break
 
 
 def _record_owner_is_consistent(record: OtlpSpanRecordLike) -> bool:
@@ -469,6 +519,7 @@ class _SessionRoute:
             settings,
             database_path=session_database_path(settings.database_path, session_id),
         )
+        self.database_path = session_settings.database_path
         self._sink = sink_factory(session_settings, on_commit)
         self._queue: queue.Queue[_QueuedRecord] = queue.Queue(
             maxsize=settings.queue_size,
@@ -825,9 +876,28 @@ class TrajectorySessionSinkRouter:
                 )
         self._increment("accepted")
 
+    def _active_database_paths(self) -> set[Path]:
+        with self._routes_lock:
+            return {route.database_path for route in self._routes.values()}
+
+    def _prune_excess_session_databases(self) -> None:
+        try:
+            _prune_session_databases_by_budget(
+                self.settings.database_path,
+                self.settings.max_total_bytes,
+                self._active_database_paths(),
+            )
+        except Exception:
+            logger.exception("Session directory budget cleanup failed")
+
     def _run(self) -> None:
         self._ready.set()
+        self._prune_excess_session_databases()
+        next_budget_check_at = time.monotonic() + _RETENTION_INTERVAL_SECONDS
         while not self._stop_requested.is_set() or not self._queue.empty():
+            if time.monotonic() >= next_budget_check_at:
+                self._prune_excess_session_databases()
+                next_budget_check_at = time.monotonic() + _RETENTION_INTERVAL_SECONDS
             try:
                 session_id, item = self._queue.get(timeout=0.1)
             except queue.Empty:

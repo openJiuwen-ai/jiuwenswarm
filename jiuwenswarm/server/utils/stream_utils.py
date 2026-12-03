@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import json
-import math
 import logging
+import math
+import re
 import uuid
 from typing import Any
 
@@ -98,12 +99,26 @@ _PLACEHOLDER_FINISH_REASONS = frozenset({"", "null", "none"})
 # 图片被上游内容安全拦截的识别词法：与 harness 域 MultimodalImageRail 的判定一致，
 # 给 chat.error 帧补结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。
 _IMAGE_UNSAFE_MARKERS = ("image_url", "unsafe")
+_LOCAL_MEMORY_ERROR_CODE = "local_memory_exhausted"
+_LOCAL_MEMORY_ERROR_MESSAGE = (
+    "本机可用内存或磁盘空间不足（MemoryError），请关闭其他应用或清理 C 盘空间后重试"
+)
+_LOCAL_MEMORY_ERROR_RE = re.compile(
+    r"(?:\bmemoryerror\b|local memory exhausted|\bout of memory\b)",
+    re.IGNORECASE,
+)
 
 
 def _image_unsafe_error_code(message: Any) -> str | None:
     msg = str(message or "").lower()
     if all(marker in msg for marker in _IMAGE_UNSAFE_MARKERS):
         return "image_url_unsafe"
+    return None
+
+
+def _local_memory_error_code(message: Any) -> str | None:
+    if _LOCAL_MEMORY_ERROR_RE.search(str(message or "")):
+        return _LOCAL_MEMORY_ERROR_CODE
     return None
 
 
@@ -149,9 +164,17 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     event: dict[str, Any] = {"event_type": "chat.error", "error": message}
     code = _structured_error_code(source)
     if not code:
-        # 结构化 code 缺失时按错误正文兜底识别一次（image_url unsafe 等已知分型），
+        # 结构化 code 缺失时按错误正文兜底识别一次（image_url unsafe / MemoryError 等已知分型），
         # 避免落入 unknown / OA.05000090 的未分类兜底。
-        code = _image_unsafe_error_code(message)
+        code = _image_unsafe_error_code(message) or _local_memory_error_code(message)
+    if code == _LOCAL_MEMORY_ERROR_CODE:
+        msg_str = str(message or "").strip()
+        if "内存" not in msg_str:
+            event["error"] = (
+                _LOCAL_MEMORY_ERROR_MESSAGE
+                if not msg_str or msg_str.lower() == "memoryerror"
+                else f"{_LOCAL_MEMORY_ERROR_MESSAGE}（{msg_str}）"
+            )
     if code:
         event["code"] = code
     return event
