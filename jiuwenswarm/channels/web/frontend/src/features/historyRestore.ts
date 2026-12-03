@@ -1320,6 +1320,12 @@ function parseSessionHistoryTimelineEntry(
     }
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-final-${sessionId}-${at}`;
+    // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
+    const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
+    const completedAtMs = Number.isFinite(recordCompletedAtMs)
+      ? recordCompletedAtMs
+      : parseTimestampToMs(payload.completed_at);
+    const completedAt = timestampMsToIso(completedAtMs);
     if (isTeamModeRecord(record)) {
       if (isHiddenTeamTeammateMessageRecord(record)) {
         return null;
@@ -1334,6 +1340,7 @@ function parseSessionHistoryTimelineEntry(
             timestamp: safeTimestampMs(at),
           })}`,
           timestamp: at,
+          ...(completedAt ? { completedAt, outputReplayUntil: completedAtMs } : {}),
           ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
         },
       };
@@ -1348,12 +1355,6 @@ function parseSessionHistoryTimelineEntry(
     const id = assistantCrossSession
       ? crossSessionAssistantMessageId(record.request_id, assistantCrossSession.messageId)
       : restoredId;
-    // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
-    const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
-    const completedAtMs = Number.isFinite(recordCompletedAtMs)
-      ? recordCompletedAtMs
-      : parseTimestampToMs(payload.completed_at);
-    const completedAt = timestampMsToIso(completedAtMs);
     return {
       kind: 'message',
       message: {

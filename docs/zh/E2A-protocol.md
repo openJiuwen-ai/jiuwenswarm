@@ -500,6 +500,11 @@ Web 仅在用户查看原文时读取内容，本地只保留最多 64 KiB 的�
 `chat.llm_call_start` 与 `chat.llm_call_end` 记录模型调用生命周期，携带成员和角色等关联信息。
 调用开始事件可在正文为空时持久化。`llm_start_ts` 在每次调用开始时生成，用于关联开始与用量事件。
 
+Team leader 的回复以 `team-leader-segment-` 开头的标识关联实时输出和历史。Web 的 `chat.delta`
+在 `output_phase_id` 中携带该标识，`chat.final` 在 `segment_id` 中携带该标识。
+如果上一段只有流式正文，下一次 `chat.llm_call_start` 的 `segment_id` 指向上一段。服务端先写入上一段回复，再写入开始事件，团队轮次继续运行。
+`history.get` 返回的 `chat.final` 以 `team_output_segment_id` 保留分段身份，供客户端对齐历史回复与实时气泡。
+
 会话历史按新增消息和事件追加。主智能体与子智能体的调用事件省略输入 prompt 及其工件引用，
 用户消息、工具调用、工具结果与回复分别通过各自事件保存。
 客户端应允许调用事件缺少 `prompt`，调用详情中的完整输入展示据此降级。
