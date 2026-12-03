@@ -390,7 +390,7 @@ async def test_failed_requests_show_a_notice_while_ignored_requests_stay_silent(
     assert done["outcome"] == outcome
     if mode == "raise":
         assert len(done["replies"]) == 1
-        assert "RuntimeError" in done["replies"][0] and request["request_id"] in done["replies"][0]
+        assert "内部异常" in done["replies"][0] and request["request_id"] in done["replies"][0]
     else:
         assert done["replies"] == []
 
@@ -979,3 +979,15 @@ async def test_deleting_a_published_model_rejects_new_messages_but_keeps_accepte
     restored = await host.send(agent_id, "after model restore", message_id="new-after-restore")
     assert restored.ok
     assert (await host.settled(restored.payload["request"]["request_id"]))["outcome"] == "completed"
+
+
+def test_coalesced_reasoning_preserves_the_first_character_offset():
+    first = {"kind": "reasoning", "execution_id": "exe", "segment_id": "exe:1", "seq": 1,
+             "text": "先分析", "offset": 0, "started_at": 10, "updated_at": 10}
+    second = {**first, "seq": 2, "text": "地图", "offset": 3, "updated_at": 20}
+    merged = _coalesce([first, second])
+    assert len(merged) == 1
+    assert merged[0]["text"] == "先分析地图"
+    assert merged[0]["offset"] == 0
+    assert merged[0]["seq"] == 2
+    assert merged[0]["updated_at"] == 20

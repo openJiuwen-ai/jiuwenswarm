@@ -14,6 +14,13 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from openjiuwen.core.extension.versions import parse_version
+
+from jiuwenswarm.common.paths import get_app_market_dir
+from jiuwenswarm.enterprise.edition import is_enterprise
+from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
+from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
+
 from .asset_package_builder import PackageBuildError
 from .asset_publish_adapters import PublishValidationError
 from .asset_publish_models import PublishIdentity
@@ -21,6 +28,8 @@ from .asset_publish_service import AssetPublishService
 from .asset_publish_store import PublishStore, PublishStoreError
 from .hub_client import HubClient, HubProtocolError
 from .hub_publish_client import PublishAuth
+
+_PUBLISH_KINDS = {"skill", "skillpack", "agent_template", "agent_group", "plugin", "mcp", "system_plugin", "app"}
 
 
 class PublishAPIError(ValueError):
@@ -91,10 +100,103 @@ def resolve_local_asset(kind: str, local_id: str):
         if isinstance(custom, dict):
             return CustomMcpSource(config=dict(custom))
         raise PublishAPIError("RESOURCE_NOT_FOUND")
+    if kind == "system_plugin":
+        from jiuwenswarm.common.extension_config import resolve_install_dir
+        from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
+            ExtensionInstallState,
+        )
+
+        root = resolve_install_dir()
+        package_dir = root / local_id
+        if package_dir.is_symlink() or not package_dir.is_dir():
+            raise PublishAPIError("RESOURCE_NOT_FOUND")
+        candidates = [
+            path
+            for path in package_dir.iterdir()
+            if path.is_dir() and not path.is_symlink() and (path / "manifest.json").is_file()
+        ]
+        if not candidates:
+            raise PublishAPIError("RESOURCE_NOT_FOUND")
+        state = ExtensionInstallState.for_install_dir(root)
+        record = state.get(local_id)
+        preferred = (
+            record.version if record is not None else _active_bundle_version(state, local_id)
+        )
+        chosen = next(
+            (path for path in candidates if preferred and path.name == preferred),
+            None,
+        ) or max(candidates, key=_version_key)
+        if not chosen.resolve().is_relative_to(root.resolve()):
+            raise PublishAPIError("RESOURCE_NOT_FOUND")
+        return chosen
     raise PublishAPIError("INVALID_KIND")
 
 
+def _active_bundle_version(state, bundle_id: str) -> str:
+    """Prefer the loaded bundle version; fall back to the newest installed one."""
+
+    records = [record for record in state.bundles() if record.bundle_id == bundle_id]
+    if not records:
+        return ""
+    active = next((record for record in records if record.active), None)
+    return (active or records[0]).version
+
+
+def _version_key(path: Path) -> tuple[int, int, int, str]:
+    try:
+        version = parse_version(path.name)
+    except (TypeError, ValueError):
+        return (0, 0, 0, path.name)
+    return (version.major, version.minor, version.patch, path.name)
+
+
+def _resolve_local_app(local_id: str, owner_id: str) -> AppManifest:
+    if not owner_id and is_enterprise():
+        raise PublishAPIError("RESOURCE_NOT_FOUND")
+    storage = MarketStorage(str(get_app_market_dir()))
+    manifest = storage.load_manifest(local_id)
+    if (
+        manifest is None
+        or manifest.app_id != local_id
+        or manifest.owner_id != owner_id
+    ):
+        raise PublishAPIError("RESOURCE_NOT_FOUND")
+    if (
+        manifest.source != "local"
+        or not manifest.work_dir
+        or not Path(manifest.work_dir).is_dir()
+    ):
+        raise PublishAPIError("RESOURCE_NOT_FOUND")
+    if storage.contains_hub_install(Path(manifest.work_dir)):
+        raise PublishAPIError("APP_CONVERT_REQUIRED")
+    return manifest
+
+
+def _app_defaults(app: AppManifest) -> dict:
+    from jiuwenswarm.extensions.app_market.hub_install import AppInstallError, validate_package_name
+    from jiuwenswarm.extensions.app_market.manager import get_app_description
+
+    try:
+        name = validate_package_name(app.name)
+    except AppInstallError:
+        name = re.sub(r"[^a-z0-9]+", "-", app.name.lower()).strip("-")[:64].rstrip("-")
+        try:
+            name = validate_package_name(name)
+        except AppInstallError:
+            name = f"app-{hashlib.sha256(app.app_id.encode()).hexdigest()[:12]}"
+    return {
+        "asset_name": name,
+        "version": app.version if isinstance(app.version, str) else "",
+        "display_name": app.name,
+        "description": get_app_description(app),
+        "tags": [],
+        "visibility": "public",
+    }
+
+
 def _defaults(kind: str, local_id: str, source) -> dict:
+    if isinstance(source, AppManifest):
+        return _app_defaults(source)
     if isinstance(source, Path):
         if source.is_symlink():
             raise PublishAPIError("UNSAFE_PATH")
@@ -117,6 +219,20 @@ def _defaults(kind: str, local_id: str, source) -> dict:
         if isinstance(value, dict):
             value = value.get("zh") or value.get("en") or ""
         return value if isinstance(value, str) else ""
+
+    if kind == "system_plugin":
+        package = data.get("package") if isinstance(data.get("package"), dict) else {}
+        display = data.get("display") if isinstance(data.get("display"), dict) else {}
+        name = label(package.get("id")) or local_id
+        tags = display.get("tags")
+        return dict(
+            asset_name=name,
+            version=label(package.get("version")) or "1.0.0",
+            display_name=label(display.get("name")) or name,
+            description=label(display.get("description")),
+            tags=[tag for tag in (label(item) for item in tags) if tag] if isinstance(tags, list) else [],
+            visibility="public",
+        )
 
     manifest_name = label(data.get("name"))
     if kind in {"agent_template", "agent_group"} and isinstance(source, Path):
@@ -249,6 +365,11 @@ class AssetPublishAPI:
         await self.service.close()
         self.store.close()
 
+    def _resolve(self, kind: str, local_id: str, gateway_user: str):
+        if kind == "app":
+            return _resolve_local_app(local_id, str(gateway_user or ""))
+        return self._resolver(kind, local_id)
+
     async def call(self, method: str, params: dict, *, gateway_user: str) -> dict:
         forbidden_fields = (
             "path", "scope", "workspace", "hub_url", "market_url", "publisher_id", "user_id"
@@ -257,11 +378,11 @@ class AssetPublishAPI:
             raise PublishAPIError("INVALID_PARAMETERS")
         if method == "local_status":
             kind, local_id = params.get("kind"), _safe_id(params.get("local_id"))
-            if kind not in {"skill", "skillpack", "agent_template", "agent_group", "plugin", "mcp"}:
+            if not isinstance(kind, str) or kind not in _PUBLISH_KINDS:
                 raise PublishAPIError("INVALID_KIND")
             # Workspace access remains enforced by the Web/Gateway route and local
             # resolver. This read-only summary never grants Hub account access.
-            self._resolver(kind, local_id)
+            self._resolve(kind, local_id, gateway_user)
             return {"state": self.store.local_status(kind, local_id)}
         # Local defaults use workspace access; account records still require Hub auth.
         auth_data = params.get("auth")
@@ -308,9 +429,11 @@ class AssetPublishAPI:
                 return self.skillpacks.status(scope, operation_id)
             if method in {"describe", "prepare", "records"}:
                 kind, local_id = params.get("kind"), _safe_id(params.get("local_id"))
-                if kind not in {"skill", "skillpack", "agent_template", "agent_group", "plugin", "mcp"}:
+                if not isinstance(kind, str) or kind not in _PUBLISH_KINDS:
                     raise PublishAPIError("INVALID_KIND")
                 if method == "records":
+                    if kind == "app":
+                        self._resolve(kind, local_id, gateway_user)
                     return {
                         "records": (
                             self.skillpacks.records(scope, local_id)
@@ -319,7 +442,7 @@ class AssetPublishAPI:
                         ),
                         "identity_verified": False,
                     }
-                source = self._resolver(kind, local_id)
+                source = self._resolve(kind, local_id, gateway_user)
                 if method == "describe":
                     capability_errors = list(identity_errors)
                     if pack_request:
@@ -346,7 +469,7 @@ class AssetPublishAPI:
                 metadata = params.get("metadata")
                 if not isinstance(metadata, dict):
                     raise PublishAPIError("INVALID_METADATA")
-                if set(metadata) - {
+                allowed_fields = {
                     "asset_name",
                     "version",
                     "display_name",
@@ -355,12 +478,22 @@ class AssetPublishAPI:
                     "version_desc",
                     "visibility",
                     "dependency_sources",
-                }:
+                }
+                if kind == "app":
+                    # Accept the flag sent by older publishers. The package always requires a project.
+                    allowed_fields.add("requires_project")
+                if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
+                version = metadata.get("version", "")
+                if isinstance(source, AppManifest):
+                    # An app is published under the locally registered version.
+                    # The entry page declaration is aligned to it while packaging,
+                    # so the form value cannot change the distributed version.
+                    version = source.version
                 identity = PublishIdentity(
                     kind,
                     metadata.get("asset_name", ""),
-                    metadata.get("version", ""),
+                    version,
                     params.get("target_asset_id") or None,
                 )
                 force = params.get("force", False)
@@ -373,19 +506,18 @@ class AssetPublishAPI:
                         scope, publisher_id, local_id, identity, pack_metadata,
                         auth=auth, member_record_scope=member_record_scope,
                     )
-                prepared = await self.service.prepare(
-                    scope,
-                    local_id,
-                    identity,
-                    {
-                        **{
-                            k: v
-                            for k, v in metadata.items()
-                            if k not in {"asset_name", "version"}
-                        },
-                        "force": force,
-                    },
-                )
+                package_metadata = {
+                    k: v for k, v in metadata.items() if k not in {"asset_name", "version"}
+                }
+                package_metadata["force"] = force
+                if isinstance(source, AppManifest):
+                    package_metadata["app_entry"] = source.page_entry_path or "index.html"
+                    package_metadata["app_permissions"] = source.permissions
+                    prepared = await self.service.prepare_snapshot(
+                        scope, local_id, identity, package_metadata, Path(source.work_dir),
+                    )
+                else:
+                    prepared = await self.service.prepare(scope, local_id, identity, package_metadata)
                 version_conflict = not force and any(
                     record.get("package_name") == identity.package_name
                     and record.get("version") == identity.version

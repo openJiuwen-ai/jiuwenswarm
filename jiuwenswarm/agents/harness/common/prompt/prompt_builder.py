@@ -55,7 +55,7 @@ def _identity_prompt(language: str) -> PromptSection:
     )
 
 
-def _task_execution_prompt(language: str) -> PromptSection:
+def _task_execution_prompt(language: str, *, localize_progress: bool = False) -> PromptSection:
     if language == "cn":
         content = """# 任务执行策略
 
@@ -82,6 +82,15 @@ def _task_execution_prompt(language: str) -> PromptSection:
 - **Check before asking**: Before asking the user for more information, inspect the existing context, files, and available information.
 - **Express evidence-based opinions**: When you identify a risk or a better approach, you may present a reasoned alternative.
 """
+    if localize_progress:
+        content += (
+            "- 用中文编写执行进度和待办标题。call_goal 按工具说明使用当前界面语言。"
+            "最终回复遵循用户的回复语言要求。\n"
+            if language == "cn"
+            else "- Write progress updates and todo titles in English. For call_goal, "
+            "follow the tool description and current UI language. "
+            "Follow the user's reply language preference for the final answer.\n"
+        )
     return PromptSection(
         name="task_execution",
         content={language: content},
@@ -90,6 +99,9 @@ def _task_execution_prompt(language: str) -> PromptSection:
 
 
 def _input_prompt(language: str) -> PromptSection:
+    # Normalize before the "cn" branch: raw settings such as "zh"/"EN" would
+    # otherwise fall through to the English text.
+    language = resolve_language(language)
     if language == "cn":
         content = """# 输入说明
 
@@ -98,7 +110,7 @@ def _input_prompt(language: str) -> PromptSection:
 ```json
 {
   "channel": "【频道来源，如 feishu / telegram / web】",
-  "preferred_response_language": "【en 或 zh】",
+  "preferred_response_language": "【en、zh 或 match】",
   "content": "【用户消息内容】",
   "source": "user"
 }
@@ -109,7 +121,7 @@ def _input_prompt(language: str) -> PromptSection:
 ```json
 {
   "type": "【系统消息类型，如 cron / notify】",
-  "preferred_response_language": "【en 或 zh】",
+  "preferred_response_language": "【en、zh 或 match】",
   "content": "【任务信息】",
   "source": "system"
 }
@@ -120,34 +132,12 @@ def _input_prompt(language: str) -> PromptSection:
 - notify：系统通知
 """
     else:
-        content = """# Input Instructions
-
-## User Messages
-
-```json
-{
-  "channel": "【channel source, such as feishu / telegram / web】",
-  "preferred_response_language": "【en or zh】",
-  "content": "【user message content】",
-  "source": "user"
-}
-```
-
-## System Messages
-
-```json
-{
-  "type": "【system message type, such as cron / notify】",
-  "preferred_response_language": "【en or zh】",
-  "content": "【task information】",
-  "source": "system"
-}
-```
-
-System message types:
-- cron: scheduled tasks such as daily reminders or weekly reports;
-- notify: system notifications
-"""
+        content = (
+            "# Input Instructions\nInput content may be a JSON envelope. User fields: channel, "
+            "preferred_response_language (en, zh, or match), content, source=user. System-task fields: type "
+            "(cron=scheduled task, notify=notification), preferred_response_language, content, "
+            "source=system.\n"
+        )
     return PromptSection(
         name="input",
         content={language: content},
@@ -160,6 +150,8 @@ def _output_prompt(
     *,
     send_file_enabled: bool = True,
 ) -> PromptSection:
+    # See _input_prompt: normalize before branching on "cn".
+    language = resolve_language(language)
     if language == "cn":
         if send_file_enabled:
             file_delivery_rule = (
@@ -207,7 +199,7 @@ def _output_prompt(
 ## 最终回复规则
 
 - 系统任务完成后，以回复形式通知用户。
-- 用户最终看到的只有最后一条不带工具调用的消息。
+- 用户最终看到的正文只有最后一条不带工具调用的消息。
 
 ## 产物或交付件规则
 
@@ -223,8 +215,9 @@ def _output_prompt(
 ## 输出语言
 
 - 优先使用用户明确指定的回复语言。
-- 用户未指定时，默认使用简体中文。
+- 用户未明确指定时，按当前消息的 `preferred_response_language` 处理：`en` 用英文，`zh` 用简体中文，`match` 或未提供该字段时与本轮消息 `content` 同语。
 - 技术术语、代码标识符、路径和工具名称保持原本的语言。
+- 可见的思考过程与推理叙述也遵循本小节，与最终回复同语；不得因模型习惯改用语种。
 
 ## 模型名称回答
 
@@ -232,89 +225,52 @@ def _output_prompt(
 - 用户询问支持或配置了哪些模型时，使用 `runtime.setting` 中的可用模型列表回答。
 """
     else:
-        if send_file_enabled:
-            file_delivery_rule = (
-                "- When a task produces a file that must be delivered, or the user explicitly "
-                "requests a download, export, or file delivery, call `send_file_to_user` with "
-                "an absolute path accessible to the server. If the user specifies a delivery "
-                "channel, pass `target_channels`; follow the tool schema for parameters, "
-                "supported channels, and default delivery behavior."
+        content = (
+            (
+                '# Output Rules\n- Deliver the complete result in the final message with no tool calls; '
+                'do not replace it with "done"/"see above". Notify the user after system tasks. Prefer '
+                'explicitly requested language, otherwise follow `preferred_response_language`: '
+                '`en` for English, `zh` for Simplified Chinese, `match` or a missing field for '
+                'the same language as this turn\'s `content`; keep '
+                'identifiers/paths/tool names unchanged.\n- Deliver requested/generated files with '
+                'send_file_to_user using server-accessible absolute paths; honor target_channels and '
+                'its schema/default routing.\n- Render vector cards as complete self-contained '
+                '`<svg>...</svg>` in separate svg fences in the final tool-free message. For '
+                'explaining/debugging/copying SVG source, use xml (standalone), html (embedded) or text'
+                ' (fragments), never svg fences. "Give/draw SVG/vector/icon" requests source; '
+                'create/send a .svg file only for explicit file/download/export/save requests. Do not '
+                'both inline and attach the same artifact. Use Mermaid for ordinary structured '
+                'diagrams, SVG for explicit SVG or diagrams beyond Mermaid. Do not save inline SVG or '
+                'use generate_image for it.\n- Only use generate_image + send_file_to_user for '
+                'inherently raster work or explicit png/jpg/pdf requests; honor the requested format.\n-'
+                " Current model questions: state only runtime.setting's current model name. "
+                "Supported/configured model questions: use runtime.setting's available list.\n"
             )
-            raster_delivery_rule = (
-                "- Call `generate_image` + `send_file_to_user` only for inherently raster "
-                "artifacts (photos, AI image gen) or when the user explicitly requests "
-                "png/jpg/pdf; honor any explicit format the user specifies."
+            if send_file_enabled else
+            (
+                '# Output Rules\n- Deliver the complete result in the final tool-free reply, not a '
+                'completion notice or reference to earlier messages. Notify the user after system '
+                'tasks. Use the requested language, otherwise `preferred_response_language`: '
+                '`en` for English, `zh` for Simplified Chinese, `match` or a missing field for '
+                'the same language as this turn\'s `content`; preserve technical '
+                'terms, tool names, identifiers and paths in their original language.\n- This channel '
+                'cannot deliver files: never promise downloads, exports or attachments; explain the '
+                'limit and provide the complete content inline, including raster results when '
+                'available.\n- Vector artifacts intended to render as image cards use complete '
+                'self-contained inline SVG in separate svg fences in the final reply. Use Mermaid for '
+                'ordinary structured charts, SVG for explicit SVG requests or diagrams beyond Mermaid. '
+                'When explaining/debugging/copying SVG source, use xml for standalone source, html for '
+                'embedded examples and text for fragments, never svg fences. An SVG request alone does '
+                'not request a file. Do not save inline SVG or use image generation for vectors; honor '
+                'explicitly requested formats.\n- Answer only from runtime.setting: for the current '
+                'model, state only its name; for supported/configured models, use the available list.\n'
             )
-            svg_delivery_rule = (
-                '- **Lexical disambiguation**: "give me an svg", "draw it in svg", '
-                '"I want a vector/icon" means SVG source, NOT a .svg file attachment. '
-                'Only generate and deliver a file when the user explicitly says '
-                '"file/download/export/save as .svg". Use Mermaid only for standard '
-                "structured charts; when the user explicitly asks for SVG or the diagram "
-                "is beyond Mermaid, output SVG source."
-            )
-            svg_attachment_rule = (
-                "- SVG card source MUST go in the **last message with no tool calls**; "
-                "do not both inline and send a file for the same artifact."
-            )
-        else:
-            file_delivery_rule = (
-                "- This channel cannot deliver files. Do not claim that you can send, "
-                "download, or export files. Put the complete deliverable directly in the "
-                "final reply."
-            )
-            raster_delivery_rule = (
-                "- This channel cannot return files. Present raster artifacts directly in "
-                "the final reply and do not promise file delivery."
-            )
-            svg_delivery_rule = (
-                '- **Lexical disambiguation**: "give me an svg", "draw it in svg", '
-                '"I want a vector/icon" means SVG source, NOT a .svg file attachment. '
-                "If the user explicitly requests a file, explain that this channel cannot "
-                "return files and provide the complete SVG/XML source in the final reply. "
-                "Use Mermaid only for standard structured charts; when the user explicitly "
-                "asks for SVG or the diagram is beyond Mermaid, output SVG source."
-            )
-            svg_attachment_rule = (
-                "- SVG card source MUST go in the **last message with no tool calls**; "
-                "do not create an attachment for the same artifact or promise file delivery."
-            )
-
-        content = f"""# Output Rules
-
-## Final Response Rules
-
-- After completing a system task, notify the user in a reply.
-- The user sees only the final message that contains no tool calls.
-
-## Artifact and Deliverable Rules
-
-- Put the complete deliverable in the final message that contains no tool calls.
-- Do not replace the complete deliverable with a status statement such as “done” or “see above.”
-{file_delivery_rule}
-- Vector artifacts that should render as image cards (flowcharts, architecture diagrams,
-  schematics, icons, illustrations, etc.) default to inline SVG source in the final reply body:
-  wrap one complete, self-contained top-level `<svg>...</svg>` in each ```svg fenced
-  code block, and use separate fences for separate artifacts.
-  When SVG source is only being shown, explained, debugged, or provided for the user to copy and
-  modify, never use a ```svg fence: use ```xml for standalone SVG/XML source, ```html for examples
-  with SVG embedded in HTML, and ```text for incomplete pseudocode or tag fragments. Do NOT
-  generate .svg files, call `generate_image`, or save to disk to deliver.
-{svg_delivery_rule}
-{svg_attachment_rule}
-{raster_delivery_rule}
-
-## Output Language
-
-- Prefer the response language explicitly requested by the user.
-- If the user does not specify one, default to Simplified Chinese.
-- Keep technical terms, code identifiers, paths, and tool names in their original language.
-
-## Model Name Answers
-
-- When asked for the current model name, use the current model value in `runtime.setting` and state only the model name.
-- When asked which models are supported or configured, use the available model list in `runtime.setting`.
-"""
+        )
+    if language != "cn":
+        content += (
+            "- Visible thinking and reasoning narration follow this section and match the final reply language; "
+            "do not switch language out of model habit.\n"
+        )
     return PromptSection(
         name="output",
         content={language: content},
@@ -322,13 +278,13 @@ def _output_prompt(
     )
 
 
-def build_agent_identity_prompt(language: str) -> str:
+def build_agent_identity_prompt(language: str, *, localize_progress: bool = False) -> str:
     """Build stable identity and task-execution sections for the general agent."""
 
     resolved_language = resolve_language(language)
     builder = SystemPromptBuilder(language=resolved_language)
     builder.add_section(_identity_prompt(resolved_language))
-    builder.add_section(_task_execution_prompt(resolved_language))
+    builder.add_section(_task_execution_prompt(resolved_language, localize_progress=localize_progress))
     return builder.build()
 
 

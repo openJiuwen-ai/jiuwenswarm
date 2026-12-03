@@ -1,6 +1,8 @@
 """Disk-backed lifecycle scenarios; runtime calls are isolated from LLMs."""
 
 import asyncio
+import os
+import re
 import sys
 import threading
 import time
@@ -13,6 +15,7 @@ import pytest
 from jiuwenswarm.server.runtime.session import (
     lifecycle as lc,
     project_store,
+    session_archive,
     session_metadata as sm,
 )
 from jiuwenswarm.server.runtime.session.session_archive import SessionArchiveService
@@ -69,6 +72,16 @@ async def test_gateway_session_events_carry_project_id(archive, monkeypatch):
     await methods["session.archive"](
         object(), "req", {"session_ids": ["sess_a"]}, None, "alice"
     )
+    accepted = channel.send_response.await_args.kwargs["payload"]["results"][0]
+    assert accepted["project_id"] == "default"
+    assert accepted["stop_pending"] is True
+    assert events == []
+    # The fixture drains real finalizers, but the first response remains the
+    # acceptance snapshot. A repeated request now observes completed cleanup.
+    assert (root / "sessions_archived" / "sess_a").is_dir()
+    await methods["session.archive"](
+        object(), "req-completed", {"session_ids": ["sess_a"]}, None, "alice"
+    )
     # session.archived 直接事件必须符合 §5.10.11 契约：project_id 必返。
     assert len(events) == 1
     event, payload = events[0]
@@ -77,9 +90,8 @@ async def test_gateway_session_events_carry_project_id(archive, monkeypatch):
     assert payload["project_id"] == "default"
     assert payload["archived"] is True
     assert isinstance(payload["archived_at"], float)
-    # Archive now returns before the directory move; the event says cleanup is
-    # still pending instead of pretending it already finished.
-    assert payload["stop_pending"] is True
+    assert payload["stop_pending"] is False
+    assert payload["finalizing"] is False
     await methods["session.delete"](
         object(), "req", {"session_id": "sess_a"}, None, "alice"
     )
@@ -105,6 +117,7 @@ async def test_session_delete_forwards_group_and_bot(monkeypatch):
     channel = SimpleNamespace(
         channel_id="web",
         clients=[],
+        connection_user_id=lambda ws: None,
         register_method=lambda name, fn: methods.update({name: fn}),
         send_response=AsyncMock(),
         send_event=AsyncMock(),
@@ -222,6 +235,39 @@ async def test_idle_archive_restore_preserves_data_and_event_time(archive):
     lc.guard("sess_a")
     assert "archived_at" not in lc.raw_metadata("sess_a")
     runtime.stop_session_for_archive.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_reindex", [False, True])
+async def test_unarchive_operation_fields_preserve_pin_reindex_and_failure(archive, monkeypatch, fail_reindex):
+    service, create, root, _ = archive
+    create(pinned=True, pin_order=1)
+    original_history = (root / "sessions/sess_a/history.json").read_bytes()
+    await service.session("sess_a", "archive", "web")
+    reindex_pins = service.reindex_pins
+    seen = []
+
+    def reindex(*, include_blocked=None):
+        operation = lc.state("session", "sess_a")["operation"]
+        seen.append((include_blocked, operation["operation_id"], operation["pin_reindex_required"]))
+        if fail_reindex:
+            raise OSError("controlled unarchive reindex failure")
+        return reindex_pins(include_blocked=include_blocked)
+
+    monkeypatch.setattr(service, "reindex_pins", reindex)
+    if fail_reindex:
+        with pytest.raises(lc.LifecycleError, match="controlled unarchive reindex failure") as failure:
+            await service.session("sess_a", "unarchive", "web")
+        assert failure.value.code == "RESTORE_FAILED"
+        assert isinstance(failure.value.__cause__, OSError)
+    else:
+        assert (await service.session("sess_a", "unarchive", "web"))["restored"] is True
+        lc.guard("sess_a")
+        assert lc.raw_metadata("sess_a")["pin_order"] == 1
+    operation = lc.state("session", "sess_a")["operation"]
+    assert seen == [("sess_a", operation["operation_id"], True)]
+    assert operation["status"] == ("failed" if fail_reindex else "completed")
+    assert (root / "sessions/sess_a/history.json").read_bytes() == original_history
 
 
 @pytest.mark.asyncio
@@ -419,6 +465,37 @@ async def test_running_session_archive_and_delete_are_accepted(archive):
     assert deleted["ok"] is True
     assert deleted["finalizing"] is True
     runtime.delete_session.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_session_delete_completed_emits_fixed_format_log(archive, caplog):
+    service, create, _root, _runtime = archive
+    create("sess_del_log")
+
+    with caplog.at_level("INFO", logger=session_archive.logger.name):
+        deleted = await service.session("sess_del_log", "delete", "web")
+
+    assert deleted["ok"] is True
+    # Every completed delete must emit this fixed-format audit line exactly
+    # once: it is the only durable success trace outside the lifecycle state.
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == session_archive.logger.name
+    ]
+    completions = [
+        message
+        for message in messages
+        if message.startswith("session delete completed:")
+    ]
+    assert len(completions) == 1
+    # project_id is in the global log-masking key list, so it always renders
+    # as the masked+fingerprint form; session_id stays in clear text.
+    assert re.fullmatch(
+        r"session delete completed: session_id=sess_del_log "
+        r"project_id=\*{6}\(fp:[0-9a-f]{8}\)",
+        completions[0],
+    )
 
 
 @pytest.mark.parametrize("state", ["queued", "running", "waiting_for_control", "succeeded", "failed", "cancelled"])
@@ -1044,6 +1121,7 @@ async def test_parked_team_stream_archive_proceeds_without_touching_stream(
         has_inflight_request=lambda sid: False,
         is_round_active=lambda sid: False,
         is_round_ended_request=lambda sid, rid: True,
+        is_attach_waiter=lambda sid, rid: False,
         stop_session_runtime=stop_session_runtime,
     )
     monkeypatch.setattr(team_manager, "_team_manager", manager)
@@ -1087,6 +1165,7 @@ async def test_parked_team_stream_delete_proceeds_and_stops_runtime(archive, mon
         has_inflight_request=lambda sid: False,
         is_round_active=lambda sid: sid == "sess_b",
         is_round_ended_request=lambda sid, rid: True,
+        is_attach_waiter=lambda sid, rid: False,
     )
     monkeypatch.setattr(team_manager, "_team_manager", manager)
     runtime._pending_chat_requests = {"sess_a": {"req_1"}, "sess_b": {"req_2"}}
@@ -1159,6 +1238,7 @@ def test_has_parked_team_streams_requires_all_requests_round_ended(monkeypatch):
         has_inflight_request=lambda sid: False,
         is_round_active=lambda sid: False,
         is_round_ended_request=lambda sid, rid: rid in ended,
+        is_attach_waiter=lambda sid, rid: False,
     )
     monkeypatch.setattr(team_manager, "_team_manager", manager)
     # A request without a released round (preparing or mid-round) is live.
@@ -1196,10 +1276,17 @@ async def _cancel_mid_move(service, sid, action):
         assert await asyncio.to_thread(reached.wait, 3), "move never reached"
         finalizer = service._finalizing.get(sid)
         task.cancel()
+        if finalizer is not None:
+            finalizer.cancel()
+        await asyncio.sleep(0)
+        for pending in (task, finalizer):
+            if pending is not None:
+                pending.cancel()
+        assert service._locks[("session", sid)].locked()
+        release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        if finalizer is not None and not finalizer.done():
-            finalizer.cancel()
+        if finalizer is not None:
             with pytest.raises(asyncio.CancelledError):
                 await finalizer
     finally:
@@ -1239,6 +1326,149 @@ async def test_cancelled_restore_marks_failed_and_recovers_promptly(archive):
     assert (root / "sessions/sess_a").exists()
     lc.guard("sess_a")
     await service.close()
+
+
+def test_recovery_scan_skips_invalid_operation_id_until_file_is_repaired(archive, caplog):
+    service, _, _, _ = archive
+    valid = lc.begin("session", "valid", "archive")
+    path = lc.resource_path("session", "repair")
+    operation = {"kind": "archive", "resource_id": "repair", "status": "running"}
+    parsed = {}
+
+    for index, changes in enumerate(({}, {"operation_id": "bad/path"}), start=1):
+        operation.update(changes)
+        lc.atomic_json(path, {"operation": operation})
+        for _ in range(2):
+            assert service._scan_recovery_operations(parsed) == [valid]
+        assert caplog.text.count(f"invalid operation_id: {path.name}") == index
+        assert lc.read_json(path)["operation"] == operation
+
+    previous = path.stat()
+    operation["operation_id"] = "fixed-id"
+    lc.atomic_json(path, {"operation": operation})
+    os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    assert path.stat().st_size == previous.st_size
+    assert {item["operation_id"] for item in service._scan_recovery_operations(parsed)} == {
+        valid["operation_id"], "fixed-id",
+    }
+
+
+@pytest.mark.asyncio
+async def test_cancelled_archive_admission_finishes_under_its_owner(archive, monkeypatch):
+    service, create, root, _ = archive
+    create()
+    started, release = threading.Event(), threading.Event()
+    loop_thread = threading.get_ident()
+    mark_finalizing = lc.mark_finalizing
+
+    def stalled_write(*args, **kwargs):
+        started.set()
+        assert threading.get_ident() != loop_thread
+        assert release.wait(5)
+        return mark_finalizing(*args, **kwargs)
+
+    monkeypatch.setattr(lc, "mark_finalizing", stalled_write)
+    task = asyncio.create_task(SessionArchiveService.session(service, "sess_a", "archive", "web"))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+        assert not task.done()
+        with pytest.raises(lc.LifecycleError, match="already running"):
+            async with service.lock("session", "sess_a"):
+                pytest.fail("cancelled admission released its owner during the write")
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _wait_until(lambda: lc.state("session", "sess_a")["operation"]["status"] == "completed")
+        assert (root / "sessions_archived" / "sess_a" / "metadata.json").is_file()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.parametrize("action", ["archive", "unarchive"])
+@pytest.mark.asyncio
+async def test_recovery_candidate_disk_io_yields(archive, monkeypatch, action):
+    service, create, root, _ = archive
+    create()
+    if action == "unarchive":
+        await service.session("sess_a", "archive", "web")
+    operation = lc.begin("session", "sess_a", action)
+    started = threading.Event()
+    release = threading.Event()
+    loop_thread = threading.get_ident()
+    read_metadata = lc.raw_metadata
+
+    def stalled_metadata(sid):
+        if sid == "sess_a" and not started.is_set():
+            started.set()
+            assert threading.get_ident() != loop_thread
+            assert release.wait(5)
+        return read_metadata(sid)
+
+    monkeypatch.setattr(lc, "raw_metadata", stalled_metadata)
+    service._recovery_task = asyncio.create_task(service._recover())
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        await asyncio.sleep(0)
+        assert lc.state("session", "sess_a")["operation"]["status"] == "running"
+        release.set()
+        await _wait_until(lambda: lc.state("session", "sess_a")["operation"]["status"] == "completed")
+        assert lc.state("session", "sess_a")["operation"]["operation_id"] == operation["operation_id"]
+        destination = "sessions_archived" if action == "archive" else "sessions"
+        assert (root / destination / "sess_a" / "metadata.json").is_file()
+    finally:
+        release.set()
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_recovery_scan_yields_and_cannot_finalize_a_replacement(archive, monkeypatch):
+    service, create, root, _ = archive
+    create()
+    lc.begin("session", "sess_a", "archive")
+    target = lc.resource_path("session", "sess_a")
+    read_started = threading.Event()
+    resume_scan = threading.Event()
+    scan_threads = []
+    read_json = lc.read_json
+
+    def slow_read(path):
+        result = read_json(path)
+        if path == target and not read_started.is_set():
+            scan_threads.append(threading.get_ident())
+            read_started.set()
+            resume_scan.wait(5)
+        return result
+
+    monkeypatch.setattr(lc, "read_json", slow_read)
+    finished = asyncio.Event()
+    spawn = service._spawn_finalizer
+
+    def observe_finalizer(*args, **kwargs):
+        task = spawn(*args, **kwargs)
+        task.add_done_callback(lambda _: finished.set())
+        return task
+
+    monkeypatch.setattr(service, "_spawn_finalizer", observe_finalizer)
+    service._recovery_task = asyncio.create_task(service._recover())
+    try:
+        assert await asyncio.to_thread(read_started.wait, 3)
+        assert scan_threads != [threading.get_ident()]
+        lc.complete("session", "sess_a")
+        replacement = lc.begin("session", "sess_a", "archive")
+        resume_scan.set()
+        await asyncio.wait_for(finished.wait(), timeout=5)
+        operation = lc.state("session", "sess_a")["operation"]
+        assert operation["operation_id"] == replacement["operation_id"]
+        assert operation["status"] == "running"
+        assert (root / "sessions/sess_a").is_dir()
+    finally:
+        resume_scan.set()
+        await service.close()
 
 
 @pytest.mark.asyncio
@@ -1492,6 +1722,85 @@ async def test_non_terminal_without_waiters_skips_server_push(monkeypatch):
     )
 
     push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_terminal_team_task_without_waiters_uses_session_live(monkeypatch):
+    """队长流的等待者走了之后，终态子任务仍进团队直播。"""
+    from e2a.wire_codec import parse_agent_server_wire_chunk
+
+    from jiuwenswarm.agents.harness.team import team_manager
+
+    manager = team_manager.TeamManager()
+    monkeypatch.setattr(team_manager, "_team_manager", manager)
+    server_push = AsyncMock()
+    monkeypatch.setattr(manager, "_push_event_without_waiter", server_push)
+    published: list[dict] = []
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.team.push_fanout.publish",
+        published.append,
+    )
+    manager.begin_round("sess_a", "req_1", terminal_armed=True)
+
+    await manager.broadcast_event(
+        "sess_a",
+        {"event_type": "team.task", "event": {
+            "type": "team.task.created", "task_id": "task_1", "status": "pending",
+        }},
+        channel_id="web",
+    )
+    await manager.broadcast_event(
+        "sess_a", {"event_type": "chat.delta", "content": "hi"}, channel_id="web",
+    )
+    completed = {
+        "event_type": "team.task",
+        "event": {
+            "type": "team.task.completed",
+            "task_id": "task_1",
+            "status": "completed",
+        },
+    }
+    await manager.broadcast_event("sess_a", completed, channel_id="web")
+
+    server_push.assert_not_awaited()
+    assert len(published) == 1
+    wire = published[0]
+    assert wire["metadata"]["delivery_scope"] == "session_live"
+    assert wire["session_id"] == "sess_a"
+    chunk = parse_agent_server_wire_chunk(wire)
+    assert chunk.request_id == "team-session-live:sess_a"
+    assert chunk.payload["event_type"] == "team.task"
+    assert chunk.payload["event"]["status"] == "completed"
+    assert chunk.payload["session_id"] == "sess_a"
+
+
+@pytest.mark.asyncio
+async def test_terminal_team_task_with_waiters_stays_on_the_queue(monkeypatch):
+    from jiuwenswarm.agents.harness.team import team_manager
+
+    manager = team_manager.TeamManager()
+    monkeypatch.setattr(team_manager, "_team_manager", manager)
+    published: list[dict] = []
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.team.push_fanout.publish",
+        published.append,
+    )
+    manager.begin_round("sess_a", "req_1", terminal_armed=True)
+    queue = asyncio.Queue()
+    manager.add_waiter("sess_a", "req_1", queue)
+
+    completed = {
+        "event_type": "team.task",
+        "event": {
+            "type": "team.task.completed",
+            "task_id": "task_1",
+            "status": "completed",
+        },
+    }
+    await manager.broadcast_event("sess_a", completed, channel_id="web")
+
+    assert published == []
+    assert queue.get_nowait()["event"]["status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -1898,6 +2207,7 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
     operation = lc.begin("session", "sess_a", "archive")
     entered = threading.Event()
     release = threading.Event()
+    loop_released = asyncio.Event()
     monkeypatch.setattr(project_store, "_LOCK_TIMEOUT_SEC", 0.2)
 
     def hold_resource() -> None:
@@ -1907,20 +2217,32 @@ async def test_cleanup_failure_lock_wait_keeps_event_loop_responsive(
 
     holder = asyncio.create_task(asyncio.to_thread(hold_resource))
     timer = None
+    cleanup = None
     try:
         assert await asyncio.to_thread(entered.wait, 1)
         # Only the event loop can release the competing lock. A synchronous
         # acquisition here would block this callback until the lock timed out.
-        timer = asyncio.get_running_loop().call_later(0.01, release.set)
-        await asyncio.wait_for(service._record_finalize_failure(
+        def release_from_loop() -> None:
+            release.set()
+            loop_released.set()
+
+        timer = asyncio.get_running_loop().call_later(0.01, release_from_loop)
+        cleanup = asyncio.create_task(service._record_finalize_failure(
             "sess_a", "archive", attempts, RuntimeError("retry"), operation["operation_id"],
-        ), 1)
+        ))
+        await asyncio.wait_for(loop_released.wait(), 1)
+        # Measure loop responsiveness separately from filesystem persistence.
+        # Slow CI storage must not cancel an otherwise responsive cleanup.
+        await asyncio.wait_for(cleanup, 10)
         current = lc.state("session", "sess_a")["operation"]
         assert current["status"] == ("abandoned" if attempts == 5 else "failed")
     finally:
         release.set()
         if timer is not None:
             timer.cancel()
+        if cleanup is not None and not cleanup.done():
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
         await holder
 
 
@@ -2268,7 +2590,9 @@ async def test_queued_archive_retry_cannot_take_over_new_operation(
     lc.update("session", "sess_a", status="failed", stop_generation=1)
     service._finalize_semaphore = asyncio.Semaphore(0)
     if tracked_retry:
-        old_task = service._spawn_finalizer("sess_a", "archive", "web", "default", 1)
+        old_task = service._spawn_finalizer(
+            "sess_a", "archive", "web", "default", 1, operation_id=old_operation["operation_id"]
+        )
     else:
         old_task = asyncio.create_task(service._finalize_session(
             "sess_a", "archive", "web", "default", 1,

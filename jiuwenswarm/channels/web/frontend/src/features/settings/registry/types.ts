@@ -5,7 +5,7 @@ export type SettingsModuleId =
   'general' | 'models' | 'agent' | 'browser' | 'channels' | 'personalContext' | 'archivedTasks' | 'security' | 'experimental' | (string & {});
 export type SettingsAccessLevel = 'hidden' | 'readOnly' | 'editable';
 export type SettingsCompositionMode = 'base' | 'extended';
-export type SettingsSource = 'config' | 'browser' | 'locale';
+export type SettingsSource = 'config' | 'browser' | 'locale' | 'multimodal' | 'personalContext';
 export type SettingValue = string | number | boolean;
 export type SettingsAccessNode =
   | { kind: 'module'; moduleId: string }
@@ -56,7 +56,9 @@ export type SettingItemDefinition =
       availableWhen?: string;
       /** Read-only reason code for the unavailable tooltip. */
       unavailableReasonKey?: string;
-      errorDisplay?: 'inline';
+      errorDisplay?: 'inline' | 'toast';
+      /** Set false when backend validation must succeed before changing the visible value. */
+      optimistic?: boolean;
       subItems?: SettingSubItems;
       configure?: ComponentType<{ onSave: () => Promise<void>; onClose: () => void }>;
     })
@@ -64,11 +66,15 @@ export type SettingItemDefinition =
       component: 'select';
       key: string;
       options: readonly SettingSelectOption[];
+      optionsFromSource?: boolean;
+      configure?: ComponentType<{ onClose: () => void }>;
     })
   | (SettingItemBase & {
       component: 'input';
       key: string;
+      errorDisplay?: 'inline';
       inputType?: 'text' | 'password';
+      inputMode?: 'text' | 'numeric';
     })
   | (SettingItemBase & {
       component: 'custom';
@@ -85,6 +91,8 @@ export interface SettingsModuleDefinition {
   id: SettingsModuleId;
   titleKey: I18nKey;
   descriptionKey?: I18nKey;
+  /** The module renders its own page title and introductory content. */
+  hideHeader?: boolean;
   icon: ElementType;
   source?: SettingsSource;
   sections: readonly SettingsSectionDefinition[];

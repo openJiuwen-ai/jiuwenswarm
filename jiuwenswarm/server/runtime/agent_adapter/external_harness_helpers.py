@@ -2,22 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Mapping
+import time
+import uuid
+from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.common.constants.constant import INTERACTION
+from openjiuwen.core.foundation.llm import Model
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
 from openjiuwen.harness.resources import RuntimeSpec, read_agent_template_card
 from openjiuwen.harness_protocol import (
+    DeliveryMode,
     HarnessCapability,
     HarnessCheckpoint,
+    HarnessInput,
     HarnessState,
+    HarnessStateError,
     ResumePolicy,
     UnsupportedHarnessCapabilityError,
     json_value_to_builtin,
@@ -27,7 +36,7 @@ from openjiuwen.harness_providers import (
     build_harness_context,
     create_harness,
 )
-from openjiuwen.harness_providers.io_adapter import TURN_LIFECYCLE
+from openjiuwen.harness_providers.io_adapter import TURN_LIFECYCLE, to_harness_input
 
 from jiuwenswarm.common.schema.agent import (
     AgentRequest,
@@ -53,10 +62,18 @@ _PROVIDER_TO_CLI_AGENT = {
     "claudecode": "claude",
     "codex": "codex",
 }
+# The checkpoint field that names the CLI session a copy forks.
+_FORK_SESSION_KEYS = {
+    "claudecode": "session_id",
+    "codex": "thread_id",
+}
 _CLI_AGENT_LABELS = {
     "claude": "Claude",
     "codex": "Codex",
 }
+# Bounds starting the short-lived Codex App Server plus thread/fork, below the
+# web client's 60 s session.fork timeout so the server answers first.
+_CODEX_FORK_TIMEOUT_SECONDS = 45.0
 _ERROR_TEXT: dict[str, tuple[str, str]] = {
     "template_name_type": (
         "agent_template_name 必须是字符串",
@@ -87,6 +104,10 @@ _ERROR_TEXT: dict[str, tuple[str, str]] = {
         "任务正在等待交互输入，请先回答交互或取消当前任务",
         "The task is waiting for an answer; reply to the question or cancel it",
     ),
+    "empty_steer": (
+        "补充输入为空：请输入文字或附加图片",
+        "The supplemental input is empty; type a message or attach an image",
+    ),
     "task_running": (
         "任务正在进行中，请先取消后再发送新消息",
         "A task is still running; cancel it before sending a new message",
@@ -94,6 +115,23 @@ _ERROR_TEXT: dict[str, tuple[str, str]] = {
     "startup_failed": (
         "External Harness 启动失败",
         "External Harness startup failed",
+    ),
+    "fork_at_message_unsupported": (
+        "三方专家会话不支持从某条消息处复制；请复制整个会话",
+        "A copy of an External Harness session cannot start at a message; copy the whole session",
+    ),
+    "fork_unsupported": (
+        "该三方专家 (provider={provider!r}) 不支持复制其 CLI 会话",
+        "This external expert (provider={provider!r}) cannot fork its CLI session",
+    ),
+    "fork_expert_changed": (
+        "三方专家会话的副本只能沿用原专家 {template!r}；请先恢复原专家选择再复制，或新建会话后切换专家",
+        "A copy of an External Harness session keeps its expert {template!r}; "
+        "restore that expert before copying, or start a new session to switch experts",
+    ),
+    "fork_failed": (
+        "复制 CLI 会话失败: {detail}",
+        "Forking the CLI session failed: {detail}",
     ),
     "input_rejected": (
         "External Harness 已拒绝该输入",
@@ -144,15 +182,15 @@ class ExternalHarnessBindingError(ValueError):
 
 def _error_text(key: str, **values: object) -> str:
     zh_text, en_text = _ERROR_TEXT[key]
-    use_en = False
+    use_en = True
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
 
-        config = get_config()
-        if isinstance(config, Mapping):
-            use_en = str(config.get("preferred_language") or "").strip().lower() == "en"
+        use_en = resolve_preferred_language() == "en"
     except Exception:
-        logger.debug("read preferred_language failed, fallback to zh", exc_info=True)
+        logger.debug("read preferred_language failed, fallback to en", exc_info=True)
     return (en_text if use_en else zh_text).format(**values)
 
 
@@ -299,6 +337,379 @@ async def load_persisted_external_harness_binding(
         session_id,
         {"agent_template_name": template_name},
     )
+
+
+def _session_workspace(session_id: str) -> Path:
+    """Return the working folder an External Harness of the session runs in."""
+    project_dir = get_session_metadata(session_id, cache_bust=True).get("project_dir")
+    if isinstance(project_dir, str) and project_dir.strip():
+        return Path(project_dir.strip()).expanduser().resolve(strict=False)
+    return get_default_project_session_workspace_dir(session_id).resolve(strict=False)
+
+
+async def _provider_launch_settings(
+    session_id: str, provider_name: str,
+) -> tuple[Any, dict[str, str]]:
+    """Return the provider configuration and CLI environment of a normal start.
+
+    The configuration is the expert's runtime configuration merged with the
+    host's CLI settings, as ``start_external_harness`` builds it. The
+    environment is agent-core's own merge of the process environment, the
+    provider's ``env`` and the context environment, which a normal start
+    passes as ``os.environ``.
+    """
+    runtime = await load_persisted_external_harness_binding(session_id) or {}
+    config = _merge_host_external_cli_config(
+        provider_name, _runtime_config(runtime.get("runtime") or {}),
+    )
+    if provider_name == "codex":
+        from openjiuwen.harness_providers.codex.config import CodexHarnessConfig
+        from openjiuwen.harness_providers.codex.options import build_process_env
+        parse = CodexHarnessConfig.from_mapping
+    else:
+        from openjiuwen.harness_providers.claudecode.config import (
+            ClaudeCodeHarnessConfig,
+        )
+        from openjiuwen.harness_providers.claudecode.options import build_process_env
+        parse = ClaudeCodeHarnessConfig.from_mapping
+    try:
+        harness_config = parse(config)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(_error_text("invalid_runtime_config", detail=exc)) from exc
+    return harness_config, build_process_env(harness_config, dict(os.environ))
+
+
+class _ClaudeProjectFiles:
+    """Claude Code transcript files under one projects folder, as an SDK session store.
+
+    ``load`` reads a session's transcript; ``append`` writes the fork into the
+    target's project, where the target's CLI resumes it.
+    """
+
+    def __init__(self, projects: Path, target_key: str) -> None:
+        self._projects = projects
+        self._target_key = target_key
+        self._created: set[Path] = set()
+
+    def _read(self, key: Mapping[str, str]) -> list[dict[str, Any]] | None:
+        name = f"{key['session_id']}.jsonl"
+        path = self._projects / key["project_key"] / name
+        if not path.is_file():
+            # A transcript whose folder name differs from project_key_for_directory
+            # (a long path) is found by session id in any project, if only one has it.
+            found = sorted(self._projects.glob(f"*/{name}"))
+            if not found:
+                return None
+            if len(found) > 1:
+                raise LookupError(
+                    f"Claude Code transcript {name} is in several projects: "
+                    + ", ".join(str(match.parent) for match in found)
+                )
+            path = found[0]
+        entries: list[dict[str, Any]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    def _write(self, key: Mapping[str, str], entries: list[Any]) -> None:
+        folder = self._projects / self._target_key
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{key['session_id']}.jsonl"
+        if path in self._created:
+            flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        else:
+            # A new transcript is private and never an existing file or link,
+            # as the SDK's own fork_session creates it.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+
+        def opener(name: str, _flags: int) -> int:
+            return os.open(name, flags, 0o600)
+
+        with open(path, "a", encoding="utf-8", opener=opener) as out:
+            self._created.add(path)
+            out.writelines(
+                json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n" for entry in entries
+            )
+
+    async def load(self, key: Mapping[str, str]) -> list[dict[str, Any]] | None:
+        """Return the transcript entries of the session ``key`` names, or None."""
+        return await asyncio.to_thread(self._read, key)
+
+    async def append(self, key: Mapping[str, str], entries: list[Any]) -> None:
+        """Append ``entries`` to the fork's transcript in the target's project."""
+        await asyncio.to_thread(self._write, key, entries)
+
+
+def _claude_projects_dir(env: Mapping[str, str]) -> Path:
+    """Return the projects folder of a Claude Code CLI that runs with ``env``."""
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    if config_dir:
+        return Path(config_dir) / "projects"
+    home = env.get("HOME")
+    return (Path(home) if home else Path.home()) / ".claude" / "projects"
+
+
+async def _fork_claude_session(
+    source_session: str, source_cwd: Path, target_cwd: Path, env: Mapping[str, str],
+) -> str:
+    """Fork a Claude Code session in the store the CLI uses with ``env``.
+
+    Raises:
+        FileNotFoundError: The source transcript is not in that store.
+    """
+    from jiuwenswarm.common.external_cli_runtime import activate_external_cli_runtime_paths
+
+    # A frozen app installs claude_agent_sdk outside the bundle; this process
+    # must expose its site-packages before importing it.
+    activate_external_cli_runtime_paths()
+    from claude_agent_sdk import fork_session_via_store, project_key_for_directory
+
+    projects = _claude_projects_dir(env)
+    store = _ClaudeProjectFiles(projects, project_key_for_directory(target_cwd))
+    try:
+        result = await fork_session_via_store(store, source_session, directory=str(source_cwd))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"Claude Code transcript {source_session}.jsonl not found under {projects}"
+        ) from exc
+    return result.session_id
+
+
+async def _fork_codex_thread(
+    source_thread: str, harness_config: Any, env: dict[str, str], target_cwd: Path,
+) -> str:
+    """Fork a Codex thread through a short-lived App Server started like the harness's.
+
+    Raises:
+        TimeoutError: The App Server did not start and fork the thread within
+            ``_CODEX_FORK_TIMEOUT_SECONDS``.
+    """
+    from openai_codex import AsyncCodex, CodexConfig
+
+    config = CodexConfig(
+        codex_bin=harness_config.codex_bin,
+        config_overrides=tuple(harness_config.config_overrides),
+        cwd=str(target_cwd),
+        env=env,
+    )
+
+    async def fork() -> str:
+        async with AsyncCodex(config=config) as codex:
+            thread = await codex.thread_fork(source_thread, cwd=str(target_cwd))
+        return str(thread.id)
+
+    try:
+        return await asyncio.wait_for(fork(), timeout=_CODEX_FORK_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        raise TimeoutError(
+            f"codex thread/fork did not finish within {_CODEX_FORK_TIMEOUT_SECONDS:g}s"
+        ) from exc
+
+
+async def _discard_cli_fork(
+    provider_name: str,
+    forked: str,
+    harness_config: Any,
+    env: dict[str, str],
+    target_cwd: Path,
+) -> None:
+    """Remove a CLI fork that no copy is bound to; log what cannot be removed."""
+    try:
+        if provider_name == "claudecode":
+            from claude_agent_sdk import project_key_for_directory
+
+            transcript = _claude_projects_dir(env) / project_key_for_directory(target_cwd) / f"{forked}.jsonl"
+            await asyncio.to_thread(transcript.unlink, missing_ok=True)
+            # The project folder goes too when the fork was the only file in it.
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(transcript.parent.rmdir)
+            return
+        from openai_codex import AsyncCodex, CodexConfig
+
+        config = CodexConfig(
+            codex_bin=harness_config.codex_bin,
+            config_overrides=tuple(harness_config.config_overrides),
+            cwd=str(target_cwd),
+            env=env,
+        )
+
+        async def archive() -> None:
+            async with AsyncCodex(config=config) as codex:
+                await codex.thread_archive(forked)
+
+        await asyncio.wait_for(archive(), timeout=_CODEX_FORK_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Removing the unused %s fork %s failed: %s",
+            provider_name,
+            forked,
+            _visible_error(exc, type(exc).__name__),
+        )
+
+
+def check_external_harness_fork(
+    source_session_id: str,
+    *,
+    at_message: bool = False,
+    session_equipment_override: Mapping[str, object] | None = None,
+) -> None:
+    """Refuse, before anything is copied, a copy that ``fork_external_harness_session`` refuses.
+
+    Raises:
+        ValueError: The source is an External Harness session and the copy
+            starts at a message or switches or clears the expert.
+    """
+    stored = get_session_metadata(source_session_id, cache_bust=True).get("session_runtime_binding")
+    if not isinstance(stored, dict) or stored.get("kind") != _EXTERNAL_HARNESS_KIND:
+        return
+    if at_message:
+        raise ValueError(_error_text("fork_at_message_unsupported"))
+    _check_fork_keeps_expert(str(stored.get("agent_template_name") or ""), session_equipment_override)
+
+
+def _check_fork_keeps_expert(
+    bound_template_name: str,
+    session_equipment_override: Mapping[str, object] | None,
+) -> None:
+    """Refuse a copy whose equipment override names an expert other than the bound one.
+
+    The copy is bound to the source's expert and the binding cannot change, so
+    an override switching (or clearing) the expert would leave a copy whose
+    every message fails with ``binding_conflict``.
+
+    Raises:
+        ValueError: The override selects a different expert or clears it.
+    """
+    if not session_equipment_override or "agent_template_name" not in session_equipment_override:
+        return
+    requested = session_equipment_override.get("agent_template_name")
+    requested_name = requested.strip() if isinstance(requested, str) else ""
+    keeps_expert = False
+    if requested_name:
+        try:
+            keeps_expert = (
+                equipment.resolve_equipment_runtime_id("agent_templates", requested_name)
+                == bound_template_name
+            )
+        except Exception:
+            logger.debug("resolve requested expert %r failed", requested_name, exc_info=True)
+    if not keeps_expert:
+        raise ValueError(_error_text("fork_expert_changed", template=bound_template_name))
+
+
+async def fork_external_harness_session(
+    source_session_id: str,
+    target_session_id: str,
+    *,
+    at_message: bool = False,
+    session_equipment_override: Mapping[str, object] | None = None,
+) -> bool:
+    """Bind a copy of an External Harness session to a fork of its CLI session.
+
+    The target is bound to the source's expert, and its harness resumes from a
+    fork of the source's CLI session (Claude Code ``fork_session_via_store``,
+    Codex ``thread/fork``), placed for the target's working folder; the
+    source's own CLI session is unchanged. The fork reads the CLI's sessions
+    with the configuration and environment a normal start of the expert gets.
+    A source that has run no turn has no CLI session yet, and the target starts
+    one of its own. Return False when the source is
+    not an External Harness session.
+
+    Args:
+        source_session_id: Session being copied.
+        target_session_id: The copy.
+        at_message: Whether the copy starts at a message; refused for an
+            External Harness session.
+        session_equipment_override: Equipment the copy was given in place of
+            the source's; refused when it switches or clears the expert.
+
+    Raises:
+        ValueError: The copy is refused, or forking the CLI session failed.
+    """
+    stored = get_session_metadata(source_session_id, cache_bust=True).get("session_runtime_binding")
+    if not isinstance(stored, dict) or stored.get("kind") != _EXTERNAL_HARNESS_KIND:
+        return False
+    if at_message:
+        raise ValueError(_error_text("fork_at_message_unsupported"))
+    agent_template_name = str(stored.get("agent_template_name") or "")
+    provider_name = str(stored.get("provider_name") or "")
+    _check_fork_keeps_expert(agent_template_name, session_equipment_override)
+    binding: dict[str, Any] = {
+        "kind": _EXTERNAL_HARNESS_KIND,
+        "agent_template_name": agent_template_name,
+        "provider_name": provider_name,
+    }
+    source_checkpoint = _load_external_harness_checkpoint(
+        session_id=source_session_id,
+        agent_template_name=agent_template_name,
+        provider_name=provider_name,
+    )
+    target_checkpoint: HarnessCheckpoint | None = None
+    discard: tuple[Any, dict[str, str], Path] | None = None
+    if source_checkpoint is not None:
+        data = dict(source_checkpoint.data)
+        key = _FORK_SESSION_KEYS.get(provider_name)
+        if key is None or not isinstance(data.get(key), str):
+            raise ValueError(_error_text("fork_unsupported", provider=provider_name))
+        target_cwd = _session_workspace(target_session_id)
+        try:
+            harness_config, env = await _provider_launch_settings(source_session_id, provider_name)
+            if provider_name == "claudecode":
+                forked = await _fork_claude_session(
+                    data[key], _session_workspace(source_session_id), target_cwd, env,
+                )
+            else:
+                forked = await _fork_codex_thread(data[key], harness_config, env, target_cwd)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(
+                _error_text("fork_failed", detail=_visible_error(exc, type(exc).__name__))
+            ) from exc
+        data[key] = forked
+        discard = (harness_config, env, target_cwd)
+        data["resumed"] = False
+        target_checkpoint = HarnessCheckpoint(
+            provider=source_checkpoint.provider,
+            schema_version=source_checkpoint.schema_version,
+            agent_id=source_checkpoint.agent_id,
+            host_session_id=target_session_id,
+            checkpoint_id=f"fork-{uuid.uuid4().hex}",
+            sequence=0,
+            data=data,
+            provider_session_id=forked,
+        )
+    try:
+        with _BINDING_LOCK:
+            update_session_metadata(
+                session_id=target_session_id,
+                session_runtime_binding=binding,
+                **(
+                    {
+                        "session_harness_checkpoint": _checkpoint_metadata(
+                            target_checkpoint,
+                            agent_template_name=agent_template_name,
+                            provider_name=provider_name,
+                        )
+                    }
+                    if target_checkpoint is not None
+                    else {}
+                ),
+                touch_last_message_at=False,
+                cache_bust=True,
+                sync_write=True,
+            )
+    except BaseException:
+        if discard is not None and target_checkpoint is not None:
+            # The copy is not bound to the fork; remove it instead of leaving it behind.
+            await _discard_cli_fork(provider_name, target_checkpoint.provider_session_id or "", *discard)
+        raise
+    return True
 
 
 def _runtime_config(runtime: RuntimeSpec | Mapping[str, Any]) -> dict[str, Any]:
@@ -516,10 +927,40 @@ async def start_external_harness(
     language: str,
     cwd: str | Path,
     env: Mapping[str, str],
+    fallback_model: Model | None = None,
 ) -> HarnessIOAdapter:
     """Create and start one session-owned External Harness adapter."""
     config = _merge_host_external_cli_config(provider_name, _runtime_config(runtime))
     try:
+        cli_agent = _PROVIDER_TO_CLI_AGENT.get(provider_name)
+        if cli_agent is not None and fallback_model is not None and "fallback_model" not in config:
+            from openjiuwen.agent_teams.external.cli_agent.model_compat import (
+                provider_filter_for_cli,
+                team_model_config_to_external,
+            )
+            from openjiuwen.agent_teams.external.cli_agent.spawn import model_choice
+            from openjiuwen.agent_teams.schema.team import ExternalCliModelConfig
+            from openjiuwen.harness.schema.deep_agent_spec import ModelSpec
+            from openjiuwen.harness_protocol import ModelChoice
+            from openjiuwen.harness_providers import provider_model_config
+
+            primary = ExternalCliModelConfig.model_validate(config.get("model") or {})
+            if primary.api_base is None and primary.provider is None:
+                fallback = team_model_config_to_external(
+                    ModelSpec(
+                        model_client_config=fallback_model.model_client_config,
+                        model_request_config=fallback_model.model_config,
+                    ),
+                    cli_agent=cli_agent,
+                )
+                provider_filter = provider_filter_for_cli(cli_agent)
+                compatible = provider_filter is None or provider_filter(
+                    fallback_model.model_client_config.client_provider,
+                )
+                if fallback and fallback.api_base and compatible:
+                    config["fallback_model"] = provider_model_config(
+                        provider_name, ModelChoice(), fallback=model_choice(fallback),
+                    )["fallback_model"]
         harness = create_harness(
             manifest=package_path,
             provider=provider_name,
@@ -600,6 +1041,329 @@ async def stream_turn_output(
             return
 
 
+async def _with_input_boundaries(
+    outputs: AsyncIterator[OutputSchema],
+    boundaries: asyncio.Queue[dict[str, Any]],
+) -> AsyncIterator[tuple[str, Any]]:
+    """Interleave the turn's output with the input steered into it.
+
+    Yields ``("output", chunk)`` for the turn's own output and
+    ``("input", boundary)`` for each steered input, in the order they arrive;
+    a boundary that is ready is yielded before the output that follows it.
+    """
+    iterator = outputs.__aiter__()
+    next_output: asyncio.Future[Any] | None = None
+    next_boundary: asyncio.Future[Any] | None = None
+    try:
+        while True:
+            if next_output is None:
+                next_output = asyncio.ensure_future(iterator.__anext__())
+            if next_boundary is None:
+                next_boundary = asyncio.ensure_future(boundaries.get())
+            done, _ = await asyncio.wait(
+                {next_output, next_boundary},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if next_boundary in done:
+                boundary = next_boundary.result()
+                next_boundary = None
+                yield "input", boundary
+                continue
+            try:
+                chunk = next_output.result()
+            except StopAsyncIteration:
+                return
+            next_output = None
+            yield "output", chunk
+    finally:
+        taken = None
+        if next_boundary is not None and next_boundary.done() and not next_boundary.cancelled():
+            taken = next_boundary.result()
+        for pending in (next_output, next_boundary):
+            if pending is None:
+                continue
+            if pending.done():
+                if not pending.cancelled():
+                    # Retrieve a failure the loop has not read, so that asyncio
+                    # does not log it as never retrieved.
+                    failure = pending.exception()
+                    if failure is not None:
+                        logger.debug(
+                            "External Harness output read failed after its stream closed: %s",
+                            _visible_error(failure, type(failure).__name__),
+                        )
+                continue
+            pending.cancel()
+            try:
+                await pending
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        if taken is not None:
+            # A steered input taken from the queue but not yielded stays first in it.
+            rest = [boundaries.get_nowait() for _ in range(boundaries.qsize())]
+            for boundary in (taken, *rest):
+                boundaries.put_nowait(boundary)
+        closer = getattr(iterator, "aclose", None)
+        if callable(closer):
+            await closer()
+
+
+# How long a steer that finds its turn ended waits for the provider to leave
+# RUNNING, so that its request starts the next turn.
+_TURN_RELEASE_WAIT_S = 1.0
+_TURN_RELEASE_POLL_S = 0.01
+
+
+def _steer_lock(adapter: Any) -> asyncio.Lock:
+    """The lock that orders a steer's send with the end of the turn's stream.
+
+    A steer holds it from its last check of the turn's queue until its
+    boundary is on it; the stream takes it to close the queue.
+    """
+    lock = getattr(adapter, "_external_harness_steer_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        adapter._external_harness_steer_lock = lock  # pylint: disable=protected-access
+    return lock
+
+
+async def _declined_at_turn_end(io: Any) -> bool:
+    """Decline a steer whose turn has ended, once the provider has released it.
+
+    The request then takes the path of a new message, which starts the next
+    turn only when the provider is no longer RUNNING.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _TURN_RELEASE_WAIT_S
+    while io.state is HarnessState.RUNNING and loop.time() < deadline:
+        await asyncio.sleep(_TURN_RELEASE_POLL_S)
+    return False
+
+
+async def _stop_steer_intake(adapter: Any, boundaries: asyncio.Queue[dict[str, Any]]) -> None:
+    """Close the turn's queue to new steers, after a steer that is sending.
+
+    A steer that was sending has its boundary on the queue once the lock is
+    free. A later steer finds the queue closed and becomes the next turn.
+    """
+    async with _steer_lock(adapter):
+        if getattr(adapter, "_external_harness_boundaries", None) is boundaries:
+            adapter._external_harness_boundaries = None  # pylint: disable=protected-access
+
+
+def _hold_undelivered_inputs(
+    adapter: Any, request_id: str, boundaries: asyncio.Queue[dict[str, Any]],
+) -> None:
+    """Keep the steers a closed stream accepted but did not show, for its facade to record."""
+    undelivered = [boundaries.get_nowait() for _ in range(boundaries.qsize())]
+    if not undelivered:
+        return
+    held = getattr(adapter, "_external_harness_undelivered_inputs", None)
+    if not isinstance(held, dict):
+        held = {}
+        adapter._external_harness_undelivered_inputs = held  # pylint: disable=protected-access
+    held.setdefault(request_id, []).extend(undelivered)
+
+
+def _drop_unclaimed_inputs(adapter: Any) -> None:
+    """Forget the steers earlier streams held that no facade took; a new stream starts.
+
+    The facade's pipeline takes a closed stream's steers as the stream closes.
+    A stream read without that pipeline, such as the new-message fallback of a
+    declined steer, leaves them unclaimed; they are logged here and dropped so
+    that they do not pile up on the session's adapter.
+    """
+    held = getattr(adapter, "_external_harness_undelivered_inputs", None)
+    if not isinstance(held, dict) or not held:
+        return
+    for request_id, inputs in held.items():
+        logger.warning(
+            "External Harness steers of request %s were not written to history: %s",
+            request_id,
+            [boundary.get("input_request_id") for boundary in inputs],
+        )
+    held.clear()
+
+
+def take_undelivered_input_boundaries(adapter: Any, request_id: str) -> list[dict[str, Any]]:
+    """Return and forget the steers that the closed stream of ``request_id`` accepted but did not show.
+
+    A consumer that closes the stream early, on a disconnect or a Stop, leaves
+    them without a ``chat.input_received``; the facade writes them to the
+    history as it writes that event.
+    """
+    held = getattr(adapter, "_external_harness_undelivered_inputs", None)
+    if not isinstance(held, dict):
+        return []
+    return list(held.pop(request_id, []))
+
+
+async def _close_steer_intake(
+    adapter: Any,
+    boundaries: asyncio.Queue[dict[str, Any]],
+    merged: AsyncIterator[tuple[str, Any]],
+) -> None:
+    """Stop the turn taking steers; the steered inputs it has not shown stay in ``boundaries``."""
+    await _stop_steer_intake(adapter, boundaries)
+    await _close_output_reader(merged)
+
+
+async def _close_output_reader(merged: AsyncIterator[tuple[str, Any]]) -> None:
+    """Close the reader of the provider's output; a failure to close is logged.
+
+    The close runs while the stream ends or fails. A failure there must not
+    replace the stream's own outcome: its chat.error, or the steers it holds
+    for the facade.
+    """
+    try:
+        await merged.aclose()
+    except Exception as exc:  # noqa: BLE001 - the stream's own outcome goes on
+        logger.warning(
+            "External Harness output reader did not close cleanly: %s",
+            _visible_error(exc, type(exc).__name__),
+        )
+
+
+def _unshown_steers(boundaries: asyncio.Queue[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Take the unshown steers one at a time.
+
+    Each stays in ``boundaries`` until it is about to be shown, so a consumer
+    that leaves in between leaves the rest for ``_hold_undelivered_inputs``.
+    """
+    while not boundaries.empty():
+        yield boundaries.get_nowait()
+
+
+_STEER_IMAGES_LEAD = (
+    "The user attached these images to this message. "
+    "They are files on this machine; read them from their paths."
+)
+
+
+async def _steer_images(request: AgentRequest, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The steer's uploaded images, checked against the session's uploads off the event loop.
+
+    An image that is not an upload of this session, or cannot be read as an
+    image, raises ``ValueError``; the steer is then not sent.
+    """
+    if not params.get("media_items"):
+        return []
+    from jiuwenswarm.server.runtime.attachments.steer_images import (
+        resolve_steer_image_references,
+    )
+
+    return await asyncio.to_thread(resolve_steer_image_references, params, request.session_id)
+
+
+def _steer_content(query: Any, images: list[dict[str, Any]]) -> HarnessInput:
+    """The provider input of a steer: its prompt and, after it, the paths of its images.
+
+    A new message gives the provider its images as upload paths in the
+    prompt (``files_updated_by_user``); a steer names them in a text block of
+    the same input, with the same records.
+    """
+    if not images:
+        return to_harness_input(query)
+    records = [
+        {key: image.get(key) for key in ("filename", "path", "mime_type", "size_bytes")}
+        for image in images
+    ]
+    listing = json.dumps({"uploaded_images": records}, ensure_ascii=False)
+    return to_harness_input([
+        {"type": "text", "text": str(query or "")},
+        {"type": "text", "text": f"{_STEER_IMAGES_LEAD}\n{listing}"},
+    ])
+
+
+async def steer_external_harness(
+    adapter: Any,
+    request: AgentRequest,
+    inputs: dict[str, Any],
+) -> bool:
+    """Steer the session's running External Harness turn with new input.
+
+    The input goes to the provider as a steer of its active turn, and its
+    boundary, ``chat.input_received``, enters the stream of that turn as it
+    does for a turn of Swarm's own agent. Return False, before sending, when
+    there is no running turn whose stream this adapter projects or the
+    provider does not steer; the input then takes the path of a new message.
+    A steer that finds the turn ended waits until the provider has released
+    it first, so that this path starts the next turn.
+    """
+    from jiuwenswarm.runtime.session_input import SessionInputRejectedError
+
+    io = getattr(adapter, "_external_harness", None)
+    boundaries = getattr(adapter, "_external_harness_boundaries", None)
+    if io is None or io.state is not HarnessState.RUNNING:
+        return False
+    if io.has_pending_interrupt():
+        raise SessionInputRejectedError(_error_text("waiting_for_interaction"))
+    if io.delivery_mode(immediate=True) is not DeliveryMode.STEER:
+        return False
+    if boundaries is None:
+        return await _declined_at_turn_end(io)
+    params = request.params if isinstance(request.params, dict) else {}
+    query = inputs.get("query")
+    images = await _steer_images(request, params)
+    if not images and not str(query or "").strip():
+        raise SessionInputRejectedError(_error_text("empty_steer"))
+    async with _steer_lock(adapter):
+        if io.state is not HarnessState.RUNNING or (
+            getattr(adapter, "_external_harness_boundaries", None) is not boundaries
+        ):
+            # The turn ended while the images were checked.
+            ended = True
+        else:
+            try:
+                await io.harness.send(_steer_content(query, images), mode=DeliveryMode.STEER)
+            except HarnessStateError:
+                # The turn ended before the provider took the input.
+                ended = True
+            else:
+                boundaries.put_nowait(_steer_boundary(request, params, query, images))
+                ended = False
+    if ended:
+        return await _declined_at_turn_end(io)
+    return True
+
+
+def _steer_boundary(
+    request: AgentRequest,
+    params: Mapping[str, Any],
+    query: Any,
+    images: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The input boundary of a steer the provider took."""
+    from agent_gateway.common.session_message import (
+        SESSION_MESSAGE_INTERNAL_KEY,
+        SESSION_MESSAGE_ORIGIN,
+    )
+
+    if images:
+        # An image-only steer has no text of its own; the prompt is not the person's words.
+        content = str(params.get("content") or params.get("query") or "")
+    else:
+        # The provider's text, as a steer of Swarm's own agent records it; a text
+        # steer without it is refused as empty before it is sent.
+        content = str(query)
+    boundary: dict[str, Any] = {
+        "input_request_id": request.request_id,
+        "content": content,
+        "timestamp": time.time() * 1000,
+    }
+    if images:
+        boundary["media_items"] = images
+    cross_session = params.get(SESSION_MESSAGE_INTERNAL_KEY)
+    if isinstance(cross_session, dict):
+        boundary.update({
+            "message_origin": SESSION_MESSAGE_ORIGIN,
+            "session_message_id": cross_session.get("message_id"),
+            "cross_session": {**cross_session, "content": boundary["content"]},
+        })
+    return boundary
+
+
+
 def _response_chunk(
     request: AgentRequest,
     payload: dict[str, Any],
@@ -658,7 +1422,27 @@ async def _ensure_external_harness(
         or "default"
     )
     language_resolver = getattr(adapter, "_resolve_runtime_language", None)
-    language = language_resolver() if callable(language_resolver) else "zh"
+    if callable(language_resolver):
+        language = language_resolver()
+    else:
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
+
+        # Prefer memo / yaml; map zh→cn for harness codes that expect cn/en.
+        from jiuwenswarm.common.i18n import to_runtime_language
+
+        language = to_runtime_language(resolve_preferred_language()) or "cn"
+    fallback_model = None
+    if binding["provider_name"] in _PROVIDER_TO_CLI_AGENT:
+        try:
+            fallback_model = adapter._resolve_model_for_request(request)  # pylint: disable=protected-access
+        except Exception as exc:
+            logger.warning(
+                "%s authentication fallback unavailable; keeping native login: %s",
+                binding["provider_name"],
+                _visible_error(exc, "model resolution failed"),
+            )
     io = await start_external_harness(
         session_id=session_id,
         agent_template_name=str(binding["agent_template_name"]),
@@ -668,6 +1452,7 @@ async def _ensure_external_harness(
         language=str(language),
         cwd=_external_workspace(adapter, session_id),
         env=dict(os.environ),
+        fallback_model=fallback_model,
     )
     adapter._external_harness = io  # pylint: disable=protected-access
     return io
@@ -773,12 +1558,14 @@ async def _parse_external_chunk(chunk: OutputSchema, *, has_streamed_answer: boo
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         JiuWenSwarmDeepAdapter,
     )
+    from jiuwenswarm.server.runtime.agent_adapter.subagent_projection import project_stream_event
 
-    return await run_stream_parser(
-        JiuWenSwarmDeepAdapter.parse_stream_chunk,
+    parsed = await run_stream_parser(
+        JiuWenSwarmDeepAdapter.decode_stream_chunk,
         chunk,
         has_streamed_content=has_streamed_answer,
     )
+    return await project_stream_event(parsed)
 
 
 async def process_external_harness_stream(
@@ -787,6 +1574,7 @@ async def process_external_harness_stream(
     inputs: dict[str, Any],
 ) -> AsyncIterator[AgentResponseChunk]:
     """Run one External Harness request and project its ordered chat stream."""
+    input_timestamp_ms = time.time() * 1000
     _bind_external_workspace(adapter, inputs)
     try:
         io = await _ensure_external_harness(adapter, request)
@@ -864,12 +1652,56 @@ async def process_external_harness_stream(
 
     has_streamed_answer = False
     receipt_turn_id = None if receipt is None else receipt.turn_id
-    try:
-        async for chunk in stream_turn_output(
+    # Input steered into this turn (steer_external_harness) and not yet answered.
+    boundaries: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    pending_input_ids: list[str] = []
+    _drop_unclaimed_inputs(adapter)
+    adapter._external_harness_boundaries = boundaries  # pylint: disable=protected-access
+
+    def output_phase() -> AgentResponseChunk:
+        applied = list(pending_input_ids)
+        pending_input_ids.clear()
+        return _response_chunk(
+            request,
+            {
+                "event_type": "chat.output_phase",
+                "output_phase_id": f"phase-{uuid.uuid4().hex}",
+                "applied_input_ids": applied,
+                "input_timestamp": input_timestamp_ms,
+                # The stream clock in milliseconds, which history takes from
+                # every record of an output phase.
+                "timestamp": time.time() * 1000,
+            },
+            complete=False,
+        )
+
+    def input_received(boundary: dict[str, Any]) -> AgentResponseChunk:
+        return _response_chunk(
+            request,
+            {"event_type": "chat.input_received", **boundary},
+            complete=False,
+        )
+
+    merged = _with_input_boundaries(
+        stream_turn_output(
             io,
             receipt_turn_id,
             resume=resume,
-        ):
+        ),
+        boundaries,
+    )
+    try:
+        async for source, chunk in merged:
+            if source == "input":
+                pending_input_ids.append(chunk["input_request_id"])
+                yield input_received(chunk)
+                continue
+            if chunk.type in (TURN_LIFECYCLE, INTERACTION):
+                # The provider took these steers as the turn ended or asked;
+                # they are shown, not answered by this turn's output.
+                await _close_steer_intake(adapter, boundaries, merged)
+                for boundary in _unshown_steers(boundaries):
+                    yield input_received(boundary)
             if chunk.type == TURN_LIFECYCLE:
                 payload = chunk.payload if isinstance(chunk.payload, dict) else {}
                 kind = str(payload.get("kind") or "")
@@ -881,6 +1713,8 @@ async def process_external_harness_stream(
                 if kind == "finished":
                     final_output = payload.get("final_output")
                     content = final_output if isinstance(final_output, str) else ""
+                    if pending_input_ids:
+                        yield output_phase()
                     yield _response_chunk(
                         request,
                         {"event_type": "chat.final", "content": content},
@@ -915,6 +1749,9 @@ async def process_external_harness_stream(
             )
             if parsed is None:
                 continue
+            if pending_input_ids:
+                # The first output after steered input answers it.
+                yield output_phase()
             if chunk.type == "llm_output" and parsed.get("event_type") == "chat.delta":
                 has_streamed_answer = True
             is_interaction = chunk.type == INTERACTION
@@ -926,12 +1763,20 @@ async def process_external_harness_stream(
             )
             if is_interaction:
                 return
+        # The output ended without the turn's end; show the steers the provider took.
+        await _close_steer_intake(adapter, boundaries, merged)
+        for boundary in _unshown_steers(boundaries):
+            yield input_received(boundary)
     except Exception as exc:
         logger.warning(
             "External Harness output stream failed for session %s: %s",
             request.session_id,
             _visible_error(exc, "stream failed"),
         )
+        # The provider took these steers before the stream failed.
+        await _close_steer_intake(adapter, boundaries, merged)
+        for boundary in _unshown_steers(boundaries):
+            yield input_received(boundary)
         yield _response_chunk(
             request,
             {
@@ -941,6 +1786,14 @@ async def process_external_harness_stream(
             complete=True,
         )
         return
+    finally:
+        # A consumer that closes the stream early still waits for a steer that is
+        # sending, and stops the reader of the provider's output with the stream.
+        try:
+            await _stop_steer_intake(adapter, boundaries)
+            await _close_output_reader(merged)
+        finally:
+            _hold_undelivered_inputs(adapter, request.request_id, boundaries)
 
     yield _response_chunk(
         request,

@@ -29,6 +29,8 @@ import type {
   RawTeamSkillMarketplaceItem,
 } from './raw';
 import { normalizeEquipmentIdentity, normalizeEquipmentSource } from '../equipmentMarketplace';
+import { getApiBase } from '../../utils/env';
+import { resolveUserId } from '../../utils/userId';
 
 export type SupportedLocale = 'zh' | 'en';
 
@@ -43,7 +45,9 @@ export function resolveLocalizedText(value: string | RawLocalizedText | undefine
 }
 
 export function normalizeAgentSource(source: string | undefined): AgentSource {
-  return normalizeEquipmentSource(source, 'local');
+  // Agents have no mcp_template "preset" source; collapse it to local.
+  const normalized = normalizeEquipmentSource(source, 'local');
+  return normalized === 'preset' ? 'local' : normalized;
 }
 
 export function normalizeAgentGroupSource(source: string | undefined): AgentGroupSource {
@@ -88,6 +92,12 @@ function normalizeTags(tags: RawAgentTag[] | undefined, locale: SupportedLocale)
 
 function normalizeAvatarUrl(value: string | undefined): string | null {
   const avatar = value?.trim() || '';
+  if (avatar.startsWith('/file-api/download?')) {
+    const userId = resolveUserId();
+    const routed = userId ? `${avatar}&user_id=${encodeURIComponent(userId)}` : avatar;
+    const base = getApiBase();
+    return base ? `${base}${routed}` : routed;
+  }
   if (/^(?:https?:|data:image\/)/i.test(avatar)) return avatar;
   return null;
 }

@@ -22,6 +22,8 @@ export type ExternalCliDetectResult = {
   cli_agent: ExternalCliAgentKind;
   status: 'ok' | 'warning' | 'missing' | 'unsupported' | 'unavailable';
   path?: string;
+  /** 内置（托管安装）CLI 的可执行文件路径；未安装时为空。每次探测都携带（#6647） */
+  builtin_path?: string;
   version?: string;
   reference_version?: string;
   reason?: string;
@@ -289,6 +291,8 @@ function detectFailureMessage(
 
 type ExternalCliAgentsSectionProps = {
   draftValues: Record<string, string>;
+  /** 持久化配置的快照：自动落闸只依据持久化状态决策，不持久化未保存的草稿路径 */
+  persistedValues: Record<string, string>;
   /** Uploaded custom agents, rendered after Claude and Codex. */
   customAgents?: ExternalCliCustomAgent[];
   /** Installs an uploaded provider wheel and optional CLI executable. */
@@ -325,6 +329,7 @@ type ExternalCliAgentsSectionProps = {
 
 export function ExternalCliAgentsSection({
   draftValues,
+  persistedValues,
   customAgents = [],
   onUploadCustomAgent,
   onRemoveCustomAgent,
@@ -361,6 +366,10 @@ export function ExternalCliAgentsSection({
   const [editDrafts, setEditDrafts] = useState<Record<ExternalCliAgentKind, string>>({});
   const [editValidating, setEditValidating] = useState<Record<ExternalCliAgentKind, boolean>>({});
   const [committing, setCommitting] = useState<Record<ExternalCliAgentKind, boolean>>({});
+  // 一键安装的专属在途标记：开关切换等其它卡片提交也会置 committing，
+  // 若安装按钮的 loading 跟随 committing，重新启用已安装的 agent 时按钮会
+  // 像在重装一样转圈（#6620）。loading 只认这个标记。
+  const [installInFlight, setInstallInFlight] = useState<Record<ExternalCliAgentKind, boolean>>({});
   const [agentErrors, setAgentErrors] = useState<Record<ExternalCliAgentKind, string>>({});
   const detectRequestIdsRef = useRef<Record<ExternalCliAgentKind, number>>({});
   const observedCliPathsRef = useRef<Record<ExternalCliAgentKind, string>>(
@@ -377,6 +386,16 @@ export function ExternalCliAgentsSection({
   const commitEchoAgentsRef = useRef<Set<ExternalCliAgentKind>>(new Set());
   // PATH discovery is independent of the executable currently selected.
   const [pathCandidates, setPathCandidates] = useState<Record<string, string>>({});
+  // 内置 CLI 路径来自任意一次探测响应的 builtin_path（托管路径由安装器管理）。
+  // 记住最近一次非空值：依赖安装期间内置文件可能短暂缺失，避免下拉框闪烁。
+  const [builtinPaths, setBuiltinPaths] = useState<Record<string, string>>({});
+  const trackBuiltinPath = useCallback(
+    (cliAgent: ExternalCliAgentKind, result: ExternalCliDetectResult | undefined) => {
+      if (!result) return;
+      setBuiltinPaths((prev) => ({ ...prev, [cliAgent]: result.builtin_path || prev[cliAgent] || '' }));
+    },
+    [],
+  );
   const visibleAgentsSignature = JSON.stringify(visibleAgentKinds);
   useEffect(() => {
     if (!onDetect) return;
@@ -387,12 +406,13 @@ export function ExternalCliAgentsSection({
       void onDetect(agent, '', false).then((result) => {
         if (cancelled) return;
         setPathCandidates((prev) => ({ ...prev, [agent]: result.path || '' }));
+        trackBuiltinPath(agent, result);
       }).catch(() => {
         // Keep the last known PATH candidate when discovery is unavailable.
       });
     }
     return () => { cancelled = true; };
-  }, [onDetect, visibleAgentsSignature]);
+  }, [onDetect, trackBuiltinPath, visibleAgentsSignature]);
 
   // Inline success toast (top-center), mirroring the models settings'
   // connection-test toast; auto-dismisses after 3 seconds.
@@ -446,8 +466,9 @@ export function ExternalCliAgentsSection({
       resultsRef.current = next;
       setResults(next);
       onResultsChange?.(next);
+      trackBuiltinPath(cliAgent, result);
     },
-    [onResultsChange],
+    [onResultsChange, trackBuiltinPath],
   );
 
   // App-layer results can refresh out-of-band (e.g. the post-install re-probe
@@ -458,7 +479,10 @@ export function ExternalCliAgentsSection({
   useEffect(() => {
     resultsRef.current = { ...initialResults };
     setResults({ ...initialResults });
-  }, [initialResults]);
+    for (const [agent, result] of Object.entries(initialResults ?? {})) {
+      trackBuiltinPath(agent as ExternalCliAgentKind, result);
+    }
+  }, [initialResults, trackBuiltinPath]);
 
   // Returns the detection result when it settles for the current request, so
   // manual callers can toast the outcome; undefined on races or failures.
@@ -501,6 +525,24 @@ export function ExternalCliAgentsSection({
     [onDetect, onCleanupPathHistories, setAgentError, updateResults],
   );
 
+  // Persists one agent's choice; errors propagate to the caller so it can
+  // decide where to surface them (edit form vs. card message line). Declared
+  // before the detect flows: the manual detect's auto-disable commits through
+  // it (未安装 → 自动落闸), so it must exist before those callbacks.
+  const commit = useCallback(
+    async (cliAgent: ExternalCliAgentKind, choice: ExternalCliAgentChoice) => {
+      if (!onCommitAgent) return;
+      setCommitting((prev) => ({ ...prev, [cliAgent]: true }));
+      setAgentError(cliAgent, '');
+      try {
+        await onCommitAgent(cliAgent, choice);
+      } finally {
+        setCommitting((prev) => ({ ...prev, [cliAgent]: false }));
+      }
+    },
+    [onCommitAgent, setAgentError],
+  );
+
   // Manual "Detect" click: toasts the outcome like the models settings'
   // connection test. Automatic detection calls detect() directly and stays
   // silent.
@@ -511,9 +553,38 @@ export function ExternalCliAgentsSection({
       const result = await detect(cliAgent, cliPath, useBuiltin, { cleanupHistory: true });
       if (result?.status === 'ok' || result?.status === 'warning') {
         showHint(t('config.externalCli.detectSucceeded'));
+        return;
+      }
+      // 检测确认当前配置的可执行文件不存在（missing）或路径不可执行
+      // （unsupported），而持久化配置里 agent 还处于启用态：自动把开关落掉
+      // 并持久化，让状态行"未安装"与开关一致（未安装 → 禁用，重新启用需先
+      // 安装或修正路径）。仅手动检测触发——自动探测不得静默改写配置；
+      // unavailable（可执行文件在、版本命令失败）不落闸，保留手动关闭的
+      // 能力。且仅当探测的就是持久化路径时才落闸：探测未保存的草稿路径
+      // 失败不代表现有配置失效，不能把草稿路径静默持久化（!10406 检视）。
+      const enabledKey = externalCliKey(cliAgent, 'enabled');
+      const useBuiltinKey = externalCliKey(cliAgent, 'use_builtin');
+      const cliPathKey = externalCliKey(cliAgent, 'cli_path');
+      const confirmedMissing =
+        !!result && (result.status === 'missing' || result.status === 'unsupported');
+      const probedPersistedChoice =
+        (cliPath || '').trim() === (persistedValues[cliPathKey] ?? '').trim()
+        && (useBuiltin ?? false) === (persistedValues[useBuiltinKey] === 'true')
+        && persistedValues[enabledKey] === 'true';
+      if (confirmedMissing && probedPersistedChoice) {
+        try {
+          await commit(cliAgent, {
+            enabled: false,
+            useBuiltin: persistedValues[useBuiltinKey] === 'true',
+            cliPath: persistedValues[cliPathKey] ?? '',
+          });
+          showHint(t('config.externalCli.savedHint'));
+        } catch (error) {
+          setAgentError(cliAgent, error instanceof Error ? error.message : String(error));
+        }
       }
     },
-    [detect, showHint, t],
+    [commit, detect, draftValues, persistedValues, setAgentError, showHint, t],
   );
 
   const clearDetectResult = useCallback(
@@ -602,22 +673,6 @@ export function ExternalCliAgentsSection({
     [changeCliPath, detect, draftValues, onSelectFile, t, updateResults],
   );
 
-  // Persists one agent's choice; errors propagate to the caller so it can
-  // decide where to surface them (edit form vs. card message line).
-  const commit = useCallback(
-    async (cliAgent: ExternalCliAgentKind, choice: ExternalCliAgentChoice) => {
-      if (!onCommitAgent) return;
-      setCommitting((prev) => ({ ...prev, [cliAgent]: true }));
-      setAgentError(cliAgent, '');
-      try {
-        await onCommitAgent(cliAgent, choice);
-      } finally {
-        setCommitting((prev) => ({ ...prev, [cliAgent]: false }));
-      }
-    },
-    [onCommitAgent, setAgentError],
-  );
-
   // Preserve explicit choices and prefer PATH when no executable was selected.
   const resolveEnabledChoice = useCallback(
     async (
@@ -625,18 +680,63 @@ export function ExternalCliAgentsSection({
       useBuiltin: boolean,
       cliPath: string,
     ): Promise<ExternalCliAgentChoice> => {
-      if (useBuiltin || cliPath.trim()) {
-        return { enabled: true, useBuiltin, cliPath: useBuiltin ? '' : cliPath.trim() };
+      // 内置选择保持原样直接沿用：内置 CLI 是否可用由安装流程负责，不属于
+      // detect 的职责，探测异常也不应阻断启用（AI 检视 !10657）。
+      if (useBuiltin) {
+        return { enabled: true, useBuiltin: true, cliPath: '' };
       }
-      const probe = EXTERNAL_CLI_AGENT_KINDS.includes(cliAgent)
-        ? await onDetect?.(cliAgent, '', false)
-        : undefined;
-      if (probe?.path && isInstalledStatus(probe)) {
-        return { enabled: true, useBuiltin: false, cliPath: probe.path };
+      // 本地路径选择：先探测校验最近一次选择——仅确认失效（missing/
+      // unsupported，与本文件 confirmedMissing 判据一致）才落到下方 PATH
+      // 扫描；unavailable（可执行文件在、版本命令失败）不视为失效，保留原
+      // 选择（AI 检视 !10657）。探测异常按非确认失效处理，不阻断状态切换。
+      if (cliPath.trim()) {
+        let lastProbe;
+        try {
+          lastProbe = EXTERNAL_CLI_AGENT_KINDS.includes(cliAgent)
+            ? await onDetect?.(cliAgent, cliPath.trim(), false)
+            : undefined;
+        } catch {
+          // 探测失败按非确认失效处理：保留原选择。
+          lastProbe = undefined;
+        }
+        const confirmedMissing =
+          lastProbe && (lastProbe.status === 'missing' || lastProbe.status === 'unsupported');
+        if (!confirmedMissing) {
+          return { enabled: true, useBuiltin: false, cliPath: cliPath.trim() };
+        }
+        // 确认失效：落到下方历史回退，取第一个可用的本地路径
+      }
+      // 无显式路径：不再做 PATH 发现（!10678 讨论——集群拉成员依赖 SDK，
+      // PATH 上的裸 CLI 不算数，此探测的 ok 只代表内置 SDK+CLI 就绪），
+      // 历史回退（恢复最近一次本地路径，#6753 问题二）优先，全部失效才回
+      // 退内置；托管路径也不得固化成自定义 cli_path（!10307）。
+      const historyPaths = parseExternalCliPathHistories(
+        draftValues[externalCliKey(cliAgent, 'path_histories')],
+      ).slice().reverse();
+      const builtinPath = builtinPaths[cliAgent] || '';
+      for (const candidate of historyPaths) {
+        // 托管路径不得经历史回退固化成自定义 cli_path（!10307）：内置模式的
+        // cli_path 恒为空串，历史里的托管路径是旧版本残留，跳过它继续兜底。
+        if (builtinPath && candidate === builtinPath) {
+          continue;
+        }
+        // 单条历史探测失败（传输错误等）视为不可用，继续下一条，
+        // 不得中断整个启用流程丢掉内置兜底（!10678 第二轮检视）。
+        let historyProbe;
+        try {
+          historyProbe = await onDetect?.(cliAgent, candidate, false);
+        } catch {
+          continue;
+        }
+        if (historyProbe?.path && isInstalledStatus(historyProbe)) {
+          return { enabled: true, useBuiltin: false, cliPath: historyProbe.path };
+        }
       }
       return { enabled: true, useBuiltin: true, cliPath: '' };
+      // draftValues 必须入依赖：path_histories 在关闭开关时才写入草稿，缺失会让
+      // 本回调持有挂载时快照，同会话内关闭→重开读到空历史而回退内置（#6753）。
     },
-    [onDetect],
+    [builtinPaths, draftValues, onDetect],
   );
 
   // Force dependency repair even when the executable choice is unchanged.
@@ -652,6 +752,7 @@ export function ExternalCliAgentsSection({
       const enabledKey = externalCliKey(cliAgent, 'enabled');
       const useBuiltinKey = externalCliKey(cliAgent, 'use_builtin');
       const cliPathKey = externalCliKey(cliAgent, 'cli_path');
+      setInstallInFlight((prev) => ({ ...prev, [cliAgent]: true }));
       // Snapshot the pre-install drafts: the optimistic rewrite below must
       // not survive a failed commit, or the card keeps showing an unpersisted
       // "enabled + built-in" state and the user's external path stays gone.
@@ -709,6 +810,8 @@ export function ExternalCliAgentsSection({
           commitEchoAgentsRef.current.delete(cliAgent);
         }
         setAgentError(cliAgent, error instanceof Error ? error.message : String(error));
+      } finally {
+        setInstallInFlight((prev) => ({ ...prev, [cliAgent]: false }));
       }
     },
     [commit, draftValues, onChange, onInstallStatusChange, onInstallStatusGet, resolveEnabledChoice, setAgentError],
@@ -1085,8 +1188,11 @@ export function ExternalCliAgentsSection({
         const copyablePath = displayResult?.path && !cliPath ? displayResult.path : '';
         // Dropdown choices: active path first, then the persisted path
         // history, then the PATH-detected one, then the path from the latest
-        // detection result. Trigger, edit field and panel are capped at
-        // max-w-[55rem] (880px); longer paths truncate with a tooltip.
+        // detection result, then the built-in (managed) CLI path. The built-in
+        // entry stays constant across local-path switches so the dropdown
+        // keeps offering the built-in CLI (#6647). Trigger, edit field and
+        // panel are capped at max-w-[55rem] (880px); longer paths truncate
+        // with a tooltip.
         const historyPaths = parseExternalCliPathHistories(draftValues[externalCliKey(cliAgent, 'path_histories')]);
         const pathOptions: SelectOption[] = [];
         {
@@ -1103,7 +1209,13 @@ export function ExternalCliAgentsSection({
               ),
             });
           };
-          for (const path of [cliPath, ...historyPaths, pathCandidates[cliAgent] || '', detectedPath]) {
+          for (const path of [
+            cliPath,
+            ...historyPaths,
+            pathCandidates[cliAgent] || '',
+            detectedPath,
+            builtinPaths[cliAgent] || '',
+          ]) {
             pushPathOption(path);
           }
         }
@@ -1112,7 +1224,7 @@ export function ExternalCliAgentsSection({
         // the path block / install button during the probe would collapse and
         // regrow the card, shaking the whole page. Stale controls are disabled
         // below instead.
-        const installed = isInstalledStatus(result);
+        const installed = isInstalledStatus(result) && Boolean(custom || result?.reference_version?.trim());
         const installStatus = installStatuses?.[cliAgent];
         // This agent's own dependency install is running: only its card goes
         // busy, other agents' cards stay fully usable (installs are per-agent).
@@ -1153,8 +1265,8 @@ export function ExternalCliAgentsSection({
             <Button
               variant="quiet"
               size="sm"
-              loading={committing[cliAgent]}
-              disabled={disabled || !onCommitAgent || agentInstalling || editing[cliAgent]}
+              loading={installInFlight[cliAgent]}
+              disabled={disabled || !onCommitAgent || committing[cliAgent] || installInFlight[cliAgent] || agentInstalling || editing[cliAgent]}
               onClick={() => void installNow(cliAgent)}
               title={t('config.externalCli.installNow')}
               aria-label={t('config.externalCli.installNow')}
@@ -1262,16 +1374,16 @@ export function ExternalCliAgentsSection({
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={enabled}
+                      aria-checked={enabled && installed}
                       aria-label={toggleLabel(cliAgent)}
-                      onClick={() => onChange(enabledKey, enabled ? 'false' : 'true')}
-                      disabled={disabled || (!installed && !enabled)}
+                      onClick={() => onChange(enabledKey, enabled && installed ? 'false' : 'true')}
+                      disabled={disabled || !installed}
                       data-testid="settings-panel-external-cli-agent-toggle"
                       data-variant={cliAgent}
-                      className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent focus:outline-none ${enabled ? 'bg-[var(--color-toggle-enabled)]' : 'bg-[var(--color-toggle-disabled)]'} disabled:cursor-not-allowed disabled:opacity-60`}
+                      className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent focus:outline-none ${enabled && installed ? 'bg-[var(--color-toggle-enabled)]' : 'bg-[var(--color-toggle-disabled)]'} disabled:cursor-not-allowed disabled:opacity-60`}
                     >
                       <span
-                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-[var(--color-control-thumb)] shadow ${enabled ? 'translate-x-4' : 'translate-x-0'}`}
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-[var(--color-control-thumb)] shadow ${enabled && installed ? 'translate-x-4' : 'translate-x-0'}`}
                       />
                     </button>
                   </div>
@@ -1394,9 +1506,15 @@ export function ExternalCliAgentsSection({
                     {statusLine}
                   </div>
                   <div className="flex flex-shrink-0 items-center gap-2">
+                    {/* 未安装（含探测确认 missing）时开关只能是禁用：显示 OFF 并锁死，
+                        启用必须先经一键安装就绪 SDK；已启用但 SDK 消失的 agent 同样
+                        锁定显示为禁用，待 SDK 恢复后自动回到原状态。 */}
                     <Switch
-                      checked={enabled}
-                      disabled={disabled || (!installed && !enabled) || committing[cliAgent] || agentInstalling || editing[cliAgent]}
+                      checked={enabled && installed}
+                      disabled={disabled || !installed || committing[cliAgent] || agentInstalling || editing[cliAgent]}
+                      // 保存往返（含启用前的探测校验）期间开关显示 loading（#6823）：
+                      // "短暂置灰"让用户读成延迟/卡顿，转圈明确表达处理中。
+                      loading={committing[cliAgent]}
                       onChange={(next) => void toggleAgentEnabled(cliAgent, next, useBuiltin, cliPath)}
                       aria-label={t('config.externalCli.toggleEnable', { agent: label })}
                       data-testid="settings-panel-external-cli-agent-enable-switch"
@@ -1448,7 +1566,21 @@ export function ExternalCliAgentsSection({
                           </span>
                         ) : undefined
                       }
-                      onChange={(next) => void validateAndCommitPath(cliAgent, next)}
+                      onChange={(next) => {
+                        // 选中内置（托管安装）路径时切回内置模式：use_builtin=true、
+                        // 清空自定义路径。托管路径由安装器管理（升级/重装会挪位置），
+                        // 固化成自定义 cli_path 与内置语义相悖（!10307 检视意见）。
+                        if (builtinPaths[cliAgent] && next === builtinPaths[cliAgent]) {
+                          // 内置提交把 cli_path 清空为托管模式：与 validateAndCommitPath
+                          // 相同地登记 echo 豁免与已观察路径，防止配置回显落在探测窗口
+                          // 之外时被草稿同步 effect 当成外部编辑清掉探测结果、闪"未安装"。
+                          observedCliPathsRef.current[cliAgent] = '';
+                          commitEchoAgentsRef.current.add(cliAgent);
+                          void toggleAgentEnabled(cliAgent, true, true, '');
+                          return;
+                        }
+                        void validateAndCommitPath(cliAgent, next);
+                      }}
                       className="!h-9 min-w-0 max-w-[55rem] flex-1"
                       maxPanelWidth={880}
                       data-testid="settings-panel-external-cli-agent-cli-path-select"
@@ -1529,8 +1661,7 @@ export function ExternalCliAgentsSection({
                     inline
                   />
                 ) : !installed && (!result || !detectingNow) ? (
-                  // One-click install entry: shown initially (no result yet)
-                  // and whenever a finished detect reports the agent missing.
+                  // Show one-click install before detection and when the CLI or SDK is missing.
                   // While a detect is in flight with a result on screen the
                   // banner hides, so a manual re-detect never flashes it.
                   // The toggle is disabled when not installed, so the user
@@ -1550,7 +1681,7 @@ export function ExternalCliAgentsSection({
                       <button
                         type="button"
                         className="rounded font-medium text-accent outline-none hover:underline disabled:cursor-not-allowed disabled:opacity-60"
-                        disabled={disabled || !onCommitAgent || committing[cliAgent] || agentInstalling || editing[cliAgent]}
+                        disabled={disabled || !onCommitAgent || committing[cliAgent] || installInFlight[cliAgent] || agentInstalling || editing[cliAgent]}
                         onClick={() => void installNow(cliAgent)}
                         title={t('config.externalCli.installNow')}
                         aria-label={t('config.externalCli.installNow')}

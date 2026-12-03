@@ -17,11 +17,11 @@ import uuid
 from typing import Any
 from urllib.parse import parse_qs
 
+from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
 from jiuwenswarm.common.log_context import (
     bind_log_session,
@@ -102,9 +102,24 @@ class SessionLogMiddleware:
             unbind_log_session(token, previous_trace)
 
 
+def _exclude_health_telemetry(scope: Scope) -> bool:
+    """Keep health probes out of native FastAPI telemetry, including failures."""
+    return (
+        scope.get("type") == "http"
+        and scope.get("method") == "GET"
+        and scope.get("path") == f"{API_PREFIX}/health"
+    )
+
+
 def build_http_app(app_services: AppServices) -> FastAPI:
     """造出 HTTP 应用。业务函数通过工具箱拿服务，不接触 WebSocket 服务器。"""
-    app = FastAPI(title="JiuwenSwarm HTTP", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="JiuwenSwarm HTTP",
+        docs_url=None,
+        redoc_url=None,
+        # Older FastAPI versions accept this extra argument without native telemetry.
+        telemetry={"exclude": _exclude_health_telemetry},
+    )
     app.add_middleware(SessionLogMiddleware)
     # 后加的包在最外层，先拦超大请求体，再记日志。
     app.add_middleware(RequestBodyLimitMiddleware)
@@ -370,27 +385,53 @@ def _stream_response(ctx: RequestContext, handler) -> StreamingResponse:
 
 
 async def _event_frames(request: Request):
-    """Gateway 长连接：先报 push_ready，再转发本进程 ``send_push`` 的 wire。
+    """Gateway 长连接：先报 push_ready，再转发本进程推送。
 
-    runtime 模式下 Gateway 没有 WebSocket，cron / 主动推送都靠这条 SSE。
+    runtime 模式下 Gateway 没有 WebSocket。cron / 主动推走 ``http_hub``；
+    企业版团队直播另走 ``fanout``。两条队列都挂上，谁先到谁先发。
     """
+    from jiuwenswarm.enterprise.edition import is_enterprise
     from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
 
     hub = get_http_push_hub()
-    queue = hub.subscribe()
+    hub_queue = hub.subscribe()
+    team_queue = None
+    if is_enterprise():
+        from jiuwenswarm.enterprise.team.push_fanout import attach
+
+        team_queue = attach()
     try:
         yield _sse_frame({"event_type": "gateway.push_ready"})
         while True:
             if await request.is_disconnected():
                 break
-            try:
-                wire = await asyncio.wait_for(queue.get(), timeout=15.0)
-            except asyncio.TimeoutError:
+            waiters = [asyncio.create_task(hub_queue.get())]
+            if team_queue is not None:
+                waiters.append(asyncio.create_task(team_queue.get()))
+            done, pending = await asyncio.wait(
+                waiters, timeout=15.0, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if not done:
                 yield ": keepalive\n\n"
                 continue
-            yield _sse_frame(wire)
+            for task in done:
+                try:
+                    item = task.result()
+                except Exception:
+                    logger.exception("[SessionLive] push queue read failed")
+                    continue
+                if isinstance(item, dict):
+                    yield _sse_frame(item)
     finally:
-        hub.unsubscribe(queue)
+        hub.unsubscribe(hub_queue)
+        if team_queue is not None:
+            from jiuwenswarm.enterprise.team.push_fanout import detach
+
+            detach(team_queue)
 
 
 def _sse_frame(payload: dict[str, Any]) -> str:
@@ -435,11 +476,21 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     """从 Gateway 透传的 ``X-*`` 头重建 ``user_id`` 和 ``metadata``。
 
     Gateway 的 REST 正文只有业务参数。身份在头里：``X-User-Id``、路由三维、
-    企业租户三字段，以及内部扩展头。定时任务推送真渠道在 ``X-Cron-Targets``，
-    重建为顶层 ``metadata["targets"]``。企业版的专家包名单在
+    企业租户三字段，以及内部扩展头。定时任务字段与 WebSocket 对齐重建：
+    ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
+    ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
+    metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
     ``X-Jiuwenswarm-Expert-Packages``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
     表示这次请求按匿名处理，和 WebSocket 入口缺省身份时一样。
+
+    平台展示身份（``agent_id`` / 模板 id）由 Gateway 经
+    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` /
+    ``X-Agent-Template-Id`` 透传，这里重建为 ``metadata.agent_identity``，
+    供租户作用域写入工作区留痕。``agent_name`` 不经 HTTP 头透传（Gateway
+    为避免非 ASCII 头失败仅保留在自身 metadata），展示名走 WS query 等
+    路径；它与路由层 ``X-Agent-Id`` 是两个概念。
     """
+    from agent_gateway.common.request_identity import apply_agent_identity_metadata
     from jiuwenswarm.common.request_identity import (
         apply_routing_metadata,
         normalize_routing_identity,
@@ -465,6 +516,25 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     cron_targets = _header(request, "x-cron-targets", "")
     if cron_targets:
         metadata["targets"] = cron_targets
+    cron_meta_raw = _header(request, "x-cron-meta", "")
+    if cron_meta_raw:
+        try:
+            cron_meta = json.loads(cron_meta_raw)
+        except json.JSONDecodeError:
+            logger.warning(
+                "[AgentHTTPServer] X-Cron-Meta is invalid JSON; ignored"
+            )
+        else:
+            if isinstance(cron_meta, dict) and cron_meta:
+                metadata["cron"] = cron_meta
+    metadata = apply_agent_identity_metadata(
+        metadata,
+        {
+            "agent_id": _header(request, "x-agent-identity-id", ""),
+            "runtime_template_id": _header(request, "x-runtime-template-id", ""),
+            "agent_template_id": _header(request, "x-agent-template-id", ""),
+        },
+    )
     from jiuwenswarm.common.request_ext import (
         INTERNAL_HEADER_NAME,
         RequestExtCodecError,

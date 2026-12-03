@@ -597,6 +597,62 @@ async def test_create_task_rejects_one_parallel_call_without_skipping_the_others
 
 
 @pytest.mark.asyncio
+async def test_summary_team_root_rejects_ordinary_summary_dispatch(monkeypatch):
+    rail = OrganizationAvailabilityRail("owner", "session")
+    root = SimpleNamespace(
+        task_id="root", root_task_id="root", aggregation=SimpleNamespace(mode="SUMMARY_TEAM"),
+    )
+    historical = SimpleNamespace(
+        task_id="misrouted", root_task_id="root", required_capabilities=["summary"], task_type=None,
+    )
+    official = SimpleNamespace(
+        task_id="official", root_task_id="root", required_capabilities=["summary"],
+        task_type="organization.summary",
+    )
+    tasks = {task.task_id: task for task in (root, historical, official)}
+    monkeypatch.setattr(rail, "_task_manager", AsyncMock(return_value=SimpleNamespace(
+        get_task=AsyncMock(side_effect=tasks.get),
+    )))
+    monkeypatch.setattr(rail, "_claim_members", AsyncMock(return_value=[]))
+    availability = AsyncMock(return_value={})
+    monkeypatch.setattr(rail, "_team_availability", availability)
+
+    async def call(name, args):
+        inputs = ToolCallInputs(tool_name=name, tool_args=args, tool_call=SimpleNamespace(id=name))
+        ctx = SimpleNamespace(inputs=inputs, extra={})
+        await rail.before_tool_call(ctx)
+        return ctx
+
+    for name, args in (
+        ("org_create_task", {
+            "parent_task_id": "root", "required_capabilities": ["summary"], "delegated_to_team_id": "tech",
+        }),
+        ("org_delegate_task", {"task_id": "misrouted", "to_team_id": "tech"}),
+        ("org_claim_task", {"task_id": "misrouted"}),
+    ):
+        ctx = await call(name, args)
+        assert ctx.extra == {"_skip_tool_calls": {name: True}}
+        assert "org_create_summary_execution" in ctx.inputs.tool_msg.content
+    availability.assert_not_awaited()
+    historical.required_capabilities = None
+    assert (await call("org_claim_task", {"task_id": "misrouted"})).extra == {}
+    historical.required_capabilities = ["summary"]
+
+    for name, args in (
+        ("org_create_summary_execution", {"root_task_id": "root"}),
+        ("org_claim_task", {"task_id": "official"}),
+        ("org_create_task", {"parent_task_id": "root", "required_capabilities": ["technology-insight"]}),
+    ):
+        assert (await call(name, args)).extra == {}
+
+    root.aggregation.mode = "HIERARCHICAL"
+    assert (await call("org_create_task", {
+        "parent_task_id": "root", "required_capabilities": ["summary"], "delegated_to_team_id": "tech",
+    })).extra == {}
+    availability.assert_awaited_once_with("tech")
+
+
+@pytest.mark.asyncio
 async def test_availability_snapshot_names_the_claim_capability(monkeypatch):
     rail = OrganizationAvailabilityRail("owner", "session")
     leader = SimpleNamespace(
@@ -632,3 +688,53 @@ async def test_availability_snapshot_names_the_claim_capability(monkeypatch):
     assert _INSIGHT in notice
     assert "claim_capability" in notice
     assert "agent_group_name is the package id" in notice
+
+
+@pytest.mark.asyncio
+async def test_uninstall_stops_plain_bound_team_with_full_session_teardown(
+    package_workspace, monkeypatch,
+):
+    """A non-organization Team bound to the package must be torn down too.
+
+    A raw pool stop leaves the session's stream/initialized markers behind, so
+    after a reinstall the next message is treated as a follow-up of a dead
+    runtime. The session's own Team therefore has to go through
+    TeamManager.stop_session_runtime.
+    """
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+
+    runtime = TeamRuntimeManager()
+    monkeypatch.setattr(GLOBAL_RUNNER, "_team_runtime_manager", runtime, raising=False)
+    runtime.stop_team = AsyncMock()
+    agent = SimpleNamespace(
+        spec=SimpleNamespace(
+            name="plain-team",
+            metadata={"agent_group_name": "group-a", "channel_id": "web"},
+        ),
+        team_backend=None,
+    )
+    await runtime.pool.add(ActiveTeam("plain-team", agent, "s-plain", RuntimeState.PAUSED))
+    team_manager = SimpleNamespace(
+        get_active_team_name=lambda _session_id: "plain-team",
+        stop_session_runtime=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda *_args, **_kwargs: team_manager,
+    )
+
+    request = AgentRequest(
+        request_id="uninstall",
+        channel_id="web",
+        req_method=ReqMethod.AGENT_GROUPS_UNINSTALL,
+        params={"id": "group-a"},
+    )
+    response = await JiuWenSwarm._handle_package_catalog_request(None, request)
+
+    assert response.ok
+    assert not packages.is_agent_group_installed("group-a")
+    team_manager.stop_session_runtime.assert_awaited_once()
+    assert team_manager.stop_session_runtime.await_args.args == ("s-plain",)
+    assert "agent_group_uninstalled" in team_manager.stop_session_runtime.await_args.kwargs["reason"]
+    runtime.stop_team.assert_not_awaited()
+    assert await runtime.pool.get("plain-team") is not None  # fake teardown owns removal

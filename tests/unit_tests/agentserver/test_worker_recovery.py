@@ -16,7 +16,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front import router
@@ -49,6 +49,7 @@ async def test_snapshot_wait_retries_the_same_query_without_duplicate_subscripti
                                                   {"is_processing": True, "cursor": 7})
 
     supervisor._conn = Connection()
+    supervisor._validated_conn = supervisor._conn
     assert await supervisor.get_runtime_snapshot(request()) == {"is_processing": True, "cursor": 7}
     assert len(frames) == 1
     assert supervisor._queries == {}
@@ -66,6 +67,7 @@ async def test_snapshot_timeout_is_bounded_and_explicit(monkeypatch, blocked_sen
                 await asyncio.Event().wait()
 
     supervisor._conn = Connection()
+    supervisor._validated_conn = supervisor._conn
     before = time.perf_counter()
     state = await supervisor.get_runtime_snapshot(request())
     assert time.perf_counter() - before < 0.25
@@ -73,6 +75,7 @@ async def test_snapshot_timeout_is_bounded_and_explicit(monkeypatch, blocked_sen
     assert state["recovery_reason"] == ("snapshot_transport_timeout" if blocked_send else "snapshot_timeout")
     assert "is_processing" not in state
     assert supervisor._queries == {}
+    await supervisor._cancel_side_tasks()
 
 
 @pytest.mark.asyncio
@@ -200,8 +203,10 @@ async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_
 
         class Capture:
             async def send(self, payload, **_kwargs):
-                # Model a Gateway slower than IPC, including on fast Unix sockets.
-                await asyncio.sleep(0.001)
+                # The producer waits for actual Gateway consumption every 32
+                # frames. Yield without a millisecond timer: Windows timer
+                # granularity must not determine whether replay meets a deadline.
+                await asyncio.sleep(0)
                 wires.append(payload)
                 sequence = payload.get("metadata", {}).get("runtime_event", {}).get("sequence", 0)
                 if payload.get("session_id") == "a" and sequence and sequence % 32 == 0:
@@ -212,6 +217,7 @@ async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_
 
         supervisor = RuntimeSupervisor(Readiness(), forwarder=Capture())
         supervisor._conn = conn
+        supervisor._validated_conn = conn
         supervisor._peer_generation = resumed["generation"]
         supervisor._worker_instance = resumed["instance"]
         supervisor._gateway_ws = object()

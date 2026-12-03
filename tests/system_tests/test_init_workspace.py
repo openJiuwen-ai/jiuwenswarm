@@ -56,14 +56,15 @@ def clean_environment(temp_home: Path, monkeypatch: pytest.MonkeyPatch, interact
     monkeypatch.delenv("JIUWENSWARM_CONFIG_DIR", raising=False)
     monkeypatch.delenv("JIUWENSWARM_DATA_DIR", raising=False)
 
-    # Reset module-level caches in utils.py
-    import jiuwenswarm.common.utils as utils_module
-    monkeypatch.setattr(utils_module, "_user_home", temp_home)
-    monkeypatch.setattr(utils_module, "_workspace_base_dir", None)
-    monkeypatch.setattr(utils_module, "_initialized", False)
-    monkeypatch.setattr(utils_module, "_config_dir", None)
-    monkeypatch.setattr(utils_module, "_workspace_dir", None)
-    monkeypatch.setattr(utils_module, "_root_dir", None)
+    # Reset module-level path caches.
+    import jiuwenswarm.common.paths as paths_module
+
+    monkeypatch.setattr(paths_module, "_user_home", temp_home)
+    monkeypatch.setattr(paths_module, "_workspace_base_dir", None)
+    monkeypatch.setattr(paths_module, "_initialized", False)
+    monkeypatch.setattr(paths_module, "_config_dir", None)
+    monkeypatch.setattr(paths_module, "_workspace_dir", None)
+    monkeypatch.setattr(paths_module, "_root_dir", None)
 
 
 class TestResolvePreferredLanguage:
@@ -229,6 +230,40 @@ class TestInitUserWorkspace:
         assert result == "cancelled"
 
 
+@pytest.mark.parametrize("provider", ["", "jiuwen"], ids=["native", "jiuwen"])
+@pytest.mark.asyncio
+async def test_memory_template_matches_builtin_provider(tmp_path, monkeypatch, clean_environment, provider):
+    from types import SimpleNamespace
+
+    from openjiuwen.core.sys_operation import SysOperation, SysOperationCard
+    from openjiuwen.harness.workspace.directory_builder import DirectoryBuilder
+
+    from jiuwenswarm.common import utils
+    from jiuwenswarm.enterprise.tenant.tenant_paths import seed_tenant_agent_workspace
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    config = {"memory": {"builtin": {"provider": provider, "jiuwen": {"mode": "sdk"}}}}
+    config_file = tmp_path / "config" / "config.yaml"
+    config_file.parent.mkdir()
+    with config_file.open("w", encoding="utf-8") as stream:
+        YAML().dump(config, stream)
+    utils.prepare_workspace(overwrite=False, workspace_dir=tmp_path, migrate_config=False)
+    monkeypatch.setattr(utils, "get_config_file", lambda: config_file)
+    tenant_root = tmp_path / "tenant"
+    seed_tenant_agent_workspace(tenant_root)
+
+    runtime_root = tmp_path / "runtime"
+    workspace = JiuWenSwarmDeepAdapter._get_memory_workspace(
+        SimpleNamespace(_workspace_dir=str(runtime_root), _resolve_runtime_language=lambda: "zh"),
+        config=config,
+    )
+    operation = SysOperation(SysOperationCard(id="test-memory-workspace-seed"))
+    await DirectoryBuilder(operation, str(runtime_root)).build(workspace.directories)
+
+    for root in (tmp_path / "agent" / "workspace", tenant_root / "agent" / "workspace", runtime_root):
+        assert (root / "memory" / "MEMORY.md").is_file() is (provider == "")
+
+
 class TestInitWorkspaceMain:
     """Test init_workspace.py main entry point."""
 
@@ -283,11 +318,19 @@ class TestInitWorkspaceMain:
         )
         # The root force init deletes, not just the home it is derived from: a stale
         # cache or a data-dir override would aim it elsewhere with the home still right.
-        assert get_user_workspace_dir() == temp_home / ".jiuwenswarm", (
+        workspace_dir = get_user_workspace_dir()
+        assert workspace_dir == temp_home / ".jiuwenswarm", (
             "force init 将要删除的工作区根不在临时目录下"
         )
 
+        workspace_dir.mkdir()
+        old_file = workspace_dir / "old-workspace.txt"
+        old_file.write_text("old workspace data", encoding="utf-8")
+
         from jiuwenswarm.init_workspace import run_init
+
+        # Keep locally running services from blocking this temporary workspace reset.
+        monkeypatch.setattr("jiuwenswarm.instance_manager.config.is_port_available", lambda *_: True)
 
         # Simulate user confirming force init and selecting Chinese
         def mock_input(prompt):
@@ -297,57 +340,8 @@ class TestInitWorkspaceMain:
 
         monkeypatch.setattr("builtins.input", mock_input)
 
-        exit_code = run_init(force=True)
-        if exit_code == 1:
-            pytest.skip("Init was cancelled - may occur in some test environments")
-        assert exit_code == 0
-        assert (temp_home / ".jiuwenswarm" / "config" / "config.yaml").is_file(), (
+        assert run_init(force=True) == 0
+        assert not old_file.exists()
+        assert (workspace_dir / "config" / "config.yaml").is_file(), (
             "工作区没有建在临时目录下"
         )
-
-
-class TestInitCLI:
-    """Test jiuwenswarm-init command line interface."""
-
-    @staticmethod
-    def test_cli_init_command():
-        """Test jiuwenswarm-init as a subprocess command."""
-        # This test requires the package to be installed
-        # Skip if not in development mode or if package not available
-        pytest.skip("CLI integration test - requires full package installation")
-
-
-# Mark tests that require full integration
-@pytest.mark.integration
-class TestInitIntegration:
-    """Integration tests that require actual file system operations.
-
-    These tests are marked as integration tests and should be run separately
-    from unit tests. They test the actual prepare_workspace() function which
-    relies on module-level constants and cannot be easily mocked.
-    """
-
-    @staticmethod
-    def test_full_initialization_flow():
-        """Test full initialization flow with prepare_workspace().
-
-        NOTE: This test will create files in the actual ~/.jiuwenswarm directory.
-        Only run this test manually or in isolated environments.
-        """
-        pytest.skip("Integration test - requires manual execution in isolated environment")
-
-    @staticmethod
-    def test_config_file_content():
-        """Test config.yaml content after initialization.
-
-        NOTE: This test will create files in the actual ~/.jiuwenswarm directory.
-        """
-        pytest.skip("Integration test - requires manual execution in isolated environment")
-
-    @staticmethod
-    def test_agent_templates_copied():
-        """Test agent templates are copied correctly.
-
-        NOTE: This test will create files in the actual ~/.jiuwenswarm directory.
-        """
-        pytest.skip("Integration test - requires manual execution in isolated environment")

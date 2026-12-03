@@ -27,11 +27,11 @@ def _bind_workspace(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
         return root
 
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_agent_workspace_dir",
+        "jiuwenswarm.common.paths.get_agent_workspace_dir",
         _agent_workspace,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir",
+        "jiuwenswarm.common.paths.get_workspace_root_dir",
         _user_workspace,
     )
     monkeypatch.setattr(
@@ -39,7 +39,7 @@ def _bind_workspace(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
         _agent_workspace,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.extension_package_manager.get_user_workspace_dir",
+        "jiuwenswarm.server.runtime.extension_package_manager.get_workspace_root_dir",
         _user_workspace,
     )
 
@@ -52,6 +52,43 @@ def _bind_packages(packages: list[dict], **identity):
     metadata = dict(identity)
     metadata[METADATA_KEY] = packages
     return bind_request_subject(metadata)
+
+
+@pytest.mark.parametrize("kind", ["agent_template", "agent_group", "plugin"])
+@pytest.mark.parametrize(
+    ("verify_env", "verify_experts"),
+    [
+        (None, True),
+        ("", True),
+        ("true", True),
+        ("invalid", True),
+        (" false ", False),
+        ("0", False),
+        ("no", False),
+        ("OFF", False),
+    ],
+)
+def test_expert_clients_use_agentserver_tls_setting(monkeypatch, kind, verify_env, verify_experts) -> None:
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        _create_package_hub_downloader,
+    )
+    from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
+        create_package_hub_port,
+    )
+
+    base_url = "https://expert-hub.example.test"
+    monkeypatch.setenv("TEAM_SKILLS_HUB_BASE_URL", base_url)
+    if verify_env is None:
+        monkeypatch.delenv("TEAM_SKILLS_HUB_VERIFY_SSL", raising=False)
+    else:
+        monkeypatch.setenv("TEAM_SKILLS_HUB_VERIFY_SSL", verify_env)
+
+    hub_port = create_package_hub_port(kind)
+    downloader = _create_package_hub_downloader(kind)
+    expected = verify_experts or kind == "plugin"
+    assert hub_port.base_url == base_url
+    assert hub_port.transport.verify is expected
+    assert downloader.verify is expected
 
 
 def test_personal_bind_does_not_read_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,22 +236,16 @@ def test_expert_group_catalog_and_launch_follow_request_packages(
     _mkdir(tmp_path / ".agent_teams" / "agent_groups" / "local" / "mine")
     granted = [{"kind": "agent_group", "id": "keep"}]
 
-    from jiuwenswarm.agents.harness.team.expert_org import catalog as catalog_mod
-    from jiuwenswarm.agents.harness.team.expert_org.catalog import (
-        ExpertGroupDescriptor,
-        JiuwenExpertGroupCatalog,
-    )
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.agents.harness.team.experts import catalog as catalog_mod
+    from jiuwenswarm.agents.harness.team.experts import JiuwenExpertCatalog
     from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
 
     monkeypatch.setattr(
-        catalog_mod,
-        "_iter_agent_group_dirs",
-        lambda: [("keep", tmp_path), ("drop", tmp_path), ("mine", tmp_path)],
-    )
-    monkeypatch.setattr(
-        catalog_mod,
-        "descriptor_from_agent_group_dir",
-        lambda name, _path: ExpertGroupDescriptor(agent_group_name=name),
+        catalog_mod, "_list_installed",
+        AsyncMock(return_value=[SimpleNamespace(name=name) for name in ("keep", "drop", "mine")]),
     )
     launcher = JiuwenExpertTeamLauncher()
 
@@ -223,7 +254,7 @@ def test_expert_group_catalog_and_launch_follow_request_packages(
 
     monkeypatch.setattr(JiuwenExpertTeamLauncher, "ensure_turn_runner_installed", _passed)
     with _bind_packages(granted):
-        names = [item.agent_group_name for item in JiuwenExpertGroupCatalog.list()]
+        names = [item.name for item in asyncio.run(JiuwenExpertCatalog().list_group_packages())]
         assert names == ["keep"]
         with pytest.raises(ValueError, match="not allowed"):
             asyncio.run(

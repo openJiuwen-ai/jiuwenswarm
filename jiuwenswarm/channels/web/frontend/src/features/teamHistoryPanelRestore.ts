@@ -1,4 +1,7 @@
 import { webClient } from '../services/webClient';
+import i18n from '../i18n';
+import { isEnterprise } from '../edition';
+import { isTeamAgentMode } from './planMode/wireMode';
 import type { Message } from '../types';
 import { mergeUniqueMessages, toOwnerTeamMessage } from '../components/ChatPanel/teamEventUtils';
 import type {
@@ -12,6 +15,7 @@ import { ownerTeamId } from './teamOrganization/conversation';
 import { useTeamSelectorStore } from '../stores/teamSelectorStore';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
 import { isDepartedTeamMemberStatus } from './teamMemberDeparture';
+import { mergeTeamTaskProgress, normalizeTeamTaskProgress } from '../stores/teamTaskNormalize';
 import {
   mergeTaskTimeline,
   toTaskTimelineEntry,
@@ -59,6 +63,7 @@ interface TeamTaskEvent {
 }
 
 export interface TeamHistoryPanelState {
+  runtimeAvailable?: boolean | null;
   members: TeamMember[];
   /** 回放结束时已离队的成员：不进名册，只供按 member_id 查名字 / 头像。 */
   departedMembers: TeamMember[];
@@ -266,7 +271,9 @@ function parseJsonRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function isTeamModeRecord(record: Record<string, unknown>): boolean {
-  return typeof record.mode === 'string' && record.mode.trim().toLowerCase() === 'team';
+  const mode = typeof record.mode === 'string' ? record.mode.trim().toLowerCase() : '';
+  if (!isEnterprise()) return mode === 'team';
+  return isTeamAgentMode(mode);
 }
 
 function extractToolCallInput(record: Record<string, unknown>): {
@@ -479,7 +486,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
 
     tasks.set(taskId, {
       task_id: taskId,
-      title: title || existing?.title || `任务 ${taskId}`,
+      title: title || existing?.title || i18n.t('team.taskFallback', { id: taskId }),
       content: content || existing?.content,
       status,
       assignee: assignee || existing?.assignee,
@@ -505,6 +512,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         Number.isFinite(rawTask.content_original_size)
           ? rawTask.content_original_size
           : existing?.content_original_size,
+      ...mergeTeamTaskProgress(normalizeTeamTaskProgress(rawTask, timestamp), existing),
     });
     addMember(assignee, timestamp);
   };
@@ -598,7 +606,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
               member_id: memberId,
               kind: 'final',
               timestamp,
-              title: '任务完成总结',
+              title: i18n.t('team.process.execution.final'),
               content,
             });
           }
@@ -613,10 +621,11 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             member_id: memberId,
             kind: 'tool_call',
             timestamp,
-            title: `调用 ${toolName}`,
+            title: i18n.t('team.process.execution.toolCallTitle', { tool: toolName }),
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            tool_arguments: toolCall.arguments,
           });
         } else if (eventType === 'chat.tool_result') {
           const toolResult = isRecord(payload.tool_result) ? payload.tool_result : payload;
@@ -631,10 +640,14 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             member_id: memberId,
             kind: 'tool_result',
             timestamp,
-            title: `${toolName} 结果`,
+            title: i18n.t('team.process.execution.toolResultTitle', { tool: toolName }),
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            tool_success: toolResult.success === true,
+            ...(toolName === 'send_message' ? {
+              tool_output: toolResult.raw_output ?? toolResult.rawOutput ?? toolResult.result,
+            } : {}),
           });
         } else if (eventType === 'chat.file') {
           const files = Array.isArray(payload.files)
@@ -659,7 +672,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
               member_id: memberId,
               kind: 'file',
               timestamp,
-              title: '发送文件',
+              title: i18n.t('team.process.execution.sentFile'),
               content: mergedFiles.map((file) => file.name).join('\n'),
               files: mergedFiles,
             });
@@ -880,6 +893,7 @@ export function parseOrganizationHistoryPanelRecords(records: unknown[], session
 
 interface TeamSnapshotResponse {
   tasks?: unknown;
+  runtime_available?: boolean | null;
 }
 
 function readSnapshotSize(value: unknown): number | undefined {
@@ -899,7 +913,7 @@ function snapshotItemToTask(item: Record<string, unknown>, fallbackTimestamp: nu
   const timestamp = taskTimestamp(item, fallbackTimestamp);
   return {
     task_id: taskId,
-    title: title || `任务 ${taskId}`,
+    title: title || i18n.t('team.taskFallback', { id: taskId }),
     content: content || undefined,
     status,
     assignee: assignee || undefined,
@@ -911,6 +925,20 @@ function snapshotItemToTask(item: Record<string, unknown>, fallbackTimestamp: nu
     title_original_size: readSnapshotSize(item.title_original_size),
     content_truncated: item.content_truncated === true ? true : undefined,
     content_original_size: readSnapshotSize(item.content_original_size),
+  };
+}
+
+/** Snapshot wins identity/body/status; history keeps progress_frozen across refresh. */
+export function mergeTeamSnapshotTaskWithHistory(
+  fromSnap: TeamTask,
+  existing: TeamTask | undefined,
+): TeamTask {
+  return {
+    ...fromSnap,
+    skills: fromSnap.skills || existing?.skills,
+    files: fromSnap.files || existing?.files,
+    ...mergeTeamTaskProgress({}, existing),
+    timestamp: Math.max(existing?.timestamp || 0, fromSnap.timestamp || 0),
   };
 }
 
@@ -941,8 +969,9 @@ async function reconcileTasksFromSnapshot(
       { signal, timeoutMs: 5000 }
     );
     const snapshotTasks = Array.isArray(response?.tasks) ? response.tasks : [];
+    const snapshotState = { ...state, runtimeAvailable: response?.runtime_available };
     if (snapshotTasks.length === 0) {
-      return state;
+      return snapshotState;
     }
 
     const existingById = new Map(state.tasks.map((task) => [task.task_id, task]));
@@ -957,16 +986,9 @@ async function reconcileTasksFromSnapshot(
         continue;
       }
       const existing = existingById.get(fromSnap.task_id);
-      // Snapshot wins for identity/body/status; keep history-only extras
-      // (skills/files) when the snapshot omits them.
-      tasks.push({
-        ...fromSnap,
-        skills: fromSnap.skills || existing?.skills,
-        files: fromSnap.files || existing?.files,
-        timestamp: Math.max(existing?.timestamp || 0, fromSnap.timestamp || 0),
-      });
+      tasks.push(mergeTeamSnapshotTaskWithHistory(fromSnap, existing));
     }
-    return { ...state, tasks };
+    return { ...snapshotState, tasks };
   } catch {
     return state;
   }

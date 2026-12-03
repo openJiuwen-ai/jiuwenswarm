@@ -28,6 +28,15 @@ from jiuwenswarm.server.runtime.session.session_message_service import (
 
 logger = logging.getLogger(__name__)
 
+# ``pending_context`` raises SessionMessagingError only from its session
+# admission checks. Those are design-level denials (unsupported/deleted
+# session) and are expected on the per-model-call refresh path; any other code
+# is unexpected and must stay observable.
+_EXPECTED_QUEUE_CONTEXT_DENIALS = frozenset({
+    "NOT_FOUND_OR_FORBIDDEN",
+    "INVALID_ARGUMENT",
+})
+
 
 @dataclass(slots=True)
 class SessionMessagingRoute:
@@ -209,7 +218,25 @@ class SessionMessagingRouteRail(DeepAgentRail):
             return
         try:
             state = await self._service.pending_context(route.source_for_list())
-        except (SessionMessagingError, OSError, sqlite3.Error):
+        except SessionMessagingError as exc:
+            if exc.code in _EXPECTED_QUEUE_CONTEXT_DENIALS:
+                # 服务端设计内拒绝（会话类型不支持跨会话消息、目标已删除）：正常
+                # 现象，逐次模型调用告警只会淹没日志，也不应注入误导快照。跳过本段
+                # 提示；服务端拒绝语义保持不变（JW-69）。带上源会话便于在删除
+                # 竞态下用 debug 日志定位。
+                logger.debug(
+                    "Skipping cross-Session queue context for %s: %s (%s)",
+                    route.session_id,
+                    exc,
+                    exc.code,
+                )
+                return
+            # 未预期错误码：保留 WARNING + traceback 与降级快照，不静默吞掉。
+            logger.warning(
+                "Could not refresh cross-Session queue context", exc_info=True
+            )
+            state = {"state_unavailable": True}
+        except (OSError, sqlite3.Error):
             logger.warning("Could not refresh cross-Session queue context", exc_info=True)
             state = {"state_unavailable": True}
         content = (
@@ -362,6 +389,7 @@ class SessionMessagingToolkit:
         target_session_id: str,
         message: str,
         input_mode: str = "steer",
+        expect_reply: bool = False,
     ) -> dict[str, Any]:
         try:
             service, route = self._service_and_route()
@@ -375,6 +403,8 @@ class SessionMessagingToolkit:
                 target_session_id=target_session_id,
                 message=message,
                 input_mode=input_mode,
+                # A model may write the boolean as a string or a number.
+                reply_requested=str(expect_reply).strip().lower() in ("true", "1"),
             )
         except SessionMessagingError as exc:
             return {"accepted": False, "code": exc.code, "error": str(exc)}
@@ -476,6 +506,7 @@ class SessionMessagingToolkit:
                             "默认 steer 补充目标当前任务；follow_up 显式选择独立任务排队。"
                             "但目标处于计划模式或活跃目标任务时仍会排队，等待任务释放后执行。"
                             "目标空闲时按普通消息执行。delivered 仅表示补充已送达，不代表任务成功。"
+                            "需要对方的结果时设 expect_reply=true。"
                         ),
                         input_params={
                             "type": "object",
@@ -496,6 +527,15 @@ class SessionMessagingToolkit:
                                         "默认 steer 在目标当前轮处理，空闲时启动新轮；"
                                         "follow_up 等待后独立执行。"
                                         "计划模式、活跃目标及暂不可注入时转为独立任务排队。"
+                                    ),
+                                },
+                                "expect_reply": {
+                                    "type": "boolean",
+                                    "default": False,
+                                    "description": (
+                                        "true 时对方这一轮结束后，平台把它的最终回复（或未完成的原因）"
+                                        "作为新消息发回本会话，本会话随后接着处理，不必请对方回传；"
+                                        "消息按独立任务排队。"
                                     ),
                                 },
                             },

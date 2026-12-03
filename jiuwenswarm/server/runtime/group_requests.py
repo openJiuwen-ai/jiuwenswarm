@@ -13,7 +13,7 @@ from jiuwenswarm.runtime.session_provisioner import (
     SessionProvisionCommitTiming,
     SessionProvisionState,
 )
-from jiuwenswarm.server.runtime.group_service import (
+from jiuwenswarm.server.runtime.group_metadata import (
     GROUP_METHODS,
     GroupError,
     group_path,
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 async def dispatch_group_request(server, ws, request, send_lock) -> bool:
-    from jiuwenswarm.common.e2a.wire_codec import encode_agent_response_for_wire
+    from e2a.wire_codec import encode_agent_response_for_wire
     from jiuwenswarm.server.ws_send import send_wire_payload
 
     method = request.req_method.value if request.req_method else ""
@@ -133,6 +133,17 @@ async def dispatch_group_request(server, ws, request, send_lock) -> bool:
                     user_id=user_id,
                     channel_id=channel_id,
                     request_id=request.request_id,
+                )
+            elif method == "group.member.remove":
+                jiuwenmate_web = getattr(server, "_jiuwenmate_web", None)
+                canceller = getattr(jiuwenmate_web, "cancel_swarmchat_member", None)
+                payload = await service.remove_member(
+                    group_id,
+                    params,
+                    user_id=user_id,
+                    channel_id=channel_id,
+                    request_id=request.request_id,
+                    colleague_canceller=canceller,
                 )
             elif method == "group.file.rename":
                 payload = await service.file_rename(

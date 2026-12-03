@@ -1,7 +1,9 @@
-import { Box, House, LayoutGrid, MessageCirclePlus, Puzzle, Settings2, Zap, type LucideIcon } from 'lucide-react';
+import { Box, House, LayoutGrid, MessageCirclePlus, Puzzle, Settings2, Zap } from 'lucide-react';
+import type { ComponentType, SVGProps } from 'react';
 import { useTranslation } from 'react-i18next';
+import MemoryIcon from '../../../assets/memory.svg?react';
 import logo from '../../../assets/jiuwenmate/icons/logo.svg';
-import { JIUWENMATE_PUBLIC_PAGES } from '../publicNav';
+import { visibleJiuwenMatePublicPages } from '../publicNav';
 import type { JiuwenMateExistingPage } from '../types';
 import { JiuwenMateModeSwitch } from './JiuwenMateModeSwitch';
 
@@ -10,6 +12,7 @@ export type JiuwenMateRailView = 'messages' | 'office';
 interface JiuwenMateRailProps {
   activeView: JiuwenMateRailView;
   activePublicLabel: string | null;
+  hiddenPages?: readonly JiuwenMateExistingPage[];
   onViewChange: (view: JiuwenMateRailView) => void;
   onOpenExistingPage: (nav: JiuwenMateExistingPage, labelKey: string) => void;
   onExit: () => void;
@@ -20,9 +23,10 @@ const localItems = [
   { value: 'messages' as const, labelKey: 'jiuwenmate.nav.messages', icon: MessageCirclePlus },
 ];
 
-const existingIcons: Record<string, LucideIcon> = {
+const existingIcons: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
   'jiuwenmate.nav.plaza': LayoutGrid,
   'jiuwenmate.nav.assets': Box,
+  'nav.memory': MemoryIcon,
   'jiuwenmate.nav.skills': Zap,
   'jiuwenmate.nav.extensions': Puzzle,
   'jiuwenmate.nav.settings': Settings2,
@@ -31,6 +35,7 @@ const existingIcons: Record<string, LucideIcon> = {
 export function JiuwenMateRail({
   activeView,
   activePublicLabel,
+  hiddenPages = [],
   onViewChange,
   onOpenExistingPage,
   onExit,
@@ -58,7 +63,7 @@ export function JiuwenMateRail({
             </button>
           );
         })}
-        {JIUWENMATE_PUBLIC_PAGES.map((item) => {
+        {visibleJiuwenMatePublicPages(hiddenPages).map((item) => {
           const Icon = existingIcons[item.labelKey];
           return (
             <button

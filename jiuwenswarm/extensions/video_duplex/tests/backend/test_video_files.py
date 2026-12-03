@@ -63,7 +63,6 @@ async def test_streamed_files_remain_in_job_status_after_missed_delivery(file_in
             return_value=SimpleNamespace(ok=True, payload={"user_id": "local-test"})
         )),
         log_event=lambda _: None,
-        qwen_active=lambda: True,
         path=tmp_path / "tasks.sqlite",
         authorize=lambda ws, scope: ("local-test", scope),
     )
@@ -113,7 +112,16 @@ async def test_file_history_uses_native_chat_file_record_in_visible_conversation
     records = []
     monkeypatch.setattr(session_history, "_enqueue_history_item", lambda sid, item, **_: records.append((sid, item)))
     monkeypatch.setattr(session_metadata, "update_session_metadata", lambda **_: None)
-    video_live.register_video_live_handler(channel, agent_client=None)
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.server.handlers.video_conversation import append_video_conversation
+
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *_args, **_kwargs: {"user_id": ""})
+
+    async def send_request(envelope):
+        payload = append_video_conversation(e2a_to_agent_request(envelope))
+        return SimpleNamespace(ok=True, payload=payload)
+
+    video_live.register_video_live_handler(channel, agent_client=SimpleNamespace(send_request=send_request))
     append_handler = handlers.get("video.conversation.append")
     assert append_handler is not None
     await append_handler(None, "append", {

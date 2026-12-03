@@ -18,6 +18,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from jiuwenswarm.common.paths import get_runtime_state_dir
+
 if TYPE_CHECKING:
     from openjiuwen.harness.tools.browser_move.playwright_runtime.config import RuntimeSettings
 
@@ -68,9 +70,13 @@ def electron_browser_selected() -> bool:
 
 
 def electron_discovery_file_path() -> Path:
-    """Return the discovery file path inside the shared jiuwenswarm data dir."""
-    data_dir = (os.getenv("JIUWENSWARM_DATA_DIR") or "").strip() or str(Path.home() / ".jiuwenswarm")
-    return Path(data_dir) / "runtime_state" / DISCOVERY_FILE_NAME
+    """Return the discovery file path under the workspace-root runtime_state.
+
+    发现态是本机 Electron 进程的心跳（pid/CDP endpoint 均为机器本地），
+    随工作空间根隔离（个人版 profile/runtime_state、企业版
+    profile/profile_{tk}/runtime_state），不跨 Pod 共享。
+    """
+    return get_runtime_state_dir() / DISCOVERY_FILE_NAME
 
 
 def _pid_alive(pid: int) -> bool:

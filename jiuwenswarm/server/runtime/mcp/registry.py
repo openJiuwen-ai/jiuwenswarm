@@ -11,6 +11,7 @@ and exposes MCP records for the ``mcp.*`` RPC handlers. Connection state is deri
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +120,27 @@ class McpRegistryError(ValueError):
         self.code = code
 
 
+# NAME_MAX (255 bytes) minus the longest suffix we append: "<name>.json"
+# for credential files. Other uses are bare path components.
+_CUSTOM_MCP_NAME_MAX_BYTES = 255 - len(".json")
+_INVALID_NAME_CHARS = frozenset("/\\:\0")
+
+
+def _validate_custom_name(name: str) -> str:
+    """Normalize a custom MCP name and reject names unsafe as a path component."""
+    n = str(name or "").strip()
+    if not n:
+        raise ValueError("mcp name is required")
+    try:
+        encoded = n.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("mcp name must be valid UTF-8") from exc
+    if len(encoded) > _CUSTOM_MCP_NAME_MAX_BYTES:
+        raise ValueError(f"mcp name must be at most {_CUSTOM_MCP_NAME_MAX_BYTES} bytes")
+    if n in {".", ".."} or any(char in n for char in _INVALID_NAME_CHARS):
+        raise ValueError("mcp name contains invalid path characters")
+    return n
+
 
 _MCP_ROOT = "mcp"
 _PACKAGES_SUBDIR = "mcp_builtins"
@@ -150,6 +172,11 @@ def _package_roots() -> tuple[Path, Path]:
 def resolve_package(name: str) -> McpPackageManifest | None:
     """Resolve a local MCP package for callers outside the registry."""
     return _resolve_package(name)
+
+
+def list_local_packages() -> list[McpPackageManifest]:
+    """Read installed connector manifests using the registry's root precedence."""
+    return iter_mcp_packages(*_package_roots())
 
 
 def _resolve_package(name: str) -> McpPackageManifest | None:
@@ -205,11 +232,8 @@ def _detect_integration_type(pkg_dir: Path) -> str:
     return load_mcp_package(pkg_dir).integration_type
 
 
-def _load_index_entry(name: str) -> dict[str, Any]:
-    """Return display metadata from a package's own manifest."""
-    package = _resolve_package(name)
-    if package is None:
-        return {}
+def _index_entry_from_package(package: McpPackageManifest) -> dict[str, Any]:
+    """Return display metadata from an already-loaded package manifest."""
     raw = package.raw
     display_name = raw.get("display_name") if isinstance(raw.get("display_name"), dict) else {}
     display_description = (
@@ -231,6 +255,12 @@ def _load_index_entry(name: str) -> dict[str, Any]:
         "examples_zh": examples.get("zh") or [],
         "examples": examples.get("en") or [],
     }
+
+
+def _load_index_entry(name: str) -> dict[str, Any]:
+    """Return display metadata from a package's own manifest."""
+    package = _resolve_package(name)
+    return _index_entry_from_package(package) if package is not None else {}
 
 
 def _connector_meta_by_name(name: str) -> dict[str, Any]:
@@ -279,11 +309,8 @@ def get_connector_catalog_display(name: str) -> tuple[dict[str, str], dict[str, 
     return display_name, display_desc
 
 
-def _bundled_skill_names(pkg_dir: Path) -> list[str]:
+def _bundled_skill_names(package: McpPackageManifest) -> list[str]:
     """Bundled skill runtime names from manifest-declared directories."""
-    package = resolve_mcp_package(pkg_dir.name, pkg_dir.parent)
-    if package is None:
-        return []
     names: list[str] = []
     for skills_dir in package.skill_dirs:
         if _has_skill_file(skills_dir):
@@ -303,36 +330,35 @@ def _mask_mcp_spec(mcp_spec: dict[str, Any]) -> dict[str, Any]:
     return masked
 
 
-def _load_icon_data_url(pkg_dir: Path) -> str | None:
-    """Read a package's PNG icon as a data URL, or None.
+def _package_icon_url(package: McpPackageManifest) -> str | None:
+    """Return a signed icon URL; the stat in the cache key refreshes it on update."""
+    icon = package.icon_file
+    if icon is None:
+        return None
+    try:
+        stat = icon.stat()
+        relative = icon.relative_to(package.root).as_posix()
+    except (OSError, ValueError):
+        return None
+    from jiuwenswarm.server.runtime.package_avatars import cached_package_avatar_url
 
-    Frontend can't reach the workspace filesystem, so inline the icon bytes
-    as a data URL the <img src> can render directly — no extra HTTP route
-    or fetch round-trip. PNG icons are small, so the base64
-    overhead in the summary payload is acceptable. Returns None when the
-    package ships no icon file (frontend falls back to a default/initial).
-    """
-    import base64
-    package = resolve_mcp_package(pkg_dir.name, pkg_dir.parent)
-    p = package.icon_file if package is not None else None
-    if p is not None:
-        try:
-            raw = p.read_bytes()
-        except OSError:
-            return None
-        return f"data:image/png;base64,{base64.b64encode(raw).decode('ascii')}"
-    return None
+    url = cached_package_avatar_url(
+        relative,
+        package_dir=package.root,
+        cache_key=f"{icon}:{stat.st_mtime_ns}:{stat.st_size}",
+    )
+    return url or None
 
 
 def _build_summary(
     name: str,
-    pkg_dir: Path,
+    package: McpPackageManifest,
     meta: dict[str, Any],
     connected_names: set[str],
     connecting_names: set[str] | None = None,
 ) -> dict[str, Any]:
-    integration_type = _detect_integration_type(pkg_dir)
-    bundled = _bundled_skill_names(pkg_dir)
+    integration_type = package.integration_type
+    bundled = _bundled_skill_names(package)
     is_connected = name in connected_names
     is_connecting = name in (connecting_names or set())
     # connection_state: connected (apply done) > connecting (connect in
@@ -345,9 +371,9 @@ def _build_summary(
         connection_state = "connecting"
     else:
         connection_state = "disconnected"
-    # Icon: source meta.icon is unreliable (mostly unset); read the manifest-
-    # declared PNG and inline it so the frontend needs no extra HTTP route.
-    icon = _load_icon_data_url(pkg_dir)
+    # Icon: source meta.icon is unreliable (mostly unset); resolve the
+    # manifest-declared image to a signed HTTP URL so catalogs stay small.
+    icon = _package_icon_url(package)
     return {
         "name": name,
         # 中文名优先：display_name > name(中文) > name_zh > 包名
@@ -365,7 +391,7 @@ def _build_summary(
         # button visibility — only customize MCPs are editable.
         # Manifest 中的 source 只用于资产描述，不决定运行时来源。目录是
         # 唯一可信来源，避免 Hub 包伪装成预置包或预置包被错误标成 Hub。
-        "source": "hub" if pkg_dir.parent.name == _HUB_PACKAGES_SUBDIR else "built_in",
+        "source": "hub" if package.root.parent.name == _HUB_PACKAGES_SUBDIR else "built_in",
         # 连接状态用 connection_state 单字段表达；会话级启用走 chat.send 的
         # ``mcp`` 字段（非持久 flag），不在此返回 enabled/connected 冗余字段。
     }
@@ -373,15 +399,14 @@ def _build_summary(
 
 def _build_detail(
     name: str,
-    pkg_dir: Path,
+    package: McpPackageManifest,
     meta: dict[str, Any],
     connected_names: set[str],
     connecting_names: set[str] | None = None,
 ) -> dict[str, Any] | None:
-    summary = _build_summary(name, pkg_dir, meta, connected_names, connecting_names)
-    package = resolve_mcp_package(pkg_dir.name, pkg_dir.parent)
-    mcp_spec = _mask_mcp_spec(package.server_config or {}) if package is not None else {}
-    cli_present = package is not None and package.integration_type == "cli"
+    summary = _build_summary(name, package, meta, connected_names, connecting_names)
+    mcp_spec = _mask_mcp_spec(package.server_config or {})
+    cli_present = package.integration_type == "cli"
     # skills: full {name, description} list (bundled_skills is just names).
     # tools: tools currently registered for a connected MCP. 
     skills = get_mcp_skills(name)
@@ -394,7 +419,7 @@ def _build_detail(
         "examples": meta.get("examples_zh") or meta.get("examples", []),
         "mcp_spec": mcp_spec or None,
         "cli_spec_present": cli_present,
-        "bundled_skills": _bundled_skill_names(pkg_dir),
+        "bundled_skills": _bundled_skill_names(package),
         "skills": skills,
         "tools": get_mcp_tools(name),
     }
@@ -486,8 +511,8 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
             # local: 只返回已连接的预置 MCP（会话页只需可启用集合）。
             if f == "local" and name not in connected:
                 continue
-            meta = _load_index_entry(name)
-            out.append(_build_summary(name, package.root, meta, connected, connecting))
+            meta = _index_entry_from_package(package)
+            out.append(_build_summary(name, package, meta, connected, connecting))
             seen_names.add(name)
     else:
         logger.debug("[mcp.registry] marketplace package roots not found: %s", package_roots)
@@ -538,10 +563,10 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         return None
     package = _resolve_package(target)
     if package is not None:
-        meta = _load_index_entry(target)
+        meta = _index_entry_from_package(package)
         connected = _connected_server_names()
         connecting = _connecting_server_names()
-        return _build_detail(target, package.root, meta, connected, connecting)
+        return _build_detail(target, package, meta, connected, connecting)
     # Custom MCP: no marketplace package — synthesize a detail from state.json
     # so the frontend can show it and render its tools panel.
     try:
@@ -592,6 +617,8 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         "url": rec.get("url"),
         "headers": rec.get("headers") or {},
         "timeout_s": rec.get("timeout_s"),
+        "dynamic_token_url": rec.get("dynamic_token_url"),
+        "ssl_verify": rec.get("ssl_verify"),
     }
 
 
@@ -770,7 +797,7 @@ def cancel_connect(name: str) -> dict[str, Any]:
         from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record
         rec = get_mcp_record(n)
         if isinstance(rec, dict) and rec.get("state") == "connecting":
-            rollback_failed_connect(n)
+            rollback_failed_connect(n, wipe_credentials=False)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] cancel rollback '%s' failed: %s", n, exc)
     return {"type": "cancelled", "name": n}
@@ -821,6 +848,25 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         rec = get_mcp_record(n)
         if rec is None:
             raise KeyError(f"mcp '{n}' not found")
+        itype = str(rec.get("integration_type", "") or "remote-mcp").strip() or "remote-mcp"
+        # ${VAR} placeholders must be filled before probing: a literal
+        # placeholder only earns a 401. State records carry no "name".
+        from jiuwenswarm.server.runtime.mcp.credential import (
+            CredentialStore,
+            build_credentials_prompt,
+            extract_placeholders,
+        )
+        stored = set(CredentialStore().get_all(n).keys())
+        missing = {
+            key for key in extract_placeholders(rec)
+            if key not in stored and not os.environ.get(key)
+        }
+        if missing:
+            return {
+                "name": n,
+                "integration_type": itype,
+                **build_credentials_prompt(n, sorted(missing)),
+            }
         # Persist as connecting (NOT connected): the MCP server is not yet
         # loaded into an agent session. connecting means "connect in
         # progress" — get_mcp_servers merges it, the frontend shows
@@ -834,14 +880,16 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
         )
         set_mcp_state(n, state="connecting")
         # Return the definition so the handler can build McpServerConfig from it.
-        itype = str(rec.get("integration_type", "") or "remote-mcp").strip() or "remote-mcp"
         mcp_entry = {
             "name": n,
             "transport": rec.get("transport", "streamable-http"),
             "enabled": True,
         }
 
-        for key in ("url", "headers", "command", "args", "env", "timeout_s", "server_id_scope"):
+        for key in (
+            "url", "headers", "command", "args", "env",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+        ):
             if key in rec:
                 mcp_entry[key] = rec[key]
 
@@ -1015,21 +1063,16 @@ def _install_bundled_skills_safe(name: str) -> list[str]:
         return []
 
 
-def rollback_failed_connect(name: str) -> None:
+def rollback_failed_connect(name: str, *, wipe_credentials: bool = True) -> None:
     """Roll back a state.json entry after a failed connect/CLI auth.
 
     Marketplace MCP (has package dir): remove record + uninstall skills.
     Custom MCP: flip state back to ``registered`` so the user can retry/edit.
 
-    Both branches wipe the local CredentialStore token file. A failed connect
-    means the provisioned tokens did not authenticate (wrong value / expired /
-    service rejected) — keeping them would make the MCP permanently broken:
-    the next ``mcp.connect`` would find the stale tokens, skip the
-    ``credentials_required`` prompt, and re-probe with the same bad tokens
-    forever. Wiping forces ``connect_mcp``'s form-B missing-token check to
-    re-trigger, so the user gets the credentials modal again and can correct
-    the value. No-op for form-A (no tokens stored) and form-C (CLI manages its
-    own OAuth state, CredentialStore is empty).
+    ``wipe_credentials`` drops the stored tokens; pass it only when the server
+    rejected them (auth failure). A timeout or an unreachable server must not
+    destroy a correct token — wiping then forces connect_mcp's missing-token
+    check to re-prompt.
     """
     n = str(name or "").strip()
     if not n:
@@ -1049,9 +1092,35 @@ def rollback_failed_connect(name: str) -> None:
                 set_mcp_state,
             )
             set_mcp_state(n, state="registered")
-        _wipe_stored_credentials(n)
+        if wipe_credentials:
+            _wipe_stored_credentials(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] rollback '%s' failed: %s", n, exc)
+
+
+def settle_connecting_mcp(name: str, *, probe_ok: bool) -> None:
+    """Apply a startup probe result to a ``connecting`` record.
+
+    A live server is promoted to connected; a failed one is lowered to a
+    retryable state so the card cannot stay on "connecting" forever. The
+    conditional write leaves a connect that finished meanwhile untouched.
+    """
+    n = str(name or "").strip()
+    if not n:
+        return
+    from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state_if
+
+    target = "connected"
+    if not probe_ok:
+        try:
+            is_custom = _resolve_package(n) is None
+        except Exception:  # noqa: BLE001 - a broken package must not block settling
+            is_custom = False
+        target = "registered" if is_custom else "disconnected"
+    try:
+        set_mcp_state_if(n, expected="connecting", state=target)
+    except Exception as exc:  # noqa: BLE001 - startup self-heal is best-effort
+        logger.warning("[mcp.registry] settle connecting '%s' failed: %s", n, exc)
 
 
 def _entry_missing_tokens(entry: dict[str, Any], store: Any) -> set[str]:
@@ -1471,11 +1540,9 @@ def register_custom_mcp(name: str, config: dict[str, Any]) -> dict[str, Any]:
     transport/command/args/env or url/headers directly. The entry is written
     enabled with a ``mcp:<name>`` server_id_scope.
     """
-    n = str(name or "").strip()
-    if not n:
-        raise ValueError("mcp name is required")
-    # Reject names colliding with builtin marketplace dirs — 
-    # connect_mcp dispatches by dir existence, so builtins shadow customs. 
+    n = _validate_custom_name(name)
+    # Reject names colliding with builtin marketplace dirs —
+    # connect_mcp dispatches by dir existence, so builtins shadow customs.
     # Custom-vs-custom dupes are intentionally overwritten by upsert.
     if _resolve_package(n) is not None:
         raise McpRegistryError(
@@ -1525,8 +1592,19 @@ def register_custom_mcp(name: str, config: dict[str, Any]) -> dict[str, Any]:
             entry["headers"] = {str(k): str(v) for k, v in config["headers"].items()}
         if isinstance(config.get("env"), dict):
             entry["env"] = {str(k): str(v) for k, v in config["env"].items()}
-    if isinstance(config.get("timeout_s"), (int, float)) and int(config["timeout_s"]) > 0:
-        entry["timeout_s"] = int(config["timeout_s"])
+    # Optional enterprise fields: only touch when the caller sent the key, so
+    # standalone register_custom payloads (no timeout / dynamic_token) keep
+    # prior store values unchanged. Explicit null/"" clears via upsert.
+    if "timeout_s" in config:
+        if isinstance(config.get("timeout_s"), (int, float)) and int(config["timeout_s"]) > 0:
+            entry["timeout_s"] = int(config["timeout_s"])
+        else:
+            entry["timeout_s"] = None
+    if "dynamic_token_url" in config:
+        entry["dynamic_token_url"] = str(config.get("dynamic_token_url") or "").strip() or None
+    if "ssl_verify" in config:
+        ssl_verify = config.get("ssl_verify")
+        entry["ssl_verify"] = bool(ssl_verify) if isinstance(ssl_verify, bool) else None
     from jiuwenswarm.server.runtime.mcp.state_store import (
         get_mcp_record,
         upsert_mcp_record,
@@ -1616,6 +1694,7 @@ __all__ = [
     "delete_custom_mcp",
     "save_mcp_credentials",
     "rollback_failed_connect",
+    "settle_connecting_mcp",
     "CliConnectError",
     "McpRegistryError",
     "CODE_RUNTIME_MISSING",
@@ -1634,7 +1713,7 @@ __all__ = [
 def _register_common_provider() -> None:
     import sys
 
-    from openjiuwen_protocol.provider_domains import PROVIDER_DOMAIN_MCP_REGISTRY
+    from e2a.provider_domains import PROVIDER_DOMAIN_MCP_REGISTRY
 
     from jiuwenswarm.common.external_providers import register
 

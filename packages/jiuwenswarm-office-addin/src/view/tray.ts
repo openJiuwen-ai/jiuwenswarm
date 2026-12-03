@@ -15,11 +15,16 @@ export interface TrayItem {
 
 const seconds = (at: number, now: number): number => Math.max(0, Math.ceil((at - now) / 1000));
 
-/** The tray's lines for ``state`` at ``now``, the most pressing first. */
+/**
+ * The tray's lines for ``state`` at ``now``, the most pressing first; ``waiting`` is what a host call waits for the
+ * user to do in the document.
+ */
 export function trayItems(
-  { connection, attachment, alert }: Pick<PaneState, 'connection' | 'attachment' | 'alert'>,
+  { connection, attachment, alert, waiting }: Pick<PaneState, 'connection' | 'attachment' | 'alert'>
+    & { waiting?: string },
   now: number,
   actions: { continueHere: () => void; dismissAlert: () => void },
+  noun: string,
 ): TrayItem[] {
   const items: TrayItem[] = [];
   if (connection.kind === 'down') {
@@ -29,20 +34,21 @@ export function trayItems(
       text: left ? copy.connectionDown(left, connection.attempt) : copy.reconnecting,
     });
   } else if (attachment.kind === 'detached') {
-    items.push({ key: 'attachment', tone: 'info', icon: 'spinner', text: copy.connecting });
+    items.push({ key: 'attachment', tone: 'info', icon: 'spinner', text: copy.connecting(noun) });
   }
   if (attachment.kind === 'displaced') {
     items.push({
-      key: 'attachment', tone: 'info', icon: 'info', text: copy.displaced,
+      key: 'attachment', tone: 'info', icon: 'info', text: copy.displaced(noun),
       action: { label: copy.continueHere, run: actions.continueHere },
     });
   }
   if (attachment.kind === 'failed') {
     items.push({
-      key: 'attachment', tone: 'error', icon: 'alert', text: copy.failed(reasonOf(attachment.error)),
+      key: 'attachment', tone: 'error', icon: 'alert', text: copy.failed(noun, reasonOf(attachment.error)),
       action: { label: copy.retry, run: actions.continueHere },
     });
   }
+  if (waiting) items.push({ key: 'waiting', tone: 'warning', icon: 'info', text: waiting });
   if (alert) {
     items.push({
       key: 'alert', tone: alert.tone, icon: alert.tone === 'error' ? 'alert' : 'info', text: alert.text,

@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Static in-code tool category catalogue for progressive ``tool_search``.
 
 The deferred-tool directory is a flat category table frozen into this
@@ -70,9 +72,23 @@ _TOOL_CATEGORIES: tuple[ToolCategory, ...] = (
     ),
     ToolCategory(
         path="documents",
-        description="读取 PDF 文档的文本内容，支持按页与分块读取。",
-        tools=("read_pdf",),
-        description_en="Read PDF text by page or in chunks.",
+        description=(
+            "读取 PDF、Word (docx)、PPTX 演示文稿及表格 (xlsx/csv) 办公文档的内容，"
+            "支持结构化提取与分页。"
+        ),
+        tools=("read_pdf", "read_docx", "read_spreadsheet", "read_pptx"),
+        description_en=(
+            "Read PDF, Word (.docx), PowerPoint (.pptx), and spreadsheet (.xlsx/.csv) "
+            "office documents with structured extraction and pagination."
+        ),
+    ),
+    ToolCategory(
+        path="archive",
+        description="安全查看和解压本地压缩包（.zip, .tar, .tar.gz, .tgz, .bz2）内容。",
+        tools=("inspect_archive", "extract_archive"),
+        description_en=(
+            "Safely inspect and extract archive files (.zip, .tar, .tar.gz, .tgz, .bz2)."
+        ),
     ),
     ToolCategory(
         path="external-agents",
@@ -271,6 +287,20 @@ class ToolCatalogueSnapshot(NamedTuple):
     flat_entries: tuple[_FlatToolEntry, ...]
 
 
+def _sync_discovered_categories() -> None:
+    """Merge declarative built-in tool specs into ``_TOOL_CATEGORIES``."""
+    global _TOOL_CATEGORIES  # pylint: disable=global-statement
+    # pylint: disable-next=import-outside-toplevel
+    from jiuwenswarm.agents.harness.common.tools.builtin_tool_registry import (
+        merge_discovered_categories,
+    )
+
+    _TOOL_CATEGORIES = merge_discovered_categories(_TOOL_CATEGORIES, ToolCategory)
+
+
+_sync_discovered_categories()
+
+
 def _tool_index_tool_id(session_scope: str) -> str:
     """Stable per-session tool id for the tool_search LocalFunction."""
 
@@ -280,18 +310,13 @@ def _tool_index_tool_id(session_scope: str) -> str:
 
 
 _TOOL_SEARCH_CARD_DESCRIPTION = (
-    "Deferred-tool catalogue, read-only. list: tools under [category]; "
-    "add [keyword] to BM25-search within the category or, with no "
-    "category, across all tools. "
-    "get_schema: the {name, description, schema} of the tool named in "
-    "[tool]; results execute via the fixed tool_call tool. "
-    "Never executes tools."
+    "Browse current deferred tools. Use list with category or a keyword to search."
+    " Use get_schema with an exact tool name, then execute via tool_call."
+    " Recheck changed definitions and discard results for removed tools."
 )
 _TOOL_SEARCH_CARD_DESCRIPTION_CN = (
-    "只读的 deferred 工具目录。list 列出指定 category 下的工具；可选 keyword 用于 BM25 过滤，"
-    "省略 category 时按 keyword 全局检索。"
-    "get_schema 获取 tool 指定工具的名称、描述和 schema，再通过固定 tool_call 执行。"
-    "本工具永不执行其他工具。"
+    "查询当前按需工具。用 list 按 category 浏览或按 keyword 搜索，用 get_schema 获取指定工具的定义，"
+    "再通过 tool_call 执行。工具定义变更后重新查询，已移除工具的旧结果失效。"
 )
 
 _SCHEMA_DESC_CHARS = 200
@@ -363,17 +388,14 @@ def _tool_search_input_params(language: str = "en") -> dict[str, Any]:
                 "type": "string",
                 "enum": ["list", "get_schema"],
                 "description": (
-                    "list: tools under [category], optionally filtered by "
-                    "[keyword]. get_schema: the schema of the tool named "
-                    "in [tool]."
+                    "list: browse or search tools. get_schema: get one tool's definition."
                 ),
             },
             "category": {
                 "type": "string",
                 "minLength": 1,
                 "description": (
-                    "Exact category name. Omit only for a keyword-only "
-                    "global search."
+                    "Exact category name. Omit for keyword-only global search."
                 ),
             },
             "keyword": {
@@ -381,10 +403,8 @@ def _tool_search_input_params(language: str = "en") -> dict[str, Any]:
                 "minLength": 1,
                 "maxLength": 128,
                 "description": (
-                    "list only. BM25 keyword search: within [category], or "
-                    "across all tools when category is omitted. Built-in tools "
-                    "accept Chinese or English capability terms. "
-                    "Provider descriptions may use another language."
+                    "list only. Search in category, or globally when omitted."
+                    " Built-in tools accept Chinese or English capability terms."
                 ),
             },
             "tool": {
@@ -399,9 +419,9 @@ def _tool_search_input_params(language: str = "en") -> dict[str, Any]:
     }
     if language != "en":
         descriptions = {
-            "operation": "list 列出 category 下的工具，可用 keyword 过滤；get_schema 获取 tool 指定工具的 schema。",
+            "operation": "list 浏览或搜索工具，get_schema 获取单个工具的定义。",
             "category": "准确的分类名称；仅在 keyword 全局检索时省略。",
-            "keyword": "仅用于 list。按工具名称、描述和参数做 BM25 过滤；内置工具支持中英文能力词。",
+            "keyword": "仅用于 list。按分类搜索，未指定分类时全局搜索。内置工具支持中英文能力词。",
             "tool": "仅用于 get_schema，填写一个准确的工具名称。",
         }
         for name, description in descriptions.items():

@@ -43,7 +43,7 @@ def debug_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _state(pid: int = 4242, log_file: str = "/tmp/swarm.log") -> DebugState:
-    """Build a DebugState with a zero timestamp (skips create_time matching)."""
+    """Build legacy state; CLI tests patch verification separately."""
     return DebugState(
         pid=pid,
         started_at=0.0,
@@ -51,6 +51,11 @@ def _state(pid: int = 4242, log_file: str = "/tmp/swarm.log") -> DebugState:
         command=[sys.executable, "-m", "jiuwenswarm.start_services", "all"],
         cwd="/tmp",
     )
+
+
+@pytest.fixture
+def verified_debug_identity(monkeypatch):
+    monkeypatch.setattr(debug_launcher, "_debug_process_identity", lambda state: 1_000_000.0)
 
 
 # --------------------------------------------------------------------------
@@ -92,6 +97,32 @@ def test_clear_debug_state(debug_root: Path):
     write_debug_state(_state())
     assert clear_debug_state() is True
     assert clear_debug_state() is False
+
+
+def test_write_debug_state_leaves_no_temp_files(debug_root: Path):
+    write_debug_state(_state(pid=111))
+    write_debug_state(_state(pid=222))
+    state_path = get_debug_state_path()
+    assert [path.name for path in state_path.parent.iterdir()] == [state_path.name]
+    assert read_debug_state().pid == 222
+
+
+def test_write_debug_state_keeps_previous_state_when_replace_fails(
+    debug_root: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Unlinking before renaming lost the file when the rename failed."""
+    write_debug_state(_state(pid=111))
+    state_path = get_debug_state_path()
+    previous = state_path.read_text(encoding="utf-8")
+
+    def fail_replace(source, target):
+        raise PermissionError(13, "file is locked")
+
+    monkeypatch.setattr(debug_launcher.os, "replace", fail_replace)
+    with pytest.raises(PermissionError):
+        write_debug_state(_state(pid=222))
+    assert state_path.read_text(encoding="utf-8") == previous
+    assert [path.name for path in state_path.parent.iterdir()] == [state_path.name]
 
 
 # --------------------------------------------------------------------------
@@ -241,7 +272,18 @@ def test_is_debug_service_alive_false_when_dead(debug_root: Path):
         assert is_debug_service_alive(_state()) is False
 
 
-def test_is_debug_service_alive_rejects_recycled_pid(debug_root: Path):
+@pytest.mark.parametrize(
+    ("create_time", "expected"),
+    [
+        # PID was recycled: the live process was created long after our spawn.
+        pytest.param(1_500_000.0, False, id="recycled-pid"),
+        # Create time matches the recorded spawn: the process is ours.
+        pytest.param(1_000_000.4, True, id="matching-create-time"),
+    ],
+)
+def test_is_debug_service_alive_checks_process_create_time(
+    debug_root: Path, create_time: float, expected: bool
+):
     state = DebugState(
         pid=4242,
         started_at=1_000_000.0,
@@ -250,32 +292,10 @@ def test_is_debug_service_alive_rejects_recycled_pid(debug_root: Path):
         cwd="/tmp",
     )
     fake_proc = MagicMock()
-    # Unrelated process created long after our recorded spawn time.
-    fake_proc.create_time.return_value = 1_500_000.0
-    fake_psutil = MagicMock()
-    fake_psutil.Process.return_value = fake_proc
-
+    fake_proc.create_time.return_value = create_time
     with patch.object(debug_launcher, "is_process_alive", return_value=True):
-        with patch.dict(sys.modules, {"psutil": fake_psutil}):
-            assert is_debug_service_alive(state) is False
-
-
-def test_is_debug_service_alive_accepts_matching_create_time(debug_root: Path):
-    state = DebugState(
-        pid=4242,
-        started_at=1_000_000.0,
-        log_file="/tmp/swarm.log",
-        command=["python"],
-        cwd="/tmp",
-    )
-    fake_proc = MagicMock()
-    fake_proc.create_time.return_value = 1_000_000.4
-    fake_psutil = MagicMock()
-    fake_psutil.Process.return_value = fake_proc
-
-    with patch.object(debug_launcher, "is_process_alive", return_value=True):
-        with patch.dict(sys.modules, {"psutil": fake_psutil}):
-            assert is_debug_service_alive(state) is True
+        with patch("psutil.Process", return_value=fake_proc):
+            assert is_debug_service_alive(state) is expected
 
 
 # --------------------------------------------------------------------------
@@ -566,7 +586,7 @@ def test_run_debug_requires_uv(debug_root: Path):
     assert read_debug_state() is None
 
 
-def test_run_debug_refuses_when_already_running(debug_root: Path):
+def test_run_debug_refuses_when_already_running(debug_root: Path, verified_debug_identity):
     write_debug_state(_state(pid=777))
     with patch.object(debug_launcher, "is_process_alive", return_value=True):
         assert run_debug() == 1
@@ -606,7 +626,7 @@ def test_stop_without_state_is_noop(debug_root: Path):
     worker_stopper.assert_not_called()
 
 
-def test_stop_terminates_recorded_process(debug_root: Path):
+def test_stop_terminates_recorded_process(debug_root: Path, verified_debug_identity):
     write_debug_state(_state(pid=5555))
     alive = iter([True, False])
     with patch.object(debug_launcher, "is_process_alive", side_effect=lambda _pid: next(alive)):
@@ -614,12 +634,12 @@ def test_stop_terminates_recorded_process(debug_root: Path):
             with patch.object(debug_launcher, "_stop_resident_worker", return_value=True) as worker_stopper:
                 assert stop_debug_service(timeout=1.0) == 0
 
-    stopper.assert_called_once_with(5555, timeout=1.0)
+    stopper.assert_called_once_with(5555, timeout=1.0, expected_created=1_000_000.0)
     worker_stopper.assert_called_once_with(timeout=1.0)
     assert read_debug_state() is None
 
 
-def test_stop_fails_when_resident_worker_survives(debug_root: Path):
+def test_stop_fails_when_resident_worker_survives(debug_root: Path, verified_debug_identity):
     write_debug_state(_state(pid=5555))
     alive = iter([True, False])
     with patch.object(debug_launcher, "is_process_alive", side_effect=lambda _pid: next(alive)):
@@ -640,7 +660,7 @@ def test_stop_clears_state_when_already_dead(debug_root: Path):
     assert read_debug_state() is None
 
 
-def test_stop_keeps_state_when_process_survives(debug_root: Path):
+def test_stop_keeps_state_when_process_survives(debug_root: Path, verified_debug_identity):
     write_debug_state(_state(pid=5555))
     with patch.object(debug_launcher, "is_process_alive", return_value=True):
         with patch.object(debug_launcher, "_stop_process_tree", return_value=False):
@@ -649,6 +669,50 @@ def test_stop_keeps_state_when_process_survives(debug_root: Path):
 
     worker_stopper.assert_not_called()
     assert read_debug_state().pid == 5555
+
+
+@pytest.mark.parametrize("legacy_pid", [None, 7777])
+@pytest.mark.parametrize(
+    ("timeout", "worker_timeout", "expected_front", "expected_worker"),
+    [
+        (None, None, 15.0, 35.0),
+        (1.0, None, 1.0, 1.0),
+        (15.0, None, 15.0, 15.0),
+        (None, 45.0, 15.0, 45.0),
+        (1.0, 45.0, 1.0, 45.0),
+    ],
+)
+def test_stop_uses_separate_phase_budgets(
+    debug_root: Path,
+    verified_debug_identity,
+    *,
+    legacy_pid: int | None,
+    timeout: float | None,
+    worker_timeout: float | None,
+    expected_front: float,
+    expected_worker: float,
+) -> None:
+    """Keep explicit shared timeouts compatible while allowing independent Worker cleanup."""
+    write_debug_state(_state(pid=5555))
+    with (
+        patch.object(debug_launcher, "is_process_alive", side_effect=[True, False]),
+        patch.object(debug_launcher, "_stop_process_tree", return_value=True) as front,
+        patch.object(debug_launcher, "_stop_resident_worker", return_value=True) as worker,
+    ):
+        assert stop_debug_service(timeout, worker_timeout=worker_timeout, legacy_worker_pid=legacy_pid) == 0
+    front.assert_called_once_with(5555, timeout=expected_front, expected_created=1_000_000.0)
+    if legacy_pid is None:
+        worker.assert_called_once_with(timeout=expected_worker)
+    else:
+        worker.assert_called_once_with(timeout=expected_worker, legacy_worker_pid=legacy_pid)
+    assert read_debug_state() is None
+
+
+def test_stop_selected_legacy_worker_without_debug_state(debug_root: Path) -> None:
+    """Explicit legacy recovery still works after the debug state has disappeared."""
+    with patch.object(debug_launcher, "_stop_resident_worker", return_value=True) as worker:
+        assert stop_debug_service(legacy_worker_pid=7777) == 0
+    worker.assert_called_once_with(timeout=35.0, legacy_worker_pid=7777)
 
 
 # --------------------------------------------------------------------------
@@ -795,7 +859,7 @@ def test_stop_process_tree_preserves_workers_on_windows():
          patch.object(process_supervision, "terminate_service_tree") as tree, \
          patch.object(debug_launcher, "stop_process_by_pid") as single:
         assert debug_launcher._stop_process_tree(7000, timeout=2.0) is True
-    tree.assert_called_once_with(7000, timeout=2.0)
+    tree.assert_called_once_with(7000, timeout=2.0, expected_created=None)
     single.assert_not_called()
 
 
@@ -849,3 +913,36 @@ def test_stop_arg_parsing_default_timeout():
 
     assert _parse_stop_args([]) == DEFAULT_STOP_TIMEOUT
     assert _parse_stop_args(["--timeout", "3.5"]) == 3.5
+
+
+@pytest.mark.parametrize("option", ["--timeout", "--worker-timeout"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_stop_rejects_invalid_timeout(option: str, value: str) -> None:
+    """Invalid budgets must fail before any process cleanup is attempted."""
+    with pytest.raises(SystemExit) as error:
+        debug_launcher._parse_stop_options([option, value])
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("options", "timeout", "worker_timeout", "legacy_pid"),
+    [
+        ([], None, None, None),
+        (["--timeout", "3.5"], 3.5, None, None),
+        (["--worker-timeout", "45", "--legacy-worker-pid", "7777"], None, 45.0, 7777),
+    ],
+)
+def test_stop_cli_forwards_phase_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    timeout: float | None,
+    worker_timeout: float | None,
+    legacy_pid: int | None,
+) -> None:
+    """The console entrypoint must preserve omitted versus explicit timeout values."""
+    monkeypatch.setattr(sys, "argv", ["jiuwenswarm-stop", *options])
+    with patch.object(debug_launcher, "stop_debug_service", return_value=0) as stop:
+        with pytest.raises(SystemExit) as error:
+            debug_launcher.main()
+    assert error.value.code == 0
+    stop.assert_called_once_with(timeout, worker_timeout=worker_timeout, legacy_worker_pid=legacy_pid)

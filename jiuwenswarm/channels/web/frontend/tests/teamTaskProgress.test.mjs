@@ -4,51 +4,215 @@ import { buildSync } from 'esbuild';
 
 const { outputFiles } = buildSync({
   entryPoints: ['src/components/teamArea/taskProgress.ts'],
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  write: false,
+  bundle: true, platform: 'node', format: 'esm', write: false,
 });
-const { getTaskProgressPercent } = await import(
+const {
+  getTaskProgressPercent, getExecutionProgress, getWorkflowAgentCounts, hasRunningTask,
+  getTaskEstimateLimit, loadTaskProgressEstimates, mergeTaskProgressEstimates, saveTaskProgressEstimates,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 );
 
-const tasks = (counts) => Object.entries(counts).flatMap(([status, count]) =>
-  Array.from({ length: count }, (_, index) => ({ task_id: `${status}-${index}`, status, timestamp: 0 })),
-);
-
-test('progress is completed / (total - cancelled)', () => {
-  // 截图场景：已完成 45、进行中 1、任务失败 2 → 45 / 46。
-  assert.equal(getTaskProgressPercent(tasks({ completed: 45, in_progress: 1, cancelled: 2 })), 98);
-  assert.equal(getTaskProgressPercent(tasks({ completed: 1, pending: 1, blocked: 1, planning: 1 })), 25);
-  assert.equal(getTaskProgressPercent(tasks({ completed: 3, cancelled: 1 })), 100);
-});
-
-test('running tasks contribute nothing until they complete', () => {
-  assert.equal(getTaskProgressPercent(tasks({ in_progress: 2, in_review: 1, planning: 1 })), 0);
-});
-
-test('empty or all-cancelled boards report 0', () => {
+test('task completion includes unsuccessful tasks in the denominator', () => {
+  assert.equal(getTaskProgressPercent([{ status: 'completed' }, { status: 'in_progress' }]), 50);
+  assert.equal(getTaskProgressPercent([{ status: 'completed' }, { status: 'cancelled' }]), 50);
+  assert.equal(getTaskProgressPercent([{ status: 'in_progress' }]), 0);
+  assert.equal(getTaskProgressPercent([...Array(999).fill({ status: 'completed' }), { status: 'pending' }]), 99);
   assert.equal(getTaskProgressPercent([]), 0);
-  assert.equal(getTaskProgressPercent(tasks({ cancelled: 2 })), 0);
 });
 
-test('progress does not depend on wall-clock time', () => {
-  const board = tasks({ completed: 1, in_progress: 1 });
-  const before = getTaskProgressPercent(board);
-  const realNow = Date.now;
-  try {
-    Date.now = () => realNow() + 60 * 60 * 1000;
-    assert.equal(getTaskProgressPercent(board), before);
-  } finally {
-    Date.now = realNow;
+test('execution progress uses workflow counters without counting mirrored phases twice', () => {
+  const phase = { task_id: 'run:phase', workflow_run_id: 'run', status: 'in_progress' };
+  const run = { id: 'run', status: 'running', agent_count: 17, completed_agent_count: 16 };
+  const progress = getExecutionProgress([phase], [run]);
+  assert.ok(Math.abs(progress.percent - 1600 / 17) < 0.001);
+  assert.equal(progress.estimated, false);
+  assert.equal(getExecutionProgress([phase, { ...phase, task_id: 'run:child' }], [run]).percent, progress.percent);
+  const mixed = getExecutionProgress([
+    phase, { task_id: 'ordinary', status: 'completed' },
+  ], [run]);
+  assert.ok(Math.abs(mixed.percent - (1 + 16 / 17) * 50) < 0.001);
+  assert.equal(getExecutionProgress([], [{ ...run, completed_agent_count: 17 }]).percent, 99);
+  assert.equal(getExecutionProgress([], [{ ...run, status: 'failed', completed_agent_count: 17 }]).percent, 99);
+  assert.equal(getExecutionProgress([], [{ ...run, status: 'completed' }]).percent, 100);
+});
+
+test('ordinary estimates are capped, ignore terminal tasks and never change completion counts', () => {
+  const running = { task_id: 'ordinary', status: 'in_progress' };
+  assert.deepEqual(getExecutionProgress([running], [], { ordinary: 5 }), { percent: 90, estimated: true });
+  assert.equal(getTaskProgressPercent([running]), 0);
+  assert.deepEqual(getExecutionProgress([{ ...running, status: 'pending' }], [], { ordinary: 0.8 }), {
+    percent: 10, estimated: true,
+  });
+  for (const status of ['cancelled']) {
+    assert.deepEqual(getExecutionProgress([{ ...running, status }], [], { ordinary: 0.8 }), { percent: 0, estimated: false });
   }
-  assert.equal(before, 50);
+  assert.deepEqual(getExecutionProgress([{ ...running, status: 'completed' }], [], { ordinary: 0.8 }), {
+    percent: 100, estimated: false,
+  });
 });
 
-test('creating a new task keeps earlier completed tasks in the count', () => {
-  const board = tasks({ completed: 45, cancelled: 2 });
-  assert.equal(getTaskProgressPercent(board), 100);
-  board.push({ task_id: 'new-task', status: 'pending', timestamp: 0 });
-  assert.equal(getTaskProgressPercent(board), 98);
+test('only running workflow phases animate; ordinary running tasks remain active', () => {
+  const task = { task_id: 'run:phase', workflow_run_id: 'run', status: 'in_progress' };
+  const run = { id: 'run', status: 'running', phases: [{ id: 'phase', status: 'running' }] };
+  assert.equal(hasRunningTask([task], [run], false), true);
+  assert.equal(hasRunningTask([task], [{ ...run, status: 'paused' }], true), false);
+  assert.equal(hasRunningTask([task], [{ ...run, phases: [{ id: 'phase', status: 'paused' }] }], true), false);
+  assert.equal(hasRunningTask([task], [], true), false);
+  const ordinary = { task_id: 'ordinary', status: 'in_progress' };
+  assert.equal(hasRunningTask([ordinary], [], true), true);
+  assert.equal(hasRunningTask([ordinary], [], false), false);
+  for (const status of ['planning', 'in_review']) {
+    const gated = { ...ordinary, status };
+    assert.equal(hasRunningTask([gated], [], true), true);
+    assert.equal(hasRunningTask([gated], [], false), false);
+    assert.deepEqual(getExecutionProgress([gated], [], { ordinary: 0.3 }), { percent: 30, estimated: true });
+  }
+  assert.equal(hasRunningTask([{ task_id: 'application:plugin:1', status: 'in_progress' }], [], false), true);
+});
+
+test('agent counts use run aggregates without counting nested phases twice', () => {
+  assert.deepEqual(getWorkflowAgentCounts([
+    { agent_count: 1, completed_agent_count: 1, phases: [{ agent_count: 1, completed_agent_count: 1 }] },
+    { agent_count: 10, completed_agent_count: 0 },
+  ]), { ended: 1, total: 11 });
+  assert.equal(getWorkflowAgentCounts([{ agent_count: 10 }]), null);
+  assert.equal(getWorkflowAgentCounts([{ agent_count: 1, completed_agent_count: 2 }]), null);
+  assert.equal(getWorkflowAgentCounts([]), null);
+});
+
+test('missing or invalid run counts never produce a partial aggregate', () => {
+  const valid = { agent_count: 2, completed_agent_count: 1 };
+  for (const invalid of [
+    {},
+    { agent_count: 2 },
+    { agent_count: null, completed_agent_count: 0 },
+    { agent_count: -1, completed_agent_count: 0 },
+    { agent_count: 2, completed_agent_count: -1 },
+    { agent_count: 1.5, completed_agent_count: 1 },
+    { agent_count: 2, completed_agent_count: NaN },
+    { agent_count: Infinity, completed_agent_count: 0 },
+    { agent_count: 2, completed_agent_count: 3 },
+  ]) {
+    assert.equal(getWorkflowAgentCounts([valid, invalid]), null);
+  }
+  assert.deepEqual(getWorkflowAgentCounts([{ agent_count: 0, completed_agent_count: 0 }]), { ended: 0, total: 0 });
+});
+
+const STORAGE_KEY = (conversationId) => `jiuwenclaw_team_progress_estimates:${conversationId}`;
+
+function withSessionStorage(initial, run) {
+  const data = new Map(Object.entries(initial ?? {}));
+  globalThis.sessionStorage = {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: (key) => data.delete(key),
+  };
+  try {
+    return run(data);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+}
+
+test('estimates survive a refresh and are clamped to live tasks', () => {
+  withSessionStorage({}, (data) => {
+    saveTaskProgressEstimates('conversation', { running: 0.3, pending: 0.05 });
+    assert.deepEqual(
+      loadTaskProgressEstimates('conversation', { running: 0.9, pending: 0.1 }),
+      { running: 0.3, pending: 0.05 },
+    );
+    // Out-of-range values are clamped; entries without a limit stay until the board lists their task.
+    data.set(STORAGE_KEY('conversation'), JSON.stringify({ running: 5, pending: -1, unrestored: 0.9 }));
+    assert.deepEqual(
+      loadTaskProgressEstimates('conversation', { running: 0.9, pending: 0.1 }),
+      { running: 0.9, pending: 0, unrestored: 0.9 },
+    );
+  });
+});
+
+test('estimates wait for unrestored tasks instead of being dropped', () => {
+  withSessionStorage({}, (data) => {
+    saveTaskProgressEstimates('conversation', { running: 0.3, later: 0.2 });
+    // An empty limit map means "nothing restored yet": the stored map must survive untouched.
+    assert.deepEqual(loadTaskProgressEstimates('conversation', {}), { running: 0.3, later: 0.2 });
+    assert.equal(data.has(STORAGE_KEY('conversation')), true);
+  });
+});
+
+test('merging keeps unrestored estimates and drops tasks that left the board', () => {
+  const limits = { running: 0.9, pending: 0.1 };
+  const saved = { running: 0.5, finished: 0.7 };
+  const persisted = { running: 0.3, pending: 0.05, unrestored: 0.2, finished: 0.7 };
+  assert.deepEqual(
+    mergeTaskProgressEstimates(['running', 'pending', 'finished'], limits, saved, persisted),
+    { unrestored: 0.2, running: 0.5, pending: 0.05 },
+  );
+  // Cached or stored candidates are clamped to the current limit; unrestored entries stay as-is.
+  assert.deepEqual(
+    mergeTaskProgressEstimates(['running'], { running: 0.2 }, {}, { running: 0.6, later: 0.1 }),
+    { later: 0.1, running: 0.2 },
+  );
+});
+
+test('a refresh restores the same execution progress', () => {
+  withSessionStorage({}, () => {
+    const tasks = [
+      { task_id: 'running', status: 'in_progress' },
+      { task_id: 'pending', status: 'pending' },
+      { task_id: 'done', status: 'completed' },
+    ];
+    const estimates = { running: 0.4, pending: 0.02 };
+    const before = getExecutionProgress(tasks, [], estimates);
+    saveTaskProgressEstimates('conversation', estimates);
+    const limits = Object.fromEntries(tasks.map((task) => [task.task_id, getTaskEstimateLimit(task)]));
+    const restored = loadTaskProgressEstimates('conversation', limits);
+    assert.deepEqual(getExecutionProgress(tasks, [], restored), before);
+  });
+});
+
+test('invalid or unavailable storage falls back to zero', () => {
+  withSessionStorage({ [STORAGE_KEY('broken')]: '{', [STORAGE_KEY('list')]: '[1,2]' }, () => {
+    assert.deepEqual(loadTaskProgressEstimates('broken', { task: 0.9 }), {});
+    assert.deepEqual(loadTaskProgressEstimates('list', { task: 0.9 }), {});
+    assert.deepEqual(loadTaskProgressEstimates('missing', { task: 0.9 }), {});
+  });
+  assert.deepEqual(loadTaskProgressEstimates('no-storage', { task: 0.9 }), {});
+});
+
+test('empty estimates clear the stored entry', () => {
+  withSessionStorage({}, (data) => {
+    saveTaskProgressEstimates('conversation', { task: 0.2 });
+    assert.equal(data.has(STORAGE_KEY('conversation')), true);
+    saveTaskProgressEstimates('conversation', {});
+    assert.equal(data.has(STORAGE_KEY('conversation')), false);
+  });
+});
+
+test('storage errors never break the board', () => {
+  globalThis.sessionStorage = {
+    getItem: () => { throw new Error('denied'); },
+    setItem: () => { throw new Error('quota'); },
+    removeItem: () => { throw new Error('denied'); },
+  };
+  try {
+    assert.deepEqual(loadTaskProgressEstimates('conversation', { task: 0.9 }), {});
+    assert.doesNotThrow(() => saveTaskProgressEstimates('conversation', { task: 0.2 }));
+    assert.doesNotThrow(() => saveTaskProgressEstimates('conversation', {}));
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test('a blocked storage property never breaks the board', () => {
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    get() { throw new Error('Access is denied'); },
+  });
+  try {
+    assert.deepEqual(loadTaskProgressEstimates('conversation', { task: 0.9 }), {});
+    assert.doesNotThrow(() => saveTaskProgressEstimates('conversation', { task: 0.2 }));
+  } finally {
+    delete globalThis.sessionStorage;
+  }
 });

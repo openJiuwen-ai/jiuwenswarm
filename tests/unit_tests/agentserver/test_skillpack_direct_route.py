@@ -30,7 +30,7 @@ from jiuwenswarm.agents.harness.common.rails.symphony import SymphonyOrchestrati
 from jiuwenswarm.agents.harness.common.rails.symphony.skillpack_route import (
     COMPOSE_CHOICE, PackRoute, ROUTING_SECTIONS, SkillPackRouter, direct_route_mode,
 )
-from tests.unit_tests.agentserver.test_symphony_orchestration_needs_input import (
+from tests.unit_tests.agentserver.test_symphony_orchestration_interactions import (
     _call, _inputs, _outer_ctx, _RuntimeModel, _ScriptedClient, _tool,
 )
 
@@ -38,6 +38,7 @@ from tests.unit_tests.agentserver.test_symphony_orchestration_needs_input import
 def _pack(name: str = "weekly-release-pack") -> dict[str, Any]:
     return {
         "id": name, "skill_type": "skillpack", "enabled": True,
+        "validation_revision": f"{name}-revision-1",
         "members": ["release-note", "risk-check"], "blocked_members": [],
         "routing": {key: f"{key}: release note and risk report" for key in ROUTING_SECTIONS},
     }
@@ -77,7 +78,7 @@ def _router(*packs: dict[str, Any], skill_root: Path | None = None) -> tuple[Ski
 
 
 def _config(enabled: bool = True):
-    return {"symphony": {"evolution": {"flow": {"enabled": enabled}}}}
+    return {"symphony": {"orchestration": {"experience": {"enabled": enabled}}}}
 
 
 async def _active(
@@ -101,11 +102,10 @@ async def _active(
 
 
 def _model_ctx(outer):
+    tool_names = ("symphony_compose_graph", "symphony_refresh_graph", "skill_tool", "ask_user", "write_file")
     return AgentCallbackContext(
         agent=outer.agent, session=outer.session, extra={"run_context": outer.inputs.run_context},
-        inputs=ModelCallInputs(tools=[{"name": name} for name in [
-            "symphony_compose_graph", "symphony_refresh_graph", "skill_tool", "ask_user", "write_file",
-        ]]),
+        inputs=ModelCallInputs(tools=[{"name": name} for name in tool_names]),
     )
 
 
@@ -155,7 +155,7 @@ async def test_discovery_disabled_during_match_does_not_offer_confirmation():
     config = _config()
 
     async def judge(query, candidates, **kwargs):
-        config["symphony"]["evolution"]["flow"]["enabled"] = False
+        config["symphony"]["orchestration"]["experience"]["enabled"] = False
         return candidates
 
     router.judge = judge
@@ -551,7 +551,10 @@ async def test_real_skillfs_recall_joins_fresh_manager_snapshot(tmp_path, monkey
     _write_skill(root / "second-skill", "second-skill")
     _write_pack(root / "demo-pack")
     manager = SkillManager(workspace_dir=str(workspace))
-    toolkit = SkillRetrievalToolkit(skill_directories=[str(root)], artifact_root=tmp_path / "index")
+    toolkit = SkillRetrievalToolkit(skill_directories=[str(root)], config_base={"symphony": {
+        "capability": {"sources": [{"type": "skill", "root": str(root)}]}, "retrieval": {"enabled": True},
+        "storage": {"artifact_root": str(tmp_path / "index")},
+    }})
     router = SkillPackRouter(manager=lambda: manager, toolkit=lambda: toolkit, model=lambda: None)
     router.judge = AsyncMock(side_effect=lambda query, candidates, **kwargs: candidates)
     route = await router.choose("complete demo workflow", [], mode="confirm")
@@ -678,6 +681,7 @@ async def test_direct_state_survives_permission_pause_without_reauthorizing_acti
     await rail.before_invoke(resumed)
     assert rail._outer_states[id(resumed)] is state
     snapshot["inventory_revision"] = "new"
+    snapshot["skills"][0]["validation_revision"] = "changed-pack"
     call = _tool_ctx(resumed, "skill_tool", {"skill_name": "weekly-release-pack"})
     await rail.before_tool_call(call)
     assert call.inputs.tool_result["reason"] == "skillpack_state_changed"
@@ -774,7 +778,13 @@ async def test_real_session_guard_clear_preserves_another_owner():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer_text", [
-    COMPOSE_CHOICE, "用户已跳过此题，未选择任何选项。", "用户已取消本次问答，未作答。",
+    COMPOSE_CHOICE,
+    "[ASK_USER_SKIPPED]",
+    "[ASK_USER_CANCELLED]",
+    "用户已跳过此题，未选择任何选项。",
+    "用户已取消本次问答，未作答。",
+    "Skipped. No option selected.",
+    "Cancelled. No answer provided.",
 ])
 async def test_declining_pack_exits_only_this_offer_and_limits_guidance(answer_text):
     session = Session(session_id="s-1")
@@ -883,7 +893,10 @@ async def test_parallel_guard_does_not_resume_after_another_call_blocks(first_fa
             await first_release.wait()
             if first_failure == "snapshot_error":
                 raise TimeoutError("inventory unavailable")
-            return {**snapshot, "inventory_revision": "changed"}
+            changed = copy.deepcopy(snapshot)
+            changed["inventory_revision"] = "changed"
+            changed["skills"][0]["validation_revision"] = "changed-pack"
+            return changed
         return copy.deepcopy(snapshot)
 
     router.snapshot = controlled_snapshot
@@ -1108,6 +1121,7 @@ async def test_real_agent_inventory_failure_finishes_without_another_model_call(
     async def skill(**kwargs):
         executed.append(kwargs["skill_name"])
         snapshot["inventory_revision"] = "changed-after-root"
+        snapshot["skills"][0]["validation_revision"] = "changed-pack-after-root"
         return {"success": True, "content": "root instructions"}
 
     client = _ScriptedClient([
@@ -1143,7 +1157,9 @@ async def test_no_route_does_not_allow_model_to_repeat_standard_pack_question(qu
     }]})
     await rail.before_tool_call(call)
     assert call.inputs.tool_result["reason"] == "skillpack_no_pending_choice"
-    assert not rail._outer_states[id(outer)].awaiting_input
+    outer.inputs.result = {"result_type": "answer"}
+    await rail.after_invoke(outer)
+    assert not rail._paused_states
 
 
 @pytest.mark.asyncio
@@ -1259,9 +1275,9 @@ async def test_real_session_history_does_not_reopen_completed_pack_selection(reb
         assert "A local SkillPack selection is pending" not in system
         assert "This request is direct_skillpack" not in system
     rejected = [
-        message for message in recorded_messages[-1]
-        if getattr(message, "role", "") == "tool"
-        and getattr(message, "tool_call_id", "") == "stale-pack-question"
+        message
+        for message in recorded_messages[-1]
+        if getattr(message, "role", "") == "tool" and getattr(message, "tool_call_id", "") == "stale-pack-question"
     ]
     assert len(rejected) == 1
     assert "skillpack_no_pending_choice" in str(rejected[0].content)

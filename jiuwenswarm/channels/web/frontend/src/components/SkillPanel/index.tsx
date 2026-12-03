@@ -1,4 +1,10 @@
+import { gatewayFetch } from '../../services/gatewayFetch';
 import { matchesAssetName } from '../../features/assetNameSearch';
+import {
+  AssetTransferError,
+  assetIssueKey,
+  exportAssetToLocalFile,
+} from '../../features/assetTransfer';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
 /**
  * SkillPanel 组件
@@ -9,8 +15,9 @@ import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
  *   useEvolution / useSkillToasts；发布与登录由公共 AssetPublishHost 承载
  * - 视图：SkillGraphTab / MarketplaceView / SkillDetailView；弹窗：UploadSkillModal / DocToSkillModal /
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Upload } from 'lucide-react';
 import MoreIcon from '../../assets/work-mode/more-rimless.svg?react';
 import NewConversationIcon from '../../assets/new_conversation.svg?react';
 import SourceManagerIcon from '../../assets/skill-panel/source-manager.svg?react';
@@ -29,6 +36,7 @@ import {
   MARKETPLACE_CATEGORIES,
   SKILLS_FETCH_TIMEOUT_REFRESH_MS,
   SKILLS_FETCH_TIMEOUT_NORMAL_MS,
+  canUploadLocalSkill,
   coerceStringList,
   getSourceLabel,
   isAdminManagedSkill,
@@ -45,10 +53,13 @@ import { SkillGraphTab } from './SkillGraphTab';
 import { MarketplaceView } from './MarketplaceView';
 import { SkillDetailView } from './SkillDetailView';
 import { UploadSkillModal } from './UploadSkillModal';
+import { SkillOverwriteConfirmModal } from './SkillOverwriteConfirmModal';
 import { DocToSkillModal } from './DocToSkillModal';
 import { useSkillToasts } from './useSkillToasts';
 import { useHubMarketplace, type MarketplaceSubView } from './useHubMarketplace';
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
+import { stageSkillZip } from '../../services/enterpriseSkillUpload';
 import {
   EnterpriseSkillSourcePanel,
   fetchEnterpriseSkillSources,
@@ -58,6 +69,7 @@ import { useSymphonyGraph } from './useSymphonyGraph';
 import { useRetrievalIndexBuild } from './useRetrievalIndexBuild';
 import { useEvolution } from './useEvolution';
 import { useSkillFilesTab } from './useSkillFilesTab';
+import { errorToMessage, resolveUploadErrorMessage } from './skillUploadErrors';
 import type {
   InstalledPluginItem,
   LoadState,
@@ -69,9 +81,31 @@ import type {
   SkillVersionsListResponse,
   SkillRebuildResponse,
 } from './types';
+import { SequenceGuard, applyToggleToSelection } from './skillPanelGuards';
+import { waitForSkillRebuild } from './skillRebuildWait';
 
-function errorToMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+const REBUILD_POLL_MS = 3000;
+const REBUILD_WAIT_MS = 30 * 60 * 1000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function requestRebuildStatus(
+  name: string,
+  rebuildId: string,
+  withSession: (params: { name: string; rebuild_id: string }) => Record<string, unknown>,
+): Promise<SkillRebuildResponse> {
+  const params = withSession({ name, rebuild_id: rebuildId });
+  try {
+    return await webRequest<SkillRebuildResponse>('skills.rebuild_status', params, { timeoutMs: 30_000 });
+  } catch {
+    // 当前 Gateway 转发名单可能还没有 skills.rebuild_status。
+    // skills.rebuild 带上 rebuild_id 时只查状态，不会再开一次重建。
+    return await webRequest<SkillRebuildResponse>('skills.rebuild', params, { timeoutMs: 30_000 });
+  }
 }
 
 type MySkillsSubTab = 'all' | 'enabled' | 'disabled' | 'builtin' | 'prebuilt' | 'user' | 'local';
@@ -193,6 +227,11 @@ export function SkillPanel({
   const { t } = useTranslation();
   // 导航与页签
   const enterpriseEdition = isEnterprise();
+  const enterpriseContext = useEnterpriseContext();
+  const canUploadSkill = canUploadLocalSkill(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_local_skill_upload,
+  );
   const [activeTab, setActiveTab] = useState<'my' | 'marketplace' | 'graph'>('marketplace');
   const [marketplaceSubView, setMarketplaceSubView] = useState<MarketplaceSubView>('list');
   const [mySkillsSubTab, setMySkillsSubTab] = useState<MySkillsSubTab>('all');
@@ -229,15 +268,53 @@ export function SkillPanel({
   const [clawHubModalOpen, setClawHubModalOpen] = useState(false);
   const [teamSkillsHubModalOpen, setTeamSkillsHubModalOpen] = useState(false);
   const [uploadSkillModalOpen, setUploadSkillModalOpen] = useState(false);
+  const [overwritePrompt, setOverwritePrompt] = useState<string | null>(null);
+  const overwriteResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
   const [docToSkillModalOpen, setDocToSkillModalOpen] = useState(false);
   const [enableFilterOpen, setEnableFilterOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
+  const [exportingSkill, setExportingSkill] = useState(false);
   const [synthesizeTooltip, setSynthesizeTooltip] = useState<{ left: number; top: number } | null>(null);
+
+  // 企业版：模板未开启「上传本地Skill」时关闭已打开的上传弹窗。
+  useEffect(() => {
+    if (enterpriseEdition && !canUploadSkill) {
+      setUploadSkillModalOpen(false);
+    }
+  }, [canUploadSkill, enterpriseEdition]);
+
+  // 卸载时结算未决的覆盖确认，避免上传流程在 await 处挂起、finally 清理不执行。
+  useEffect(
+    () => () => {
+      const resolve = overwriteResolverRef.current;
+      overwriteResolverRef.current = null;
+      resolve?.(false);
+    },
+    [],
+  );
 
   // 挂载/激活时序标记
   const prevIsActiveRef = useRef(isActive);
   const mountedRef = useRef(false);
+
+  // 详情请求序号守卫：晚到的 skills.get 响应不再回写状态（先开 A 再开 B，
+  // A 的慢响应到达时已被 B 的请求作废）
+  const detailGuardRef = useRef(new SequenceGuard());
+  // 当前选中技能的镜像：await 之后用“此刻的选中”而非点击时闭包做判断
+  const selectedSkillRef = useRef<SkillDetail | null>(null);
+  useLayoutEffect(() => {
+    selectedSkillRef.current = selectedSkill;
+  }, [selectedSkill]);
+  // 卸载标记 + 重建代次：等待重建的轮询循环据此退出，不再做无主的后台 RPC
+  const aliveRef = useRef(true);
+  const rebuildSeqRef = useRef(0);
+  useEffect(
+    () => () => {
+      aliveRef.current = false;
+    },
+    [],
+  );
 
   const { message, messageType, setMessage, setMessageType, showMessage, cleanMessage } = useSkillToasts();
   const searchKeyword = search.trim();
@@ -251,7 +328,7 @@ export function SkillPanel({
 
   const showErrorToast = useCallback(
     (error: unknown, fallbackKey: string) => {
-      showMessage('error', errorToMessage(error) || t(fallbackKey));
+      showMessage('error', errorToMessage(error, t) || t(fallbackKey));
     },
     [showMessage, t],
   );
@@ -303,6 +380,7 @@ export function SkillPanel({
     setHubDetail,
     setHubDetailState,
     fetchHubSkillDetail,
+    invalidateHubDetail,
     openHubMore,
     invalidateHubFetch,
     pauseHubFetching,
@@ -382,7 +460,7 @@ export function SkillPanel({
       // 两步（第二步挪到了下面 visibleSkills 里），computeMySkills 已经把两步合并，语义不变
       // （排除条件不依赖搜索关键字，跟下面的关键字过滤谁先谁后结果一样）。
       return computeMySkills(result, installedSkillNames).filter(skill =>
-        matchesAssetName(searchKeyword, [skill.display_name || skill.name]),
+        matchesAssetName(searchKeyword, [skill.display_name || skill.name, skill.name]),
       );
     }
     const keyword = searchKeyword.toLowerCase();
@@ -414,12 +492,15 @@ export function SkillPanel({
 
   const fetchSkillDetail = useCallback(
     async (skillName: string, version?: string) => {
+      const seq = detailGuardRef.current.begin();
       setDetailState('loading');
       try {
         const data = await webRequest<SkillDetail>(
           'skills.get',
           withSession({ name: skillName, ...(version ? { version } : {}) }),
         );
+        // 序号已过期：期间用户切换了别的技能或关闭了详情，晚到的响应不再回写
+        if (!detailGuardRef.current.isCurrent(seq)) return;
         const detail = normalizeSkillItem(data);
         // skills.get 若未带回 source_type，用列表缓存补齐（编辑/卸载/启停展示依赖来源类型）
         const listed = skills.find((s) => s.name === skillName);
@@ -434,6 +515,7 @@ export function SkillPanel({
         setDetailState('success');
         resetFilesTab();
       } catch (error) {
+        if (!detailGuardRef.current.isCurrent(seq)) return;
         console.error(error);
         setDetailState('error');
       }
@@ -450,7 +532,7 @@ export function SkillPanel({
           success: boolean;
           cancelled?: boolean;
           pending?: boolean;
-          skill?: { name: string };
+          skill?: { name: string; display_name?: string };
           detail?: string;
           detail_key?: string;
           message?: string;
@@ -503,7 +585,12 @@ export function SkillPanel({
         if (data.pending) {
           throw new Error(t('skills.errors.installFailedHint'));
         }
-        showMessage('success', t('skills.messages.installed', { name: data.skill?.name || skill.name }));
+        showMessage(
+          'success',
+          t('skills.messages.installed', {
+            name: skill.display_name || data.skill?.display_name || data.skill?.name || skill.name,
+          }),
+        );
         await fetchSkills();
       } catch (error) {
         console.error(error);
@@ -555,26 +642,54 @@ export function SkillPanel({
 
   const handleRebuild = useCallback(
     async (skillName: string, version: string | null) => {
+      // 代次 + 卸载标记构成取消谓词：新一轮重建开始或组件卸载时，
+      // 旧的等待循环退出且不再回写任何状态
+      const generation = ++rebuildSeqRef.current;
+      const isCancelled = () => generation !== rebuildSeqRef.current || !aliveRef.current;
       setRebuildLoading(true);
       showMessage('loading', t('skills.messages.rebuilding'));
       try {
         const data = await webRequest<SkillRebuildResponse>(
           'skills.rebuild',
           withSession({ name: skillName, version }),
-          // 重建会同步跑静默 Agent，给足前端等待窗口（与 Gateway unary 默认 600s / 知识转技能同量级）。
-          { timeoutMs: 600_000 },
+          // 这次只做校验和准备。静默改写在后台跑，不再占用 600 秒的非流式等待。
+          { timeoutMs: 120_000 },
         );
-        if (data.success) {
-          showMessage('success', t('skills.messages.rebuildCompleted'));
+        if (isCancelled()) return;
+        if (data.pending && data.rebuild_id) {
+          const outcome = await waitForSkillRebuild(skillName, data.rebuild_id, {
+            pollMs: REBUILD_POLL_MS,
+            waitMs: REBUILD_WAIT_MS,
+            sleep,
+            requestStatus: (name, rebuildId) => requestRebuildStatus(name, rebuildId, withSession),
+            isCancelled,
+          });
+          if (outcome === 'cancelled') return;
+          if (outcome === 'timeout') {
+            showMessage('loading', t('skills.messages.rebuildStillRunning'));
+            return;
+          }
+        } else if (!data.success) {
+          throw new Error(data.detail || t('skills.messages.rebuildFailed', { detail: '' }));
+        }
+        if (isCancelled()) return;
+        showMessage('success', t('skills.messages.rebuildCompleted'));
+        // 重建的技能仍是当前选中时才刷新详情与版本；用户已切走时不回写，
+        // 避免把正在看的其他技能详情覆盖回旧技能
+        if (selectedSkillRef.current?.name === skillName) {
           fetchSkillDetail(skillName);
           fetchSkillVersions(skillName);
         }
       } catch (error) {
         console.error(error);
+        if (isCancelled()) return;
         const detail = error instanceof Error ? error.message : String(error);
         showMessage('error', t('skills.messages.rebuildFailed', { detail }));
       } finally {
-        setRebuildLoading(false);
+        // 只有最新一轮重建负责解锁 loading，避免被取消的旧轮次提前复位
+        if (generation === rebuildSeqRef.current) {
+          setRebuildLoading(false);
+        }
       }
     },
     [withSession, fetchSkillDetail, fetchSkillVersions, showMessage, t],
@@ -629,6 +744,7 @@ export function SkillPanel({
       return;
     }
     setSelectedSkill(null);
+    detailGuardRef.current.invalidate();
     setDetailState('idle');
   }, [detailNavStack, fetchSkillDetail]);
 
@@ -636,17 +752,19 @@ export function SkillPanel({
   const handleBackToList = useCallback(() => {
     setDetailNavStack([]);
     setSelectedSkill(null);
+    detailGuardRef.current.invalidate();
     setDetailState('idle');
   }, []);
 
   // 新建会话并将技能选中到输入框：只有集群技能进集群模式，其余（普通技能、技能包等）固定单 agent
-  const handleGoToChat = useCallback((skillName: string, skillType?: string) => {
+  const handleGoToChat = useCallback((skillName: string, skillType?: string, resetAttachmentDrafts = false) => {
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
           skillName,
           mode: skillType === 'swarm_skill' ? ('team' as const) : ('agent' as const),
           preserveDraft: true,
+          resetAttachmentDrafts,
         },
       }),
     );
@@ -685,7 +803,7 @@ export function SkillPanel({
       window.dispatchEvent(
         new CustomEvent('jiuwen:new-conversation', {
           detail: {
-            skillName: 'skill-creator',
+            skillName: 'workswarm-builtin',
             suffixText: t('skills.chatPrompts.editSkill'),
             secondSkillName: skillName,
             ...(skillType === 'swarm_skill' ? { mode: 'team' as const } : {}),
@@ -707,7 +825,7 @@ export function SkillPanel({
     window.dispatchEvent(
       new CustomEvent('jiuwen:new-conversation', {
         detail: {
-          skillName: 'skill-creator',
+          skillName: 'workswarm-builtin',
           suffixText: t('skills.chatPrompts.createSkill'),
           mode: 'agent' as const,
           metadata: { scene: 'create_skill' },
@@ -717,17 +835,19 @@ export function SkillPanel({
   }, [t]);
 
   const createUploadError = useCallback(
-    (code: string | undefined, status: number) => {
-      let message = t('skills.errors.uploadFailed');
-      // 服务端写入失败也使用 SKILL_INVALID_PACKAGE，须先区分 HTTP 状态。
-      if (status === 400) {
-        if (code === 'SKILL_UNSAFE_PATH') {
-          message = t('skills.errors.uploadUnsafePath');
-        } else if (code === 'SKILL_INVALID_PACKAGE') {
-          message = t('skills.errors.uploadInvalidRequest');
-        }
-      }
-      return Object.assign(new Error(message), { code, status });
+    (
+      code: string | undefined,
+      status: number,
+      detailKey?: string,
+      detailParams?: Record<string, unknown>,
+    ) => {
+      const message = resolveUploadErrorMessage(code, status, detailKey, detailParams, t);
+      return Object.assign(new Error(message), {
+        code,
+        status,
+        detailKey: detailKey?.trim() || undefined,
+        detailParams,
+      });
     },
     [t],
   );
@@ -736,27 +856,70 @@ export function SkillPanel({
     async (file: File): Promise<string> => {
       const form = new FormData();
       form.append('file', file);
-      const uploadResp = await fetch('/file-api/skills/upload-temp', { method: 'POST', body: form });
+      const uploadResp = await gatewayFetch('/file-api/skills/upload-temp', { method: 'POST', body: form });
       const uploadData = await uploadResp.json();
       if (!uploadResp.ok || !uploadData.path) {
-        throw createUploadError(uploadData.code, uploadResp.status);
+        throw createUploadError(
+          uploadData.code,
+          uploadResp.status,
+          uploadData.detail_key,
+          uploadData.detail_params,
+        );
       }
       return uploadData.path as string;
     },
     [createUploadError],
   );
 
-  /** 上传技能 .zip 包：先上传到临时目录，再通过 WebSocket 调用 skills.import_upload */
-  const handleSkillUpload = useCallback(
-    async (file: File) => {
+  /** 释放两阶段上传的临时文件；失败由服务端 TTL 兜底，不打断用户流程 */
+  const discardTempFile = useCallback(async (path: string) => {
+    try {
+      const response = await gatewayFetch('/file-api/skills/upload-discard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      if (!response.ok) {
+        console.warn(`discard skill upload failed: HTTP ${response.status}`);
+      }
+    } catch (error) {
+      console.warn('discard skill upload failed', error);
+    }
+  }, []);
+
+  const confirmEnterpriseOverwrite = useCallback(
+    (message: string) =>
+      new Promise<boolean>((resolve) => {
+        overwriteResolverRef.current = resolve;
+        setOverwritePrompt(message);
+      }),
+    [],
+  );
+
+  const resolveOverwritePrompt = useCallback((confirmed: boolean) => {
+    const resolve = overwriteResolverRef.current;
+    overwriteResolverRef.current = null;
+    setOverwritePrompt(null);
+    resolve?.(confirmed);
+  }, []);
+
+  /** 把已落到 Pod 的 ZIP 安装到 workspace；prepare 负责把文件送到 Pod。 */
+  const importSkillPackage = useCallback(
+    async (
+      file: File,
+      prepare: (file: File) => Promise<{ path: string; cleanup?: () => Promise<void> }>,
+      confirmOverwrite?: (message: string) => boolean | Promise<boolean>,
+    ) => {
       setActionTarget('import_local');
       setMessage(null);
       setMessageType(null);
+      let cleanup: (() => Promise<void>) | undefined;
       try {
-        // Step 1: 上传文件到服务端临时目录
-        const tempPath = await uploadTempFile(file);
+        const prepared = await prepare(file);
+        cleanup = prepared.cleanup;
+        const path = prepared.path;
 
-        // Step 2: 通过 WebSocket 调用 skills.import_upload
+        // Step 2: 通过 WebSocket / HTTP 调用 skills.import_upload
         const doImport = async (overwrite: boolean) => {
           const data = await webRequest<{
             success: boolean;
@@ -764,18 +927,24 @@ export function SkillPanel({
             message?: string;
             skill?: { name?: string };
             code?: string;
+            detail_key?: string;
+            detail_params?: Record<string, unknown>;
           }>(
             'skills.import_upload',
             withSession({
-              path: tempPath,
+              path,
               overwrite,
             }),
           );
           if (!data.success) {
             const err = new Error(data.detail || data.message || t('skills.errors.importFailed')) as Error & {
               code?: string;
+              detailKey?: string;
+              detailParams?: Record<string, unknown>;
             };
             err.code = data.code;
+            err.detailKey = data.detail_key;
+            err.detailParams = data.detail_params;
             throw err;
           }
           return data;
@@ -788,7 +957,13 @@ export function SkillPanel({
           const code = (error as Error & { code?: string }).code;
           if (code === 'SKILL_ALREADY_EXISTS' || code === 'SKILL_IMPORT_OVERWRITE_REQUIRED') {
             const msg = error instanceof Error ? error.message : String(error);
-            const overwrite = window.confirm(`${msg}\n${t('skills.overwriteConfirm')}`);
+            const localized = errorToMessage(error, t) || msg;
+            const confirmMessage = confirmOverwrite
+              ? localized
+              : `${localized}\n${t('skills.overwriteConfirm')}`;
+            const overwrite = confirmOverwrite
+              ? await confirmOverwrite(confirmMessage)
+              : window.confirm(confirmMessage);
             if (!overwrite) return;
             data = await doImport(true);
           } else {
@@ -802,13 +977,55 @@ export function SkillPanel({
           await fetchSkillDetail(data.skill.name);
         }
       } catch (error) {
-        console.error(error);
-        showErrorToast(error, 'skills.errors.importFailedHint');
+        const code = (error as Error & { code?: string }).code;
+        if (code === 'SKILL_UPLOAD_LOCAL_SKILL_DISABLED') {
+          showMessage('error', t('skills.errors.localSkillUploadDisabled'));
+        } else if (code === 'SKILL_UPLOAD_POLICY_UNAVAILABLE') {
+          showMessage('error', t('skills.errors.localSkillUploadUnavailable'));
+        } else {
+          console.error(error);
+          showErrorToast(error, 'skills.errors.importFailedHint');
+        }
       } finally {
+        if (cleanup) {
+          try {
+            await cleanup();
+          } catch (error) {
+            console.error('[skill-upload] cleanup failed', error);
+          }
+        }
         setActionTarget(null);
       }
     },
-    [uploadTempFile, fetchSkills, fetchSkillDetail, t, withSession, showMessage, setMessage, setMessageType],
+    [fetchSkills, fetchSkillDetail, t, withSession, showMessage, setMessage, setMessageType],
+  );
+
+  /** 上传技能 .zip 包：先上传到临时目录，再通过 WebSocket 调用 skills.import_upload */
+  const handleSkillUpload = useCallback(
+    (file: File) =>
+      importSkillPackage(file, async (picked) => {
+        const path = await uploadTempFile(picked);
+        return {
+          path,
+          cleanup: () => {
+            // 不等待释放请求，避免网络异常时把上传按钮的 loading 态拖住
+            void discardTempFile(path);
+            return Promise.resolve();
+          },
+        };
+      }),
+    [discardTempFile, importSkillPackage, uploadTempFile],
+  );
+
+  /** 企业版：把 ZIP 落到当前会话 uploads/ 后直接安装。 */
+  const handleEnterpriseSkillUpload = useCallback(
+    (file: File) =>
+      importSkillPackage(
+        file,
+        (picked) => stageSkillZip(webRequest, picked, sessionId),
+        confirmEnterpriseOverwrite,
+      ),
+    [confirmEnterpriseOverwrite, importSkillPackage, sessionId],
   );
 
   /** 知识转技能：先上传文件到临时目录（如有），再通过 WebSocket 调用 skills.create_from_knowledge */
@@ -885,7 +1102,7 @@ export function SkillPanel({
             'error',
             skillName
               ? t('skills.errors.knowledgeSkillExists', { name: skillName })
-              : errorToMessage(error) || t('skills.errors.knowledgeSkillExistsGeneric'),
+              : errorToMessage(error, t) || t('skills.errors.knowledgeSkillExistsGeneric'),
           );
           return;
         }
@@ -932,6 +1149,33 @@ export function SkillPanel({
       setSearch(nextSearch);
     },
     [activeTab, enterpriseEdition, search, invalidateHubFetch, setMarketplaceSubView],
+  );
+
+  // 统一资产导出：assets.export → 短效链接下载保存；错误按 ASSET_* 契约码映射 i18n。
+  const handleExportSkill = useCallback(
+    async (skillName: string, skillType?: string) => {
+      if (!skillName || exportingSkill) return;
+      setExportingSkill(true);
+      showMessage('loading', t('skills.actions.exportingSkill', { name: skillName }));
+      try {
+        const result = await exportAssetToLocalFile({
+          kind: skillType === 'skillpack' ? 'skillpack' : 'skill',
+          local_id: skillName,
+        });
+        if (result.outcome === 'cancelled') {
+          showMessage('success', t('skills.actions.exportCancelled'));
+        } else {
+          showMessage('success', t('skills.actions.exportSuccess', { name: skillName }));
+        }
+      } catch (error) {
+        const key =
+          error instanceof AssetTransferError ? assetIssueKey(error.code) : assetIssueKey(error);
+        showMessage('error', t(key, { name: skillName }));
+      } finally {
+        setExportingSkill(false);
+      }
+    },
+    [exportingSkill, showMessage, t],
   );
 
   const handleUninstall = useCallback(
@@ -1086,37 +1330,35 @@ export function SkillPanel({
     [installedSkillMap],
   );
 
-  const toggleSkillDisabled = useCallback(
+  const toggleOneSkill = useCallback(
     async (skillName: string) => {
-      // 当前目标状态：优先取详情页状态（成员技能不在顶层列表中，
-      // 从列表取会恒判为 false，导致禁用后无法再启用）
-      const isSelfDetail = selectedSkill?.name === skillName;
-      const listSkill = skills.find((s) => s.name === skillName);
-      const currentEnabled = isSelfDetail ? selectedSkill?.enabled !== false : listSkill?.enabled !== false;
-      const newEnabled = !currentEnabled;
-
-      // 二次确认以服务端实时探测为准：skills.toggle(dry_run) 返回该技能
-      // 当前关联的技能包列表，不依赖页面缓存的列表数据。
-      // 成员技能启用/禁用都会影响所属技能包的可用性，两个方向都确认
-      let parentPacks: string[] = [];
+      setActionTarget(`toggle:${skillName}`);
       try {
-        const probe = await webRequest<{ success: boolean; parent_skillpacks?: string[] }>(
-          'skills.toggle',
-          withSession({ name: skillName, enabled: newEnabled, dry_run: true }),
-        );
-        if (probe.success) parentPacks = probe.parent_skillpacks ?? [];
-      } catch {
-        // 探测失败不阻塞切换：保持与旧行为一致（直接切换，不弹窗）
-      }
-      if (parentPacks.length > 0) {
-        const confirmed = window.confirm(t('skills.packMemberToggleConfirm', { packs: parentPacks.join('、') }));
-        if (!confirmed) return;
-      }
+        // 当前目标状态：优先取详情页状态（成员技能不在顶层列表中，
+        // 从列表取会恒判为 false，导致禁用后无法再启用）
+        const isSelfDetail = selectedSkill?.name === skillName;
+        const listSkill = skills.find((s) => s.name === skillName);
+        const currentEnabled = isSelfDetail ? selectedSkill?.enabled !== false : listSkill?.enabled !== false;
+        const newEnabled = !currentEnabled;
 
-      const toggleKey = `toggle:${skillName}`;
-      setActionTarget(toggleKey);
+        // 二次确认以服务端实时探测为准：skills.toggle(dry_run) 返回该技能
+        // 当前关联的技能包列表，不依赖页面缓存的列表数据。
+        // 成员技能启用/禁用都会影响所属技能包的可用性，两个方向都确认
+        let parentPacks: string[] = [];
+        try {
+          const probe = await webRequest<{ success: boolean; parent_skillpacks?: string[] }>(
+            'skills.toggle',
+            withSession({ name: skillName, enabled: newEnabled, dry_run: true }),
+          );
+          if (probe.success) parentPacks = probe.parent_skillpacks ?? [];
+        } catch {
+          // 探测失败不阻塞切换：保持与旧行为一致（直接切换，不弹窗）
+        }
+        if (parentPacks.length > 0) {
+          const confirmed = window.confirm(t('skills.packMemberToggleConfirm', { packs: parentPacks.join('、') }));
+          if (!confirmed) return;
+        }
 
-      try {
         const result = await webRequest<{
           success: boolean;
           name: string;
@@ -1131,33 +1373,53 @@ export function SkillPanel({
 
         setSkills((prev) => prev.map((s) => (s.name === skillName ? { ...s, enabled: newEnabled } : s)));
 
-        if (selectedSkill && selectedSkill.name === skillName) {
-          setSelectedSkill({ ...selectedSkill, enabled: newEnabled });
-        }
+        // 详情回写按“此刻的选中”判断（applyToggleToSelection 纯函数）：
+        // await 期间用户切到别的技能时不写，避免旧技能把已切换的详情页拉回来
+        setSelectedSkill((prev) => applyToggleToSelection(prev, skillName, newEnabled));
 
         // 仅成员技能影响技能包聚合状态，确认后才刷新列表与技能包详情；
         // 无技能包关联的技能保持轻量更新，不重新拉取列表
         if (parentPacks.length > 0) {
           await fetchSkills();
-          if (selectedSkill && isSkillPackage(selectedSkill) && selectedSkill.name !== skillName) {
-            const data = await webRequest<SkillDetail>('skills.get', withSession({ name: selectedSkill.name }));
-            setSelectedSkill(normalizeSkillItem(data));
+          // 用选中镜像判断“当前是否仍在看一个不含被切技能的技能包”，
+          // 不再依赖点击时的旧 selectedSkill 闭包
+          const current = selectedSkillRef.current;
+          if (current && isSkillPackage(current) && current.name !== skillName) {
+            const data = await webRequest<SkillDetail>('skills.get', withSession({ name: current.name }));
+            // 拉取期间选中又变了就放弃回写
+            if (selectedSkillRef.current?.name === current.name) {
+              setSelectedSkill(normalizeSkillItem(data));
+            }
           }
         }
       } catch (error) {
         console.error('Failed to toggle skill enabled:', error);
-        showMessage('error', t('skills.setEnabledError'));
+        const detail = error instanceof Error ? error.message.trim() : '';
+        showMessage('error', detail || t('skills.setEnabledError'));
       } finally {
         setActionTarget(null);
       }
     },
     [skills, selectedSkill, isSkillPackage, fetchSkills, withSession, showMessage, t],
   );
+  const toggleChainRef = useRef<Promise<void>>(Promise.resolve());
+  const toggleSkillDisabled = useCallback(
+    (skillName: string) => {
+      const previous = toggleChainRef.current.catch(() => undefined);
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      toggleChainRef.current = previous.then(() => gate);
+      return previous.then(() => toggleOneSkill(skillName)).finally(release);
+    },
+    [toggleOneSkill],
+  );
 
   const renderMySkillCard = (skill: SkillItem) => {
     const displayName = skill.display_name || skill.name;
     const isDisabled = skill.enabled === false;
-    const isToggling = actionTarget === `toggle:${skill.name}`;
+    const isToggling = actionTarget?.startsWith('toggle:') ?? false;
     const isUninstalling = actionTarget === `uninstall:${installedSkillMap.get(skill.name)?.plugin_name || skill.name}`;
     const isPackage = isSkillPackage(skill);
     // 技能包含有已卸载成员时整包被禁用，不允许直接启用（需重新下载完整技能包）
@@ -1328,7 +1590,9 @@ export function SkillPanel({
     setSelectedHubSkill(null);
     setHubDetail(null);
     setHubDetailState('idle');
-  }, [setMarketplaceSubView, setSelectedHubSkill, setHubDetail, setHubDetailState]);
+    // 退出详情视图时作废在途的广场详情请求
+    invalidateHubDetail();
+  }, [setMarketplaceSubView, setSelectedHubSkill, setHubDetail, setHubDetailState, invalidateHubDetail]);
 
   const handleMainTabChange = useCallback(
     (tab: 'my' | 'marketplace' | 'graph') => {
@@ -1424,6 +1688,7 @@ export function SkillPanel({
     [t],
   );
 
+  const graphRefreshDisabled = activeTab === 'graph' && (!isConnected || !symphonyEnabled || graphReading);
   const renderFixedHeader = () => (
     // 固定区（header/toolbar）：page-shell 限宽 1400px 居中，与下方滚动列共用内容线
     <div className="page-shell flex-none">
@@ -1452,11 +1717,9 @@ export function SkillPanel({
             }
           }}
           className={`flex items-center gap-2 py-1.5 rounded-lg text-sm text-text-weak ${
-            activeTab === 'graph' && graphReading
-              ? 'cursor-not-allowed opacity-70'
-              : 'hover:text-text'
+            graphRefreshDisabled ? 'cursor-not-allowed opacity-70' : 'hover:text-text'
           }`}
-          disabled={activeTab === 'graph' && graphReading}
+          disabled={graphRefreshDisabled}
           data-testid="skill-panel-refresh-btn"
         >
           <RefreshIcon className={`w-4 h-4 ${activeTab === 'graph' && graphReading ? 'animate-spin' : ''}`} />
@@ -1545,6 +1808,17 @@ export function SkillPanel({
               }}
             />
           )}
+          {activeTab === 'my' && canUploadSkill && (
+            <button
+              type="button"
+              onClick={() => setUploadSkillModalOpen(true)}
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[16px] bg-control-emphasis px-3.5 text-sm font-medium text-text-inverse transition-opacity hover:opacity-85"
+              data-testid="skill-panel-upload-skill-btn"
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              {t('skills.actions.uploadLocalSkill')}
+            </button>
+          )}
         </div>
       </PageToolbar>
     </div>
@@ -1594,8 +1868,16 @@ export function SkillPanel({
       {uploadSkillModalOpen && (
         <UploadSkillModal
           actionTarget={actionTarget}
-          onUpload={handleSkillUpload}
+          onUpload={enterpriseEdition ? handleEnterpriseSkillUpload : handleSkillUpload}
           onClose={() => setUploadSkillModalOpen(false)}
+          onRejectFile={(reasonKey) => showMessage('error', t(reasonKey))}
+        />
+      )}
+      {overwritePrompt && (
+        <SkillOverwriteConfirmModal
+          message={overwritePrompt}
+          onCancel={() => resolveOverwritePrompt(false)}
+          onConfirm={() => resolveOverwritePrompt(true)}
         />
       )}
       {/* 知识转技能弹窗 */}
@@ -1625,6 +1907,7 @@ export function SkillPanel({
     <SkillGraphTab
       isActive={isActive}
       isConnected={isConnected}
+      symphonyEnabled={symphonyEnabled}
       symphonySaving={symphonySaving}
       symphonyEnabledDraft={symphonyEnabledDraft}
       onUpdateSymphonyEnabled={(enabled) => void updateSymphonyEnabled(enabled)}
@@ -1718,6 +2001,8 @@ export function SkillPanel({
           onBack={handleBackOneLevel}
           onEditSkill={handleEditSkill}
           onUninstall={handleUninstall}
+          onExportSkill={handleExportSkill}
+          exportingSkill={exportingSkill}
           onToggleSkillDisabled={toggleSkillDisabled}
           onGoToChat={handleGoToChat}
           onOpenPackMember={handleOpenPackMember}

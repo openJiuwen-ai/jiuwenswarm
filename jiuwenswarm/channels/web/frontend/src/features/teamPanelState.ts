@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { activateDraftNativeWebUIPanel, activateNativeWebUIPanel } from './webui/react/pluginPanelTabsStore';
 import type { TabType, TeamDetailTab } from '../components/teamArea/shared';
 import {
   DEFAULT_TEAM_PANEL_STATE,
@@ -42,9 +43,9 @@ function saveTeamPanelState(nextState: TeamPanelState): void {
   }
 }
 
-function notifyTeamPanelState(nextState: TeamPanelState): void {
-  window.dispatchEvent(new CustomEvent<TeamPanelState>(TEAM_PANEL_STATE_EVENT, {
-    detail: nextState,
+function notifyTeamPanelState(nextState: TeamPanelState, open = false): void {
+  window.dispatchEvent(new CustomEvent(TEAM_PANEL_STATE_EVENT, {
+    detail: { ...nextState, open },
   }));
 }
 
@@ -60,7 +61,7 @@ export function openTeamPanel(
     selectedMemberId,
   };
   saveTeamPanelState(nextState);
-  notifyTeamPanelState(nextState);
+  notifyTeamPanelState(nextState, true);
 }
 
 export function openArtifactPanel(selectedArtifactId: string): void {
@@ -71,10 +72,10 @@ export function openArtifactPanel(selectedArtifactId: string): void {
     selectedArtifactId,
   };
   saveTeamPanelState(nextState);
-  notifyTeamPanelState(nextState);
+  notifyTeamPanelState(nextState, true);
 }
 
-export function useTeamPanelState(): UseTeamPanelStateResult {
+export function useTeamPanelState(sessionId?: string, activeMode = true): UseTeamPanelStateResult {
   const [state, setState] = useState<TeamPanelState>(loadTeamPanelState);
 
   const updateState = useCallback((patch: Partial<TeamPanelState>) => {
@@ -91,8 +92,15 @@ export function useTeamPanelState(): UseTeamPanelStateResult {
   }, [updateState]);
 
   const setTeamAreaActiveTab = useCallback((activeTab: TabType) => {
+    if (activeMode) {
+      if (sessionId && sessionId !== 'new') {
+        activateNativeWebUIPanel('conversation.panel.right', sessionId);
+      } else {
+        activateDraftNativeWebUIPanel('conversation.panel.right');
+      }
+    }
     updateState({ activeTab });
-  }, [updateState]);
+  }, [activeMode, sessionId, updateState]);
 
   const setTeamAreaActiveDetailTab = useCallback((activeDetailTab: TeamDetailTab) => {
     updateState({ activeDetailTab });
@@ -108,14 +116,22 @@ export function useTeamPanelState(): UseTeamPanelStateResult {
 
   useEffect(() => {
     function handleTeamPanelStateChange(event: Event) {
-      setState((event as CustomEvent<TeamPanelState>).detail);
+      const { open, ...nextState } = (event as CustomEvent<TeamPanelState & { open?: boolean }>).detail;
+      if (open && sessionId) {
+        if (sessionId !== 'new') {
+          activateNativeWebUIPanel('conversation.panel.right', sessionId, true);
+        } else {
+          activateDraftNativeWebUIPanel('conversation.panel.right', true);
+        }
+      }
+      setState(nextState);
     }
 
     window.addEventListener(TEAM_PANEL_STATE_EVENT, handleTeamPanelStateChange);
     return () => {
       window.removeEventListener(TEAM_PANEL_STATE_EVENT, handleTeamPanelStateChange);
     };
-  }, []);
+  }, [sessionId]);
 
   return {
     teamAreaExpanded: state.expanded,

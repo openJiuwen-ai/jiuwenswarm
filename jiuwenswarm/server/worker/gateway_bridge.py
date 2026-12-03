@@ -40,9 +40,20 @@ class ConnHolder:
 
     def open_session(self, conn: IpcConnection, *, generation: int | None = None) -> int:
         """Bind a new supervisor connection and return its generation."""
+        generation = self.begin_session(generation=generation)
+        self.activate_session(conn, generation)
+        return generation
+
+    def begin_session(self, *, generation: int | None = None) -> int:
+        """Reserve a HELLO generation without publishing to an unvalidated peer."""
         self.generation = self.generation + 1 if generation is None else generation
-        self.conn = conn
+        self.conn = None
         return self.generation
+
+    def activate_session(self, conn: IpcConnection, generation: int) -> None:
+        if generation != self.generation or self.conn is not None:
+            raise RuntimeError("Worker connection acceptance is stale")
+        self.conn = conn
 
     def close_session(self) -> int:
         """Detach the current connection without reusing its generation."""
@@ -87,10 +98,11 @@ class WorkerGatewayBridge:
         # Streams belong to the execution, not to the connection on which it
         # began. Unary replies retain delivery semantics for session transactions.
         metadata = payload.get("metadata") or {}
-        from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+        from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 
         stream = bool(payload.get("is_stream") or payload.get("is_complete") is not None)
-        critical = bool(dispatch_id) and not stream and not metadata.get(E2A_WIRE_SERVER_PUSH_KEY)
+        replayable = stream or bool(metadata.get(E2A_WIRE_SERVER_PUSH_KEY))
+        critical = bool(dispatch_id) and not replayable
         wire_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future() if critical else None
         try:
@@ -98,8 +110,14 @@ class WorkerGatewayBridge:
                 generation = self._holder.generation
                 if critical and _REQUEST_GENERATION.get() not in {None, generation}:
                     raise ConnectionError("response delivery connection was replaced")
-                if stream or metadata.get(E2A_WIRE_SERVER_PUSH_KEY):
+                if replayable:
                     frame = self.events.append(payload, dispatch_id)
+                    record = self.events.records.get(frame["dispatch_id"])
+                    if (record is not None and record.request.is_stream
+                            and record.delivery_generation not in {None, generation}):
+                        # Keep replayable output behind this dispatch's journal
+                        # cursor. Critical replies must retain delivery ACKs.
+                        return
                 else:
                     frame = {"request_id": request_id, "dispatch_id": dispatch_id, "payload": payload}
                 conn = self._holder.conn

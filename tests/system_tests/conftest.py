@@ -41,6 +41,7 @@ def clean_environment(temp_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     Use this fixture when testing initialization to ensure tests are isolated.
     """
     # Import before monkeypatching to get reference
+    import jiuwenswarm.common.paths as paths_module
     import jiuwenswarm.common.utils as utils_module
 
     # Override HOME to use temporary directory
@@ -60,12 +61,12 @@ def clean_environment(temp_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # leaving it set kept every path pointing at the developer's real workspace. A test
     # calling run_init(force=True) then wiped the real ~/.jiuwenswarm/config -- config.yaml
     # and every stored credential -- and still passed.
-    monkeypatch.setattr(utils_module, "_user_home", temp_home)
-    monkeypatch.setattr(utils_module, "_workspace_base_dir", None)
-    monkeypatch.setattr(utils_module, "_initialized", False)
-    monkeypatch.setattr(utils_module, "_config_dir", None)
-    monkeypatch.setattr(utils_module, "_workspace_dir", None)
-    monkeypatch.setattr(utils_module, "_root_dir", None)
+    monkeypatch.setattr(paths_module, "_user_home", temp_home)
+    monkeypatch.setattr(paths_module, "_workspace_base_dir", None)
+    monkeypatch.setattr(paths_module, "_initialized", False)
+    monkeypatch.setattr(paths_module, "_config_dir", None)
+    monkeypatch.setattr(paths_module, "_workspace_dir", None)
+    monkeypatch.setattr(paths_module, "_root_dir", None)
     monkeypatch.setattr(utils_module, "_is_package", None)
 
 
@@ -170,7 +171,7 @@ def verify_workspace_structure():
     def _verify(workspace_dir: Path, language: str = "zh") -> None:
         """Verify the workspace has the expected structure."""
         expected_dirs = [
-            workspace_dir / "config",
+            workspace_dir / "infra" / "config",
             workspace_dir / "agent" / "home",
             workspace_dir / "agent" / "skills",
             workspace_dir / "agent" / "memory",
@@ -178,7 +179,7 @@ def verify_workspace_structure():
             workspace_dir / "agent" / "workspace",
             workspace_dir / "agent" / "workspace" / "projects",
             workspace_dir / "agent" / ".checkpoint",
-            workspace_dir / "agent" / ".logs",
+            workspace_dir / "infra" / "logs",
         ]
 
         for dir_path in expected_dirs:
@@ -188,11 +189,11 @@ def verify_workspace_structure():
                 raise NotADirectoryError(f"{dir_path} is not a directory")
 
         # Check config files
-        config_file = workspace_dir / "config" / "config.yaml"
+        config_file = workspace_dir / "infra" / "config" / "config.yaml"
         if not config_file.exists():
             raise FileNotFoundError("config.yaml does not exist")
 
-        env_file = workspace_dir / "config" / ".env"
+        env_file = workspace_dir / "infra" / "config" / ".env"
         if not env_file.exists():
             raise FileNotFoundError(".env does not exist")
 

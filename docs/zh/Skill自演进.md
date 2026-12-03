@@ -31,13 +31,12 @@ Skill 自演进由 `react.evolution.skill_evolution` 统一开关控制，默认
 react:
   evolution:
     skill_evolution: true
-    auto_save: false
 ```
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `react.evolution.skill_evolution` | `false` | 统一启用 Skill 演进、自动 Skill 创建建议及相关命令和工具 |
-| `react.evolution.auto_save` | `false` | YAML-only 高级选项；控制 Single Agent 和 Team Leader 的经验提交是否需要用户审批 |
+| `react.evolution.auto_save` | `true`（完全访问权限） | 随权限档位设置，控制 Single Agent 和 Team Leader 的经验提交是否需要用户审批 |
 | `react.evolution.review_feedback_min_confidence` | `0.7` | Reviewer Feedback 归因进入团队演进流程的最低置信度 |
 
 关闭 `skill_evolution` 会禁用相关 Rails、自检提示、演进工具和 `/evolve` 命令，但不影响用户显式使用通用 `skill-creator` 或 `swarmskill-creator`。
@@ -85,7 +84,7 @@ react:
 
 只有达到 `react.evolution.review_feedback_min_confidence` 阈值的归因结果才会进入上述流程。Reviewer Feedback 不会创建或更新成员私有 Skill 副本，也不使用 Single Agent 的 5 轮计数逻辑。
 
-已有 Team Skill 的更新沿用 Team Leader 的演进审批流程，默认 `auto_save: false` 时需要用户审批；新 Team Skill 创建使用独立的创建审批流程。
+已有 Team Skill 的更新沿用 Team Leader 的演进审批流程，`auto_save: false` 时需要用户审批；新 Team Skill 创建使用独立的创建审批流程。
 
 ### 3.3 使用 `/evolve` 主动发起
 
@@ -107,14 +106,14 @@ react:
 
 ![使用 evolve 命令主动发起并生成待审批提案](../assets/images/skill演进_命令触发.png)
 
-> **前置条件**：开启 **Skill 自演进**，确保目标 Skill 已安装且对当前 Single Agent 或 Team Leader 可见，然后输入带 Skill 名称的 `/evolve` 命令。如需展示审批交互，还需设置 `auto_save: false`。
+> **前置条件**：开启 **Skill 自演进**，确保目标 Skill 已安装且对当前 Single Agent 或 Team Leader 可见，然后输入带 Skill 名称的 `/evolve` 命令。如需展示审批交互，请选择默认权限或智能审批。
 
 ### 3.4 审批和保存
 
 对于 Single Agent 和 Team Leader，`react.evolution.auto_save` 使用相同的审批规则：
 
-- `auto_save: false`：提案通过校验后进入用户审批，确认后才写入经验库。
-- `auto_save: true`：提案通过校验后跳过用户审批并自动保存。
+- 默认权限或智能审批（`auto_save: false`）：提案通过校验后进入用户审批，确认后才写入经验库。
+- 完全访问权限（`auto_save: true`）：提案通过校验后跳过用户审批并自动保存。
 
 Teammate 使用固定自动保存策略，不按上述 `auto_save` 值展示审批交互。经验保存后，后续调用该 Skill 时会自动加载。
 
