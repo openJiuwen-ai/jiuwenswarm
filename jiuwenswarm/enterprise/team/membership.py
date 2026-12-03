@@ -93,13 +93,26 @@ async def _active_team_backend(runtime_team_name: str) -> Any | None:
 
 
 async def _db_member_roles(runtime_team_name: str) -> dict[str, str]:
-    """``member_name -> role`` from team.db (works without a live runtime)."""
+    """``member_name -> role`` from team.db (works without a live runtime).
+
+    A departed human-agent seat (``shut_down`` status + ``human_agent`` role)
+    is excluded so its name can be re-joined: callers (``_spawn_seat`` /
+    join-idle / materialize) treat the name as unoccupied and fall through
+    to ``spawn_human_agent``. Departed non-human members are kept so
+    ``_spawn_seat`` still raises ``CONFLICT`` when a name was historically
+    held by an AI teammate (prevents ``member_id`` identity reuse across
+    roles). ``spawn_human_agent`` is expected to clear a stale ``shut_down``
+    row before re-creating the member when the agent-core backend supports
+    it; when it does not, ``_spawn_seat`` maps "already exists" to
+    ``(True, True)`` reuse — see the guard in ``_spawn_seat``.
+    """
     if not runtime_team_name:
         return {}
     try:
         from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
             TeamMonitorHandler,
         )
+        from jiuwenswarm.agents.harness.team.member_status import is_departed_member
 
         members = await TeamMonitorHandler.get_member_list_from_db(runtime_team_name)
     except Exception:  # noqa: BLE001
@@ -108,6 +121,11 @@ async def _db_member_roles(runtime_team_name: str) -> dict[str, str]:
     roles: dict[str, str] = {}
     for item in members or []:
         if isinstance(item, dict) and item.get("member_id"):
+            if (
+                is_departed_member(item.get("status"))
+                and str(item.get("role") or "") == HUMAN_AGENT_ROLE
+            ):
+                continue
             roles[str(item["member_id"])] = str(item.get("role") or "")
     return roles
 
