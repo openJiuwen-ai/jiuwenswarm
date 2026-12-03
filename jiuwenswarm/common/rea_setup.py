@@ -1705,16 +1705,31 @@ def _download_detail(
 def _preferred_download_sources(sources: list[str]) -> list[str]:
     """Try verified domestic mirrors and proxies before foreign origins."""
 
-    ranked_prefixes = (
-        ("https://mirrors.aliyun.com/", 0),
-        ("https://mirror.nju.edu.cn/", 0),
-        ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
-        ("https://mirrors.cloud.tencent.com/", 1),
-        ("https://mirrors.huaweicloud.com/", 1),
-        ("https://registry.npmmirror.com/", 1),
-        ("https://gh-proxy.com/", 2),
-        ("https://ghfast.top/", 2),
-    )
+    if _platform_id().startswith("macos-"):
+        ranked_prefixes = (
+            ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
+            ("https://mirror.nju.edu.cn/", 1),
+            ("https://mirrors.aliyun.com/", 2),
+            ("https://mirrors.cloud.tencent.com/", 3),
+            ("https://mirrors.huaweicloud.com/", 3),
+            ("https://registry.npmmirror.com/", 3),
+            ("https://gh-proxy.org/", 4),
+            ("https://ghfast.top/", 5),
+            ("https://gh-proxy.com/", 6),
+        )
+        default_priority = 7
+    else:
+        ranked_prefixes = (
+            ("https://mirrors.aliyun.com/", 0),
+            ("https://mirror.nju.edu.cn/", 0),
+            ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
+            ("https://mirrors.cloud.tencent.com/", 1),
+            ("https://mirrors.huaweicloud.com/", 1),
+            ("https://registry.npmmirror.com/", 1),
+            ("https://gh-proxy.com/", 2),
+            ("https://ghfast.top/", 2),
+        )
+        default_priority = 3
     indexed = list(enumerate(sources))
 
     def rank(item: tuple[int, str]) -> tuple[int, int]:
@@ -1722,7 +1737,7 @@ def _preferred_download_sources(sources: list[str]) -> list[str]:
         for prefix, priority in ranked_prefixes:
             if source.startswith(prefix):
                 return priority, index
-        return 3, index
+        return default_priority, index
 
     return [source for _, source in sorted(indexed, key=rank)]
 
@@ -1794,6 +1809,18 @@ def _download_component_artifact(
             if source_url:
                 sources.append(source_url)
                 source_timeouts[source_url] = fallback_timeout
+    component_id = str(component.get("id") or "")
+    # The verified proxy is materially faster for these large macOS assets.
+    if (
+        _platform_id().startswith("macos-")
+        and component_id in {"ghidra", "jadx"}
+    ):
+        for source in list(sources):
+            if source.startswith("https://github.com/"):
+                proxied = f"https://gh-proxy.org/{source}"
+                if proxied not in sources:
+                    sources.append(proxied)
+                    source_timeouts[proxied] = fallback_timeout
     github_proxy = os.getenv("JIUWENSWARM_REA_GITHUB_PROXY", "").strip().rstrip("/")
     if github_proxy:
         for source in list(sources):
@@ -4075,6 +4102,8 @@ def install_managed_enhancements(
             "python_tool",
         }:
             continue
+        if component_id == "hopper" and _platform_id().startswith("macos-"):
+            continue
         if install_mode == "package_manager" and _package_manager_config(component) is None:
             continue
         if selected is not None:
@@ -4896,7 +4925,7 @@ def enhanced_component_plan(
             state = "planned"
             reason = str(component.get("install_hint") or "需要用户安装或复用本机程序")
         elif not auto_supported:
-            state = "planned"
+            state = "needs_action" if isinstance(component.get("assisted_setup"), dict) else "planned"
             reason = str(component.get("install_hint") or "当前平台尚未提供自动安装适配器")
         else:
             state = "planned"

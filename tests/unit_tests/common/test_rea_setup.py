@@ -533,7 +533,12 @@ def test_hopper_real_analysis_failure_keeps_installed_card_available() -> None:
     scan = {
         "platform_id": "macos-arm64",
         "enhanced": [
-            {"id": "hopper", "available": True, "install_mode": "rea_setup"},
+            {
+                "id": "hopper",
+                "available": True,
+                "install_mode": "rea_setup",
+                "inventory": {"state": "configured"},
+            },
         ],
     }
     binary_session = {
@@ -584,7 +589,12 @@ def test_hopper_installed_without_probe_is_available() -> None:
     scan = {
         "platform_id": "macos-arm64",
         "enhanced": [
-            {"id": "hopper", "available": True, "install_mode": "rea_setup"},
+            {
+                "id": "hopper",
+                "available": True,
+                "install_mode": "rea_setup",
+                "inventory": {"state": "configured"},
+            },
         ],
     }
     binary_session = {
@@ -624,7 +634,12 @@ def test_hopper_installed_but_not_running_is_available() -> None:
     scan = {
         "platform_id": "macos-arm64",
         "enhanced": [
-            {"id": "hopper", "available": True, "install_mode": "rea_setup"},
+            {
+                "id": "hopper",
+                "available": True,
+                "install_mode": "rea_setup",
+                "inventory": {"state": "configured"},
+            },
         ],
     }
     binary_session = {
@@ -692,6 +707,18 @@ def test_hopper_status_preserves_unsupported_and_missing_install() -> None:
                 "available": False,
                 "state": "failed",
                 "install_mode": "rea_setup",
+                "inventory": {"state": "discovered"},
+            },
+        ],
+    }
+    discovered_scan = {
+        "platform_id": "macos-arm64",
+        "enhanced": [
+            {
+                "id": "hopper",
+                "available": True,
+                "install_mode": "rea_setup",
+                "inventory": {"state": "discovered"},
             },
         ],
     }
@@ -711,16 +738,24 @@ def test_hopper_status_preserves_unsupported_and_missing_install() -> None:
         binary_session,
         tools,
     )
+    discovered_cards, _ = build_capability_cards(
+        discovered_scan,
+        binary_session,
+        tools,
+    )
 
     assert next(card for card in unsupported_cards if card["id"] == "hopper")[
         "state"
     ] == "unsupported"
     assert next(card for card in missing_cards if card["id"] == "hopper")[
         "state"
-    ] == "not_installed"
+    ] == "needs_action"
     failed_hopper = next(card for card in failed_cards if card["id"] == "hopper")
-    assert failed_hopper["state"] == "not_installed"
-    assert failed_hopper["members"][0]["state"] == "missing"
+    assert failed_hopper["state"] == "needs_action"
+    assert failed_hopper["members"][0]["state"] == "needs_action"
+    assert next(card for card in discovered_cards if card["id"] == "hopper")[
+        "state"
+    ] == "needs_action"
 
 
 def test_negative_pcap_and_wabt_probes_override_tool_catalog() -> None:
@@ -1980,13 +2015,32 @@ def test_macos_java_home_uses_bundle_contents_home(monkeypatch) -> None:
 
     env = rea_setup._component_env(rea_setup._manifest_components()["java"])
 
-    assert env["JAVA_HOME"].endswith("jdk-21.0.13+9/Contents/Home")
+    assert env["JAVA_HOME"].endswith("jdk-21.0.13.1+2/Contents/Home")
 
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
 
     windows_env = rea_setup._component_env(rea_setup._manifest_components()["java"])
 
     assert windows_env["JAVA_HOME"].endswith("jdk-21.0.13+9")
+
+
+def test_macos_java_mirror_update_does_not_change_windows_artifact(monkeypatch) -> None:
+    java = rea_setup._manifest_components()["java"]
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    macos = rea_setup._component_artifact(java)
+    assert macos["version"] == "21.0.13.1+2"
+    assert macos["fallback_urls"][-1].endswith(
+        "/Adoptium/21/jdk/aarch64/mac/"
+        "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz"
+    )
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
+    windows = rea_setup._component_artifact(java)
+    assert windows["version"] == "21.0.13+9"
+    assert windows["url"].endswith(
+        "/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13_9.zip"
+    )
 
 
 def test_reuses_compatible_local_jdk_and_ghidra(
@@ -2063,7 +2117,7 @@ def test_ghidra_builds_macos_native_decompiler_through_gradle(
     assert "networkTimeout=60000" in wrapper
 
 
-def test_hopper_is_automatic_on_macos_and_linux(monkeypatch) -> None:
+def test_hopper_is_manual_on_macos_and_automatic_on_linux(monkeypatch) -> None:
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
 
     hopper = rea_setup._apply_manifest_overlay({"id": "hopper"})
@@ -2073,10 +2127,16 @@ def test_hopper_is_automatic_on_macos_and_linux(monkeypatch) -> None:
 
     assert hopper["install_mode"] == "rea_setup"
     assert hopper["default_selected"] is True
-    assert hopper["install_supported"] is True
+    assert hopper["install_supported"] is False
     assert hopper["assisted_setup"]["inputs"][0]["env_key"] == "HOPPER_LAUNCHER_PATH"
-    assert macos_plan["hopper"]["state"] == "planned"
-    assert macos_plan["hopper"]["auto_install"] is True
+    assert hopper["assisted_setup"]["inputs"][0]["placeholder"].endswith(
+        "/Contents/MacOS/hopper"
+    )
+    assert hopper["assisted_setup"]["instructions"][-1] == (
+        "点击路径输入框右侧的文件按钮，选择 Hopper 可执行文件。"
+    )
+    assert macos_plan["hopper"]["state"] == "needs_action"
+    assert macos_plan["hopper"]["auto_install"] is False
 
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-arm64")
     linux_plan = {
@@ -2085,6 +2145,42 @@ def test_hopper_is_automatic_on_macos_and_linux(monkeypatch) -> None:
     assert linux_plan["hopper"]["install_mode"] == "rea_setup"
     assert linux_plan["hopper"]["state"] == "planned"
     assert linux_plan["hopper"]["auto_install"] is True
+
+
+def test_macos_hopper_is_skipped_by_enhanced_auto_install_without_changing_windows(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    hopper = next(
+        component
+        for component in rea_setup.load_component_manifest().get("components") or []
+        if component.get("id") == "hopper"
+    )
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"hopper": hopper})
+    monkeypatch.setattr(rea_setup, "rea_mcp_record", lambda _workspace=None: None)
+    monkeypatch.setattr(
+        rea_setup,
+        "_install_rea_hopper",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Hopper must not enter enhanced auto install")
+        ),
+    )
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    macos = rea_setup.install_managed_enhancements(
+        tmp_path / "macos-workspace",
+        selected_ids=["hopper"],
+    )
+
+    assert macos == {"env": {}, "results": []}
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
+    windows = rea_setup.install_managed_enhancements(
+        tmp_path / "windows-workspace",
+        selected_ids=["hopper"],
+    )
+
+    assert windows["results"][0]["state"] == "unsupported"
 
 
 def test_macos_hopper_prefers_writable_system_applications(
@@ -2370,9 +2466,8 @@ def test_pcap_is_automatically_installed_from_verified_macos_dmg(monkeypatch) ->
 
     assert pcap["install_supported"] is True
     assert pcap.get("code") != "unsupported_host"
-    assert artifact["url"].startswith("https://mirrors.aliyun.com/")
+    assert artifact["url"].startswith("https://mirrors.tuna.tsinghua.edu.cn/")
     assert any("mirror.nju.edu.cn" in url for url in artifact["fallback_urls"])
-    assert any("mirrors.tuna.tsinghua.edu.cn" in url for url in artifact["fallback_urls"])
     assert artifact["archive_type"] == "dmg"
     assert artifact["sha256"] == (
         "10bd54ccdc3f40457f6a1f0c517bc93703fcb327c4cd4b93002e7a623dacbf38"
@@ -2955,8 +3050,8 @@ def test_enhanced_plan_is_os_aware_and_lists_manual_and_unsupported(monkeypatch)
 
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
     macos = {item["id"]: item for item in rea_setup.enhanced_component_plan()}
-    assert macos["hopper"]["state"] == "planned"
-    assert macos["hopper"]["auto_install"] is True
+    assert macos["hopper"]["state"] == "needs_action"
+    assert macos["hopper"]["auto_install"] is False
     assert macos["pcap"]["state"] == "planned"
     assert macos["ida"]["state"] == "planned"
     assert macos["kuna"]["state"] == "planned"
@@ -3421,11 +3516,13 @@ def test_only_hardcoded_cards_need_action_and_members_never_do() -> None:
 
     assert by_id["ida"]["state"] == "needs_action"
     assert by_id["jeb"]["state"] == "needs_action"
+    assert by_id["hopper"]["state"] == "needs_action"
     for card_id, card in by_id.items():
-        if card_id not in {"ida", "jeb"}:
+        if card_id not in {"ida", "jeb", "hopper"}:
             assert card["state"] != "needs_action", card_id
         for member in card["members"]:
-            assert member["state"] != "needs_action", (card_id, member["id"])
+            if (card_id, member["id"]) != ("hopper", "hopper"):
+                assert member["state"] != "needs_action", (card_id, member["id"])
 
 
 def test_upgrade_backup_preserves_existing_provider_env(tmp_path: Path, monkeypatch) -> None:
@@ -3856,18 +3953,20 @@ def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
         "https://1.na.dl.wireshark.org/osx/Wireshark.dmg",
         "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
         "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
-        "https://ghfast.top/https://github.com/example/project/release.zip",
+        "https://gh-proxy.org/https://github.com/example/project/release.zip",
+        "https://gh-proxy.com/https://github.com/example/project/release.zip",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
-        "https://gh-proxy.com/https://github.com/example/project/release.zip",
+        "https://ghfast.top/https://github.com/example/project/release.zip",
     ]
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
 
     assert rea_setup._preferred_download_sources(sources) == [
-        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
-        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
+        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
+        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
+        "https://gh-proxy.org/https://github.com/example/project/release.zip",
         "https://ghfast.top/https://github.com/example/project/release.zip",
         "https://gh-proxy.com/https://github.com/example/project/release.zip",
         "https://github.com/example/project/release.zip",
@@ -3880,10 +3979,84 @@ def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
         "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
-        "https://ghfast.top/https://github.com/example/project/release.zip",
         "https://gh-proxy.com/https://github.com/example/project/release.zip",
+        "https://ghfast.top/https://github.com/example/project/release.zip",
         "https://github.com/example/project/release.zip",
         "https://1.na.dl.wireshark.org/osx/Wireshark.dmg",
+        "https://gh-proxy.org/https://github.com/example/project/release.zip",
+    ]
+
+
+@pytest.mark.parametrize("component_id", ["ghidra", "jadx"])
+def test_macos_large_github_artifact_prefers_gh_proxy_org_without_changing_windows(
+    tmp_path: Path,
+    monkeypatch,
+    component_id: str,
+) -> None:
+    payload = b"verified-github-release"
+    seen: list[list[str]] = []
+
+    class FakeProcess:
+        def __init__(self, argv, **_kwargs):
+            seen.append(argv)
+            Path(argv[argv.index("--output") + 1]).write_bytes(payload)
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def communicate(self):
+            return "", ""
+
+    artifact = {
+        "url": f"https://github.com/example/{component_id}/release.zip",
+        "fallback_urls": [
+            f"https://gh-proxy.com/https://github.com/example/{component_id}/release.zip",
+            f"https://ghfast.top/https://github.com/example/{component_id}/release.zip",
+        ],
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "size_bytes": len(payload),
+        "destination": f"cache/{component_id}.zip",
+        "max_bytes": 1024,
+        "resume": False,
+    }
+    component = {"id": component_id, "artifact": artifact}
+    monkeypatch.setattr(rea_setup.shutil, "which", lambda _name: "/usr/bin/curl")
+    monkeypatch.setattr(rea_setup.subprocess, "Popen", FakeProcess)
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    rea_setup._download_component_artifact(component, tmp_path, artifact)
+    macos_url = next(arg for arg in seen[-1] if arg.startswith("https://"))
+    assert macos_url == (
+        f"https://gh-proxy.org/https://github.com/example/{component_id}/release.zip"
+    )
+
+    artifact["destination"] = f"cache/{component_id}-windows.zip"
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
+    rea_setup._download_component_artifact(component, tmp_path, artifact)
+    windows_urls = [
+        arg for arg in seen[-1] if arg.startswith("https://")
+    ]
+    assert windows_urls == [
+        f"https://gh-proxy.com/https://github.com/example/{component_id}/release.zip"
+    ]
+
+
+def test_macos_wireshark_mirror_order_does_not_change_windows(monkeypatch) -> None:
+    pcap = rea_setup._manifest_components()["pcap"]
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "macos-arm64")
+    macos = rea_setup._component_artifact(pcap)
+    assert macos["url"].startswith("https://mirrors.tuna.tsinghua.edu.cn/")
+    assert macos["fallback_urls"][0].startswith("https://mirror.nju.edu.cn/")
+    assert macos["fallback_urls"][1].startswith("https://mirrors.aliyun.com/")
+
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
+    windows = rea_setup._component_artifact(pcap)
+    assert windows["url"].startswith("https://2.na.dl.wireshark.org/")
+    assert windows["fallback_urls"][:2] == [
+        "https://1.na.dl.wireshark.org/win64/all-versions/Wireshark-4.6.9-x64.msi",
+        "https://www.wireshark.org/download/win64/all-versions/Wireshark-4.6.9-x64.msi",
     ]
 
 
