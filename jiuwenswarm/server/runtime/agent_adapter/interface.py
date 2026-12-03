@@ -3121,6 +3121,13 @@ class JiuWenSwarm:
             try:
                 result = await asyncio.shield(finalize_task)
             except asyncio.CancelledError:
+                # A second cancel must not skip this wait. The finally block
+                # deletes output_dir, and the worker thread still reads it.
+                while not finalize_task.done():
+                    try:
+                        await asyncio.shield(finalize_task)
+                    except asyncio.CancelledError:
+                        continue
                 try:
                     await finalize_task
                 except Exception as exc:

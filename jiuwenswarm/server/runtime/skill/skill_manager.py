@@ -8165,6 +8165,26 @@ class SkillManager:
         if not agent_root.exists() or not agent_root.is_dir():
             return
 
+        # Hold the lock for the scan and the publish. Otherwise an earlier
+        # scan of a half-copied skill can os.replace over a newer index.
+        with _AGENT_DATA_WRITE_LOCK:
+            SkillManager._write_agent_data_for_workspace(
+                agent_root,
+                output_path,
+                root_folder_key,
+            )
+
+    @staticmethod
+    def _write_agent_data_for_workspace(
+        agent_root: Path,
+        output_path: Path,
+        root_folder_key: str,
+    ) -> None:
+        """Scan one workspace and atomically publish agent-data.json.
+
+        Caller holds ``_AGENT_DATA_WRITE_LOCK`` so a stale scan cannot replace
+        a newer snapshot.
+        """
         folder_data: dict[str, list[dict[str, str | bool]]] = {}
         seen_paths: dict[str, set[str]] = {}
         for dirpath, dirnames, filenames in os.walk(
@@ -8220,21 +8240,20 @@ class SkillManager:
         )
         try:
             tmp_path.write_text(payload, encoding="utf-8")
-            with _AGENT_DATA_WRITE_LOCK:
-                # Windows denies replace while a reader still has agent-data.json
-                # open. Retry inside the write lock so the published file stays intact.
-                replaced = False
-                last_error: PermissionError | None = None
-                for _attempt in range(50):
-                    try:
-                        os.replace(tmp_path, output_path)
-                        replaced = True
-                        break
-                    except PermissionError as exc:
-                        last_error = exc
-                        time.sleep(0.01)
-                if not replaced:
-                    raise last_error
+            # Windows denies replace while a reader still has agent-data.json
+            # open. Retry inside the write lock so the published file stays intact.
+            replaced = False
+            last_error: PermissionError | None = None
+            for _attempt in range(50):
+                try:
+                    os.replace(tmp_path, output_path)
+                    replaced = True
+                    break
+                except PermissionError as exc:
+                    last_error = exc
+                    time.sleep(0.01)
+            if not replaced:
+                raise last_error
         except Exception:
             try:
                 tmp_path.unlink(missing_ok=True)
@@ -12738,6 +12757,49 @@ class SkillManager:
         normalized_origin = str(origin or "").strip()
         normalized_source_id = str(source_id or "").strip()
         normalized_skill_id = str(skill_id or "").strip()
+        with _get_local_state_lock(self._state_file):
+            return self._record_skill_installation_locked(
+                safe_name=safe_name,
+                normalized_type=normalized_type,
+                normalized_origin=normalized_origin,
+                normalized_source_id=normalized_source_id,
+                normalized_skill_id=normalized_skill_id,
+                source=source,
+                version=version,
+                skill_id=skill_id,
+                source_id=source_id,
+                version_id=version_id,
+                installation_id=installation_id,
+                fingerprint=fingerprint,
+                verification=verification,
+                entity_dir=entity_dir,
+                market_display_name=market_display_name,
+                author=author,
+                replace_by_name=replace_by_name,
+            )
+
+    def _record_skill_installation_locked(
+        self,
+        *,
+        safe_name: str,
+        normalized_type: str,
+        normalized_origin: str,
+        normalized_source_id: str,
+        normalized_skill_id: str,
+        source: str,
+        version: str,
+        skill_id: str | None,
+        source_id: str | None,
+        version_id: str | None,
+        installation_id: str | None,
+        fingerprint: str | None,
+        verification: dict[str, Any] | None,
+        entity_dir: str | None,
+        market_display_name: str | None,
+        author: str | None,
+        replace_by_name: bool,
+    ) -> dict[str, Any]:
+        """Update skills_state.json. Caller holds ``_get_local_state_lock``."""
         existing = self._find_skill_installation(name=safe_name) if replace_by_name else None
         if existing is None and normalized_skill_id and not replace_by_name:
             for candidate in self._get_installed_plugins():

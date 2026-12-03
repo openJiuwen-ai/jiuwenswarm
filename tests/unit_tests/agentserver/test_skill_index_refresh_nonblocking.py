@@ -639,6 +639,8 @@ async def test_skillpack_commit_cancellation_waits_before_deleting_staging(
     )
     assert await asyncio.to_thread(started.wait, 5)
     task.cancel()
+    await asyncio.sleep(0.02)
+    task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
@@ -714,6 +716,8 @@ async def test_create_from_knowledge_cancellation_waits_before_deleting_output_d
 
     task = asyncio.create_task(swarm._handle_skills_request(req))
     assert await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.02)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

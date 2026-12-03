@@ -396,6 +396,13 @@ class SkillPackInstaller:
             try:
                 await asyncio.shield(commit_task)
             except asyncio.CancelledError:
+                # A second cancel must not leave the TemporaryDirectory while
+                # the worker thread is still publishing staged members.
+                while not commit_task.done():
+                    try:
+                        await asyncio.shield(commit_task)
+                    except asyncio.CancelledError:
+                        continue
                 try:
                     await commit_task
                 except Exception as exc:
