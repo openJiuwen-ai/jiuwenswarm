@@ -299,12 +299,28 @@ export class ProcessingRoundGuard {
       .filter((id) => id && !observerIds.has(id)));
     const currentRequests = new Set(currentIdentities.flatMap((item) => [item.requestId, item.ownerRequestId])
       .filter((id) => id && !observerRequests.has(id)));
-    const links = snapshotExecutionLinks(executions, records(payload.dispatches).filter(inSession));
+    const dispatches = records(payload.dispatches).filter(inSession);
+    const links = snapshotExecutionLinks(executions, dispatches);
     expandExecutionIdentities(links, { owners, requests });
     expandExecutionIdentities(links, { owners: currentOwners, requests: currentRequests }, {
       owners: observerIds, requests: observerRequests,
     });
     if (!currentOwners.size) return;
+    // A root may leave the ledger while its dispatch still owns a live child.
+    // Only an independent business dispatch can supply the missing evidence.
+    const newRootRequests = new Set<string>();
+    for (const dispatch of dispatches) {
+      const requestId = text(dispatch.request_id);
+      const executionId = text(dispatch.execution_id);
+      if (!requestId || !executionId) continue;
+      if (owners.has(executionId) || requests.has(requestId)) continue;
+      if (observerIds.has(executionId) || observerRequests.has(requestId)) continue;
+      const terminal = record(dispatch.terminal);
+      if (terminal?.event_type === 'chat.error') continue;
+      const roundComplete = terminal?.event_type === 'chat.processing_status' &&
+        terminal.is_processing === false && terminal.is_complete === true;
+      if (!roundComplete) newRootRequests.add(requestId);
+    }
     const currentBusinessRoots = new Set(executions
       .filter((item) => currentOwners.has(text(item.execution_id)) && !isObserver(item))
       .map((item) => text(item.root_request_id) ??
@@ -314,13 +330,14 @@ export class ProcessingRoundGuard {
       if (!['queued', 'running', 'waiting_for_control'].includes(String(execution.state))) return false;
       if (isObserver(execution) || execution.cancellation_requested === true) return false;
       const executionId = text(execution.execution_id);
-      const requestId = text(execution.root_request_id) ?? text(execution.request_id);
+      const rootRequestId = text(execution.root_request_id);
+      const requestId = rootRequestId ?? text(execution.request_id);
       if (!executionId || !requestId) return false;
       const nested = text(execution.parent_execution_id) ||
         (text(execution.root_request_id) && execution.root_request_id !== execution.request_id);
-      // With all ancestry evicted, a different nested ID cannot prove a new
-      // business task. Independent roots can still recover without that proof.
-      if (nested && !currentBusinessRoots.size) return false;
+      // An unfamiliar orphan ID alone cannot prove new work after pruning.
+      const hasNewRootDispatch = rootRequestId !== undefined && newRootRequests.has(rootRequestId);
+      if (nested && !currentBusinessRoots.size && !hasNewRootDispatch) return false;
       return !owners.has(executionId) && !requests.has(requestId);
     });
     if (!current) return;

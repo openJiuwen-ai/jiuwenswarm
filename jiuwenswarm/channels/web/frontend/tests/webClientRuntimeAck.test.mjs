@@ -1313,8 +1313,10 @@ for (const scenario of [
   { name: 'new-legacy', legacy: true, newExecution: true },
   { name: 'execution-only-old-child', executionOnly: true },
   { name: 'execution-only-new-task', executionOnly: true, newExecution: true },
+  { name: 'pruned-parent-new-child', prunedChild: true, newExecution: true },
+  { name: 'pruned-parent-old-child', prunedChild: true },
 ]) {
-  const { newExecution = false, observer = false, legacy = false, executionOnly = false } = scenario;
+  const { newExecution = false, observer = false, legacy = false, executionOnly = false, prunedChild = false } = scenario;
   test(`cursor recovery distinguishes a new execution from the draining owner: ${scenario.name}`, async () => {
     const previousSocket = FakeWebSocket.instance;
     const client = new webClient.constructor();
@@ -1345,7 +1347,8 @@ for (const scenario of [
         session_id: sessionId, is_processing: true, status: 'processing', mode: 'team',
         runtime: { worker_instance: 'worker', cursor: 4, is_processing: true, history_required: false,
           dispatches: [{ request_id: 'original-request', execution_id: 'execution-A' },
-            { request_id: 'observer-request', execution_id: 'observer-execution' }],
+            { request_id: 'observer-request', execution_id: 'observer-execution' },
+            ...(prunedChild && newExecution ? [{ request_id: 'new-request', execution_id: 'pruned-parent-B' }] : [])],
           executions: [
             ...(executionOnly ? [{ session_id: sessionId, execution_id: 'old-child-A', request_id: 'child-A',
               parent_execution_id: 'execution-A', root_request_id: 'original-request', state: 'running' }] : []),
@@ -1355,7 +1358,9 @@ for (const scenario of [
               { session_id: sessionId, execution_id: 'execution-A', request_id: 'original-request', state: 'running' },
             ] : []),
             { session_id: sessionId, execution_id: newExecution ? 'execution-B' : 'execution-A',
-            request_id: newExecution ? 'new-request' : 'original-request', state: 'running' }] },
+              request_id: newExecution ? 'new-request' : 'original-request', state: 'running',
+              ...(prunedChild ? { request_id: 'control-child', root_request_id: newExecution ? 'new-request' : 'original-request',
+                parent_execution_id: newExecution ? 'pruned-parent-B' : 'pruned-parent-A' } : {}) }] },
       };
       socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
       await new Promise(resolve => setImmediate(resolve));

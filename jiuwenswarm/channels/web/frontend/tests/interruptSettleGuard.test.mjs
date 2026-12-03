@@ -177,6 +177,56 @@ for (const lineage of [
   }
 }
 
+for (const scenario of [
+  'raw-request', 'canonical-request', 'execution-only', 'legacy-request', 'grandchild', 'parent-completed',
+  'round-completed', 'root-error', 'observer-execution', 'observer-request', 'old-owner', 'foreign-dispatch',
+  'missing-root', 'missing-dispatch',
+]) {
+  test(`pruned owners do not hide a new child with a live root dispatch: ${scenario}`, () => {
+    const guard = new ProcessingRoundGuard();
+    const marker = sequence => ({ worker_instance: 'worker', sequence });
+    for (const busy of [true, false]) guard.observe('session', {
+      event_type: 'chat.processing_status',
+      request_id: scenario === 'execution-only' ? undefined : 'transport-A',
+      turn_request_id: scenario === 'canonical-request' ? 'root-A' : undefined,
+      execution_id: scenario === 'legacy-request' ? undefined : 'execution-A',
+      is_processing: busy, is_complete: !busy, runtime_event: marker(busy ? 1 : 2),
+    }, 1, busy ? undefined : 10);
+    const oldRequest = scenario === 'canonical-request' ? 'root-A' : 'transport-A';
+    const child = { session_id: 'session', execution_id: 'child-B', request_id: 'control-B',
+      parent_execution_id: scenario === 'grandchild' ? 'pruned-middle-B' : 'pruned-parent-B',
+      root_request_id: 'root-B', state: 'running' };
+    const root = { request_id: 'root-B', execution_id: 'pruned-parent-B', phase: 'handler_returned', terminal: null };
+    const snapshot = { is_processing: true, worker_instance: 'worker', cursor: 4,
+      runtime_recovery_revision: 1, runtime_recovery_settlement: 10,
+      dispatches: [{ request_id: oldRequest, execution_id: 'execution-A', phase: 'completed' }, root],
+      executions: [child] };
+    if (scenario === 'parent-completed') root.terminal = { event_type: 'runtime.completed' };
+    if (scenario === 'round-completed') root.terminal = {
+      event_type: 'chat.processing_status', is_processing: false, is_complete: true,
+    };
+    if (scenario === 'root-error') root.terminal = { event_type: 'chat.error' };
+    if (scenario === 'old-owner') root.execution_id = 'execution-A';
+    if (scenario === 'foreign-dispatch') root.session_id = 'another-session';
+    if (scenario === 'missing-root') delete child.root_request_id;
+    if (scenario === 'missing-dispatch') snapshot.dispatches.pop();
+    if (scenario.startsWith('observer-')) snapshot.executions.unshift({
+      session_id: 'session', execution_id: scenario === 'observer-execution' ? root.execution_id : 'observer-B',
+      request_id: scenario === 'observer-request' ? root.request_id : 'observer-request-B',
+      team: { observation_only: true }, state: 'running',
+    });
+    const recovered = guard.recoverFromSnapshot('session', snapshot, 1, 10);
+    const supported = ['raw-request', 'canonical-request', 'execution-only', 'legacy-request', 'grandchild', 'parent-completed'];
+    assert.equal(recovered?.executionId, supported.includes(scenario) ? 'child-B' : undefined);
+    if (recovered) {
+      assert.equal(recovered.requestId, 'root-B');
+      assert.equal(guard.accepts('session', { execution_id: 'execution-A', is_processing: false, is_complete: true,
+        runtime_event: marker(5) }, { revision: 2, ownerRequestId: 'root-B', localSendPending: false,
+        pendingRequestId: undefined }), false, 'old A still cannot complete B');
+    }
+  });
+}
+
 test('authoritative settlement tokens change even within one clock tick', () => {
   const store = useChatStore.getState();
   const sessionId = 'settlement-token';
