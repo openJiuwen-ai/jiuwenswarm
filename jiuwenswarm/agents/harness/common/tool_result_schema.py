@@ -53,8 +53,8 @@ TRUSTED_INPUT_STATUSES = frozenset({STATUS_SUCCESS, STATUS_ERROR, STATUS_TIMEOUT
 
 # 单个工具结果文本进入模型/事件帧前的统一上限。失败命令、全盘扫描、大文件
 # 读入等场景可能一次返回数百万字符；不设限会让同一段文本被归一、错误提取、
-# tiktoken 统计反复处理，并把事件帧撑到 WebSocket 单帧预算之外（E-1129-2146-84c7：
-# 8.36M 字符 error_message → 16.7MB 帧 → 6MB 预算拒绝 → 整次 invocation 失败）。
+# tiktoken 统计反复处理，并把事件帧撑到 WebSocket 单帧预算之外：无界的
+# error_message 会让单帧超过 6MB 预算，传输层转成终止性错误，整次 invocation 失败。
 # 只保留头尾并标注省略量；完整内容由工具层落盘（shell 的 <persisted-output>）。
 MAX_TOOL_TEXT_CHARS = 60_000
 # ``data`` 里的正文是工具业务载荷，不是展示文本：read_file 上限为 256KB，

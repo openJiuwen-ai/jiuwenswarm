@@ -235,8 +235,8 @@ async def test_emit_tool_result_deepresearch_completed_emits_content_result_and_
 async def test_emit_tool_result_bounds_promoted_fields_and_raw_output() -> None:
     """提升到帧顶层的 error_message/display 与 raw_output 必须有界。
 
-    回归 E-1129-2146-84c7：result 已截到 60000，但 error_message 仍是
-    8.36M 字符，提升后组装出 16.7MB 单帧，被 6MB 发送预算拒绝。
+    不变量：result 已按展示上限截断，但提升到帧顶层的 error_message/display
+    也必须同口径有界；否则单帧会超过 6MB 发送预算。
     """
     session = _FakeSession()
     huge = "E" * 8_000_000

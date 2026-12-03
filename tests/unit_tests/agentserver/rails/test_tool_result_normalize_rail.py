@@ -1225,7 +1225,7 @@ def test_tool_result_dict_text_json_fallback_dedupes_flattened_keys() -> None:
     assert '"summary": "ok"' in text
 
 
-# ── 超大工具文本上限（E-1129-2146-84c7） ─────────────────────
+# ── 超大工具文本上限 ─────────────────────────────────────────
 
 def test_huge_error_message_is_clipped() -> None:
     huge = "E" * 8_000_000

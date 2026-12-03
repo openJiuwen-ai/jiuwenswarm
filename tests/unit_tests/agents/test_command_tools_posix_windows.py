@@ -308,8 +308,8 @@ class TestBuildSubprocessEnvTrackBFilter:
 def test_mcp_exec_command_default_output_limit_is_bounded() -> None:
     """mcp_exec_command 的默认 max_output_chars 不能是 0（无界）。
 
-    回归 E-1129-2146-84c7 的同族路径：0 会让失败命令的 stderr 全文进入
-    tool_result。默认对齐 stock BashTool 的 20000；0 仅作显式 opt-out。
+    不变量：0 是唯一显式无界值；非法/负值必须回落到有界默认值。默认对齐
+    stock BashTool 的 20000；0 会让失败命令的 stderr 全文进入 tool_result。
     """
     import inspect
 
