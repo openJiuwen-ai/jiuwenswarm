@@ -330,12 +330,21 @@ def _component_state(
 
 def _hopper_component_state(
     item: dict[str, Any] | None,
+    platform_id: str,
 ) -> tuple[str, str]:
     """Project Hopper's installation state; licensing is guidance, not status."""
 
     base_state = _component_state(item, [], {}, {})
     if base_state == "unsupported":
         return base_state, ""
+    if platform_id.startswith("macos-"):
+        inventory = item.get("inventory") if isinstance(item, dict) else None
+        inventory_state = (
+            str(inventory.get("state") or "") if isinstance(inventory, dict) else ""
+        )
+        if base_state == "available" and inventory_state == "configured":
+            return "available", ""
+        return "needs_action", "macOS 上的 Hopper 需要安装并配置启动器路径。"
     if base_state == "missing":
         return "missing", "Hopper 尚未安装。请先在增强能力中完成安装。"
     if base_state == "failed":
@@ -596,6 +605,7 @@ def build_capability_cards(
                 if component_id == "hopper":
                     state, reason = _hopper_component_state(
                         enhanced.get(component_id),
+                        platform_id,
                     )
                 else:
                     state = _component_member_state(
