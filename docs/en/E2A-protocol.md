@@ -335,6 +335,15 @@ Precedence and behavior:
 - **Path form:** absolute paths are recommended. Relative paths are
   resolved against the AgentServer process cwd, not the client's.
 
+For the independent `minimal` mode, its first business request uses the
+same normalized project/workspace inputs for runtime binding, permission
+and tool assembly, and request validation. A client that omitted the
+project directory during `session.create` may supply `workspace_dir` in
+its first `chat.send`; an empty default-project identity must not bind
+that turn to an unrelated scratch directory. Bare `cwd` does not establish
+a project root. Once the session runs, its root stays fixed; changing it
+requires a new session.
+
 ```json
 {
   "method": "session/prompt",

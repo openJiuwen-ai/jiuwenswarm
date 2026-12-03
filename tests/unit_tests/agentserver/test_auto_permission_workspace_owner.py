@@ -625,3 +625,28 @@ async def test_pending_code_manual_answer_reuses_original_code_owner(auto_config
                        request_id="manual-code-request", answers=[{"value": "allow_once"}])
     assert await manager.get_agent_for_request(request) is code
     assert manager.project_dirs == []
+
+
+@pytest.mark.parametrize("auto", [False, True])
+async def test_minimal_answer_reuses_its_original_owner(auto_config, tmp_path, auto):
+    manager = _CapturingManager()
+    owner = _SessionOwner(auto=auto)
+    manager.agents["web"] = {
+        "agent::original": _SessionOwner(auto=True),
+        "code:normal:original": _SessionOwner(auto=True),
+        "minimal::original": owner,
+    }
+    pending = _request(
+        tmp_path,
+        mode="minimal",
+        project_dir=str(tmp_path),
+        source="permission_interrupt",
+        request_id="minimal-only-request",
+        answers=[{"value": "allow_once"}],
+    )
+
+    assert manager.get_agent_for_session_nowait("web", "session-a", mode="minimal") is owner
+    auto_owner = manager.get_auto_permission_agent_for_session_nowait("web", "session-a", mode="minimal")
+    assert auto_owner is (owner if auto else None)
+    assert await manager.get_agent_for_request(pending) is owner
+    assert manager.project_dirs == []

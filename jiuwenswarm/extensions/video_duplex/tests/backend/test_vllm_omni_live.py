@@ -52,7 +52,7 @@ async def test_real_duplex_model_executes_one_task_and_answers_with_its_result(m
     manager = video_search.VideoSearchManager(
         SimpleNamespace(send_event=AsyncMock()),
         SimpleNamespace(send_request=AsyncMock(return_value=SimpleNamespace(ok=True, payload={"files": []}))),
-        log_event=lambda _event: None, qwen_active=lambda: False, path=tmp_path / "tasks.sqlite",
+        log_event=lambda _event: None, path=tmp_path / "tasks.sqlite",
         authorize=lambda _ws, scope: ("alice", scope), scheduled_jobs=AsyncMock(return_value=[]),
     )
     manager.duplex_bridges = DuplexBridgeRegistry(manager)

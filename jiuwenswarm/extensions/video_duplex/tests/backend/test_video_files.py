@@ -63,7 +63,6 @@ async def test_streamed_files_remain_in_job_status_after_missed_delivery(file_in
             return_value=SimpleNamespace(ok=True, payload={"user_id": "local-test"})
         )),
         log_event=lambda _: None,
-        qwen_active=lambda: True,
         path=tmp_path / "tasks.sqlite",
         authorize=lambda ws, scope: ("local-test", scope),
     )

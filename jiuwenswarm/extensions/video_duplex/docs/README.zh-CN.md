@@ -1,16 +1,16 @@
 # 全双工视频插件
 
-`video-duplex` 是 JiuwenSwarm 的全栈 Application Plugin。摄像头、共享屏幕、
-麦克风、模型协议、ASR/TTS 和搜索编排均位于本插件目录；Jiuwen 核心只提供通用的
-插件发现、页面挂载、RPC/WebSocket 路由和 Core Agent 服务注入。
+`video-duplex` 提供实时媒体、模型协议与任务编排。普通聊天的 ASR/TTS 位于
+`common/speech.py` 与 `gateway/channel_manager/web/speech_handlers.py`，由独立的
+`speech` 扩展注册，禁用或卸载全双工扩展不会关闭普通语音服务。
 
 ```mermaid
 flowchart LR
     Browser[浏览器媒体与对话] --> Host[Application Plugin Host]
     Host --> Plugin[extensions/video_duplex]
-    Plugin --> JoyAI[JoyAI Chat Completions]
     Plugin --> Qwen[Qwen Omni Realtime]
-    Plugin --> Voice[ASR / TTS]
+    Host --> Speech[speech 扩展]
+    Speech --> Voice[公共 HTTP ASR / TTS]
     Plugin --> Core[Jiuwen Core Agent 搜索]
 ```
 
@@ -28,40 +28,11 @@ flowchart LR
 在设置页保存后，新请求会直接使用最新配置。手动修改 `.env` 时需要重启 Gateway。
 `VIDEO_DUPLEX_ENABLED=false` 会禁用插件并隐藏全双工侧栏入口。
 
-### JoyAI + OpenAI 兼容 ASR/TTS
-
-```dotenv
-VIDEO_DUPLEX_ENABLED=true
-VIDEO_LIVE_MODE=joyai
-JOYAI_API_BASE=https://modelservice.jdcloud.com/v1
-JOYAI_API_KEY=pk-your-key
-JOYAI_MODEL_NAME=jdopensource/JoyAI-VL-Interaction
-
-VOICE_PROTOCOL=openai_http
-VOICE_ASR_ENDPOINT=https://api.siliconflow.cn/v1/audio/transcriptions
-VOICE_TTS_ENDPOINT=https://api.siliconflow.cn/v1/audio/speech
-VOICE_API_KEY=sk-your-key
-VOICE_ASR_MODEL=FunAudioLLM/SenseVoiceSmall
-VOICE_TTS_MODEL=FunAudioLLM/CosyVoice2-0.5B
-VOICE_TTS_VOICE=FunAudioLLM/CosyVoice2-0.5B:anna
-```
-
-`JOYAI_API_BASE` 填到 `/v1`，不要填到 `/chat/completions`。JoyAI 视觉模型不直接
-处理麦克风或生成语音，因此必须配置独立 ASR/TTS。
-
-如使用 JoyAI 原生语音 WebSocket：
-
-```dotenv
-VOICE_PROTOCOL=native_ws
-VOICE_ASR_ENDPOINT=ws://127.0.0.1:8994/ws/asr
-VOICE_TTS_ENDPOINT=ws://127.0.0.1:8992/ws/tts
-```
 
 ### Qwen Omni Realtime
 
 ```dotenv
 VIDEO_DUPLEX_ENABLED=true
-VIDEO_LIVE_MODE=realtime
 VIDEO_REALTIME_PROVIDER=qwen_omni
 QWEN_OMNI_REALTIME_URL=wss://your-workspace.example.com/api-ws/v1/realtime
 QWEN_OMNI_API_KEY=sk-your-key
@@ -158,13 +129,6 @@ sequenceDiagram
     M-->>P: 文字与语音
 ```
 
-| 能力 | JoyAI | Qwen Omni Realtime |
-|---|---|---|
-| 模型连接 | 逐帧 Chat Completions | 持久 WebSocket |
-| 语音 | 独立 ASR/TTS | 模型原生音频 |
-| 搜索触发 | 模型 delegation | function call |
-| 搜索执行 | Jiuwen Core Agent | Jiuwen Core Agent |
-| 打断 | 停止独立 TTS | `response.cancel` |
 
 ## 使用与验证
 
@@ -178,8 +142,7 @@ sequenceDiagram
 
 | 文件 | 内容 |
 |---|---|
-| `joyai-video.jsonl` | 帧请求、原始结果、延迟和限流 |
-| `asr-results.jsonl` | 转写、空结果、噪音过滤和延迟 |
+| `speech.jsonl` | 普通语音请求结果、长度与延迟，不记录转写正文 |
 | `video-task-routing.jsonl` | 搜索、TTS 和工具调用 |
 | `realtime-interrupt.jsonl` | Realtime 状态与打断 |
 
@@ -201,13 +164,13 @@ flowchart LR
 - 已提交任务继续接收推送并定期查询状态，完整结果独立显示并写入原对话历史；重复推送不会重复插入结果。
 - 旧连接的 Qwen `call_id` 不会交给新连接。停止期间完成的结果只显示文字，不会在重连后自动补播。
 
-这一步不恢复 Qwen/JoyAI 的模型对话历史，也不包含浏览器刷新、页面卸载或后端重启后的未完成任务恢复；任务追踪目前保存在任务页运行时中。
+这一步不恢复 Qwen 的模型对话历史，也不包含浏览器刷新、页面卸载或后端重启后的未完成任务恢复；任务追踪目前保存在任务页运行时中。
 
 验证：在前端目录执行 `npm run test:task-full-duplex` 和 `npm run test:qwen-barge-in`。人工验证可提交一个耗时任务，停止全双工，确认任务仍完成并显示结果；再启动后提交关联请求，确认沿用同一工具上下文。
 
 ## 手动调整委托任务
 
-任务页右侧的「进度」中，Qwen 与 JoyAI 共用任务控制：等待任务可拖到另一项前面，也可使用「设为下一项」或菜单中的上移、下移；点击停止按钮可取消等待任务或停止执行中的任务。菜单的「停止当前任务并执行此项」会先请求 Jiuwen Core Agent 停止当前任务，确认后再执行所选任务，不会关闭音视频连接。
+任务页右侧的「进度」中，全双工使用任务控制：等待任务可拖到另一项前面，也可使用「设为下一项」或菜单中的上移、下移；点击停止按钮可取消等待任务或停止执行中的任务。菜单的「停止当前任务并执行此项」会先请求 Jiuwen Core Agent 停止当前任务，确认后再执行所选任务，不会关闭音视频连接。
 
 「正在停止」表示尚未确认终止；失败时显示错误并保留实际状态。停止记录、已有回答和文件产物仍保留，已经完成的外部操作不会回滚。队列顺序由后端确认，过期的调整请求会被拒绝并刷新。取消结果会结束 Qwen 对应的工具调用，但不会触发新的语音播报。
 
@@ -229,8 +192,7 @@ flowchart LR
 | 页面 | `frontend/VideoLivePanel/index.tsx` |
 | 任务归属与结果去重 | `frontend/taskDuplexJobs.ts` |
 | 任务页结果订阅、恢复与持久化 | `frontend/TaskFullDuplexRuntime.tsx` |
-| JoyAI 调度 | `frontend/VideoLivePanel/joyaiProvider.ts` |
 | Qwen 会话 | `frontend/VideoLivePanel/qwenOmniSession.ts` |
 | 后端编排 | `backend/video_live.py` |
-| ASR/TTS | `backend/video_voice.py` |
+| ASR/TTS | `jiuwenswarm/common/speech.py`、`jiuwenswarm/gateway/channel_manager/web/speech_handlers.py` |
 | 搜索 | `backend/video_search.py` |

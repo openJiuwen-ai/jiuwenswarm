@@ -22,6 +22,7 @@ from .tasks.prompts import (
     task_query_instructions,
 )
 from jiuwenswarm.runtime.tool_calls.types import ToolExecutionContext
+from .settings import realtime_provider
 from .tool_adapters.qwen_rpc import execute_qwen_rpc
 from .core_receipts import receipt_payload
 
@@ -525,13 +526,12 @@ class VideoSearchManager:
         *,
         normalize_media_attachments=None,
         log_event,
-        qwen_active,
         max_concurrency=2,
         path=None,
         authorize=task_identity,
         scheduled_jobs=gateway_scheduled_jobs,
     ):
-        self.channel, self.log_event, self.qwen_active = channel, log_event, qwen_active
+        self.channel, self.log_event = channel, log_event
         self.client, self.normalize_media = agent_client, normalize_media_attachments
         self.path, self.authorize, self.concurrency = path, authorize, max_concurrency
         self._service = None
@@ -954,7 +954,7 @@ class VideoSearchManager:
     async def handle_qwen_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if not self.qwen_active():
+            if realtime_provider() not in {"qwen_omni", "doubao"}:
                 raise ValueError("Qwen Omni Realtime is not the active provider")
             return await execute_qwen_rpc(self, ws, params, ToolExecutionContext(owner, scope))
 
@@ -965,13 +965,13 @@ class VideoSearchManager:
             "question": str(params.get("question") or "")[:1000],
         })
 
-    async def manage_queue_call(self, owner, scope, call, instruction, *, allow_answers=True, reply_language="match"):
+    async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language="match"):
         """Share deduplication and lifecycle for provider queue management calls."""
         from .cron_control import CronControl
         from .queue_manager import manage_queue
 
         key = (owner, scope, call.call_id)
-        signature = (call.task, instruction, allow_answers, reply_language)
+        signature = (call.task, instruction, reply_language)
         existing = self._queue_requests.get(key)
         if existing is not None and existing[0] != signature:
             raise ValueError("Queue command ID reused with different instructions")
@@ -983,7 +983,7 @@ class VideoSearchManager:
                 del self._queue_requests[expired]
             task = asyncio.create_task(manage_queue(
                 self, owner, scope, call, instruction,
-                allow_answers=allow_answers, reply_language=reply_language,
+                reply_language=reply_language,
                 cron=CronControl(owner),
             ))
             self._queue_requests[key] = (signature, task)
@@ -996,11 +996,9 @@ class VideoSearchManager:
             cached[1].cancel()
             await asyncio.gather(cached[1], return_exceptions=True)
 
-    async def operate(self, owner, scope, call, *, ws=None, approvals_only=False, user_instruction=""):
+    async def operate(self, owner, scope, call, *, ws=None, user_instruction=""):
         args = call.arguments
         if call.name == "jiuwen_form_answer":
-            if approvals_only:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
             with self.service.store.transaction() as db:
                 tasks = self.service.store.rows(db, owner, scope)
                 replay, pending = [], []
@@ -1130,8 +1128,6 @@ class VideoSearchManager:
                     ws, owner, scope, args["interaction_id"], args["answers"]
                 )
             interaction = self.service.get(owner, scope, args["job_id"]).get("interaction")
-            if approvals_only and approval_cards(interaction) is None:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
             try:
                 result = await self.service.answer(
                     owner,

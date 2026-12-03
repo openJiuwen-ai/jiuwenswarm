@@ -110,7 +110,7 @@ async def test_task_rpc_trace_distinguishes_completion_and_rejection(monkeypatch
 
     manager = DiagnosticManager(
         SimpleNamespace(send_response=send_response), None,
-        log_event=lambda *args: None, qwen_active=lambda: True,
+        log_event=lambda *args: None,
     )
     await manager.respond(
         object(), "rpc-1", action,
