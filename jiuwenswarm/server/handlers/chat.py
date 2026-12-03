@@ -26,6 +26,7 @@ from jiuwenswarm.server.handlers._shared import (
     _plan_active_sessions,
     _plan_exited_sessions,
     _request_query_text,
+    _request_user_id,
     _session_team_binding_lock,
     _sessions_dir_for_request,
     _uses_tenant_pool,
@@ -645,6 +646,7 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
             )
             update_session_metadata(
                 session_id=session_id,
+                user_id=_request_user_id(request),
                 channel_id=request.channel_id or None,
                 user_content=query,
                 mode=canonical_mode,

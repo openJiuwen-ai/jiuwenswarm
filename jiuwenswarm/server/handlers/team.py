@@ -9,6 +9,7 @@ import json
 import logging
 import shutil
 import time
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -18,10 +19,19 @@ from jiuwenswarm.common.e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.agents.harness.team.team_memory_scope import (
+    MEMORY_DELETE_DELETED,
+    MEMORY_DELETE_FAILED,
+    TeamMemoryLifecycleError,
+    delete_shared_team_memory_dir,
+    resolve_team_memory_owner,
+    shared_team_memory_lifecycle,
+)
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.handlers._shared import (
     _effective_config_for_request,
     _is_team_metadata_mode,
+    _request_user_id,
     _session_team_binding_lock,
     _sessions_dir_for_request,
     resolve_agent_request_mode,
@@ -720,6 +730,7 @@ def _restore_officeclaw_team_session(
         update_session_metadata(
             session_id=session_id, team_name=binding.team_name,
             mode=restored_mode,
+            user_id=_request_user_id(request),
             channel_id=metadata.get("channel_id") or request.channel_id,
             runtime_team_name=runtime_name, team_template_id=binding.template_id,
             team_template_snapshot=snapshot, touch_last_message_at=False,
@@ -855,6 +866,7 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
             try:
                 update_session_metadata(
                     session_id=session_id,
+                    user_id=_request_user_id(request),
                     channel_id=str(request.channel_id or "").strip() or None,
                     mode=canonical_mode,
                     team_name=existing_binding.team_name,
@@ -990,6 +1002,7 @@ async def handle_team_delete(ctx: RequestContext) -> None:
     is_team = is_team_params(params)
     team_name = str(params.get("team_name") or "").strip()
 
+    memory_result = None
     if not team_name:
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1010,10 +1023,20 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             metadata=request.metadata,
         )
     else:
+        memory_lifecycle = ExitStack()
         try:
             binding_store = get_team_binding_store()
             entity_store = get_team_entity_store()
             sessions_root = _sessions_dir_for_request(request)
+            user_id = _request_user_id(request)
+            memory_owner = resolve_team_memory_owner(
+                request_metadata=request.metadata,
+                user_id=user_id,
+                sessions_root=sessions_root,
+            )
+            memory_lifecycle.enter_context(
+                shared_team_memory_lifecycle(team_name, memory_owner, deleting=True)
+            )
             team_session_ids = await _find_team_session_ids(
                 team_name,
                 sessions_root=sessions_root,
@@ -1029,24 +1052,90 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                         metadata=request.metadata,
                     )
                 else:
-                    entity_store.delete_team_directory(team_name)
-                    binding_store.delete(team_name)
-                    resp = AgentResponse(
-                        request_id=request.request_id,
-                        channel_id=request.channel_id,
-                        ok=True,
-                        payload={
-                            "team_name": team_name,
-                            "session_ids": [],
-                            "deleted": True,
-                        },
-                        metadata=request.metadata,
-                    )
+                    try:
+                        memory_result = await delete_shared_team_memory_dir(
+                            logical_team_name=team_name,
+                            request_metadata=request.metadata,
+                            user_id=user_id,
+                            sessions_root=sessions_root,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "[AgentWebSocketServer] shared team memory cleanup failed: "
+                            "team=%s",
+                            team_name,
+                        )
+                        memory_result = MEMORY_DELETE_FAILED
+                    if memory_result == MEMORY_DELETE_FAILED:
+                        # Keep entity/binding so the caller can retry; reporting
+                        # success here would make a retry hit NOT_FOUND.
+                        resp = AgentResponse(
+                            request_id=request.request_id,
+                            channel_id=request.channel_id,
+                            ok=False,
+                            payload={
+                                "error": "team memory cleanup failed",
+                                "code": "DELETE_FAILED",
+                                "reason": "TEAM_MEMORY_DELETE_FAILED",
+                                "team_name": team_name,
+                                "deleted": False,
+                            },
+                            metadata=request.metadata,
+                        )
+                    else:
+                        entity_store.delete_team_directory(team_name)
+                        binding_store.delete(team_name)
+                        resp = AgentResponse(
+                            request_id=request.request_id,
+                            channel_id=request.channel_id,
+                            ok=True,
+                            payload={
+                                "team_name": team_name,
+                                "session_ids": [],
+                                "deleted": True,
+                            },
+                            metadata=request.metadata,
+                        )
             else:
                 checkpoint_resp = await ctx.services.ensure_persistent_checkpointer_response(request)
                 if checkpoint_resp is not None:
                     resp = checkpoint_resp
                 else:
+                    try:
+                        memory_result = await delete_shared_team_memory_dir(
+                            logical_team_name=team_name,
+                            request_metadata=request.metadata,
+                            user_id=user_id,
+                            sessions_root=sessions_root,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "[AgentWebSocketServer] shared team memory cleanup failed: "
+                            "team=%s",
+                            team_name,
+                        )
+                        memory_result = MEMORY_DELETE_FAILED
+                    if memory_result == MEMORY_DELETE_FAILED:
+                        # Resolve the failure-prone memory cleanup BEFORE any
+                        # irreversible step (stop runtime, delete session dirs).
+                        resp = AgentResponse(
+                            request_id=request.request_id,
+                            channel_id=request.channel_id,
+                            ok=False,
+                            payload={
+                                "error": "team memory cleanup failed",
+                                "code": "DELETE_FAILED",
+                                "reason": "TEAM_MEMORY_DELETE_FAILED",
+                                "team_name": team_name,
+                                "deleted": False,
+                            },
+                            metadata=request.metadata,
+                        )
+                        wire = encode_agent_response_for_wire(
+                            resp, response_id=request.request_id
+                        )
+                        await ctx.sink.send_wire(wire)
+                        return
                     from jiuwenswarm.agents.harness.team import (
                         kv_cache_hooks as team_kv_cache_hooks,
                     )
@@ -1151,8 +1240,8 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                                 metadata=request.metadata,
                             )
                         else:
-                            # agent-core normally removes team_home; retry here because it logs and
-                            # suppresses filesystem cleanup failures.
+                            # agent-core normally removes team_home; retry here
+                            # because it logs and suppresses cleanup failures.
                             entity_store.delete_team_directory(team_name)
                             binding_store.delete(team_name)
                             resp = AgentResponse(
@@ -1166,6 +1255,20 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                                 },
                                 metadata=request.metadata,
                             )
+        except TeamMemoryLifecycleError as exc:
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "error": str(exc),
+                    "code": "DELETE_FAILED",
+                    "reason": "TEAM_MEMORY_DELETE_FAILED",
+                    "team_name": team_name,
+                    "deleted": False,
+                },
+                metadata=request.metadata,
+            )
         except (TeamBindingStoreError, TeamEntityStoreError) as exc:
             resp = AgentResponse(
                 request_id=request.request_id,
@@ -1174,7 +1277,27 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                 payload={"error": str(exc), "code": getattr(exc, "code", "DELETE_FAILED")},
                 metadata=request.metadata,
             )
+        except Exception:
+            if memory_result != MEMORY_DELETE_DELETED:
+                raise
+            logger.exception("[AgentWebSocketServer] team delete partially completed: team=%s", team_name)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "error": "team cleanup failed after deleting team memory",
+                    "code": "DELETE_FAILED",
+                    "team_name": team_name,
+                    "deleted": False,
+                },
+                metadata=request.metadata,
+            )
+        finally:
+            memory_lifecycle.close()
 
+    if not resp.ok and memory_result == MEMORY_DELETE_DELETED:
+        resp.payload["team_memory_deleted"] = True
     wire = encode_agent_response_for_wire(resp, response_id=request.request_id)
     await ctx.sink.send_wire(wire)
 

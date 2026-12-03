@@ -441,6 +441,27 @@ def _agent_workspace_dir_for_request(request: AgentRequest) -> Path:
     )
 
 
+def _request_user_id(request: AgentRequest) -> str | None:
+    """Return the authoritative wire user id for a request, if any.
+
+    OfficeClaw sends it at ``metadata.user_id`` (a stable hashed identity);
+    web channels may also carry it in ``params["user_id"]``.  Returning
+    ``None`` for an empty value keeps ``update_session_metadata`` from
+    clearing an existing stored owner.
+    """
+    from jiuwenswarm.common.request_identity import web_routing_identity
+
+    metadata = request.metadata if isinstance(request.metadata, dict) else None
+    user_id = str(web_routing_identity(metadata).get("user_id") or "").strip()
+    if user_id:
+        return user_id
+    params = getattr(request, "params", None)
+    if isinstance(params, dict):
+        fallback = str(params.get("user_id") or "").strip()
+        return fallback or None
+    return None
+
+
 def _effective_config_for_request(request: AgentRequest) -> Any:
     """Return the resolved OfficeClaw tenant snapshot; native gateway keeps disk config."""
     from jiuwenswarm.common.config import resolve_env_vars
