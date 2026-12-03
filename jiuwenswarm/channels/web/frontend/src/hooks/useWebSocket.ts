@@ -4546,7 +4546,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
 
-        let sessionId = resolveEventSessionId(payload);
+        // Route old ordinary finals without replacing the new turn's execution target.
+        const staleForegroundFinal = !knownGoalStreamFinal && !crossSession && !extractAutomation(payload) &&
+          payload.source !== 'session_task_summary' &&
+          isStaleForegroundTerminal(getPayloadSessionId(payload) || '', payload);
+        let sessionId = resolveEventSessionId(staleForegroundFinal ? { ...payload, execution_id: undefined } : payload);
         // cron 广播 session_id 为空（后端对 web 通道置空），
         // 优先使用 cronMeta.exec_session_id 路由到定时任务专属会话。
         // 若后端未提供 exec_session_id，用 job_id 查 lastRunSessionId（"立即执行"时存入）。
@@ -6324,14 +6328,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const currentRequestId = processingRequestIdsRef.current.get(getPayloadSessionId(payload) || '');
           if (currentRequestId && getPayloadRequestId(payload) !== currentRequestId) return;
         }
-        const sessionId = resolveEventSessionId(payload);
+        const errorRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+        const staleForegroundError = !extractAutomation(payload) &&
+          !(errorRequestId && knownGoalStreamRequestIdsRef.current.has(errorRequestId)) &&
+          isStaleForegroundTerminal(getPayloadSessionId(payload) || '', payload);
+        const sessionId = resolveEventSessionId(staleForegroundError ? { ...payload, execution_id: undefined } : payload);
         if (!sessionId) return;
         const workerUnavailable = payload.code === 'WORKER_CLOSED' || payload.code === 'WORKER_UNSTABLE';
         const localSendPending = localSendPendingRef.current.has(sessionId);
         const currentRequestId = localSendPending
           ? localSendPendingRef.current.get(sessionId)
           : processingRequestIdsRef.current.get(sessionId);
-        const errorRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
         // An unattributed or older Worker error cannot own a newer Team turn.
         // A local send has already advanced the turn before processing_status arrives.
         if (
@@ -6346,9 +6353,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const rawErrorMsg =
           typeof payload.error === 'string' ? payload.error : t('network.unknownError');
         const errorMsg = describeChatError(payload, rawErrorMsg, t);
-        if (!extractAutomation(payload) &&
-          !(errorRequestId && knownGoalStreamRequestIdsRef.current.has(errorRequestId)) &&
-          isStaleForegroundTerminal(sessionId, payload)) {
+        if (staleForegroundError) {
           if (errorRequestId) {
             rememberFinalizedRequest(errorRequestId);
             supersededChatStreamIdsRef.current.delete(errorRequestId);
