@@ -15,6 +15,8 @@ files:
   - jiuwenswarm/channels/web/frontend/src/services/webClient.ts
   - jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
   - jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
+  - jiuwenswarm/channels/web/frontend/src/utils/wsEventDedup.ts
+  - jiuwenswarm/channels/web/frontend/tests/wsEventDedup.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/interruptSettleGuard.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/webClientRuntimeAck.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/teamLiveRecovery.test.mjs
@@ -223,3 +225,12 @@ B 只剩 running 子执行时，currentBusinessRoots 为空，前端拒绝 Worke
 前端分别 240 / 219 项通过，后台分别 226 / 234 项通过，两边 Vite 构建通过。
 真实 Core drain 挂起对照仍确认：handler active、账本 running、drain pending 时，目标报 busy=true，候选报 busy=false。
 后续仅追加本记录及 PR 描述；没有原测试机完整 LLM/swarmflow 回放，远端 CI 按推送后实际 head 单独确认。
+
+交付时 develop 新合入 `1a541d8dd`（#7637 历史恢复），与本 PR 的去重键返回表达式产生一处冲突。
+合并同时保留 lifecycleFrameKey 和 segmentKey，并补一项“同请求不同分段、不同生命周期帧均可区分，原样重放仍去重”的回归。
+合并后验证源码 `cc9ff34d9`：主要前端 241 项、常规后台 226 项通过，附加历史前端 40 项、历史后台 336 项通过，
+冻结反例仍 7/7 通过，Vite 构建通过。此前 240 项结果对应合入 #7637 前的源码，不作为合并后证据。
+
+扩展 session-input 套件为 130 passed / 5 failed；同测试文件在不含本 PR 的目标 `1a541d8dd` 上也为 130 / 5，失败集完全相同。
+分别涉及终态/非终态转发错误、断线清除 MoA 状态、zh/en 历史 reconciliation 提示的 processing 断言。
+该套件按基线失败单独记录，未计入全绿套件；候选和目标的完整日志及失败集对照保存在外部交付证据。
