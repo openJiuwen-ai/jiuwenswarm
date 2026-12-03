@@ -70,6 +70,8 @@ from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
     _transform_safety,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _REFERENCE_ON_DEMAND_CN,
+    _REFERENCE_ON_DEMAND_EN,
     _fix_todo_status_discipline,
     _rewrite_todo_names,
     _strip_todo_rules,
@@ -265,6 +267,9 @@ def _render_skill_protocol(ctx: PromptRenderContext) -> tuple[PromptSection, ...
             new_text = None
     if new_text is None:
         return ()
+    # 改动7：参考按需读，追加到 skill_protocol 段末尾（纯提示词，不依赖 skill 文档改动）。
+    ref = _REFERENCE_ON_DEMAND_CN if ctx.is_cn else _REFERENCE_ON_DEMAND_EN
+    new_text = new_text + ref
     return (
         PromptSection(
             name="skill_protocol",
