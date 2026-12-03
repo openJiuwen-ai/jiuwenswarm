@@ -1,3 +1,4 @@
+import { federatedTokenForRequest } from '../auth/manager/authSession';
 import { resolveUserId } from '../utils/userId';
 
 export interface RuntimeScope {
@@ -118,22 +119,8 @@ export function buildRuntimeIdentityHeaders(
   if (runtimeTemplateId && isByteString(runtimeTemplateId)) headers['X-Runtime-Template-Id'] = runtimeTemplateId;
   if (agentTemplateId && isByteString(agentTemplateId)) headers['X-Agent-Template-Id'] = agentTemplateId;
   if (token && isByteString(token)) headers.Authorization = `Bearer ${token}`;
-  if (typeof localStorage !== 'undefined' && userId) {
-    try {
-      const federation = JSON.parse(localStorage.getItem('openjiuwen_federation') || 'null');
-      if (
-        federation?.user_id === userId &&
-        federation.token_type === 'Bearer' &&
-        typeof federation.access_token === 'string' &&
-        federation.access_token &&
-        isByteString(federation.access_token)
-      ) {
-        headers['X-User-Token'] = `Bearer ${federation.access_token}`;
-      }
-    } catch {
-      // Ignore an incomplete or outdated browser session record.
-    }
-  }
+  const userToken = userId ? federatedTokenForRequest(userId) : null;
+  if (userToken && isByteString(userToken)) headers['X-User-Token'] = `Bearer ${userToken}`;
   if (sessionId && isByteString(sessionId)) headers['X-Session-Id'] = sessionId;
   return headers;
 }

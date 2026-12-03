@@ -8,6 +8,7 @@
     "unknownVersion": "unknown"
   },
   "userLogin": {
+    "expired": "Your login authorization has expired. Please sign in again.",
     "language": "Interface language",
     "title": "JiuwenSwarm Sign In",
     "username": "Username",
