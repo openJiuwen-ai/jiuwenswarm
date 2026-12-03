@@ -118,7 +118,8 @@ class SkillToolkit:
                 if cap_root.is_dir():
                     for cap in cap_root.iterdir():
                         if cap.is_dir() and not cap.name.startswith("_"):
-                            yield cap, cap.name
+                            # 能力不能单独安装，安装标识固定为总目录。
+                            yield cap, BUILTIN_CATALOG_NAME
                 # 总目录本身仍是可安装技能；已安装时由调用方按目录名跳过。
                 yield child, None
                 continue
@@ -171,13 +172,27 @@ class SkillToolkit:
                 continue
 
             identifier = catalog_name or name
+            installed = (
+                identifier in installed_names
+                or name in installed_names
+                or skill_dir.name in installed_names
+            )
+            if catalog_name:
+                capability = (
+                    user_skills_dir
+                    / BUILTIN_CATALOG_NAME
+                    / _BUILTIN_CAPABILITY_RELATIVE
+                    / skill_dir.name
+                    / "SKILL.md"
+                )
+                installed = installed or capability.is_file()
             results.append(
                 {
                     "name": name,
                     "description": description[:80],
                     "source": "builtin",
                     "identifier": identifier,
-                    "installed": identifier in installed_names or name in installed_names,
+                    "installed": installed,
                     "is_builtin": True,
                     "is_builtin_source": True,
                     "score": None,
@@ -842,7 +857,8 @@ class SkillToolkit:
                     "Search installable skills from ClawHub, TeamSkillsHub, "
                     "and builtin directory. Use the returned identifier with install_skill "
                     "(ClawHub slug, TeamSkillsHub asset_id, or skill name "
-                    "when source is builtin)."
+                    "when source is builtin). Capabilities inside workswarm-builtin "
+                    "use that catalog name as their identifier."
                 ),
                 input_params={
                     "type": "object",
