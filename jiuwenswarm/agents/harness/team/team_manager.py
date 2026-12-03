@@ -557,6 +557,11 @@ class TeamManager:
             Callable[[str], Awaitable[None]] | None
         ) = None
         self._teammate_quota_notice_emitted: dict[str, bool] = {}
+        # Request id of the last terminal frame broadcast per session. The
+        # ownership guard compares against it to drop stale close-ups, and
+        # the close-up producer attributes its terminal via the getter
+        # (issue #7303).
+        self._last_terminal_broadcast: dict[str, str] = {}
 
     def bind_generation(self, session_id: str, generation: int) -> None:
         """Bind future process-local Team handles to one Session generation."""
@@ -884,6 +889,70 @@ class TeamManager:
                 event.get("rid"),
             )
             return False
+        frame_request_id = str(event.get("request_id") or "").strip()
+        if terminal and frame_request_id:
+            # A terminal frame that carries a request_id declares which round
+            # it belongs to. Compare that against the round state (#7303):
+            #   - while a round is active and has not produced any work yet
+            #     (no final seen, no task created), a terminal attributed to
+            #     another round is the previous round's quiescence arriving
+            #     late and would truncate the new round's event stream
+            #     (issue #7303, variant 2);
+            #   - while a round is active and HAS produced work — its final
+            #     seen, or tasks it dispatched finished — the frame is that
+            #     round's own close-up whose attribution was polluted by the
+            #     previous round's broadcast record (the core idle marker
+            #     carries no round identity, and a task.created after an
+            #     interim final resets the completion latch, so the close-up
+            #     may well be the round's only terminal). Re-attribute it to
+            #     the active round so delivery keeps the legacy behavior:
+            #     the round closes and releases instead of hanging with its
+            #     only terminal frame dropped;
+            #   - in the inter-round window the unarmed guard above is blind,
+            #     so a terminal repeating the last finalized round is a
+            #     duplicate close-up and is dropped (issue #7303, variant 1).
+            # Frames without a request_id keep the legacy behavior (e.g. a
+            # mailbox round's only terminal).
+            if current_round is not None and frame_request_id != current_round.request_id:
+                has_work = (
+                    current_round.completion_state.get("leader_final_seen")
+                    or current_round.completion_state.get("tasks_ever_created")
+                )
+                if not has_work:
+                    logger.warning(
+                        "[TeamManager] ignored terminal attributed to a released round: "
+                        "session_id=%s request_id=%s active_round=%s",
+                        session_id,
+                        frame_request_id,
+                        current_round.request_id,
+                    )
+                    return False
+                # The active round already produced work: accept this as its
+                # close-up, re-attributed to the active round.
+                event = {**event, "request_id": current_round.request_id}
+                frame_request_id = current_round.request_id
+            if current_round is None:
+                last_terminal = self._last_terminal_broadcast.get(session_id)
+                if last_terminal is not None and last_terminal == frame_request_id:
+                    logger.warning(
+                        "[TeamManager] ignored duplicate terminal after round release: "
+                        "session_id=%s request_id=%s",
+                        session_id,
+                        frame_request_id,
+                    )
+                    return False
+        if terminal:
+            # Record the terminal owner before delivery: frames arriving in
+            # the inter-round window (from the producer's close-up path or the
+            # waiter-less fallbacks) compare against this to detect stale
+            # duplicates (issue #7303).
+            terminal_owner = (
+                current_round.request_id
+                if current_round is not None
+                else str(event.get("request_id") or "").strip()
+            )
+            if terminal_owner:
+                self._last_terminal_broadcast[session_id] = terminal_owner
         if not terminal and current_round is not None:
             current_round.terminal_armed = True
         if current_round is not None and self._is_workflow_terminal_event(event):
@@ -1235,6 +1304,15 @@ class TeamManager:
         if is_enterprise():
             payload["idle"] = True
         await self.broadcast_event(session_id, payload)
+
+    def last_terminal_broadcast(self, session_id: str) -> str | None:
+        """Return the request id of the last terminal frame broadcast.
+
+        The close-up producer attributes its terminal to the last finalized
+        round via this record, so the broadcast guard can compare ownership
+        instead of guessing (issue #7303).
+        """
+        return self._last_terminal_broadcast.get(session_id)
 
     def note_new_user_content(self, session_id: str) -> None:
         """Cancel a quiet-end timer when the user sends a new sentence.
@@ -3105,6 +3183,7 @@ class TeamManager:
         self.clear_session_initialized(session_id)
         self.pop_cron_completion(session_id)
         self._pending_team_evolution_watcher_sessions.discard(session_id)
+        self._last_terminal_broadcast.pop(session_id, None)
 
     def _assert_session_not_deleting(self, session_id: str) -> None:
         """Reject execution admission after permanent-delete quiesce starts."""

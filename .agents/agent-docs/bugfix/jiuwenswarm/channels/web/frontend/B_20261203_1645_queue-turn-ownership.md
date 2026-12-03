@@ -11,6 +11,8 @@ files:
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
   - jiuwenswarm/channels/web/frontend/tests/beta3ScopedConflicts.test.mjs
+  - jiuwenswarm/channels/web/frontend/tests/loadProductionCallback.mjs
+  - jiuwenswarm/channels/web/frontend/tests/webClientRuntimeAck.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/webSocketStreamBoundary.test.mjs
 designs: []
 design_note: 修复既有等待队列按序执行契约，无独立设计；复用普通聊天请求身份，不改变 Goal 或 Gateway 协议。
@@ -239,3 +241,21 @@ runtime-ack 为 29/30、10/28，App personal workflow 为 16/17、13/17，失败
 证据位于本地 artifacts/issue7660-stop-fix-20261203；此前只读复核位于
 artifacts/issue7660-preparation-review-20261203。未重跑事故 WHL 的真实模型/浏览器全量
 验收；远端新提交 CI 与本地结果分别核对，不以继承的标签代替新提交检查结果。
+
+## 2026-12-03 同步目标分支后的交互复验
+
+分别同步 develop `52703a080` 和 releases/0.2.10 `618ed0012`，解决 processing 状态处理块
+与上游 ProcessingRoundGuard 的冲突。被替代请求的身份过滤和旧输出收尾位于轮次守卫及
+markInterruptSettled 之前，避免旧终态修改新轮的收尾窗口；保留有效新轮的执行身份更新、
+普通发送准入和上游 Team 恢复逻辑。
+
+新增的上游 ACK 测试夹具补齐普通发送依赖，并直接提取生产 isStaleForegroundTerminal
+闭包执行，没有将该守卫替换为空操作。合并后完整流式回归仍为 239/239、236/236，发送/草稿
+均 28/28，chat-store-streaming 均 12/12；ACK 套件为 57/57、55/55 全部通过。
+interrupt-settle 分别 63/63、64/64，真实 HTTP/SSE Team live recovery 两分支均 28/28。
+develop 额外 team-leader-messages 10/10、history-restore-pagination 14/14、
+session-error-lifecycle 4/4；两分支 Vite 生产构建通过。
+
+合并后 session-input 为 130/135、129/134，仍是原基线相同的 5 项失败；
+App personal workflow 为 16/17、13/17，失败名称与前述同环境修复前对照相同。
+上述失败和未执行的事故 WHL 真实模型/浏览器全量验收不计入通过项。
