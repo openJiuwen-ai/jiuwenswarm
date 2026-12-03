@@ -335,7 +335,7 @@ def build_send_file_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> lis
             team_workspace_root=inp.team_workspace_root,
             language=send_lang,
         )
-        tools = list(toolkit.get_tools())
+        tools = list(toolkit.get_tools(language=inp.language))
         logger.info(
             "[swarm.send_file] built %d send-file tools for channel=%s",
             len(tools),

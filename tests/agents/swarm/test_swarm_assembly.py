@@ -1132,7 +1132,7 @@ def test_enrich_team_spec_for_swarm_has_no_deep_agent_param() -> None:
 
     assert "deep_agent" not in params
     assert "deep_agent_spec" not in params
-    # The exact public surface is the session/request descriptors only.
+    # Accept session/request descriptors and a resolved configuration snapshot.
     assert params == {
         "spec",
         "session_id",
@@ -1145,6 +1145,7 @@ def test_enrich_team_spec_for_swarm_has_no_deep_agent_param() -> None:
         "request_metadata",
         "agent_group_name",
         "agent_group_package",
+        "config_base",
     }
 
 
@@ -1195,6 +1196,20 @@ def test_enrich_gates_code_todo_reminders_by_effective_dispatch_mode(
     else:
         assert len(reminders) == 1
         assert reminders[0].params.get("enable_task_reminders", True) is expected
+
+
+def test_reenrich_keeps_one_code_todo_rail_with_reminders_disabled():
+    base = build_member_deep_agent_spec(
+        {}, "code.team", "teammate", DeepAgentSpec(), disable_code_todo_reminder=True,
+    )
+    restored = DeepAgentSpec.model_validate_json(base.model_dump_json())
+    member = build_member_deep_agent_spec(
+        {}, "code.team", "teammate", restored, disable_code_todo_reminder=True,
+    )
+
+    reminders = [rail for rail in member.rails if rail.type == registry.CODE_TASK_PLANNING]
+    assert len(reminders) == 1
+    assert reminders[0].params["enable_task_reminders"] is False
 
 
 @pytest.mark.parametrize("mode", ["team", "code.team"])
@@ -1266,6 +1281,56 @@ def test_enrich_team_spec_for_swarm_rewrites_spec_in_place() -> None:
     # The parent-free contract: openjiuwen removed the imperative customizer
     # hook entirely, so the field no longer exists on the spec.
     assert not hasattr(spec, "agent_customizer")
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_private_expert_team_does_not_reappend_group_capabilities(tmp_path, monkeypatch, restored):
+    from jiuwenswarm.agents.swarm.group_chat import RUN_TEAM
+    from jiuwenswarm.server.runtime import extension_package_manager as packages
+    from tests.agents.swarm.agent_group_fixtures import _minimal_group
+
+    package = _minimal_group(tmp_path)
+    monkeypatch.setattr(packages, "resolve_agent_group_dir", lambda _: package)
+    outer = _make_team_spec()
+    enrich_team_spec_for_swarm(
+        outer, session_id="group-session", mode="team", channel_id="web",
+        request_metadata={"group_members": [{"kind": "agent_group", "id": "group", "member_name": "expert"}]},
+    )
+    if restored:
+        outer = TeamAgentSpec.model_validate_json(outer.model_dump_json(exclude={"build_context"}))
+    proxy = next(tool for tool in outer.agents["expert"].tools if tool.type == RUN_TEAM)
+    child = TeamAgentSpec.model_validate(proxy.params["child_spec"])
+    child.team_name = "private-team"
+
+    enrich_team_spec_for_swarm(child, session_id="private-session", mode="team", channel_id="web")
+
+    assert child.build_context.session_id == "private-session"
+    for name in ("leader", "teammate", "member1"):
+        member = child.agents[name]
+        fetch = [tool for tool in member.tools if tool.type == registry.WEB_FETCH]
+        assert len(fetch) == 1
+        assert fetch[0].build(language="cn").card.name == "fetch_webpage"
+        assert sum(rail.type == registry.RESPONSE_PROMPT for rail in member.rails) == 1
+        subagent_names = [sub.agent_card.name for sub in member.subagents or []]
+        assert subagent_names.count("statusline-setup") == (0 if name == "leader" else 1)
+    assert child.agents["leader"].agent_template_spec
+
+
+def test_reenrich_keeps_saved_audio_declaration_when_defaults_change(monkeypatch):
+    audio = BuiltinToolSpec(
+        type=registry.AUDIO, params={"dedicated": False, "audio_model_config": {}},
+    )
+    saved = DeepAgentSpec(tools=[audio]).model_dump_json()
+    restored = DeepAgentSpec.model_validate_json(saved)
+    monkeypatch.setattr(tools, "audio_dedicated_configured", lambda _: True)
+    monkeypatch.setattr(tools, "audio_model_config_params", lambda _: {"transcription_model": "test-model"})
+
+    member = build_member_deep_agent_spec({}, "team", "teammate", restored)
+
+    declarations = [tool for tool in member.tools if isinstance(tool, BuiltinToolSpec) and tool.type == registry.AUDIO]
+    names = [tool.card.name for entry in declarations for tool in entry.build(language="cn")]
+    assert names == ["audio_metadata"]
+    assert declarations == [audio]
 
 
 @pytest.mark.parametrize(
@@ -3963,16 +4028,11 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
     config = {"react": {"subagents": {"browser_agent": {"enabled": True}}}}
     spec = build_member_deep_agent_spec(config, "team", "teammate", base)
 
-    # The shared entry must be gone and exactly one SWARM_BROWSER_AGENT present.
-    subagent_factories = [
-        getattr(s, "factory_name", None) for s in (spec.subagents or [])
+    browser_factories = [
+        subagent.factory_name for subagent in spec.subagents or []
+        if subagent.agent_card.name == "browser_agent"
     ]
-    shared_entries = []
-    for s in (spec.subagents or []):
-        if getattr(s, "factory_name", None) is None and getattr(s, "subagent_type", None) == "browser_agent":
-            shared_entries.append(s)
-    assert not shared_entries, "shared playwright_official_stdio entry must be removed"
-    assert subagent_factories.count(SWARM_BROWSER_AGENT) == 1
+    assert browser_factories == [SWARM_BROWSER_AGENT]
 
 
 @pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])

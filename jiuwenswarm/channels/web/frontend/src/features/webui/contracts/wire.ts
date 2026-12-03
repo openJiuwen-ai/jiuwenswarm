@@ -42,6 +42,7 @@ export interface WebUIWireRenderFrame extends WebUIWireClientContext {
   root: WebUIWireNode | null;
   schema_version: number;
   visible_when?: WebUIPreferenceBinding;
+  open_when?: readonly string[];
 }
 
 export interface WebUIWireClearFrame extends WebUIWireClientContext {

@@ -109,6 +109,25 @@ def test_source_tls_setting_rejects_non_boolean_values(setting):
         _parse_source_config({"verify_ssl": setting})
 
 
+@pytest.mark.parametrize("setting", [None, True, False])
+def test_allow_insecure_http_reaches_provider(setting):
+    raw = {
+        "source_id": "swarmskillhub",
+        "provider_type": "swarmskillhub",
+        "endpoint_ref": "https://hub.example.com",
+    }
+    if setting is not None:
+        raw["allow_insecure_http"] = setting
+    provider = SwarmSkillHubSourceExtension().create_provider(_parse_source_config(raw))
+    assert provider.allow_insecure_http is (False if setting is None else setting)
+
+
+@pytest.mark.parametrize("setting", ["false", "true", 0, 1, None])
+def test_allow_insecure_http_rejects_non_boolean_values(setting):
+    with pytest.raises(SourceRegistryError, match="allow_insecure_http must be a boolean"):
+        _parse_source_config({"allow_insecure_http": setting})
+
+
 @pytest.mark.parametrize(
     ("scenario", "error"),
     [

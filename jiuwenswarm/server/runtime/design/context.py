@@ -10,6 +10,7 @@ protocol onto ``DesignerGraphStore`` plus the coordinator's single-node run.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from typing import Any
@@ -19,8 +20,21 @@ from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     apply_graph_patch,
 )
+from jiuwenswarm.server.runtime.design.readiness import (
+    BAD_REQUEST,
+    UpstreamNotReadyError,
+    assert_partial_run_ready,
+    refusal_payload,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_node_ids(node_ids: list[str] | None) -> None:
+    if node_ids is not None and any(not str(nid).strip() for nid in node_ids):
+        raise RuntimeError(
+            "node_id must not be blank; omit node_ids for a full run"
+        )
 
 
 class StoreNodeSpawner:
@@ -105,8 +119,31 @@ class StoreNodeSpawner:
                 "from the canvas run button."
             )
         graph = self._store.get_graph(self._graph_id)
-        result = await coordinator.start(graph, node_ids=[node_id])
-        state = (result.get("node_states") or {}).get(node_id) or {}
+        target = str(node_id or "").strip()
+        if not target:
+            return json.dumps(
+                refusal_payload(
+                    code=BAD_REQUEST,
+                    message="node_id must not be blank; omit it for a full run",
+                ),
+                ensure_ascii=False,
+            )
+        try:
+            assert_partial_run_ready(
+                graph, self._store, node_ids=[target], cascade=False
+            )
+        except UpstreamNotReadyError as exc:
+            return json.dumps(
+                refusal_payload(
+                    code=exc.code,
+                    message=str(exc),
+                    missing_upstream=exc.missing_upstream,
+                    suggested_args=exc.suggested_args,
+                ),
+                ensure_ascii=False,
+            )
+        result = await coordinator.start(graph, node_ids=[target])
+        state = (result.get("node_states") or {}).get(target) or {}
         return str(state.get("text") or state.get("error") or result.get("error") or "")
 
     async def run_graph(
@@ -129,13 +166,49 @@ class StoreNodeSpawner:
                 "a trigger is already executing on this graph: wait for it to "
                 "finish (the canvas shows its progress) before starting another"
             )
+        _validate_node_ids(node_ids)
         graph = self._store.get_graph(self._graph_id)
+        # A partial trigger only reuses existing ancestor outputs; refuse it
+        # before arming a run when that output is missing (typically: the graph
+        # has never run), instead of returning failed + a raw ValueError.
+        self._check_partial_run_ready(graph, node_ids=node_ids, cascade=cascade)
         return await coordinator.start(
             graph,
             node_ids=node_ids,
             cascade=cascade,
             on_update=self._on_run_update,
             source=RUN_TRIGGER_SOURCE_LEADER,
+        )
+
+    def ensure_run_ready(
+        self, *, node_ids: list[str] | None = None, cascade: bool = False
+    ) -> None:
+        """Refuse a partial trigger the compiler would reject, before launching.
+
+        Raises ``RuntimeError`` with the same ``upstream not ready: ...``
+        detail the compiler uses, plus the actionable full-run hint. Full runs
+        (``node_ids is None``) and graphs whose generating ancestors already
+        produced output pass unchanged.
+        """
+        if node_ids is None:
+            return
+        _validate_node_ids(node_ids)
+        graph = self._store.get_graph(self._graph_id)
+        if graph is None:
+            return
+        self._check_partial_run_ready(
+            graph, node_ids=node_ids, cascade=cascade
+        )
+
+    def _check_partial_run_ready(
+        self,
+        graph: DesignerExecutionGraph,
+        *,
+        node_ids: list[str] | None,
+        cascade: bool,
+    ) -> None:
+        assert_partial_run_ready(
+            graph, self._store, node_ids=node_ids, cascade=cascade
         )
 
     def set_push_callbacks(
@@ -241,6 +314,7 @@ class _DesignContext:
         # bridge; role templates ride agent(options={'agent_template'}).
         self.worker_base_spec: Any = None
         self.worker_build_context: Any = None
+        self.worker_config_key: Any = None
         # Swarmflow expert table (SDD-0030 adaptation 2026-10-14): member
         # name → SwarmflowExpertEntry, derived ONCE from the same enriched
         # spec by the bridge (derive_design_expert_specs) — never per call.

@@ -59,6 +59,22 @@ class McpManagement:
     def __init__(self, host):
         self.host = host
 
+    def _enterprise_connector_manager(self) -> Any | None:
+        """Enterprise WebSocket list/show need the facade ConnectorSourceManager.
+
+        Personal edition ignores ``manager`` in marketplace list/show, so this
+        stays ``None`` outside enterprise.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return None
+        agent_manager = getattr(self.host, "_agent_manager", None)
+        ensure = getattr(agent_manager, "_ensure_connector_source_manager", None)
+        if not callable(ensure):
+            return None
+        return ensure()
+
     @staticmethod
     def _mask_sensitive_fields(payload: Any) -> Any:
         if isinstance(payload, dict):
@@ -339,12 +355,20 @@ class McpManagement:
             )
         if not probe_ok:
             logger.warning("[command.mcp] live-probe failed: %s", probe_reason)
+            from jiuwenswarm.common.mcp_config import (
+                PROBE_AUTH_REJECTED,
+                classify_probe_failure,
+            )
+
+            failure = classify_probe_failure(probe_reason)
             try:
                 from jiuwenswarm.server.runtime.mcp.registry import (
                     rollback_failed_connect,
                 )
 
-                rollback_failed_connect(name)
+                rollback_failed_connect(
+                    name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED
+                )
             except Exception as rollback_exc:
                 logger.warning(
                     "[command.mcp] rollback '%s' failed: %s", name, rollback_exc
@@ -353,12 +377,7 @@ class McpManagement:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={
-                    "type": types.fail,
-                    "name": payload["name"],
-                    "error": probe_reason or "MCP live-connect probe failed",
-                    "code": "MCP_UNREACHABLE",
-                },
+                payload={**failure, "type": types.fail, "name": payload["name"]},
             )
         if not is_config_yaml:
             try:
@@ -778,6 +797,8 @@ class McpManagement:
                 query=str(params.get("query") or ""),
                 source_id=str(params.get("source_id") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             resp = AgentResponse(
                 request_id=request.request_id,
@@ -821,6 +842,8 @@ class McpManagement:
                 name,
                 source_id=str(params.get("source_id") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             if item is None:
                 raise KeyError(f"mcp '{name}' not found")
@@ -1043,7 +1066,11 @@ class McpManagement:
     ) -> dict[str, Any]:
         """Run the shared connect flow and return a frontend payload."""
         host = self.host
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.registry import (
             connect_mcp,
             was_connect_cancelled,
@@ -1067,25 +1094,23 @@ class McpManagement:
             return {"type": "cancelled", "name": name}
         if not probe_ok:
             logger.warning("[mcp] probe failed for '%s': %s", name, probe_reason)
+            failure = classify_probe_failure(probe_reason)
             if rollback_on_probe_failure:
                 try:
                     from jiuwenswarm.server.runtime.mcp.registry import (
                         rollback_failed_connect,
                     )
 
-                    rollback_failed_connect(name)
+                    rollback_failed_connect(
+                        name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED
+                    )
                 except Exception as rollback_exc:
                     logger.warning(
                         "[mcp] rollback failed-probe entry '%s' failed: %s",
                         name,
                         rollback_exc,
                     )
-            return {
-                "type": "connect_failed",
-                "error": "MCP live-connect probe failed",
-                "code": "MCP_UNREACHABLE",
-                "name": name,
-            }
+            return {"type": "connect_failed", **failure, "name": name}
         try:
             from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state
 
@@ -1281,7 +1306,7 @@ class McpManagement:
                         "type": "connect_failed",
                         "name": name,
                         "error": str(result.get("error", "")),
-                        "code": "MCP_AUTH_FAILED",
+                        "code": result.get("code") or "MCP_AUTH_FAILED",
                     },
                 )
             else:
@@ -1813,7 +1838,11 @@ class McpManagement:
     ) -> dict[str, Any]:
         """Poll locally stored OAuth credentials until the loopback callback lands."""
         host = self.host
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.oauth_flow import load_oauth_credentials
         from jiuwenswarm.server.runtime.mcp.registry import (
             complete_host_oauth_auth,
@@ -1838,11 +1867,15 @@ class McpManagement:
                     logger.warning(
                         "[mcp] host OAuth probe failed for '%s': %s", name, probe_reason,
                     )
+                    failure = classify_probe_failure(probe_reason)
                     try:
                         from jiuwenswarm.server.runtime.mcp.registry import (
                             rollback_failed_connect,
                         )
-                        rollback_failed_connect(name)
+                        rollback_failed_connect(
+                            name,
+                            wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+                        )
                     except Exception as rollback_exc:  # noqa: BLE001
                         logger.warning(
                             "[mcp] rollback failed host-OAuth probe '%s': %s",
@@ -1851,7 +1884,8 @@ class McpManagement:
                     return {
                         "type": "auth_failed",
                         "name": name,
-                        "error": f"MCP '{name}' rejected the authorization token",
+                        "error": failure["error"],
+                        "code": failure["code"],
                     }
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import (

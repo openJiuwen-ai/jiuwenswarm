@@ -21,12 +21,12 @@ from jiuwenswarm.runtime.symphony.llm import SYMPHONY_LLM_CONFIG_REF_KEY
 def _assert_symphony_request_model_context(inputs: dict) -> None:
     run = inputs["run"]
     assert run["kind"] == "normal"
-    # The session-messaging route extra may ride along; it has dedicated tests
-    # in test_session_messaging.py. Here we only pin the model-reference contract.
-    assert set(run["context"]["extra"]) == {
+    # Other per-invocation resources may ride along in this extensible mapping.
+    # Keep the required host metadata without pinning unrelated extra keys.
+    assert {
         SYMPHONY_LLM_CONFIG_REF_KEY,
         SESSION_MESSAGING_ROUTE_EXTRA_KEY,
-    }
+    } <= set(run["context"]["extra"])
     reference = run["context"]["extra"][SYMPHONY_LLM_CONFIG_REF_KEY]
     assert isinstance(reference, str)
     assert len(reference) == 64

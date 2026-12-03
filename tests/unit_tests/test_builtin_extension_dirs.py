@@ -52,10 +52,23 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
     assert config.read_text(encoding="utf-8") == original_config
 
 
-def test_gateway_migrates_stock_config(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    ("legacy_dirs", "expected_dirs"),
+    [
+        (
+            "${EXTENSION_DIRS:-agent_gateway/extensions}",
+            "${EXTENSION_DIRS:-agent_gateway/extensions};jiuwenswarm/extensions",
+        ),
+        ("${EXTENSION_DIRS:-}", "${EXTENSION_DIRS:-};jiuwenswarm/extensions"),
+        (
+            "${EXTENSION_DIRS:-jiuwenswarm/extensions}",
+            "${EXTENSION_DIRS:-};jiuwenswarm/extensions",
+        ),
+    ],
+)
+def test_gateway_migrates_stock_config(tmp_path: Path, monkeypatch, legacy_dirs, expected_dirs):
     config = tmp_path / "config" / "config-gateway.yaml"
     config.parent.mkdir(parents=True)
-    legacy_dirs = "${EXTENSION_DIRS:-agent_gateway/extensions}"
     original = f'extensions:\n  extension_dirs: "{legacy_dirs}"\n  include_package_extensions: false\n'
     config.write_text(original, encoding="utf-8")
     swarm_config = tmp_path / "config" / "config.yaml"
@@ -67,9 +80,7 @@ def test_gateway_migrates_stock_config(tmp_path: Path, monkeypatch):
         env: dict[str, str] = {}
         utils.prepare_local_gateway_config(env)
         assert env == {"JIUWENSWARM_GATEWAY_CONFIG_DIR": str(config.parent)}
-        assert config.read_text(encoding="utf-8") == original.replace(
-            legacy_dirs, f"{legacy_dirs};jiuwenswarm/extensions",
-        )
+        assert config.read_text(encoding="utf-8") == original.replace(legacy_dirs, expected_dirs)
         assert swarm_config.read_text(encoding="utf-8") == original
 
 

@@ -5,7 +5,7 @@
  * way.
  */
 import type { ToolContract } from './appContract';
-import { copy } from './copy';
+import { copy, isUndoNote } from './copy';
 import {
   incomingMessage, incomingMessageStatus, MESSAGE_STATUS_EVENT, outgoingMessage,
   toolCallOf, toolResultCallId, toolResultFailed,
@@ -25,6 +25,9 @@ export interface MessageImage { filename: string; src?: string }
 /** A document the user sent, by name. */
 export interface MessageFile { filename: string; size?: number }
 
+/** When a step started and ended, in ms since the epoch: as it came live, or as its history records it. */
+export interface StepTime { start?: number; end?: number }
+
 export type Entry =
   | { kind: 'user'; id: string; text: string; images?: readonly MessageImage[]; files?: readonly MessageFile[] }
   | { kind: 'assistant'; id: string; text: string }
@@ -33,11 +36,12 @@ export type Entry =
     /** What the model said the call is for. */
     goal?: string;
     args?: JsonObject;
-  }
+  } & StepTime
   /** A task another document's conversation sent here; ``status`` is the mailbox's. */
   | { kind: 'incoming'; id: string; sourceTitle: string; text: string; status: string }
   /** A task this conversation sent to another document's. */
   | { kind: 'outgoing'; id: string; targetSessionId: string; text: string; status: 'sending' | 'sent' | 'failed' }
+    & StepTime
   | { kind: 'notice'; id: string; tone: 'info' | 'error'; text: string; failure?: Failure }
   /** The end of a turn that called a writing tool: the calls its undo takes back. */
   | { kind: 'changes'; id: string; callIds: string[] };
@@ -84,10 +88,14 @@ export interface Conversation {
   compacting?: boolean;
   /** Where the turn the user still waits on began in ``entries``; a pause for a question does not end it. */
   turnStart?: number;
+  /** Since when (ms) the model reasons without anything shown yet. */
+  reasoningSince?: number;
   nextId: number;
 }
 
-export const emptyConversation: Conversation = { entries: [], turn: 'idle', awaitingTools: false, nextId: 1 };
+export const emptyConversation: Conversation = {
+  entries: [], turn: 'idle', awaitingTools: false, nextId: 1,
+};
 
 type WithoutId<E> = E extends Entry ? Omit<E, 'id'> & { id?: string } : never;
 type NewEntry = WithoutId<Entry>;
@@ -126,7 +134,10 @@ export function addNotice(conversation: Conversation, tone: 'info' | 'error', te
 
 /** A turn starts running; one that paused for a question goes on. */
 export function startTurn(conversation: Conversation): Conversation {
-  return { ...conversation, turn: 'running', turnStart: conversation.turnStart ?? conversation.entries.length };
+  return {
+    ...conversation, turn: 'running', turnStart: conversation.turnStart ?? conversation.entries.length,
+    reasoningSince: undefined,
+  };
 }
 
 /** Which tools write the document; a turn that ran one ends with a ``changes`` entry. */
@@ -135,7 +146,8 @@ type Writes = Pick<ToolContract, 'isMutating'>;
 /** The turn is over here: the user stopped it, or it failed. Its steps still under way will not finish. */
 export function endTurn(conversation: Conversation, contract: Writes): Conversation {
   return closeTurn(unfinishedFailed(
-    { ...conversation, turn: 'idle', awaitingTools: false, prompt: undefined, openReply: undefined, compacting: false }),
+    { ...conversation, turn: 'idle', awaitingTools: false, prompt: undefined, openReply: undefined, compacting: false,
+      reasoningSince: undefined }),
   contract);
 }
 
@@ -160,9 +172,24 @@ export function clearPrompt(conversation: Conversation): Conversation {
   return { ...conversation, prompt: undefined };
 }
 
-/** One event of the conversation's live stream. */
+/** One event of the conversation's live stream, come ``at`` ms since the epoch. */
 export function applyEvent(
-  conversation: Conversation, { event, payload }: GatewayEvent, contract: Writes,
+  conversation: Conversation, { event, payload }: GatewayEvent, contract: Writes, at: number,
+): Conversation {
+  const next = liveEvent(conversation, event, payload, contract, at);
+  const reasoningSince = event === 'chat.reasoning' ? next.reasoningSince ?? at
+    : SHOWN_EVENTS.has(event) ? undefined : next.reasoningSince;
+  return { ...next, reasoningSince };
+}
+
+/** Events that show the turn's progress, or start or end it: the model reasons unseen no longer. */
+const SHOWN_EVENTS = new Set([
+  'chat.delta', 'chat.final', 'chat.tool_call', 'chat.tool_result', 'chat.error', 'chat.ask_user_question',
+  'chat.processing_status',
+]);
+
+function liveEvent(
+  conversation: Conversation, event: string, payload: JsonObject, contract: Writes, at: number,
 ): Conversation {
   switch (event) {
     case 'chat.processing_status':
@@ -184,12 +211,14 @@ export function applyEvent(
       return payload.notice_type === 'image_tool_fallback' && typeof payload.content === 'string' && payload.content
         ? addNotice(conversation, 'info', payload.content) : conversation;
     default:
-      return applyTranscriptEvent(conversation, event, payload);
+      return applyTranscriptEvent(conversation, event, payload, at);
   }
 }
 
-/** The events a live turn and a replayed history share: what was said and done. */
-function applyTranscriptEvent(conversation: Conversation, event: string, payload: JsonObject): Conversation {
+/** The events a live turn and a replayed history share: what was said and done, ``at`` when it is known. */
+function applyTranscriptEvent(
+  conversation: Conversation, event: string, payload: JsonObject, at: number | undefined,
+): Conversation {
   switch (event) {
     case 'chat.delta':
       return typeof payload.content === 'string' ? reply(conversation, text => text + payload.content) : conversation;
@@ -203,9 +232,9 @@ function applyTranscriptEvent(conversation: Conversation, event: string, payload
       return { ...replied, openReply: undefined };
     }
     case 'chat.tool_call':
-      return toolCall({ ...conversation, openReply: undefined }, payload);
+      return toolCall({ ...conversation, openReply: undefined }, payload, at);
     case 'chat.tool_result':
-      return toolResult(conversation, payload);
+      return toolResult(conversation, payload, at);
     case MESSAGE_STATUS_EVENT: {
       const message = incomingMessageStatus(payload);
       if (!message) return conversation;
@@ -264,27 +293,29 @@ function reply(conversation: Conversation, write: (text: string) => string): Con
 /** The tool a deferred tool runs through; the same call comes again as ``<id>:target`` under the tool's own name. */
 const DEFERRED_DISPATCH = 'tool_call';
 
-function toolCall(conversation: Conversation, payload: JsonObject): Conversation {
+function toolCall(conversation: Conversation, payload: JsonObject, at: number | undefined): Conversation {
   const { callId, name, args, goal } = toolCallOf(payload);
   if (!callId || !name || name === DEFERRED_DISPATCH || has(conversation, callId)) return conversation;
+  const start = at === undefined ? {} : { start: at };
   const outgoing = outgoingMessage(payload);
   if (outgoing) {
     return add(conversation, {
       kind: 'outgoing', id: outgoing.callId, targetSessionId: outgoing.targetSessionId, text: outgoing.text,
-      status: 'sending',
+      status: 'sending', ...start,
     });
   }
   return add(conversation, {
-    kind: 'tool', id: callId, name, status: 'running',
+    kind: 'tool', id: callId, name, status: 'running', ...start,
     ...(goal ? { goal } : {}), ...(Object.keys(args).length ? { args } : {}),
   });
 }
 
-function toolResult(conversation: Conversation, payload: JsonObject): Conversation {
+function toolResult(conversation: Conversation, payload: JsonObject, at: number | undefined): Conversation {
   const failed = toolResultFailed(payload);
+  const end = at === undefined ? {} : { end: at };
   return replace(conversation, toolResultCallId(payload), entry => {
-    if (entry.kind === 'tool') return { ...entry, status: failed ? 'failed' : 'done' };
-    if (entry.kind === 'outgoing') return { ...entry, status: failed ? 'failed' : 'sent' };
+    if (entry.kind === 'tool') return { ...entry, status: failed ? 'failed' : 'done', ...end };
+    if (entry.kind === 'outgoing') return { ...entry, status: failed ? 'failed' : 'sent', ...end };
     return entry;
   });
 }
@@ -378,7 +409,21 @@ export function promptAnswers(prompt: Prompt, choices: readonly PromptChoice[]):
  * and nothing in it starts or ends a turn.
  */
 export function replayHistory(messages: readonly JsonObject[]): Conversation {
-  let conversation = emptyConversation;
+  return replay(messages, emptyConversation);
+}
+
+/** The conversation with the turns of its history before the shown ones (``messages``, oldest first). */
+export function withEarlierHistory(conversation: Conversation, messages: readonly JsonObject[]): Conversation {
+  const earlier = replay(messages, { ...emptyConversation, nextId: conversation.nextId });
+  const shift = earlier.entries.length;
+  return {
+    ...conversation, entries: [...earlier.entries, ...conversation.entries], nextId: earlier.nextId,
+    turnStart: conversation.turnStart === undefined ? undefined : conversation.turnStart + shift,
+  };
+}
+
+function replay(messages: readonly JsonObject[], from: Conversation): Conversation {
+  let conversation = from;
   for (const message of messages) {
     if (message.role === 'user') {
       conversation = replayedUserMessage(conversation, message);
@@ -388,9 +433,15 @@ export function replayHistory(messages: readonly JsonObject[]): Conversation {
     const note = replayedQuestionText(event, message);
     conversation = note
       ? addNotice(conversation, 'info', note)
-      : applyTranscriptEvent(conversation, event, message);
+      : applyTranscriptEvent(conversation, event, message, recordedAt(message.timestamp));
   }
   return unfinishedFailed({ ...conversation, openReply: undefined });
+}
+
+/** A history record's time in milliseconds: the history keeps some in seconds and a tool call's in milliseconds. */
+function recordedAt(timestamp: unknown): number | undefined {
+  if (typeof timestamp !== 'number') return undefined;
+  return timestamp < 1e12 ? timestamp * 1000 : timestamp;
 }
 
 function replayedUserMessage(conversation: Conversation, message: JsonObject): Conversation {
@@ -398,7 +449,8 @@ function replayedUserMessage(conversation: Conversation, message: JsonObject): C
   const incoming = incomingMessage(message);
   if (!incoming) {
     const files = historyFiles(message);
-    return addUserMessage(conversation, withoutDocumentPaths(text, files.length), historyImages(message), files);
+    const written = withoutUndoNote(withoutDocumentPaths(text, files.length));
+    return addUserMessage(conversation, written, historyImages(message), files);
   }
   if (has(conversation, incomingId(incoming.messageId))) return conversation;
   return add(conversation, {
@@ -427,6 +479,12 @@ function withoutDocumentPaths(text: string, documents: number): string {
   const lines = text.split('\n');
   const at = lines.length - documents - 1;
   return lines[at] === DOCUMENT_BLOCK_HEADER ? lines.slice(0, at).join('\n') : text;
+}
+
+/** The message as the user wrote it, without the line the pane put before it for the agent after an undo. */
+function withoutUndoNote(text: string): string {
+  const [first, ...rest] = text.split('\n');
+  return rest.length && isUndoNote(first) ? rest.join('\n') : text;
 }
 
 /** The note a replayed question or its answer shows, or undefined. */

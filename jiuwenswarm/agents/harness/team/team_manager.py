@@ -45,6 +45,7 @@ from agent_gateway.common.model_selection import ModelSelection as SwarmModelSel
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
+from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
 
 configure_agent_teams_home()
 
@@ -393,6 +394,7 @@ class _ActiveTeamRound:
     release_admission: Callable[[], Awaitable[None]] | None = None
     defer_terminal_release: bool = False
     terminal_armed: bool = False
+    mcp_turn: TeamMcpTurn | None = field(default=None, repr=False)
     # 本回合见证过 swarmflow 终态事件（workflow.updated 转入 completed/failed/
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
     # 的终态 run」；标记随回合对象生灭，不跨回合。
@@ -746,6 +748,10 @@ class TeamManager:
             self._exclusive_waiters[session_id] = request_id
         if attach_only:
             self._attach_waiter_ids.setdefault(session_id, set()).add(request_id)
+
+    def is_attach_waiter(self, session_id: str, request_id: str) -> bool:
+        """Whether a registered request only observes Team events."""
+        return request_id in self._attach_waiter_ids.get(session_id, ())
 
     def remove_waiter(
         self,
@@ -1282,6 +1288,7 @@ class TeamManager:
             request_id=request_id,
             generation=generation or self._session_generations.get(session_id, 0),
             release_admission=release_admission,
+            mcp_turn=current_team_mcp_turn(),
             defer_terminal_release=defer_terminal_release,
             terminal_armed=terminal_armed,
         )
@@ -1291,6 +1298,16 @@ class TeamManager:
                 self._active_rounds[session_id].generation,
                 True,
             )
+
+    def round_mcp_turn(
+        self, session_id: str, generation: int | None, tenant: str | None,
+    ) -> TeamMcpTurn | None:
+        """Look up the admitted owner for an already-running member or leader."""
+        current = self._active_rounds.get(session_id)
+        if current is None or (generation is not None and current.generation != generation):
+            return None
+        turn = current.mcp_turn
+        return turn if turn is not None and turn.tenant == tenant else None
 
     async def finish_round(self, session_id: str) -> None:
         """Finish the current round on a runtime terminal event."""
@@ -2005,7 +2022,9 @@ class TeamManager:
             leader["model_name"] = name
 
     @staticmethod
-    def load_default_team_spec(session_id: str) -> TeamAgentSpec:
+    def load_default_team_spec(
+        session_id: str, *, config_base: dict[str, Any] | None = None,
+    ) -> TeamAgentSpec:
         """Load the default Team specification for host organization adapters.
 
         Group member instances are built from this spec, so it follows the
@@ -2018,12 +2037,14 @@ class TeamManager:
         metadata = get_session_metadata(session_id, cache_bust=True)
         team_name = str(metadata.get("team_name") or "").strip()
         selection = TeamManager._stored_model_selection(session_id, team_name)
+        load_kwargs = {"config_base": config_base} if config_base is not None else {}
         if selection is None:
-            return TeamManager._load_team_spec(session_id)
+            return TeamManager._load_team_spec(session_id, **load_kwargs)
         try:
             return TeamManager._load_team_spec(
                 session_id,
                 model_selection=TeamManager._default_if_deleted(selection),
+                **load_kwargs,
             )
         except ModelSelectionError as exc:
             logger.warning(
@@ -2031,7 +2052,7 @@ class TeamManager:
                 session_id,
                 getattr(exc, "code", exc),
             )
-            return TeamManager._load_team_spec(session_id)
+            return TeamManager._load_team_spec(session_id, **load_kwargs)
 
     @staticmethod
     def _stored_model_selection(session_id: str, team_name: str) -> dict[str, Any] | None:
@@ -2211,7 +2232,11 @@ class TeamManager:
         return TeamAgentSpec.model_validate(spec_dict)
 
     @staticmethod
-    def _lookup_bound_team_identity(session_id: str) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    def _lookup_bound_team_identity(
+        session_id: str,
+        *,
+        config_base: dict[str, Any] | None = None,
+    ) -> tuple[str | None, str | None, dict[str, Any] | None]:
         metadata = get_session_metadata(session_id, cache_bust=True)
         team_name = str(metadata.get("team_name") or "").strip()
         template_id = str(metadata.get("team_template_id") or "").strip()
@@ -2225,11 +2250,15 @@ class TeamManager:
                 ensure_team_entity_for_binding,
             )
 
+            # Missing legacy entities must use the same configuration as the
+            # subsequent spec loader. An empty request snapshot is authoritative.
+            if config_base is None:
+                config_base = get_config()
             binding = get_team_binding_store().get(team_name)
             if binding is not None:
                 if not template_id:
                     template_id = binding.template_id
-                entity = ensure_team_entity_for_binding(binding, config_base=get_config())
+                entity = ensure_team_entity_for_binding(binding, config_base=config_base)
             else:
                 legacy_snapshot = (
                     copy.deepcopy(metadata.get("team_template_snapshot"))
@@ -2240,7 +2269,7 @@ class TeamManager:
                     team_name=team_name,
                     template_id=template_id,
                     template_snapshot=legacy_snapshot,
-                    config_base=get_config(),
+                    config_base=config_base,
                 )
             if entity is not None:
                 template_id = entity.template_id
@@ -2256,7 +2285,12 @@ class TeamManager:
         login_model_entry: dict[str, Any] | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
     ) -> tuple[TeamAgentSpec, bool]:
-        team_name, template_id, template_snapshot = self._lookup_bound_team_identity(session_id)
+        if config_base is None:
+            team_name, template_id, template_snapshot = self._lookup_bound_team_identity(session_id)
+        else:
+            team_name, template_id, template_snapshot = self._lookup_bound_team_identity(
+                session_id, config_base=config_base,
+            )
         load_kwargs: dict[str, Any] = {}
         if requested_model_name is not None:
             load_kwargs["requested_model_name"] = requested_model_name
@@ -2308,6 +2342,7 @@ class TeamManager:
         bootstrap_mode: str | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
         config_base: dict[str, Any] | None = None,
+        request: Any = None,
     ) -> TeamAgentSpec:
         """Build a team spec via provider-based assembly (no parent DeepAgent).
 
@@ -2323,6 +2358,8 @@ class TeamManager:
             request_id: Originating request id, if any.
             channel_id: Raw channel id from the request, if any.
             request_metadata: Request metadata mapping.
+            request: Live request supplying routing and per-turn MCP selection.
+                Background callers resolve policy from the session/tenant scope.
             agent_group_name: Optional AgentGroup package bound to the session.
             login_model_entry: Model entry for a page-selected login model,
                 built from the request's forwarded credentials (placeholder
@@ -2349,6 +2386,13 @@ class TeamManager:
         # (enterprise model templates included). Falling back to raw
         # config.yaml leaves ${MODEL_PROVIDER} empty on AgentServer, and
         # Team model validation then rejects the blank provider.
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+        request_config = await resolve_team_config(
+            session_id, config_base=config_base, request=request,
+            request_metadata=request_metadata,
+        )
+        config_base = request_config
         if config_base is None:
             config_base = get_config()
         # Plain positional form: same contract as the other readers in this
@@ -2391,6 +2435,7 @@ class TeamManager:
             channel_id=channel_id,
             request_metadata=request_metadata,
             agent_group_name=agent_group_name,
+            config_base=request_config,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))
@@ -2644,8 +2689,12 @@ class TeamManager:
 
     def commit_runtime_ready(self, session_id: str, team_name: str) -> None:
         self._active_team_names[session_id] = team_name
-        self._pending_team_names.pop(session_id, None)
+        pending_team_name = self._pending_team_names.pop(session_id, None)
         self._initialized_sessions.add(session_id)
+        if pending_team_name == team_name:
+            # A newly activated runtime supersedes the previous runtime's pause.
+            # Replayed ready events must not clear a subsequent pause.
+            _persist_session_paused_flag(session_id, is_paused=False)
         logger.info(
             "[TeamManager] commit_runtime_ready session_id=%s team_name=%s active=%s pending=%s",
             session_id,
@@ -2818,10 +2867,15 @@ class TeamManager:
         Local leader requests are built and owned by Runner's TeamRuntimePool;
         they must not use this cache.
         """
-        config_base = get_config()
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+        request_config = await resolve_team_config(
+            session_id, request_metadata=request_metadata,
+        )
+        config_base = request_config if request_config is not None else get_config()
         await self._ensure_postgresql_for_leader(config_base)
         logger.info("[TeamManager] building TeamAgentSpec: session_id=%s", session_id)
-        spec, has_binding = self._load_session_team_spec(session_id)
+        spec, has_binding = self._load_session_team_spec(session_id, config_base=config_base)
         if not has_binding:
             self._apply_session_scoped_team_name(
                 spec,
@@ -2849,6 +2903,7 @@ class TeamManager:
                 (request_metadata or {}).get("agent_group_name") or ""
             ).strip()
             or None,
+            config_base=request_config,
         )
 
         logger.info("[TeamManager] TeamAgentSpec ready: team_name=%s", spec.team_name)
@@ -4779,28 +4834,32 @@ def team_session_has_active_work(session_id: str) -> bool:
 
 
 def team_session_has_parked_request(session_id: str, request_ids) -> bool:
-    """Whether every listed chat request is parked on a released Team round.
+    """Whether every request only observes events or parks on a released round.
 
     Companion of :func:`is_team_session_running` for the archive guard: a
     request whose round was released no longer owns team work even though its
     response handler stays alive on the persistent leader stream.  Once that
     stream ends the markers are cleared, so a handler still draining the
-    stream's tail counts as busy again rather than parked.
+    stream's tail counts as busy again rather than parked. Registered attach
+    waiters never own a round and can remain idle even without a live stream.
     """
     manager = _team_manager
     if manager is None:
         return False
     if (
-        not manager.has_stream_task(session_id)
         # ``request_ids`` only covers WebSocket chat handlers.  Automation
         # (and other non-Web ingress) can own a Team round without appearing
         # there, so no active Team state may coexist with a parked exemption.
-        or manager.has_inflight_request(session_id)
+        manager.has_inflight_request(session_id)
         or manager.is_round_active(session_id)
     ):
         return False
     return all(
-        manager.is_round_ended_request(session_id, request_id)
+        manager.is_attach_waiter(session_id, request_id)
+        or (
+            manager.has_stream_task(session_id)
+            and manager.is_round_ended_request(session_id, request_id)
+        )
         for request_id in request_ids
     )
 

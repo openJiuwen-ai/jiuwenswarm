@@ -118,10 +118,15 @@ async def run_adapter_slash_command(
     session_id = context.session_id
 
     async def execute(rewritten_args: str) -> NativeCommandResult:
-        text = "/" + command + (" " + rewritten_args if rewritten_args else "")
+        # Preserve the native parser's case and whitespace rules unless a
+        # command policy actually rewrites its arguments.
+        text = query
+        if rewritten_args != args:
+            text = "/" + command + (" " + rewritten_args if rewritten_args else "")
         value = await native(text, session_id, mode, channel_id=channel_id)
         if value is None:
-            raise ServerCommandError("COMMAND_UNKNOWN")
+            # None means unhandled chat text, as it did before this wrapper.
+            return NativeCommandResult(None)
         output = value.get("output")
         return NativeCommandResult(value, output if isinstance(output, str) else None)
 
@@ -160,9 +165,12 @@ async def append_command_context(adapter: Any, session_id: str, notes: tuple[str
     session = resolve_live_agent_session(instance, session_id)
     session = session or (context.get_session_ref() if context is not None else None)
     if session is None:
+        cache = getattr(adapter, "_config_base_cache", None)
         session = create_agent_session(
             session_id=session_id, card=getattr(instance, "card", None),
-            kv_cache_runtime=get_kv_cache_runtime(),
+            kv_cache_runtime=get_kv_cache_runtime(
+                cache if isinstance(cache, dict) else None
+            ),
         )
         await session.pre_run(inputs={})
     if context is None:

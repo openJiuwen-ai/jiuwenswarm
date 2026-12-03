@@ -53,6 +53,7 @@ HTTP 空密钥直接回退明文环境变量；非空配置值尝试解密，失
 
 安装依赖须包含 Memory 的 Portal 授权接口和 Gateway 的 memory.portal.open 转发能力。
 Memory 已取消嵌入来源白名单；Swarm 保留 iframe sandbox 和 no-referrer，仍使用 Memory 签发的授权链接。
+Portal iframe 单独授予剪贴板写入与文件下载权限，使复制和 Markdown/JSON 导出可用；不扩大其他 iframe 的权限。
 这不等价于服务端抗点击劫持保护：不得分享授权链接；如需限制嵌入来源，HTTP 部署由 Memory 服务端或反向代理设置 CSP `frame-ancestors`。
 不恢复已取消的透传字段，避免对部署方承诺无效的防护配置。
 共享 Runtime 沿用首份启动配置，连接配置变化不保证存量租约立即重建。

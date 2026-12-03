@@ -174,6 +174,89 @@ test('other chat events with the same request_id are unchanged', () => {
   assert.doesNotMatch(first, /::proc:/);
 });
 
+test('chat.final frames in one request are distinct by runtime sequence', () => {
+  const first = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: 'visible segment',
+    runtime_event: { worker_instance: 'worker-a', sequence: 10170 },
+  });
+  const terminal = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: '',
+    runtime_event: { worker_instance: 'worker-a', sequence: 10174 },
+  });
+
+  assert.notEqual(first, terminal);
+  assert.match(first, /::frame:worker-a:10170$/);
+  assert.match(terminal, /::frame:worker-a:10174$/);
+});
+
+test('an exact chat.final runtime replay remains deduplicated', () => {
+  const marker = { worker_instance: 'worker-a', sequence: 10174 };
+  const first = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: 'done',
+    runtime_event: marker,
+  });
+  const replay = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: 'a replay wrapper may carry different content metadata',
+    runtime_event: { ...marker, replayed: true },
+  });
+
+  assert.equal(first, replay);
+});
+
+test('Goal terminal processing=false is distinct from an ordinary false frame', () => {
+  const ordinary = makeEventDedupKey('chat.processing_status', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'chat.processing_status',
+    is_processing: false,
+  });
+  const goalTerminal = makeEventDedupKey('chat.processing_status', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'chat.processing_status',
+    is_processing: false,
+    goal_stream_terminal: true,
+  });
+
+  assert.notEqual(ordinary, goalTerminal);
+  assert.match(goalTerminal, /::proc:0::goal-terminal/);
+});
+
+test('Goal terminal marker is distinct from the preceding goal.updated frame', () => {
+  const goal = { goal_id: 'goal-1', status: 'completed', revision: 2 };
+  const updated = makeEventDedupKey('goal.updated', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'goal.updated',
+    goal,
+  });
+  const terminal = makeEventDedupKey('goal.updated', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'goal.updated',
+    goal,
+    goal_stream_terminal: true,
+  });
+
+  assert.notEqual(updated, terminal);
+  assert.match(terminal, /::goal-terminal$/);
+  assert.equal(terminal, makeEventDedupKey('goal.updated', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'goal.updated',
+    goal,
+    goal_stream_terminal: true,
+  }));
+});
+
 test('chat.error stream failure and cron failure record stay distinct', () => {
   // 回归：gateway 的 _finish_failed_stream 与 cron 调度器的失败记录推送共用
   // request_id（间隔 < 1500ms），旧键只认 rid 会把第二条当重复投递吞掉，

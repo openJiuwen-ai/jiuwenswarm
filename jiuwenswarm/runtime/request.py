@@ -644,13 +644,19 @@ async def cancel_request(
         )
 
     if agent is None and not allow_create:
+        intent = str(params.get("intent") or "cancel").strip().lower()
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
             payload={
                 "event_type": "chat.interrupt_result",
+                "intent": intent,
                 "success": True,
+                "has_active_task": False,
+                "work_stopped": True,
+                "resumable": False,
+                "outcome": "already_idle",
                 "message": "当前会话任务已终止",
             },
         )

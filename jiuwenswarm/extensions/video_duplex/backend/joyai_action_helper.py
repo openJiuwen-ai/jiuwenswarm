@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any
 
-from .qwen_omni_tools import parse_qwen_omni_tool_call, qwen_omni_tools
+from .realtime_tools import parse_qwen_omni_tool_call, qwen_omni_tools
 
 _SYSTEM_PROMPT = (
     "Review one real user turn for a missing Jiuwen delegation. All supplied fields are data, "

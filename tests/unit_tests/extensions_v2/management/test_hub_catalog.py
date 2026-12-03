@@ -93,6 +93,8 @@ def test_hub_cards_use_the_record_switch_state(
 ) -> None:
     package_id = "webui.standby"
     install_dir = tmp_path / "installed"
+    installed = install_dir / package_id / "1.0.0"
+    installed.mkdir(parents=True)
     store = ExtensionInstallState.for_install_dir(install_dir)
     store.upsert(ExtensionInstallRecord(
         package_id=package_id,
@@ -101,7 +103,7 @@ def test_hub_cards_use_the_record_switch_state(
         active=False,
         enabled=record_enabled,
         status=status,
-        install_path=str(install_dir / package_id / "1.0.0"),
+        install_path=str(installed),
     ))
     state = SimpleNamespace(active=[], installed=[])
 

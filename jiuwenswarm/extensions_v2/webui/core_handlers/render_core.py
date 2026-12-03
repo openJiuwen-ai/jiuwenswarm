@@ -20,6 +20,7 @@ from jiuwenswarm.extensions_v2.webui.models import (
     RenderTarget,
     UiRenderInput,
     UiRenderOutput,
+    normalized_open_when,
 )
 from jiuwenswarm.extensions_v2.webui.registry import ActiveRenderRegistry, RenderInstance, log_eviction
 from jiuwenswarm.extensions_v2.webui.schema import apply_slot_scope, frame_payload_bytes, validate_request
@@ -96,6 +97,7 @@ def build_render_core_handler(
                 mode=request.mode,
                 root=request.root,
                 visible_when=request.visible_when,
+                open_when=normalized_open_when(request),
             )
             report = frame_payload_bytes(preview)
             if not report.ok:

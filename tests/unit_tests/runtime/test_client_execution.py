@@ -370,6 +370,9 @@ async def test_facade_history_and_wire_round_trip(facade, host):
         run_context={"state": {"secret": "history-private-state"}},
     ))]
     assert chunks[-1].payload["state"] == "waiting_client_tools", [chunk.payload for chunk in chunks]
+    assert not any(chunk.is_complete for chunk in chunks[:-1])
+    wire = encode_agent_chunk_for_wire(chunks[-1], response_id="history-run", sequence=len(chunks) - 1)
+    assert parse_agent_server_wire_chunk(wire).is_complete
     [call] = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.client_tool_request"]
     chunks = [chunk async for chunk in facade.deliver_control_input(request(
         "history-resume", source="client_tool_interrupt", mode="agent", answers=[{
@@ -378,6 +381,7 @@ async def test_facade_history_and_wire_round_trip(facade, host):
         }], client_tools=[], run_context={"state": {"counter": 3}},
     ))]
     assert chunks[-1].payload["state"] == "completed", [chunk.payload for chunk in chunks]
+    assert not any(chunk.is_complete for chunk in chunks[:-1])
     page = load_history_page("client-session", 1)
     assert "history-private-state" not in str(page)
     assert "history-tool-result" in str(page)
@@ -385,7 +389,9 @@ async def test_facade_history_and_wire_round_trip(facade, host):
     assert any(record.get("role") == "tool" and record.get("tool_call_id") == "history-call" for record in records), page
     assert any(record.get("tool_call_id") == "history-call" and record.get("request_id") == "history-run" for record in records), page
     wire = encode_agent_chunk_for_wire(chunks[-1], response_id="wire-test", sequence=1)
-    assert parse_agent_server_wire_chunk(wire).payload["state"] == "completed"
+    terminal = parse_agent_server_wire_chunk(wire)
+    assert terminal.payload["state"] == "completed"
+    assert terminal.is_complete
 
 
 @pytest.mark.asyncio

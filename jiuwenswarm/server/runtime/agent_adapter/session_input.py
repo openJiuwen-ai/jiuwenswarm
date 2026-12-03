@@ -409,10 +409,10 @@ class SessionInputGuard(AgentRail):
         set_messages([*messages[:-1], reference])
 
     async def before_invoke(self, ctx):
-        # DeepAgent's InteractiveInput path bypasses the task-loop executor,
-        # which normally passes this queue to ReAct. Bind before its first
-        # steering drain, leaving consumption and context ordering to the SDK.
-        if ctx.agent is not self.owner.react_agent:
+        # InteractiveInput bypasses the task-loop executor. Bind on the outer
+        # DeepAgent before it creates a single-round queue, so ReAct consumes
+        # the same queue as incoming inputs. Keep the inner callback as fallback.
+        if ctx.agent is not self.owner and ctx.agent is not self.owner.react_agent:
             return
         if not isinstance(ctx.inputs.query, InteractiveInput):
             return

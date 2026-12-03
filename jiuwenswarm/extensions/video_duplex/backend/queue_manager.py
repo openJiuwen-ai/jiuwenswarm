@@ -13,7 +13,7 @@ from .cron_control import (
     parse_cron_arguments,
 )
 from .joyai_action_helper import select_model
-from .qwen_omni_tools import parse_qwen_omni_tool_call, task_management_tools
+from .realtime_tools import parse_qwen_omni_tool_call, task_management_tools
 
 logger = logging.getLogger(__name__)
 

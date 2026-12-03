@@ -2,6 +2,7 @@ import { scheduleCatalogRefresh, catalogScope, type CatalogItems } from '../feat
 import {
   equipmentListFilter,
   isMcpCatalogFilter,
+  isPresetConnectorSource,
   type McpListFilter,
 } from '../features/equipmentMarketplace';
 import { create } from 'zustand';
@@ -16,6 +17,27 @@ import type {
   McpBusyKind,
 } from '../types/connector';
 import type { WebError } from '../types/websocket';
+import { useSessionStore } from './sessionStore';
+
+/** Default-on: seed template presets into sessions that have no equipment snapshot yet. */
+function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
+  // Personal edition has no mcp_template presets — keep session equipment untouched.
+  if (!isEnterprise()) return;
+  const presets = items
+    .filter((item) => isPresetConnectorSource(item.source))
+    .map((item) => item.name.trim())
+    .filter(Boolean);
+  if (!presets.length) return;
+  const sessionStore = useSessionStore.getState();
+  for (const [sessionId, runtime] of Object.entries(sessionStore.runtimes)) {
+    if (!runtime || runtime.extensionsHydrated) continue;
+    for (const name of presets) {
+      if (!runtime.enabledMcps.includes(name)) {
+        sessionStore.addEnabledMcp(sessionId, name);
+      }
+    }
+  }
+}
 
 export const CONNECTOR_ERROR_TOAST_ID = 'connector-market-action-error';
 
@@ -135,7 +157,9 @@ interface ConnectorState {
     env?: Record<string, string>;
     url?: string;
     headers?: Record<string, string>;
-    timeoutS?: number;
+    timeoutS?: number | null;
+    dynamicTokenUrl?: string | null;
+    sslVerify?: boolean | null;
   }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;
@@ -216,6 +240,8 @@ interface McpFailureFields {
   code?: string;
   runtime?: string;
   installCmd?: string;
+  command?: string;
+  status?: string;
   message?: string;
 }
 
@@ -238,16 +264,36 @@ function friendlyMcpFailure(fields: McpFailureFields): string {
       ? i18n.t('connectorMarket.errors.cliIncompleteNamed', { command: installCmd })
       : i18n.t('connectorMarket.errors.cliIncomplete');
   }
+  // Probe/preflight failures: the backend classifies them into codes; map to
+  // actionable text instead of showing its raw generic message.
+  if (fields.code === 'MCP_AUTH_REJECTED') return i18n.t('connectorMarket.errors.authRejected');
+  if (fields.code === 'MCP_CREDENTIALS_INVALID') return i18n.t('connectorMarket.errors.credentialsInvalid');
+  if (fields.code === 'MCP_AUTH_FAILED') return i18n.t('connectorMarket.errors.authTimeout');
+  if (fields.code === 'MCP_HTTP_ERROR') {
+    return i18n.t('connectorMarket.errors.httpError', { status: fields.status ?? '' });
+  }
+  if (fields.code === 'MCP_CONNECT_TIMEOUT') return i18n.t('connectorMarket.errors.connectTimeout');
+  if (fields.code === 'MCP_UNREACHABLE') return i18n.t('connectorMarket.errors.unreachable');
+  if (fields.code === 'MCP_COMMAND_NOT_FOUND') {
+    return i18n.t('connectorMarket.errors.commandNotFound', { command: fields.command ?? '' });
+  }
+  if (fields.code === 'MCP_HANDSHAKE_FAILED') return i18n.t('connectorMarket.errors.handshakeFailed');
+  if (fields.code === 'MCP_INVALID_CONFIG') return i18n.t('connectorMarket.errors.invalidConfig');
+  if (fields.code === 'MCP_CONNECT_FAILED') return i18n.t('connectorMarket.errors.connectFailed');
   return fields.message ?? ''; // 兜底：非 CLI 边界失败，展示原文
 }
 
 function friendlyCliError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
-  const payload = (error as WebError).payload as { runtime?: string; install_cmd?: string } | undefined;
+  const payload = (error as WebError).payload as
+    | { runtime?: string; install_cmd?: string; command?: string; status?: string }
+    | undefined;
   return friendlyMcpFailure({
     code: (error as WebError).code,
     runtime: payload?.runtime,
     installCmd: payload?.install_cmd,
+    command: payload?.command,
+    status: payload?.status,
     message: error.message,
   });
 }
@@ -374,6 +420,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         ...(catalog && explicitSourceId ? { catalogSourceId: explicitSourceId } : {}),
         isLoading: false,
       }));
+      if (!catalog) seedDefaultPresetMcps(fresh);
       return true;
     } catch (error) {
       if (listRequestSeq[filter] !== mySeq) return true;
@@ -489,6 +536,8 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
                 code: connectResult.code,
                 runtime: connectResult.runtime,
                 installCmd: connectResult.installCmd,
+                command: connectResult.command,
+                status: connectResult.status,
                 message: connectResult.error,
               }),
             }
@@ -769,7 +818,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         connectors: patchConnection(state.connectors, params.name, 'error'),
         myConnectors: patchConnection(state.myConnectors, params.name, 'error'),
-        error: error instanceof Error ? error.message : String(error),
+        error: friendlyCliError(error),
       }));
       void get().loadList('local');
       return null;
@@ -803,7 +852,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
         busyMap: { ...state.busyMap, [name]: undefined },
-        error: error instanceof Error ? error.message : String(error),
+        error: friendlyCliError(error),
       }));
       scheduleQuickRefresh(get);
       return null;

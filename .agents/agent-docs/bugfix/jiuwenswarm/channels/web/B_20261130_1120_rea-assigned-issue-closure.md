@@ -42,9 +42,27 @@ design_note: 批次内均为既有 REA 安装、状态投影和输入协议缺�
 | #7294 重装与连接/解绑并发出现 worker closed | 已修复 | `mcp_change_guard` 按连接器名称串行生命周期变更 |
 | #7313 Node 26.13.0 不满足 REA 版本 | 已修复 | Node 范围显式接受 `26.13.0`；不兼容受管运行时重新下载并原子替换 |
 | #7345 Linux arm64 的 Node 26.13.0 不兼容 | 已修复 | Node runtime manifest 提供 `linux-arm64` 制品；运行时版本判定接受 26.13.0 |
-| #7370 npm 目录缺失时不能自动恢复 | 已修复 | 受管 Node 完整性要求 `node + npx + npx-cli.js`；缺失时重新下载并替换 |
+| #7370 npm 目录缺失时不能自动恢复 | 本次修复 | 已绑定受管运行时先校验完整 npm 树；只剩 `npx.cmd` 时绕过旧判定的问题已封堵 |
 
 ## 本次残留修复
+
+### #7370 受管运行时的 npm 目录缺失未触发重装
+
+复现截图确认 `node_modules\npm` 被改名为 `npm-bak` 后，受管 `npm` 和 `npx` 入口都会报
+`MODULE_NOT_FOUND`。原实现虽然已有 `node + npx + npx-cli.js` 完整性检查，但
+`ensure_node_runtime()` 会先把仍存在的 `npx.cmd` 解析为可用运行时并提前返回，实际的
+完整性检查和重装从未执行。
+
+现在仅在首选路径位于 Workswarm 受管 Node 根目录时，先校验整个受管运行时；缺少 npm 树
+时重新下载并原子替换。系统 Node、其他非受管路径及组件检测逻辑不变。
+
+Windows 上资源管理器或临时句柄可能阻止重命名受管 Node 根目录。原子替换遇到
+`PermissionError` 时，安装器改为从已校验的 staging 只补充缺失文件，保留现有 `node.exe`
+不动；npm 树恢复后仍执行完整可用性校验，避免把部分复制误判为成功。
+
+基础环境损坏时，状态检测也不能再等待 REA MCP 的完整探测超时。现在先执行本地基础扫描；
+基础未就绪时立即返回空能力卡片和“REA base environment is not ready”，只有基础可用后才
+验证 REA MCP。npm 树被改名时，检测可快速结束，再由一键安装执行运行时恢复。
 
 ### #7319 Skill marker 位于 query 末尾
 
@@ -87,7 +105,7 @@ tests/unit_tests/common/test_rea_setup.py
   89 passed, 3 skipped
 
 tests/unit_tests/gateway/test_rea_setup_handlers.py
-  12 passed
+  18 passed
 
 AgentServer/MCP targeted tests
   53 passed, 6 skipped

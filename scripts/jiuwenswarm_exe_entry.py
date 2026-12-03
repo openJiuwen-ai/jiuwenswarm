@@ -680,9 +680,10 @@ def _dispatch() -> int | None:
     if _pop_flag(_DESKTOP_PREPARE_RUNTIME_WORKSPACE):
         # Electron 启动器（无 Python 宿主）用一次性进程完成工作区迁移/补齐，
         # 之后 agent/gateway 通过 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1 跳过。
-        from jiuwenswarm.common.utils import prepare_runtime_workspace
+        from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace
 
         prepare_runtime_workspace(cleanup_stale_descs=False)
+        ensure_gateway_config()
         return None
     if _pop_flag("--desktop-run-app"):
         from jiuwenswarm.app import main as app_main

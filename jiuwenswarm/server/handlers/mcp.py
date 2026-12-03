@@ -24,6 +24,7 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.server.context import RequestContext
+from jiuwenswarm.server.runtime.mcp.sanitize import _mask_sensitive_fields
 
 logger = logging.getLogger(__name__)
 
@@ -33,32 +34,6 @@ class McpUpsertTypes(NamedTuple):
 
     ok: str
     fail: str
-
-
-# 字段名里出现这些词，就当成密码、令牌一类敏感信息，回包时打码。
-_MCP_KEY_SENSITIVE_SUBSTRINGS = frozenset({
-    "api_key", "access_key", "secret_key", "project_id",
-    "auth_code", "auth_token", "amap_key", "map_ak",
-    "token", "authorization", "secret",
-})
-
-
-def _mask_sensitive_fields(payload: Any) -> Any:
-    if isinstance(payload, dict):
-        masked: dict[str, Any] = {}
-        for key, value in payload.items():
-            key_text = str(key).lower()
-            value_text = value.lower() if isinstance(value, str) else ""
-            key_sensitive = any(t in key_text for t in _MCP_KEY_SENSITIVE_SUBSTRINGS)
-            value_sensitive = any(t in value_text for t in ("bearer ", "api-key ", "secret-"))
-            if (key_sensitive or value_sensitive) and not isinstance(value, (dict, list)):
-                masked[key] = "***"
-            else:
-                masked[key] = _mask_sensitive_fields(value)
-        return masked
-    if isinstance(payload, list):
-        return [_mask_sensitive_fields(item) for item in payload]
-    return payload
 
 
 async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, str]:
@@ -295,23 +270,25 @@ async def _persist_and_probe_mcp(
         )
     if not probe_ok:
         logger.warning("[command.mcp] live-probe failed: %s", probe_reason)
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+        )
+        failure = classify_probe_failure(probe_reason)
         try:
             from jiuwenswarm.server.runtime.mcp.registry import (
                 rollback_failed_connect,
             )
-            rollback_failed_connect(name)
+            rollback_failed_connect(
+                name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+            )
         except Exception as rollback_exc:  # noqa: BLE001
             logger.warning("[command.mcp] rollback '%s' failed: %s", name, rollback_exc)
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload={
-                "type": types.fail,
-                "name": payload["name"],
-                "error": probe_reason or "MCP live-connect probe failed",
-                "code": "MCP_UNREACHABLE",
-            },
+            payload={**failure, "type": types.fail, "name": payload["name"]},
         )
     if not is_config_yaml:
         try:

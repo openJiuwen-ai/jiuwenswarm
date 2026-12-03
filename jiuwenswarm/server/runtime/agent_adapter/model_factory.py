@@ -107,6 +107,13 @@ class ModelFactory:
             id=selection_id,
             route_id=route_parts[0] if route_parts else None,
         )
+        # 企业版对话会把 Manager 模板写入 factory.configuration（model_id=
+        # template_id）；若仍默认读 yaml ModelCatalog，会把前端选中的模板 UUID
+        # 判成 unknown model_id。
+        if catalog is None and isinstance(self.configuration, dict) and self.configuration:
+            from jiuwenswarm.common.model_catalog import ModelCatalog
+
+            catalog = ModelCatalog(self.configuration)
         resolver = (
             ModelSelectionResolver(catalog)
             if catalog is not None

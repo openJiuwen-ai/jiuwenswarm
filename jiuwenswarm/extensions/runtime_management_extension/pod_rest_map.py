@@ -59,6 +59,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     # 避免两个方法抢同一个网址。
     ("session.pin", "POST", "/sessions/{session_id}/actions/pin"),
     ("session.switch", "POST", "/sessions/{session_id}/actions/switch"),
+    # 企业版模型下拉持久化：与 Gateway southbound rest_map / 北向 mapped 对齐。
+    ("session.selection.set", "POST", "/sessions/{session_id}/actions/selection"),
     ("session.fork", "POST", "/sessions/{session_id}/actions/fork"),
     ("session.rewind", "POST", "/sessions/{session_id}/actions/rewind"),
     ("session.rewind_and_restore", "POST", "/sessions/{session_id}/actions/rewind-restore"),
