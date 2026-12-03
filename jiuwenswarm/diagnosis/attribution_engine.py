@@ -183,7 +183,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "summary_reused": "Reusing the precomputed trajectory summary",
         "summary_failed": "The trajectory summary is unavailable; diagnosis will continue",
         "summary_degraded": "Available summaries are retained; some content is incomplete",
-        "summary_segments_missing": "{count} trajectory segment(s) could not be summarized and may be missing from the overview",
+        "summary_segments_missing": (
+            "{count} trajectory segment(s) could not be summarized "
+            "and may be missing from the overview"
+        ),
         "summary_merge_incomplete": "Some summaries could not be combined. Available segment summaries were retained.",
         "summary_only_skipped": "No task was parsed; generating the trajectory summary instead",
         "parse_unrelated": "The selection contains multiple unrelated tasks; attribution is not possible",
