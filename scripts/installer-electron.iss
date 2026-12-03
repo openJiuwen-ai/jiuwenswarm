@@ -324,7 +324,7 @@ begin
       Log('[CLI] Setup continues after CLI initialization failure.');
     #ifndef ELECTRON_FRONTEND_ONLY
     if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\resources\backend\{#BackendExecutableName}')) then
-      RaiseException('Legacy agent configuration could not be restored. See the setup log for the recovery result.');
+      RaiseException('Legacy agent configuration could not be restored. Keep any encrypted recovery snapshot in your WorkSwarm data directory.');
     #endif
     FinishCliProgress;
   end;

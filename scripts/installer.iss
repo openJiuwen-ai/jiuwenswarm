@@ -236,7 +236,7 @@ begin
   if not PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize') then
     Log('[CLI] Setup continues after CLI initialization failure.');
   if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\{#MyAppExeName}')) then
-    RaiseException('Legacy agent configuration could not be restored. See the setup log for the recovery result.');
+    RaiseException('Legacy agent configuration could not be restored. Keep any encrypted recovery snapshot in your WorkSwarm data directory.');
   FinishCliProgress;
 end;
 
