@@ -1564,3 +1564,173 @@ def get_conversation_history_cursor(
         result["subagent_id"] = normalized_subagent_id
     return result
 
+# ---------------------------------------------------------------------------
+# Session default equipment (web): global default MCP set for fresh sessions
+# ---------------------------------------------------------------------------
+
+
+class EquipmentDefaultsError(ValueError):
+    """Validation failure for the default-equipment write path.
+
+    Callers translate it to a ``BAD_REQUEST`` response (all current raise
+    sites are input-validation failures); kept as a distinct subclass so the
+    write path can distinguish validation errors from other ValueErrors.
+    """
+
+
+async def read_session_equipment_defaults_payload() -> dict[str, Any]:
+    """Assemble the effective default-equipment view (shared WS/HTTP core).
+
+    Consumed by ``handle_session_equipment_defaults_get`` (dispatch.py HTTP
+    route) and by ``JiuWenSwarm._handle_session_equipment_defaults_request``
+    (WS chat wire, see ``agent_adapter/interface.py``). The default
+    equipment's single source of truth is the ``is_default`` flag on
+    state.json MCP records. Returns the live effective list, the
+    runtime-flagged set, and the flagged-but-not-live subset (``unavailable``)
+    so the settings UI can warn about dropped connections.
+    """
+    from jiuwenswarm.common.config import get_default_equipment_mcp_names
+    from jiuwenswarm.server.runtime.mcp.state_store import (
+        list_default_flagged_mcps,
+    )
+
+    effective = await asyncio.to_thread(get_default_equipment_mcp_names)
+    flagged = await asyncio.to_thread(list_default_flagged_mcps)
+    live = set(effective)
+    unavailable = sorted(name for name in flagged if name not in live)
+    return {
+        "type": "session_equipment_defaults",
+        "mcp": effective,
+        "runtime": flagged,
+        "unavailable": unavailable,
+    }
+
+
+async def apply_session_equipment_defaults_payload(params: dict) -> dict[str, Any]:
+    """Validate and atomically replace the runtime default set (WS/HTTP core).
+
+    ``params.mcp`` is the full desired default list (state.json ``is_default``
+    flags are replaced atomically). A name may only be added to the list when
+    it has a live (connected/connecting) state.json record — a new default
+    entry for a disconnected MCP would silently no-op at restore time, so
+    reject it here where the user can see the error. A name that already
+    carries the flag may stay while disconnected: restore skips it until it
+    reconnects, and the settings UI echoes the flagged set back on every
+    write, so rejecting it would lock the whole list. The response is
+    assembled by ``read_session_equipment_defaults_payload`` after the write,
+    so SET and GET return the same post-write view (including
+    ``unavailable``).
+    """
+    raw = params.get("mcp")
+    if not isinstance(raw, list):
+        raise EquipmentDefaultsError("mcp (list of names) is required")
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise EquipmentDefaultsError("mcp entries must be strings")
+        name = item.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+
+    from jiuwenswarm.server.runtime.mcp.state_store import (
+        get_mcp_record,
+        list_default_flagged_mcps,
+        replace_default_mcps,
+    )
+
+    flagged = set(await asyncio.to_thread(list_default_flagged_mcps))
+    invalid: list[str] = []
+    for name in names:
+        rec = await asyncio.to_thread(get_mcp_record, name)
+        if not isinstance(rec, dict):
+            invalid.append(f"{name} (not installed)")
+            continue
+        if rec.get("state") not in ("connected", "connecting") and name not in flagged:
+            invalid.append(f"{name} (state={rec.get('state')})")
+    if invalid:
+        raise EquipmentDefaultsError(
+            "default mcps must be connected first: " + ", ".join(invalid)
+        )
+
+    await asyncio.to_thread(replace_default_mcps, names)
+    return await read_session_equipment_defaults_payload()
+
+
+async def handle_session_equipment_defaults_get(ctx: RequestContext) -> None:
+    """Handle ``session_equipment.defaults.get`` (dispatch.py HTTP route).
+
+    Thin wrapper: the shared core lives in ``read_session_equipment_defaults_payload``.
+    """
+    request = ctx.request
+    try:
+        payload = await read_session_equipment_defaults_payload()
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=payload,
+            metadata=request.metadata,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "[AgentWebSocketServer] session_equipment.defaults.get failed: %s", exc,
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "INTERNAL"},
+            metadata=request.metadata,
+        )
+    await ctx.sink.send_response(resp)
+
+
+async def handle_session_equipment_defaults_set(ctx: RequestContext) -> None:
+    """Handle ``session_equipment.defaults.set`` (dispatch.py HTTP route).
+
+    Thin wrapper over ``apply_session_equipment_defaults_payload``: PUT
+    semantics, connection validation, preset layer untouched. Error codes
+    match the shared core (KeyError → MCP_NOT_FOUND, ValueError → BAD_REQUEST).
+    """
+    request = ctx.request
+    params = request.params if isinstance(request.params, dict) else {}
+    try:
+        payload = await apply_session_equipment_defaults_payload(params)
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=payload,
+            metadata=request.metadata,
+        )
+    except KeyError as exc:
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "MCP_NOT_FOUND"},
+            metadata=request.metadata,
+        )
+    except ValueError as exc:
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "BAD_REQUEST"},
+            metadata=request.metadata,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "[AgentWebSocketServer] session_equipment.defaults.set failed: %s", exc,
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "INTERNAL"},
+            metadata=request.metadata,
+        )
+    await ctx.sink.send_response(resp)

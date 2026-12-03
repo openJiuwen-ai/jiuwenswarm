@@ -969,6 +969,48 @@ def test_ensure_node_runtime_repairs_missing_npm_tree_from_bound_runtime(
     ).resolve()
 
 
+def test_ensure_node_runtime_uses_platform_specific_version(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    root = workspace / "rea" / "runtimes" / "node" / "24.22.1"
+    package = root / "node-runtime"
+    package.mkdir(parents=True)
+    for name in ("node", "npx", "npx-cli.js"):
+        (package / name).write_text("runtime", encoding="utf-8")
+    (package / "version.txt").write_text("24.22.1", encoding="utf-8")
+
+    platform_data = {
+        "version": "24.22.1",
+        "npm_version": "11.19.1",
+        "extract_to": "rea/runtimes/node/24.22.1",
+        "node": "node-runtime/node",
+        "npx": "node-runtime/npx",
+        "npx_cli": "node-runtime/npx-cli.js",
+    }
+    manifest = {
+        "version": "26.13.0",
+        "npm_version": "11.20.0",
+        "platforms": {"linux-arm64": platform_data},
+    }
+
+    monkeypatch.setattr(rea_setup, "resolve_node_runtime", lambda *_args: None)
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "linux-arm64")
+    monkeypatch.setattr(rea_setup, "load_node_runtime_manifest", lambda: manifest)
+    monkeypatch.setattr(
+        rea_setup,
+        "_node_version",
+        lambda node: (node.parent / "version.txt").read_text(encoding="utf-8"),
+    )
+
+    runtime = rea_setup.ensure_node_runtime(workspace)
+
+    assert runtime.version == "24.22.1"
+    assert runtime.npm_version == "11.19.1"
+    assert runtime.node == (package / "node").resolve()
+
+
 def test_repair_missing_managed_node_files_preserves_existing_files(
     tmp_path: Path,
 ) -> None:
@@ -2949,6 +2991,11 @@ def test_versions_are_pinned_and_enhanced_manifest_covers_product_cards() -> Non
     assert manifest["rea_versions"] == ">=6.8 <7"
     assert node_manifest["version"] == "26.13.0"
     assert node_manifest["npm_version"] == "11.20.0"
+    linux_arm64 = node_manifest["platforms"]["linux-arm64"]
+    assert linux_arm64["version"] == "24.22.1"
+    assert linux_arm64["npm_version"] == "11.19.1"
+    assert "node-v24.22.1-linux-arm64.tar.xz" in linux_arm64["url"]
+    assert linux_arm64["extract_to"] == "rea/runtimes/node/24.22.1"
     assert card_manifest["rea_inventory"]["version"] == "6.8.0"
     assert card_manifest["rea_inventory"]["tool_count"] == 229
     assert len(card_manifest["cards"]) == 10

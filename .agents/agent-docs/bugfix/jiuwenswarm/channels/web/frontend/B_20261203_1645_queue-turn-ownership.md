@@ -175,3 +175,8 @@ session-input 仍为 124/129、129/134，失败名称与原始目标分支相同
 证据位于本地 artifacts/issue7660-cascade-fix-20261203，前述只读复核位于
 artifacts/issue7660-current-review-20261203。未重跑真实模型/浏览器全量验收或 runtime-ack，
 这些未执行项与既有失败不计入通过证据；远端 CI 另行核对。
+
+develop 同步上游 `254f9abab`，解决同一启动帧处理块的冲突，保留新轮错误标记清理及
+普通发送准入两项行为。合并后重跑：流式套件 174/174、chat-store-streaming 12/12、
+session-error-lifecycle 4/4、Vite 生产构建通过；session-input 仍 124/129，失败名称与
+原始目标分支对照相同。旧请求终态及错误在修改会话级错误标记之前返回，不影响新轮。
