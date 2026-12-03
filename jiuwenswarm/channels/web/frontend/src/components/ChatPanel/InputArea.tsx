@@ -1263,17 +1263,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     void getTeamQuota()
       .then((quota) => {
         if (cancelled) return;
-        const userLimit = quota.teams.limit;
-        const userUsed = quota.teams.used;
-        if (userLimit > 0 && userUsed >= userLimit) {
-          setTeamQuotaHint(t('teams.createUserFull', { limit: userLimit }));
-          setTeamCreateBlocked(true);
-          return;
-        }
         const orgLimit = quota.org?.limit ?? 0;
         const orgUsed = quota.org?.used ?? 0;
         if (orgLimit > 0 && orgUsed >= orgLimit) {
           setTeamQuotaHint(t('teams.createOrgFull', { limit: orgLimit }));
+          setTeamCreateBlocked(true);
+          return;
+        }
+        const userLimit = quota.teams.limit;
+        const userUsed = quota.teams.used;
+        if (userLimit > 0 && userUsed >= userLimit) {
+          setTeamQuotaHint(t('teams.createUserFull', { limit: userLimit }));
           setTeamCreateBlocked(true);
           return;
         }
