@@ -155,11 +155,13 @@ export function McpDetailPage({
   const [busy, setBusy] = useState(false);
   const confirmActionRef = useRef(false);
 
-  // 全局默认装备开关的视图数据。defaults 为 null（get 失败/未返回）时
-  // 开关置灰且不参与切换——PUT 语义要求"完整期望清单"，读不到现有清单时盲开会把其他
-  // 默认项清掉，宁可禁用也不盲写。挂载时读一次即可：runtime 集是用户标记（不随本页连接
-  // 状态即时变化），断连后仍显示开启 + unavailable 提示，重进详情页自然刷新。
+  // 全局默认装备开关的视图数据。defaults 为 null（get 未返回）时开关置灰且不参与
+  // 切换——PUT 语义要求"完整期望清单"，读不到现有清单时盲开会把其他默认项清掉，
+  // 宁可禁用也不盲写。get 失败时整块隐藏（网关未放行 RPC 时即此态），不展示禁用的
+  // 错误态。挂载时读一次即可：runtime 集是用户标记（不随本页连接状态即时变化），
+  // 断连后仍显示开启 + unavailable 提示，重进详情页自然刷新。
   const [defaultsView, setDefaultsView] = useState<EquipmentDefaultsView | null>(null);
+  const [defaultsLoadFailed, setDefaultsLoadFailed] = useState(false);
   const [defaultsBusy, setDefaultsBusy] = useState(false);
   const [defaultsError, setDefaultsError] = useState<string | null>(null);
   useEffect(() => {
@@ -169,7 +171,7 @@ export function McpDetailPage({
         if (!cancelled) setDefaultsView(view);
       })
       .catch(() => {
-        // 读取失败保持 null：开关置灰（title 提示），不阻塞详情页其余功能。
+        if (!cancelled) setDefaultsLoadFailed(true);
       });
     return () => {
       cancelled = true;
@@ -277,9 +279,7 @@ export function McpDetailPage({
   const defaultSwitchDisabled = !linked || defaultsBusy || !defaultsView;
   const defaultSwitchTitle = !linked
     ? t('connectorMarket.detail.defaultSwitch.disabledDisconnected')
-    : !defaultsView
-      ? t('connectorMarket.detail.defaultSwitch.loadError')
-      : undefined;
+    : undefined;
 
   async function handleToggleDefault(next: boolean) {
     if (!defaultsView || defaultsBusy) return;
@@ -547,38 +547,40 @@ export function McpDetailPage({
 
         {/* 全局默认装备复选框（社区对齐形态：每个 MCP 一个
             "默认使用"复选框）。勾选=新会话默认勾选此连接器（state.json
-            is_default），取消=恢复逐会话手动选择。断连/达上限/清单读取失败时
-            置灰；被标记但断连的项保持勾选态并提示"新会话会跳过"。 */}
-        <div
-          className="flex items-center justify-between gap-3 rounded-lg bg-secondary px-3 py-2 text-[13px]"
-          data-testid="connector-market-mcp-detail-default-row"
-        >
-          <label
-            className="flex shrink-0 cursor-pointer items-center gap-2 font-medium"
-            title={defaultSwitchTitle}
-            data-testid="connector-market-mcp-detail-default-label"
+            is_default），取消=恢复逐会话手动选择。断连/达上限时置灰；清单读取
+            失败时整块隐藏；被标记但断连的项保持勾选态并提示"新会话会跳过"。 */}
+        {!defaultsLoadFailed && (
+          <div
+            className="flex items-center justify-between gap-3 rounded-lg bg-secondary px-3 py-2 text-[13px]"
+            data-testid="connector-market-mcp-detail-default-row"
           >
-            <input
-              type="checkbox"
-              checked={isDefaultOn}
-              onChange={(e) => handleToggleDefault(e.target.checked)}
-              disabled={defaultSwitchDisabled}
-              className="h-3.5 w-3.5 rounded border-border"
-              data-testid="connector-market-mcp-detail-default-checkbox"
-            />
-            {t('connectorMarket.detail.defaultSwitch.label')}
-          </label>
-          <span
-            className={defaultsError ? 'text-danger' : 'text-text-muted'}
-            data-testid="connector-market-mcp-detail-default-hint"
-          >
-            {defaultsError
-              ? defaultsError
-              : defaultsUnavailable
-                ? t('connectorMarket.detail.defaultSwitch.unavailableHint')
-                : t('connectorMarket.detail.defaultSwitch.hint')}
-          </span>
-        </div>
+            <label
+              className="flex shrink-0 cursor-pointer items-center gap-2 font-medium"
+              title={defaultSwitchTitle}
+              data-testid="connector-market-mcp-detail-default-label"
+            >
+              <input
+                type="checkbox"
+                checked={isDefaultOn}
+                onChange={(e) => handleToggleDefault(e.target.checked)}
+                disabled={defaultSwitchDisabled}
+                className="h-3.5 w-3.5 rounded border-border"
+                data-testid="connector-market-mcp-detail-default-checkbox"
+              />
+              {t('connectorMarket.detail.defaultSwitch.label')}
+            </label>
+            <span
+              className={defaultsError ? 'text-danger' : 'text-text-muted'}
+              data-testid="connector-market-mcp-detail-default-hint"
+            >
+              {defaultsError
+                ? defaultsError
+                : defaultsUnavailable
+                  ? t('connectorMarket.detail.defaultSwitch.unavailableHint')
+                  : t('connectorMarket.detail.defaultSwitch.hint')}
+            </span>
+          </div>
+        )}
 
         {confirmUnbind && (
           // 2026-08-19：isDeleteMode 时这个弹窗要换成"彻底删除"的文案/确认动作（mcp.delete_
