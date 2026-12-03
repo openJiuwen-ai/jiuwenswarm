@@ -480,6 +480,25 @@
   min-width: 0;
 }
 
+.chat-input-task-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-input-task-feedback {
+  color: var(--color-feedback-danger);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-input-task-feedback[data-variant='unknown'] {
+  color: var(--color-feedback-warning);
+}
+
 .chat-active-team-group .team-event-group-row__meta {
   min-width: 0;
 }
@@ -3675,6 +3694,19 @@
 
 .chat-extension-picker__item .chat-skill-select__item-name {
   font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-extension-picker__preset-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--color-text-secondary, #667085);
+  background: var(--color-bg-secondary, #f2f4f7);
 }
 
 .chat-extension-picker__spinner {

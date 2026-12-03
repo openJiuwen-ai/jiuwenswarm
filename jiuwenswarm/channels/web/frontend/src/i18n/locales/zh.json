@@ -759,6 +759,8 @@
   },
   "videoLive": {
     "screenCapture": {
+      "modelUnsupported": "当前模型或接口不支持图像输入，已关闭画面共享，语音对话继续。服务信息：{{reason}}",
+      "imagePreviouslyRejected": "服务端已在本次连接中拒绝图像输入",
       "failed": "屏幕共享失败：{{reason}} [{{errorType}}]；原始错误：{{nativeMessage}}；阶段：{{stage}}；耗时：{{elapsedMs}} ms；诊断编号：{{captureId}}",
       "permissionOrCancel": "共享请求未获授权，可能是取消选择、浏览器拒绝或系统屏幕录制权限未授予，无法仅凭异常确定原因",
       "aborted": "屏幕采集请求被中止，可能是选择器取消、已有请求未结束或系统采集异常",
@@ -779,7 +781,6 @@
     },
     "errors": {
       "startFailed": "Full-duplex 会话启动失败。",
-      "joyaiTextNotAccepted": "文字输入未进入 JoyAI 会话",
       "qwenTextNotAccepted": "文字输入未进入千问 Realtime 会话",
       "textSendFailed": "文字输入发送失败"
     },
@@ -1376,7 +1377,6 @@
       "notConfigured": "尚未配置全双工模型",
       "dialogTitle": "配置全双工模型",
       "providerLabel": "模型通道",
-      "joyaiModelLabel": "JoyAI 模型",
       "voiceSectionTitle": "语音转写与语音播报",
       "voiceProtocolLabel": "语音通道",
       "voiceApiKeyLabel": "语音 API 密钥",
@@ -1387,6 +1387,9 @@
       "ttsVoiceLabel": "语音播报音色",
       "qwenModelLabel": "Qwen 模型",
       "qwenVoiceLabel": "Qwen 音色",
+      "doubaoProvider": "豆包 Seed-Realtime",
+      "doubaoKeyLabel": "豆包语音 API Key",
+      "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
       "replyLanguageLabel": "回复语言",
       "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
       "replyLanguageMatch": "跟随对话",
@@ -1394,7 +1397,7 @@
       "replyLanguageEn": "英语",
       "deleteTitle": "删除全双工模型配置",
       "deleteConfirm": "删除后将清除已保存的全双工模型地址、模型和密钥。",
-      "requiredFields": "带 * 的项目为必填项，填写完整后才能保存。已保存的 API 密钥无需重新输入。"
+      "requiredFields": "只需填写 API Key。其余字段留空时使用灰色显示的默认值。已保存的密钥无需重新输入。"
     },
     "fields": {
       "vision_enabled": {
@@ -1506,7 +1509,7 @@
       },
       "asr_api_key": {
         "title": "语音转写 API 密钥",
-        "description": "用于通用语音转写；JoyAI 使用独立配置。",
+        "description": "用于普通聊天的语音转写。",
         "placeholder": "例如：sk-..."
       },
       "asr_model": {
@@ -1528,7 +1531,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "技能自动检索",
-        "description": "基于已安装技能数量，动态选择智能体的技能发现策略"
+        "description": "基于已安装技能数量，动态选择智能体的技能发现策略。开启后请新建会话。"
       },
       "topic_recommendation_enabled": {
         "title": "话题推荐",
@@ -1889,6 +1892,7 @@
         "notePlaceholder": "对已选轨迹补充问题描述（可选）。例：答非所问；工具失败后未重试；未产出预期文件",
         "cancel": "取消",
         "start": "开始执行",
+        "confirmPluginGeneration": "确认范围并生成 SwarmSkill",
         "starting": "启动中…",
         "summary": "已选择 {{count}} 个 Agent · {{spans}} 个节点",
         "emptyNodes": "选中范围内没有完整可诊断的节点（起止未都被覆盖的记录已被剔除）",
@@ -2663,6 +2667,8 @@
     "addAttachment": "添加附件",
     "removeImage": "移除图片",
     "sendTask": "发送消息，但不打断模型运行",
+    "taskDeliveryFailed": "发送失败：{{error}}",
+    "taskDeliveryUnknown": "发送结果尚未确认，请等待，暂勿重发。",
     "editTask": "编辑",
     "dragTask": "拖动排序",
     "queueModeEnabled": "开启队列模式",
@@ -2674,8 +2680,6 @@
     "editTaskDropAttachments": "编辑将移除该任务携带的 {{count}} 个附件，是否继续？",
     "holdToSpeak": "按住说话",
     "send": "发送 (Enter)",
-    "agentGroupDeletedTitle": "专家团已删除",
-    "agentGroupDeletedDescription": "该会话绑定的专家团已被删除，无法继续对话。历史消息仍可查看。",
     "placeholderAgentGroupDeleted": "专家团已删除，无法继续对话",
     "stop": "停止",
     "taskFullDuplexStart": "开始全双工语音对话",
@@ -2688,7 +2692,7 @@
       "configured": "已配置模型",
       "free": "限时免费模型",
       "getFreeModels": "获取限时免费模型",
-      "addModel": "添加自定义模型/模型组",
+      "addModel": "添加自定义模型",
       "errors": {
         "CONVERSATION_BUSY": "会话正在运行，请结束当前操作后切换模型",
         "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
@@ -2905,6 +2909,7 @@
       "compactBusy": "压缩已在进行中，请稍候。",
       "compactNoop": "上下文已是最优，无需压缩。",
       "compactDone": "✓ 上下文已压缩：{{after}}K / {{before}}K tokens（节省 {{rate}}%）",
+      "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",
@@ -4527,8 +4532,8 @@
         "connectionRequired": "连接服务器后可修改技能编排开关"
       },
       "stats": {
-        "skillsSuffix": "技能",
-        "edgesSuffix": "关联"
+        "skillsSuffix": "画布技能",
+        "edgesSuffix": "画布关联"
       },
       "searchPlaceholder": "搜索技能并筛选图谱",
       "minConfidence": "最小关联强度 {{percent}}%",
@@ -4916,8 +4921,10 @@
       "expandUnlimitedHint": "当前为无限制配额，无需扩容",
       "expandSoon": "扩容申请将对接管理面审批（即将上线）。当前请先清理可删文件，或联系管理员调整配额。",
       "expandTitle": "申请工作区扩容",
-      "expandDialogHint": "请填写目标配额（GiB）与申请说明。审批通过后配额才会生效。",
-      "expandLimitLabel": "目标配额（GiB）",
+      "expandDialogHint": "请填写目标配额与申请说明，可自选单位。审批通过后配额才会生效。",
+      "expandLimitLabel": "目标配额",
+      "expandUnitLabel": "配额单位",
+      "expandCurrentHint": "当前配额：{{quota}}",
       "expandReasonLabel": "申请说明",
       "expandApproverLabel": "审批人",
       "expandApproverPlaceholder": "请选择审批人",
@@ -4927,9 +4934,11 @@
       "expandApproverEmpty": "暂无可选审批人，请联系管理员配置审批权限",
       "expandApproverLoadFailed": "加载审批人列表失败",
       "expandSubmit": "提交申请",
-      "expandInvalidLimit": "请输入有效的目标配额（GiB）",
+      "expandInvalidLimit": "请输入有效的目标配额",
       "expandReasonRequired": "请填写申请说明",
       "expandMustIncrease": "目标配额必须大于当前生效配额",
+      "expandPendingExists": "已有待审批的扩容申请，请等待处理完成后再提交，或先撤回原申请",
+      "expandPendingExistsWithOrder": "已有待审批的扩容申请（单号 {{orderNum}}），请等待处理完成后再提交，或先撤回原申请",
       "expandFailed": "提交扩容申请失败",
       "expandSubmittedTitle": "申请已提交",
       "expandSubmittedBody": "扩容申请已提交，审批通过后配额将自动生效。可在<approvals>我的申请</approvals>查看进度。",
@@ -5040,6 +5049,7 @@
       "actionError": "操作未完成，请稍后重试。",
       "agentAccessDenied": "不在授权范围内，操作已拒绝。",
       "duplicateName": "专家名称已存在，请更换名称后重试。",
+      "deleteSuccess": "专家「{{name}}」已删除。",
       "agentUnavailable": "该专家已不存在，请刷新列表后重试。",
       "agentDefinitionUnavailable": "该专家定义不完整，暂时无法使用。",
       "skillUnavailable": "所选技能已不可用，请刷新技能列表后重试。",
@@ -5791,7 +5801,7 @@
       "transientState": "仓库正在合并或变基，暂时不能切换分支。",
       "branchNotFound": "分支不存在，请刷新后重试。",
       "branchAlreadyExists": "分支名称已存在。",
-      "gitNotFound": "当前环境未安装 Git，无法使用代码模式分支能力。",
+      "gitNotFound": "Git 当前不可用。请确认 Git 已安装且可正常运行，再使用分支功能。",
       "operationFailed": "Git 操作失败，请稍后重试。"
     },
     "publish": {
@@ -5836,7 +5846,7 @@
       "pushRejected": "远程仓库拒绝了推送，请先同步远程修改并检查分支保护或权限。",
       "gitTimeout": "Git 操作超时，请检查仓库状态和网络后重试。",
       "notGitRepository": "当前项目不是 Git 仓库。",
-      "gitNotFound": "当前环境未安装 Git。",
+      "gitNotFound": "Git 当前不可用。请确认 Git 已安装且可正常运行。",
       "projectDirMissing": "项目目录不存在。"
     },
     "reviewPanel": {
@@ -6193,6 +6203,18 @@
       "pending": "待安装/连接",
       "available": "已连接"
     },
+    "filters": {
+      "all": "全部",
+      "installed": "已安装",
+      "uninstalled": "未安装",
+      "preset": "预置"
+    },
+    "mineSourceFilter": {
+      "all": "全部",
+      "preset": "预置",
+      "custom": "自定义",
+      "hub": "市场安装"
+    },
     "create": {
       "menuLabel": "创建",
       "manual": "手动创建",
@@ -6235,7 +6257,17 @@
       "installNetwork": "依赖下载失败，请检查网络连接后重试",
       "installScriptDep": "CLI 安装脚本需要 PowerShell 环境，请先启用或恢复 PowerShell 后重试",
       "cliIncomplete": "CLI 安装不完整或版本过低，请重新连接以重试",
-      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}"
+      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}",
+      "authRejected": "认证被服务拒绝，请检查 Token 是否正确或已过期",
+      "credentialsInvalid": "Token 校验失败，请重新输入后重试",
+      "authTimeout": "授权失败或未完成，请重新连接",
+      "httpError": "服务器返回 HTTP {{status}}，请检查服务后重试",
+      "connectTimeout": "连接超时，请检查服务是否可用后重试",
+      "unreachable": "无法连接到服务器，请检查地址与网络",
+      "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
+      "invalidConfig": "连接器配置有误，请检查地址与必填参数",
+      "connectFailed": "连接失败，请检查配置后重试"
     },
     "card": {
       "connect": "连接",
@@ -6364,6 +6396,7 @@
       "type": "类型",
       "typeStdio": "STDIO",
       "typeHttp": "流式HTTP",
+      "typeSse": "SSE",
       "command": "启动命令",
       "args": "参数",
       "pleaseInput": "请输入",
@@ -6372,11 +6405,21 @@
       "value": "值",
       "bearerTokenEnvKey": "Bearer令牌环境变量",
       "headers": "标头",
+      "headersRequest": "请求头",
+      "headersHint": "可选。鉴权示例：键 Authorization，值 Bearer ${MCP_BEARER_TOKEN}。",
       "headersFromEnv": "来自环境变量的标头",
       "envPassthrough": "环境变量传递",
       "envVarName": "环境变量名",
+      "timeoutS": "超时（秒）",
+      "timeoutSHint": "可选",
+      "timeoutInvalid": "超时须为正数",
+      "customConfig": "自定义配置（JSON对象）",
+      "customConfigHint": "可选。填写运行时扩展参数，例如 {\"dynamic_token_url\": \"https://.../token\"}；勿填写上方已有字段。",
+      "customConfigInvalid": "自定义配置须为 JSON 对象。",
+      "customConfigReserved": "自定义配置不能包含基础字段。",
       "addJson": "添加JSON代码",
-      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。"
+      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。",
+      "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。"
     },
     "upload": {
       "hint": "支持 .zip 包，按 manifest.json 中的 package_type 自动识别：Agent 插件（plugin）与 系统插件（extension）。",
@@ -6442,11 +6485,20 @@
       "versionLoadFailed": "版本 v{{version}} 加载失败，已恢复到 v{{previous}}，原因：{{error}}",
       "versionUnavailable": "该版本加载失败，无法切换",
       "busyMessage": "存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。",
+      "hostVersionTooLow": "当前 WorkSwarm 版本过低，无法使用该插件。请升级 WorkSwarm 或安装兼容的插件版本。",
+      "hostVersionTooLowWithVersions": "该插件要求 WorkSwarm {{required}}，当前版本为 {{current}}，无法使用。请升级 WorkSwarm 后再试。",
+      "hostVersionUnknown": "无法获取当前 WorkSwarm 版本，暂时无法校验插件兼容性。",
       "publish": "发布",
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
       "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
       "uninstallVersion": "仅卸载 v{{version}}",
-      "uninstallAll": "全部卸载"
+      "uninstallAll": "全部卸载",
+      "uninstallFallbackTitle": "卸载后继续生效的版本",
+      "uninstallFallbackMessage": "v{{version}} 是当前生效版本。卸载后可以启用其他已安装版本继续生效，或只卸载、不启用任何版本。",
+      "uninstallFallbackSelect": "继续生效的版本",
+      "uninstallFallbackEnable": "卸载并启用 v{{version}}",
+      "uninstallFallbackNone": "仅卸载",
+      "statusNotEffective": "未生效"
     },
     "common": {
       "back": "返回",
@@ -7006,12 +7058,20 @@
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
     "installComplete": "适用增强能力已全部安装",
+    "continueInstallCompleteHint": "自动可安装的能力已处理完成；其余能力需要手动配置，或在当前系统不适用。",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
     "memberDetails": "组件情况",
     "installCancelled": "安装已取消，已安装的能力会保留，可以稍后继续。",
     "mcpDetailsTitle": "REA MCP 详情",
+    "usageNotes": "使用说明",
+    "openApp": "打开 {{name}}",
+    "openingApp": "正在打开…",
+    "hopperSelectDemo": "打开 Hopper，选择 Demo 或完成商业许可证激活",
+    "hopperCheckAgain": "完成后返回此页，点击“检测”",
+    "hopperDemoComplete": "Demo 或商业许可证已完成",
+    "hopperReady": "Hopper 已就绪，可以开始分析",
     "tools": "工具数量",
     "inventoryGroups": "工具组 / 工具可用项",
     "state": "状态",
@@ -7037,9 +7097,13 @@
     },
     "stats": {
       "all": "全部",
+      "available": "可用",
+      "partial": "部分可用",
+      "needsAction": "需配置",
       "installed": "已安装",
       "installing": "安装中",
       "uninstalled": "未安装",
+      "unsupported": "不适用",
       "failed": "安装失败",
       "check": "检测"
     },
@@ -7049,10 +7113,8 @@
       "verifying": "待验证",
       "detecting": "检测中",
       "needsAction": "需配置",
-      "detected": "已检测",
       "unsupported": "当前不适用",
       "notInstalled": "未安装",
-      "downloaded": "已下载未安装",
       "partial": "部分可用",
       "failed": "安装失败"
     },
@@ -7109,10 +7171,8 @@
       "installing": "正在准备这个能力。",
       "detecting": "基础环境完成后会自动检测这个能力。",
       "needsAction": "还需要补充外部软件或账号信息。",
-      "detected": "已经找到所需软件，还需要完成配置。",
       "unsupported": "当前系统不支持这个能力。",
       "notInstalled": "这个能力还没有安装。",
-      "downloaded": "安装包已下载，还需要完成安装。",
       "partial": "部分工具已经可用，可以完成一些相关任务。",
       "failed": "上次安装没有完成，可以重新检测。"
     },
@@ -7121,10 +7181,8 @@
       "installing": "安装中",
       "detecting": "等待检测",
       "needsAction": "需要配置",
-      "detected": "已找到，尚未配置",
       "unsupported": "当前系统不支持",
       "notInstalled": "尚未安装",
-      "downloaded": "已下载，尚未安装",
       "partial": "部分可用",
       "failed": "安装或验证失败"
     },
@@ -7422,10 +7480,12 @@
       },
       "approval": {
         "title": "员工请求执行以下工具操作",
+        "waiting": "等待审批",
         "expires": "请在 {{time}} 前确认；超时会自动拒绝。",
         "truncated": "参数内容已截断，批准仍适用于完整的这次调用。",
-        "approveOne": "允许这一次调用",
-        "rejectAll": "拒绝全部调用",
+        "approveOne": "允许本次操作",
+        "rejectAll": "拒绝以上操作",
+        "approveHint": "仅允许选中的操作，其余操作将被拒绝。",
         "status": {
           "approved": "已确认，正在继续",
           "rejected": "已拒绝",

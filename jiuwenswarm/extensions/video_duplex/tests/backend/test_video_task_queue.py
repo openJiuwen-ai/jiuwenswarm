@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.extensions.video_duplex.backend import queue_manager, video_search
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call, qwen_omni_tools
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call, qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.task_adapter import task_identity
 from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import QueueVersionConflict, TaskRevisionConflict
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (

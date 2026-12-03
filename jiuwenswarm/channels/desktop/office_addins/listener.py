@@ -32,9 +32,13 @@ class _TlsHTTPServer(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets another process bind this port while it is listening.
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, address: tuple[str, int], handler: Callable[..., Any], context: ssl.SSLContext) -> None:
+    def __init__(
+        self, address: tuple[str, int], handler: Callable[..., Any], context: ssl.SSLContext, origin: str,
+    ) -> None:
         super().__init__(address, handler)
         self.ssl_context = context
+        # The handler tells the task panes' requests apart by it.
+        self.pane_origin = origin
         self._connections: set[ssl.SSLSocket] = set()
         self._connections_lock = threading.Lock()
         self._closed = False
@@ -98,7 +102,7 @@ class TlsListener:
                 self._server.ssl_context = context
                 return True
             try:
-                server = _TlsHTTPServer(("127.0.0.1", self.port), self._handler, context)
+                server = _TlsHTTPServer(("127.0.0.1", self.port), self._handler, context, self.origin)
             except OSError as exc:
                 logger.warning("[office-addins] cannot listen on 127.0.0.1:%s: %s", self.port, exc)
                 return False

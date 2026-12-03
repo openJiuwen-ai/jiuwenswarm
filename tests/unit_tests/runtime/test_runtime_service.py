@@ -3739,6 +3739,29 @@ async def test_unary_control_event_is_delivered_before_agent_execution() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["pause", "cancel", "resume"])
+@pytest.mark.parametrize("mode", ["agent", "team"])
+async def test_cold_interrupt_returns_complete_idle_contract(intent, mode) -> None:
+    """A replacement Worker has no old agent or resumable in-memory task."""
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = AgentRequest(
+        request_id="cold-interrupt",
+        channel_id="web",
+        session_id="cold-session",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": mode, "intent": intent},
+    )
+    response = await runtime.cancel_request(request)
+    assert response.ok is True
+    assert response.payload["intent"] == intent
+    assert response.payload["success"] is True
+    assert response.payload["has_active_task"] is False
+    assert response.payload["work_stopped"] is True
+    assert response.payload["resumable"] is False
+    assert response.payload["outcome"] == "already_idle"
+
+
+@pytest.mark.asyncio
 async def test_cancel_does_not_wait_for_first_runtime_start() -> None:
     manager = FakeAgentManager()
     initialize_started = asyncio.Event()
@@ -4731,7 +4754,11 @@ async def test_agent_server_drain_cancellation_still_closes_runtime(monkeypatch)
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
     from jiuwenswarm.server.runtime.session.kv_cache import kv_cache_model_provider
 
-    monkeypatch.setattr(kv_cache_model_provider, "is_kv_cache_affinity_enabled", lambda: True)
+    monkeypatch.setattr(
+        kv_cache_model_provider,
+        "is_kv_cache_affinity_enabled",
+        lambda *args, **kwargs: True,
+    )
 
     server = AgentWebSocketServer()
     previous_runtime = server.get_runtime()
@@ -4761,7 +4788,11 @@ async def test_agent_server_close_does_not_schedule_remote_kvc_cleanup(
         kv_cache_model_provider,
     )
 
-    monkeypatch.setattr(kv_cache_model_provider, "is_kv_cache_affinity_enabled", lambda: affinity_enabled)
+    monkeypatch.setattr(
+        kv_cache_model_provider,
+        "is_kv_cache_affinity_enabled",
+        lambda *args, **kwargs: affinity_enabled,
+    )
     events: list[str] = []
 
     async def record(event: str) -> None:
@@ -4843,13 +4874,13 @@ async def test_agent_server_stop_does_not_recreate_kvc_runtime(monkeypatch) -> N
     monkeypatch.setattr(
         kv_cache_model_provider,
         "is_kv_cache_affinity_enabled",
-        lambda: True,
+        lambda *args, **kwargs: True,
     )
     kvc_runtime = object()
     monkeypatch.setattr(
         kv_cache_application_runtime,
         "get_kv_cache_runtime",
-        lambda: runtime_lookups.append("get") or kvc_runtime,
+        lambda *args, **kwargs: runtime_lookups.append("get") or kvc_runtime,
     )
     close_kvc = AsyncMock()
     monkeypatch.setattr(kv_cache_application_runtime, "close_kv_cache_runtime", close_kvc)
@@ -4877,7 +4908,11 @@ async def test_agent_server_stop_retains_runtime_when_close_is_rejected(
         kv_cache_model_provider,
     )
 
-    monkeypatch.setattr(kv_cache_model_provider, "is_kv_cache_affinity_enabled", lambda: True)
+    monkeypatch.setattr(
+        kv_cache_model_provider,
+        "is_kv_cache_affinity_enabled",
+        lambda *args, **kwargs: True,
+    )
 
     class FakeWebSocketServer:
         def __init__(self) -> None:

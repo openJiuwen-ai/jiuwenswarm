@@ -304,17 +304,23 @@
       "group": "analysis_engine",
       "install_mode": "rea_setup",
       "platforms": ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64"],
-      "install_hint": "先复用本地 Hopper；没有时调用 REA 官方安装器安装已验证的免费 Demo",
+      "auto_platforms": ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64"],
+      "install_hint": "Workswarm 自动下载、校验并配置 Hopper；首次使用需在 Hopper 中选择 Demo 或激活商业许可证",
       "env_keys": ["HOPPER_LAUNCHER_PATH"],
+      "open_supported": true,
       "default_selected": true,
       "assisted_setup": {
-        "summary": "Hopper 有可免费使用的 Demo。Workswarm 会先复用已有安装，没有时在受支持平台调用 REA 官方安装器下载、校验并安装 Demo；当前 Windows 不受 REA Provider 支持。",
-        "prerequisites": ["受支持的 macOS 或 Linux 系统", "在 Hopper 中自行选择 Demo 或商业授权"],
+        "summary": "macOS 会自动下载并校验 Hopper Demo，配置启动器后显示可用；Linux 复用本地安装或调用 REA 官方安装器；当前 Windows 不受 REA Provider 支持。",
+        "prerequisites": [
+          "受支持的 macOS 或 Linux 系统",
+          "macOS 自动安装完成后，首次使用需在 Hopper 中完成 Demo 或商业授权选择"
+        ],
         "instructions": [
-          "一键安装会调用 REA 官方 `rea setup --yes --install-hopper`，由 REA 下载、校验并安装 Hopper Demo。",
-          "安装 Hopper，并在软件界面中自行选择 Demo 或完成商业许可证激活。",
+          "一键安装会复用本地 Hopper；macOS 没有本地安装时自动下载、校验并安装官方 Demo。",
+          "Linux 会调用 REA 官方 `rea setup --yes --install-hopper` 完成安装。",
+          "安装完成后请手动打开 Hopper，并在软件界面中选择 Demo 或完成商业许可证激活。",
           "选择实际的 Hopper 启动器文件，而不是 `.app` 目录。",
-          "保存后页面会重新扫描 Provider。首次大型分析可能还需要在 REA 环境中调大启动超时。"
+          "完成首次启动选择后，在页面点击检测；首次大型分析可能还需要在 REA 环境中调大启动超时。"
         ],
         "links": [
           {"label": "Hopper 官方购买", "url": "https://www.hopperapp.com/buy.html"},
@@ -334,7 +340,7 @@
           }
         ],
         "required": ["launcher_path"],
-        "activation": "保存后会临时启动 REA MCP 并重新查询 Provider。Hopper 的许可证仍由 Hopper 自己管理，不会进入 Workswarm 或模型上下文。"
+        "activation": "自动安装会写入 Hopper 启动器路径。首次启动授权由 Hopper 自己管理，不会进入 Workswarm 或模型上下文。"
       }
     },
     {
@@ -671,8 +677,10 @@
         },
         "macos-x64": {
           "version": "4.6.9",
-          "url": "https://mirrors.tuna.tsinghua.edu.cn/wireshark/osx/Wireshark%204.6.9.dmg",
+          "url": "https://mirrors.aliyun.com/wireshark/osx/all-versions/Wireshark%204.6.9.dmg",
           "fallback_urls": [
+            "https://mirror.nju.edu.cn/wireshark/osx/all-versions/Wireshark%204.6.9.dmg",
+            "https://mirrors.tuna.tsinghua.edu.cn/wireshark/osx/all-versions/Wireshark%204.6.9.dmg",
             "https://2.na.dl.wireshark.org/osx/all-versions/Wireshark%204.6.9.dmg",
             "https://1.na.dl.wireshark.org/osx/all-versions/Wireshark%204.6.9.dmg"
           ],
@@ -686,8 +694,10 @@
         },
         "macos-arm64": {
           "version": "4.6.9",
-          "url": "https://mirrors.tuna.tsinghua.edu.cn/wireshark/osx/Wireshark%204.6.9.dmg",
+          "url": "https://mirrors.aliyun.com/wireshark/osx/all-versions/Wireshark%204.6.9.dmg",
           "fallback_urls": [
+            "https://mirror.nju.edu.cn/wireshark/osx/all-versions/Wireshark%204.6.9.dmg",
+            "https://mirrors.tuna.tsinghua.edu.cn/wireshark/osx/all-versions/Wireshark%204.6.9.dmg",
             "https://2.na.dl.wireshark.org/osx/all-versions/Wireshark%204.6.9.dmg",
             "https://1.na.dl.wireshark.org/osx/all-versions/Wireshark%204.6.9.dmg"
           ],
@@ -1191,7 +1201,7 @@
       "display_name": "GDB",
       "group": "specialized_tool",
       "install_mode": "system",
-      "platforms": ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64"],
+      "platforms": ["linux-x64", "linux-arm64"],
       "install_hint": "Workswarm 不自动管理系统 GDB；请按系统包管理器安装后配置 REA_GDB_COMMAND",
       "env_key": "REA_GDB_COMMAND",
       "default_selected": false,
@@ -1214,11 +1224,10 @@
             "content": "sudo apt update && sudo apt install gdb"
           },
           {
-            "label": "macOS · Homebrew",
+            "label": "REA GDB live session 平台限制",
             "platforms": ["macos-x64", "macos-arm64"],
-            "language": "shell",
-            "content": "brew install gdb",
-            "note": "macOS 可能还需要按系统要求为 GDB 授权。"
+            "language": "text",
+            "content": "REA persistent GDB sessions require Linux /proc inferior descriptor verification; macOS is unsupported."
           }
         ],
         "inputs": [

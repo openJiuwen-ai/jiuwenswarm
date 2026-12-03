@@ -1,6 +1,8 @@
 import { duplexErrorDetail } from '../duplexErrorMessage';
+import { DEFAULT_RESULT_SPEECH, RealtimeProtocol } from './realtimeProtocol.js';
 import {
   APPROVAL_SOURCES,
+  type ApprovalInteraction,
   approvalCardHeader,
   pendingApprovalInstructions,
   pendingCardTurnNotice,
@@ -11,20 +13,10 @@ import {
   taskCancellationNotice,
   taskQuestionNotice,
 } from './taskPrompts.js';
-import {
-  createQwenOmniCancelResponseEvent,
-  createQwenOmniFinishSessionEvent,
-  createQwenOmniSessionUpdate,
-  createQwenOmniTextTurnEvents,
-  createQwenOmniToolResultEvents,
-  parseQwenOmniFunctionCall,
-  QwenOmniFunctionCall,
-  QwenOmniMediaSequencer,
-} from './qwenOmniProtocol.js';
+import { parseQwenOmniFunctionCall, type QwenOmniFunctionCall } from './realtimeTools.js';
 import { getWsBase } from '../../../../channels/web/frontend/src/utils/env.js';
 import { attachDuplexAudioMeter } from '../duplexAudioMeter';
 import type { RealtimeBrief } from './types.js';
-import { createQwenOmniOperationResponseEvent, createQwenOmniToolOutputEvent } from './qwenOmniTools.js';
 import type { SileroVad, SpeechDetection } from '../../../../channels/web/frontend/src/utils/speechDetection/sileroVad';
 
 function needsReceiptResponse(output: unknown): boolean {
@@ -43,6 +35,8 @@ function needsReceiptResponse(output: unknown): boolean {
 }
 
 export interface RealtimeDuplexConfig {
+  provider?: 'qwen_omni' | 'doubao';
+  model?: string;
   restoreInstructions?: string;
   url: string;
   voice?: string;
@@ -65,6 +59,7 @@ export interface RealtimeDuplexCallbacks {
   onState: (state: 'connecting' | 'listening' | 'speaking' | 'closed') => void;
   onError: (message: string) => void;
   onIdleTimeout?: () => void;
+  onImageInputUnsupported?: (reason: string) => void;
   onDiagnostic?: (event: Record<string, unknown>) => void;
   onToolResultDispatched?: (jobId: string) => void;
   onFunctionCall?: (call: QwenOmniFunctionCall) => void;
@@ -93,7 +88,6 @@ export function createRealtimeDuplexSession(
 
 const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;
-const SEND_INTERVAL_MS = 200;
 const USER_TURN_SILENCE_MS = 1_200;
 const REALTIME_CLIENT_BUILD = 'qwen-silero-recovery-v2';
 const INITIAL_PLAYBACK_BUFFER_MS = 400;
@@ -157,13 +151,20 @@ export class RealtimeDuplexSession {
   private pendingSamples = 0;
   private sendTimer: number | null = null;
   private sessionReady = false;
+  private notificationSpeechText: string | null = null;
+  private notificationSpeechResponseId: string | null = null;
+  private cardAnswers = new Map<string, unknown>();
+  private cardAnswerKeys = new Map<string, string>();
+  private transcriptPending = false;
+  private pendingTranscriptText: Array<[string, boolean, string | undefined, string | undefined]> = [];
   private cancelSocketStartup: (() => void) | null = null;
   private responseId: string | null = null;
   private pendingOperations: Array<{ callId: string; output: unknown; callEpoch: number | null }> = [];
-  private pendingQuestions: Array<{ jobId: string; interaction: unknown }> = [];
+  private pendingQuestions: Array<{ jobId: string; interaction: ApprovalInteraction }> = [];
   // Open approval cards (job:interaction -> header), kept in the session instructions.
   // Card identity and option labels, so the model can answer by voice in one call.
   private pendingApprovals = new Map<string, Record<string, unknown>>();
+  private cardOpenedEpochs = new Map<string, number>();
   private pendingForms = new Map<string, Record<string, unknown>>();
   // While a card is open the provider does not answer speech by itself; the client adds the card's
   // status after the user's audio and then requests the reply, so the status is the last thing read.
@@ -193,10 +194,10 @@ export class RealtimeDuplexSession {
   private inputEpoch = 0;
   private toolAttempts = 0;
   private toolFailures = new Map<string, number>();
-  private toolCalls = new Map<string, { epoch: number; signature: string; target: string }>();
+  private toolCalls = new Map<string, { epoch: number; signature: string; target: string; responseId?: string }>();
   private rejectedToolCalls = new Set<string>();
   private pendingTextTurns: string[] = [];
-  private pendingNotices: string[] = [];
+  private pendingNotices: Array<{ context: string; speech?: string }> = [];
   private latestInputId = '';
   private inputTexts = new Map<string, string>();
   private responseInputs = new Map<string, string>();
@@ -225,16 +226,24 @@ export class RealtimeDuplexSession {
   private finishedOutputResponses = new Set<string>();
   private activeUserTurnId: string | null = null;
   private turnSequence = 0;
-  private qwenMedia = new QwenOmniMediaSequencer();
+  private readonly protocol: RealtimeProtocol;
 
   constructor(
     private readonly config: RealtimeDuplexConfig,
     private readonly callbacks: RealtimeDuplexCallbacks,
-  ) {}
+  ) {
+    this.protocol = new RealtimeProtocol(config.provider);
+  }
 
-  async start(): Promise<void> {
-    const lifecycle = ++this.lifecycle;
-    this.callbacks.onState('connecting');
+  get supportsImageInput(): boolean {
+    return this.protocol.supportsImageInput;
+  }
+
+  get supportsTextInput(): boolean {
+    return this.protocol.supportsTextInput;
+  }
+
+  private async startVad(lifecycle: number): Promise<void> {
     this.emitDiagnostic('qwen_vad_loading', { model: 'silero-v5' });
     const { SileroVad } = await import('../../../../channels/web/frontend/src/utils/speechDetection/sileroVad');
     if (lifecycle !== this.lifecycle) return;
@@ -266,6 +275,13 @@ export class RealtimeDuplexSession {
     }
     if (lifecycle !== this.lifecycle) return;
     this.emitDiagnostic('qwen_vad_ready', { model: 'silero-v5' });
+  }
+
+  async start(): Promise<void> {
+    const lifecycle = ++this.lifecycle;
+    this.callbacks.onState('connecting');
+    await this.startVad(lifecycle);
+    if (lifecycle !== this.lifecycle) return;
     this.playbackContext = new AudioContext({ sampleRate: OUTPUT_RATE });
     await this.playbackContext.audioWorklet.addModule(new URL('./duplex-playback.js', import.meta.url));
     if (lifecycle !== this.lifecycle) return;
@@ -310,19 +326,23 @@ export class RealtimeDuplexSession {
     if (lifecycle !== this.lifecycle) return;
     const source = this.captureContext.createMediaStreamSource(this.microphone);
     this.detachMeters.push(attachDuplexAudioMeter('input', this.captureContext, source));
-    this.captureNode = new AudioWorkletNode(this.captureContext, 'jiuwen-duplex-capture');
+    this.captureNode = new AudioWorkletNode(this.captureContext, 'jiuwen-duplex-capture', this.protocol.captureOptions);
     this.captureNode.port.onmessage = ({ data }) => {
-      if (this.config.restoreInstructions && !this.sessionReady) return;
       const input = new Int16Array(data);
       if (this.microphoneMuted) input.fill(0);
       const pcm = resample(input, this.captureContext?.sampleRate || INPUT_RATE, INPUT_RATE);
+      this.vad?.push(pcm);
+      if (!this.sessionReady && this.protocol.waitForReady(Boolean(this.config.restoreInstructions))) return;
+      if (this.protocol.immediateAudio) {
+        if (!this.microphoneMuted) this.sendAudio(pcm, false);
+        return;
+      }
       this.pending.push(pcm);
       this.pendingSamples += pcm.length;
       const maxPending = INPUT_RATE * 2;
       while (this.pendingSamples > maxPending && this.pending.length > 1) {
         this.pendingSamples -= this.pending.shift()?.length || 0;
       }
-      this.vad?.push(pcm);
     };
     const silent = this.captureContext.createGain();
     silent.gain.value = 0;
@@ -336,12 +356,18 @@ export class RealtimeDuplexSession {
     });
     await this.openSocket();
     if (lifecycle !== this.lifecycle) return;
-    this.sendTimer = window.setInterval(() => this.flush(), SEND_INTERVAL_MS);
+    this.sendTimer = window.setInterval(() => {
+      if (this.protocol.immediateAudio) {
+        this.protocol.video(this.callbacks.getVideoFrame()).forEach(event => this.send(event));
+      } else this.flush();
+    }, this.protocol.tickMs);
   }
 
   setMicrophoneMuted(muted: boolean): void {
+    const changed = muted !== this.microphoneMuted;
     this.microphoneMuted = muted;
     this.microphone?.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+    if (changed && this.sessionReady) this.protocol.mute(muted).forEach(event => this.send(event));
     if (muted) this.pending.forEach((chunk) => chunk.fill(0));
   }
 
@@ -357,8 +383,7 @@ export class RealtimeDuplexSession {
     this.vad = null;
     if (this.sendTimer !== null) window.clearInterval(this.sendTimer);
     this.sendTimer = null;
-    this.send(createQwenOmniFinishSessionEvent());
-    this.socket?.close(1000, 'client stop');
+    this.protocol.close(this.socket);
     this.socket = null;
     this.detachMeters.forEach((detach) => detach());
     this.detachMeters = [];
@@ -375,8 +400,11 @@ export class RealtimeDuplexSession {
     this.pendingQuestions = [];
     this.pendingApprovals.clear();
     this.pendingForms.clear();
+    this.cardOpenedEpochs.clear();
     this.cardTurn = false;
     this.spokenCardCalls.clear();
+    this.cardAnswers.clear();
+    this.cardAnswerKeys.clear();
     this.speechReplyPendingAt = null;
     this.speechReplyId = null;
     this.staleReply = null;
@@ -386,6 +414,9 @@ export class RealtimeDuplexSession {
     this.pendingToolResponseJobId = null;
     this.responseToolJobIds.clear();
     this.sessionReady = false;
+    this.transcriptPending = false;
+    this.pendingTranscriptText = [];
+    this.clearNotificationSpeech();
     this.responseActive = false;
     this.pendingResponseInterrupt = false;
     this.providerSpeechActive = false;
@@ -411,7 +442,7 @@ export class RealtimeDuplexSession {
     this.heldOutput.clear();
     this.messageOutputItems.clear();
     this.finishedOutputResponses.clear();
-    this.qwenMedia.reset();
+    this.protocol.media.reset();
     this.playbackGeneration += 1;
     this.playbackOperation = Promise.resolve();
     this.queuedDrainResponseId = null;
@@ -419,6 +450,7 @@ export class RealtimeDuplexSession {
   }
 
   async sendTextTurn(text: string, isFresh: () => boolean = () => true): Promise<boolean> {
+    if (!this.supportsTextInput) return false;
     const normalized = text.trim();
     if (!normalized || !isFresh()) return false;
     this.resetToolBudget();
@@ -434,7 +466,7 @@ export class RealtimeDuplexSession {
     this.pendingToolResults = this.pendingToolResults.filter((item) => item.jobId !== jobId);
     if (this.acceptedToolResultIds.has(jobId)) return;
     this.acceptedToolResultIds.add(jobId);
-    this.pendingNotices.push(`Background context only; do not announce: ${taskCancellationNotice(jobId)}`);
+    this.pendingNotices.push({ context: `Background context only; do not announce: ${taskCancellationNotice(jobId)}` });
     this.dispatchQueuedToolResult();
   }
 
@@ -442,15 +474,23 @@ export class RealtimeDuplexSession {
     const key = `operation:${callId}`;
     if (this.acceptedToolResultIds.has(key)) return;
     this.acceptedToolResultIds.add(key);
+    const cardKey = this.cardAnswerKeys.get(callId);
+    if (cardKey) {
+      this.cardAnswerKeys.delete(callId);
+      const receipt = output as {state?: string; error?: unknown; success?: boolean; ok?: boolean} | null;
+      if (receipt?.error || receipt?.success === false || receipt?.ok === false
+          || ['rejected', 'failed', 'incomplete'].includes(String(receipt?.state))) this.cardAnswers.delete(cardKey);
+      else this.cardAnswers.set(cardKey, output);
+    }
     const spokenAnswer = this.spokenCardCalls.get(callId);
     if (spokenAnswer !== undefined) {
       // Qwen never issued this call, so its receipt goes back as a notice, not a function output.
       this.spokenCardCalls.delete(callId);
-      if (callId.startsWith('voice-form:')) this.pendingNotices.push(
-        `[Information form answer receipt] Answer: ${JSON.stringify(spokenAnswer)}; receipt: ${JSON.stringify(output)}. Briefly report only what this receipt confirms. Accepted means submitted, not completed or resumed. Do not call jiuwen_form_answer again for this receipt.`,
-      );
-      else if (needsReceiptResponse(output)) this.pendingNotices.push(spokenCardAnswerNotice(spokenAnswer, output));
-      else this.pendingNotices.push(`Background context only; do not announce: ${JSON.stringify(output)}`);
+      const context = callId.startsWith('voice-form:')
+        ? `[Information form answer receipt] Answer: ${JSON.stringify(spokenAnswer)}; receipt: ${JSON.stringify(output)}. Briefly report only what this receipt confirms. Accepted means submitted, not completed or resumed. Do not call jiuwen_form_answer again for this receipt.`
+        : needsReceiptResponse(output) ? spokenCardAnswerNotice(spokenAnswer, output)
+          : `Background context only; do not announce: ${JSON.stringify(output)}`;
+      this.pendingNotices.push({ context, speech: this.receiptSpeech(output) });
       this.dispatchQueuedToolResult();
       return;
     }
@@ -461,16 +501,20 @@ export class RealtimeDuplexSession {
       this.toolFailures.set(call.target, (this.toolFailures.get(call.target) || 0) + 1);
       this.rejectedToolCalls.add(call.signature);
     }
+    if (this.protocol.directSpeech && call?.epoch === this.inputEpoch
+        && call.responseId && call.responseId === this.responseId && this.responseActive
+        && !this.interruptedResponseIds.has(call.responseId)) {
+      // Seed requires the result while its function-call response is still open.
+      this.send(this.protocol.toolOutput(callId, JSON.stringify(output)));
+      return;
+    }
     this.pendingOperations.push({ callId, output, callEpoch: call?.epoch ?? null });
     this.dispatchQueuedToolResult();
   }
 
   enqueueQuestion(
     jobId: string,
-    interaction: {
-      id?: string; request_id: string; state: string; source?: string;
-      questions?: Array<{ header?: string; question?: string; options?: Array<{ label?: string }> }>;
-    },
+    interaction: ApprovalInteraction,
   ): void {
     const interactionId = interaction.id || interaction.request_id;
     if (interaction.state !== 'pending') {
@@ -482,14 +526,16 @@ export class RealtimeDuplexSession {
     if (interaction.source === 'permission_interrupt') this.closeApprovals(jobId, interactionId);
     const key = `question:${jobId}:${interactionId}`;
     if (interaction.source === 'ask_user_interrupt' && !this.pendingForms.has(key)) {
+      this.cardOpenedEpochs.set(key, this.inputEpoch);
       this.pendingForms.set(key, { job_id: jobId, interaction_id: interactionId, questions: interaction.questions || [] });
       this.syncApprovalInstructions();
-      this.redirectSpeechReply();
+      if (this.protocol.clientControlsReplies) this.redirectSpeechReply();
     }
     if (interaction.source && APPROVAL_SOURCES.has(interaction.source) && !this.pendingApprovals.has(key)) {
+      this.cardOpenedEpochs.set(key, this.inputEpoch);
       this.pendingApprovals.set(key, approvalCardHeader(jobId, interaction));
       this.syncApprovalInstructions();
-      this.redirectSpeechReply();
+      if (this.protocol.clientControlsReplies) this.redirectSpeechReply();
     }
     if (this.acceptedToolResultIds.has(key)) return;
     this.acceptedToolResultIds.add(key);
@@ -504,6 +550,7 @@ export class RealtimeDuplexSession {
       for (const [key, card] of cards) {
         if (jobId ? card.job_id === jobId : Boolean(interactionId) && key === `question::${interactionId}`) {
           cards.delete(key);
+          this.cardOpenedEpochs.delete(key);
           changed = true;
         }
       }
@@ -523,7 +570,7 @@ export class RealtimeDuplexSession {
   }
 
   private sessionUpdate(): Record<string, unknown> {
-    return createQwenOmniSessionUpdate({
+    const options = {
       voice: this.config.voice,
       tools: this.config.tools,
       replyLanguage: this.config.replyLanguage,
@@ -533,7 +580,8 @@ export class RealtimeDuplexSession {
       clientResponses: this.hasVoiceCards,
       inputRate: INPUT_RATE,
       outputRate: OUTPUT_RATE,
-    });
+    };
+    return this.protocol.session(options, this.config.model, this.sessionReady);
   }
 
   // A card that opens while the provider answers speech finished just before it: that
@@ -550,7 +598,7 @@ export class RealtimeDuplexSession {
 
   private cancelStaleReply(): void {
     this.staleReply = 'cancelling';
-    this.interruptQwenResponse(this.activeUserTurnId || 'card-turn', 0, 0, 0);
+    this.interruptResponse(this.activeUserTurnId || 'card-turn', 0, 0, 0);
   }
 
   private reissueStaleReply(): void {
@@ -558,11 +606,8 @@ export class RealtimeDuplexSession {
     this.staleReply = null;
     this.awaitingProviderResponse = true;
     // That speech came before the card, so it is answered but never taken as the card's answer.
-    if (this.hasVoiceCards) this.send({ type: 'conversation.item.create', item: {
-      type: 'message', role: 'user',
-      content: [{ type: 'input_text', text: this.cardTurnNotice('', true) }],
-    } });
-    this.send({ type: 'response.create' });
+    if (this.hasVoiceCards) this.sendContextNotice(this.cardTurnNotice('', true));
+    this.send(this.protocol.response());
     this.emitDiagnostic('qwen_card_turn_reissued', { pending: this.pendingApprovals.size + this.pendingForms.size });
   }
 
@@ -575,7 +620,7 @@ export class RealtimeDuplexSession {
       const callId = `voice-card:${spoken.interaction_id}:${this.newTurnId('answer')}`;
       this.spokenCardCalls.set(callId, spoken.answers[0]);
       this.emitDiagnostic('qwen_card_spoken_answer', { interaction_id: spoken.interaction_id, answer: spoken.answers[0] });
-      this.callbacks.onFunctionCall?.({
+      this.forwardFunctionCall({
         name: 'jiuwen_task_answer', callId, arguments: JSON.stringify(spoken), task: 'jiuwen_task_answer',
         inputId: this.latestInputId, originalInstruction: said,
       });
@@ -584,7 +629,7 @@ export class RealtimeDuplexSession {
       const callId = `voice-form:${this.newTurnId('answer')}`;
       this.spokenCardCalls.set(callId, form.answers[0]);
       this.emitDiagnostic('qwen_form_spoken_answer', { pending: this.pendingForms.size });
-      this.callbacks.onFunctionCall?.({
+      this.forwardFunctionCall({
         name: 'jiuwen_form_answer', callId, arguments: JSON.stringify(form), task: 'jiuwen_form_answer',
         inputId: this.latestInputId, originalInstruction: said,
       });
@@ -595,14 +640,13 @@ export class RealtimeDuplexSession {
       this.dispatchQueuedToolResult();
       return;
     }
+    // Seed answers speech itself; response.create belongs to the Qwen protocol.
+    if (!this.protocol.clientControlsReplies) return;
     // Hold queued notices until this reply is created, so they cannot collide with it.
     this.awaitingProviderResponse = true;
     // The card may have closed meanwhile; the speech is still answered.
-    if (this.hasVoiceCards) this.send({ type: 'conversation.item.create', item: {
-      type: 'message', role: 'user',
-      content: [{ type: 'input_text', text: this.cardTurnNotice(said) }],
-    } });
-    this.send({ type: 'response.create' });
+    if (this.hasVoiceCards) this.sendContextNotice(this.cardTurnNotice(said));
+    this.send(this.protocol.response());
     this.emitDiagnostic('qwen_card_turn_replied', { pending: this.pendingApprovals.size + this.pendingForms.size });
   }
 
@@ -654,17 +698,20 @@ export class RealtimeDuplexSession {
 
   private resetToolBudget(): void {
     this.inputEpoch += 1;
+    this.cardAnswers.clear();
+    this.cardAnswerKeys.clear();
     this.toolAttempts = 0;
     this.toolFailures.clear();
     this.rejectedToolCalls.clear();
   }
 
-  private requestResponse(operation = false): void {
+  private requestResponse(operation = false, speech?: string): void {
     this.responseActive = true;
     // A late response.done for the preceding response must not free this reservation.
     this.responseId = null;
     this.operationResponse = operation;
-    this.send(operation ? createQwenOmniOperationResponseEvent() : { type: 'response.create' });
+    if (this.protocol.directSpeech) this.notificationSpeechText = speech || DEFAULT_RESULT_SPEECH;
+    this.send(this.protocol.response(operation, speech));
   }
 
   private openSocket(): Promise<void> {
@@ -707,7 +754,7 @@ export class RealtimeDuplexSession {
         void sendInit();
         // Match the official client: microphone upload begins as soon as the
         // native duplex socket is open instead of waiting for session.created.
-        if (!this.config.restoreInstructions) resolveOnce();
+        if (!this.protocol.waitForReady(Boolean(this.config.restoreInstructions))) resolveOnce();
       };
       socket.onmessage = ({ data }) => {
         if (this.socket !== socket) return;
@@ -718,7 +765,7 @@ export class RealtimeDuplexSession {
           if (type === 'error') {
             const error = event.error as Record<string, unknown> | undefined;
             // The gateway's close notice must not erase the provider's quota/auth error.
-            if (lastServiceError && error?.code === 'qwen_gateway_upstream_closed') return;
+            if (lastServiceError && String(error?.code || '').endsWith('_gateway_upstream_closed')) return;
             lastServiceError = duplexErrorDetail(event.error || event, { stage: type, event_id: event.event_id });
           }
           const response = event.response as Record<string, unknown> | undefined;
@@ -744,20 +791,28 @@ export class RealtimeDuplexSession {
             void sendInit();
             return;
           }
+          if (type === 'session.closing' && this.sessionReady && this.callbacks.onIdleTimeout) {
+            this.callbacks.onIdleTimeout();
+            return;
+          }
           if (type === 'session.updated' && this.sessionReady) return; // Instruction refresh, not startup.
           if (type === 'session.updated' || type === 'session.created') {
-            if (this.config.restoreInstructions && type !== 'session.updated') return;
+            if (!this.protocol.readyAck(type, Boolean(this.config.restoreInstructions))) return;
             this.sessionReady = true;
+            if (this.microphoneMuted) this.protocol.mute(true).forEach(event => this.send(event));
             resolveOnce();
-            if (this.config.restoreInstructions) this.callbacks.onState('listening');
+            if (this.protocol.waitForReady(Boolean(this.config.restoreInstructions))) this.callbacks.onState('listening');
+            this.dispatchQueuedToolResult();
             this.emitDiagnostic('realtime_session_ready', {});
           }
           if (type === 'error' && !this.sessionReady) {
             reportedStartupError = true;
             rejectOnce(new Error(duplexErrorDetail(event.error || event, { stage: 'session_start', event_id: event.event_id })));
           }
-          if (this.config.restoreInstructions && !this.sessionReady) return;
-          this.handleEvent(event, data);
+          if (this.protocol.waitForReady(Boolean(this.config.restoreInstructions)) && !this.sessionReady) return;
+          const activeResponseId = event.type === 'response.function_call_arguments.done' && !this.responseActive
+            ? null : this.responseId;
+          for (const normalized of this.protocol.normalize(event, activeResponseId)) this.handleEvent(normalized, data);
         } catch (error) {
           const message = duplexErrorDetail(error, { stage: 'event_parse_or_handle', event_chars: data.length });
           this.emitDiagnostic('realtime_event_processing_failed', { message, error_type: error instanceof Error ? error.name : 'UnknownError' });
@@ -813,12 +868,16 @@ export class RealtimeDuplexSession {
     }
     this.dispatchQueuedToolResult();
     this.sendAudio(outgoing, true);
-    if (this.turnHasUserActivity && !this.userActivityActive && this.userSilenceMs >= USER_TURN_SILENCE_MS) {
-      this.turnHasUserActivity = false;
-      this.activeUserTurnId = null;
-      this.userSpeechMs = 0;
-      this.userSilenceMs = 0;
-    }
+    this.releaseFinishedUserTurn();
+  }
+
+  private releaseFinishedUserTurn(): void {
+    if (!this.turnHasUserActivity || this.userActivityActive || this.userSilenceMs < USER_TURN_SILENCE_MS) return;
+    this.turnHasUserActivity = false;
+    this.activeUserTurnId = null;
+    this.userSpeechMs = 0;
+    this.userSilenceMs = 0;
+    this.dispatchQueuedToolResult();
   }
 
   private handleSpeechDetection(detection: SpeechDetection): void {
@@ -838,12 +897,13 @@ export class RealtimeDuplexSession {
     }
     if (detection.state !== 'started') {
       this.interruptWhileUserSpeaking();
+      this.releaseFinishedUserTurn();
       return;
     }
     this.rejectedCandidateMs = 0;
     this.turnHasUserActivity = true;
     this.activeUserTurnId = this.newTurnId('voice');
-    this.interruptQwenResponse(this.activeUserTurnId, detection.speechMs, detection.level, 80);
+    this.interruptResponse(this.activeUserTurnId, detection.speechMs, detection.level, 80);
     this.emitDiagnostic('realtime_user_turn_started', {
       turn_id: this.activeUserTurnId,
       source: 'silero-v5',
@@ -856,7 +916,7 @@ export class RealtimeDuplexSession {
 
   private sendAudio(pcm: Int16Array, includeVideo: boolean): void {
     const audio = bytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
-    const batch = this.qwenMedia.createBatch(audio, includeVideo, includeVideo ? this.callbacks.getVideoFrame() : null);
+    const batch = this.protocol.audio(audio, includeVideo, includeVideo ? this.callbacks.getVideoFrame() : null);
     batch.events.forEach((event) => this.send(event));
     batch.diagnostics.forEach(({ event, details }) => this.emitDiagnostic(event, details));
   }
@@ -897,35 +957,37 @@ export class RealtimeDuplexSession {
     if (textTurn) {
       this.latestInputId = this.newTurnId('text');
       this.inputTexts.set(this.latestInputId, textTurn);
-      this.send(createQwenOmniTextTurnEvents(textTurn)[0]);
+      this.protocol.text(textTurn).slice(0, 1).forEach(event => this.send(event));
       this.requestResponse();
       return;
     }
     const notice = this.pendingNotices.shift();
     if (notice) {
       this.notificationConflicts = 0;
-      this.send({type: 'conversation.item.create', item: {
-        type: 'message', role: 'user', content: [{type: 'input_text', text: notice}],
-      }});
-      if (notice.startsWith('Background context only;')) this.dispatchQueuedToolResult();
-      else this.requestResponse();
+      this.sendContextNotice(notice.context);
+      if (notice.context.startsWith('Background context only;')) this.dispatchQueuedToolResult();
+      else this.requestResponse(false, notice.speech);
       return;
     }
     const question = this.pendingQuestions.shift();
     if (question) {
       this.notificationConflicts = 0;
-      this.send({ type: 'conversation.item.create', item: {
-        type: 'message', role: 'user', content: [{ type: 'input_text', text:
-          taskQuestionNotice(question),
-        }],
-      } });
-      this.requestResponse();
+      this.sendContextNotice(taskQuestionNotice(question));
+      const speech = (question.interaction.questions || []).map(q =>
+        [q.question || q.header, ...(q.options || []).map(o => o.label)].filter(Boolean).join('，'),
+      ).join('。') || '任务需要您的确认，请查看问题卡片。';
+      this.requestResponse(false, question.interaction.source === 'permission_interrupt'
+        ? `${speech}。请在屏幕上的权限卡片中手动操作，语音不能授权。` : speech);
+      this.emitDiagnostic('qwen_question_dispatched', {
+        job_id: question.jobId, item_id: question.interaction.request_id,
+        source: question.interaction.source,
+      });
       return;
     }
     const operation = this.pendingOperations.shift();
     if (operation) {
       this.notificationConflicts = 0;
-      const lateOutput = operation.callEpoch !== null && operation.callEpoch < this.inputEpoch;
+      const lateOutput = this.protocol.directSpeech || (operation.callEpoch !== null && operation.callEpoch < this.inputEpoch);
       this.emitDiagnostic('qwen_tool_output_sent', {
         call_id: operation.callId, response_id: this.responseId || '',
         response_active: this.responseActive, user_speech_active: this.userActivityActive,
@@ -935,16 +997,12 @@ export class RealtimeDuplexSession {
       if (lateOutput) {
         // A later user turn can retire the old function call before its receipt is sent.
         this.emitDiagnostic('qwen_late_tool_output_rerouted', { call_id: operation.callId });
-        this.send({ type: 'conversation.item.create', item: {
-          type: 'message', role: 'user', content: [{ type: 'input_text',
-            text: `An earlier Jiuwen operation returned this receipt. `
-              + `Use this receipt as context; respond only to an error, clarification or requested query result: ${JSON.stringify(operation.output)}`,
-          }],
-        } });
+        this.sendContextNotice(`An earlier Jiuwen operation returned this receipt. `
+          + `Use this receipt as context; respond only to an error, clarification or requested query result: ${JSON.stringify(operation.output)}`);
       } else {
-        this.send(createQwenOmniToolOutputEvent(operation.callId, JSON.stringify(operation.output)));
+        this.send(this.protocol.toolOutput(operation.callId, JSON.stringify(operation.output)));
       }
-      if (needsReceiptResponse(operation.output)) this.requestResponse(true);
+      if (needsReceiptResponse(operation.output)) this.requestResponse(true, this.receiptSpeech(operation.output));
       else this.dispatchQueuedToolResult();
       return;
     }
@@ -961,16 +1019,13 @@ export class RealtimeDuplexSession {
       this.notificationConflicts = 0;
       this.responseActive = true;
       this.responseId = null;
-      const events = createQwenOmniToolResultEvents(toolResult.callId || '', toolResult.brief, {
-        jobId: toolResult.jobId,
-        turnId: toolResult.turnId,
-        question: toolResult.question,
-      }, this.config.replyLanguage);
-      // Accepted delegation closed the call; completion is a separate notification.
       const callEpoch = toolResult.callId ? this.toolCalls.get(toolResult.callId)?.epoch : undefined;
-      if (!toolResult.callId || this.acceptedToolResultIds.has(`operation:${toolResult.callId}`)
-          || (callEpoch !== undefined && callEpoch < this.inputEpoch)) events.shift();
-      events.forEach((event) => this.send(event));
+      const includeOutput = Boolean(toolResult.callId) && !this.acceptedToolResultIds.has(`operation:${toolResult.callId}`)
+        && !(callEpoch !== undefined && callEpoch < this.inputEpoch);
+      if (this.protocol.directSpeech) this.notificationSpeechText = toolResult.brief.summary;
+      this.protocol.toolResult(toolResult.callId || '', toolResult.brief, {
+        jobId: toolResult.jobId, turnId: toolResult.turnId, question: toolResult.question,
+      }, this.config.replyLanguage, includeOutput).forEach(event => this.send(event));
       this.emitDiagnostic('qwen_tool_result_returned', {
         job_id: toolResult.jobId,
         turn_id: toolResult.turnId,
@@ -983,6 +1038,15 @@ export class RealtimeDuplexSession {
 
   private handleEvent(event: Record<string, unknown>, rawEvent = ''): void {
     const type = String(event.type || '');
+    // Local VAD and provider-confirmed speech use the same interruption path.
+    // ASR can follow a tool-only reply for that same input, so it interrupts
+    // playback/notifications only; explicit speech-start also stops generation.
+    if (type === 'input_audio_buffer.speech_started'
+        || (type === 'conversation.item.input_audio_transcription.started'
+          && (this.assistantPlaying || this.notificationSpeechResponseId))) {
+      this.interruptResponse(String(event.item_id || this.newTurnId('provider-speech')),
+        0, 0, 0, 'provider_speech');
+    }
     const response = event.response as Record<string, unknown> | undefined;
     const eventResponseId = String(event.response_id || response?.id || '') || null;
     const outputResponseId = eventResponseId || this.responseId || '';
@@ -1017,7 +1081,10 @@ export class RealtimeDuplexSession {
     if (type === 'response.done') {
       this.releaseResponseOutput(outputResponseId, String(response?.status || 'completed'));
     }
-    if (type === 'response.function_call_arguments.done' && eventResponseId && this.interruptedResponseIds.has(eventResponseId)) {
+    if (type === 'response.function_call_arguments.done' && eventResponseId && (
+      this.interruptedResponseIds.has(eventResponseId)
+      || (this.protocol.directSpeech && (!this.responseActive || this.finishedOutputResponses.has(eventResponseId)))
+    )) {
       this.emitDiagnostic('qwen_tool_call_stale', { response_id: eventResponseId, call_id: String(event.call_id || '') });
       return; // Cancellation may end a function call with incomplete JSON.
     }
@@ -1028,6 +1095,10 @@ export class RealtimeDuplexSession {
         if (this.acceptedFunctionCallIds.size > 32) {
           const oldest = this.acceptedFunctionCallIds.values().next().value;
           if (oldest) this.acceptedFunctionCallIds.delete(oldest);
+        }
+        if (!this.protocol.toolAvailable(functionCall.name, this.config.tools)) {
+          this.send(this.protocol.toolOutput(functionCall.callId, JSON.stringify({ state: 'rejected', error: 'Tool unavailable' })));
+          return;
         }
         this.emitDiagnostic('qwen_tool_call_received', {
           name: functionCall.name,
@@ -1040,16 +1111,17 @@ export class RealtimeDuplexSession {
         const target = JSON.stringify([functionCall.name, args.job_id || '', args.interaction_id || '']);
         if ((this.toolFailures.get(target) || 0) >= 3 || this.toolAttempts >= 16 || this.rejectedToolCalls.has(signature)) {
           const message = '本次操作未完成：已停止重复或超限尝试，请确认任务和要求后再试。';
-          this.send(createQwenOmniToolOutputEvent(functionCall.callId, JSON.stringify({ state: 'rejected', retryable: false, error: message })));
+          const output = JSON.stringify({ state: 'rejected', retryable: false, error: message });
+          this.send(this.protocol.toolOutput(functionCall.callId, output));
           this.emitDiagnostic('qwen_tool_retry_stopped', { name: functionCall.name, call_id: functionCall.callId, attempt: this.toolAttempts });
           this.callbacks.onError(message);
           // No response.create: a rejected-call response must not recursively drive more calls.
           return;
         }
         this.toolAttempts += 1;
-        this.toolCalls.set(functionCall.callId, { epoch: this.inputEpoch, signature, target });
+        this.toolCalls.set(functionCall.callId, { epoch: this.inputEpoch, signature, target, responseId: eventResponseId || undefined });
         const inputId = this.responseInputs.get(eventResponseId || this.responseId || '');
-        this.callbacks.onFunctionCall?.(inputId
+        this.forwardFunctionCall(inputId
           ? {...functionCall, inputId, originalInstruction: this.inputTexts.get(inputId)}
           : functionCall);
       }
@@ -1059,7 +1131,11 @@ export class RealtimeDuplexSession {
         call_id: String(event.call_id || ''),
         arguments: typeof event.arguments === 'string' ? event.arguments.slice(0, 2_000) : event.arguments,
       });
-      this.callbacks.onError(duplexErrorDetail('千问返回了无效的工具调用：工具名或参数不符合约定，未提交此调用', { stage: type, name: event.name, call_id: event.call_id, response_id: eventResponseId }));
+      const message = `${this.protocol.name}返回了无效的工具调用：工具名或参数不符合约定，未提交此调用`;
+      if (this.protocol.directSpeech && typeof event.call_id === 'string' && event.call_id) {
+        this.send(this.protocol.toolOutput(event.call_id, JSON.stringify({ state: 'rejected', error: message })));
+      }
+      this.callbacks.onError(duplexErrorDetail(message, { stage: type, name: event.name, call_id: event.call_id, response_id: eventResponseId }));
     } else if (type === 'session.created') {
       this.callbacks.onState('listening');
     } else if (type === 'response.created') {
@@ -1081,8 +1157,14 @@ export class RealtimeDuplexSession {
         this.speechReplyPendingAt = null;
         this.speechReplyId = null;
         this.interruptedResponseIds.add(this.responseId);
-        this.send(createQwenOmniCancelResponseEvent());
+        this.clearNotificationSpeech();
+        this.send(this.protocol.cancel());
         return;
+      }
+      if (this.protocol.directSpeech && this.notificationSpeechText !== null) {
+        this.notificationSpeechResponseId = this.responseId;
+        this.finishAssistantText(this.notificationSpeechText, this.responseId);
+        this.notificationSpeechText = null;
       }
       this.speechReplyId = this.speechReplyPendingAt !== null ? this.responseId : null;
       if (this.staleReply === 'pending') {
@@ -1102,20 +1184,28 @@ export class RealtimeDuplexSession {
       });
       if (!eventResponseId || eventResponseId === this.responseId) {
         this.responseActive = false;
-        this.playbackNode?.port.postMessage({
-          type: 'clear',
-          cancelResponse: false,
-        });
+        this.clearPlayback();
         this.callbacks.onState('listening');
         this.reissueStaleReply();
+        this.dispatchQueuedToolResult();
       }
     } else if (type === 'response.audio.done' || type === 'response.output_audio.done' || type === 'response.done') {
+      // Direct Seed speech ends with audio.done and has no model response.done.
+      const directSpeechDone = this.protocol.directSpeech && type === 'response.output_audio.done'
+          && this.notificationSpeechResponseId === outputResponseId;
+      if (directSpeechDone) {
+        this.clearNotificationSpeech();
+        this.responseActive = false;
+      }
       const affectsActive = !eventResponseId || eventResponseId === this.responseId || this.notificationConflictWaiting;
       if (type === 'response.done' && response?.status === 'failed') {
         const details = response.status_details as Record<string, unknown> | undefined;
         this.callbacks.onError(duplexErrorDetail(details?.error || details || 'Realtime 模型响应失败，服务端未提供具体原因', { stage: type, response_id: eventResponseId }));
       }
       if (type === 'response.done' && affectsActive) {
+        if (this.protocol.directSpeech && !this.interruptedResponseIds.has(outputResponseId))
+          this.awaitingProviderResponse = false;
+        this.clearNotificationSpeech();
         this.responseActive = false;
         this.pendingResponseInterrupt = false;
         this.notificationConflictWaiting = false;
@@ -1124,11 +1214,11 @@ export class RealtimeDuplexSession {
       }
       if (affectsActive)
         this.enqueuePlaybackDrain(eventResponseId || this.responseId);
-      if (type === 'response.done' && affectsActive) this.dispatchQueuedToolResult();
+      if ((type === 'response.done' || directSpeechDone) && affectsActive) this.dispatchQueuedToolResult();
     } else if (type === 'input_audio_buffer.speech_started' || type === 'input_audio_buffer.speech_stopped') {
       this.providerSpeechActive = type === 'input_audio_buffer.speech_started';
-      if (this.providerSpeechActive) this.qwenMedia.resumeVideo();
-      else this.qwenMedia.pauseVideo();
+      if (this.providerSpeechActive) this.protocol.media.resumeVideo();
+      else this.protocol.media.pauseVideo();
       if (this.providerSpeechActive) this.latestInputId = String(event.item_id || this.newTurnId('audio'));
       this.awaitingProviderResponse = true;
       // With a card open the provider leaves this speech unanswered; reply once its audio item exists.
@@ -1136,29 +1226,51 @@ export class RealtimeDuplexSession {
       // Without one the provider answers by itself; a card that opens before that reply redirects it.
       else if (type === 'input_audio_buffer.speech_stopped') this.speechReplyPendingAt = performance.now();
       this.emitDiagnostic('qwen_provider_vad', { source: type, raw_event: rawEvent || JSON.stringify(event) });
+    } else if (type === 'conversation.item.input_audio_transcription.started' && this.protocol.directSpeech) {
+      this.latestInputId = String(event.item_id || this.newTurnId('audio'));
+      this.resetToolBudget();
+      this.transcriptPending = true;
+      this.awaitingProviderResponse = true;
+      this.cardTurn = this.hasVoiceCards;
     } else if (type === 'conversation.item.input_audio_transcription.delta') {
       this.callbacks.onUserText(`${String(event.delta || event.text || '')}${String(event.stash || '')}`, false);
+    } else if (type === 'conversation.item.input_audio_transcription.failed') {
+      this.providerSpeechActive = false;
+      this.awaitingProviderResponse = false;
+      this.cardTurn = false;
+      this.flushPendingTranscriptText();
+      this.callbacks.onError(duplexErrorDetail(event.error || '语音识别失败，请重试。', { stage: type }));
+      this.dispatchQueuedToolResult();
     } else if (type === 'conversation.item.input_audio_transcription.completed') {
       const transcript = String(event.transcript || '');
       const inputId = String(event.item_id || this.latestInputId);
       if (inputId && transcript.trim()) this.inputTexts.set(inputId, transcript.trim());
       if (this.inputTexts.size > 64) this.inputTexts.delete(this.inputTexts.keys().next().value!);
-      if (transcript.trim()) this.resetToolBudget();
+      if (transcript.trim() && this.protocol.clientControlsReplies) this.resetToolBudget();
       this.emitDiagnostic('qwen_native_asr_completed', {
         transcript,
         has_transcript: Boolean(transcript.trim()),
       });
       this.callbacks.onUserText(transcript, true);
+      this.flushPendingTranscriptText();
       // With a card open the provider left this speech unanswered; reply with its words in the card notice.
       this.replyForCardTurn(transcript.trim());
+      if (!this.protocol.clientControlsReplies) this.dispatchQueuedToolResult();
     } else if (type === 'error') {
       const message = readableError(event.error || event);
+      const wasImageEnabled = this.supportsImageInput;
+      if (this.protocol.rejectUnsupportedImage(event)) {
+        this.emitDiagnostic('realtime_image_input_unsupported', {message, raw_event: rawEvent || JSON.stringify(event)});
+        if (wasImageEnabled) this.callbacks.onImageInputUnsupported?.(message);
+        return;
+      }
       const imageAppendError = /^Error append image before append audio\.?$/i.test(message);
       const supersededResponse = message === 'Response request cancelled by new input';
       if (!imageAppendError && !supersededResponse && !message.includes('Conversation already has an active response')) {
+        if (!eventResponseId || eventResponseId === this.responseId) this.clearNotificationSpeech();
         this.releaseResponseOutput(outputResponseId, 'failed');
       }
-      const media = this.qwenMedia.snapshot();
+      const media = this.protocol.media.snapshot();
       const error = event.error;
       const errorRecord = error && typeof error === 'object' ? (error as Record<string, unknown>) : {};
       if (message.includes('Conversation already has an active response')) {
@@ -1189,10 +1301,11 @@ export class RealtimeDuplexSession {
       if (imageAppendError) {
         // The rejected frame does not end audio or an already completed response.
         // Wait for the next provider speech turn before sending another image.
-        this.qwenMedia.pauseVideo();
+        this.protocol.media.pauseVideo();
         return;
       }
       if (supersededResponse) {
+        if (!eventResponseId || eventResponseId === this.responseId) this.clearNotificationSpeech();
         // Qwen discarded the pending response when the next spoken input arrived.
         this.pendingResponseInterrupt = false;
         if (!this.responseId) this.responseActive = false;
@@ -1202,7 +1315,22 @@ export class RealtimeDuplexSession {
     }
   }
 
-  private interruptQwenResponse(turnId: string, speechMs: number, level: number, threshold: number): boolean {
+  private clearNotificationSpeech(): void {
+    this.notificationSpeechText = null;
+    this.notificationSpeechResponseId = null;
+  }
+
+  private clearPlayback(): void {
+    this.clearNotificationSpeech();
+    this.playbackGeneration += 1;
+    this.playbackOperation = Promise.resolve();
+    this.queuedDrainResponseId = null;
+    this.assistantPlaying = false;
+    this.playbackNode?.port.postMessage({type: 'clear', cancelResponse: false});
+  }
+
+  private interruptResponse(turnId: string, speechMs: number, level: number, threshold: number,
+    source = 'silero-v5'): boolean {
     if (!this.responseActive && !this.assistantPlaying) return false;
     const interruptedResponseId = this.responseId;
     if (this.pendingResponseInterrupt) return false;
@@ -1218,16 +1346,9 @@ export class RealtimeDuplexSession {
     this.closeStreamedText(interruptedResponseId || '');
     this.heldOutput.delete(interruptedResponseId || '');
     this.messageOutputItems.delete(interruptedResponseId || '');
-    if (cancelEventSent) this.send(createQwenOmniCancelResponseEvent());
-    this.playbackGeneration += 1;
-    this.playbackOperation = Promise.resolve();
-    this.queuedDrainResponseId = null;
-    this.playbackNode?.port.postMessage({
-      type: 'clear',
-      cancelResponse: false,
-    });
+    if (cancelEventSent) this.send(this.protocol.cancel());
+    this.clearPlayback();
     // response.cancel is a request, not confirmation that the provider is idle.
-    this.assistantPlaying = false;
     this.emitDiagnostic('qwen_response_interrupted_by_user', {
       turn_id: turnId,
       response_id: interruptedResponseId,
@@ -1235,16 +1356,88 @@ export class RealtimeDuplexSession {
       audio_level: Math.round(level),
       speech_threshold: Math.round(threshold),
       cancel_event_sent: cancelEventSent,
-      source: 'silero-v5',
+      source,
     });
     this.callbacks.onState('listening');
     return true;
   }
 
+  private forwardFunctionCall(call: QwenOmniFunctionCall): void {
+    if (['jiuwen_form_answer', 'jiuwen_task_answer'].includes(call.name)) {
+      const args = JSON.parse(call.arguments) as Record<string, unknown>;
+      const cards = call.name === 'jiuwen_form_answer' ? this.pendingForms : this.pendingApprovals;
+      const openedEpoch = cards.size === 1 ? this.cardOpenedEpochs.get(cards.keys().next().value!) : undefined;
+      if (openedEpoch !== undefined && (this.inputEpoch <= openedEpoch
+          || (call.inputId && call.inputId !== this.latestInputId))) {
+        this.enqueueOperationResult(call.callId, {
+          state: 'rejected', error: 'The user has not answered this card. Ask its questions and wait; do not choose answers.',
+        });
+        return;
+      }
+      if (call.name === 'jiuwen_task_answer' && !('job_id' in args) && !('interaction_id' in args)) {
+        const cards = [...this.pendingApprovals.values()];
+        if (cards.length !== 1) {
+          this.enqueueOperationResult(call.callId, {
+            state: 'rejected', error: 'No unique pending confirmation card; use the on-screen card.',
+          });
+          return;
+        }
+        args.job_id = cards[0].job_id;
+        args.interaction_id = cards[0].interaction_id;
+        call = {...call, arguments: JSON.stringify(args)};
+      }
+      const key = JSON.stringify([call.inputId || this.latestInputId, call.name,
+        Object.keys(args).sort().map(name => [name, args[name]])]);
+      if (this.cardAnswers.has(key)) {
+        if (!call.callId.startsWith('voice-')) {
+          const output = JSON.stringify(this.cardAnswers.get(key));
+          this.send(this.protocol.toolOutput(call.callId, output));
+        } else this.spokenCardCalls.delete(call.callId);
+        return;
+      }
+      this.cardAnswers.set(key, {state: 'pending', message: 'Answer submission is in progress; wait for its actual receipt.'});
+      this.cardAnswerKeys.set(call.callId, key);
+    }
+    this.callbacks.onFunctionCall?.(call);
+  }
+
+  private flushPendingTranscriptText(): void {
+    this.transcriptPending = false;
+    for (const args of this.pendingTranscriptText.splice(0)) this.callbacks.onAssistantText(...args);
+  }
+
+  private sendContextNotice(text: string): void {
+    this.send(this.protocol.context(text));
+  }
+
+  private receiptSpeech(output: unknown): string {
+    const receipt = output as Record<string, unknown> | null;
+    if (receipt?.error || receipt?.clarification) return readableError(receipt.error || receipt.clarification);
+    if (['failed', 'rejected', 'incomplete', 'unknown'].includes(String(receipt?.state || receipt?.status))
+        || receipt?.ok === false || receipt?.success === false) {
+      return readableError(receipt?.message || '本次操作未能确认完成，请查看卡片中的结果。');
+    }
+    if (receipt?.operation === 'query') return readableError(receipt.summary || receipt.message || '查询结果已更新，请查看任务列表。');
+    if (receipt?.state === 'accepted') return '回答已提交，尚未确认任务继续执行。';
+    return '已收到操作回执，请查看卡片中的结果。';
+  }
+
+  private emitAssistantText(text: string, final: boolean, jobId?: string, responseId?: string): void {
+    if (this.protocol.directSpeech && this.transcriptPending) {
+      // ASR may finish after the reply text. Keep display order without delaying audio.
+      const existing = this.pendingTranscriptText.findIndex(item => item[3] === responseId);
+      const value: [string, boolean, string | undefined, string | undefined] = [text, final, jobId, responseId];
+      if (existing >= 0) this.pendingTranscriptText[existing] = value;
+      else this.pendingTranscriptText.push(value);
+      return;
+    }
+    this.callbacks.onAssistantText(text, final, jobId, responseId);
+  }
+
   private finishAssistantText(text: string, responseId: string | null): void {
     if (!text) return;
     const toolJobId = this.toolJobIdForResponse(responseId);
-    this.callbacks.onAssistantText(text, true, toolJobId, responseId || undefined);
+    this.emitAssistantText(text, true, toolJobId, responseId || undefined);
     this.emitDiagnostic('realtime_answer_final', {
       realtime_answer: text,
       ...(toolJobId ? { job_id: toolJobId } : {}),
@@ -1295,12 +1488,12 @@ export class RealtimeDuplexSession {
       ? output.transcript : this.isMessageOutput({ item_id: output.textItemId }, responseId) ? output.text : '';
     if (!text || output.streamedText === text) return;
     output.streamedText = text;
-    this.callbacks.onAssistantText(text, false, this.toolJobIdForResponse(responseId), responseId || undefined);
+    this.emitAssistantText(text, false, this.toolJobIdForResponse(responseId), responseId || undefined);
   }
 
   private closeStreamedText(responseId: string): void {
     const text = this.heldOutput.get(responseId)?.streamedText;
-    if (text) this.callbacks.onAssistantText(text, true, undefined, responseId || undefined);
+    if (text) this.emitAssistantText(text, true, undefined, responseId || undefined);
   }
 
   private isMessageOutput(event: Record<string, unknown>, responseId: string): boolean {
@@ -1336,7 +1529,7 @@ export class RealtimeDuplexSession {
 
   private interruptWhileUserSpeaking(): boolean {
     if (!this.userIsSpeakingNow() || !this.activeUserTurnId) return false;
-    return this.interruptQwenResponse(this.activeUserTurnId, this.userSpeechMs, this.lastSpeechLevel, 80);
+    return this.interruptResponse(this.activeUserTurnId, this.userSpeechMs, this.lastSpeechLevel, 80);
   }
 
   private enqueueAudioDelta(event: Record<string, unknown>, encoded: string, responseId: string | null): void {

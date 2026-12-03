@@ -3,7 +3,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-11-30 |
+| 最近修订 | 2026-12-01 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
@@ -531,7 +531,7 @@ FrontendOnly 模式通过 `file://` 加载本地前端，V2 iframe 使用基础�
 
 URL 额外拒绝控制字符、反斜杠、三斜杠开头、凭据、无效 authority 与端口。宿主基本沙盒为 `allow-scripts allow-forms allow-popups allow-modals allow-downloads`。
 
-iframe 宽度取容器可用宽度与 `minWidth` 中较大者。URL 和内联文档采用相同规则，不提供适应 / 桌面宽度切换。容器尺寸变化只调整布局。Iframe 仅在 active 且 connected 时创建，隐藏和断连时卸载。地址、文档和标题独立按宿主语言选择，语言映射必须完整。切换文档或有效 `allow` 时重建 iframe，插件发送 replace 遵循整树重建契约。
+iframe 宽度取容器可用宽度与 `minWidth` 中较大者。URL 和内联文档采用相同规则，不提供适应 / 桌面宽度切换。容器尺寸变化只调整布局。Iframe 仅在 active 且 connected 时创建，隐藏和断连时卸载。地址、文档和标题独立按宿主语言选择，语言映射必须完整。切换文档或有效 `allow` 时重建 iframe，插件发送 replace 遵循整树重建契约。仅片段（`#` 之后）变化的 `src` 视为同一文档：宿主保留现有 iframe 浏览上下文并交由浏览器执行同文档导航，插件页面可监听 `hashchange` 原地更新内容，不重建文档；正常加载的文档不清空加载状态，错误态下重新进入加载态以重试新地址。
 
 `icon` 只设置宿主渲染的页签图标。
 
@@ -547,7 +547,7 @@ FrontendOnly mode loads the local frontend through `file://`. V2 iframes use the
 
 插件文件 URL 的部署基址由宿主统一解析，前端不按文件所在后端进程查浏览器能力清单。HTML 继续通过原生 iframe URL 加载，保留相对 CSS 引用。
 
-宿主工具栏提供手动刷新和 URL 模式下的外链按钮，加载超过 15 秒时提示慢加载。工具栏只读展示来源。URL 文档显示初始加载的实际地址（插件资源为解析后的 Gateway 地址），内联文档显示随宿主语言切换的“插件页面 / Plugin page”。来源文字可选择复制，超出可用宽度时单行省略，悬停显示完整值。iframe 内部跳转不会更新工具栏的来源。
+宿主工具栏提供手动刷新和 URL 模式下的外链按钮，加载超过 15 秒时提示慢加载。工具栏只读展示来源。URL 文档显示初始加载的实际地址（插件资源为解析后的 Gateway 地址），展示时省略 `#` 及其后的片段；打开外链使用完整地址。内联文档显示随宿主语言切换的“插件页面 / Plugin page”。来源文字可选择复制，超出可用宽度时单行省略，悬停显示完整值。iframe 内部跳转不会更新工具栏的来源。
 
 
 ### 4.19 Avatar

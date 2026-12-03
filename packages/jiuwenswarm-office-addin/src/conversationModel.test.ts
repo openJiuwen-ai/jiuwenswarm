@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  addUserMessage, applyEvent, emptyConversation, parsePrompt, promptAnswers, replayHistory,
+  addUserMessage, applyEvent, emptyConversation, parsePrompt, promptAnswers, replayHistory, startTurn,
   type Conversation, type Entry,
 } from './conversationModel';
+import { copy } from './copy';
 import type { JsonObject } from './gatewayClient';
 import { POWERPOINT } from './powerPointApp';
 
 
 function play(events: [string, JsonObject][], from: Conversation = emptyConversation): Conversation {
   return events.reduce(
-    (conversation, [event, payload]) => applyEvent(conversation, { event, payload }, POWERPOINT.contract), from);
+    (conversation, [event, payload]) => applyEvent(conversation, { event, payload }, POWERPOINT.contract, 0), from);
 }
 
 /** The transcript without the ids the model hands out. */
@@ -38,7 +39,7 @@ describe('a live turn', () => {
       ['chat.tool_result', { tool_result: { tool_call_id: 'c1:target', status: 'success' } }],
       ['chat.tool_result', { tool_result: { tool_call_id: 'c1', status: 'success' } }],
     ]);
-    expect(shown(conversation)).toEqual([{ kind: 'tool', name: 'verify_slides', status: 'done' }]);
+    expect(shown(conversation)).toEqual([{ kind: 'tool', name: 'verify_slides', status: 'done', start: 0, end: 0 }]);
   });
 
   it('shows a reply once when the backend repeats its final around a pause for a task pane tool', () => {
@@ -70,8 +71,8 @@ describe('a live turn', () => {
     ]);
     expect(shown(conversation)).toEqual([
       { kind: 'assistant', text: '先读一下。' },
-      { kind: 'tool', name: 'read_presentation_context', status: 'done' },
-      { kind: 'tool', name: 'verify_slides', status: 'failed' },
+      { kind: 'tool', name: 'read_presentation_context', status: 'done', start: 0, end: 0 },
+      { kind: 'tool', name: 'verify_slides', status: 'failed', start: 0, end: 0 },
       { kind: 'assistant', text: '共 12 页。' },
     ]);
     expect(conversation.turn).toBe('idle');
@@ -129,6 +130,19 @@ describe('a live turn', () => {
       ['chat.notice', { notice_type: 'image_tool_fallback', content: notice }],
       ['chat.notice', { notice_type: 'model_retry', content: '正在重试' }],
     ]))).toEqual([{ kind: 'notice', tone: 'info', text: notice }]);
+  });
+
+  it('times the model reasoning from its first reasoning event, and the next turn from nothing once one is stopped', () => {
+    const at = (conversation: Conversation, event: string, payload: JsonObject, ms: number) =>
+      applyEvent(conversation, { event, payload }, POWERPOINT.contract, ms);
+    let conversation = at(emptyConversation, 'chat.processing_status', { is_processing: true }, 0);
+    conversation = at(conversation, 'chat.reasoning', { content: '' }, 1_000);
+    conversation = at(conversation, 'chat.reasoning', { content: '' }, 9_000);
+    expect(conversation.reasoningSince).toBe(1_000);
+
+    conversation = at(conversation, 'chat.interrupt_result', { intent: 'cancel', success: true }, 320_000);
+    expect(conversation.reasoningSince).toBeUndefined();
+    expect(startTurn(at(conversation, 'chat.reasoning', { content: '' }, 321_000)).reasoningSince).toBeUndefined();
   });
 
   it('leaves no step running once the turn has ended, nor a task still sending', () => {
@@ -217,7 +231,7 @@ describe('messages between documents', () => {
       { target_session_id: 's9', message: '同步标题样式' }) } };
     const sending = play([['chat.tool_call', call]]);
     expect(shown(sending)).toEqual(
-      [{ kind: 'outgoing', targetSessionId: 's9', text: '同步标题样式', status: 'sending' }]);
+      [{ kind: 'outgoing', targetSessionId: 's9', text: '同步标题样式', status: 'sending', start: 0 }]);
     const failed = play([['chat.tool_result', { tool_result: { tool_call_id: 'c9', success: false } }]], sending);
     expect(shown(failed)[0]).toMatchObject({ status: 'failed' });
   });
@@ -260,6 +274,11 @@ describe('a conversation\'s history', () => {
     expect(conversation.turn).toBe('idle');
   });
 
+  it('shows a message sent after an undo as the user wrote it, without the note for the agent', () => {
+    expect(shown(replayHistory([{ role: 'user', content: `${copy.undoNote([2, 3])}\n换个配色` }])))
+      .toEqual([{ kind: 'user', text: '换个配色' }]);
+  });
+
   it('keeps a message that writes the documents\' line itself, without documents, as written', () => {
     const text = '模板第一行是\n【上传文档】\n下面照抄';
     expect(shown(replayHistory([{ role: 'user', content: text }]))).toEqual([{ kind: 'user', text }]);
@@ -276,7 +295,7 @@ describe('what a turn did', () => {
     const conversation = play([['chat.tool_call', { tool_call: {
       id: 'c1', name: 'list_slide_shapes', arguments: '{"slide_id":"258"}', call_goal: '找标题' } }]]);
     expect(shown(conversation)).toEqual([{
-      kind: 'tool', name: 'list_slide_shapes', status: 'running', goal: '找标题', args: { slide_id: '258' } }]);
+      kind: 'tool', name: 'list_slide_shapes', status: 'running', start: 0, goal: '找标题', args: { slide_id: '258' } }]);
   });
 
   it('closes a turn that changed the presentation with the calls its undo takes back, a failed edit too', () => {

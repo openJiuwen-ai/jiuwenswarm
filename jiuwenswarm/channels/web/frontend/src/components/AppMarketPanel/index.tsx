@@ -176,7 +176,8 @@ function formatBytes(value?: number | null): string {
   const units = ['B', 'KB', 'MB', 'GB'];
   let size = value;
   let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) {
+  // 取整后再判断是否进位：1048575B 按 KB 取一位小数是 1024.0，应显示为 1.0 MB。
+  while (unit < units.length - 1 && Number(size.toFixed(unit === 0 ? 0 : 1)) >= 1024) {
     size /= 1024;
     unit += 1;
   }
@@ -342,7 +343,9 @@ export function AppMarketPanel({
   const [windowHintVisible, setWindowHintVisible] = useState(() => {
     try { return localStorage.getItem(hintKey) !== '1'; } catch { return true; }
   });
-  const [activeTab, setActiveTab] = useState<Tab>('all');
+  // Entry opens on the plaza, matching skills and plugins; installed apps stay
+  // one click away under My Apps.
+  const [activeTab, setActiveTab] = useState<Tab>('market');
   // Shared between both tabs: My Apps filters the local list, the plaza sends
   // the trimmed keyword to Hub as `query`.
   const [search, setSearch] = useState('');
@@ -1446,9 +1449,7 @@ export function AppMarketPanel({
                   title={app.name}
                   label={[
                     `v${app.version}`,
-                    // The tag row is single-line and drops trailing tags on narrow cards, so a
-                    // running card keeps the memory tag visible and hides the source tag instead.
-                    ...(memoryLabel ? [] : [appSourceTag(app, t, 'app-market-card-source')]),
+                    appSourceTag(app, t, 'app-market-card-source'),
                     ...(memoryLabel ? [memoryLabel] : []),
                     ...(missing ? [t('appMarket.workDirMissing')] : []),
                   ]}

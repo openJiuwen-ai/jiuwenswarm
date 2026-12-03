@@ -4,6 +4,7 @@
  * 工具面板，显示 Todo 列表和状态信息
  */
 
+import { settleUnavailableTeamRuntime } from '../../features/teamRuntimeInterruption';
 import { MemberExecutionStatus } from '../teamArea/MemberExecutionStatus';
 import { shouldPresentTeamMemberIdle } from '../../features/teamConnectionPresentation';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
@@ -421,6 +422,7 @@ export function ToolPanel({
 
     const controller = new AbortController();
     loadingTeamHistorySessionRef.current = sessionId;
+    const historyTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
     void loadTeamHistoryPanelState(sessionId, controller.signal)
       .then(historyState => {
         if (controller.signal.aborted) return;
@@ -501,6 +503,9 @@ export function ToolPanel({
         }
 
         setTeamHistoryMessages(sessionId, historyState.messages);
+        if (historyState.runtimeAvailable === false) {
+          settleUnavailableTeamRuntime(sessionId, historyTurnRevision);
+        }
       })
       .catch(error => {
         if (controller.signal.aborted) return;

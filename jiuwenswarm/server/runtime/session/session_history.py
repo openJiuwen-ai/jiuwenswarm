@@ -1798,6 +1798,8 @@ def prepare_history_record(
     subagent_id: str | None = None,
 ) -> PreparedHistoryRecord | None:
     """Build a canonical history record without performing persistence."""
+    from jiuwenswarm.enterprise.config.preferred_language import session_turn_language
+
     sid = (session_id or "default").strip() or "default"
     if _is_ephemeral_heartbeat_session(sid):
         logger.debug(
@@ -1855,6 +1857,7 @@ def prepare_history_record(
         "request_id": rid, "channel_id": cid, "role": role_norm,
         "content": content_text, "timestamp": float(timestamp), "extra": extra,
         "channel_metadata": channel_metadata, "mode": mode, "subagent_id": subagent_id,
+        "session_language": session_turn_language(),
     })
 
 
@@ -1864,6 +1867,7 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
     role_norm, content_text = facts["role"], facts["content"]
     timestamp, extra = facts["timestamp"], facts["extra"]
     channel_metadata, mode, subagent_id = facts["channel_metadata"], facts["mode"], facts["subagent_id"]
+    session_language = facts.get("session_language")
     is_cross_session_user = bool(
         role_norm == "user"
         and isinstance(extra, dict)
@@ -1881,6 +1885,7 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
             session_id=sid,
             channel_id=cid,
             increment_message_count=True,
+            session_language=session_language,
             # 传入用户消息内容,用于自动生成标题
             user_content=(
                 content_text
@@ -1939,6 +1944,32 @@ def enqueue_ask_user_stop(
     receipt: Future[None] = Future()
     _enqueue_history_item(session_id, record, receipt=receipt)
     return receipt
+
+
+def persist_cua_cancellation_in_parent_history(payload: dict[str, Any]) -> bool:
+    """Persist the CUA terminal roster even when the parent stream has closed."""
+    updated_at_ms = payload.get("updated_at_ms") or payload.get("updated_at")
+    prepared = prepare_history_record(
+        session_id=payload["parent_session_id"],
+        request_id=f"subagent-roster-{payload['subagent_id']}:{payload['revision']}",
+        channel_id="subagent",
+        role="assistant",
+        content=payload["description"],
+        timestamp=float(updated_at_ms) / 1000 if updated_at_ms else time.time(),
+        event_type="chat.subtask_update",
+        extra=payload,
+    )
+    if prepared is None:
+        return False
+    try:
+        _precheck_workspace_quota_for_history_append(prepared.record)
+        receipt: Future[None] = Future()
+        _enqueue_history_item(prepared.session_id, prepared.record, receipt=receipt)
+        receipt.result()
+    except Exception as exc:
+        logger.warning("CUA cancellation could not be written to parent history: %s", exc)
+        return False
+    return True
 
 
 def _precheck_workspace_quota_for_history_append(item: dict[str, Any]) -> None:

@@ -1834,7 +1834,8 @@ async def test_ensure_team_evolution_watcher_requires_host_visible_events(
 
 
 @pytest.mark.anyio
-async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(monkeypatch):
+@pytest.mark.parametrize("activation_kind", ["resume", "create", "cold_recover", "new_team_in_session"])
+async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(monkeypatch, activation_kind):
     calls: list[str] = []
 
     class _FakeManager(_InactiveTeamRuntimeManagerMixin):
@@ -1887,7 +1888,7 @@ async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(mo
         lambda chunk: {
             "event_type": "team.runtime_ready",
             "team_name": "ready-team",
-            "activation_kind": "resume",
+            "activation_kind": activation_kind,
         },
     )
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: _FakeManager())
@@ -1907,6 +1908,11 @@ async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(mo
         calls.append(f"monitor:{session_id}:{team_name}")
 
     monkeypatch.setattr(team_helpers, "ensure_monitor_handlers_for_active_runtime", _fake_monitor)
+
+    async def _freeze(channel_id, session_id, team_name):
+        calls.append(f"freeze:{session_id}:{team_name}")
+
+    monkeypatch.setattr(team_helpers, "_broadcast_cold_recovered_task_freeze", _freeze)
     monkeypatch.setattr(
         team_helpers,
         "ensure_team_evolution_watcher",
@@ -1922,18 +1928,57 @@ async def test_consume_stream_with_query_launches_watcher_after_runtime_ready(mo
         "hello",
     )
 
-    assert calls[:5] == [
+    expected = [
         "sync:sess-runtime:ready-team",
         "commit:sess-runtime:ready-team",
         "hooks:sess-runtime:ready-team:web",
         "monitor:sess-runtime:ready-team",
-        "watcher:sess-runtime:runtime_ready",
     ]
+    if activation_kind in {"cold_recover", "new_team_in_session"}:
+        expected.append("freeze:sess-runtime:ready-team")
+    expected.append("watcher:sess-runtime:runtime_ready")
+    assert calls[:len(expected)] == expected
+    assert ("freeze:sess-runtime:ready-team" in calls) == (activation_kind in {"cold_recover", "new_team_in_session"})
     assert calls[-3:] == [
         "clear:sess-runtime",
         "clear_active:sess-runtime",
         "pop:sess-runtime",
     ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("monitor_team", ["old-team", "other-team", None])
+async def test_cold_recovered_task_freeze_persists_only_scoped_running_tasks(monkeypatch, monitor_team):
+    tasks = [
+        {"task_id": status, "status": status, "title": status}
+        for status in ("planning", "in_progress", "in_review", "pending", "completed", "cancelled")
+    ]
+    persisted = []
+    broadcasted = []
+
+    async def _snapshot():
+        return {"tasks": tasks, "team_id": monitor_team}
+
+    monitor = SimpleNamespace(team_id=monitor_team, get_team_snapshot=_snapshot) if monitor_team else None
+    manager = SimpleNamespace(get_monitor_handler=lambda sid: monitor)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel: manager)
+    monkeypatch.setattr(team_helpers, "_persist_team_history_event", lambda channel, sid, event: persisted.append((channel, sid, event)))
+
+    async def _broadcast(channel, sid, event):
+        assert persisted[-1] == (channel, sid, event)
+        broadcasted.append(event)
+
+    monkeypatch.setattr(team_helpers, "_broadcast_event", _broadcast)
+    await team_helpers._broadcast_cold_recovered_task_freeze("web", "session-old", "old-team")
+    expected = ["planning", "in_progress", "in_review"] if monitor_team == "old-team" else []
+    assert [event["event"]["task_id"] for event in broadcasted] == expected
+    assert len(persisted) == len(expected)
+    for event in broadcasted:
+        assert event["session_id"] == "session-old"
+        assert event["event"]["type"] == "team.task.interrupted"
+        assert event["event"]["progress_frozen"] is True
+        assert event["event"]["progress_frozen_reason"] == "runtime_unavailable"
+    assert all("progress_frozen" not in task for task in tasks)
 
 
 @pytest.mark.anyio
@@ -4422,6 +4467,7 @@ async def test_process_team_message_stream_restarts_round_after_shutdown_race(mo
         interrupt_input=None,
         round_id: int,
         envs: dict | None = None,
+        config_base=None,
     ) -> None:
         _ = channel_id, spec, envs
         captured["consumed"] = (session_id, query, round_id)
@@ -4523,6 +4569,7 @@ async def test_process_team_message_stream_fallback_reuses_first_request_directi
         interrupt_input=None,
         round_id: int,
         envs: dict | None = None,
+        config_base=None,
     ) -> None:
         _ = channel_id, spec
         captured["consumed"] = (session_id, query, round_id, envs)
@@ -5424,6 +5471,7 @@ async def test_process_team_message_stream_treats_plain_query_as_first_request_a
         interrupt_input=None,
         round_id: int,
         envs: dict | None = None,
+        config_base=None,
     ) -> None:
         _ = channel_id, spec, envs
         captured["consumed"] = (session_id, query, round_id)
@@ -5558,6 +5606,7 @@ async def test_process_team_message_stream_defers_first_evolve_until_team_runtim
         interrupt_input=None,
         round_id: int,
         envs: dict | None = None,
+        config_base=None,
     ) -> None:
         captured_queries.append(query)
 
@@ -5625,6 +5674,7 @@ async def test_process_team_message_stream_runs_evolve_followup_without_rail(mon
         interrupt_input=None,
         round_id: int,
         envs: dict | None = None,
+        config_base=None,
     ) -> None:
         captured_queries.append(query)
 
@@ -10131,11 +10181,11 @@ def test_normalize_recovered_runs_heals_legacy_run_level_park(monkeypatch):
 # _inject_swarmflow_context — resume-advisory text prefix
 # ---------------------------------------------------------------------------
 
-def _advisory_turn(text: object) -> Any:
+def _advisory_turn(text: object, language: str = "zh") -> Any:
     """Build a minimal UserTurn so _inject_swarmflow_context has a .text/.with_text."""
     from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 
-    return UserTurn(text=text, channel="web", language="zh", files={})
+    return UserTurn(text=text, channel="web", language=language, files={})
 
 
 class _Tickets:
@@ -10368,6 +10418,56 @@ def test_advisory_runs_falls_back_to_snapshot_when_handler_is_gone(monkeypatch) 
     live = {"live": WorkflowRunState(id="live", status="running")}
     tm = SimpleNamespace(get_workflow_handler=lambda sid: SimpleNamespace(get_run_states=lambda: live))
     assert team_helpers._advisory_runs(tm, "sess") == live
+
+
+def test_inject_swarmflow_context_follows_english_turn_language() -> None:
+    """英文回合必须拿到英文 advisory；标记本身保持原样（历史过滤依赖它）。"""
+    turn = _advisory_turn("please resume it", language="en")
+    runs = {
+        "r1": WorkflowRunState(
+            id="r1", status="paused", script_path="/abs/a.py", executor="alice"
+        ),
+    }
+
+    injected = team_helpers._inject_swarmflow_context(
+        turn, runs, cold_start=False, controller=_Tickets("r1"),
+    )
+    text = injected.text
+
+    assert isinstance(text, str)
+    # 锚点不翻译
+    assert text.startswith("[swarmflow-advisory]")
+    assert text.endswith("[/swarmflow-advisory]\n\nplease resume it")
+    # 人读部分全英文
+    assert "workflow(s) are paused:" in text
+    assert "script: /abs/a.py" in text
+    assert "last executor: alice" in text
+    assert "Handling rules:" in text
+    assert "Resume all / Stop all / Not now" in text
+    assert "send_message" in text
+    # 工具调用参数必须保持可执行原样
+    assert 'swarmflow(resume_id="r1", action="resume")' in text
+    assert 'swarmflow(resume_id="r1", action="stop")' in text
+    # 不得混入中文
+    assert "已暂停" not in text
+    assert "处理规则" not in text
+    assert "最近执行者" not in text
+
+
+def test_inject_swarmflow_context_zh_default_unchanged() -> None:
+    """未指定语言时保持中文（既有行为）。"""
+    turn = _advisory_turn("继续")
+    runs = {"r1": WorkflowRunState(id="r1", status="paused", script_path="/abs/a.py")}
+
+    injected = team_helpers._inject_swarmflow_context(
+        turn, runs, cold_start=False, controller=_Tickets("r1"),
+    )
+    text = injected.text
+
+    assert isinstance(text, str)
+    assert "当前有 1 个 swarmflow 工作流处于已暂停状态：" in text
+    assert "处理规则：" in text
+    assert "workflow(s) are paused:" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -10744,3 +10844,55 @@ async def test_public_group_ready_skips_enterprise_occupancy_and_quota_reconcili
     detach.assert_called_once_with(leader)
     occupancy.assert_not_called()
     actor.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# _resolve_request_language：会话语言跟随 query（界面语言只控制界面）
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_request_language_follows_query_over_ui_language():
+    """ui_language 不再参与会话语言决策：中文 query → zh，即使 ui_language=en。"""
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={"ui_language": "en", "content": "请立即执行演示。"},
+        metadata={},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_english_query_over_zh_metadata():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={"content": "Please run the demo now."},
+        metadata={"preferred_language": "zh"},
+    )
+    assert team_helpers._resolve_request_language(request) == "en"
+
+
+def test_resolve_request_language_explicit_response_language_wins():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        params={
+            "content": "hello",
+            "preferred_response_language": "zh",
+        },
+        metadata={},
+    )
+    assert team_helpers._resolve_request_language(request) == "zh"
+
+
+def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(params={"content": "911"}, metadata={})
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    assert team_helpers._resolve_request_language(request) == "en"

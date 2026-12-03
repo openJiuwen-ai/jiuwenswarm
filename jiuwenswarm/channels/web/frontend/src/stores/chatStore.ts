@@ -290,10 +290,11 @@ export interface ChatRuntime {
   /** interruptResult 自动清除定时器，按 session 隔离 */
   interruptResultClearTimer: ReturnType<typeof setTimeout> | null;
   /**
-   * Epoch of the last successful pause/cancel ack that settled this turn.
-   * While set, a lagging runtime-snapshot (session.get_metadata) or a synthetic
-   * resume processing event must not relight foreground processing; the next
-   * real processing_status(true) frame or a new user send clears it.
+   * Epoch of the last authoritative settlement (pause/cancel, lifecycle stop,
+   * or Goal stream terminal) for this turn. While set, a lagging runtime
+   * snapshot or synthetic recovery event must not relight foreground
+   * processing; the next real processing_status(true), Goal command, or user
+   * send clears it.
    */
   interruptSettledEpoch: number | null;
 }

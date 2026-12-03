@@ -1,6 +1,6 @@
 # WebUI 组件规则规约
 
-最近修订：2026-11-27。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
+最近修订：2026-12-01。关联实现：[F_01](../features/F_01_antd-components.md)、[F_02](../features/F_02_client-capabilities.md)。
 
 ## 范围与适用条件
 
@@ -105,7 +105,8 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
   作为可访问名称及悬停提示；`type="text"` 使用无边框的 text 按钮，hover 背景使用宿主的
   `--color-action-secondary`。聊天头部保留插件声明的文字、图标和变体，不为所有按钮注入刷新图标。
 - C-18：Iframe 仅在内容激活且连接有效时持有浏览上下文；隐藏或断连时卸载 iframe，
-  重新激活或 src 改变后重新加载，不保留旧文档。
+  重新激活或文档地址改变后重新加载，不保留旧文档；仅片段（`#` 之后）变化的地址保持浏览上下文，
+  由浏览器执行同文档导航，插件页面可监听 hashchange 原地更新。
   相对路径与 HTTP(S) 来源均使用不含 `allow-same-origin` 的固定 sandbox；加载提示不覆盖整页、不拦截鼠标。
   插件通过 minWidth 声明最小视口宽度，默认为 0；容器较窄时由外层横向滚动容器承载，
   不再提供宽度模式切换，容器尺寸变化不重建文档；replace 仍整树重建。重新加载操作重建当前文档；新标签页入口打开配置的 src 并隔离 opener。

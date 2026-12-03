@@ -33,7 +33,7 @@ registered ``client_app``) or is attached to another resource right now; the
 client then starts a new conversation.
 
 A user's attached clients can find each other (``client.list``) and read each
-other's latest messages (``client.conversation.messages``).
+other's messages, a page at a time (``client.conversation.messages``).
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ async def _answer(request: AgentRequest, push: Push) -> dict[str, Any]:
                               for c in get_attachment_directory().attachments_for(session_id)]}
     if method == ReqMethod.CLIENT_CONVERSATION_MESSAGES:
         target, _owner = await asyncio.to_thread(_owned_session, request, params.get("target_session_id"))
-        return {"messages": await asyncio.to_thread(_latest_messages, target)}
+        return await asyncio.to_thread(_messages, target, params.get("cursor"))
     if method == ReqMethod.CLIENT_CONVERSATIONS:
         return {"conversations": await asyncio.to_thread(_conversations, request, params)}
     raise ClientAttachError(ClientAttachErrorCode.BAD_REQUEST, f"not a client attach method: {method}")
@@ -259,12 +259,22 @@ def _attachment_view(connection: Attachment, *, current_for: str) -> dict[str, A
     }
 
 
-def _latest_messages(session_id: str) -> list[dict[str, Any]]:
-    """The latest page of a conversation, as ``history.get`` restores it, without reasoning text."""
-    from jiuwenswarm.server.control.history_service import load_history_page
+def _messages(session_id: str, cursor: Any) -> dict[str, Any]:
+    """A page of a conversation, oldest first, before ``cursor`` or the latest, as ``history.get`` pages it back,
+    without reasoning text.
+    """
+    from jiuwenswarm.server.control.history_service import load_history_cursor_page
+    from jiuwenswarm.server.runtime.session.session_history import HistorySnapshotChanged, InvalidHistoryCursor
     from jiuwenswarm.server.wire_truncate import _sanitize_history_record_for_wire
 
-    page = load_history_page(session_id, 1) or {"messages": []}
+    if cursor is not None and not isinstance(cursor, str):
+        raise ClientAttachError(ClientAttachErrorCode.INVALID_HISTORY_CURSOR, "history cursor must be null or a string")
+    try:
+        page = load_history_cursor_page(session_id, cursor)
+    except InvalidHistoryCursor as exc:
+        raise ClientAttachError(ClientAttachErrorCode.INVALID_HISTORY_CURSOR, str(exc)) from exc
+    except HistorySnapshotChanged as exc:
+        raise ClientAttachError(ClientAttachErrorCode.HISTORY_SNAPSHOT_CHANGED, str(exc)) from exc
     messages = []
     for row in reversed(page.get("messages") or []):
         public = {k: v for k, v in row.items() if not k.startswith("reasoning")}
@@ -273,7 +283,7 @@ def _latest_messages(session_id: str) -> list[dict[str, Any]]:
             if row.get("event_type") == "chat.reasoning":
                 public["content"] = ""
         messages.append(_sanitize_history_record_for_wire(public))
-    return messages
+    return {"messages": messages, "next_cursor": page["next_cursor"], "has_more": page["has_more"]}
 
 
 # --- What a conversation's client can run, and the resource it belongs to -------------

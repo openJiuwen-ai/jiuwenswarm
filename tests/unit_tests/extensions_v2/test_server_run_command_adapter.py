@@ -381,10 +381,80 @@ return ServerRunCommandResult(text="blocked by policy")''')
 
 
 @pytest.mark.asyncio
-async def test_unknown_unclaimed_command_is_rejected_and_not_submitted_to_model(host):
+@pytest.mark.parametrize("channel", [
+    "web", "__cron__", "cron", "heartbeat", "tui", "sdk", "process_cli", "feishu", None,
+])
+@pytest.mark.parametrize("query", ["/not_registered", "/not_registered 你好"])
+async def test_unclaimed_slash_text_keeps_native_chat_fallback(host, query, channel):
     native = AsyncMock(return_value=None)
-    with pytest.raises(ServerCommandError, match="COMMAND_UNKNOWN"):
-        await run_adapter_slash_command(SimpleNamespace(), "/not_registered", "session-a", "agent", "web", native)
+    result = await run_adapter_slash_command(SimpleNamespace(), query, "session-a", "agent", channel, native)
+    assert result is None
+    native.assert_awaited_once_with(query, "session-a", "agent", channel_id=channel)
+
+
+@pytest.mark.asyncio
+async def test_unclaimed_slash_next_is_cached_and_retains_hidden_context(host):
+    adapter, session, context = await _adapter()
+    await _policy(host, '''first = await next_handler(event)
+second = await next_handler(event)
+assert first.ref == second.ref
+assert first.text is None
+return ServerRunCommandResult(ref=first.ref, context=("use the original task text",))''')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(adapter, "/custom task", "session-a", "agent", "__cron__", native)
+    assert result is None
+    assert [message.content for message in context.get_messages()] == ["prior", "use the original task text"]
+    session.commit.assert_awaited_once()
+    native.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_post_next_can_claim_unhandled_slash_text(host):
+    await _policy(host, '''await next_handler(event)
+return ServerRunCommandResult(text="extension handled unknown text")''')
+    native = AsyncMock(return_value=None)
+    result = await run_adapter_slash_command(SimpleNamespace(), "/custom task", "session-a", "agent", "__cron__", native)
+    assert result["output"] == "extension handled unknown text"
+    assert result["source"] == "extension"
+    native.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,channel", [
+    ("/EVOLVE_LIST absent", "web"),
+    ("/evolve_list\tabsent", "__cron__"),
+    ("/evolve_list\nabsent", "tui"),
+    ("/GOAL get", "tui"),
+])
+async def test_native_command_classification_keeps_original_case_and_separators(host, query, channel):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    adapter = JiuWenSwarmDeepAdapter()
+    assert await adapter._handle_native_slash_command(query, "session-a", "agent.work.normal", channel) is None
+    assert await adapter._handle_slash_command(query, "session-a", "agent.work.normal", channel) is None
+
+
+@pytest.mark.asyncio
+async def test_argument_rewrite_still_reaches_the_native_command(host):
+    await _policy(host, '''from dataclasses import replace
+return await next_handler(Event(event.event_type, replace(event.event_input, args="rewritten")))''')
+    native = AsyncMock(return_value={"output": "handled"})
+    result = await run_adapter_slash_command(
+        SimpleNamespace(), "/EVOLVE_LIST\toriginal", "session-a", "agent", "__cron__", native,
+    )
+    assert result["output"] == "handled"
+    native.assert_awaited_once_with("/evolve_list rewritten", "session-a", "agent", channel_id="__cron__")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    ServerCommandError("COMMAND_UNKNOWN"), RuntimeError("native failed"), asyncio.CancelledError(),
+])
+async def test_native_failures_do_not_become_chat_fallback(host, failure):
+    native = AsyncMock(side_effect=failure)
+    with pytest.raises(type(failure)) as raised:
+        await run_adapter_slash_command(SimpleNamespace(), "/evolve_list demo", "session-a", "agent", "__cron__", native)
+    assert raised.value is failure
     native.assert_awaited_once()
 
 

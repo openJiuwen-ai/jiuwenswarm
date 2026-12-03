@@ -138,6 +138,8 @@ Cards for installed experts show the package's display name and avatar. The name
 
 ---
 
+For an ordinary browser task, a mounted Browser Agent can be called directly with `task_tool(subagent_type="browser_agent", task_description=...)`. It does not need an expert plan. A call with only `plan_id` and `node_id` runs a plan node; a successful node alone does not establish that the Browser Agent ran.
+
 ## Operation Guide
 
 ### 1. Prepare installed skills
@@ -201,9 +203,11 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 
 | Area | Purpose |
 |------|---------|
-| **Left panel** | Shows visible skill/link counts, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
+| **Left panel** | Shows the number of skills and links on the canvas, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
 | **Canvas** | Shows the relationship graph. Drag to pan, scroll to zoom, or use the top-right zoom-out, zoom percentage, and zoom-in controls; click a node to inspect it |
 | **Right details** | Shows the selected skill's ID, in-degree, out-degree, description, tasks, and linked skills. On narrower pages, it opens as a right-side overlay drawer without shrinking the canvas |
+
+The skill list shows all skills in the graph by default, including isolated skills you can select to view their details. Search filters the list by keyword. The canvas shows skills with at least one link that meets the active filters and shows an empty state when no links remain.
 
 In **Linked skills**:
 
@@ -215,7 +219,7 @@ In **Linked skills**:
 
 | Action | Description |
 |--------|-------------|
-| **Search skills** | Enter keywords in the left search box to filter both the list and graph while keeping linked nodes for matches |
+| **Search skills** | Enter keywords to filter the skill list. The canvas keeps links incident to a matching skill, subject to the minimum link strength |
 | **Adjust minimum link strength** | Hide edges below the current link-strength threshold; higher values show fewer links |
 | **Incremental build** | Update the graph after adding, removing, or changing skills |
 | **Cancel build** | Cancel a long-running graph build while keeping completed work so the build can continue later |
@@ -312,6 +316,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 ### Switches, models and sessions
 
 - `retrieval.enabled` controls tree retrieval. Discover SkillPack enables experience collection and supplies its required orchestration setting at runtime. Swarm defaults these switches to `false`, and `null` inherits the default.
+- Automatic Skill Retrieval enables `capability_search` in both Work and Code modes. Start a new session after enabling it. When retrieval is disabled, both modes use `react.skill_mode` for skill discovery.
 - The Discover SkillPack switch saves `orchestration.experience.enabled`. Set `orchestration.plan.dynamic_graph_enabled` independently to use existing dynamic observations in planning.
 - Tree and graph builds use the host default model. Online planning uses the current session model. There is no retrieval-specific `llm` configuration. Fingerprint `max_output_tokens: null` inherits the host model output budget.
 - Discovery derives `retrieval.prompt.context_window_tokens` from the actual session model unless explicitly configured. Saved settings affect new sessions; existing sessions retain their frozen budget and index version. The tool and prompt Rail share the same capability view bound to the agent's Runtime.
@@ -497,6 +502,8 @@ Disabling discovery stops new automatic work, distillation, installation and pub
 ### Use
 
 Ask the Agent to distill a completed multi-Skill workflow. `skillpack_distill` reads persisted real execution evidence and produces a candidate. Installation requires confirmation after inspecting the members and instructions.
+
+By default, anonymous Web sessions in the same personal workspace share SkillPack drafts. Restricting a request to the current session or specific traces uses that evidence scope. Installation confirmation belongs to the requesting session, and the server revalidates execution evidence and members before installing.
 
 Automatic discovery checks currently installed Packs. A Pack with the same complete members and directed execution chain suppresses duplicate creation offers across sessions and restarts, even when disabled. A different execution order remains a different combination. Explicit distillation requests, installation confirmation and execution validation are unchanged.
 

@@ -1879,6 +1879,23 @@ async def test_config_set_returns_canonical_permission_facade(
     assert channel.responses[-1]["payload"]["canonical_config"] == canonical
 
 
+
+@pytest.mark.asyncio
+async def test_config_set_persists_full_access_and_evolution_auto_save(monkeypatch, temp_config_file):
+    channel = FakeWebChannel()
+    monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
+    _register_web_handlers(WebHandlersBindParams(channel=channel, agent_client=make_config_routing_client()))
+
+    await channel.methods["config.set"](
+        object(), "req-profile", {"permissions_profile": "full_access"}, "sess-profile",
+    )
+
+    assert channel.responses[-1]["ok"] is True
+    saved = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+    assert saved["permissions"] == {"enabled": False, "mode": "manual"}
+    assert saved["react"]["evolution"] == {"skill_evolution": True, "auto_save": True}
+
+
 @pytest.mark.asyncio
 async def test_config_save_all_returns_canonical_permission_facade(monkeypatch):
     channel = FakeWebChannel()
@@ -3824,11 +3841,13 @@ async def test_a4p_config_disabled_partial_update_and_get(monkeypatch):
     from jiuwenswarm.agents.harness.common.a4p import rpc as a4p_rpc
     config = {"enabled": False, "require_user_signature": True, "server_id": "private"}
     events = []
-    monkeypatch.setattr(a4p_rpc, "get_a4p_config", lambda: dict(config))
+    monkeypatch.setattr(a4p_rpc, "get_a4p_config", lambda *args, **kwargs: dict(config))
+    monkeypatch.setattr(a4p_rpc, "get_config", lambda: {"a4p": dict(config)})
+    monkeypatch.setattr(a4p_rpc, "is_enterprise", lambda: False)
     def persist(updates):
         events.append("persist")
         config.update(updates)
-    async def apply():
+    async def apply(*, config=None):
         events.append("apply")
     monkeypatch.setattr(a4p_rpc, "update_a4p_in_config", persist)
     monkeypatch.setattr(a4p_rpc, "reconfigure_a4p_runtime", apply)
@@ -3885,11 +3904,13 @@ async def test_a4p_config_enterprise_uses_forwarded_user_identity(monkeypatch):
 async def test_a4p_config_errors_are_reported(monkeypatch, stage, code):
     from jiuwenswarm.agents.harness.common.a4p import rpc as a4p_rpc
     events = []
+    monkeypatch.setattr(a4p_rpc, "is_enterprise", lambda: False)
+    monkeypatch.setattr(a4p_rpc, "get_config", lambda: {"a4p": {"enabled": False}})
     def persist(updates):
         events.append("persist")
         if stage == "persist":
             raise OSError("disk unavailable")
-    async def apply():
+    async def apply(*, config=None):
         events.append("apply")
         raise RuntimeError("apply failed")
     monkeypatch.setattr(a4p_rpc, "update_a4p_in_config", persist)
@@ -3909,11 +3930,13 @@ async def test_a4p_config_serializes_updates_and_reads(monkeypatch):
     def persist(updates):
         events.append(dict(updates))
         config.update(updates)
-    async def apply():
+    async def apply(*, config=None):
         entered.set()
         await release.wait()
     monkeypatch.setattr(a4p_rpc, "update_a4p_in_config", persist)
-    monkeypatch.setattr(a4p_rpc, "get_a4p_config", lambda: dict(config))
+    monkeypatch.setattr(a4p_rpc, "get_a4p_config", lambda *args, **kwargs: dict(config))
+    monkeypatch.setattr(a4p_rpc, "get_config", lambda: {"a4p": dict(config)})
+    monkeypatch.setattr(a4p_rpc, "is_enterprise", lambda: False)
     monkeypatch.setattr(a4p_rpc, "reconfigure_a4p_runtime", apply)
     first = asyncio.create_task(a4p_rpc.dispatch_a4p_request(_a4p_config_request("a4p.config.update", {"enabled": True})))
     await entered.wait()
@@ -3974,11 +3997,13 @@ async def test_a4p_config_round_trip_uses_persisted_values(monkeypatch, tmp_path
     path = tmp_path / "config.yaml"
     path.write_text("a4p:\n  enabled: false\n  require_user_signature: false\n  server_id: private\nother: preserved\n")
     monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", path)
-    monkeypatch.setattr(a4p_runtime, "get_config", config_module.get_config_raw)
+    # rpc 直接从 common.config 读 get_config，不再经 a4p.runtime.get_config。
+    monkeypatch.setattr(a4p_rpc, "get_config", config_module.get_config_raw)
+    monkeypatch.setattr(a4p_rpc, "is_enterprise", lambda: False)
     applied = []
 
-    async def apply():
-        applied.append(a4p_runtime.get_a4p_config())
+    async def apply(*, config=None):
+        applied.append(a4p_runtime.get_a4p_config(config=config))
 
     monkeypatch.setattr(a4p_rpc, "reconfigure_a4p_runtime", apply)
     response = await a4p_rpc.dispatch_a4p_request(

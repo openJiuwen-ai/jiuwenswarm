@@ -176,6 +176,61 @@ async def _seed_waiting(harness) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["web", "typed"])
+@pytest.mark.parametrize("binding", ["root", "control"])
+async def test_supplement_reaches_agent_while_approved_execution_continues(
+    harness: SimpleNamespace, route: str, binding: str,
+) -> None:
+    await _seed_waiting(harness)
+    resumed, release = asyncio.Event(), asyncio.Event()
+    inputs: list[AgentRequest] = []
+
+    async def delivered(request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
+        resumed.set()
+        yield _chunk(request, "chat.delta", content="approved task running")
+        await release.wait()
+        yield _chunk(request, "chat.final", content="original completed")
+
+    async def supplemental(request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
+        assert get_current_runtime() is harness.runtime
+        inputs.append(request)
+        yield _chunk(request, "runtime.accepted")
+
+    harness.agent.deliver_control_input = delivered
+    harness.agent.deliver_session_input = supplemental
+    harness.manager.get_agent_for_session_nowait = Mock(return_value=harness.agent)
+    answer = _answer()
+    answer_stream = (
+        harness.runtime.stream(answer.to_agent_request(), trigger_hook=False)
+        if route == "web" else harness.client.stream_interaction_answer(answer)
+    )
+    continuing = asyncio.create_task(_collect(answer_stream))
+    try:
+        await asyncio.wait_for(resumed.wait(), 2)
+        snapshot = harness.coordinator.snapshot_session(SESSION_ID)
+        root = _execution(snapshot, "root-request")
+        control = next(item for item in snapshot.executions if item.work_kind is SessionWorkKind.CONTROL_INPUT)
+        target = root.execution_id if binding == "root" else control.execution_id
+        request = _request()
+        request.request_id = "supplement"
+        request.params.update(query="additional instruction", input_mode="steer", expected_execution_id=target)
+        events = await _collect(harness.runtime.stream(request, trigger_hook=False))
+        assert [event.event_type for event in events] == ["runtime.accepted"]
+        assert events[0].payload["execution_id"] == target
+        assert inputs == [request]
+        assert not continuing.done()
+        snapshot = harness.coordinator.snapshot_session(SESSION_ID)
+        assert _execution(snapshot, "supplement").parent_execution_id == target
+        root = _execution(snapshot, "root-request")
+        assert root.state is SessionExecutionState.RUNNING
+        assert root.waiting_control_ids == {"question_1"}
+    finally:
+        release.set()
+        result = await continuing
+    assert result[-1].payload["content"] == "original completed"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["web", "typed", "list"])
 @pytest.mark.parametrize("terminal", ["completed", "failed", "cancelled"])
 async def test_moa_resumes_keep_root_identity_only_on_progress(

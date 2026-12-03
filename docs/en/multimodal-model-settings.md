@@ -2,6 +2,14 @@
 
 In the personal edition, manage models under **Settings > Models > Multimodal models** and select them under **Settings > Agent > Tools**. Chat models, model groups, and decision models keep their existing settings.
 
+## Image attachments in conversations
+
+When the primary chat model supports images and native image input is enabled, uploaded images are sent directly with the current message. You do not need to repeat their paths in the message text. Images and documents such as PDFs can be uploaded together; documents continue to use their file-reading tools. Images remain available when you answer an interruption such as `ask_user` and continue the same task. Uploading new images with an answer replaces the previous images. Starting a new task without images does not reattach images from the previous task.
+
+When native image input is disabled, unsupported, or unconfirmed, the existing image-understanding tools and capability notices still apply. Direct image reading depends on the current model and tool configuration.
+
+Automatic image inheritance requires the original task context to remain available. If a service restart has discarded that image context, restoring an interruption record alone does not restore native image input. Upload the images again to continue reading them.
+
 ## Add and select models
 
 Choose a purpose and one or more capabilities:

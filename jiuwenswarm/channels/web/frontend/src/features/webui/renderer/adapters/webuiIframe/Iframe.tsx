@@ -1,9 +1,14 @@
-import { useEffect, useId, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { ExternalLink, LoaderCircle, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { bindIframeMessageBridge } from '../../../iframeMessageBridge.ts';
 import './Iframe.css';
 
 const PREVIEW_SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
+
+function documentUrl(src: string | undefined): string {
+  return src?.split('#')[0] ?? '';
+}
 
 function canPreserveSourceOrigin(src: string | undefined): boolean {
   if (
@@ -24,18 +29,22 @@ export interface IframeProps {
   minWidth?: number;
   permissions?: readonly string[];
   active?: boolean;
+  packageId?: string;
+  sessionId?: string;
+  messageBridge?: boolean;
   className?: string;
   style?: CSSProperties;
 }
 
-type FrameDocumentProps = Pick<IframeProps, 'src' | 'srcDoc' | 'title' | 'minWidth'> & { allow?: string };
+type FrameDocumentProps = Pick<IframeProps, 'src' | 'srcDoc' | 'title' | 'minWidth' | 'packageId' | 'sessionId' | 'messageBridge'> & { allow?: string };
 
-function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentProps) {
+function FrameDocument({ src, srcDoc, title, minWidth, allow, packageId, sessionId, messageBridge }: FrameDocumentProps) {
   const { t } = useTranslation();
   const frameId = useId();
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [slow, setSlow] = useState(false);
   const [reloadVersion, setReloadVersion] = useState(0);
+  const frameRef = useRef<HTMLIFrameElement>(null);
   const source = src ?? t('webuiIframe.pluginPage');
   const sandbox = canPreserveSourceOrigin(src) ? `${PREVIEW_SANDBOX} allow-same-origin` : PREVIEW_SANDBOX;
   const needsMediaBinding =
@@ -44,10 +53,28 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
     allow?.split('; ').some((feature) => feature === 'camera' || feature === 'microphone');
 
   useEffect(() => {
+    if (!messageBridge || !packageId || !sessionId || !frameRef.current) return undefined;
+    const url = src ? new URL(src, document.baseURI) : null;
+    return bindIframeMessageBridge(frameRef.current, {
+      packageId,
+      sessionId,
+      sourceOrigin: canPreserveSourceOrigin(src) ? url!.origin : null,
+      opaqueToken: url?.searchParams.get('token') ?? null,
+    });
+  }, [messageBridge, packageId, sessionId, src, reloadVersion]);
+
+  useEffect(() => {
     if (status !== 'loading') return;
     const timer = window.setTimeout(() => setSlow(true), 15000);
     return () => window.clearTimeout(timer);
   }, [status, reloadVersion]);
+
+  useEffect(() => {
+    // A fragment-only source change keeps this component mounted; an error has
+    // already removed the frame, so go back to loading to retry the new address.
+    setStatus((current) => (current === 'error' ? 'loading' : current));
+    setSlow(false);
+  }, [src]);
 
   const reload = () => {
     setStatus('loading');
@@ -59,7 +86,7 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
     <>
       <div className="webui-iframe__controls" data-testid="webui-iframe-controls">
         <span className="webui-iframe__source" title={source} data-testid="webui-iframe-source">
-          {source}
+          {src ? documentUrl(src) : source}
         </span>
         <div className="webui-iframe__actions" data-testid="webui-iframe-actions">
           <button
@@ -91,6 +118,7 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
         <div className="webui-iframe__viewport" data-testid="webui-iframe-viewport">
           {status !== 'error' ? (
             <iframe
+              ref={frameRef}
               key={reloadVersion}
               name={needsMediaBinding ? `workswarm-media-${frameId}-${reloadVersion}` : undefined}
               src={src}
@@ -126,10 +154,11 @@ function FrameDocument({ src, srcDoc, title, minWidth, allow }: FrameDocumentPro
 }
 
 /** Own the browsing context only while this content is active. */
-export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active = true, className, style }: IframeProps) {
+export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active = true, packageId, sessionId, messageBridge = false, className, style }: IframeProps) {
   const { t } = useTranslation();
   const allow = src && permissions?.length ? Array.from(new Set(permissions)).join('; ') : undefined;
-  const documentKey = JSON.stringify([src, srcDoc, allow]);
+  // Fragment-only source changes stay in the same document and keep the browsing context.
+  const documentKey = JSON.stringify([documentUrl(src), srcDoc, allow]);
   return (
     <section
       className={`webui-iframe${className ? ` ${className}` : ''}`}
@@ -138,7 +167,7 @@ export function Iframe({ src, srcDoc, title, minWidth = 0, permissions, active =
       data-testid="webui-iframe"
     >
       {active ? (
-        <FrameDocument key={documentKey} src={src} srcDoc={srcDoc} title={title} minWidth={minWidth} allow={allow} />
+        <FrameDocument key={documentKey} src={src} srcDoc={srcDoc} title={title} minWidth={minWidth} allow={allow} packageId={packageId} sessionId={sessionId} messageBridge={messageBridge} />
       ) : (
         <div className="webui-iframe__notice" role="status" data-testid="webui-iframe-state" data-variant="inactive">
           {t('webuiIframe.inactive')}

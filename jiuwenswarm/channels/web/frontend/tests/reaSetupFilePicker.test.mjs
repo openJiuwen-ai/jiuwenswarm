@@ -100,3 +100,57 @@ test('directory selection uses the shared desktop/browser picker', async () => {
   });
   assert.equal(calls, 1);
 });
+
+test('concurrent file selection shares one native picker', async () => {
+  let calls = 0;
+  let resolvePicker;
+  globalThis.__reaSelectLocalFiles = async () => {
+    calls += 1;
+    return new Promise((resolve) => {
+      resolvePicker = resolve;
+    });
+  };
+
+  const first = reaSetupApi.selectFile('IDA JSON');
+  const second = reaSetupApi.selectFile('IDA JSON');
+  await Promise.resolve();
+  assert.equal(calls, 1);
+
+  resolvePicker({
+    ok: true,
+    files: [{ path: 'C:\\fixtures\\ida-mcp.json', filename: 'ida-mcp.json', size: 12, kind: 'document' }],
+  });
+  assert.deepEqual(await Promise.all([first, second]), [
+    { path: 'C:\\fixtures\\ida-mcp.json', cancelled: false },
+    { path: 'C:\\fixtures\\ida-mcp.json', cancelled: false },
+  ]);
+
+  globalThis.__reaSelectLocalFiles = async () => {
+    calls += 1;
+    return { ok: false, reason: 'cancelled' };
+  };
+  assert.deepEqual(await reaSetupApi.selectFile('IDA JSON'), {
+    path: null,
+    cancelled: true,
+  });
+  assert.equal(calls, 2);
+});
+
+test('Hopper probing and component verification allow the backend probe budget', async () => {
+  const calls = [];
+  globalThis.__reaPickerWebRequest = async (...args) => {
+    calls.push(args);
+    return {};
+  };
+
+  await reaSetupApi.status('enhanced', undefined, true);
+  await reaSetupApi.configure('hopper', { launcher_path: '/Applications/Hopper.app/Contents/MacOS/hopper' });
+
+  assert.deepEqual(calls[0], [
+    'rea.status.get',
+    { scope: 'enhanced', probe_hopper: true },
+    { timeoutMs: 390000 },
+  ]);
+  assert.equal(calls[1][0], 'rea.component.configure');
+  assert.deepEqual(calls[1][2], { timeoutMs: 600000 });
+});

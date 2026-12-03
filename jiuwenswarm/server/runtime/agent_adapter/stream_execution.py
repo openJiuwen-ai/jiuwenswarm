@@ -75,6 +75,97 @@ class StreamExecutionPorts:
     await_history_receipt: Callable
     reload_workspace_quota_policies_if_enabled: Callable
     workspace_quota_exceeded_payload: Callable
+    goal_stream_terminal_state: Callable
+    goal_stream_identity: Callable
+    goal_stream_session_adapter: Callable
+    current_goal_stream_terminal_snapshot: Callable
+    goal_stream_terminal_identity_matches: Callable
+    web_goal_stream_terminal_chunks: Callable
+
+
+class _GoalStreamSettlement:
+    """Track one physical Goal stream until its logical Goal truly settles."""
+
+    def __init__(
+        self,
+        *,
+        request: AgentRequest,
+        session_id: str,
+        adapter: Any,
+        ports: StreamExecutionPorts,
+    ) -> None:
+        self.request = request
+        self.session_id = session_id
+        self.adapter = adapter
+        self.ports = ports
+        self.terminal_observed: bool | None = None
+        self.goal_id: str | None = None
+        self.goal_revision: int | None = None
+        self.terminal_goal: dict[str, Any] | None = None
+        # Keep the concrete child alive through façade settlement. The root
+        # adapter can evict an idle child immediately after its generator ends.
+        self.state_adapter: Any | None = None
+        self.emitted = False
+
+    def observe(self, payload: dict[str, Any]) -> None:
+        event_type = payload.get("event_type")
+        if not isinstance(event_type, str):
+            return
+        event_goal_id, event_goal_revision = self.ports.goal_stream_identity(payload)
+        if event_goal_id:
+            self.goal_id = event_goal_id
+            self.goal_revision = event_goal_revision
+        terminal_state = self.ports.goal_stream_terminal_state(event_type, payload)
+        if terminal_state is None:
+            return
+        # A later lifecycle declaration supersedes an earlier one on the same
+        # physical stream. The live record is checked again before emission.
+        self.terminal_observed = terminal_state
+        if terminal_state is True:
+            goal_payload = payload.get("goal")
+            self.terminal_goal = (
+                dict(goal_payload) if isinstance(goal_payload, dict) else None
+            )
+        current_adapter = self.ports.goal_stream_session_adapter(
+            self.adapter,
+            self.session_id,
+        )
+        if current_adapter is not None:
+            self.state_adapter = current_adapter
+
+    def terminal_chunks(self) -> tuple[AgentResponseChunk, ...]:
+        if self.emitted or self.terminal_observed is not True:
+            return ()
+        current_adapter = self.ports.goal_stream_session_adapter(
+            self.adapter,
+            self.session_id,
+        )
+        snapshot_adapter = current_adapter or self.state_adapter
+        if snapshot_adapter is None:
+            return ()
+        terminal_state, current_goal_id, current_goal_revision = (
+            self.ports.current_goal_stream_terminal_snapshot(
+                snapshot_adapter,
+                self.session_id,
+            )
+        )
+        identity_matches = self.ports.goal_stream_terminal_identity_matches(
+            self.goal_id,
+            self.goal_revision,
+            current_goal_id,
+            current_goal_revision,
+        )
+        chunks = self.ports.web_goal_stream_terminal_chunks(
+            self.request,
+            self.session_id,
+            True if terminal_state is True and identity_matches else None,
+            goal=None if current_goal_id is None else self.terminal_goal,
+            goal_id=self.goal_id,
+            goal_revision=self.goal_revision,
+        )
+        if chunks:
+            self.emitted = True
+        return chunks
 
 
 class StreamExecutionService:
@@ -229,6 +320,12 @@ class StreamExecutionService:
             validator(request)
 
         session_id = facade._session_manager.get_session_id(request.session_id)
+        goal_stream_settlement = _GoalStreamSettlement(
+            request=request,
+            session_id=session_id,
+            adapter=adapter,
+            ports=ports,
+        )
         if isinstance(request.params, dict):
             ports.restore_chat_send_equipment_params(session_id, request.params)
         query = request.params.get("query", "")
@@ -403,9 +500,14 @@ class StreamExecutionService:
             async with aclosing(pipeline.run()) as stream:
                 async for chunk in stream:
                     payload = chunk.payload or {}
+                    if isinstance(payload, dict):
+                        goal_stream_settlement.observe(payload)
                     accepted = payload.get("event_type") == "execution.status" and payload.get("state") == "accepted"
                     if application and record_user_history and accepted:
                         await persist_user_history()
+                    if chunk.is_complete:
+                        for terminal_chunk in goal_stream_settlement.terminal_chunks():
+                            yield terminal_chunk
                     yield chunk
         except (asyncio.CancelledError, GeneratorExit):
             completion.complete("cancelled")

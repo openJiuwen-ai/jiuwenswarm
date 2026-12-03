@@ -356,6 +356,8 @@ These methods use the regular `/ws` request envelope. They are only available fo
 
 > `project.git.status` reads the live worktree without persisting or waking watchers. `project.git.probe` re-detects Git state, persists `ProjectInfo.git`, and wakes `/ws/git` watchers.
 
+Project Git operations report `GIT_NOT_FOUND` when Git is missing or cannot run. Project creation and probing store `git.status = "git_missing"` in this case. On macOS, use `git --version` to check whether Git runs and check the Xcode Command Line Tools configuration if it fails. If the tools are missing, run `xcode-select --install`.
+
 ### DiffSummary / DiffFileEntry / Hunk
 
 | Structure | Key fields | Description |
@@ -616,6 +618,12 @@ Symmetric to `discard_turn_changes`: re-applies the file changes that were disca
 | `project.git.diff_unwatch` | `/ws/git` | Cancel watches |
 | `project.git.discard_turn_changes` | `/ws/git` | Discard the current session's last turn code changes |
 | `project.git.redo_turn_changes` | `/ws/git` | Redo the current session's last turn discarded changes |
+
+## Sending queued input to a running task
+
+During a single-Agent task, new input enters the message queue. The send button on a queued item submits it to the current execution while the original task continues.
+After a tool approval has been answered and execution resumes, supplemental input is allowed. Other unanswered approvals or newly raised questions must still be answered first.
+Failed sends retain their content and display the reason; use the existing send button to retry manually. Unconfirmed delivery displays a waiting notice and is not resent automatically. Acceptance does not mean the model has consumed the input.
 
 ## Cross-session Agent messages and steering
 

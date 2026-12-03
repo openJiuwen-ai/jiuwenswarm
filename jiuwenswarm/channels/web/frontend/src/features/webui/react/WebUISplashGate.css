@@ -61,12 +61,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .webui-splash__spinner {
-    animation: none;
-  }
-}
-
 /* The splash plays over its own content, so the hint keeps a fixed dark pill for contrast. */
 .webui-splash__skip {
   position: absolute;

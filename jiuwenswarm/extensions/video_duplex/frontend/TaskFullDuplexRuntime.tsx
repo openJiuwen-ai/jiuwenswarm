@@ -747,7 +747,6 @@ export function TaskFullDuplexRuntime({
     <TaskFullDuplexControls />
     <VideoLivePanel
       ref={setPanelRef}
-      headless
       prepareConversation={async (text) => {
         const target = await ensureTaskFullDuplexConversation(text);
         return target ? conversationJobsRef.current.bind(target) : undefined;

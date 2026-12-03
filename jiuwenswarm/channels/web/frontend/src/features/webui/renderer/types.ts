@@ -30,6 +30,8 @@ export interface WebUIAdapterContext {
   /** Trusted frame scope, supplied by the instance view rather than plugin props. */
   sessionId?: string;
   packageId?: string;
+  /** Host-granted iframe messaging capability, never supplied by node props. */
+  messageBridge?: boolean;
   /** Trusted server render revision; standalone component previews have no lifecycle target. */
   renderRevision?: number;
   connected: boolean;

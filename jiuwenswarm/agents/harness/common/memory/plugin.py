@@ -19,15 +19,42 @@ from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
 MEMORY_PLUGIN_ID = "agent-memory-plugin"
 
+# Same contract as the AgentGroup shelf marker: the bundled package is seeded
+# once per home; an explicit uninstall is recorded so later starts respect it
+# instead of silently reinstalling the plugin.
+
+
+def memory_plugin_builtin_seeded() -> bool:
+    """Whether the bundled memory plugin was already seeded in this home."""
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        builtin_package_seeded,
+        _PLUGIN_PACKAGE_KIND,
+    )
+
+    return builtin_package_seeded(_PLUGIN_PACKAGE_KIND, MEMORY_PLUGIN_ID)
+
+
+def _mark_memory_plugin_seeded() -> None:
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        mark_builtin_package_seeded,
+        _PLUGIN_PACKAGE_KIND,
+    )
+
+    mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, MEMORY_PLUGIN_ID)
+
 
 def ensure_memory_plugin_installed() -> None:
     from jiuwenswarm.server.runtime import extension_package_manager as packages
 
+    if memory_plugin_builtin_seeded():
+        return
     if packages.plugin_package_exists(MEMORY_PLUGIN_ID):
+        _mark_memory_plugin_seeded()
         return
     root = packages.get_equipment_resources_plugin_packages_dir()
     if root is not None and (root / MEMORY_PLUGIN_ID / "manifest.json").is_file():
         packages.install_plugin_package({"id": MEMORY_PLUGIN_ID})
+        _mark_memory_plugin_seeded()
 
 
 @dataclass(frozen=True)
@@ -114,7 +141,15 @@ def default_memory_plugins(
         return mounted
     saved = get_session_equipment(session_id)
     if "plugin_names" in saved:
-        return saved["plugin_names"]
+        names = saved["plugin_names"]
+        if isinstance(names, list) and MEMORY_PLUGIN_ID in names:
+            from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
+
+            # A saved selection can outlive an explicit uninstall. Do not hand
+            # an unavailable package to the equipment mount path.
+            if not is_plugin_allowed(MEMORY_PLUGIN_ID):
+                return [name for name in names if name != MEMORY_PLUGIN_ID]
+        return names
     if memory_plugin_selected_by_default(params):
         return [*mounted, MEMORY_PLUGIN_ID] if MEMORY_PLUGIN_ID not in mounted else mounted
     return [name for name in mounted if name != MEMORY_PLUGIN_ID]
@@ -156,7 +191,7 @@ def memory_http_server_options(
 ) -> dict[str, Any]:
     """Keep legacy model configuration for the server, not client transport settings."""
     options = _merge_memory_plugin_config(host_config, package_config, overrides)
-    return {name: options[name] for name in ("sdk", "identity_org", "identity_user") if name in options}
+    return {name: options[name] for name in ("sdk", "identity_org", "user_id") if name in options}
 
 
 def _merge_memory_plugin_config(

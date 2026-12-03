@@ -171,7 +171,7 @@ async def test_resume_callback_install_failure_rolls_back_and_can_retry(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["resume", "ordinary", "outer", "already_bound", "no_queue"])
+@pytest.mark.parametrize("case", ["resume", "ordinary", "outer", "unrelated", "already_bound", "bound_outer", "no_queue"])
 async def test_resume_queue_binding_is_scoped_and_preserves_sdk_queue(case):
     import asyncio
     from openjiuwen.core.session import InteractiveInput
@@ -182,16 +182,16 @@ async def test_resume_queue_binding_is_scoped_and_preserves_sdk_queue(case):
     queues.push_steer("supplement")
     instance = SimpleNamespace(react_agent=object(), event_handler=SimpleNamespace(interaction_queues=queues))
     ctx = AgentCallbackContext(
-        agent=instance if case == "outer" else instance.react_agent,
+        agent=object() if case == "unrelated" else instance if case in {"outer", "bound_outer"} else instance.react_agent,
         inputs=InvokeInputs(query="ordinary" if case == "ordinary" else InteractiveInput()),
     )
-    existing_queue = asyncio.Queue() if case == "already_bound" else None
+    existing_queue = asyncio.Queue() if case in {"already_bound", "bound_outer"} else None
     if existing_queue is not None:
         ctx.bind_steering_queue(existing_queue)
     if case == "no_queue":
         instance.event_handler.interaction_queues = None
     await SessionInputGuard(instance).before_invoke(ctx)
-    assert ctx.steering_queue is (queues.steering if case == "resume" else existing_queue)
+    assert ctx.steering_queue is (queues.steering if case in {"resume", "outer"} else existing_queue)
     assert queues.steering.qsize() == 1
 
 

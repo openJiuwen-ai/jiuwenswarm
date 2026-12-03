@@ -119,6 +119,7 @@ async def _reject_session_create_if_quota_blocked(ctx: RequestContext) -> bool:
 
     依赖请求信封上的明文三元组与租户根（``bind_request_tenant``）。
     """
+    from jiuwenswarm.common.request_identity import web_routing_identity
     from jiuwenswarm.enterprise.capabilities.workspace.quota import (
         WorkspaceQuotaExceeded,
         check_workspace_write,
@@ -129,11 +130,28 @@ async def _reject_session_create_if_quota_blocked(ctx: RequestContext) -> bool:
         return False
 
     request = ctx.request
+    # agent_id: prefer the display identity (metadata.agent_identity.agent_id,
+    # set by gateway from X-Agent-Identity-Id header) which carries the
+    # user-facing agent_name that quota expressions match against; fall back to
+    # metadata.routing.agent_id for deployments where the display identity is
+    # absent (issue #7427, CR-11164-02). The gateway's X-Agent-Id header (→
+    # top-level metadata.agent_id) carries an MD5-hashed invoke id, NOT the
+    # agent_name — it is intentionally not read here. Same contract as
+    # team/handlers.request_identity.
+    metadata = request.metadata if isinstance(request.metadata, dict) else {}
+    agent_identity = metadata.get("agent_identity") or {}
+    if not isinstance(agent_identity, dict):
+        agent_identity = {}
+    agent_id = str(
+        agent_identity.get("agent_id")
+        or web_routing_identity(metadata).get("agent_id")
+        or ""
+    ).strip()
     try:
         # 与 init_session_metadata 写盘门禁同量级的最小净增探测。
         # 冷缓存/近限时可能同步 du，放线程避免堵事件循环（对齐 fs_quota_guard）。
         await asyncio.to_thread(
-            functools.partial(check_workspace_write, additional_bytes=64)
+            functools.partial(check_workspace_write, additional_bytes=64, agent_id=agent_id)
         )
     except WorkspaceQuotaExceeded:
         resp = AgentResponse(

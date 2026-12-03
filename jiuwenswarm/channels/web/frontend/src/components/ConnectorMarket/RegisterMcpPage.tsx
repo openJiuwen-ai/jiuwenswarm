@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Minus, Plus } from 'lucide-react';
+import { isEnterprise } from '../../edition';
 import { detailCacheKey, useConnectorStore } from '../../stores/connectorStore';
 import { Input } from '../ui/Input/Input';
 import { FormPageLayout } from './FormPageLayout';
 
-type McpConfigType = 'stdio' | 'streamable-http';
+type RemoteTransport = 'streamable-http' | 'sse';
+type McpConfigType = 'stdio' | RemoteTransport;
+
+const CUSTOM_CONFIG_BASE_FIELDS = new Set([
+  'name', 'transport', 'url', 'headers', 'auth_headers', 'timeout_s', 'enabled',
+  'command', 'args', 'env',
+]);
 
 interface KeyValueRow {
   id: number;
@@ -38,17 +45,44 @@ interface ParsedMcpConfig {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  timeoutS?: number;
+  customConfig?: Record<string, unknown>;
 }
 
-// 2026-08-11：这个函数是这次新加的——之前"添加JSON代码"这个输入框只把粘贴的文本存进
-// jsonPaste 这个 state，提交时压根没读它，粘贴了也是白粘（真实 bug：用户粘贴标准 mcpServers
-// JSON 配置，最后发给后端的 command/args/env 全是空的，因为走的是手填字段的默认值）。
-//
-// 兼容业界通用的"mcpServers 包裹"格式（Claude Desktop/Cursor 等配置文件同款写法，也是这个
-// 表单自己 placeholder 给的示例格式），也兼容不带 mcpServers 包裹、直接 {name: {...}} 的写法。
-// 取第一个 server key 当名称——这个表单一次只能填一个 MCP，粘贴的 JSON 里如果有多个 server
-// 只取第一个，不做批量导入。
-function parseJsonPasteConfig(raw: string): ParsedMcpConfig | null {
+function normalizeRemoteTransport(raw: string): RemoteTransport {
+  const value = raw.trim().toLowerCase();
+  if (value === 'sse') return 'sse';
+  return 'streamable-http';
+}
+
+function customConfigFromExtras(extras: Record<string, unknown> | undefined): string {
+  if (!extras || Object.keys(extras).length === 0) return '';
+  return JSON.stringify(extras, null, 2);
+}
+
+function parseCustomConfig(raw: string): { value?: Record<string, unknown>; error?: 'invalid' | 'reserved' } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: {} };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: 'invalid' };
+    }
+    const obj = parsed as Record<string, unknown>;
+    const reserved = Object.keys(obj).filter((key) => CUSTOM_CONFIG_BASE_FIELDS.has(key));
+    if (reserved.length > 0) return { error: 'reserved' };
+    return { value: obj };
+  } catch {
+    return { error: 'invalid' };
+  }
+}
+
+// 兼容业界通用的"mcpServers 包裹"格式，也兼容不带 mcpServers 包裹、直接 {name: {...}} 的写法。
+// 企业自定义连接器不开放 stdio：allowStdio=false 时，stdio（仅有 command、无 url）忽略不回填。
+function parseJsonPasteConfig(
+  raw: string,
+  { allowStdio }: { allowStdio: boolean },
+): ParsedMcpConfig | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   let parsed: unknown;
@@ -69,16 +103,39 @@ function parseJsonPasteConfig(raw: string): ParsedMcpConfig | null {
   if (typeof cfgRaw !== 'object' || cfgRaw === null) return null;
   const cfg = cfgRaw as Record<string, unknown>;
 
-  const rawType = typeof cfg.type === 'string' ? cfg.type.toLowerCase() : '';
+  const rawType = typeof cfg.type === 'string'
+    ? cfg.type.toLowerCase()
+    : typeof cfg.transport === 'string'
+      ? cfg.transport.toLowerCase()
+      : '';
   const hasUrl = typeof cfg.url === 'string' && cfg.url.trim().length > 0;
-  const transport: McpConfigType =
-    rawType === 'stdio'
-      ? 'stdio'
-      : rawType === 'sse' || rawType === 'http' || rawType === 'streamable-http'
-        ? 'streamable-http'
-        : hasUrl
-          ? 'streamable-http'
-          : 'stdio';
+
+  if (!allowStdio) {
+    if (rawType === 'stdio' || (!hasUrl && typeof cfg.command === 'string')) {
+      return null;
+    }
+    if (
+      rawType
+      && rawType !== 'sse'
+      && rawType !== 'http'
+      && rawType !== 'streamable-http'
+      && rawType !== 'streamable_http'
+    ) {
+      return null;
+    }
+    if (!hasUrl) return null;
+  }
+
+  let transport: McpConfigType;
+  if (allowStdio && (rawType === 'stdio' || (!hasUrl && typeof cfg.command === 'string'))) {
+    // 单机版：保持原行为，远程统一按 streamable-http（含粘贴里的 sse/http）。
+    transport = 'stdio';
+  } else if (allowStdio) {
+    transport = 'streamable-http';
+  } else {
+    // 企业版：远程可选 streamable-http / sse。
+    transport = normalizeRemoteTransport(rawType || 'streamable-http');
+  }
 
   const result: ParsedMcpConfig = { name: firstKey, transport };
   if (typeof cfg.command === 'string') result.command = cfg.command;
@@ -92,6 +149,14 @@ function parseJsonPasteConfig(raw: string): ParsedMcpConfig | null {
       Object.entries(cfg.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
     );
   }
+  const timeoutRaw = cfg.timeout_s ?? cfg.timeout;
+  if (typeof timeoutRaw === 'number' && Number.isFinite(timeoutRaw) && timeoutRaw > 0) {
+    result.timeoutS = timeoutRaw;
+  }
+  const extras = Object.fromEntries(
+    Object.entries(cfg).filter(([key]) => !CUSTOM_CONFIG_BASE_FIELDS.has(key) && key !== 'type' && key !== 'timeout'),
+  );
+  if (Object.keys(extras).length > 0) result.customConfig = extras;
   return result;
 }
 
@@ -111,7 +176,7 @@ interface RegisterMcpPageProps {
 // 与技能名、定时任务名保持同一档 64 字符上限；超长名称会在卡片标题和 tooltip 里溢出。
 const NAME_MAX_LENGTH = 64;
 
-const JSON_EXAMPLE = `// 示例:
+const JSON_EXAMPLE_STDIO = `// 示例:
 // {
 //   "mcpServers": {
 //     "example-server": {
@@ -124,31 +189,34 @@ const JSON_EXAMPLE = `// 示例:
 //   }
 // }`;
 
-// 对应高保真 3.7/3.8 配置MCP。上一轮把"环境变量传递"/"工作目录"/"来自环境变量的标头"/
-// "添加JSON代码"这几个字段直接漏掉了——不是有意精简，是照着 connector.register_custom
-// 接口文档字段表一个个对应时想当然漏了没有直接对应字段的几项。这一轮全部按 demo 补回来，
-// 其中"环境变量传递"和"来自环境变量的标头"其实不需要新接口：接口文档里 credentials/mcp_spec
-// 都用 `${VAR}` 占位符表示"取值来自环境变量"（见 §3.3/§5.2），所以这两组字段提交时按
-// `${行内填的名字}` 拼进 env/headers 里即可，复用同一套占位符机制，不是新概念。
-// 2026-08-07：用户明确要求 stdio 型 MCP 配置去掉"工作目录"（cwd）这个字段——它本来就是
-// register_custom 参数表里没有对应字段的（需求16，backend-requests.md），乐观发送的意义
-// 不大，直接从表单里去掉，不再提交这个参数。
-// 2026-08-11 修复：下面"添加JSON代码"那个文本框之前是纯摆设——粘贴内容只存进 jsonPaste 这个
-// state，handleSubmit 从来没读过它，实际提交的还是手填字段的默认值（真实 bug：粘贴标准
-// mcpServers JSON 配置后，发给后端的 command/args/env 全是空的）。现在改成粘贴/编辑时就地解析
-// （parseJsonPasteConfig）并回填 name/type/command/args/env/url/headers，用户能立刻看到解析
-// 结果，也能在此基础上继续手动微调。
+const JSON_EXAMPLE_HTTP = `// 示例:
+// {
+//   "mcpServers": {
+//     "example-server": {
+//       "type": "streamable-http",
+//       "url": "https://mcp.example.com/mcp",
+//       "headers": {
+//         "Authorization": "Bearer xxx"
+//       }
+//     }
+//   }
+// }`;
+
 export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpPageProps) {
   const { t } = useTranslation();
+  // 企业自定义连接器不开放 stdio；单机版保留 stdio + 远程。
+  const httpOnly = isEnterprise();
   const registerCustom = useConnectorStore((s) => s.registerCustom);
   const detail = useConnectorStore((s) =>
     editName ? s.detailCache[detailCacheKey(editName)] : undefined,
   );
   const loadDetail = useConnectorStore((s) => s.loadDetail);
-  const [type, setType] = useState<McpConfigType>('stdio');
+  const [type, setType] = useState<McpConfigType>(httpOnly ? 'streamable-http' : 'stdio');
   const [name, setName] = useState('');
   const [command, setCommand] = useState('');
   const [url, setUrl] = useState('');
+  const [timeoutS, setTimeoutS] = useState('');
+  const [customConfig, setCustomConfig] = useState('');
   const [bearerEnvKey, setBearerEnvKey] = useState('');
   const [args, setArgs] = useState<KeyValueRow[]>([newRow()]);
   const [env, setEnv] = useState<KeyValueRow[]>([newRow()]);
@@ -158,21 +226,19 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   const [jsonPaste, setJsonPaste] = useState('');
   const [creating, setCreating] = useState(false);
   const [backfilled, setBackfilled] = useState(false);
-  // 必填项前端拦截：后端 register_custom_mcp 校验 name 必填；transport=stdio 时 command
-  // 必填、transport=streamable-http 时 url 必填（server/runtime/mcp/registry.py）。留空提交
-  // 会被后端拒，这里在点"确定"时先本地逐项校验，命中的项红框 + 下方提示。
-  const [fieldErrors, setFieldErrors] = useState<{ name?: boolean; command?: boolean; url?: boolean }>({});
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: boolean;
+    command?: boolean;
+    url?: boolean;
+    timeout?: boolean;
+    customConfig?: 'invalid' | 'reserved';
+  }>({});
 
-  const clearFieldError = (key: 'name' | 'command' | 'url') =>
-    setFieldErrors((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+  const clearFieldError = (key: keyof typeof fieldErrors) =>
+    setFieldErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
 
-  // 编辑模式：进入即按文档 §9 重新拉一次 mcp.show(editName)（refresh:true，不吃详情页可能已有
-  // 的旧缓存），拿到 transport/command/args/env/url/headers 后一次性回填表单。只在第一次拿到
-  // 数据时回填（backfilled 门控），避免后台轮询刷新 detailCache 时把用户正在编辑的内容覆盖掉。
   useEffect(() => {
     if (!editName) return;
-    // Explicit sourceId: undefined keeps customize detail on the bare-name cache
-    // slot (do not inherit enterprise catalogSourceId from a prior catalogue tab).
     void loadDetail(editName, { refresh: true, sourceId: undefined });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editName]);
@@ -180,50 +246,66 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   useEffect(() => {
     if (!editName || !detail || backfilled) return;
     setName(detail.name);
-    setType(detail.transport === 'streamable-http' || detail.transport === 'sse' ? 'streamable-http' : 'stdio');
-    if (detail.command) setCommand(detail.command);
-    if (detail.args) setArgs(rowsFromArray(detail.args));
-    // env/headers 原样明文回填（文档 §9 明确允许），"来自环境变量的XXX"这组 UI 专属拆分字段
-    // 不参与反向拆解——`${VAR}` 占位符本来就会随原始 key/value 一起出现在这里，直接展示即可，
-    // 用户要新增才用那组辅助字段。
-    if (detail.env) setEnv(rowsFromRecord(detail.env));
+    if (httpOnly) {
+      setType(normalizeRemoteTransport(detail.transport || 'streamable-http'));
+      if (detail.timeoutS != null && detail.timeoutS > 0) setTimeoutS(String(detail.timeoutS));
+      const extras: Record<string, unknown> = {};
+      if (detail.dynamicTokenUrl) extras.dynamic_token_url = detail.dynamicTokenUrl;
+      if (typeof detail.sslVerify === 'boolean') extras.ssl_verify = detail.sslVerify;
+      if (Object.keys(extras).length > 0) setCustomConfig(customConfigFromExtras(extras));
+    } else if (detail.transport === 'streamable-http' || detail.transport === 'sse') {
+      // 单机版用户面保持原交互：远程一律按 streamable-http 展示。
+      setType('streamable-http');
+    } else {
+      setType('stdio');
+      if (detail.command) setCommand(detail.command);
+      if (detail.args) setArgs(rowsFromArray(detail.args));
+      if (detail.env) setEnv(rowsFromRecord(detail.env));
+    }
     if (detail.url) setUrl(detail.url);
     if (detail.headers) setHttpHeaders(rowsFromRecord(detail.headers));
     setBackfilled(true);
-  }, [editName, detail, backfilled]);
+  }, [editName, detail, backfilled, httpOnly]);
 
-  // 粘贴/编辑 JSON 时实时解析并回填其他字段（一旦能解析出合法 JSON 就立刻生效，通常是粘贴完
-  // 那一刻）——不是等提交时才处理，让用户能马上看到解析出来的结果，也方便粘贴完继续手动微调。
-  // 解析不出来（比如还没粘完、格式不对）就什么都不做，不清空已经填好的字段。
   function handleJsonPasteChange(value: string) {
     setJsonPaste(value);
-    const parsed = parseJsonPasteConfig(value);
+    const parsed = parseJsonPasteConfig(value, { allowStdio: !httpOnly });
     if (!parsed) return;
-    // JSON 里解析出的名称同样受输入框上限约束，避免绕过 maxLength 塞进超长名称。
     if (parsed.name) setName(parsed.name.slice(0, NAME_MAX_LENGTH));
-    setType(parsed.transport);
-    if (parsed.command !== undefined) setCommand(parsed.command);
-    if (parsed.args !== undefined) setArgs(rowsFromArray(parsed.args));
-    if (parsed.env !== undefined) setEnv(rowsFromRecord(parsed.env));
+    if (httpOnly) {
+      setType(parsed.transport === 'stdio' ? 'streamable-http' : parsed.transport);
+      if (parsed.timeoutS !== undefined) setTimeoutS(String(parsed.timeoutS));
+      if (parsed.customConfig !== undefined) setCustomConfig(customConfigFromExtras(parsed.customConfig));
+    } else {
+      setType(parsed.transport === 'stdio' ? 'stdio' : 'streamable-http');
+      if (parsed.command !== undefined) setCommand(parsed.command);
+      if (parsed.args !== undefined) setArgs(rowsFromArray(parsed.args));
+      if (parsed.env !== undefined) setEnv(rowsFromRecord(parsed.env));
+    }
     if (parsed.url !== undefined) setUrl(parsed.url);
     if (parsed.headers !== undefined) setHttpHeaders(rowsFromRecord(parsed.headers));
   }
 
-  // 2026-08-11 改成 await 真正结果再跳转：之前"调完马上 onRegistered 跳我的MCP"的设计，实测
-  // 会撞上 ConnectorMarket/index.tsx 切回 market 视图时触发的非静默 loadList——这次 loadList
-  // 跑在 register_custom 的长 RPC（最长 10min）真正落地之前，会用后端"还没这条记录"的真实态
-  // 把刚插的占位卡整份覆盖掉，用户跳过去那一刻列表里看不到刚创建的 MCP（见 connectorStore.ts
-  // registerCustom 头注释）。现在提交按钮本身变成"创建中"态、留在表单页等真正结果，返回/取消
-  // 按钮全程可点（不因 creating 禁用）——用户不想等可以随时手动离开，store 里的 RPC 该怎么跑
-  // 还怎么跑，不受组件是否还挂载影响。
   async function handleSubmit() {
     if (creating) return;
+    const effectiveType: McpConfigType = httpOnly
+      ? (type === 'stdio' ? 'streamable-http' : type)
+      : (type === 'sse' ? 'streamable-http' : type);
+    const parsedCustom = httpOnly ? parseCustomConfig(customConfig) : { value: {} as Record<string, unknown> };
     const nextErrors = {
       name: !name.trim(),
-      command: type === 'stdio' && !command.trim(),
-      url: type === 'streamable-http' && !url.trim(),
+      command: effectiveType === 'stdio' && !command.trim(),
+      url: effectiveType !== 'stdio' && !url.trim(),
+      timeout: httpOnly && Boolean(timeoutS.trim()) && (!(Number(timeoutS.trim()) > 0)),
+      customConfig: httpOnly ? parsedCustom.error : undefined,
     };
-    if (nextErrors.name || nextErrors.command || nextErrors.url) {
+    if (
+      nextErrors.name
+      || nextErrors.command
+      || nextErrors.url
+      || nextErrors.timeout
+      || nextErrors.customConfig
+    ) {
       setFieldErrors(nextErrors);
       return;
     }
@@ -237,29 +319,45 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
     const httpHeaderMap: Record<string, string> = Object.fromEntries(
       httpHeaders.filter((r) => r.key).map((r) => [r.key, r.value]),
     );
-    for (const row of httpHeadersFromEnv) {
-      if (row.key && row.value) httpHeaderMap[row.key] = row.value;
+    if (!httpOnly) {
+      for (const row of httpHeadersFromEnv) {
+        if (row.key && row.value) httpHeaderMap[row.key] = row.value;
+      }
+      if (bearerEnvKey) httpHeaderMap.Authorization = `Bearer ${bearerEnvKey}`;
     }
-    if (bearerEnvKey) httpHeaderMap.Authorization = `Bearer ${bearerEnvKey}`;
+
+    const registerParams: Parameters<typeof registerCustom>[0] = {
+      name,
+      transport: effectiveType,
+      command: effectiveType === 'stdio' ? command : undefined,
+      args: effectiveType === 'stdio' ? args.map((r) => r.key).filter(Boolean) : undefined,
+      env: effectiveType === 'stdio' ? stdioEnv : undefined,
+      url: effectiveType !== 'stdio' ? url : undefined,
+      headers:
+        effectiveType !== 'stdio' && Object.keys(httpHeaderMap).length > 0
+          ? httpHeaderMap
+          : undefined,
+    };
+    // 企业版才下发扩展字段；单机版省略这些 key，后端不改动既有可选字段。
+    if (httpOnly) {
+      const extras = parsedCustom.value ?? {};
+      const dynamicTokenUrl = typeof extras.dynamic_token_url === 'string'
+        ? extras.dynamic_token_url.trim()
+        : '';
+      registerParams.timeoutS = timeoutS.trim() ? Number(timeoutS.trim()) : null;
+      registerParams.dynamicTokenUrl = dynamicTokenUrl || null;
+      registerParams.sslVerify = typeof extras.ssl_verify === 'boolean' ? extras.ssl_verify : null;
+    }
 
     setCreating(true);
-    await registerCustom({
-      name,
-      transport: type === 'stdio' ? 'stdio' : 'streamable-http',
-      command: type === 'stdio' ? command : undefined,
-      args: type === 'stdio' ? args.map((r) => r.key).filter(Boolean) : undefined,
-      env: type === 'stdio' ? stdioEnv : undefined,
-      url: type === 'streamable-http' ? url : undefined,
-      headers: type === 'streamable-http' ? httpHeaderMap : undefined,
-    });
-    // 不管后端成功失败，等真正结果出来后再跳"我的MCP"：成功→已连接+绿色Toast；失败→真实态
-    // （后端已回滚，卡片显示未连接或消失）+红色Toast带真实错误。这时候列表里已经能看到正确结果，
-    // 不会再有"跳过去空空如也"的问题。组件可能已经因为用户手动点了返回而卸载，setCreating
-    // 这行在那种情况下是 no-op（React 卸载后 setState 静默丢弃），onRegistered 重复调用一次
-    // 也无害（对应视图早已经不是这个表单了）。
+    await registerCustom(registerParams);
     setCreating(false);
     onRegistered();
   }
+
+  const showStdioFields = !httpOnly && type === 'stdio';
+  // 单机版保持原条件：仅 streamable-http 时展示远程字段（勿用 type !== 'stdio'，避免误伤界面）。
+  const showHttpFields = httpOnly || type === 'streamable-http';
 
   return (
     <FormPageLayout
@@ -296,30 +394,55 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
         />
       </Field>
 
-      <Field label={t('connectorMarket.registerMcp.type')}>
-        <div className="flex gap-[2px]">
-          {(
-            [
-              { key: 'stdio', label: t('connectorMarket.registerMcp.typeStdio') },
-              { key: 'streamable-http', label: t('connectorMarket.registerMcp.typeHttp') },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.key}
-              type="button"
-              onClick={() => setType(opt.key)}
-              aria-pressed={type === opt.key}
-              data-testid="connector-market-register-mcp-type"
-              data-variant={opt.key}
-              className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-white' : 'bg-bg-muted text-text-weak'}`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </Field>
+      {httpOnly ? (
+        <Field label={t('connectorMarket.registerMcp.type')}>
+          <div className="flex flex-wrap gap-[2px]">
+            {(
+              [
+                { key: 'streamable-http' as const, label: t('connectorMarket.registerMcp.typeHttp') },
+                { key: 'sse' as const, label: t('connectorMarket.registerMcp.typeSse') },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setType(opt.key)}
+                aria-pressed={type === opt.key}
+                data-testid="connector-market-register-mcp-type"
+                data-variant={opt.key}
+                className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-white' : 'bg-bg-muted text-text-weak'}`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </Field>
+      ) : (
+        <Field label={t('connectorMarket.registerMcp.type')}>
+          <div className="flex gap-[2px]">
+            {(
+              [
+                { key: 'stdio' as const, label: t('connectorMarket.registerMcp.typeStdio') },
+                { key: 'streamable-http' as const, label: t('connectorMarket.registerMcp.typeHttp') },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setType(opt.key)}
+                aria-pressed={type === opt.key}
+                data-testid="connector-market-register-mcp-type"
+                data-variant={opt.key}
+                className={`rounded-[6px] px-6 py-[5px] text-[14px] leading-[22px] ${type === opt.key ? 'bg-[color:var(--color-chat-accent)] text-white' : 'bg-bg-muted text-text-weak'}`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </Field>
+      )}
 
-      {type === 'stdio' ? (
+      {showStdioFields ? (
         <>
           <Field
             label={t('connectorMarket.registerMcp.command')}
@@ -362,7 +485,9 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
             keyTestId="connector-market-register-mcp-env-passthrough-key"
           />
         </>
-      ) : (
+      ) : null}
+
+      {showHttpFields ? (
         <>
           <Field label="URL" error={fieldErrors.url ? t('connectorMarket.create.fieldRequired') : undefined}>
             <Input
@@ -376,46 +501,112 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
               data-testid="connector-market-register-mcp-url"
             />
           </Field>
-          <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}>
-            <Input
-              value={bearerEnvKey}
-              onChange={setBearerEnvKey}
-              placeholder="MCP_BEARER_TOKEN"
-              data-testid="connector-market-register-mcp-bearer-key"
+          {httpOnly ? (
+            <KeyValueField
+              label={t('connectorMarket.registerMcp.headersRequest')}
+              hint={t('connectorMarket.registerMcp.headersHint')}
+              rows={httpHeaders}
+              onChange={setHttpHeaders}
+              placeholderKey={t('connectorMarket.registerMcp.key')}
+              placeholderValue={t('connectorMarket.registerMcp.value')}
+              keyTestId="connector-market-register-mcp-headers-key"
+              valueTestId="connector-market-register-mcp-headers-value"
             />
-          </Field>
-          <KeyValueField
-            label={t('connectorMarket.registerMcp.headers')}
-            rows={httpHeaders}
-            onChange={setHttpHeaders}
-            placeholderKey={t('connectorMarket.registerMcp.key')}
-            placeholderValue={t('connectorMarket.registerMcp.value')}
-            keyTestId="connector-market-register-mcp-headers-key"
-            valueTestId="connector-market-register-mcp-headers-value"
-          />
-          <KeyValueField
-            label={t('connectorMarket.registerMcp.headersFromEnv')}
-            rows={httpHeadersFromEnv}
-            onChange={setHttpHeadersFromEnv}
-            placeholderKey={t('connectorMarket.registerMcp.key')}
-            placeholderValue={t('connectorMarket.registerMcp.envVarName')}
-            keyTestId="connector-market-register-mcp-headers-from-env-key"
-            valueTestId="connector-market-register-mcp-headers-from-env-value"
-          />
+          ) : (
+            <>
+              <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}>
+                <Input
+                  value={bearerEnvKey}
+                  onChange={setBearerEnvKey}
+                  placeholder="MCP_BEARER_TOKEN"
+                  data-testid="connector-market-register-mcp-bearer-key"
+                />
+              </Field>
+              <KeyValueField
+                label={t('connectorMarket.registerMcp.headers')}
+                rows={httpHeaders}
+                onChange={setHttpHeaders}
+                placeholderKey={t('connectorMarket.registerMcp.key')}
+                placeholderValue={t('connectorMarket.registerMcp.value')}
+                keyTestId="connector-market-register-mcp-headers-key"
+                valueTestId="connector-market-register-mcp-headers-value"
+              />
+              <KeyValueField
+                label={t('connectorMarket.registerMcp.headersFromEnv')}
+                rows={httpHeadersFromEnv}
+                onChange={setHttpHeadersFromEnv}
+                placeholderKey={t('connectorMarket.registerMcp.key')}
+                placeholderValue={t('connectorMarket.registerMcp.envVarName')}
+                keyTestId="connector-market-register-mcp-headers-from-env-key"
+                valueTestId="connector-market-register-mcp-headers-from-env-value"
+              />
+            </>
+          )}
+          {httpOnly ? (
+            <Field
+              label={t('connectorMarket.registerMcp.timeoutS')}
+              error={fieldErrors.timeout ? t('connectorMarket.registerMcp.timeoutInvalid') : undefined}
+            >
+              <Input
+                value={timeoutS}
+                onChange={(nextTimeout) => {
+                  setTimeoutS(nextTimeout);
+                  clearFieldError('timeout');
+                }}
+                placeholder={t('connectorMarket.registerMcp.timeoutSHint')}
+                invalid={fieldErrors.timeout}
+                data-testid="connector-market-register-mcp-timeout"
+              />
+            </Field>
+          ) : null}
+          {httpOnly ? (
+            <div className="mb-4">
+              <label className="mb-1.5 block text-[13px] font-medium text-text">
+                {t('connectorMarket.registerMcp.customConfig')}
+              </label>
+              <p className="mb-2 text-[12px] leading-[18px] text-text-muted">
+                {t('connectorMarket.registerMcp.customConfigHint')}
+              </p>
+              <textarea
+                value={customConfig}
+                onChange={(event) => {
+                  setCustomConfig(event.target.value);
+                  clearFieldError('customConfig');
+                }}
+                rows={5}
+                className="w-full resize-none rounded-[8px] border border-border bg-connector-json-paste-surface px-3 py-2 font-mono text-[12px] leading-5 text-text-muted outline-none focus:border-border-hover"
+                data-testid="connector-market-register-mcp-custom-config"
+              />
+              {fieldErrors.customConfig === 'invalid' ? (
+                <p className="mt-1 text-[11px] leading-4 text-danger">
+                  {t('connectorMarket.registerMcp.customConfigInvalid')}
+                </p>
+              ) : null}
+              {fieldErrors.customConfig === 'reserved' ? (
+                <p className="mt-1 text-[11px] leading-4 text-danger">
+                  {t('connectorMarket.registerMcp.customConfigReserved')}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </>
-      )}
+      ) : null}
 
       <div className="mb-6">
         <label className="mb-1 block text-[13px] font-medium text-text">
           {t('connectorMarket.registerMcp.addJson')}
         </label>
         <p className="mb-2 text-[12px] leading-[18px] text-text-muted">
-          {t('connectorMarket.registerMcp.addJsonHint')}
+          {t(
+            httpOnly
+              ? 'connectorMarket.registerMcp.addJsonHintHttpOnly'
+              : 'connectorMarket.registerMcp.addJsonHint',
+          )}
         </p>
         <textarea
           value={jsonPaste}
           onChange={(event) => handleJsonPasteChange(event.target.value)}
-          placeholder={JSON_EXAMPLE}
+          placeholder={httpOnly ? JSON_EXAMPLE_HTTP : JSON_EXAMPLE_STDIO}
           rows={10}
           className="w-full resize-none rounded-[8px] border border-border bg-connector-json-paste-surface px-3 py-2 font-mono text-[12px] leading-5 text-text-muted outline-none focus:border-border-hover"
           data-testid="connector-market-register-mcp-json"
@@ -437,6 +628,7 @@ function Field({ label, error, children }: { label: string; error?: string; chil
 
 function KeyValueField({
   label,
+  hint,
   rows,
   onChange,
   single,
@@ -446,6 +638,7 @@ function KeyValueField({
   valueTestId,
 }: {
   label: string;
+  hint?: string;
   rows: KeyValueRow[];
   onChange: (rows: KeyValueRow[]) => void;
   single?: boolean;
@@ -457,6 +650,7 @@ function KeyValueField({
   return (
     <div className="mb-4">
       <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
+      {hint ? <p className="mb-2 text-[12px] leading-[18px] text-text-muted">{hint}</p> : null}
       <div className="flex flex-col gap-2">
         {rows.map((row) => (
           <div key={row.id} className="flex items-center gap-2">

@@ -18,7 +18,7 @@ from jiuwenswarm.extensions.video_duplex.backend.tasks.interactions import (
 from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 from jiuwenswarm.extensions.video_duplex.backend.task_adapter import AgentTaskExecutor
 from jiuwenswarm.extensions.video_duplex.backend.video_search import execute_core_agent
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import (
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import (
     parse_qwen_omni_tool_call,
 )
 

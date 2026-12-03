@@ -846,7 +846,8 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
           {!showSelf && !visibleMembers.length && <p className="group-chat-muted" data-testid="group-chat-no-member-match">
             {t('groupChat.noMemberMatch')}</p>}
         </div>
-        <AutoReplySettings group={group} disabled={!connected} onSaved={setGroup} onError={report} />
+        {/* 自动判断回复本版本暂不暴露；恢复时将下面开关改为 true 即可。 */}
+        {Boolean(false) && group && <AutoReplySettings group={group} disabled={!connected} onSaved={setGroup} onError={report} />}
         {/* 清空聊天记录 / 删除会话入口暂时不暴露；恢复时把下面的 JSX 注释解开即可。 */}
         {/* <footer className="group-chat-panel-footer">
           <button type="button" className="group-chat-outline-button" disabled={clearing}

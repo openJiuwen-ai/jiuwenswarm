@@ -3662,3 +3662,65 @@ def test_session_equipment_survives_full_metadata_write(sessions_dir):
 
     assert get_session_equipment("sess_expert", cache_bust=True)["agent_template_name"] == "pkg-a"
     assert _read_json(sessions_dir / "sess_expert" / "metadata.json")["title"] == "renamed"
+
+
+def test_update_creates_metadata_with_session_language(sessions_dir):
+    """metadata 创建分支必须持久化 session_language（issue 7491 补充发现 A）。"""
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        flush_pending_writes,
+        get_session_metadata,
+        update_session_metadata,
+    )
+
+    update_session_metadata(session_id="lang-first", session_language="zh")
+    assert flush_pending_writes(5)
+
+    meta = get_session_metadata("lang-first", cache_bust=True)
+    assert meta["session_language"] == "zh"
+
+
+def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
+    """首轮 chat 回合的用户记录固化会话语言；入口解析只读沿用存值。"""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        bind_preferred_language_memo,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        _resolve_session_language,
+    )
+    from jiuwenswarm.server.runtime.session import session_history
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        flush_pending_writes,
+        get_session_metadata,
+    )
+
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions_dir)
+    with bind_preferred_language_memo(user_id=None, language="zh", session_language="zh"):
+        session_history.append_history_record(
+            session_id="lang-fixed",
+            request_id="lang-fixed-r1",
+            channel_id="web",
+            role="user",
+            content="请用中文回答。",
+            timestamp=1.0,
+        )
+    assert session_history.flush_pending_writes(5)
+    assert flush_pending_writes(5)
+
+    meta = get_session_metadata("lang-fixed", cache_bust=True)
+    assert meta["session_language"] == "zh"
+    assert _resolve_session_language("lang-fixed", "en") == "zh"
+
+
+def test_resolve_session_language_is_read_only(sessions_dir, monkeypatch):
+    """入口解析不得产生 metadata 写副作用（issue 7491 CI 回归）。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        _resolve_session_language,
+    )
+    from jiuwenswarm.server.runtime.session import session_metadata as sm
+
+    writes: list[dict] = []
+    monkeypatch.setattr(sm, "update_session_metadata", lambda **kw: writes.append(kw))
+
+    assert _resolve_session_language("lang-readonly", "en") == "en"
+    assert writes == []
+    assert not (sessions_dir / "lang-readonly" / "metadata.json").exists()

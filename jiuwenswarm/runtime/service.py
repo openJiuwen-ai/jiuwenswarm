@@ -377,6 +377,12 @@ class SessionModeSwitchError(ValueError):
 
 def is_stateless_method_request(request: AgentRequest) -> bool:
     """Return whether the RPC skips session adapter setup."""
+    if request.req_method in (
+        ReqMethod.ASSETS_EXPORT,
+        ReqMethod.ASSETS_IMPORT,
+        ReqMethod.ASSETS_STAGE_LOCAL,
+    ):
+        return True
     return request.req_method is not None and request.req_method.value.startswith(
         ("skills.", "skilldev.", "plugins.", "symphony.", "agent_groups.", "agent_templates.", "plugin_packages.")
     )
@@ -695,6 +701,26 @@ class AgentRuntime:
         for request_id in request_ids:
             if not self._session_coordinator.has_control_target(session_id, request_id):
                 await self._clear_pending_interaction(session_id, request_id)
+
+    async def _settle_swarmflow_reply(
+        self, request: AgentRequest, response: AgentResponse
+    ) -> None:
+        """Retire the human turn that ``chat.swarmflow_reply`` just answered.
+
+        The reply is delivered straight to the Team instead of through control
+        delivery, so neither the Session's waiting controls nor the admission
+        bookkeeping learn that the question is answered, and both keep offering
+        it to a client that binds the conversation again.
+        """
+        if request.req_method != ReqMethod.CHAT_SWARMFLOW_REPLY or not response.ok:
+            return
+        payload = response.payload if isinstance(response.payload, dict) else {}
+        interaction_id = str(payload.get("interaction_id") or "").strip()
+        if not interaction_id:
+            return
+        session_id = request.session_id or "default"
+        self._session_coordinator.answered_interaction(session_id, interaction_id)
+        await self._clear_pending_interaction(session_id, interaction_id)
 
     @property
     def session_message_service(self) -> Any | None:
@@ -2205,6 +2231,7 @@ class AgentRuntime:
                 response = await agent.execute_message(request)
             else:
                 response = await agent.process_message(request)
+            await self._settle_swarmflow_reply(request, response)
             event = RuntimeEvent.from_agent_message(
                 response,
                 request_id=request.request_id,
