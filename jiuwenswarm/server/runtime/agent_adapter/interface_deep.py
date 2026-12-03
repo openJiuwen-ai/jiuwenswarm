@@ -19910,7 +19910,9 @@ class JiuWenSwarmDeepAdapter:
             )
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
             try:
-                team_stream = process_team_message_stream(request, inputs, self._instance)
+                team_stream = process_team_message_stream(
+                    request, inputs, self._instance, original_user_turn=team_turn,
+                )
                 async with aclosing(team_stream):
                     async for chunk in team_stream:
                         if (
