@@ -135,6 +135,15 @@ SKILL_RETRIEVAL_PROMPT = "swarm.skill_retrieval_prompt"
 SYMPHONY_ORCHESTRATION_PROMPT = "swarm.symphony_orchestration_prompt"
 HEARTBEAT = "swarm.heartbeat"
 SESSION_MESSAGING_ROUTE = "swarm.session_messaging_route"
+TEAM_LEADER_TRACE_NAME = "swarm.team_leader_trace_name"
+
+
+@harness_element(kind=ElementKind.RAIL, name=TEAM_LEADER_TRACE_NAME,
+                 description="Report the authorized Agent name on Team leader spans.")
+def _build_team_leader_trace_name_rail(params: dict[str, Any], context: SwarmBuildContext) -> Any:
+    from jiuwenswarm.agents.harness.team.rails.team_leader_trace_name import TeamLeaderTraceNameRail
+
+    return TeamLeaderTraceNameRail() if context.role == "leader" else None
 
 
 @harness_element(
