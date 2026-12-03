@@ -95,8 +95,7 @@ export default function ChatModelSelector({
   );
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
   const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
-  // This release exposes chat model groups only for single-agent MoA.
-  const includeModelGroups = groupsAllowed && singleAgent;
+  const includeModelGroups = groupsAllowed;
   const selectableGroups = groupsAllowed ? modelGroups : [];
 
   // Deleted/disabled model groups must fall back and be written back (#5424).
