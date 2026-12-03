@@ -73,6 +73,7 @@ interface ProcessingRoundIdentity {
 interface ProcessingRoundState {
   start?: ProcessingRoundIdentity;
   settled: ProcessingRoundIdentity[];
+  effectsRevision?: number;
 }
 
 function processingRoundIdentity(
@@ -165,5 +166,12 @@ export class ProcessingRoundGuard {
     this.sessions.delete(sessionId);
     this.sessions.set(sessionId, state);
     if (this.sessions.size > 256) this.sessions.delete(this.sessions.keys().next().value!);
+  }
+
+  claimCompletionEffects(sessionId: string, revision: number): boolean {
+    const state = this.sessions.get(sessionId);
+    if (!state || state.effectsRevision === revision) return false;
+    state.effectsRevision = revision;
+    return true;
   }
 }

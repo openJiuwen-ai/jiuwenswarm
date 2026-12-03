@@ -31,8 +31,8 @@ export function loadCallback(path, name, bindings) {
   return new Function(...Object.keys(bindings), `${outputText}\nreturn callback;`)(...Object.values(bindings));
 }
 
-// Keep the real lifecycle guards/writes; exclude presentation and queue side effects.
-export function loadProcessingStatusHandler(bindings) {
+// Keep the lifecycle prefix by default; use the full handler to verify completion effects.
+export function loadProcessingStatusHandler(bindings, full = false) {
   const path = 'hooks/useWebSocket.ts';
   const source = ts.createSourceFile(
     path,
@@ -53,7 +53,9 @@ export function loadProcessingStatusHandler(bindings) {
   visit(source);
   assert.ok(callback, 'processing status handler must exist');
   const statements = [...callback.body.statements];
-  const end = statements.findIndex((node) => node.getText(source).startsWith('const sessionPatch:'));
+  const end = full
+    ? statements.length
+    : statements.findIndex((node) => node.getText(source).startsWith('const sessionPatch:'));
   assert.ok(end > 0);
   const body = statements
     .slice(0, end)

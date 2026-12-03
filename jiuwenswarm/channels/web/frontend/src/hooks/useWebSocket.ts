@@ -5459,6 +5459,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const statusRuntime = useChatStore.getState().getRuntime(sessionId);
         // Mode switching still owns its lifecycle. History only owns rendering.
         if (statusRuntime?.switchingMode) return;
+        if (isRestoredOutputReplay(statusRuntime?.messages ?? [], payload)) return;
         if (!processingRoundGuardRef.current.accepts(sessionId, payload, {
           revision: statusRuntime?.turnRevision ?? 0,
           ownerRequestId: processingRequestIdsRef.current.get(sessionId),
@@ -5597,6 +5598,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           if (!isProcessingNow) useChatStore.getState().setThinking(sessionId, false);
           return;
         }
+        // Later idle frames may correct lifecycle state, but must not repeat
+        // completion effects or dispatch the same queued task a second time.
+        if (completedLiveRound && !processingRoundGuardRef.current.claimCompletionEffects(
+          sessionId, useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
+        )) return;
         // 企业版 cron 整趟结束以 processing=false 为准（中间段 chat.final 不亮蓝点）
         if (!isProcessingNow) {
           const cronMeta = payload.cron as Record<string, unknown> | undefined;
