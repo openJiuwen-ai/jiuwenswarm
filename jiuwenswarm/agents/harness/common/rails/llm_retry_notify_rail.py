@@ -194,9 +194,10 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                 )
                 return False
             is_auth_type = (
-                _OpenAIAuthenticationError is not None
-                and isinstance(current, _OpenAIAuthenticationError)
-            ) or "authenticationerror" in type_name
+                isinstance(current, _OpenAIAuthenticationError)
+                if _OpenAIAuthenticationError is not None
+                else "authenticationerror" in type_name
+            )
             if is_auth_type and is_401:
                 return True
             current = current.__cause__ or current.__context__

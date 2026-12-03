@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ModelCallInputs
 
+from jiuwenswarm.agents.harness.common.rails import llm_retry_notify_rail
 from jiuwenswarm.agents.harness.common.rails.llm_retry_notify_rail import (
     NotifyingLLMRetryRail,
 )
@@ -37,6 +38,14 @@ class OtherError(Exception):
 
 class FrameworkError(Exception):
     pass
+
+
+@pytest.fixture(autouse=True)
+def _patch_openai_auth_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the test double for the SDK type check (the real class needs a response)."""
+    monkeypatch.setattr(
+        llm_retry_notify_rail, "_OpenAIAuthenticationError", AuthenticationError
+    )
 
 
 def _wrapper(message: str, cause: BaseException | None = None) -> FrameworkError:
