@@ -43,6 +43,7 @@ from openjiuwen.core.extension.management.handlers import (
     _deactivate_keep_copy,
     _disable_installed_package,
     _enable_installed_package,
+    _finish_operation,
 )
 
 from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
@@ -498,6 +499,65 @@ class ExtensionManager:
             )
         except Exception:  # noqa: BLE001 - keep the original switch failure
             logger.warning("[ExtensionsV2] failed to restore %s@%s", package_id, version, exc_info=True)
+
+    async def release_missing_version(self, package_id: str, version: str) -> bool:
+        """Unload an active instance whose stored copy disappeared from disk.
+
+        ``disable_version`` reads the stored manifest and returns early when the
+        copy is gone, so it cannot release such an instance. The install report
+        rows are removed through the uninstall path, which also keeps later
+        installs from rejecting the id as already active.
+        """
+
+        if self._bus is None:
+            return False
+        active = self._registry.runtime.get_active(package_id)
+        if active is None or active.version != version:
+            return False
+        manifest = Manifest(
+            schema_version=1,
+            package_id=package_id,
+            version=version,
+            display_name=None,
+            description=None,
+            requires_host=None,
+            requires_packages=tuple(getattr(active, "requires_packages", ()) or ()),
+            extensions=(),
+            domain=getattr(active, "domain", None),
+        )
+        context = context_for(self._bus)
+        service = context.install_report
+        try:
+            token = await service.begin_operation(manifest, "uninstall")
+        except ExtensionFailure:
+            logger.warning(
+                "[ExtensionsV2] could not admit missing-copy release %s@%s",
+                package_id, version, exc_info=True,
+            )
+            return False
+        report: ActivationReport
+        try:
+            await service.validate_operation(token, manifest, "uninstall")
+            self._registry.runtime.unpublish(package_id, self._bus)
+            report = ActivationReport("", package_id, "uninstall", "SUCCESS", None, None)
+        except ExtensionFailure as exc:
+            report = ActivationReport(
+                "", package_id, "uninstall", "FAILED", None, None, exc.as_error(),
+            )
+        except Exception:  # noqa: BLE001 - a busy instance stays for the next refresh
+            logger.warning(
+                "[ExtensionsV2] could not release missing copy %s@%s",
+                package_id, version, exc_info=True,
+            )
+            report = ActivationReport("", package_id, "uninstall", "FAILED", None, None)
+        finally:
+            await _finish_operation(
+                service, token, report=report, active=None, cleanup_pending=False,
+            )
+        if report.status != "SUCCESS":
+            return False
+        await self._notify_inactive(package_id)
+        return True
 
     async def disable_version(self, package_id: str, version: str) -> ActivationReport:
         """Unload one stored version while keeping its files and manifest."""
