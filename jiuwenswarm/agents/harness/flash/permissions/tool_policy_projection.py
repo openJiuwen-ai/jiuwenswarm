@@ -43,16 +43,15 @@ def _configured_search_providers(config: dict) -> tuple[str, ...]:
     provider chains) can fall back between paid and free sources, so a policy
     that names one of these providers must keep applying to it.
     """
-    return tuple(
-        provider
-        for provider in ("mcp_paid_search", "mcp_free_search")
-        if provider in config.get("tools", {})
-        or any(
-            provider in rule.get("tools", [])
-            for rule in config.get("rules", [])
-            if isinstance(rule, dict)
-        )
-    )
+    configured = []
+    for provider in ("mcp_paid_search", "mcp_free_search"):
+        if provider in config.get("tools", {}):
+            configured.append(provider)
+            continue
+        rules = [rule for rule in config.get("rules", []) if isinstance(rule, dict)]
+        if any(provider in rule.get("tools", []) for rule in rules):
+            configured.append(provider)
+    return tuple(configured)
 
 
 def project_operations(name: str, args: dict, config: dict) -> list[Operation]:
