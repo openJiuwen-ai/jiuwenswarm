@@ -1916,6 +1916,23 @@ class RuntimeSupervisor:
             # recover_from_failed applies to reload-triggered retries). Pure
             # config failures still recover on a user-triggered reload.
             self._registry.mark_ready("primary", ready=False)
+            # Record the failed worker generation once for trace consumers; the
+            # generation is terminal even though automatic recovery will start
+            # a replacement below.
+            key = (
+                self._worker_pid,
+                self._worker_instance,
+                self._peer_generation,
+            )
+            if key not in self._failed_events:
+                self._failed_events.add(key)
+                self._trace_span(
+                    "worker.failed",
+                    level="terminal",
+                    attributes=self._worker_attrs(),
+                    outcome="error",
+                    reason_code="worker_reported_failed",
+                )
             self._mark_retryable_failure(reason or "runtime worker failed")
         self._readiness.note_runtime_progress(
             runtime_phase=message.get("runtime_phase"),
@@ -1963,6 +1980,12 @@ class RuntimeSupervisor:
         if self._max_restarts <= 0 or self._stopping or self._closing:
             return
         if task is None or task.done():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                # Sync callers (unit tests, pre-loop bootstrap) have no loop to
+                # schedule on; the failure state above is already published.
+                return
             self._automatic_recovery_task = asyncio.create_task(
                 self._recover_after_backoff(), name="runtime-automatic-recovery"
             )
