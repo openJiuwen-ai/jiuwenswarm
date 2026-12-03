@@ -61,7 +61,7 @@ def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
         if isinstance(entry, dict) and entry.get("cli_agent") in custom_names:
             entry.setdefault("mcp_server_command", team_mcp_server_command())
 
-_DEFAULT_MAX_ITERATIONS = 200
+_DEFAULT_MAX_ITERATIONS = 1000
 _DEFAULT_COMPLETION_TIMEOUT = 600.0
 # The leader coordinates the whole team for the lifetime of a long-horizon
 # task, so its inner ReAct loop must never be cut short. ``None`` means
