@@ -110,7 +110,7 @@ async def test_settled_team_round_is_idle_while_handler_drains(ledger_state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("complete", [False, None])
+@pytest.mark.parametrize("complete", [False, None, 1, "true"])
 async def test_nonterminal_team_false_does_not_retire_an_active_handler(complete):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
@@ -155,14 +155,14 @@ async def test_truthy_processing_claim_starts_a_new_round_without_losing_approva
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("processing_value, complete", [(False, True), (0, True), (None, True), ("", 1), ([], "done")])
-async def test_falsey_processing_claim_completes_the_round(processing_value, complete):
+@pytest.mark.parametrize("processing_value", [False, 0, None, "", []])
+async def test_falsey_processing_claim_completes_the_round(processing_value):
     bridge = WorkerGatewayBridge(ConnHolder())
     dispatcher = WorkerDispatcher(bridge)
     request = team_request()
     record = bridge.events.register(request, "normalized-terminal")
     bridge.events.append({"body": {
-        "event_type": "chat.processing_status", "is_processing": processing_value, "is_complete": complete,
+        "event_type": "chat.processing_status", "is_processing": processing_value, "is_complete": True,
     }}, record.dispatch_id)
 
     assert record.round_settled is True

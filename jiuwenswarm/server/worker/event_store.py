@@ -265,7 +265,7 @@ class WorkerEventStore:
                 round_terminal = (
                     event == "chat.processing_status"
                     and processing_value is False
-                    and bool(body.get("is_complete"))
+                    and body.get("is_complete") is True
                 )
                 if round_terminal:
                     record.round_settled = True
