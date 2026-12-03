@@ -77,11 +77,13 @@ dependencies = [
     "minio>=7.2.0",
     "uvloop==0.22.1; sys_platform != 'win32'",
     "python-json-logger>=2.0.0",
-    "jiuwenbox @ git+https://gitcode.com/openJiuwen/agent-security.git@976ef3c6fa62e381c949f8b97790eeab272d6b03#subdirectory=jiuwenbox",
-    "agent-shield @ git+https://gitcode.com/openJiuwen/agent-security.git@976ef3c6fa62e381c949f8b97790eeab272d6b03#subdirectory=agent_shield",
+    # agent-security aggregate PyPI distribution. Bundles all five agent-security
+    # components as top-level modules (jiuwenbox, agent_shield, agent_ssas,
+    # security_mask, security_gateway); mutually exclusive with the individual
+    # subpackage distributions. Upper bound guards against breaking 0.1.0 changes.
+    "openjiuwen-security>=0.0.2,<0.1.0",
+    # Windows 原生 Guard DLL: 未随聚合包发布到 PyPI, 沿用 git pin (DLL 沙箱必需)
     "agent-security-dll @ git+https://gitcode.com/openJiuwen/agent-security.git@976ef3c6fa62e381c949f8b97790eeab272d6b03#subdirectory=foundation/agent-security-dll ; sys_platform == 'win32'",
-    "agent-ssas @ git+https://gitcode.com/openJiuwen/agent-security.git@976ef3c6fa62e381c949f8b97790eeab272d6b03#subdirectory=agent_ssas",
-    "security-mask @ git+https://gitcode.com/openJiuwen/agent-security.git@976ef3c6fa62e381c949f8b97790eeab272d6b03#subdirectory=foundation/security-mask",
 ]
 
 [project.optional-dependencies]
