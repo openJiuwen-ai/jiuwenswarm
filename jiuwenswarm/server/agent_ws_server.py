@@ -7486,8 +7486,18 @@ class AgentWebSocketServer:
         """处理 permissions.* E2A 请求（与 Web ``register_method`` 同名 method）。"""
         from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import (
             dispatch_permissions_config_request,
+            serve_permission_policy,
         )
 
+        policy = await serve_permission_policy(
+            request,
+            lambda config: self._agent_manager.schedule_permissions_reload(config),
+        )
+        if policy is not None:
+            wire = encode_agent_response_for_wire(policy, response_id=request.request_id)
+            async with send_lock:
+                await send_wire_payload(ws, wire)
+            return
         resp = dispatch_permissions_config_request(request)
         read_only_methods = {
             ReqMethod.PERMISSIONS_TOOLS_GET,
