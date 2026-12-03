@@ -20,9 +20,9 @@ After any ingest failure, **do not** silently switch modes. Send **one** short m
 | # | Option | What you do next |
 |---|--------|------------------|
 | **1** | **Corrected absolute path** | Retry local read / `sop-text` with the path the user gives. Confirm the file exists before promising extraction. |
-| **2** | **Paste the SOP** | User pastes full text (or large excerpt). Use **`parse_sop_raw_text`** on that string per [sop-structure-pipeline.md](./sop-structure-pipeline.md). |
+| **2** | **Paste the SOP** | User pastes full text (or large excerpt). Use **`parse_sop_raw_text`** on that string per [sop-structure-pipeline.md](sop-structure-pipeline.md). |
 | **3** | **URL** | Run `url-fetch` (or equivalent), take page `text` as body, then **`parse_sop_raw_text`**. |
-| **4** | **Draft without a document** | Do **not** invent a full SOP by hand. **Default:** **`await skill_gen.sop_fallback.build_intent_fallback_sop(..., invoke_llm_json=...)`** with **`invoke_llm_json`** whenever the runtime can invoke the model; **`build_fallback_sop_structure`** or **`invoke_llm_json=None`** only when the system cannot ([sop-structure-pipeline.md](./sop-structure-pipeline.md)). Then continue skill drafting per [generator-worker-spec.md](./generator-worker-spec.md). **Or** — if the user wants something closer to a real SOP first — start **Part 2** (interview fallback). |
+| **4** | **Draft without a document** | Do **not** invent a full SOP by hand. **Default:** **`await skill_gen.sop_fallback.build_intent_fallback_sop(..., invoke_llm_json=...)`** with **`invoke_llm_json`** whenever the runtime can invoke the model; **`build_fallback_sop_structure`** or **`invoke_llm_json=None`** only when the system cannot ([sop-structure-pipeline.md](sop-structure-pipeline.md)). Then continue skill drafting per [generator-worker-spec.md](generator-worker-spec.md). **Or** — if the user wants something closer to a real SOP first — start **Part 2** (interview fallback). |
 
 **Suggested wording (adapt tone to channel):**
 
@@ -38,7 +38,7 @@ If the user ignores the menu and pastes text or a URL, treat that as implicitly 
 
 ## Part 2 — Structured fallback: interview → surrogate SOP
 
-**Goal:** Produce text that is complete enough to run **`parse_sop_raw_text`** + **`invoke_llm_json`** so you stay on the **single extraction path** in [sop-structure-pipeline.md](./sop-structure-pipeline.md), **or** (if the host allows) assemble a JSON object compatible with **`SOPStructure`** and skip re-extraction — **default preference: markdown assembly + `parse_sop_raw_text`** so normalization stays consistent.
+**Goal:** Produce text that is complete enough to run **`parse_sop_raw_text`** + **`invoke_llm_json`** so you stay on the **single extraction path** in [sop-structure-pipeline.md](sop-structure-pipeline.md), **or** (if the host allows) assemble a JSON object compatible with **`SOPStructure`** and skip re-extraction — **default preference: markdown assembly + `parse_sop_raw_text`** so normalization stays consistent.
 
 **Principle:** The interview is **not** open-ended chat; it **fills fields** under **constraints** so the result maps cleanly to **`SOPStructure`** (`scripts/skill_gen/models.py`).
 
@@ -169,7 +169,7 @@ Use this when: the user **never picks** (1)–(4), **stops replying**, says **�
 ### Principles
 
 - **Do not invent** confidential or precise operational detail to fill gaps. Prefer **explicit unknowns** over fake specificity.
-- **Align with** [generator-worker-spec.md](./generator-worker-spec.md): for non-SOP / thin context, the default is **draft with reasonable assumptions** and state them clearly — **unless** the gap is **blocking** or **unsafe** (see below).
+- **Align with** [generator-worker-spec.md](generator-worker-spec.md): for non-SOP / thin context, the default is **draft with reasonable assumptions** and state them clearly — **unless** the gap is **blocking** or **unsafe** (see below).
 
 ### A. No response after the recovery menu
 

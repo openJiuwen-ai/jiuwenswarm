@@ -359,7 +359,7 @@ This skill has no Swarm Skill roles itself — it is a **single-agent skill** th
 | [reference/conversion-guide.md](reference/conversion-guide.md) | Step-by-step methodology for converting a single-agent skill into a Swarm Skill, with a worked example | Stage 1b (CONVERT mode only) |
 | [reference/compliance-checklist.md](reference/compliance-checklist.md) | Responsibility-attribution tests + manual-review checklist; explains what the validator can and cannot catch | Stage 6 (after the script passes) |
 | [reference/community-search.md](reference/community-search.md) | Multi-source search strategy (keyword derivation, quality gates, role-skill fit test) for finding community skills | Post-generation (community enrichment step) |
-| [templates/](templates/) | File skeletons with placeholders and inline guidance comments (incl. `skill_display.md.template`) | Stages 2–5 (each stage references its template) |
+| [templates/](templates) | File skeletons with placeholders and inline guidance comments (incl. `skill_display.md.template`) | Stages 2–5 (each stage references its template) |
 | [templates/scripts/workflow.py.template](templates/scripts/workflow.py.template) | Executable SwarmFlow orchestration skeleton | Stage 3b when code orchestration is requested |
 | [scripts/validate_swarmskill.py](scripts/validate_swarmskill.py) | Automated structural + frontmatter + section + cross-file consistency checks | Stage 6 (run on every Swarm Skill before declaring done) |
 

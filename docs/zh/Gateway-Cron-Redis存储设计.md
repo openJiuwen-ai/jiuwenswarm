@@ -5,7 +5,7 @@
 | 状态 | 已实现（分支 `feat/cron-redis-store`） |
 | 前置依赖 | [MR 1329](https://gitcode.com/openJiuwen/jiuwenclaw/pull/1329) — Redis 运行时、`gateway.deployment_mode` |
 | 范围 | Gateway Cron 持久化；不含 Leader 选主、Session Redis |
-| 相关文档 | [定时任务](./定时任务.md) |
+| 相关文档 | [定时任务](%E5%AE%9A%E6%97%B6%E4%BB%BB%E5%8A%A1.md) |
 
 ---
 

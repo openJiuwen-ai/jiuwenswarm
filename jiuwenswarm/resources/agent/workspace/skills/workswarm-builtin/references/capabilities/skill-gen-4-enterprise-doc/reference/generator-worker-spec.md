@@ -8,7 +8,7 @@ Read this file when the worker needs to:
 - decide what the generated `SKILL.md` must make explicit
 - infer realistic user inputs and deliverables
 
-For structured SOP → `SOPStructure`, read [sop-structure-pipeline.md](./sop-structure-pipeline.md). For paths and the canonical install flow, read [operator-playbook.md](./operator-playbook.md).
+For structured SOP → `SOPStructure`, read [sop-structure-pipeline.md](sop-structure-pipeline.md). For paths and the canonical install flow, read [operator-playbook.md](operator-playbook.md).
 
 ## Core standard: generated skills must be executable
 
@@ -58,7 +58,7 @@ Use this as a hard gate before you treat a generated `SKILL.md` as done:
 
 ## Drafting from an SOP
 
-Build **one** structured representation of the SOP first: full **`SOPStructure`** via **`parse_sop_file` / `parse_sop_raw_text` + `invoke_llm_json`** only, as defined in **[sop-structure-pipeline.md](./sop-structure-pipeline.md)** (prompts live in `scripts/skill_gen/sop_parser.py` and `sop_chunk_merge.py`—do not fork a second extraction spec).
+Build **one** structured representation of the SOP first: full **`SOPStructure`** via **`parse_sop_file` / `parse_sop_raw_text` + `invoke_llm_json`** only, as defined in **[sop-structure-pipeline.md](sop-structure-pipeline.md)** (prompts live in `scripts/skill_gen/sop_parser.py` and `sop_chunk_merge.py`—do not fork a second extraction spec).
 
 Then the authoring model should use both that **structured summary** and the **full SOP text** (`raw_text` on the structure) to:
 
@@ -81,7 +81,7 @@ Do **not** drop this file to save tokens; it is the audit trail for what the fal
 
 ### Same-session install (required for SOP → new skill)
 
-When the target package is written under **`get_agent_workspace_dir() / "skills-draft" / <skill_name>`** (staging next to the runtime **`skills/`** tree), the driving agent **must** complete promotion in the **same workflow**: call **`skills.import_local`** with the **absolute** path to that directory so the skill appears under **`get_agent_skills_dir() / <skill_name>`** and is immediately loadable. See **[operator-playbook.md](./operator-playbook.md)** (**Canonical flow** and **Install the new skill**). This is not a separate optional step for the end user.
+When the target package is written under **`get_agent_workspace_dir() / "skills-draft" / <skill_name>`** (staging next to the runtime **`skills/`** tree), the driving agent **must** complete promotion in the **same workflow**: call **`skills.import_local`** with the **absolute** path to that directory so the skill appears under **`get_agent_skills_dir() / <skill_name>`** and is immediately loadable. See **[operator-playbook.md](operator-playbook.md)** (**Canonical flow** and **Install the new skill**). This is not a separate optional step for the end user.
 
 ## Creating a skill
 

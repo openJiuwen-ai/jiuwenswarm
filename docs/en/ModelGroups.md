@@ -2,7 +2,7 @@
 
 > **Goal**: Help readers understand the model group feature of JiuwenSwarm, learn how to create, edit, and delete model groups, and how to use model groups in Cluster Mode along with their failover rules.
 >
-> **Chinese version:** [模型组](../zh/模型组.md)
+> **Chinese version:** [模型组](../zh/%E6%A8%A1%E5%9E%8B%E7%BB%84.md)
 
 ---
 
@@ -32,19 +32,19 @@ A model group combines multiple configured models into a single unit for managem
 
 ### 2.1 Add and Manage Model Groups
 
-> ⚠️ **Prerequisite**: Add at least one custom model in the **Models** tab first (see [Configuration](./Configuration.md)). Limited-time free models cannot be added to model groups.
+> ⚠️ **Prerequisite**: Add at least one custom model in the **Models** tab first (see [Configuration](Configuration.md)). Limited-time free models cannot be added to model groups.
 
 1. Open **Settings** → **Models**, switch to the **Model groups** tab, and click **Add model group**
 2. Enter a **Model group name**, then click **Add model** and select member models from the drop-down list (plan-based models are selected from the "Provider–Plan" submenu). You can add multiple models
 3. Drag rows to adjust the order, or click **Make group default** on a row to move it to the top, then confirm to save
 
-![Model groups tab](../assets/images/模型组标签页.png)
+![Model groups tab](../assets/images/%E6%A8%A1%E5%9E%8B%E7%BB%84%E6%A0%87%E7%AD%BE%E9%A1%B5.png)
 
 > 💡 **Tip**: The order is the call order, and the first model is the group default. We recommend placing the most stable and frequently used model first.
 
 After saving, the model group is displayed as a card. Click the card title to expand the member list, where you can run **Make group default**, **Test connection**, or **Remove from group** on each member. A model group must keep at least one model.
 
-![Member model list in an expanded model group card](../assets/images/模型组卡片展开.png)
+![Member model list in an expanded model group card](../assets/images/%E6%A8%A1%E5%9E%8B%E7%BB%84%E5%8D%A1%E7%89%87%E5%B1%95%E5%BC%80.png)
 
 ### 2.2 Edit and Delete Model Groups
 
@@ -57,11 +57,11 @@ In the upper-right corner of the model group card:
 
 ### 2.3 Use Model Groups in Cluster Mode
 
-1. Switch to Cluster Mode. For details, see [Modes](./Modes.md)
+1. Switch to Cluster Mode. For details, see [Modes](Modes.md)
 2. Click the model selector near the chat input box and select the target model group under the **Model groups** category
 3. Send a task
 
-![The Model groups category in the model selector in Cluster Mode](../assets/images/集群模式选择模型组.png)
+![The Model groups category in the model selector in Cluster Mode](../assets/images/%E9%9B%86%E7%BE%A4%E6%A8%A1%E5%BC%8F%E9%80%89%E6%8B%A9%E6%A8%A1%E5%9E%8B%E7%BB%84.png)
 
 If no models are available in the model selector, click **Add Custom Model/Model Group** to go to the settings page.
 
@@ -75,7 +75,7 @@ After selecting a model group, send:
 Create a team with 2 members and assign them tasks: each member writes a file in the team shared workspace. Member A writes group_report_A.txt and member B writes group_report_B.txt, with their own name as the file content. When done, report completion to the leader. After starting, do not keep urging; wait for the members to finish.
 ```
 
-![Example execution result with a model group](../assets/images/模型组使用示例.png)
+![Example execution result with a model group](../assets/images/%E6%A8%A1%E5%9E%8B%E7%BB%84%E4%BD%BF%E7%94%A8%E7%A4%BA%E4%BE%8B.png)
 
 You can also specify that a member uses a particular model in the group. For example, to have member A use deepseek-v4-flash:
 
@@ -83,7 +83,7 @@ You can also specify that a member uses a particular model in the group. For exa
 Create a team with 2 members, where member A uses the deepseek-v4-flash model, and assign them tasks: each member writes a file in the team shared workspace. Member A writes group_report_A.txt and member B writes group_report_B.txt, with their own name as the file content. When done, report completion to the leader. After starting, do not keep urging; wait for the members to finish.
 ```
 
-![Execution result with a member assigned a specific model](../assets/images/模型组指定成员模型示例.png)
+![Execution result with a member assigned a specific model](../assets/images/%E6%A8%A1%E5%9E%8B%E7%BB%84%E6%8C%87%E5%AE%9A%E6%88%90%E5%91%98%E6%A8%A1%E5%9E%8B%E7%A4%BA%E4%BE%8B.png)
 
 ### 2.4 Failover and Errors
 

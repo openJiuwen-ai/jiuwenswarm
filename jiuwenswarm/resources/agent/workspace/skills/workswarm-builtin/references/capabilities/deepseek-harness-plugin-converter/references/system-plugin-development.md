@@ -35,7 +35,7 @@ git -C "<CACHE_ROOT>" checkout develop
 
 ## 2. 开发独立的系统插件
 
-在独立目录中创建系统插件，不修改三个平台仓库。需要具体结构时先读取 [自带示例](../assets/package_example/)；示例只说明 manifest、入口和 Handler 的基本关系，事件与 Ops 必须替换为映射表中已经确认的真实能力。
+在独立目录中创建系统插件，不修改三个平台仓库。需要具体结构时先读取 [自带示例](../assets/package_example)；示例只说明 manifest、入口和 Handler 的基本关系，事件与 Ops 必须替换为映射表中已经确认的真实能力。
 
 源码至少包含：
 

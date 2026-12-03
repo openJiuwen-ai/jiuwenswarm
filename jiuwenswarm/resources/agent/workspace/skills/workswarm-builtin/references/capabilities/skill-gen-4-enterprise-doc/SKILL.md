@@ -5,13 +5,13 @@ description: Turn SOPs, URLs, or stated intent into an installed skill package. 
 
 # Skill Generator (enterprise doc → installed skill)
 
-Instructions here, **`reference/`**, and **`scripts/`** (package **`scripts/skill_gen/`**). **You** obtain SOP plain text, run **full structured extraction** exactly as in **[reference/sop-structure-pipeline.md](./reference/sop-structure-pipeline.md)**, author the package under **`get_agent_workspace_dir() / "skills-draft"`** (per **[reference/generator-worker-spec.md](./reference/generator-worker-spec.md)**), then **immediately promote** it so the skill is **installed and loadable** (see **[reference/operator-playbook.md](./reference/operator-playbook.md)** canonical flow).
+Instructions here, **`reference/`**, and **`scripts/`** (package **`scripts/skill_gen/`**). **You** obtain SOP plain text, run **full structured extraction** exactly as in **[reference/sop-structure-pipeline.md](reference/sop-structure-pipeline.md)**, author the package under **`get_agent_workspace_dir() / "skills-draft"`** (per **[reference/generator-worker-spec.md](reference/generator-worker-spec.md)**), then **immediately promote** it so the skill is **installed and loadable** (see **[reference/operator-playbook.md](reference/operator-playbook.md)** canonical flow).
 
 ## What you do (high level)
 
 1. **Plain text**
    - **Mandatory sequence when the user wanted a document but you still have no SOP plain text** (wrong path, **file not found**, fetch failed, empty body, permission error, etc.):
-     1. **Recovery before fallback** — **Do not** call **`build_intent_fallback_sop`**, **`build_fallback_sop_structure`**, or generate the installable skill from intent-only fallback **in the same assistant turn** as that failure. A missing file is **only** a failed first ingest; it is **not** “no document” yet. Send **exactly one** recovery message first (single reply): offer a **corrected absolute path**, **URL**, or **paste**—same menu and tone as **[reference/sop-recovery-and-interview-fallback.md](./reference/sop-recovery-and-interview-fallback.md)** Part 1—and **wait** for the user’s next message (or treat recovery as already done if **one** recovery was sent earlier in the thread and the user **declined**, **ignored**, or **supplied** material afterward).
+     1. **Recovery before fallback** — **Do not** call **`build_intent_fallback_sop`**, **`build_fallback_sop_structure`**, or generate the installable skill from intent-only fallback **in the same assistant turn** as that failure. A missing file is **only** a failed first ingest; it is **not** “no document” yet. Send **exactly one** recovery message first (single reply): offer a **corrected absolute path**, **URL**, or **paste**—same menu and tone as **[reference/sop-recovery-and-interview-fallback.md](reference/sop-recovery-and-interview-fallback.md)** Part 1—and **wait** for the user’s next message (or treat recovery as already done if **one** recovery was sent earlier in the thread and the user **declined**, **ignored**, or **supplied** material afterward).
      2. **Fallback only after recovery** — Only when recovery is **complete** (user gave path/URL/paste you can use, or declined/ignored after the **one** ask) **and** there is **still** no parseable SOP body, proceed to **`build_intent_fallback_sop`** / **`build_fallback_sop_structure`** below. **Do not** skip step (1) because you “already know” the path failed.
    - **Local file** → `python3 <ABS>/scripts/skill_generator_cli.py sop-text --sop-file <abs-path> [--out-text <path>]` or read the file in-tool; optional `--print-raw-chars` for length.
    - **HTTP(S) / WeChat** → `url-fetch --url '…' [--out-json <path>]` then use page `text` as the SOP body for extraction.
@@ -31,7 +31,7 @@ Do not silently shrink **generator-worker-spec** when writing **SKILL.md**.
 - Always use the **absolute path** to `scripts/skill_generator_cli.py`.
 - **`httpx`** / **`beautifulsoup4`** for `url-fetch`. Rich file formats need **openjiuwen** `AutoFileParser` when installed; otherwise use `.md` / `.txt` SOPs.
 
-Path tables and **`skills.import_local`**: **[reference/operator-playbook.md](./reference/operator-playbook.md)**.
+Path tables and **`skills.import_local`**: **[reference/operator-playbook.md](reference/operator-playbook.md)**.
 
 ## Normative `SKILL.md` format (YAML frontmatter first)
 
@@ -41,10 +41,10 @@ The generated skill’s **`SKILL.md`** must start with **`---`** YAML frontmatte
 
 | File | When |
 |------|------|
-| [reference/sop-structure-pipeline.md](./reference/sop-structure-pipeline.md) | **Always**: `SOPStructure` extraction. |
-| [reference/sop-recovery-and-interview-fallback.md](./reference/sop-recovery-and-interview-fallback.md) | **Always** before intent-only fallback: recovery menu wording and ordering (Part 1). |
-| [reference/generator-worker-spec.md](./reference/generator-worker-spec.md) | **Always**: how to write a high-quality generated skill — **Writing a high-quality `SKILL.md`** (required structure) plus **Skill writing guide**. |
-| [reference/operator-playbook.md](./reference/operator-playbook.md) | CLI, paths, **`skills.import_local`**, canonical flow, directory table, `SKILL.md` frontmatter rules. |
+| [reference/sop-structure-pipeline.md](reference/sop-structure-pipeline.md) | **Always**: `SOPStructure` extraction. |
+| [reference/sop-recovery-and-interview-fallback.md](reference/sop-recovery-and-interview-fallback.md) | **Always** before intent-only fallback: recovery menu wording and ordering (Part 1). |
+| [reference/generator-worker-spec.md](reference/generator-worker-spec.md) | **Always**: how to write a high-quality generated skill — **Writing a high-quality `SKILL.md`** (required structure) plus **Skill writing guide**. |
+| [reference/operator-playbook.md](reference/operator-playbook.md) | CLI, paths, **`skills.import_local`**, canonical flow, directory table, `SKILL.md` frontmatter rules. |
 
 ## Human approval gates
 

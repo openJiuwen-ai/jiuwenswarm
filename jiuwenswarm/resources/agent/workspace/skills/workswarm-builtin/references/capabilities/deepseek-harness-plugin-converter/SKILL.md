@@ -20,7 +20,7 @@ description: >-
 | 查最新官方资料、定位源码、检查转换所需结构 | [DeepSeek Harness 源码定位与结构检查](references/deepseek-harness-plugin.md) |
 | 映射事件、Ops、UI、开发和验证系统插件 | [转换与开发流程](references/conversion-workflow.md) |
 | 读取三个仓库、编写系统插件及安排测试 | [系统插件开发说明](references/system-plugin-development.md) |
-| 参考可加载的 manifest、入口和真实链路测试 | [系统插件示例](assets/package_example/) |
+| 参考可加载的 manifest、入口和真实链路测试 | [系统插件示例](assets/package_example) |
 | 完成实现后一次性测试、打包和校验最终 ZIP | [最终验证脚本](scripts/finalize_package.py) |
 
 ## 职责边界
@@ -110,7 +110,7 @@ description: >-
 - 需要界面时使用目标版本已有的 UI contribution 和槽位，保持界面美观，并核对目标、会话和活跃实例。
 - README、测试和必要资源；不把 DeepSeek Harness 运行时、Node 环境、虚拟环境或凭据打进 ZIP。
 
-开始实现前，在系统插件源码根目录写入简短的 `CAPABILITY_CHOICES.md`，记录原插件来源和版本、目标 domain、采用的事件、Ops、UI 槽位、真实触发入口及验收方式。实现细节按 [系统插件开发说明](references/system-plugin-development.md#2-开发独立的系统插件) 核对；需要具体结构时读取本 Skill 自带的 [系统插件示例](assets/package_example/)，不依赖其他 Skill 的文件。
+开始实现前，在系统插件源码根目录写入简短的 `CAPABILITY_CHOICES.md`，记录原插件来源和版本、目标 domain、采用的事件、Ops、UI 槽位、真实触发入口及验收方式。实现细节按 [系统插件开发说明](references/system-plugin-development.md#2-开发独立的系统插件) 核对；需要具体结构时读取本 Skill 自带的 [系统插件示例](assets/package_example)，不依赖其他 Skill 的文件。
 
 ## 5. 测试、打包和安装
 

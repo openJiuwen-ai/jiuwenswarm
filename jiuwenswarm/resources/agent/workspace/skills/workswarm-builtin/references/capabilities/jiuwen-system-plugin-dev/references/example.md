@@ -1,6 +1,6 @@
 # 完整系统插件示例
 
-示例在 [assets/package_example/greeting_package/](../assets/package_example/greeting_package/)，用于理解现有事件、系统插件加载和安装验证。
+示例在 [assets/package_example/greeting_package/](../assets/package_example/greeting_package)，用于理解现有事件、系统插件加载和安装验证。
 它面向具备 WebUI 能力的 Swarm，其他宿主或业务按实际契约开发。
 
 需要参考时，先按文件索引定位系统插件声明、Handler 或某项测试，再读取对应片段；不默认展开全部示例源码和测试。执行示例测试无需先阅读所有测试实现。

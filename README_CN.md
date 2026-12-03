@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/images/jiuwenswarm布局概览.png" alt="JiuwenSwarm 产品界面预览" />
+  <img src="docs/assets/images/jiuwenswarm%E5%B8%83%E5%B1%80%E6%A6%82%E8%A7%88.png" alt="JiuwenSwarm 产品界面预览" />
 </p>
 
 ---
@@ -100,7 +100,7 @@ jiuwenswarm-start
 启动后访问 http://localhost:5173 打开前端页面即可使用。
 
 
-> 详细安装指导请见：[安装指南](docs/zh/安装指南.md)
+> 详细安装指导请见：[安装指南](docs/zh/%E5%AE%89%E8%A3%85%E6%8C%87%E5%8D%97.md)
 
 ## 快速上手
 
@@ -108,7 +108,7 @@ jiuwenswarm-start
 
 JiuwenSwarm 支持多种模型平台：华为云 MaaS、OpenAI、DeepSeek、DashScope、SiliconFlow、OpenRouter 等 OpenAI 兼容接口，也支持本地模型部署。
 
-![JiuwenSwarm 模型配置](docs/assets/images/jiuwenswarm配置模型.png)
+![JiuwenSwarm 模型配置](docs/assets/images/jiuwenswarm%E9%85%8D%E7%BD%AE%E6%A8%A1%E5%9E%8B.png)
 
 ### 执行对话
 
@@ -128,7 +128,7 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 帮我深度调研新能源汽车行业，并生成一份分析报告。
 ```
 
-![JiuwenSwarm 集群模式](docs/assets/images/jiuwenswarm集群模式.png)
+![JiuwenSwarm 集群模式](docs/assets/images/jiuwenswarm%E9%9B%86%E7%BE%A4%E6%A8%A1%E5%BC%8F.png)
 
 **规划模式**
 
@@ -138,7 +138,7 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 帮我开发一个个人博客网站，从技术选型、页面设计、前后端开发到部署上线，制定完整的开发计划并逐步执行。
 ```
 
-![JiuwenSwarm 规划模式](docs/assets/images/jiuwenswarm规划模式.png)
+![JiuwenSwarm 规划模式](docs/assets/images/jiuwenswarm%E8%A7%84%E5%88%92%E6%A8%A1%E5%BC%8F.png)
 
 **性能模式**
 
@@ -148,7 +148,7 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 帮我查看下北京今天的天气。
 ```
 
-![JiuwenSwarm 性能模式](docs/assets/images/jiuwenswarm性能模式.png)
+![JiuwenSwarm 性能模式](docs/assets/images/jiuwenswarm%E6%80%A7%E8%83%BD%E6%A8%A1%E5%BC%8F.png)
 
 ### TUI 界面
 
@@ -180,7 +180,7 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 - 提交代码、文档或示例：[Pull Requests](https://gitcode.com/openJiuwen/jiuwenswarm/pulls)
 - 分享 Skill：[Swarm Skills Hub](https://swarmskills.openjiuwen.com/)
 
-贡献前请阅读 [贡献指南](docs/zh/贡献指南.md)，了解调试流程、代码风格和提交规范。贡献路径地图见 [openJiuwen 贡献页面](https://openjiuwen.com/contribute)。
+贡献前请阅读 [贡献指南](docs/zh/%E8%B4%A1%E7%8C%AE%E6%8C%87%E5%8D%97.md)，了解调试流程、代码风格和提交规范。贡献路径地图见 [openJiuwen 贡献页面](https://openjiuwen.com/contribute)。
 
 ### 贡献者
 
