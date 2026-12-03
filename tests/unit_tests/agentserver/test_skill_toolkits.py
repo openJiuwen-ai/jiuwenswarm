@@ -274,6 +274,52 @@ def test_search_builtin_skills_skips_already_installed(tmp_path):
     assert len(results) == 0
 
 
+def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path):
+    """总目录已安装时，仍按能力名返回其中未安装的内置技能。"""
+    builtin_dir = tmp_path / "builtin_skills"
+    catalog = builtin_dir / "workswarm-builtin"
+    capabilities = catalog / "references" / "capabilities"
+    wiki = capabilities / "llm-wiki"
+    sheets = capabilities / "xlsx"
+    wiki.mkdir(parents=True)
+    sheets.mkdir()
+    (catalog / "SKILL.md").write_text(
+        "---\nname: workswarm-builtin\ndescription: bundled capabilities\n---\n",
+        encoding="utf-8",
+    )
+    (wiki / "SKILL.md").write_text(
+        "---\nname: llm-wiki\ndescription: maintain a local wiki knowledge base\n---\n",
+        encoding="utf-8",
+    )
+    (sheets / "SKILL.md").write_text(
+        "---\nname: xlsx\ndescription: spreadsheets\n---\n",
+        encoding="utf-8",
+    )
+    user_skills_dir = tmp_path / "user_skills"
+    (user_skills_dir / "workswarm-builtin").mkdir(parents=True)
+
+    manager = SkillManager(workspace_dir=str(tmp_path / "workspace"))
+    toolkit = SkillToolkit(manager)
+
+    with patch(
+        "jiuwenswarm.common.utils.get_builtin_skills_dir",
+        return_value=builtin_dir,
+    ), patch(
+        "jiuwenswarm.common.utils.get_agent_skills_dir",
+        return_value=user_skills_dir,
+    ):
+        results = toolkit._search_builtin_skills("wiki", set(), 10)
+        result = asyncio.run(toolkit.search_skill("wiki", source="builtin"))
+        (user_skills_dir / "llm-wiki").mkdir()
+        installed = toolkit._search_builtin_skills("wiki", set(), 10)
+
+    assert [item["identifier"] for item in results] == ["llm-wiki"]
+    assert results[0]["source"] == "builtin"
+    assert result["success"] is True
+    assert result["items"][0]["identifier"] == "llm-wiki"
+    assert installed == []
+
+
 def test_search_skill_with_builtin_source(tmp_path):
     builtin_dir = tmp_path / "builtin_skills"
     builtin_dir.mkdir()
