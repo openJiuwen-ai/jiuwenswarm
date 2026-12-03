@@ -5336,6 +5336,7 @@ class JiuWenSwarm:
         final_answer_chunks: list[str] = []
         durable_pending_final_chunks: list[str] = []
         durable_pending_final_started_at: float | None = None
+        durable_pending_team_segment_id: str | None = None
         durable_pending_reasoning_chunks: list[str] = []
         # reasoning 首/末帧时刻（epoch ms）：随 reasoning_content 一起落盘，供刷新后
         # 恢复耗时终点；即使 final/closeReasoning 丢失，末帧也是真实事件时刻。
@@ -5438,15 +5439,19 @@ class JiuWenSwarm:
 
         def _reset_durable_pending_final() -> None:
             nonlocal durable_pending_final_chunks, durable_pending_final_started_at, durable_pending_final_order
+            nonlocal durable_pending_team_segment_id
             durable_pending_final_order = None
             durable_pending_final_chunks = []
             durable_pending_final_started_at = None
+            durable_pending_team_segment_id = None
 
         def _note_durable_pending_final_delta(content: str, payload: dict[str, Any]) -> None:
             nonlocal durable_pending_final_started_at, durable_pending_final_order
+            nonlocal durable_pending_team_segment_id
             if durable_pending_final_started_at is None:
                 durable_pending_final_started_at = time.time()
                 durable_pending_final_order = payload.get("output_order")
+                durable_pending_team_segment_id = payload.get("team_output_segment_id")
             durable_pending_final_chunks.append(content)
 
         def _note_goal_stream_payload(event_type: str, payload: dict[str, Any]) -> None:
@@ -5480,12 +5485,14 @@ class JiuWenSwarm:
             pending_text = "".join(durable_pending_final_chunks)
             segment_started_at = durable_pending_final_started_at
             segment_order = durable_pending_final_order
+            segment_id = durable_pending_team_segment_id
             _reset_durable_pending_final()
-            if not pending_text or pending_text == durable_final_content:
+            if not pending_text or (not segment_id and pending_text == durable_final_content):
                 return
             extra_fields = _attach_reasoning_content({
                 **output_phase_metadata,
                 **({"output_order": segment_order} if segment_order else {}),
+                **({"team_output_segment_id": segment_id} if segment_id else {}),
                 **({"completed_at": completed_at} if completed_at is not None else {}),
                 **{
                     k: v for k, v in request.params.items()
@@ -6088,6 +6095,8 @@ class JiuWenSwarm:
                                     continue
                                 _note_durable_pending_final_delta(payload_content, data.payload)
                                 should_record = False
+                            elif et == "chat.llm_call_start" and data.payload.get("team_output_segment_id"):
+                                await _persist_pending_final_text()
                             elif et == "chat.reasoning":
                                 _note_durable_reasoning_delta(data.payload)
                                 durable_pending_reasoning_chunks.append(payload_content)
@@ -6372,6 +6381,8 @@ class JiuWenSwarm:
                                 continue
                             _note_durable_pending_final_delta(payload_content, data)
                             should_record = False
+                        elif et == "chat.llm_call_start" and data.get("team_output_segment_id"):
+                            await _persist_pending_final_text()
                         elif et == "chat.reasoning":
                             _note_durable_reasoning_delta(data)
                             durable_pending_reasoning_chunks.append(payload_content)
@@ -6765,6 +6776,40 @@ class JiuWenSwarm:
         if getter is None:
             return None
         return getter(session_id)
+
+    async def prepare_live_session_instance(self, request: AgentRequest) -> Any:
+        """Prepare the request-bound plan session only for a native MoA turn."""
+        requires = getattr(self._adapter, "requires_moa_plan_session", None)
+        if not callable(requires):
+            return NotImplemented
+        needs_preparation = requires(request)
+        if inspect.isawaitable(needs_preparation):
+            needs_preparation = await needs_preparation
+        if not needs_preparation:
+            return NotImplemented
+
+        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        prepare = getattr(adapter, "prepare_live_session_instance", None)
+        if not callable(prepare):
+            return NotImplemented
+        binding = None
+        resolver = getattr(adapter, "resolve_runtime_binding", None)
+        if request.req_method is ReqMethod.CHAT_SEND and callable(resolver):
+            params = request.params if isinstance(request.params, dict) else {}
+            binding = resolver(request.session_id or "default", params)
+            if isinstance(binding, dict) and binding.get("kind") == "external_harness":
+                return NotImplemented
+            request.trusted_runtime_binding = binding
+        try:
+            return await prepare(
+                request,
+                runtime_binding=binding,
+                mcp_needed=compute_chat_send_mcp_needed(request.params),
+            )
+        except Exception as exc:
+            from jiuwenswarm.runtime.events import MoARequestPreparationError
+
+            raise MoARequestPreparationError(str(exc), code=getattr(exc, "code", None)) from exc
 
     async def ensure_live_session_instance(self, session_id: str | None):
         """Start the session-scoped adapter if needed and return its DeepAgent.

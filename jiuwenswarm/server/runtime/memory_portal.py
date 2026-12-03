@@ -133,6 +133,11 @@ class MemoryPortalService:
                     has_credentials = bool(parsed.username or parsed.password)
                     if parsed.scheme not in ("http", "https") or not parsed.hostname or has_credentials:
                         raise ValueError("invalid portal URL")
+                    if managed_open is not None:
+                        if parsed.path != "/portal/" or parsed.query:
+                            raise ValueError("invalid managed Portal path")
+                        # The Web process resolves the current loopback listener privately.
+                        url = parsed._replace(scheme="", netloc="").geturl()
                     return {**result, "status": "ready", "url": url}
         except (ImportError, AttributeError):
             return {**result, "status": "unavailable", "code": "dependency_unavailable"}

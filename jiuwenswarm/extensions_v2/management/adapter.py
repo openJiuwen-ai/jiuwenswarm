@@ -61,6 +61,8 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    bundle_copy_exists,
+    record_copy_exists,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
 from jiuwenswarm.server.runtime.marketplace.hub_extensions import download_system_plugin_archive
@@ -169,6 +171,10 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value):
+        # A manual delete leaves ledger rows and loaded instances behind; clear
+        # them so the same id can be installed again without a restart.
+        await _reconcile_missing_copies(manager)
     if method == ReqMethod.EXTENSIONS_V2_CATALOG.value:
         state = await manager.query()
         examples_dir = resolve_examples_dir()
@@ -210,14 +216,20 @@ async def _dispatch(
             )
         except PackageNotFound:
             if bundle_record is not None:
-                detail = await get_hub_system_plugin(
+                hub = await get_hub_system_plugin(
                     bundle_record.asset_id or bundle_record.bundle_id, parsed.version,
                 )
-                return {"package": hub_detail(detail, state, store, install_dir=install_dir)}
-            record = store.get(parsed.package_id) or store.by_asset(parsed.package_id)
-            hub_key = record.asset_id if record is not None and record.asset_id else parsed.package_id
-            detail = await get_hub_system_plugin(hub_key, parsed.version)
-            return {"package": hub_detail(detail, state, store, install_dir=install_dir)}
+            else:
+                record = store.get(parsed.package_id) or store.by_asset(parsed.package_id)
+                hub_key = record.asset_id if record is not None and record.asset_id else parsed.package_id
+                hub = await get_hub_system_plugin(hub_key, parsed.version)
+            entry = _installed_entry_by_name(
+                hub.package_name or hub.asset_id, parsed, store, state, install_dir, manager,
+            )
+            if entry is None:
+                return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
+            if bundle_record is None and entry.is_bundle:
+                bundle_record = store.active_bundle(entry.package_id) or store.get_bundle(entry.package_id)
         detail = project_detail(entry, state, install_dir=install_dir)
         if entry.is_bundle:
             if bundle_record is not None and bundle_record.asset_id:
@@ -362,6 +374,8 @@ async def _dispatch(
                 await containers.promote_same_version_standby(
                     manager, store, parsed.package_id, record.version,
                 )
+            if store.active_instance(parsed.package_id) is None:
+                _disable_other_versions(store, parsed.package_id, record.version)
             return {"reports": [_success_report(parsed.package_id, "uninstall")]}
         report = await (
             manager.uninstall(parsed.package_id, parsed.version)
@@ -374,6 +388,8 @@ async def _dispatch(
                 await containers.promote_same_version_standby(
                     manager, store, parsed.package_id, record.version,
                 )
+            if store.active_instance(parsed.package_id) is None:
+                _disable_other_versions(store, parsed.package_id, record.version if record else "")
         return {"reports": [report]}
     if method == ReqMethod.EXTENSIONS_V2_RELOAD.value:
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
@@ -905,6 +921,90 @@ def _encode(value: object) -> Any:
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     raise TypeError(f"unsupported management result type: {type(value).__name__}")
+
+
+def _disable_other_versions(
+    store: ExtensionInstallState, package_id: str, version: str,
+) -> None:
+    """Keep every remaining copy off when the active version leaves without a fallback.
+
+    The Gateway promotes an orphaned enabled standby on its next sync, so leaving
+    the other versions enabled would silently resurrect one after an uninstall.
+    """
+
+    for other in store.packages():
+        if other.package_id != package_id or other.version == version:
+            continue
+        if other.status in {"pending", "uninstalling"}:
+            continue
+        store.mark(
+            package_id, version=other.version, active=False, enabled=False, status="disabled",
+        )
+
+
+async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
+    """Drop records and runtime instances whose copies were deleted by hand.
+
+    Refresh requests only project disk facts; an install must also release the
+    stale ledger rows and loaded instances so the same id can be installed again
+    without restarting the service.
+    """
+
+    install_dir = Path(manager.install_dir)
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    try:
+        containers.prune_missing_records(store, install_dir)
+        store.reconcile_claims()
+    except Exception:  # noqa: BLE001 - reconciliation must not block the install
+        logger.warning("[ExtensionsV2] install state reconciliation failed", exc_info=True)
+        return
+    for record in manager.active_packages():
+        root = getattr(record, "root", None)
+        if root is None or Path(root).is_dir():
+            continue
+        try:
+            await manager.disable_version(record.package_id, record.version)
+        except Exception:  # noqa: BLE001 - the target install decides the result
+            logger.warning(
+                "[ExtensionsV2] stale copy %s@%s could not be released",
+                record.package_id, record.version, exc_info=True,
+            )
+
+
+def _installed_entry_by_name(
+    package_name: str,
+    parsed: _Request,
+    store: ExtensionInstallState,
+    state: Any,
+    install_dir: Path,
+    manager: ExtensionManager,
+) -> Any | None:
+    """Resolve the installed copy behind a Hub card so both entry points agree.
+
+    The marketplace opens cards by asset id while "My Extensions" addresses the
+    package id; reusing the installed projection keeps member cards, details and
+    README identical instead of showing the Hub profile.
+    """
+
+    if parsed.version or not package_name:
+        return None
+    bundle = store.active_bundle(package_name) or store.get_bundle(package_name)
+    record = store.get(package_name)
+    installed = (bundle is not None and bundle_copy_exists(bundle, install_dir)) or (
+        record is not None and record_copy_exists(record, install_dir)
+    )
+    if not installed:
+        return None
+    try:
+        return find_entry(
+            package_name,
+            resolve_examples_dir(),
+            state,
+            install_dir=install_dir,
+            accepted_roots=manager.accepted_roots(package_name),
+        )
+    except PackageNotFound:
+        return None
 
 
 def _bundle_by_asset(store: ExtensionInstallState, asset_id: str) -> Any:

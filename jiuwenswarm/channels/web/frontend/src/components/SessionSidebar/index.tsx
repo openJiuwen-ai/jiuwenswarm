@@ -23,7 +23,8 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
-import { WebUIHost, WebUINavigationHost, useInitialWebUIReady, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUINavigationHost, useInitialWebUIReady, type WebUIStyleOverrides } from '../../features/webui';
+import { SidebarFooter } from './SidebarFooter';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
 const pluginNavigationStyles: WebUIStyleOverrides = {
@@ -176,7 +177,6 @@ export function SessionSidebar({
   onToggleJiuwenMate,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
-  // Wait for initial readiness once; keep the mounted snapshot through later disconnects.
   const applicationReady = useInitialWebUIReady(webUIReady);
   const applicationMountOptions = useMemo(() => ({ notifyReady: applicationReady }), [applicationReady]);
 
@@ -285,10 +285,7 @@ export function SessionSidebar({
         />
       ) : null}
       <EnterpriseContextSwitcher />
-      <WebUIHost slotId="application.sidebar.footer" sessionId=""
-        mountOptions={applicationMountOptions}
-        className="icon-rail-user-slot" instanceClassName="flex justify-center"
-      />
+      <SidebarFooter ready={webUIReady} />
     </aside>
   );
 }

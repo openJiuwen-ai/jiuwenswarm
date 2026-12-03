@@ -16,6 +16,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator
+from uuid import uuid4
 
 from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 from openjiuwen.agent_teams.paths import (
@@ -26,6 +27,7 @@ from openjiuwen.agent_teams.paths import (
 from openjiuwen.agent_teams.runtime import RunActionKind
 from openjiuwen.agent_teams.runtime.background_task_controller import BackgroundTaskController
 from openjiuwen.agent_teams.schema.team import TeamRole
+from openjiuwen.agent_teams.schema.status import ExecutionStatus
 from openjiuwen.agent_teams.monitor import TeamMonitor, TeamStreamLogger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.common.logging import server_logger, team_logger
@@ -2323,6 +2325,71 @@ async def _broadcast_cold_recovered_task_freeze(
         )
 
 
+# Execution statuses the convergence backstop replays. The close-up paths that
+# trigger the replay (team.idle / team.completed) only fire after the core
+# settle finished the full convergence chain (COMPLETING -> COMPLETED -> IDLE),
+# so the persisted value is idle by construction; anything else (members still
+# running, failure rows) must not be replayed — failure statuses are consumed
+# by the group execution layer and would misreport an active execution.
+_EXECUTION_BACKSTOP_STATUSES = frozenset({ExecutionStatus.IDLE})
+
+
+async def _broadcast_member_execution_snapshot(
+    channel_id: str | None,
+    session_id: str,
+    team_id: str,
+) -> None:
+    """Emit one execution_changed frame per member from the persisted state.
+
+    The round terminal can be delivered before the per-member
+    execution_changed convergence frames reach consumers (issue #7297);
+    this close-up reads the authoritative execution statuses
+    from the team database — including the leader, which the frontend roster
+    snapshot deliberately excludes — and emits one idempotent
+    ``team.member.execution_changed`` frame per member so consumers tracking
+    the migration sequence end on the converged state. Frames carry only
+    ``new_status``: no reliable "old" exists once a transition was lost.
+    Only the converged idle value is replayed; anything else (members still
+    running, failure rows) is not, so a stale failure value can never be
+    mistaken for a fresh transition.
+    Best-effort; a failure here must not block the surrounding snapshot.
+    """
+    if not team_id:
+        return
+    try:
+        from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
+            TeamMonitorHandler,
+        )
+
+        members = await TeamMonitorHandler.get_member_list_from_db(team_id)
+        if not members:
+            return
+        for member in members:
+            member_id = str(member.get("member_id") or "").strip()
+            execution = str(member.get("execution_status") or "").strip()
+            if not member_id or execution not in _EXECUTION_BACKSTOP_STATUSES:
+                continue
+            event = _team_event_envelope(
+                "team.member",
+                session_id,
+                {
+                    "type": "team.member.execution_changed",
+                    "team_id": team_id,
+                    "member_id": member_id,
+                    "new_status": execution,
+                },
+            )
+            await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            await _broadcast_event(channel_id, session_id, event)
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] member execution snapshot failed: session_id=%s team_id=%s",
+            session_id,
+            team_id,
+            exc_info=True,
+        )
+
+
 async def _broadcast_team_state_snapshot(
     channel_id: str | None,
     session_id: str,
@@ -2360,6 +2427,17 @@ async def _broadcast_team_state_snapshot(
             }
             await run_history_io(_persist_team_history_event, channel_id, session_id, event)
             await _broadcast_event(channel_id, session_id, event)
+
+        # Execution convergence backstop (#7297): the round terminal can be
+        # delivered before the per-member execution_changed convergence
+        # frames, so consumers tracking the migration sequence would end on
+        # a stale running state. The database is the authority — the roster above
+        # deliberately excludes the leader for the frontend panel, so query
+        # the full member list (leader included) and emit one idempotent
+        # frame per member carrying the persisted execution status. Same
+        # persist+broadcast path as the status snapshot above; mirrors the
+        # paused-member (#6927) and cold-recovered task (#6795) backstops.
+        await _broadcast_member_execution_snapshot(channel_id, session_id, team_id)
 
         # Replay mirrored workflow members from the checkpointed run states so
         # a full page refresh restores them grouped by ``workflow_run_id`` —
@@ -5795,6 +5873,7 @@ async def _consume_stream_with_query(
     npc_turn_id = str(round_request_id or "")
     leader_name = getattr(getattr(team_spec, "leader", None), "member_name", None)
     leader_usage = _TeamLeaderRoundUsage()
+    leader_segment_id: str | None = None
     lg: TeamStreamLogger | None = None
     stream_cancelled = False
     # History writer for frames that no waiter receives: the durable pipeline
@@ -5812,7 +5891,7 @@ async def _consume_stream_with_query(
 
     async def _deliver(event: dict[str, Any]) -> None:
         """Broadcast one event and persist it when no waiter received it."""
-        nonlocal writer, npc_turn_id
+        nonlocal writer, npc_turn_id, leader_segment_id
         context = _ACTIVE_ROUND_HISTORY_CONTEXT.get(session_id)
         if (
             event.get("event_type") == "chat.processing_status"
@@ -5834,6 +5913,26 @@ async def _consume_stream_with_query(
                 npc_spoken.add(speaker)
             if event.get("is_processing") is False:
                 event["npc_missing_members"] = sorted(npc_expected_speakers - npc_spoken)
+        if not npc_team and event.get("role") == TeamRole.LEADER.value:
+            event_type = event.get("event_type")
+            if (
+                event_type in {"chat.delta", "chat.final"}
+                and event.get("final_mode") in {None, FINAL_MODE_PATCH_SEGMENT}
+                and (event.get("content") or leader_segment_id)
+            ):
+                leader_segment_id = leader_segment_id or uuid4().hex
+                event["team_output_segment_id"] = leader_segment_id
+            segment_id = event.get("team_output_segment_id")
+            if segment_id:
+                # E2A text deltas carry the output phase; full events carry the segment ID.
+                wire_key = "output_phase_id" if event_type == "chat.delta" else "segment_id"
+                event[wire_key] = f"team-leader-segment-{segment_id}"
+            if event_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or event_type in {
+                "chat.final", "chat.llm_call_start", "chat.input_received",
+            }:
+                leader_segment_id = None
+        if event.get("event_type") == "chat.processing_status" and event.get("is_processing") is False:
+            leader_segment_id = None
         if event.get("event_type") == "chat.final" or (
             event.get("event_type") == "chat.processing_status"
             and event.get("is_processing") is False
@@ -6192,6 +6291,9 @@ async def _consume_stream_with_query(
                     # 标记 role=leader，使 _build_logical_targets() 走 godview 兜底
                     # （leader 不在 _ROLE_FANOUT 中，落到 [godview]）。
                     parsed["role"] = TeamRole.LEADER.value
+                    if leader_segment_id and parsed.get("event_type") == "chat.llm_call_start":
+                        # Close the previous text before the new call's output arrives.
+                        parsed["team_output_segment_id"] = leader_segment_id
                 parsed = _truncate_team_tool_result_event(parsed)
                 parsed = _attach_team_leader_identity(parsed, team_leader_identity)
                 if (
@@ -6320,6 +6422,14 @@ async def _consume_stream_with_query(
                         if str(getattr(team_spec, "language", "cn")) == "en"
                         else "领导目标已阻塞，请补充输入后继续。"
                     )
+                    # Same convergence backstop as the idle close-up (#7297):
+                    # replay the persisted execution states before the round
+                    # terminal so members do not end on a stale running value.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
+                    )
                     await _deliver({
                         "event_type": "chat.error",
                         "error": str(parsed.get("reason") or fallback),
@@ -6363,6 +6473,15 @@ async def _consume_stream_with_query(
                         if callable(begin_hold):
                             begin_hold(session_id)
                             completed_teardown_hold = True
+                    # Same convergence backstop as the idle close-up (#7297):
+                    # replay the persisted execution states before the round
+                    # terminal so the leader does not end on a stale running
+                    # value when completion outran the convergence frames.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
+                    )
                     await _deliver(
                         _quiet_round_status_payload(
                             session_id,
@@ -6415,6 +6534,22 @@ async def _consume_stream_with_query(
                         parsed.get("member_count"),
                         round_request_id,
                         round_id,
+                    )
+                    # Member execution convergence backstop (#7297): the
+                    # round terminal may have been delivered before the
+                    # per-member execution_changed convergence frames. The
+                    # close-up frame below is what clients treat as the end
+                    # of the round; replay the converged execution states
+                    # from the
+                    # database (leader included) BEFORE it so consumers
+                    # tracking the migration sequence settle on idle at
+                    # round close. Kept lightweight on this hot close-up path;
+                    # the full state snapshot stays in the stream's finally
+                    # fallback for terminal-less exits.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
                     )
                     await _deliver(
                         _quiet_round_status_payload(
@@ -7304,6 +7439,7 @@ class _UnattendedTeamRoundHistoryWriter:
         self._reasoning_updated_at_ms: float | None = None
         self._reasoning_order: Any = None
         self._durable_final_content = ""
+        self._pending_team_segment_id: str | None = None
 
     @property
     def request_id(self) -> str:
@@ -7331,12 +7467,15 @@ class _UnattendedTeamRoundHistoryWriter:
             # Control frames carry no restorable payload; the history shell
             # filter would drop them anyway, so skip the write entirely.
             return
+        if evt_type == "chat.llm_call_start" and event.get("team_output_segment_id"):
+            await self.flush_pending_final()
         if evt_type == "chat.delta":
             content = str(event.get("content") or "")
             if content:
                 if self._pending_final_started_at is None:
                     self._pending_final_started_at = time.time()
                     self._pending_final_order = event.get("output_order")
+                    self._pending_team_segment_id = event.get("team_output_segment_id")
                 self._pending_final_chunks.append(content)
             return
         if evt_type == "chat.reasoning":
@@ -7385,13 +7524,23 @@ class _UnattendedTeamRoundHistoryWriter:
         """
         evt_type = str(event.get("event_type") or "")
         content = str(event.get("content") or "").strip()
+        if (
+            evt_type == "chat.delta"
+            and self._pending_team_segment_id
+            and self._pending_team_segment_id == event.get("team_output_segment_id")
+        ):
+            # If a boundary arrives without a full final, the waiter will save
+            # the suffix under the live ID. Give our unseen prefix its own ID.
+            self._pending_team_segment_id = uuid4().hex
         if evt_type == "chat.final" and content:
             self._reset_pending_final()
             # The consumer attaches only its own (post-attach) reasoning to
             # the final; keep the pre-attach reasoning as a standalone record.
             await self.flush_pending_reasoning()
             return
-        if evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or evt_type == "chat.final":
+        if evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or evt_type == "chat.final" or (
+            evt_type == "chat.llm_call_start" and event.get("team_output_segment_id")
+        ):
             await self.flush_pending_final()
             return
         # Other events leave the buffers untouched: the next boundary, a
@@ -7402,12 +7551,15 @@ class _UnattendedTeamRoundHistoryWriter:
         pending_text = "".join(self._pending_final_chunks)
         segment_started_at = self._pending_final_started_at
         segment_order = self._pending_final_order
+        segment_id = self._pending_team_segment_id
         self._reset_pending_final()
-        if not pending_text or pending_text == self._durable_final_content:
+        if not pending_text or (not segment_id and pending_text == self._durable_final_content):
             return
         extra_fields: dict[str, Any] = {}
         if segment_order is not None:
             extra_fields["output_order"] = segment_order
+        if segment_id:
+            extra_fields["team_output_segment_id"] = segment_id
         extra_fields = self._attach_reasoning_content(extra_fields)
         extra_fields = with_cross_session_history_metadata(
             extra_fields, self._cross_session_marker
@@ -7543,6 +7695,7 @@ class _UnattendedTeamRoundHistoryWriter:
         return result
 
     def _reset_pending_final(self) -> None:
+        self._pending_team_segment_id = None
         self._pending_final_chunks.clear()
         self._pending_final_started_at = None
         self._pending_final_order = None
@@ -7576,6 +7729,7 @@ def _persist_team_history_event(
             "team.member.restarted",
             "team.member.registered",
             "team.member.status_changed",
+            "team.member.execution_changed",
             "team.member.shutdown",
         }:
             return
@@ -7583,7 +7737,10 @@ def _persist_team_history_event(
         if not member_id:
             return
         if (
-            member_event_type == "team.member.status_changed"
+            member_event_type in {
+                "team.member.status_changed",
+                "team.member.execution_changed",
+            }
             and not str(payload.get("new_status") or "").strip()
         ):
             return

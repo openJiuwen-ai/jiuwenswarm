@@ -21,6 +21,7 @@ from jiuwenswarm.server.runtime.agent_adapter.team_member_stream_history import 
     TeamMemberStreamHistory,
     team_member_stream_key,
 )
+from jiuwenswarm.server.runtime.session.session_history import prepare_history_record
 
 _TEAM = {"team_id": "team_x", "team_name": "team_x", "rid": "round-1"}
 _LEADER = {"role": "leader", **_TEAM}
@@ -111,6 +112,36 @@ def _finals(records: List[dict[str, Any]]) -> List[dict[str, Any]]:
 
 def _extra(record: dict[str, Any]) -> dict[str, Any]:
     return record.get("extra") or {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_dict", [False, True])
+async def test_new_leader_model_call_preserves_the_previous_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    as_dict: bool,
+) -> None:
+    diagram = "```mermaid\nflowchart TD\nA-->B\n```"
+    records = await _run_team_stream(
+        monkeypatch,
+        [
+            {"event_type": "chat.delta", "content": diagram, "team_output_segment_id": "diagram", **_LEADER},
+            {"event_type": "chat.llm_call_start", "team_output_segment_id": "diagram", "llm_start_ts": 17, **_LEADER},
+            {"event_type": "chat.delta", "content": "交付完成", "team_output_segment_id": "summary", **_LEADER},
+            {"event_type": "chat.llm_call_end", "content": "交付完成", "llm_start_ts": 17, **_LEADER},
+            {"event_type": "chat.final", "content": "交付完成", "team_output_segment_id": "summary", **_LEADER},
+        ],
+        as_dict=as_dict,
+    )
+
+    assert [record["event_type"] for record in records] == [
+        "chat.final", "chat.llm_call_start", "chat.llm_call_end", "chat.final",
+    ]
+    assert [_extra(record)["llm_start_ts"] for record in records[1:3]] == [17, 17]
+    prepared = [prepare_history_record(**record) for record in _finals(records)]
+    assert [(item.record["id"], item.record["content"]) for item in prepared] == [
+        ("segment-diagram", diagram),
+        ("segment-summary", "交付完成"),
+    ]
 
 
 _INTERLEAVED_STREAM: list[dict[str, Any]] = [

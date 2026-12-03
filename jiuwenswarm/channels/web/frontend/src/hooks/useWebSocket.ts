@@ -5,7 +5,6 @@
  */
 
 import { freezeTeamExecutionPresentation, settleUnavailableTeamRuntime } from '../features/teamRuntimeInterruption';
-import { isConversationModelGroupBlocked } from '../multi-session/state/conversationModelSelection';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { mayProcessingTrueFrameRelight } from '../features/interruptSettleGuard';
 import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/sessionMode/modeSwitchGate';
@@ -13,9 +12,8 @@ import {
   forgetSessionExecutionMode,
   rememberSessionExecutionMode,
 } from '../features/sessionMode/sessionExecutionMode';
-import { isMultiModelCollaborationEnabled } from '../features/multiModelCollaboration/featureConfig';
 import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
-import { isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
+import { isReplayedFrame, isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
 import { isEnterprise } from '../edition';
 import { persistEnterpriseAttachments } from '../services/obsUpload';
 import { handleTaskInputReceipt, sendQueuedTaskInput, handleSessionOutputBoundary, shouldIgnoreSessionOutput } from '../features/sessionInput';
@@ -147,7 +145,12 @@ import {
   normalizeToolUpdatePayload,
 } from '../features/tool-events/toolEventNormalizer';
 import {
+  extractTeamLeaderRawContent,
   findActiveTeamLeaderMessage as findActiveTeamLeaderMessageInTurn,
+  isTeamLeaderSegment,
+  readTeamLeaderEvent,
+  shouldIgnoreTeamLeaderEvent,
+  teamLeaderSegmentMessageId,
 } from '../features/teamLeaderMessages';
 import { buildGoalCompletedContent } from '../components/GoalBar/goalCompletedMessage';
 import {
@@ -1648,6 +1651,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return findActiveTeamLeaderMessageInTurn(messages, requestId);
   }, []);
 
+  const resolveTeamLeaderOutputMessage = useCallback((sessionId: string, requestId?: string, segmentId?: string) => {
+    const chat = useChatStore.getState();
+    const messages = chat.getRuntime(sessionId)?.messages ?? [];
+    if (!segmentId) return findActiveTeamLeaderMessageInTurn(messages, requestId);
+
+    const segment = messages.find((message) => message.id === segmentId);
+    if (segment) return segment;
+
+    const active = findActiveTeamLeaderMessageInTurn(messages, requestId);
+    if (!active || isTeamLeaderSegment(active) || active.content !== '' || !active.fileItems?.length) return;
+    const placeholder = { ...active, id: segmentId };
+    chat.updateMessage(sessionId, active.id, { id: segmentId });
+    return placeholder;
+  }, []);
+
   const closeActiveTeamLeaderMessages = useCallback((sessionId: string) => {
     const messages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
     for (const msg of messages) {
@@ -2216,16 +2234,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     // A pending mode switch releases the queue itself once it settles.
     if (runtime?.isProcessing || runtime?.queuePaused || runtime?.modeSwitchPending) return;
     if (!sendMessageRef.current) return;
-    const sessionState = useSessionStore.getState();
-    const sessionMetadata = sessionState.currentSession?.session_id === sessionId
-      ? sessionState.currentSession
-      : sessionState.sessions.find((session) => session.session_id === sessionId);
-    if (isConversationModelGroupBlocked({
-      mode: currentMode,
-      cronId: sessionMetadata?.cron_id,
-      selectedModelSelection: sessionState.getRuntime(sessionId)?.selectedModelSelection,
-      collaborationEnabled: isMultiModelCollaborationEnabled(),
-    })) return;
     const nextTask = useChatStore.getState().claimQueuedTask(sessionId);
     if (nextTask) {
       sendMessageRef.current(nextTask.content, sessionId, nextTask.mediaItems ?? []);
@@ -2288,15 +2296,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           onErrorRef.current?.((error as WebError).message || t('network.sendMessageFailed'));
           return false;
         }
-      }
-      if (!useChatStore.getState().getRuntime(sessionId)?.isProcessing && isConversationModelGroupBlocked({
-        mode: sessionState.getRuntime(sessionId)?.mode,
-        cronId: sessionMetadata?.cron_id,
-        selectedModelSelection: sessionState.getRuntime(sessionId)?.selectedModelSelection,
-        collaborationEnabled: isMultiModelCollaborationEnabled(),
-      })) {
-        onErrorRef.current?.(t('chat.modelSelector.collaborationDisabled'));
-        return false;
       }
       const taskId = options?.queuedTaskId;
       if (taskId) {
@@ -2662,7 +2661,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         useChatStore.getState().setProcessing(sessionId, false);
         useChatStore.getState().setThinking(sessionId, false);
-        const errorMsg = webError.message || t('network.sendMessageFailed');
+        const errorMsg = webError.code === 'JEV_CONFIGURATION_REQUIRED'
+          ? t('chat.modelSelector.jevConfigurationRequired')
+          : webError.message || t('network.sendMessageFailed');
         useChatStore.getState().updateMessage(sessionId, userMessageId, { inputOutcome: 'failed' });
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().addMessage(sessionId, {
@@ -2691,19 +2692,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   const sendStructuredChatContent = useCallback(
     async (content: unknown, sessionId: string) => {
-      const state = useSessionStore.getState();
-      const metadata = state.currentSession?.session_id === sessionId
-        ? state.currentSession
-        : state.sessions.find((session) => session.session_id === sessionId);
-      if (!useChatStore.getState().getRuntime(sessionId)?.isProcessing && isConversationModelGroupBlocked({
-        mode: state.getRuntime(sessionId)?.mode,
-        cronId: metadata?.cron_id,
-        selectedModelSelection: state.getRuntime(sessionId)?.selectedModelSelection,
-        collaborationEnabled: isMultiModelCollaborationEnabled(),
-      })) {
-        onErrorRef.current?.(t('chat.modelSelector.collaborationDisabled'));
-        return;
-      }
       resetContextCompressionTurn(sessionId);
       userInputVersionRef.current += 1;
       stopAllTts();
@@ -2771,7 +2759,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (agentGroupSelectionPayload.agent_group_name) {
           clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
         }
-        const errorMsg = webError.message || t('network.sendMessageFailed');
+        const errorMsg = webError.code === 'JEV_CONFIGURATION_REQUIRED'
+          ? t('chat.modelSelector.jevConfigurationRequired')
+          : webError.message || t('network.sendMessageFailed');
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().addMessage(sessionId, {
           id: prefixedMessageId('error-'),
@@ -3807,6 +3797,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         handleSessionOutputBoundary(event, { ...payload, session_id: sessionId });
       })),
+      webClient.on('chat.llm_call_start', ({ payload }) => {
+        const messageId = teamLeaderSegmentMessageId(payload);
+        if (!messageId) return;
+        const sessionId = resolveEventSessionId(payload);
+        if (!sessionId) return;
+        const chat = useChatStore.getState();
+        const message = chat.getRuntime(sessionId)?.messages.find((item) => item.id === messageId);
+        const event = readTeamLeaderEvent(payload);
+        if (!message || shouldIgnoreTeamLeaderEvent(message, event, 'boundary')) return;
+        chat.updateMessage(sessionId, messageId, {
+          isStreaming: false,
+          teamStream: undefined,
+          teamOutput: { state: 'closed', frame: event.frame ?? message.teamOutput?.frame },
+        });
+      }),
       webClient.on('chat.delta', ({ payload }) => {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.delta', payload)) return;
@@ -3878,27 +3883,48 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               atMs: eventTimestampMs(payload),
             });
           }
-          const existingMsg = findActiveTeamLeaderMessage(sessionId, getPayloadRequestId(payload));
+          const chat = useChatStore.getState();
+          const requestId = getPayloadRequestId(payload);
+          const messageId = teamLeaderSegmentMessageId(payload);
+          const existingMsg = resolveTeamLeaderOutputMessage(sessionId, requestId, messageId);
+          const event = messageId ? readTeamLeaderEvent(payload) : undefined;
+          if (event && existingMsg && shouldIgnoreTeamLeaderEvent(existingMsg, event, 'delta')) return;
+          const isPaused = Boolean(chat.getRuntime(sessionId)?.isPaused);
 
           if (existingMsg) {
-            const existingContent = existingMsg.content || '';
-            const newContent = foldEnterpriseStreamText(existingContent, content);
-            const updatePayload: { content: string; isStreaming?: boolean } = { content: newContent };
+            const recovering = Boolean(event && !existingMsg.teamStream);
+            const existingContent = recovering
+              ? extractTeamLeaderRawContent(existingMsg.content)
+              : existingMsg.content || '';
+            const afterHistory = event && existingMsg.outputReplayUntil !== undefined && event.at > existingMsg.outputReplayUntil;
+            if (recovering && !afterHistory && existingContent.startsWith(content)) return;
+            const newContent = recovering && content.length > existingContent.length && content.startsWith(existingContent)
+              ? content
+              : foldEnterpriseStreamText(existingContent, content);
+            const updatePayload: Partial<Message> = { content: newContent };
+            if (event) {
+              updatePayload.teamOutput = { frame: event.frame ?? existingMsg.teamOutput?.frame };
+              if (recovering) {
+                updatePayload.teamStream = { requestId };
+                updatePayload.isStreaming = !isPaused;
+                updatePayload.historyBatchSeq = 0;
+              }
+            }
             if (content.includes('MEDIA:')) {
               updatePayload.isStreaming = false;
             }
-            useChatStore.getState().updateMessage(sessionId, existingMsg.id, updatePayload);
+            chat.updateMessage(sessionId, existingMsg.id, updatePayload);
           } else {
             // 暂停后仍按请求保留输出段关联，迟到 delta 继续拼接，但不重启光标。
-            const isPaused = Boolean(useChatStore.getState().getRuntime(sessionId)?.isPaused);
-            const msgId = prefixedMessageId('team-leader-');
-            useChatStore.getState().addMessage(sessionId, {
+            const msgId = messageId ?? prefixedMessageId('team-leader-');
+            chat.addMessage(sessionId, {
               id: msgId,
               role: 'system',
               content: content,
               timestamp: new Date().toISOString(),
               isStreaming: !isPaused,
-              teamStream: { requestId: getPayloadRequestId(payload) },
+              teamStream: { requestId },
+              ...(event ? { teamOutput: { frame: event.frame } } : {}),
             });
           }
           return;
@@ -4025,7 +4051,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         // One cross-session request may emit several finals. Its stable bubble ID
         // makes each final safe to replay, while the latest one replaces the text.
-        if (!crossSession && shouldDropDuplicatedEvent('chat.final', payload)) return;
+        const teamFrameId = teamLeaderSegmentMessageId(payload);
+        if (!crossSession && !teamFrameId && shouldDropDuplicatedEvent('chat.final', payload)) return;
 
         const cronMeta = (payload.cron_session_stream ? undefined : payload.cron) as Record<string, unknown> | undefined;
 
@@ -4328,11 +4355,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().setLastFinalReply(sessionId, content, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
         }
 
+        const teamSegmentMessageId = currentMode === 'team' ? teamFrameId : undefined;
         const teamLeaderMessageToFinalize =
           currentMode === 'team'
-            ? findActiveTeamLeaderMessage(sessionId, getPayloadRequestId(payload))
+            ? resolveTeamLeaderOutputMessage(sessionId, getPayloadRequestId(payload), teamSegmentMessageId)
             : undefined;
-        if (teamLeaderMessageToFinalize) {
+        const teamEvent = teamSegmentMessageId ? readTeamLeaderEvent(payload) : undefined;
+        if (teamEvent && teamLeaderMessageToFinalize &&
+            shouldIgnoreTeamLeaderEvent(teamLeaderMessageToFinalize, teamEvent, 'final', content)) return;
+        if (teamLeaderMessageToFinalize && !teamSegmentMessageId) {
           // final（包括空正文）结束输出段；pause 不承担这个协议边界。
           useChatStore.getState().updateMessage(sessionId, teamLeaderMessageToFinalize.id, {
             isStreaming: false,
@@ -4375,6 +4406,36 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           } else {
             useChatStore.getState().setThinking(sessionId, false);
           }
+        }
+        if (teamSegmentMessageId && teamEvent) {
+          const chat = useChatStore.getState();
+          const closed: Partial<Message> = {
+            isStreaming: false,
+            teamStream: undefined,
+            teamOutput: {
+              state: content ? 'final' : teamLeaderMessageToFinalize?.teamOutput?.state ?? 'closed',
+              frame: teamEvent.frame ?? teamLeaderMessageToFinalize?.teamOutput?.frame,
+            },
+          };
+          if (!content) {
+            if (teamLeaderMessageToFinalize) chat.updateMessage(sessionId, teamSegmentMessageId, closed);
+            return;
+          }
+          clearThinkingForVisibleOutput(sessionId);
+          chat.clearStreamSplit(sessionId);
+          const timestamp = payload.timestamp || Date.now();
+          const message = {
+            ...closed,
+            content: `team.leader:${JSON.stringify({ content, timestamp })}`,
+            timestamp: teamLeaderMessageToFinalize?.timestamp ?? normalizeEventTimestampIso(payload.timestamp),
+            ...(Number.isFinite(teamEvent.at) ? { completedAt: timestampMsToIso(teamEvent.at), outputReplayUntil: teamEvent.at } : {}),
+          };
+          if (teamLeaderMessageToFinalize) {
+            chat.updateMessage(sessionId, teamSegmentMessageId, { ...message, historyBatchSeq: 0 });
+          } else {
+            chat.addMessage(sessionId, { ...message, id: teamSegmentMessageId, role: 'system' });
+          }
+          return;
         }
         const finalAction = interpretChatFinalAction(payload);
         if (currentMode === 'team' && content) {
@@ -5717,10 +5778,22 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
         }
         if (payload.code === 'AGENT_GROUP_NOT_INSTALLED') {
+          // Reconnect replays the journal. A terminal failure already in
+          // history must not re-disable a conversation whose AgentGroup has
+          // since been reinstalled; a fresh live error still latches it.
+          if (isReplayedFrame(payload)) return;
           const chatStore = useChatStore.getState();
           chatStore.setAgentGroupUnavailable(sessionId, true);
           chatStore.setProcessing(sessionId, false);
+          chatStore.stopStreaming(sessionId);
+          // The failure happened before a Team round existed. A runtime
+          // snapshot issued right after the error can still count the not-yet
+          // retired dispatch as busy; settle the turn so that stale
+          // processing=true cannot relight the spinner.
+          chatStore.markInterruptSettled(sessionId);
           localSendPendingRef.current.delete(sessionId);
+          updateSession(sessionId, { is_processing: false });
+          useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
         }
         // 忽略 "invalid page_idx or session history not found" 错误，因为这是新会话的正常情况
         if (rawErrorMsg.includes('invalid page_idx or session history not found')) {
@@ -6239,6 +6312,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           && planContent
           && normalizedPayload.request_id
           && !planBubbleRequestIdsRef.current.has(normalizedPayload.request_id)
+          && !useChatStore.getState().getRuntime(sessionId)?.messages.some(
+            (message) => message.id === 'plan-' + normalizedPayload.request_id
+          )
         ) {
           planBubbleRequestIdsRef.current.add(normalizedPayload.request_id);
           useChatStore.getState().addMessage(sessionId, {
@@ -6750,6 +6826,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     receiveContextUsage,
     clearThinkingForVisibleOutput,
     findActiveTeamLeaderMessage,
+    resolveTeamLeaderOutputMessage,
     closeActiveTeamLeaderMessages,
     reconcileAgentGroupBinding,
     updateSession,

@@ -158,6 +158,16 @@
   margin-bottom: 16px;
 }
 
+@media (max-height: 360px) {
+  .icon-rail-nav-item--mode-switch {
+    margin-block: 4px;
+  }
+
+  .icon-rail-logo {
+    height: 28px;
+  }
+}
+
 .enterprise-context-popover {
   position: absolute;
   z-index: 1500;
@@ -345,6 +355,28 @@
 /* ============================================
    WebUI user entry (application.sidebar.footer)
    ============================================ */
+
+.icon-rail-footer-anchor {
+  width: 100%;
+  flex-shrink: 0;
+}
+
+@media (max-height: 260px) {
+  .icon-rail-scroll {
+    min-height: 48px;
+  }
+
+  .icon-rail-footer-anchor {
+    flex-shrink: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .icon-rail-footer-anchor::-webkit-scrollbar {
+    display: none;
+  }
+}
 
 /* Slot container: keep the entries centered and clear of the window edge.
    The host renders a column flex box; horizontal centering needs align-items. */

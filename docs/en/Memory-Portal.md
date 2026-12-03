@@ -9,8 +9,9 @@ existing memories are retained.
 
 When the installed JiuwenMemory supports the Portal, it uses the same built-in HTTP listener and store as the memory plugin, even when the legacy built-in mode is set to `sdk`.
 The locked JiuwenMemory `0.2.1` supports memory reads and writes over that listener, but does not provide the Portal or its model settings.
-No separate memory service, API key configuration for the Portal, or iframe origin list is needed. The browser must be able to reach
-the loopback listener on the machine running Swarm. If the listener is unavailable, the Portal does not fall back to a separate SDK store.
+No separate memory service, Portal API key configuration, or iframe origin list is needed. The page, assets and API calls use
+the Swarm Web same-origin proxy. The browser only needs the Swarm Web address; do not expose or map the Memory loopback port.
+The Web service and managed Memory listener must run on the same machine. If the listener is unavailable, the Portal does not fall back to a separate SDK store.
 The page shows personal memories permitted by Memory; it does not bypass project or team access rules.
 
 The following configuration explicitly enables the management page:
@@ -55,3 +56,18 @@ allowing only trusted Swarm origins.
 
 Saving the page switch does not wait for Portal initialization. Connection changes wait at most one second for the service lock.
 If that wait times out, normal configuration reload continues; the next Portal open or reconnect reconciles the latest settings.
+
+## Network waits and errors
+
+A Portal endpoint registration failure does not stop a healthy Memory service. After resolving file permissions
+or contention, open the memory page or click Reconnect to retry registration without restarting Memory.
+
+Opening a launch link retains the 45-second frontend limit. The proxy allows 5 seconds to connect to Memory,
+30 seconds of network wait for pages and bootstrap, and 300 seconds for Portal business APIs. These are not end-to-end deadlines.
+A stopped service returns 503, a connection failure 502, and a network timeout 504. Upstream business and authorization errors
+retain their original status. Writes are never retried automatically: refresh and check the result before resubmitting.
+Remote clipboard access still requires a browser-recognized secure context, normally HTTPS; loopback follows browser rules.
+
+For a separate Vite development frontend, keep a Python Web service running with the same `JIUWENSWARM_DATA_DIR`
+and set `JIUWENSWARM_PORTAL_WEB_TARGET` to its address, for example `http://127.0.0.1:6273`. Run Vite on a different port.
+The target is Swarm Web, not the Memory listener. Production Web and desktop launches do not need this development variable.

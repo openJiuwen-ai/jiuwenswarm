@@ -270,8 +270,7 @@ def _sandbox_isolation_custom_id(project_dir: str | Path | None) -> str:
     resolved = _resolve_project_dir(project_dir)
     if resolved is None:
         return "project_default"
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
-    return f"project_{digest}"
+    return "project_" + hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
 
 
 def _resolve_posix_id(value: str, *, kind: Literal["user", "group"]) -> str | None:
@@ -658,6 +657,13 @@ def _team_mount_intent(team_context: dict[str, str] | None) -> list[tuple[str, s
     return [(str(p), "rw") for p in safe_paths]
 
 
+def _consultation_resource_leaf(resource: str) -> Path:
+    leaf = Path(resource).resolve(strict=True)
+    if leaf.name != "consult-reference-models" or not (leaf / "SKILL.md").is_file():
+        raise ValueError("Consultation skill mount must point to the shared skill directory")
+    return leaf
+
+
 def build_filesystem_policy(
     files_runtime: dict[str, Any] | None,
     *,
@@ -665,6 +671,7 @@ def build_filesystem_policy(
     is_code_agent: bool = False,
     startup_mode: str | None = None,
     team_context: dict[str, str] | None = None,
+    consultation_skill_dir: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """build jiuwenbox filesystem policy."""
     del is_code_agent  # retained for caller compatibility
@@ -839,6 +846,24 @@ def build_filesystem_policy(
             )
         _record_user_deny_bind(path, path)
 
+    if consultation_skill_dir is not None:
+        leaf = _consultation_resource_leaf(consultation_skill_dir)
+        target = str(leaf)
+        inherits_deny = any(leaf.is_relative_to(Path(path).resolve()) for path in read_only_promote)
+        if inherits_deny:
+            # Explicit deny takes precedence even if YAML also lists a writable child.
+            bind_mounts[:] = [
+                mount for mount in bind_mounts
+                if mount["mode"] != "rw" or not Path(mount["sandbox_path"]).resolve().is_relative_to(leaf)
+            ]
+            read_write_promote[:] = [
+                path for path in read_write_promote if not Path(path).resolve().is_relative_to(leaf)
+            ]
+            if not any(mount["sandbox_path"] == target for mount in bind_mounts):
+                _record_ro_resource_bind(target, target)
+        elif not any(mount["sandbox_path"] == target for mount in bind_mounts):
+            _mount_rw_dir(leaf)
+
     # Keep Gateway state read-only even when a project mount contains it.
     from agent_gateway.common.paths import get_gateway_cron_dir
 
@@ -867,9 +892,21 @@ def build_filesystem_policy(
     return {"filesystem_policy": fs_policy}, upload_list
 
 
+def _adx_consultation_source(leaf: Path) -> Path:
+    """Use the same host home mapping as the AgentOS task mounts."""
+    if is_agentos_runtime():
+        user_directory = os.environ.get("JIUWENSWARM_USER_DIRECTORY")
+        home = Path.home().resolve()
+        if user_directory and leaf.is_relative_to(home):
+            return Path(user_directory) / leaf.relative_to(home)
+    return leaf
+
+
 def _entry_custom_id(
     isolation_custom_id: str | None,
     project_dir: str | Path | None,
+    *,
+    consultation_mount: tuple[str, str, str] | None = None,
 ) -> str:
     """Resolve the isolation custom id: caller-supplied entry id wins over project hash.
 
@@ -877,9 +914,11 @@ def _entry_custom_id(
     ``entry_<team>_<entry>`` id so every spec entry maps to its own isolation
     key; the single-agent path keeps the project-hash derivation unchanged.
     """
-    if isolation_custom_id:
-        return isolation_custom_id
-    return _sandbox_isolation_custom_id(project_dir)
+    key = isolation_custom_id or _sandbox_isolation_custom_id(project_dir)
+    if consultation_mount is not None:
+        identity = hashlib.sha256("\x00".join(consultation_mount).encode("utf-8")).hexdigest()[:16]
+        key = f"{key}_moa_skill_{identity}"
+    return key
 
 
 def create_sandbox_sysop_card(
@@ -896,6 +935,7 @@ def create_sandbox_sysop_card(
     startup_mode: str | None = None,
     isolation_custom_id: str | None = None,
     team_context: dict[str, str] | None = None,
+    consultation_skill_dir: str | None = None,
 ) -> SysOperationCard | None:
     """Create a sandbox SysOperationCard for the configured provider."""
     # 触发 sandbox provider 注册（@SandboxRegistry.provider 装饰器副作用）
@@ -911,8 +951,25 @@ def create_sandbox_sysop_card(
             install_no_host_fallback_jiuwenbox_providers()
 
         if normalized_type == "adx-environment":
-            custom_id = _entry_custom_id(isolation_custom_id, project_dir)
             extra_params = _build_adx_extra_params()
+            consultation_mount = None
+            if consultation_skill_dir is not None:
+                leaf = _consultation_resource_leaf(consultation_skill_dir)
+                source = _adx_consultation_source(leaf)
+                mounts = extra_params["mounts"]
+                covering = max(
+                    (mount for mount in mounts if leaf.is_relative_to(mount["target"])),
+                    key=lambda mount: len(Path(mount["target"]).parts),
+                    default=None,
+                )
+                mode = "ro" if covering is not None and "ro" in covering.get("options", []) else "rw"
+                if covering is not None and Path(covering["target"]) == leaf:
+                    if Path(covering["host_path"]).resolve() != source.resolve():
+                        raise ValueError("ADX consultation Skill mount points to a different directory")
+                else:
+                    mounts.append({"host_path": str(source), "target": str(leaf), "options": [mode]})
+                consultation_mount = (str(source), str(leaf), mode)
+            custom_id = _entry_custom_id(isolation_custom_id, project_dir, consultation_mount=consultation_mount)
             connection = extra_params.pop("connection", None) or {}
             # The HTTP provider gets the endpoint from the launcher and authentication from the card.
             token = connection.get("token")
@@ -962,6 +1019,7 @@ def create_sandbox_sysop_card(
             is_code_agent=is_code_agent,
             startup_mode=startup_mode,
             team_context=team_context,
+            consultation_skill_dir=consultation_skill_dir,
         )
         # Forward the configured sandbox network mode in the client policy
         # fragment: jiuwenbox's append-merge only preserves fields present in
@@ -1016,7 +1074,12 @@ def create_sandbox_sysop_card(
         if idle_check_interval is not None:
             extra_params["idle_check_interval"] = idle_check_interval
 
-        isolation_custom_id = _entry_custom_id(isolation_custom_id, project_dir)
+        consultation_mount = None
+        if consultation_skill_dir is not None:
+            leaf = str(_consultation_resource_leaf(consultation_skill_dir))
+            read_only = policy.get("filesystem_policy", {}).get("read_only", [])
+            consultation_mount = (leaf, leaf, "ro" if leaf in read_only else "rw")
+        isolation_custom_id = _entry_custom_id(isolation_custom_id, project_dir, consultation_mount=consultation_mount)
         # Do not reattach to a pre-upgrade sandbox using the old mount policy.
         isolation_custom_id = f"{isolation_custom_id}_cron_ro"
         gateway_config = SandboxGatewayConfig(
@@ -1078,6 +1141,7 @@ def create_sandbox_sysop_card(
     except Exception as exc:  # noqa: BLE001
         logger.warning("[sysop_builder] create sandbox sysop card failed: %s", exc)
         return None
+
 
 
 def create_local_sysop_card() -> SysOperationCard:

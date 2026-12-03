@@ -782,7 +782,9 @@ class DesignerGraphToolkit:
         if target == self.ctx.node_id:
             return "cannot run the current node"
         result = await self.spawner.spawn_node_agent(self.ctx.run_id, target)
-        if "not available" not in result:
+        from jiuwenswarm.server.runtime.design.readiness import is_refusal
+
+        if "not available" not in result and not is_refusal(result):
             self.spawned.append(target)
         return result
 
@@ -1767,7 +1769,8 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         ),
         make_tool(
             "designer_node_run",
-            "启动另一个节点上的 Agent。",
+            "启动另一个节点上的 Agent。上游没有产出时返回 JSON"
+            "（code=NEEDS_FULL_RUN）：此时应先全量运行整张图，再重跑该节点。",
             {
                 "type": "object",
                 "properties": {"node_id": {"type": "string"}},

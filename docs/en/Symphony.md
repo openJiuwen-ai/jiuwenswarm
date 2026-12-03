@@ -188,6 +188,10 @@ On startup after an upgrade, the application imports the last published legacy S
 
 Configuration upgrades are saved even if the graph import fails. An interrupted import retries on the next startup. Incompatible storage is logged and skipped.
 
+Build requests for the same skill graph share the active build and its progress. When the skill index and graph need the same fingerprint directory, the second build waits for the first fingerprint write to finish. Cancelling from the worker that started the graph build also cancels this wait. If another worker owns the build, the page reports that the build is still running.
+
+If `storage.artifact_root` is explicitly set to a directory whose name differs from `runtime`, new build logs are written to a directory dedicated to that root. Earlier build history stays at its previous location. The published skill graph remains available from the configured root.
+
 #### How to read the skill graph
 
 | Element | Description |
@@ -203,7 +207,7 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 
 | Area | Purpose |
 |------|---------|
-| **Left panel** | Shows visible skill/link counts, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
+| **Left panel** | Shows the number of skills and links on the canvas, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
 | **Canvas** | Shows the relationship graph. Drag to pan, scroll to zoom, or use the top-right zoom-out, zoom percentage, and zoom-in controls; click a node to inspect it |
 | **Right details** | Shows the selected skill's ID, in-degree, out-degree, description, tasks, and linked skills. On narrower pages, it opens as a right-side overlay drawer without shrinking the canvas |
 
@@ -502,6 +506,8 @@ Disabling discovery stops new automatic work, distillation, installation and pub
 ### Use
 
 Ask the Agent to distill a completed multi-Skill workflow. `skillpack_distill` reads persisted real execution evidence and produces a candidate. Installation requires confirmation after inspecting the members and instructions.
+
+By default, anonymous Web sessions in the same personal workspace share SkillPack drafts. Restricting a request to the current session or specific traces uses that evidence scope. Installation confirmation belongs to the requesting session, and the server revalidates execution evidence and members before installing.
 
 Automatic discovery checks currently installed Packs. A Pack with the same complete members and directed execution chain suppresses duplicate creation offers across sessions and restarts, even when disabled. A different execution order remains a different combination. Explicit distillation requests, installation confirmation and execution validation are unchanged.
 

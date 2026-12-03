@@ -303,7 +303,9 @@ body.workspace-resize-active iframe {
   /* Shell icon rail */
   .shell--icon-rail {
     grid-template-columns: var(--mode-rail-width) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     grid-template-areas: 'nav content';
+    animation-name: fade-in;
     --tool-panel-width: 300px;
   }
 

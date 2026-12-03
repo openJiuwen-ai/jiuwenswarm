@@ -370,6 +370,9 @@ async def test_scope_cache_close_failure_retains_worker_and_limit(environment):
     service, flow, skills = environment
     scope = CandidateEvidenceScope.resolve("session-a", "", "current_session", None)
     config = symphony_config_from_dict({"capability": {"sources": [{"type": "skill", "root": skills}]}})
+    snapshot = member_snapshot(skills, ["search", "writer"], [])
+    CandidateScopeStore(flow.store.root).record_trace("trace-0", "session-a", snapshot)
+    await flow.submit(annotate_member_types(_execution("trace-0"), skills))
     retired = SimpleNamespace(close=AsyncMock(side_effect=RuntimeError("close failed")))
     for index in range(8):
         service._skillpack_candidate_flows[("old", str(index))] = retired
@@ -687,6 +690,161 @@ def local_web_sessions(monkeypatch):
         init_session_metadata(session_id=session_id, channel_id="web")
 
 
+@pytest.mark.asyncio
+async def test_personal_skillpack_draft_is_reused_across_sessions_and_restart(
+    environment, local_web_sessions, monkeypatch,
+):
+    from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata
+
+    service, source, skills = environment
+    for session_id in ("local-c", "local-d"):
+        init_session_metadata(session_id=session_id, channel_id="web")
+    await service.submit_evolution_and_notify(
+        None, _execution("trace-0"), session_id="local-a", capture_mode="agent", channel_id="web",
+    )
+    candidate_root = source.store.root / "skillpack_candidates"
+    draft, = candidate_root.glob("*/recipes/*/v1.json")
+    content = draft.read_bytes()
+    modified_at = draft.stat().st_mtime_ns
+    assert json.loads(content)["grade"] == "candidate"
+    for session_id in ("local-a", "local-b", "local-c", "local-d"):
+        result = await service.prepare_skillpack_candidates(session_id=session_id)
+        assert result == {"success": True, "candidates": [], "scope": "current_user"}
+    service._notify_candidate.assert_not_awaited()
+    runtime = service.runtime()
+    await service.close()
+
+    restarted = SwarmSymphonyService()
+    monkeypatch.setattr(restarted, "_runtime_for", lambda _config: runtime)
+    monkeypatch.setattr(restarted, "_notify_candidate", AsyncMock())
+    result = await restarted.prepare_skillpack_candidates(session_id="local-d")
+    assert result["candidates"] == []
+    assert list(candidate_root.iterdir()) == [draft.parents[2]]
+    assert draft.read_bytes() == content
+    assert draft.stat().st_mtime_ns == modified_at
+    for index, session_id in enumerate(("local-b", "local-c"), start=1):
+        await restarted.submit_evolution_and_notify(
+            None, _execution(f"trace-{index}"), session_id=session_id, capture_mode="agent", channel_id="web",
+        )
+        assert restarted._notify_candidate.await_count == (1 if index == 2 else 0)
+    assert list(candidate_root.iterdir()) == [draft.parents[2]]
+    preview = restarted._notify_candidate.call_args.kwargs["preview"]
+    assert preview["evidence_trace_ids"] == ["trace-0", "trace-1", "trace-2"]
+    assert preview["review"] == "approved"
+    assert {path.name for path in skills.iterdir()} == {"search", "writer"}
+    await restarted.close()
+
+
+@pytest.mark.asyncio
+async def test_empty_skillpack_query_does_not_create_candidate_store(environment, local_web_sessions):
+    service, source, _ = environment
+    result = await service.prepare_skillpack_candidates(session_id="local-a")
+    assert result["candidates"] == []
+    candidate_root = source.store.root / "skillpack_candidates"
+    assert not candidate_root.exists()
+    assert not service._skillpack_candidate_flows
+
+    await service.submit_evolution_and_notify(
+        None, _execution("trace-0"), session_id="local-a", capture_mode="agent", channel_id="web",
+    )
+    result = await service.prepare_skillpack_candidates(session_id="local-b", source_refs=["missing"])
+    assert result["candidates"] == []
+    result = await service.prepare_skillpack_candidates(session_id="local-b", scope="current_session")
+    assert result["candidates"] == []
+    assert len(list(candidate_root.iterdir())) == 1
+    await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [OSError, ValueError])
+async def test_first_skillpack_query_handles_unreadable_evidence(environment, local_web_sessions, monkeypatch, error):
+    service, source, _ = environment
+    monkeypatch.setattr(source.store, "read_evidence", Mock(side_effect=error("evidence read failed")))
+
+    result = await service.prepare_skillpack_candidates(session_id="local-a")
+
+    assert result == {"success": True, "candidates": [], "scope": "current_user"}
+    assert not (source.store.root / "skillpack_candidates").exists()
+    assert not service._skillpack_candidate_flows
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_first_skillpack_query_reads_and_hashes_evidence_off_event_loop(
+    environment, local_web_sessions, monkeypatch,
+):
+    from threading import current_thread
+
+    from jiuwenswarm.runtime.symphony import skillpack_candidates, service as service_module
+
+    service, source, skills = environment
+    snapshot = member_snapshot(skills, ["search", "writer"], [])
+    CandidateScopeStore(source.store.root).record_trace("trace-0", "local-a", snapshot)
+    await source.submit(annotate_member_types(_execution("trace-0"), skills))
+    event_loop_thread = current_thread()
+    disabled_threads = []
+    read_threads = []
+    hash_threads = []
+    read_evidence = source.store.read_evidence
+    hash_members = skillpack_candidates.member_snapshot
+
+    def read_disabled(*, skills_dir):
+        assert skills_dir == skills
+        disabled_threads.append(current_thread())
+        return []
+
+    def read_source_evidence():
+        read_threads.append(current_thread())
+        return read_evidence()
+
+    def read_member_snapshot(root, members, disabled):
+        hash_threads.append(current_thread())
+        return hash_members(root, members, disabled)
+
+    monkeypatch.setattr(service_module, "load_execution_disabled_skills", read_disabled)
+    monkeypatch.setattr(source.store, "read_evidence", read_source_evidence)
+    monkeypatch.setattr(skillpack_candidates, "member_snapshot", read_member_snapshot)
+
+    result = await service.prepare_skillpack_candidates(session_id="local-b")
+
+    assert result["candidates"] == []
+    assert list((source.store.root / "skillpack_candidates").glob("*/recipes/*/v1.json"))
+    assert disabled_threads[0] is read_threads[0] is hash_threads[0]
+    assert read_threads[0] is not event_loop_thread
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_install_with_missing_candidate_store_and_unreadable_evidence_requires_reconfirmation(
+    environment, local_web_sessions, monkeypatch, tmp_path,
+):
+    service, source, _ = environment
+    await _collect(service, "local-a")
+    candidate = (await service.prepare_skillpack_candidates(session_id="local-b"))["candidates"][0]
+    request = await service.request_skillpack_candidate(
+        recipe_id=candidate["recipe_id"], recipe_version=candidate["recipe_version"],
+        session_id="local-b", channel_id="web",
+    )
+    approval = CandidateScopeStore(source.store.root).approval(request["request_id"])
+    directory = source.store.root / "skillpack_candidates" / approval["candidate_store_key"]
+    await service.close()
+    directory.rename(tmp_path / "unavailable-candidate-store")
+    restarted = SwarmSymphonyService()
+    monkeypatch.setattr(restarted, "_runtime_for", lambda _config: SimpleNamespace(flow=source))
+    monkeypatch.setattr(source.store, "read_evidence", Mock(side_effect=OSError("evidence read failed")))
+    manager = Mock()
+
+    result = await restarted.install_candidate(
+        request_id=request["request_id"], recipe_id=candidate["recipe_id"], recipe_version=candidate["recipe_version"],
+        package_id=None, integrity=None, skill_manager=manager, session_id="local-b",
+    )
+
+    assert result == {"installed": False, "reason": "evidence_changed_reconfirm"}
+    assert not directory.exists()
+    manager.install_symphony_skill_artifact.assert_not_called()
+    await restarted.close()
+
+
 def _personal_evidence_scope(session_id, user_id, scope, source_refs):
     from jiuwenswarm.common.utils import get_agent_workspace_dir
 
@@ -732,7 +890,10 @@ async def test_evidence_scan_reads_each_session_once_without_reusing_identity_ca
         source.store.append_evidence(replace(original, trace_id=trace_id))
         ownership.record_trace(trace_id, "local-b", snapshot)
     identity = _personal_evidence_scope("local-b", "", "current_user", None)
-    scoped = ScopedCandidateStore(source.store, identity, skills, lambda: [])
+    scoped = ScopedCandidateStore(
+        source.store, identity, skills, lambda: [],
+        root=source.store.root / "skillpack_candidates" / identity.storage_key,
+    )
     path = lifecycle.resolve_session("local-a") / "metadata.json"
     original_metadata = json.loads(path.read_text())
     changed_metadata = {**original_metadata, field: value}
@@ -869,7 +1030,7 @@ async def test_preview_scan_cache_cannot_authorize_install_after_contributor_cha
 
     if after_review:
         identity = _personal_evidence_scope("local-b", "", "current_user", None)
-        scoped = service._skillpack_candidate_flows[(str(source.store.root.resolve()), identity.key)]
+        scoped = service._skillpack_candidate_flows[(str(source.store.root.resolve()), identity.storage_key)]
         prepare = scoped.review_and_prepare_install
 
         async def review_then_change(*args, **kwargs):
@@ -1053,31 +1214,58 @@ async def test_local_approval_requires_unchanged_host_scope(environment, local_w
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_state", [None, "pending", "installed"])
 async def test_local_cross_session_history_and_confirmation_survive_restart(
-    environment, local_web_sessions, monkeypatch, allow_macos_pytest_temp_sources,
+    environment, local_web_sessions, monkeypatch, allow_macos_pytest_temp_sources, legacy_state,
 ):
     service, source, skills = environment
-    await _collect(service, "local-a")
     store = CandidateScopeStore(source.store.root)
+    with monkeypatch.context() as layout:
+        if legacy_state:
+            layout.setattr(CandidateEvidenceScope, "storage_key", property(lambda scope: scope.key))
+        await _collect(service, "local-a")
+        candidate = (await service.prepare_skillpack_candidates(session_id="local-b"))["candidates"][0]
+        candidate_arguments = {
+            "recipe_id": candidate["recipe_id"], "recipe_version": candidate["recipe_version"],
+            "session_id": "local-b",
+        }
+        request = await service.request_skillpack_candidate(**candidate_arguments, channel_id="web")
+    request_id = request["request_id"]
+    approval = store.approval(request_id)
+    storage_key = approval["candidate_store_key"]
+    if legacy_state:
+        assert approval.pop("candidate_store_key") == approval["evidence_scope_key"]
+        store.grant(request_id, approval)
     original_ownership = store.trace_ownership()
-    candidate = (await service.prepare_skillpack_candidates(session_id="local-b"))["candidates"][0]
-    request = await service.request_skillpack_candidate(
-        recipe_id=candidate["recipe_id"], recipe_version=candidate["recipe_version"],
-        session_id="local-b", channel_id="web",
-    )
+    arguments = {
+        **candidate_arguments, "request_id": request_id, "package_id": None, "integrity": None,
+        "skill_manager": SkillManager(workspace_dir=str(skills.parent)),
+    }
+    if legacy_state == "installed":
+        assert (await service.install_candidate(**arguments))["newly_installed"]
     await service.close()
+
     restarted = SwarmSymphonyService()
     monkeypatch.setattr(restarted, "runtime", lambda: SimpleNamespace(flow=source))
     monkeypatch.setattr(restarted, "_runtime_for", lambda _config: SimpleNamespace(flow=source))
-    arguments = {
-        "request_id": request["request_id"], "recipe_id": candidate["recipe_id"],
-        "recipe_version": candidate["recipe_version"], "package_id": None, "integrity": None,
-        "skill_manager": SkillManager(workspace_dir=str(skills.parent)), "session_id": "local-b",
-    }
+    monkeypatch.setattr(restarted, "_notify_candidate", AsyncMock())
+    if legacy_state:
+        shared = (await restarted.prepare_skillpack_candidates(session_id="local-b"))["candidates"][0]
+        assert (shared["recipe_id"], shared["recipe_version"]) == (candidate["recipe_id"], candidate["recipe_version"])
+        new_request = await restarted.request_skillpack_candidate(**candidate_arguments, channel_id="web")
+        assert new_request["request_id"] != request_id
+        assert store.approval(new_request["request_id"])["candidate_store_key"] != storage_key
+    denied = await restarted.install_candidate(**{**arguments, "session_id": "local-a"})
+    assert denied == {"installed": False, "reason": "invalid_request_id"}
     receipt = await restarted.install_candidate(**arguments)
-    assert receipt["installed"] and receipt["newly_installed"]
+    assert receipt["installed"]
+    assert receipt["newly_installed"] == (legacy_state != "installed")
+    if legacy_state == "installed":
+        assert receipt["replayed"]
     replay = await restarted.install_candidate(**arguments)
     assert replay["installed"] and replay["replayed"]
+    receipt_path = source.store.root / "skillpack_candidates" / storage_key / "install_receipts" / f"{request_id}.json"
+    assert receipt_path.is_file()
     assert (skills / "writer-pack" / "SKILL.md").is_file()
     assert store.trace_ownership() == original_ownership
     assert all(record["user_id"] == "" for record in original_ownership.values())
@@ -1268,10 +1456,12 @@ async def test_foreign_evidence_after_confirmation_does_not_change_install(envir
 @pytest.mark.asyncio
 async def test_scope_workers_are_bounded_and_closed(environment):
     service, _, _ = environment
-    await service.prepare_skillpack_candidates(session_id="empty-0")
-    first = next(iter(service._skillpack_candidate_flows.values()))
-    for index in range(1, 9):
-        await service.prepare_skillpack_candidates(session_id=f"empty-{index}")
+    for index in range(9):
+        await service.submit_evolution_and_notify(
+            None, _execution(f"trace-{index}"), session_id=f"session-{index}", capture_mode="agent", channel_id="web",
+        )
+        if index == 0:
+            first = next(iter(service._skillpack_candidate_flows.values()))
     assert len(service._skillpack_candidate_flows) == 8
     assert first._closed
     retained = tuple(service._skillpack_candidate_flows.values())

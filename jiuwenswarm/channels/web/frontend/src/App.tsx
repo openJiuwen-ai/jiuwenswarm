@@ -2,14 +2,9 @@ import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
-import { isConversationModelGroupBlocked } from './multi-session/state/conversationModelSelection';
+import { supportsMultiModelCollaboration } from './multi-session/state/conversationModelSelection';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
 import { HistoryRefreshQueue } from './features/historyRefreshQueue';
-import {
-  applyMultiModelCollaborationSnapshot,
-  getMultiModelCollaborationRevision,
-  isMultiModelCollaborationEnabled,
-} from './features/multiModelCollaboration/featureConfig';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
@@ -48,6 +43,7 @@ import { normalizeComposerSkillOrder } from './components/ChatPanel/composerDraf
 import { usePromptSuggestionBox } from './hooks/usePromptSuggestionBox';
 import { DesktopTextEditContextMenu } from './components/DesktopTextEditContextMenu';
 import { SessionSidebar } from './components/SessionSidebar';
+import { SidebarFooterProvider } from './components/SessionSidebar/SidebarFooter';
 import { JiuwenMateApp } from './features/jiuwenmate/JiuwenMateApp';
 import { reenterJiuwenMate } from './features/jiuwenmate/publicNav';
 import type { JiuwenMateExistingPage } from './features/jiuwenmate/types';
@@ -2631,7 +2627,6 @@ function AppContent({
   const fetchConfig = useCallback(async (attempt = 0): Promise<void> => {
     const contextEpoch = browserClientCapabilities.getEpoch();
     try {
-      const collaborationRevision = getMultiModelCollaborationRevision();
       const memoryRevision = getMemoryRevision();
       const config = await request<Record<string, unknown>>('config.get');
       if (contextEpoch !== browserClientCapabilities.getEpoch()) return;
@@ -2645,14 +2640,7 @@ function AppContent({
       setTeamOrganizationUiEnabled(config.team_organization_ui_enabled);
       setComfyuiWorkflowEnabled(config.comfyui_workflow_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
-      const collaborationSnapshotApplied = applyMultiModelCollaborationSnapshot(
-        config.multi_model_collaboration_enabled,
-        collaborationRevision,
-      );
-      setServerConfig(collaborationSnapshotApplied ? config : {
-        ...config,
-        multi_model_collaboration_enabled: isMultiModelCollaborationEnabled(),
-      });
+      setServerConfig(config);
       setConfigError(null);
       if (!modelSetupGuideEvaluatedRef.current) {
         modelSetupGuideEvaluatedRef.current = true;
@@ -3398,6 +3386,7 @@ function AppContent({
             useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
             isTeamSessionLive(sessionId),
           ),
+          true,
         );
         setHistoryPagerMeta(sessionId, {
           nextCursor: cursorMeta.nextCursor,
@@ -3453,6 +3442,7 @@ function AppContent({
               useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
               isTeamSessionLive(sessionId),
             ),
+            true,
           );
         }
         setHistoryPagerMeta(sessionId, {
@@ -4298,26 +4288,8 @@ function AppContent({
       return;
     }
     const provenance = options && !('queuedTaskId' in options) ? options : undefined;
-    const currentState = useSessionStore.getState();
-    const currentRuntime = currentState.getRuntime(currentSessionId);
-    const currentMetadata = currentState.currentSession?.session_id === currentSessionId
-      ? currentState.currentSession
-      : currentState.sessions.find((session) => session.session_id === currentSessionId);
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
-    if (
-      !isDesignLanding &&
-      !useChatStore.getState().getRuntime(currentSessionId)?.isProcessing &&
-      isConversationModelGroupBlocked({
-        mode: currentRuntime?.mode,
-        cronId: currentMetadata?.cron_id,
-        selectedModelSelection: currentRuntime?.selectedModelSelection,
-        collaborationEnabled: isMultiModelCollaborationEnabled(),
-      })
-    ) {
-      toast.open({ content: t('chat.modelSelector.collaborationDisabled'), variant: 'error' });
-      return;
-    }
     if (currentSessionId === NEW_CONVERSATION_ID) {
       const persistCommand = parsePersistSessionCommand(content);
       if (persistCommand.persistSession && !persistCommand.content) {
@@ -4412,7 +4384,12 @@ function AppContent({
           createParams.previous_session_id = previousSession.sessionId;
           createParams.previous_mode = previousSession.mode;
         }
-        if (runtimeSettings.selectedModelName) {
+        if (
+          runtimeSettings.selectedModelSelection?.type === 'model_group'
+          && supportsMultiModelCollaboration(runtimeSettings.mode)
+        ) {
+          createParams.model_selection = runtimeSettings.selectedModelSelection;
+        } else if (runtimeSettings.selectedModelName) {
           createParams.model_name = runtimeSettings.selectedModelName;
         }
         if (workContext.project_id) {
@@ -4552,13 +4529,17 @@ function AppContent({
         restoreUnsentInput(NEW_CONVERSATION_ID, content);
         console.error('Failed to create conversation:', error);
         const quotaHit = isWorkspaceQuotaError(error);
+        const jevConfigRequired = (error as WebError | undefined)?.code === 'JEV_CONFIGURATION_REQUIRED';
         setCreateErrorNotice(
           quotaHit
             ? {
                 title: t('multiSession.errors.quotaExceededTitle'),
                 kind: 'quota',
               }
-            : { title: t('multiSession.errors.create'), kind: 'generic' },
+            : {
+                title: t(jevConfigRequired ? 'chat.modelSelector.jevConfigurationRequired' : 'multiSession.errors.create'),
+                kind: 'generic',
+              },
         );
       } finally {
         creatingSessionRef.current = false;
@@ -5688,10 +5669,29 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     }
   }, [activeNav, sessionId, webUIPage]);
 
+  const webUIReady = (initialDataLoaded || configError !== null) && isConnected;
+  const sidebarSessionId = sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null;
+  const applicationPresentation = (
+    <ApplicationPresentationHost sessionId={sessionId} connected={isConnected}
+      onSelect={preparePresentationConversation}
+      onSend={async (conversation, text) => {
+        if (conversation.sessionId === NEW_CONVERSATION_ID) {
+          const acceptedSessionId = await handleSendMessage(text);
+          return { accepted: typeof acceptedSessionId === 'string', conversationKey: acceptedSessionId ?? sessionIdRef.current };
+        }
+        const accepted = await sendMessage(text, conversation.sessionId);
+        return { accepted, conversationKey: conversation.conversationKey };
+      }}
+      onStop={(conversation) => cancelAgentConversation(conversation.sessionId)}
+      onWorkspace={preparePresentationConversation} />
+  );
+
   if (isJiuwenMate) {
     return (
-      <>
+      <SidebarFooterProvider ready={webUIReady} sessionId={null}>
+        {applicationPresentation}
         <JiuwenMateApp
+          webUIReady={webUIReady}
           onExit={() => {
             setIsJiuwenMate(false);
             if (route.kind === 'group-chat') navigate({ kind: 'chat-new' });
@@ -5704,7 +5704,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           confirmDiscardSettings={confirmDiscardSettings}
         />
         <LoginDialog />
-      </>
+      </SidebarFooterProvider>
     );
   }
 
@@ -5719,8 +5719,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
     ) : null;
 
   return (
+    <SidebarFooterProvider ready={webUIReady} sessionId={sidebarSessionId}>
+    {applicationPresentation}
     <WebUISlotProvider
-      sessionId={sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null}
+      sessionId={sidebarSessionId}
       activePage={activeNav === 'webui' ? webUIPage : null}
       onOpenPage={(target) => {
         if (handleNavigate('webui')) setWebUIPage(target);
@@ -5732,21 +5734,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       data-session-id={sessionId}
     >
       <ApplicationConversationRuntimes sessionId={sessionId} />
-      <ApplicationPresentationHost sessionId={sessionId} connected={isConnected}
-        onSelect={preparePresentationConversation}
-        onSend={async (conversation, text) => {
-          if (conversation.sessionId === NEW_CONVERSATION_ID) {
-            const acceptedSessionId = await handleSendMessage(text);
-            return { accepted: typeof acceptedSessionId === 'string', conversationKey: acceptedSessionId ?? sessionIdRef.current };
-          }
-          const accepted = await sendMessage(text, conversation.sessionId);
-          return { accepted, conversationKey: conversation.conversationKey };
-        }}
-        onStop={(conversation) => cancelAgentConversation(conversation.sessionId)}
-        onWorkspace={preparePresentationConversation} />
       {/* Navigation Sidebar */}
       <SessionSidebar
-        webUIReady={(initialDataLoaded || configError !== null) && isConnected}
+        webUIReady={webUIReady}
         activeNav={activeNav}
         onNavigate={handleNavItemClick}
         onNewSession={handleNewSession}
@@ -6457,6 +6447,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       <LoginDialog />
     </div>
     </WebUISlotProvider>
+    </SidebarFooterProvider>
   );
 }
 

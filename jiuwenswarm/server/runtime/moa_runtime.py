@@ -13,71 +13,111 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from agent_gateway.common.model_selection import ModelSelection
 
-from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.browser_settings import resolve_jev_connection
-from jiuwenswarm.common.moa_config import build_moa_config_from_frontend
+from jiuwenswarm.common.model_catalog import ModelCatalog
+from jiuwenswarm.common.moa_config import REFERENCE_CONTEXT_POLICY_VERSION, build_moa_config_from_frontend
 from jiuwenswarm.server.runtime.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
 
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.moa_progress import MoaProgress
 
 
+def read_session_model_selection(
+    explicit: Any, model_name: str | None, saved: Any,
+) -> ModelSelection | None:
+    """Use the same selection precedence on the plan and chat paths."""
+    if explicit is not None:
+        return ModelSelection.model_validate(explicit)
+    if model_name:
+        if model_name.startswith(("model:", "model_group:")):
+            kind, identifier, *route = model_name.split(":", 2)
+            return ModelSelection(type=kind, id=identifier, route_id=route[0] if route else None)
+        return None
+    return ModelSelection.model_validate(saved) if saved is not None else None
+
+
 def effective_moa_enabled(config: dict[str, Any], selection: ModelSelection | dict | None,
                           *, mode: str, is_cron: bool = False) -> bool:
-    """Derive product MoA solely from experimental settings and stable selection."""
-    from agent_gateway.common.mode_matrix import is_team_mode
+    """Route interactive single-agent model groups through native admission."""
+    from agent_gateway.common.mode_matrix import deprecate_mode, is_single_agent_mode
 
-    if is_cron or is_team_mode(mode):
-        return False
-    if selection is None:
-        return False
+    return (
+        not is_cron and is_single_agent_mode(deprecate_mode(mode)) and selection is not None
+        and ModelSelection.model_validate(selection).type == "model_group"
+    )
+
+
+def _reference_tokenizer_settings(config: dict[str, Any]) -> dict[str, Any]:
+    """Reuse declared model tokenizers and the shared local cache, without probing."""
+    from jiuwenswarm.server.runtime.tokenizer_service import (
+        configured_tokenizer_profiles,
+        resolve_tokenizer_cache_dir,
+    )
+
+    react_config = config.get("react")
+    react_config = react_config if isinstance(react_config, dict) else {}
+    context_config = react_config.get("context_engine_config")
+    context_config = context_config if isinstance(context_config, dict) else {}
+    configured_registry = context_config.get("tokenizer_registry")
+    registry = deepcopy(configured_registry) if isinstance(configured_registry, list) else []
+    known = {
+        (str(item.get("provider", "")).lower(), str(item.get("model", "")).lower())
+        for item in registry if isinstance(item, dict)
+    }
+    for profile in configured_tokenizer_profiles(config):
+        if profile.spec is None:
+            continue
+        key = (str(profile.spec.get("provider", "")).lower(), str(profile.spec.get("model", "")).lower())
+        if key not in known:
+            registry.append(profile.spec)
+            known.add(key)
+    return {"tokenizer_registry": registry, "tokenizer_cache_dir": str(resolve_tokenizer_cache_dir(config))}
+
+
+def resolve_authorized_moa_group(
+    config: dict[str, Any], selection: ModelSelection | dict,
+    *, can_access: Callable[[str, str], bool] | None = None,
+):
+    """Resolve enabled group members and recheck access without opening JEV."""
     selected = ModelSelection.model_validate(selection)
     if selected.type != "model_group":
-        return False
-    if (config.get("experimental") or {}).get("multi_model_collaboration_enabled") is not True:
-        raise ValueError("Multi-model collaboration is disabled; select an ordinary model before sending")
-    return True
+        raise ValueError("MoA requires a model group selection")
+    catalog_config = deepcopy(config)
+    for group in catalog_config.get("models", {}).get("groups", []):
+        if group.get("model_group_id") == selected.id:
+            group["routes"] = [route for route in group.get("routes", []) if route.get("enabled") is not False]
+    return ModelSelectionResolver(ModelCatalog(catalog_config)).resolve(
+        ModelSelection(type="model_group", id=selected.id),
+        ModelExecutionContext(can_access=can_access),
+    )
+
+
+def _resolve_moa_jev_connection(config: dict[str, Any]) -> dict[str, str] | None:
+    """Resolve a locally usable JEV connection without probing the provider."""
+    from jiuwenswarm.common.config import get_crypto_provider, resolve_env_vars
+
+    try:
+        connection = resolve_jev_connection(config, resolve_value=resolve_env_vars)
+    except ValueError:
+        return None
+    crypto = get_crypto_provider()
+    if crypto is not None:
+        try:
+            connection["api_key"] = crypto.decrypt(connection["api_key"])
+        except Exception:
+            return None
+    api_key = connection["api_key"]
+    return connection if isinstance(api_key, str) and api_key.strip() else None
 
 
 def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dict,
                          *, can_access: Callable[[str, str], bool] | None = None,
                          scope: str | None = None):
-    """Compile the selected group; its first enabled route owns aggregation and verification."""
-    selected = ModelSelection.model_validate(selection)
-    if selected.type != "model_group":
-        raise ValueError("MoA requires a model group selection")
-    from jiuwenswarm.common.config import get_crypto_provider, resolve_env_vars
+    """Compile the selected group; its first enabled route owns aggregation."""
+    from jiuwenswarm.common.config import resolve_env_vars
 
-    experimental = build_moa_config_from_frontend({}, config, resolve_value=resolve_env_vars)
-    if experimental["multi_model_collaboration_enabled"] is not True:
-        raise ValueError("Multi-model collaboration is disabled; select an ordinary model before sending")
-    settings = experimental["multi_model_collaboration"]
-    candidate = {
-        "model_group_id": selected.id,
-        "verifier": {
-            "type": "jev" if settings["jev_enabled"] else "group_model",
-            "interval": settings["verifier_interval"],
-        },
-        "jev": {},
-    }
-    if settings["jev_enabled"]:
-        candidate["jev"] = resolve_jev_connection(config, resolve_value=resolve_env_vars)
-        crypto = get_crypto_provider()
-        if crypto is not None:
-            try:
-                candidate["jev"]["api_key"] = crypto.decrypt(candidate["jev"]["api_key"])
-            except Exception:
-                raise ValueError("JEV credential cannot be decrypted; re-enter it in Models > Jev settings") from None
-        if not candidate["jev"]["api_key"]:
-            raise ValueError("JEV api_key is required")
-    catalog_config = deepcopy(config)
-    for group in catalog_config.get("models", {}).get("groups", []):
-        if group.get("model_group_id") == selected.id:
-            group["routes"] = [route for route in group.get("routes", []) if route.get("enabled") is not False]
-    resolved = ModelSelectionResolver(ModelCatalog(catalog_config)).resolve(
-        ModelSelection(type="model_group", id=selected.id),
-        ModelExecutionContext(can_access=can_access),
-    )
+    selected = ModelSelection.model_validate(selection)
+    resolved = resolve_authorized_moa_group(config, selected, can_access=can_access)
     from openjiuwen.core.foundation.llm.routing.schema import ResolvedModelGroup
 
     # Fingerprint the resolution *before* the per-request session header goes
@@ -114,10 +154,45 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
         if requires_api_key and not model.api_key.strip():
             raise ValueError(f"MoA member {route.route_id} has no API credential")
     core_group = ResolvedModelGroup.model_validate(resolved.model_dump())
-    candidate["aggregator_route_id"] = core_group.routes[0].route_id
-    candidate["verifier"]["route_id"] = core_group.routes[0].route_id if not settings["jev_enabled"] else ""
+    candidate: dict[str, Any] = {"model_group_id": selected.id, "aggregator_route_id": core_group.routes[0].route_id}
+    if len(core_group.routes) > 1:
+        connection = _resolve_moa_jev_connection(config)
+        experimental = build_moa_config_from_frontend(
+            {}, config, resolve_value=resolve_env_vars, validate_connection=False,
+        )
+        settings = experimental["multi_model_collaboration"]
+        verifier = {"type": "group_model", "interval": settings["verifier_interval"]}
+        candidate.update({
+            "consultation_skill_dir": None,
+            "verifier": verifier,
+            "persist_reference_proposals": settings["persist_reference_proposals"],
+            "reference_timeout": settings["reference_timeout"],
+            "reference_first_output_timeout": settings["reference_first_output_timeout"],
+            "reference_idle_timeout": settings["reference_idle_timeout"],
+            "reference_max_tokens": settings["reference_max_tokens"],
+            "transient_max_attempts": settings["transient_max_attempts"],
+            "reference_transport": settings["reference_transport"],
+            "reference_context": {
+                "policy": settings["reference_context_policy"],
+                "version": REFERENCE_CONTEXT_POLICY_VERSION,
+                "window_fallback": settings["reference_context_window_fallback"],
+                "budget_ratio": settings["reference_context_budget_ratio"],
+                "tokenizer_config": _reference_tokenizer_settings(config),
+            },
+        })
+        if connection is not None:
+            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+
+            store = ConsultationPolicyStore()
+            candidate["consultation_skill_dir"] = str(store.root.resolve() / store.directory.name)
+            candidate["jev"] = connection
+            verifier.update({
+                "type": "jev",
+                "execution_score_threshold": settings["execution_score_threshold"],
+                "proposal_score_threshold": settings["proposal_score_threshold"],
+            })
     fingerprint = hashlib.sha256(json.dumps(
-        {"runtime_version": 2, "settings": candidate, "group": unscoped_group.model_dump()},
+        {"runtime_version": 6, "settings": candidate, "group": unscoped_group.model_dump()},
         sort_keys=True, default=str,
     ).encode()).hexdigest()
     return candidate, core_group, fingerprint
@@ -149,6 +224,7 @@ class MoARuntime:
     model_name: str
     _jev_client: Any = field(default=None, repr=False)
     progress: MoaProgress | None = field(default=None, repr=False)
+    model_group_id: str = ""
     _close_task: asyncio.Task | None = field(default=None, init=False, repr=False)
 
     async def aclose(self) -> None:
@@ -185,13 +261,6 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
     from openjiuwen.core.foundation.llm.routing import get_model_group_models
     from openjiuwen.harness.moa import JevConfig, MoAConfig, VerifierConfig
 
-    from jiuwenswarm.server.runtime.moa_progress import (
-        MoaProgress,
-        ProgressJevSystemOneClient,
-        ProgressLlmVerifierScorer,
-        ReferenceProgressModel,
-    )
-
     candidate, group, fingerprint = resolve_moa_settings(
         config, selection, can_access=can_access, scope=scope,
     )
@@ -202,47 +271,89 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
             aggregator=aggregator.model, config=None,
             fingerprint=fingerprint, model_name=aggregator.model_name,
         )
+
+    from jiuwenswarm.server.runtime.moa_progress import (
+        MoaProgress,
+        ProgressJevSystemOneClient,
+        ProgressLlmVerifierScorer,
+        ReferenceProgressModel,
+    )
+
+    if candidate["consultation_skill_dir"] is not None:
+        from pathlib import Path
+        from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+
+        await asyncio.to_thread(ConsultationPolicyStore(Path(candidate["consultation_skill_dir"]).parent).initialize)
     progress = MoaProgress()
-    references = tuple(ReferenceProgressModel(member.model, progress) for member in members[1:])
-    verifier = candidate["verifier"]
-    async with AsyncExitStack() as resources:
-        client = None
-        if verifier["type"] == "jev":
-            client = ProgressJevSystemOneClient(**candidate["jev"])
-            client.progress = progress
-            owned = MoARuntime(
-                aggregator.model, None, fingerprint, aggregator.model_name, _jev_client=client, progress=progress,
-            )
+    from jiuwenswarm.server.runtime.reference_context import ConversationReferenceContextBuilder
 
-            async def close_on_failure(exc_type, _exc, _traceback):
-                try:
-                    await owned.aclose()
-                except Exception:
-                    from openjiuwen.core.common.logging import agent_logger
-
-                    agent_logger.warning("MoA transport cleanup failed: reason=transport_close_failed")
-                    if exc_type is None:
-                        raise
-                return False
-
-            resources.push_async_exit(close_on_failure)
-            moa = MoAConfig(
-                reference_models=references, mode="jev_routed",
-                jev=JevConfig(client=client, interval=verifier["interval"]),
-            )
-        else:
-            scorer = ProgressLlmVerifierScorer(model=aggregator.model)
-            scorer.progress = progress
-            moa = MoAConfig(
-                reference_models=references, mode="verifier_routed",
-                scorer=scorer,
-                verifier=VerifierConfig(interval=verifier["interval"], n_evaluations=3),
-            )
-        runtime = owned if client is not None else MoARuntime(
-            aggregator=aggregator.model, config=None, fingerprint=fingerprint,
-            model_name=aggregator.model_name,
+    context_settings = candidate["reference_context"]
+    context_builder = None
+    if context_settings["policy"] == "conversation":
+        context_builder = ConversationReferenceContextBuilder(
+            max_output_tokens=candidate["reference_max_tokens"],
+            fallback_window=context_settings["window_fallback"],
+            budget_ratio=context_settings["budget_ratio"],
+            tokenizer_config=context_settings["tokenizer_config"],
         )
-        runtime.config = moa
-        runtime.progress = progress
+    references = tuple(
+        ReferenceProgressModel(
+            member.model, progress, reference_timeout=candidate["reference_timeout"],
+            reference_first_output_timeout=candidate["reference_first_output_timeout"],
+            reference_idle_timeout=candidate["reference_idle_timeout"],
+            reference_max_tokens=candidate["reference_max_tokens"],
+            transient_max_attempts=candidate["transient_max_attempts"],
+            reference_transport=candidate["reference_transport"],
+            route_id=member.route_id, model_id=member.model_id,
+        ) for member in members[1:]
+    )
+    verifier = candidate["verifier"]
+    runtime = MoARuntime(
+        aggregator.model, None, fingerprint, aggregator.model_name,
+        progress=progress, model_group_id=candidate["model_group_id"],
+    )
+    if verifier["type"] == "group_model":
+        scorer = ProgressLlmVerifierScorer(model=aggregator.model)
+        scorer.progress = progress
+        runtime.config = MoAConfig(
+            reference_models=references, mode="verifier_routed", scorer=scorer,
+            verifier=VerifierConfig(interval=verifier["interval"], n_evaluations=3),
+            persist_reference_proposals=candidate["persist_reference_proposals"],
+            reference_timeout=candidate["reference_timeout"] + 5.0,
+            reference_context_builder=context_builder,
+        )
+        return runtime
+
+    async with AsyncExitStack() as resources:
+        client = ProgressJevSystemOneClient(
+            **candidate["jev"], transient_max_attempts=candidate["transient_max_attempts"],
+        )
+        client.progress = progress
+        runtime._jev_client = client
+
+        async def close_on_failure(exc_type, _exc, _traceback):
+            try:
+                await runtime.aclose()
+            except Exception:
+                from openjiuwen.core.common.logging import agent_logger
+
+                agent_logger.warning("MoA transport cleanup failed: reason=transport_close_failed")
+                if exc_type is None:
+                    raise
+            return False
+
+        resources.push_async_exit(close_on_failure)
+        runtime.config = MoAConfig(
+            reference_models=references, mode="jev_routed",
+            jev=JevConfig(
+                client=client, interval=verifier["interval"],
+                execution_score_threshold=verifier["execution_score_threshold"],
+                proposal_score_threshold=verifier["proposal_score_threshold"],
+            ),
+            persist_reference_proposals=candidate["persist_reference_proposals"],
+            reference_timeout=candidate["reference_timeout"] + 5.0,
+            reference_context_builder=context_builder,
+            consultation_skill_dir=candidate["consultation_skill_dir"],
+        )
         resources.pop_all()
         return runtime

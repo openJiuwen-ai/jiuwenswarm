@@ -637,6 +637,155 @@ for (const mode of ['team', 'team.plan']) {
   });
 }
 
+test('a second Team model call keeps the previous leader bubble after the final', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    act(() => {
+      c.store.clearMessages(c.sid);
+      useSessionStore.getState().setMode(c.sid, 'team');
+    });
+    const sent = await sendNormalMessage(c);
+    const leader = { request_id: sent.requestId, role: 'leader' };
+    const diagram = '```mermaid\nflowchart TD\nA-->B\n```';
+    // E2A deltas carry output_phase_id. The Gateway final carries segment_id.
+    c.receive('chat.delta', { ...leader, output_phase_id: 'team-leader-segment-diagram', content: diagram });
+    c.receive('chat.llm_call_start', {
+      ...leader, segment_id: 'team-leader-segment-diagram', team_output_segment_id: 'diagram',
+    });
+    c.receive('chat.delta', { ...leader, output_phase_id: 'team-leader-segment-summary', content: 'Delivered' });
+    c.receive('chat.final', { ...leader, segment_id: 'team-leader-segment-summary', content: 'Delivery confirmed' });
+    c.receive('chat.processing_status', { ...leader, is_processing: false });
+
+    const replies = c.runtime().messages.filter((message) => message.id.startsWith('team-leader-'));
+    assert.deepEqual(replies.map((message) => message.id), [
+      'team-leader-segment-diagram', 'team-leader-segment-summary',
+    ]);
+    assert.equal(replies[0].content, diagram);
+    assert.equal(replies[0].isStreaming, false);
+    assert.match(replies[1].content, /Delivery confirmed/);
+    assert.equal(replies[1].isStreaming, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Team history overlap leaves a resumed reply streaming until its matching final', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    act(() => {
+      c.store.clearMessages(c.sid);
+      useSessionStore.getState().setMode(c.sid, 'team');
+    });
+    const sent = await sendNormalMessage(c);
+    const id = 'team-leader-segment-resumed';
+    const timestamp = Date.now();
+    const history = (batch) => parseHistoryJsonFileToPreviewMessages([{
+      id: 'segment-resumed', event_type: 'chat.final', role: 'assistant', mode: 'team',
+      content: 'Archived', timestamp: (timestamp - 500) / 1000, completed_at: timestamp / 1000,
+    }], c.sid).map((message) => ({ ...message, historyBatchSeq: batch }));
+    const frame = (sequence, replayed = false) => ({
+      request_id: sent.requestId, role: 'leader', timestamp: timestamp + sequence,
+      runtime_event: { worker_instance: 'team-worker', sequence, replayed },
+    });
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    act(() => c.store.replaceHistoryMessages(c.sid, history(1), true));
+    const originalRenderKey = reply().renderKey;
+    c.receive('chat.delta', { ...frame(1, true), timestamp, output_phase_id: id, content: 'Archived' });
+    assert.equal(reply().isStreaming, undefined);
+
+    c.receive('chat.delta', { ...frame(2), output_phase_id: id, content: ' and live' });
+    assert.equal(reply().content, 'Archived and live');
+    assert.equal(reply().isStreaming, true);
+    act(() => c.store.prependMessages(c.sid, history(2)));
+    assert.equal(reply().content, 'Archived and live');
+    assert.ok(reply().teamStream);
+    assert.equal(reply().isStreaming, true);
+    act(() => c.store.replaceHistoryMessages(c.sid, history(1), true));
+    c.receive('chat.delta', { ...frame(2, true), output_phase_id: id, content: ' and live' });
+    c.receive('chat.delta', { ...frame(3), output_phase_id: id, content: ' text' });
+    assert.equal(reply().content, 'Archived and live text');
+    assert.equal(reply().renderKey, originalRenderKey);
+
+    c.receive('chat.final', { ...frame(4), segment_id: id, content: 'The complete final answer' });
+    c.receive('chat.final', { ...frame(3, true), segment_id: id, content: 'Archived' });
+    c.receive('chat.delta', { ...frame(5), output_phase_id: id, content: ' late text' });
+    act(() => c.store.prependMessages(c.sid, history(2)));
+    assert.match(reply().content, /The complete final answer/);
+    assert.doesNotMatch(reply().content, /late text/);
+    assert.equal(reply().isStreaming, false);
+    assert.equal(c.runtime().messages.filter((message) => message.id === id).length, 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Team replay can complete history and a later live final still updates the same reply', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    const id = 'team-leader-segment-restored';
+    const history = parseHistoryJsonFileToPreviewMessages([{
+      id: 'segment-restored', event_type: 'chat.final', role: 'assistant', mode: 'team',
+      content: 'Archived', timestamp: Date.now() / 1000,
+    }], c.sid);
+    act(() => {
+      useSessionStore.getState().setMode(c.sid, 'team');
+      c.store.replaceHistoryMessages(c.sid, history.map((message) => ({ ...message, historyBatchSeq: 1 })), true);
+    });
+    const final = { request_id: 'team-turn', role: 'leader', segment_id: id };
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    c.receive('chat.final', { ...final, content: 'Archived and completed', runtime_event: { replayed: true } });
+    assert.match(reply().content, /Archived and completed/);
+    c.receive('chat.final', { ...final, content: 'Corrected final' });
+    c.receive('chat.final', { ...final, content: 'Final revision' });
+    c.receive('chat.final', { ...final, content: 'Final revision from an older replay', runtime_event: { replayed: true } });
+    assert.match(reply().content, /Final revision/);
+    assert.doesNotMatch(reply().content, /older replay/);
+    assert.equal(c.runtime().messages.filter((message) => message.id === id).length, 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
+for (const withDelta of [true, false]) {
+  test(`a Team reply adopts its file placeholder with ${withDelta ? 'a delta' : 'a final'}`, async (context) => {
+    const c = await mount(context);
+    try {
+      c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+      act(() => {
+        c.store.clearMessages(c.sid);
+        useSessionStore.getState().setMode(c.sid, 'team');
+      });
+      const sent = await sendNormalMessage(c);
+      const leader = { request_id: sent.requestId, role: 'leader' };
+      const file = { name: 'diagram.svg', size: 128, download_url: '/files/diagram.svg' };
+      const id = 'team-leader-segment-with-file';
+      const replies = () => c.runtime().messages.filter((message) => message.id.startsWith('team-leader-'));
+      c.receive('chat.file', { ...leader, files: [file] });
+      const [placeholder] = replies();
+      assert.equal(placeholder.content, '');
+
+      if (withDelta) {
+        c.receive('chat.delta', { ...leader, output_phase_id: id, content: 'Drawing ready' });
+        assert.deepEqual(replies().map((message) => message.id), [id]);
+      }
+      c.receive('chat.final', { ...leader, segment_id: id, content: 'Drawing ready' });
+
+      assert.deepEqual(replies().map((message) => message.id), [id]);
+      const [reply] = replies();
+      assert.equal(reply.renderKey, placeholder.renderKey);
+      assert.match(reply.content, /Drawing ready/);
+      assert.deepEqual(reply.fileItems, [file]);
+      assert.equal(reply.isStreaming, false);
+      assert.equal(document.querySelectorAll('[data-testid="chat-panel-file-download-item"]').length, 1);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
 for (const { restored, catalogLoaded } of [
   { restored: false, catalogLoaded: true },
   { restored: true, catalogLoaded: true },

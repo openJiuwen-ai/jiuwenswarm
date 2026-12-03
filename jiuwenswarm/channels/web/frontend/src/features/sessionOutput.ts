@@ -14,6 +14,16 @@ export function isSuppressedOutput(record: Record<string, unknown>): boolean {
   return record.output_suppressed === true;
 }
 
+/** True for a journal frame replayed on reconnect/resume, not a live server event. */
+export function isReplayedFrame(payload: Record<string, unknown>): boolean {
+  const marker = payload.runtime_event;
+  return Boolean(
+    marker &&
+    typeof marker === 'object' &&
+    (marker as Record<string, unknown>).replayed === true,
+  );
+}
+
 /**
  * Replayed output before a restored completion must not create a second stream or alter a newer one.
  *

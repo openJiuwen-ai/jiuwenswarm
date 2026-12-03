@@ -79,7 +79,7 @@ When Front observes that a chat request in an existing conversation failed becau
 
 Repeated delivery of the same request failure does not append another error. Business refusals returned by a live Worker (such as another live AgentServer owning the session), requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If storage is unavailable or the enterprise workspace quota is exhausted, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
 
-When rewind or partial compaction removes a failed turn, its error summary is rebuilt from the retained history. An earlier retained failure can still restore its indicator. A delayed error write cannot recreate a removed turn, including when its background thread continues after a timeout. New requests after rewind can still persist their failure messages.
+When rewind or partial compaction removes a failed turn, its error summary is rebuilt from the retained history. An earlier retained failure can still restore its indicator. A metadata update queued before rewind cannot restore the user timestamp of a removed turn and hide a retained failure indicator. A new user turn after rewind still clears the current indicator. A delayed error write cannot recreate a removed turn, including when its background thread continues after a timeout. New requests after rewind can still persist their failure messages.
 
 ## Process identity
 

@@ -54,6 +54,7 @@ import {
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
@@ -1020,6 +1021,14 @@ export function AgentManagementPanel({
     [groupSelectedId, loadGroups, openGroupDetail, view],
   );
 
+  // A reinstall restores the AgentGroup for sessions that were blocked by
+  // AGENT_GROUP_NOT_INSTALLED. The chat surface is unmounted on this page, so
+  // release the store directly and then notify any mounted listeners.
+  const announceAgentGroupAvailability = (id: string) => {
+    clearAgentGroupUnavailable(id);
+    window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
+  };
+
   const getSelectableGroup = async (id: string) => {
     const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
     if (!item?.installed || !item.capabilities.canUse) return null;
@@ -1064,6 +1073,7 @@ export function AgentManagementPanel({
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
@@ -1200,6 +1210,7 @@ export function AgentManagementPanel({
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
       await groupClient.installGroup(result.id);
+      announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
       setMineKind('group');
@@ -1265,6 +1276,7 @@ export function AgentManagementPanel({
       if (kind === 'group') {
         try {
           await groupClient.installGroup(result.id);
+          announceAgentGroupAvailability(result.id);
         } catch (installError) {
           // The package is already imported at this point; keep the imported
           // group visible and report "imported but install failed" instead of

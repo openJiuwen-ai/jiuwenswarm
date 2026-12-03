@@ -8,6 +8,9 @@ import { createRendererRegistry, type WebUIAdapterProps } from '../../src/featur
 import { webClient } from '../../src/services/webClient';
 import { gatewayFetch } from '../../src/services/gatewayFetch';
 import { SessionSidebar } from '../../src/components/SessionSidebar';
+import { SidebarFooterProvider } from '../../src/components/SessionSidebar/SidebarFooter';
+import { JiuwenMateRail } from '../../src/features/jiuwenmate/components/JiuwenMateRail';
+import '../../src/features/jiuwenmate/jiuwenmate.css';
 import { componentCatalog } from '../../src/features/webui/catalog/componentCatalog';
 import { createComponentRendererRegistry } from '../../src/features/webui/renderer/adapters/componentRegistry';
 import { createWebUIAppRuntime } from '../../src/features/webui/assembly/createWebUIAppRuntime';
@@ -34,6 +37,7 @@ const registry = createRendererRegistry({
   },
 });
 const lifecycle = new URLSearchParams(location.search).has('lifecycle');
+const teamFooter = new URLSearchParams(location.search).has('team-footer');
 const app = lifecycle ? null : createWebUIAppRuntime({ client: webClient, clientCapabilities: browserClientCapabilities,
   catalog: componentCatalog, registry });
 app?.start();
@@ -57,13 +61,48 @@ function LifecycleProbe() {
   }, []);
   return <input data-testid="webui-fixture-lifecycle-input" value={value} onChange={(event) => setValue(event.target.value)} />;
 }
+
+function TeamFooterProbe() {
+  const [ready, setReady] = useState(false);
+  const [team, setTeam] = useState(true);
+  return (
+    <SidebarFooterProvider ready={ready} sessionId={null}>
+      {team ? (
+        <div className="jiuwenmate-shell">
+          <JiuwenMateRail
+            webUIReady={ready}
+            activeView="office"
+            activePublicLabel={null}
+            onViewChange={() => undefined}
+            onOpenExistingPage={() => undefined}
+            onExit={() => setTeam(false)}
+          />
+          <main className="jiuwenmate-shell__content">
+            <button onClick={() => setReady(true)}>Complete initialization</button>
+          </main>
+        </div>
+      ) : (
+        <div className="shell shell--icon-rail">
+          <SessionSidebar
+            webUIReady={ready}
+            activeNav="chat"
+            onNavigate={() => undefined}
+            showNewSession={false}
+            onToggleJiuwenMate={() => setTeam(true)}
+          />
+        </div>
+      )}
+    </SidebarFooterProvider>
+  );
+}
+
 createRoot(document.getElementById('root')!).render(lifecycle
   ? <WebUIAppRoot><LifecycleProbe /></WebUIAppRoot>
   : <WebUIProvider runtime={app!.runtime} registry={registry}>
-    <WebUIEntryHost>
+    {teamFooter ? <TeamFooterProbe /> : <WebUIEntryHost>
       <SessionSidebar activeNav="chat" onNavigate={() => undefined} onNewSession={() => undefined} showNewSession={false} />
       <main><button data-testid="webui-fixture-underlying" onClick={() => { underlyingClicks++; }}>Workspace action</button></main>
-    </WebUIEntryHost>
+    </WebUIEntryHost>}
   </WebUIProvider>,
 );
 void webClient.connect();
