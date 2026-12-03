@@ -32,6 +32,7 @@ from jiuwenswarm.runtime.symphony.service import (
     _graph_needs_build,
 )
 from jiuwenswarm.runtime.symphony.graph_storage import graph_exists
+from jiuwenswarm.server.runtime.skill.skillpack import SkillPackDefinition
 
 
 _ALLOWED_SYMPHONY_FACADE_SYMBOLS = {
@@ -311,17 +312,17 @@ async def test_service_graph_adapts_public_artifact_for_skill_graph_panel(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("schema_version", "node_prefix"), [("1.0", "capability:"), ("2.0", "skill:")])
-async def test_service_graph_shows_skillpack_only_as_pack_node(
+async def test_service_graph_shows_only_one_node_for_a_skillpack(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     schema_version: str,
     node_prefix: str,
 ):
-    pack_id = "weather-driven-ppt-generator"
-    pack_dir = tmp_path / "skills" / pack_id
-    pack_dir.mkdir(parents=True)
-    (pack_dir / "SKILL.md").write_text(
-        f"---\nname: {pack_id}\nkind: skillpack\n"
+    skillpack_id = "weather-driven-ppt-generator"
+    skillpack_dir = tmp_path / "skills" / skillpack_id
+    skillpack_dir.mkdir(parents=True)
+    (skillpack_dir / "SKILL.md").write_text(
+        f"---\nname: {skillpack_id}\nkind: skillpack\n"
         "description: Prepare a presentation from weather data.\n"
         "skills: [weather, ppt-generator]\n---\n"
         "## When to use\n## Do not use\n## Required inputs\n"
@@ -330,7 +331,10 @@ async def test_service_graph_shows_skillpack_only_as_pack_node(
         "## Failure handling\n## Final output\n",
         encoding="utf-8",
     )
-    published_ids = ["weather", "dev-planner", "dev-coder", pack_id]
+    similar_skill_id = "weather_driven_ppt_generator"
+    ordinary_skill_ids = ["weather", "dev-planner", "dev-coder", similar_skill_id]
+    published_ids = [*ordinary_skill_ids, skillpack_id]
+    published_edges = [("weather", skillpack_id), (skillpack_id, "dev-coder"), ("dev-planner", "dev-coder")]
     artifact = {
         "schema_version": schema_version,
         "capabilities": [
@@ -340,7 +344,7 @@ async def test_service_graph_shows_skillpack_only_as_pack_node(
         "nodes": [{"id": f"{node_prefix}{skill_id}"} for skill_id in published_ids],
         "edges": [
             {"source": f"{node_prefix}{source}", "target": f"{node_prefix}{target}", "type": "can_feed"}
-            for source, target in [("weather", pack_id), (pack_id, "dev-coder"), ("dev-planner", "dev-coder")]
+            for source, target in published_edges
         ],
     }
     service = SwarmSymphonyService()
@@ -351,18 +355,74 @@ async def test_service_graph_shows_skillpack_only_as_pack_node(
     result = await service.graph()
 
     graph = result["graph"]
-    assert [(node["id"], node["type"]) for node in graph["pack_nodes"]] == [(f"pack:{pack_id}", "skill_pack")]
+    assert [(node["id"], node["type"]) for node in graph["pack_nodes"]] == [(f"pack:{skillpack_id}", "skill_pack")]
     assert graph["pack_edges"] == [
-        {"source": f"pack:{pack_id}", "target": f"skill:{member}", "type": "contains", "confidence": 1.0}
+        {"source": f"pack:{skillpack_id}", "target": f"skill:{member}", "type": "contains", "confidence": 1.0}
         for member in ("weather", "ppt-generator")
     ]
-    assert [skill["id"] for skill in result["skills"]] == ["weather", "dev-planner", "dev-coder"]
-    assert {node["id"] for node in graph["nodes"]} == {
-        "skill:weather", "skill:ppt-generator", "skill:dev-planner", "skill:dev-coder",
-    }
+    assert [skill["id"] for skill in result["skills"]] == ordinary_skill_ids
+    assert {node["id"] for node in graph["nodes"]} == {f"skill:{item}" for item in [*ordinary_skill_ids, "ppt-generator"]}
     assert graph["edges"] == [
         {"source": "skill:dev-planner", "target": "skill:dev-coder", "type": "can_feed"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_service_graph_keeps_skillpacks_when_narrative_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    skillpack_ids = ["first-skillpack", "second-skillpack"]
+    definitions = [SkillPackDefinition(name, name, ("first", "second"), None) for name in skillpack_ids]
+    service = SwarmSymphonyService()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: _config(tmp_path))
+    monkeypatch.setattr(service, "_read_graph_artifact", lambda _graph_dir: {})
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.scan_skillpacks", lambda _skills_dir: definitions)
+
+    def read_narrative(skillpack_dir: Path, _section: str) -> str:
+        if skillpack_dir.name == skillpack_ids[0]:
+            raise PermissionError("SkillPack directory is inaccessible")
+        return "Run both skills."
+
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.read_skillpack_section", read_narrative)
+
+    graph = (await service.graph())["graph"]
+
+    assert [node["id"] for node in graph["pack_nodes"]] == [f"pack:{name}" for name in skillpack_ids]
+    assert [node["properties"]["execution_narrative"] for node in graph["pack_nodes"]] == ["", "Run both skills."]
+    assert {(edge["source"], edge["target"]) for edge in graph["pack_edges"]} == {
+        (f"pack:{name}", f"skill:{member}")
+        for name in skillpack_ids
+        for member in ("first", "second")
+    }
+    assert [node["id"] for node in graph["nodes"]] == ["skill:first", "skill:second"]
+    assert "Failed to read execution narrative for skillpack first-skillpack" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_service_graph_keeps_ordinary_nodes_when_skillpack_scan_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    service = SwarmSymphonyService()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: _config(tmp_path))
+    monkeypatch.setattr(service, "_read_graph_artifact", lambda _graph_dir: {
+        "capabilities": [{"capability_id": "writer", "capability_type": "skill"}],
+        "nodes": [{"id": "capability:writer"}],
+    })
+
+    def fail_scan(_skills_dir: Path) -> list[SkillPackDefinition]:
+        raise PermissionError("Skills directory is inaccessible")
+
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.scan_skillpacks", fail_scan)
+
+    graph = (await service.graph())["graph"]
+
+    assert [node["id"] for node in graph["nodes"]] == ["skill:writer"]
+    assert graph["pack_nodes"] == []
+    assert "Failed to scan skillpacks for the web graph" in caplog.text
 
 
 @pytest.mark.asyncio
