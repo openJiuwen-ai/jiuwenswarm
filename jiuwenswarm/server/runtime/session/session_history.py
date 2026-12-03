@@ -1382,9 +1382,34 @@ def write_history_records(
         if preserve_existing_format
         else get_write_history_path(session_id)
     )
-    with FILE_LOCK:
-        _write_records_to_path(path, records)
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    metadata = lc.raw_metadata(session_id)
+    with lc.resource_lock("project", lc.project_id_for(metadata)), lc.resource_lock("session", session_id):
+        lc.write_guard(session_id)
+        with FILE_LOCK:
+            _replace_main_history_locked(session_id, path, records)
     return path
+
+
+def get_history_revision(session_id: str) -> int:
+    """Return the durable replacement revision for an admitted chat request."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    return int(lc.state("session", session_id).get("history_revision", 0))
+
+
+def _replace_main_history_locked(session_id: str, path: Path, records: list[dict[str, Any]]) -> None:
+    """Replace main history while holding project, session and history locks."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+    from jiuwenswarm.server.runtime.session.session_metadata import reconcile_session_history_error
+
+    state = lc.state("session", session_id)
+    state["history_revision"] = int(state.get("history_revision", 0)) + 1
+    # Fence old Front writers before publishing the replacement transcript.
+    lc.save_locked("session", session_id, state)
+    _write_records_unfenced(path, records)
+    reconcile_session_history_error(session_id, records)
 
 
 _TEAM_RELEVANT_EVENT_TYPES = frozenset(
@@ -1597,7 +1622,7 @@ def _is_error_record(item: dict[str, Any]) -> bool:
     }
 
 
-def _iter_error_records(path: Path) -> Iterator[dict[str, Any]]:
+def _iter_error_records(path: Path, *, include_completions: bool = False) -> Iterator[dict[str, Any]]:
     """Error persistence must not load a failing session's full audit history."""
     if not path.exists():
         return
@@ -1617,7 +1642,11 @@ def _iter_error_records(path: Path) -> Iterator[dict[str, Any]]:
                 record = json.loads(raw)
             except (json.JSONDecodeError, UnicodeError):
                 continue
-            if isinstance(record, dict) and _is_error_record(record):
+            if not isinstance(record, dict):
+                continue
+            if _is_error_record(record):
+                yield record
+            elif include_completions and record.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT:
                 yield record
 
 
@@ -2156,6 +2185,105 @@ def commit_history_record(
     return record, False
 
 
+def _iter_worker_failure_history(path: Path, session_id: str, request_id: str) -> Iterator[dict[str, Any]]:
+    if not path.exists():
+        return
+    if path.suffix == ".jsonl":
+        yield from _iter_error_records(path, include_completions=True)
+        return
+    from jiuwenswarm.server.runtime.session.history_stream import iter_history_rows
+
+    # Decode only this request's errors; skip large unrelated legacy payloads.
+    for row in iter_history_rows(
+        path, session_id=session_id,
+        include_record=lambda value: value.get("request_id") == request_id and _is_error_record(value),
+    ):
+        yield row.record
+
+
+def persist_worker_failure(
+    *, session_id: str, request_id: str, channel_id: str, error: str, code: str, timestamp: float,
+    history_revision: int = 0,
+) -> dict[str, Any] | None:
+    """Commit a Front-observed failure even when the Runtime Worker is gone.
+
+    Use the same cross-process fence as normal history writes. A completed
+    request or an already recorded error must not acquire a second failure.
+    """
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+    from jiuwenswarm.server.runtime.session.session_metadata import record_session_turn_error
+
+    lc.validate_id(session_id)
+    request_id = str(request_id or "").strip()
+    if not request_id:
+        return None
+    prepared = prepare_history_record(
+        session_id=session_id, request_id=request_id, channel_id=channel_id,
+        role="assistant", content=error, timestamp=timestamp, event_type="chat.error",
+        extra={"id": f"{request_id}:worker-error", "error": error, "code": code,
+               "supervisor_failure_record": True, "is_complete": True},
+    )
+    if prepared is None:
+        return None
+    record = prepared.record
+    _precheck_workspace_quota_for_history_append(record)
+    # Front has no normal Runtime history queue to drain. Use the cross-process
+    # session fence without blocking other sessions on this process's FILE_LOCK.
+    with lc.resource_lock("session", session_id):
+        lc.write_guard(session_id)
+        # Never recreate a deleted or never-created conversation on a late error.
+        if not lc.raw_metadata(session_id):
+            return None
+        revision = get_history_revision(session_id)
+        if revision != history_revision:
+            from jiuwenswarm.server.runtime.session.history_stream import history_request_id, iter_history_rows
+
+            retained_path = get_read_history_path(session_id)
+            retained_request = retained_path.exists() and any(
+                row.record.get("role") == "user" and history_request_id(row.record) == request_id
+                for row in iter_history_rows(retained_path, session_id=session_id, metadata_only=True)
+            )
+            if not retained_request:
+                return None
+        path = (
+            _ensure_legacy_json_bootstrap(session_id)
+            if use_legacy_history_json()
+            else _ensure_jsonl_bootstrap(session_id)
+        )
+        for previous in _iter_worker_failure_history(path, session_id, request_id):
+            if previous.get("request_id") != request_id:
+                continue
+            if previous.get("supervisor_failure_record"):
+                record = previous
+                break
+            if previous.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT or _is_error_record(previous):
+                return None
+        else:
+            if path.suffix == ".jsonl":
+                previous_size = path.stat().st_size if path.exists() else 0
+                try:
+                    _append_record_unfenced(path, record)
+                except OSError:
+                    try:
+                        if path.exists():
+                            with path.open("r+b") as stream:
+                                stream.truncate(previous_size)
+                    except OSError as rollback_error:
+                        raise HistoryAppendOutcomeUnknown("history append rollback failed") from rollback_error
+                    raise
+            else:
+                from jiuwenswarm.server.runtime.session.history_stream import rewrite_legacy_json
+
+                rewrite_legacy_json(session_id, path, path, append_record=record)
+    # Metadata owns project -> session lock order; update after releasing the
+    # history writer's locks. Repeating this also repairs an interrupted projection.
+    record_session_turn_error(session_id, {
+        "request_id": request_id, "error": record["content"], "code": record["code"],
+        "timestamp": record["timestamp"],
+    }, history_revision=revision)
+    return record
+
+
 def enqueue_history_request_completion(
     session_id: str,
     request_id: str,
@@ -2251,7 +2379,16 @@ def truncate_history_records(*, session_id: str, cut_index: int) -> dict[str, An
     sid = (session_id or "default").strip() or "default"
     WRITE_QUEUE.join()
 
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
     fpath = get_read_history_path(sid)
+    metadata = lc.raw_metadata(sid)
+    with lc.resource_lock("project", lc.project_id_for(metadata)), lc.resource_lock("session", sid):
+        lc.write_guard(sid)
+        return _truncate_history_records_locked(sid, fpath, cut_index)
+
+
+def _truncate_history_records_locked(sid: str, fpath: Path, cut_index: int) -> dict[str, Any]:
     with FILE_LOCK:
         if not fpath.exists():
             return {"remaining_records": 0, "removed_records": 0}
@@ -2264,7 +2401,7 @@ def truncate_history_records(*, session_id: str, cut_index: int) -> dict[str, An
         if cut_index > total:
             cut_index = total
         truncated = history[:cut_index]
-        _write_records_to_path(fpath, truncated)
+        _replace_main_history_locked(sid, fpath, truncated)
         return {
             "remaining_records": len(truncated),
             "removed_records": total - len(truncated),

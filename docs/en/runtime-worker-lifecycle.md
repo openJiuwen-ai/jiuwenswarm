@@ -87,6 +87,16 @@ The 90-second budget applies to transport recovery, not normal execution time. C
 
 If both IPC send and close fail, Front retains the original recovery waiters. A failed recovery subscription retires that connection before all preserved streams resume. Service stop cleans up waiters and background tasks even when IPC close raises.
 
+### Worker failure messages in conversations
+
+When Front observes that a chat request in an existing conversation failed because the Worker closed or became unstable, it saves the error in conversation history and records an error summary for the sidebar. Live failure delivery does not wait for disk persistence; immediately following history and session-list queries wait for the relevant commit. Switching conversations, refreshing the page, or automatic Worker recovery preserves the failure message and red session indicator. An unopened conversation can restore its indicator from the session list. Starting the next user turn clears the current indicator while retaining the failure message in history.
+
+Repeated delivery of the same request failure does not append another error. Business refusals returned by a live Worker (such as another live AgentServer owning the session), requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If storage is unavailable or the enterprise workspace quota is exhausted, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
+
+When rewind or partial compaction removes a failed turn, its error summary is rebuilt from the retained history. An earlier retained failure can still restore its indicator. A metadata update queued before rewind cannot restore the user timestamp of a removed turn and hide a retained failure indicator. A new user turn after rewind still clears the current indicator. A delayed error write cannot recreate a removed turn, including when its background thread continues after a timeout. New requests after rewind can still persist their failure messages.
+
+Failures inherited from a parent session remain historical context in a fork. Rewind or partial compaction does not turn them into the fork's current error. New failures in the fork still display their normal error indicators.
+
 ## Process identity
 
 IPC protocol 2 HELLO messages must include a valid creation timestamp or process start counter. Missing or null values for both fields reject the handshake. Protocol 1 retains compatibility with missing birth fields and still requires OS ownership checks. Timestamps and start counters retain separate units; booleans and nonpositive values are invalid.
