@@ -10,7 +10,10 @@ import pytest
 
 from jiuwenswarm.server.runtime.session import history_artifacts as artifacts
 from jiuwenswarm.server.runtime.session import lifecycle, session_history as history
-from tests.unit_tests.test_context_snapshots import stored
+from tests.unit_tests.test_context_snapshots import stored as _stored_fixture
+
+
+stored = _stored_fixture
 
 
 @pytest.mark.asyncio
@@ -90,6 +93,51 @@ async def test_large_tool_result_keeps_small_rich_metadata_and_complete_original
     assert payload["raw_output"] == {key: value for key, value in original.items() if key != "result"}
     assert "ORIGINAL" in payload["rendered_result"] and len(payload["rendered_result"]) < 4096
     assert json.loads(Path(payload["payload_refs"]["raw_output"]["path"]).read_text(encoding="utf-8")) == original
+
+
+@pytest.mark.asyncio
+async def test_cluster_beam_result_is_saved_for_history_replay(stored, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+    from jiuwenswarm.agents.harness.common.tool_progress_context import current_tool_progress
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from tests.unit_tests.agentserver.test_deep_adapter_stream_end_final import (
+        _adapter_ready, _chat_request, _install_stream,
+    )
+    from tests.unit_tests.agentserver.test_stream_event_rail_symphony import (
+        _ctx, _minimal_planned_graph, _StreamSession,
+    )
+
+    rail = JiuSwarmStreamEventRail(role="leader")
+    session = _StreamSession()
+    planned_graph = _minimal_planned_graph()
+    snapshot = {
+        "language": "cn", "round_index": 2,
+        "graph": {"nodes": [{"id": "writer", "label": "Writer", "status": "seed", "seed": True}], "edges": []},
+    }
+    ctx = _ctx(session, "symphony_compose_graph", tool_result={"success": True, "planned_graph": planned_graph})
+    await rail.before_tool_call(ctx)
+    await current_tool_progress()({"event": "completed", **snapshot})
+    await rail.after_tool_call(ctx)
+
+    adapter = _adapter_ready(monkeypatch)
+    _install_stream(adapter, [chunk for chunk in session.chunks if chunk.type != "tool_update"])
+    facade = interface.JiuWenSwarm()
+    monkeypatch.setattr(facade, "_adapter", adapter)
+    monkeypatch.setattr(facade, "_sdk_name", "harness")
+    monkeypatch.setattr(interface, "get_config", lambda: {"preferred_language": "zh"})
+    monkeypatch.setattr(interface, "get_memory_mode", lambda _cfg: "off")
+    request = _chat_request()
+    request.session_id = stored.sid
+
+    events = [chunk.payload async for chunk in facade.process_message_stream(request)]
+    live_result = next(event for event in events if event.get("event_type") == "chat.tool_result")
+    history.flush_history_writes()
+    rows = history.load_history_records(stored.sid)
+    saved_result = next(row for row in rows if row.get("event_type") == "chat.tool_result")
+    expected = {"success": True, "beam_search": snapshot, "planned_graph": planned_graph}
+    assert live_result["raw_output"] == expected
+    assert saved_result["raw_output"] == expected
+    assert not any(row.get("event_type") == "chat.tool_update" for row in rows)
 
 
 def test_rich_metadata_projection_obeys_existing_raw_output_budget(stored):
