@@ -780,7 +780,10 @@ interface UseWebSocketOptions {
 
 interface OrdinarySendAttempt {
   sessionId: string;
+  userMessageId?: string;
   requestId?: string;
+  stopped?: boolean;
+  stopPreparation?: () => void;
   ownerRevision: number | undefined;
   status: 'pending' | 'admitted' | 'failed';
   previousRequestId?: string;
@@ -1121,6 +1124,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const supersededChatRequestIdsRef = useRef(new Set<string>());
   const supersededChatStreamIdsRef = useRef(new Map<string, string>());
   const ordinarySendAttemptsRef = useRef(new Map<string, OrdinarySendAttempt>());
+  const ordinarySendsInFlightRef = useRef(new Set<OrdinarySendAttempt>());
   const ordinarySendPreparationsRef = useRef(new Map<string, {
     ready: Promise<void>;
     attempt: OrdinarySendAttempt;
@@ -1410,6 +1414,36 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     ordinarySendAttemptsRef.current.delete(requestId);
     pruneOrdinarySendAttempts();
   }, [pruneOrdinarySendAttempts]);
+
+  const stopOrdinarySends = useCallback((sessionId: string, retainPausedOwner = false) => {
+    useChatStore.getState().advanceSendStopRevision(sessionId);
+    const pending = localSendPendingRef.current.get(sessionId);
+    let clearPending = false;
+    for (const attempt of ordinarySendsInFlightRef.current) {
+      if (attempt.sessionId !== sessionId) continue;
+      attempt.stopped = true;
+      attempt.previousAttempt = undefined;
+      if (attempt.userMessageId) {
+        useChatStore.getState().updateMessage(sessionId, attempt.userMessageId, {
+          inputOutcome: 'stopped', isAcceptedPending: false, isTimestampPending: false,
+        });
+      }
+      if (attempt.requestId) {
+        if (!retainPausedOwner || processingRequestIdsRef.current.get(sessionId) !== attempt.requestId) {
+          rememberSupersededChatRequest(attempt.requestId);
+        }
+        ordinarySendAttemptsRef.current.delete(attempt.requestId);
+        optimisticUserBubblesRef.current.delete(attempt.requestId);
+        if (pending === attempt.requestId) clearPending = true;
+      } else if (attempt.stopPreparation && pending === undefined &&
+        !goalSteerPendingRef.current.has(sessionId)) {
+        clearPending = true;
+      }
+      attempt.stopPreparation?.();
+      ordinarySendsInFlightRef.current.delete(attempt);
+    }
+    if (clearPending) localSendPendingRef.current.delete(sessionId);
+  }, [rememberSupersededChatRequest]);
 
   // Confirm the optimistic user bubble against the server's input boundary for stable ordering.
   // runtime.accepted.timestamp and chat.output_phase.input_timestamp confirm the server input boundary.
@@ -2570,12 +2604,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
       const sendTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
       const ordinaryAttempt: OrdinarySendAttempt | undefined = inputMode === 'steer' ? undefined : {
-        sessionId, ownerRevision: sendTurnRevision, status: 'pending',
+        sessionId, userMessageId, ownerRevision: sendTurnRevision, status: 'pending',
         previousRequestId: previousProcessingRequestId, previousProcessing, previousThinking,
         previousWasSuperseded: false,
         previousAttempt: previousProcessingRequestId
           ? ordinarySendAttemptsRef.current.get(previousProcessingRequestId) : undefined,
       };
+      if (ordinaryAttempt) ordinarySendsInFlightRef.current.add(ordinaryAttempt);
       useChatStore.getState().setThinking(sessionId, true);
       // A fresh user send starts a new turn: the previous interrupt settle
       // window no longer applies.
@@ -2608,13 +2643,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       const finishPreparation = () => {
         releasePreparation?.();
         releasePreparation = undefined;
+        if (ordinaryAttempt) ordinaryAttempt.stopPreparation = undefined;
         if (ordinarySendPreparationsRef.current.get(sessionId) === preparation) {
           ordinarySendPreparationsRef.current.delete(sessionId);
         }
       };
+      if (ordinaryAttempt) ordinaryAttempt.stopPreparation = finishPreparation;
       try {
         if (previousPreparation && ordinaryAttempt) {
           await previousPreparation.ready;
+          if (ordinaryAttempt.stopped) return false;
           const predecessor = previousPreparation.attempt;
           if (!predecessor.requestId && predecessor.status === 'failed' &&
             processingRequestIdsRef.current.get(sessionId) === predecessor.previousRequestId) {
@@ -2659,6 +2697,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const item = toChatUploadItem(mediaItem);
             const persist = item.type === 'document' ? persistDocuments : persistMedia;
             const persisted = await persist('', sessionId, [item]);
+            if (ordinaryAttempt?.stopped) return false;
             const stored = persisted.media_items?.[0];
             if (persisted.media_items?.length !== 1 || typeof stored?.path !== 'string' || !stored.path.trim()) {
               throw new Error(`${item.filename}: ${t('chat.inputAttachment.uploadFailed')}`);
@@ -2762,6 +2801,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           : undefined;
         const sessionRt = useSessionStore.getState().getRuntime(sessionId);
+        if (ordinaryAttempt?.stopped) return false;
         await request('chat.send', {
           session_id: sessionId,
           content: outgoingContent,
@@ -2803,6 +2843,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
+            // Connection/context readiness can yield after the last check.
+            if (ordinaryAttempt?.stopped) throw new Error('Ordinary send stopped before dispatch');
             chatRequestId = requestId;
             localSendPendingRef.current.set(sessionId, requestId);
             if (inputMode !== 'steer') {
@@ -2843,6 +2885,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             finishPreparation();
           },
         });
+        if (ordinaryAttempt?.stopped) return false;
         if (ordinaryAttempt) {
           ordinaryAttempt.status = 'admitted';
           ordinaryAttempt.previousAttempt = undefined;
@@ -2861,6 +2904,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().clearAgentSelectionIntent(sessionId, agentSelectionIntent);
         return true;
       } catch (error) {
+        if (ordinaryAttempt?.stopped) return false;
         const webError = error as WebError;
         const current = useChatStore.getState().getRuntime(sessionId);
         let drainRecoveredQueue = false;
@@ -2944,6 +2988,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (drainRecoveredQueue) drainTaskQueueIfIdle(sessionId);
         return false;
       } finally {
+        if (ordinaryAttempt) ordinarySendsInFlightRef.current.delete(ordinaryAttempt);
         finishPreparation();
       }
     },
@@ -6433,6 +6478,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shouldDropDuplicatedEvent('chat.interrupt_result', payload)) return;
         // 切换模式时忽略中断结果
         if (useChatStore.getState().getRuntime(sessionId)?.switchingMode) return;
+        // Historical stop records must not cancel input submitted on this connection.
+        if (isReplayedFrame(payload) && [...ordinarySendsInFlightRef.current].some(
+          (attempt) => attempt.sessionId === sessionId,
+        )) return;
         flushPendingStreamDelta(sessionId);
         const resultPayload = payload as unknown as InterruptResultPayload;
         useChatStore.getState().setInterruptResult(sessionId, resultPayload);
@@ -6450,6 +6499,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? resultPayload.resumable === true ||
               (resultPayload.resumable === undefined && resultPayload.success === true)
             : false;
+
+        if (resultPayload.success &&
+          (resultPayload.intent === 'cancel' || (resultPayload.intent === 'pause' && pauseWorkStopped))) {
+          stopOrdinarySends(sessionId, resultPayload.intent === 'pause' && pauseResumable && hasActiveTask &&
+            useSessionStore.getState().getRuntime(sessionId)?.mode === 'agent');
+        }
 
         // 压缩提示兜底：后端已确认暂停/取消，若压缩行仍处于 running（SDK 的
         // cancelled/paused 终态事件未到或丢失），先收掉运行行，避免界面停在
@@ -7245,6 +7300,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     };
   }, [
     admitOrdinarySend,
+    stopOrdinarySends,
     pruneOrdinarySendAttempts,
     appendTeamMemberOutputDelta,
     closeHeartbeatSessionState,

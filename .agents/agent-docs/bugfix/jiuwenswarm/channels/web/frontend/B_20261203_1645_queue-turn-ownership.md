@@ -7,8 +7,10 @@ author_email: liuyu524@huawei.com
 modules:
   - jiuwenswarm/channels/web/frontend
 files:
+  - jiuwenswarm/channels/web/frontend/src/App.tsx
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
   - jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
+  - jiuwenswarm/channels/web/frontend/tests/beta3ScopedConflicts.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/webSocketStreamBoundary.test.mjs
 designs: []
 design_note: 修复既有等待队列按序执行契约，无独立设计；复用普通聊天请求身份，不改变 Goal 或 Gateway 协议。
@@ -207,3 +209,38 @@ Goal steer 绕过及匹配 idle 后迟到 RPC 失败。
 通过，未运行静态检查或格式化。证据位于本地 artifacts/issue7660-preparation-fix-20261203；
 前述只读复核位于 artifacts/issue7660-postfix-review-20261203。真实模型/浏览器全量验收和
 runtime-ack 未重跑，既有失败及新提交远端 CI 不计入本地通过项。
+
+## 2026-12-03 成功停止后的在途普通发送失效
+
+复核 !11669 `f7e72e06c` / !11670 `806b1d197` 发现：B 等待附件持久化、C 等待 B 的准备链时，
+用户暂停/取消已收到成功回执；B 后续失败却会释放 C 并发出 chat.send。取消场景的 C 已标为
+stopped，仍被发送。Agent/Team × 暂停/取消 4 项在目标分支及前一版 PR 均通过，上述两版均失败。
+
+- 跟踪尚未完成的普通发送，以成功且实际停止的 chat.interrupt_result 为边界，将在途输入
+  标为 stopped，清理接受/时间戳等待标记，释放准备链。暂停后的 resume 不自动重送这些
+  尚未准入且已停止的输入；用户可显式重新提交，原消息及附件仍保留。
+- 等待前任、附件 RPC 返回、实际分配单号、chat.send 回应及异常路径均检查停止标记。
+  已终止或被后继替代的请求保留过期身份，迟到 ACK、超时、开始/终态和错误不能恢复旧轮或出队。
+  Agent 可续跑的当前原流保留身份；Team 则停止前台流，通过下一条输入继续。
+  已在途的上传 RPC 不强制中止，但后续文件上传及 chat.send 被阻止。
+- 成功回执后新提交的普通输入使用新的准备链，不等待旧上传；失败的停止、work_stopped=false
+  的暂停不作废输入。处理中的新普通输入存在时，历史 replay 停止记录不参与当前生命周期。
+- 新增浏览器内的 sendStopRevision 供 App 保护草稿恢复，成功停止和 Runtime 重建均分配新的
+  代次。发送失败回调只有仍处于原代次时才恢复草稿，避免迟到回调覆盖新草稿或重建的会话。
+- 仅处理普通发送；会话之间隔离，Goal steer 保留专用路径。测试夹具补齐 release 已有的
+  normalizeComposerSkillOrder 依赖，生产技能归一化逻辑未改动。
+
+新增 41 项真实 hook / store / WebClient 流式场景，两个分支全部通过；完整套件 develop
+239/239、release 236/236。覆盖 Agent 原流续跑及 Team 新输入与旧终态隔离。原 4 项在修复前
+均 0/4、当前均 4/4。新增 3 项 App 草稿保护
+场景修复前 1/3、当前 3/3，完整发送/草稿测试两分支均 28/28；其中流式套件还直接执行
+生产 App 恢复函数，验证停止后 Runtime 保留及重建两种情况都不会覆盖新草稿。
+
+两分支 chat-store-streaming 均 12/12，develop session-error-lifecycle 4/4，Vite 生产构建
+均通过。session-input 仍为 124/129、129/134，保留原基线相同的 5 项失败；本轮额外重跑
+runtime-ack 为 29/30、10/28，App personal workflow 为 16/17、13/17，失败名称与同环境
+修复前 App 源码对照完全相同，未计入通过项。未运行静态检查或格式化。
+
+证据位于本地 artifacts/issue7660-stop-fix-20261203；此前只读复核位于
+artifacts/issue7660-preparation-review-20261203。未重跑事故 WHL 的真实模型/浏览器全量
+验收；远端新提交 CI 与本地结果分别核对，不以继承的标签代替新提交检查结果。
