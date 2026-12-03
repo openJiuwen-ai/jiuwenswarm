@@ -23,6 +23,8 @@ The service still reads model settings from `memory.builtin.jiuwen.sdk`, with ov
 
 Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction.
 
+When a Work, Code, or Team memory plugin closes, it waits up to 10 seconds for background writes. It then cancels local tasks and waits for them to exit before closing the provider. Writes accepted by the built-in HTTP service can still finish. New plugin writes to the same memory scope wait for them.
+
 Call write or edit tools only when the user explicitly asks to save or change memory. A write response of `{"success": true}` means the service completed the call, including when extraction found no new entries. Successful searches return a list of hits, which can be empty. Failed calls return `success: false` with a reason.
 
 ## Identity and Storage

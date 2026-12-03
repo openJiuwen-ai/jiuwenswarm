@@ -516,14 +516,14 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
                 else:
                     self._sync_consecutive_failures = 0
 
-        async def drain_pending_syncs(self) -> None:
+        async def drain_pending_syncs(self, *, timeout: float = 10.0) -> None:
             self._closing = True
             tasks = tuple(self._pending_syncs)
             if not tasks:
                 return
             try:
                 await asyncio.wait_for(
-                    asyncio.shield(asyncio.gather(*tasks, return_exceptions=True)), timeout=10.0,
+                    asyncio.shield(asyncio.gather(*tasks, return_exceptions=True)), timeout=timeout,
                 )
             except asyncio.TimeoutError:
                 logger.warning(
@@ -707,6 +707,18 @@ def _instantiate_memory_provider(
             if markdown_root:
                 _archive_stock_memory_template(markdown_root)
             await super().initialize(**kwargs)
+            if self.is_initialized and options.get("managed_http"):
+                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+                client = self._client
+                try:
+                    http = client._http
+                    if http is None:
+                        raise RuntimeError("Built-in memory HTTP client was not initialized")
+                    client._http = managed_memory_http.coordinate_writes(options["base_url"], http)
+                except (AttributeError, RuntimeError):
+                    await self.shutdown()
+                    raise
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)

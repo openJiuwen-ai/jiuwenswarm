@@ -87,6 +87,10 @@ class TeamMemoryPluginMount(DeepAgentRail):
             if not self._enabled():
                 await self._close_rail()
                 return
+            if self._rail is not None and self._rail.closing:
+                await self._close_rail()
+                if self._rail is not None or not self._enabled():
+                    return
             try:
                 if self._rail is None or self._rail.closed:
                     self._rail = _build_plugin_rail(self._context, ctx.agent, self._enabled)
