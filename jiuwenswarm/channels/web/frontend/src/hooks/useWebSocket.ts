@@ -765,6 +765,19 @@ interface UseWebSocketOptions {
   onCronResultArrived?: (sessionId: string, jobId: string) => void;
 }
 
+interface OrdinarySendAttempt {
+  sessionId: string;
+  requestId?: string;
+  ownerRevision: number | undefined;
+  status: 'pending' | 'admitted' | 'failed';
+  previousRequestId?: string;
+  previousProcessing: boolean;
+  previousThinking: boolean;
+  previousWasSuperseded: boolean;
+  previousStream?: { id: string; content: string };
+  previousAttempt?: OrdinarySendAttempt;
+}
+
 interface UseWebSocketReturn {
   isConnected: boolean;
   connectionState: WebConnectionState;
@@ -1084,6 +1097,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const processingRequestIdsRef = useRef(new Map<string, string>());
   const supersededChatRequestIdsRef = useRef(new Set<string>());
   const supersededChatStreamIdsRef = useRef(new Map<string, string>());
+  const ordinarySendAttemptsRef = useRef(new Map<string, OrdinarySendAttempt>());
   // command.goal has no Gateway-generated processing=true frame. Remember its
   // request id at send time so segment finals and terminal status frames can be
   // attributed to the exact Goal stream without changing ordinary chat.send.
@@ -1337,6 +1351,38 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       streamDeltaBatcherRef.current?.flush(streamDeltaBatchKey(sessionId, message.id));
     }
   }, []);
+
+  const rememberSupersededChatRequest = useCallback((requestId: string) => {
+    const superseded = supersededChatRequestIdsRef.current;
+    superseded.add(requestId);
+    if (superseded.size > 256) {
+      const oldest = superseded.values().next().value;
+      if (oldest) {
+        superseded.delete(oldest);
+        supersededChatStreamIdsRef.current.delete(oldest);
+      }
+    }
+  }, []);
+
+  const pruneOrdinarySendAttempts = useCallback(() => {
+    for (const [requestId, attempt] of ordinarySendAttemptsRef.current) {
+      if (attempt.status === 'failed' &&
+        (processingRequestIdsRef.current.get(attempt.sessionId) !== requestId ||
+          !useChatStore.getState().getRuntime(attempt.sessionId))) {
+        ordinarySendAttemptsRef.current.delete(requestId);
+      }
+    }
+  }, []);
+
+  const admitOrdinarySend = useCallback((sessionId: string, requestId: string | undefined) => {
+    if (!requestId) return;
+    const attempt = ordinarySendAttemptsRef.current.get(requestId);
+    if (!attempt || attempt.sessionId !== sessionId) return;
+    attempt.status = 'admitted';
+    attempt.previousAttempt = undefined;
+    ordinarySendAttemptsRef.current.delete(requestId);
+    pruneOrdinarySendAttempts();
+  }, [pruneOrdinarySendAttempts]);
 
   // Confirm the optimistic user bubble against the server's input boundary for stable ordering.
   // runtime.accepted.timestamp and chat.output_phase.input_timestamp confirm the server input boundary.
@@ -2466,6 +2512,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
       const sendTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+      const ordinaryAttempt: OrdinarySendAttempt | undefined = inputMode === 'steer' ? undefined : {
+        sessionId, ownerRevision: sendTurnRevision, status: 'pending',
+        previousRequestId: previousProcessingRequestId, previousProcessing, previousThinking,
+        previousWasSuperseded: false,
+        previousAttempt: previousProcessingRequestId
+          ? ordinarySendAttemptsRef.current.get(previousProcessingRequestId) : undefined,
+      };
       useChatStore.getState().setThinking(sessionId, true);
       // A fresh user send starts a new turn: the previous interrupt settle
       // window no longer applies.
@@ -2660,15 +2713,20 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                 if (previous) supersededChatStreamIdsRef.current.set(previous, runtime.currentStreamId);
                 useChatStore.getState().stopStreaming(sessionId);
               }
-              if (previous && previous !== requestId) superseded.add(previous);
-              if (superseded.size > 256) {
-                const oldest = superseded.values().next().value;
-                if (oldest) {
-                  superseded.delete(oldest);
-                  supersededChatStreamIdsRef.current.delete(oldest);
-                }
+              if (ordinaryAttempt) {
+                ordinaryAttempt.requestId = requestId;
+                ordinaryAttempt.previousRequestId = previous;
+                ordinaryAttempt.previousWasSuperseded = previousWasSuperseded;
+                ordinaryAttempt.previousStream = previousStream;
+                ordinaryAttempt.previousAttempt = previous
+                  ? ordinarySendAttemptsRef.current.get(previous) ||
+                    (ordinaryAttempt.previousAttempt?.requestId === previous ? ordinaryAttempt.previousAttempt : undefined)
+                  : undefined;
+                ordinarySendAttemptsRef.current.set(requestId, ordinaryAttempt);
               }
+              if (previous && previous !== requestId) rememberSupersededChatRequest(previous);
               processingRequestIdsRef.current.set(sessionId, requestId);
+              pruneOrdinarySendAttempts();
             }
             useChatStore.getState().updateMessage(sessionId, userMessageId, { inputRequestId: requestId });
             const registry = optimisticUserBubblesRef.current;
@@ -2680,6 +2738,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             registry.set(requestId, { sessionId, messageId: userMessageId });
           },
         });
+        if (ordinaryAttempt) {
+          ordinaryAttempt.status = 'admitted';
+          ordinaryAttempt.previousAttempt = undefined;
+          if (chatRequestId) ordinarySendAttemptsRef.current.delete(chatRequestId);
+          pruneOrdinarySendAttempts();
+        }
         clearConnectionPresentationForUserAction(sessionId);
         setOrganizationOwnerStopped(sessionId, false);
         if (sessionMetadata) {
@@ -2694,20 +2758,45 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       } catch (error) {
         const webError = error as WebError;
         const current = useChatStore.getState().getRuntime(sessionId);
-        const ownsTurn = current?.turnRevision === sendTurnRevision &&
+        let drainRecoveredQueue = false;
+        if (ordinaryAttempt?.status === 'pending') {
+          if (chatRequestId && finalizedRequestIdsRef.current.has(chatRequestId)) {
+            ordinaryAttempt.status = 'admitted';
+            ordinaryAttempt.previousAttempt = undefined;
+            ordinarySendAttemptsRef.current.delete(chatRequestId);
+          } else ordinaryAttempt.status = 'failed';
+        }
+        if (ordinaryAttempt?.status === 'failed' && chatRequestId) rememberSupersededChatRequest(chatRequestId);
+        const ownsTurn = ordinaryAttempt?.status !== 'admitted' &&
+          current?.turnRevision === (ordinaryAttempt?.ownerRevision ?? sendTurnRevision) &&
           (inputMode === 'steer' || !chatRequestId || processingRequestIdsRef.current.get(sessionId) === chatRequestId);
         if (ownsTurn) {
-          const predecessorStreamId = previousProcessingRequestId
-            ? supersededChatStreamIdsRef.current.get(previousProcessingRequestId) : previousStream?.id;
-          if (chatRequestId && inputMode !== 'steer') {
-            if (previousProcessingRequestId) {
-              processingRequestIdsRef.current.set(sessionId, previousProcessingRequestId);
-              if (!previousWasSuperseded) {
-                supersededChatRequestIdsRef.current.delete(previousProcessingRequestId);
-                supersededChatStreamIdsRef.current.delete(previousProcessingRequestId);
+          let recovery: OrdinarySendAttempt = ordinaryAttempt || {
+            sessionId, requestId: chatRequestId, ownerRevision: sendTurnRevision, status: 'failed',
+            previousRequestId: previousProcessingRequestId, previousProcessing, previousThinking,
+            previousWasSuperseded, previousStream,
+          };
+          const reverted = [recovery];
+          while (recovery.previousAttempt?.status === 'failed' &&
+            recovery.previousAttempt.sessionId === sessionId &&
+            recovery.previousAttempt.requestId === recovery.previousRequestId) {
+            recovery = recovery.previousAttempt;
+            reverted.push(recovery);
+          }
+          const predecessorId = recovery.previousRequestId;
+          const predecessorStreamId = predecessorId
+            ? supersededChatStreamIdsRef.current.get(predecessorId) : recovery.previousStream?.id;
+          if (inputMode !== 'steer') {
+            if (predecessorId) processingRequestIdsRef.current.set(sessionId, predecessorId);
+            else processingRequestIdsRef.current.delete(sessionId);
+            for (const attempt of reverted) {
+              if (attempt.requestId) {
+                ordinarySendAttemptsRef.current.delete(attempt.requestId);
+                if (attempt.previousRequestId && !attempt.previousWasSuperseded && attempt.previousAttempt?.status !== 'failed') {
+                  supersededChatRequestIdsRef.current.delete(attempt.previousRequestId);
+                  supersededChatStreamIdsRef.current.delete(attempt.previousRequestId);
+                }
               }
-            } else {
-              processingRequestIdsRef.current.delete(sessionId);
             }
           }
           localSendPendingRef.current.delete(sessionId);
@@ -2715,23 +2804,29 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           if (agentGroupSelectionPayload.agent_group_name) {
             clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
           }
-          const predecessorCompleted = Boolean(previousProcessingRequestId &&
-            finalizedRequestIdsRef.current.has(previousProcessingRequestId));
-          const restoreProcessing = previousProcessing && !predecessorCompleted;
+          const predecessorCompleted = Boolean(predecessorId && finalizedRequestIdsRef.current.has(predecessorId));
+          const restoreProcessing = recovery.previousProcessing && !predecessorCompleted;
           useChatStore.getState().setProcessing(sessionId, restoreProcessing);
-          useChatStore.getState().setThinking(sessionId, restoreProcessing && previousThinking);
+          useChatStore.getState().setThinking(sessionId, restoreProcessing && recovery.previousThinking);
+          if (recovery.previousAttempt?.status === 'pending' && recovery.previousAttempt.requestId === predecessorId) {
+            recovery.previousAttempt.ownerRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+          }
           if (restoreProcessing && !current?.currentStreamId) {
             const latest = current?.messages.find((message) => message.id === predecessorStreamId);
             const stream = latest
               ? { id: latest.id, content: latest.content }
-              : previousProcessingRequestId ? undefined : previousStream;
+              : predecessorId ? undefined : recovery.previousStream;
             if (stream) {
               useChatStore.getState().startStreaming(sessionId, stream.id);
               useChatStore.getState().appendStreamContent(sessionId, stream.content);
               useChatStore.getState().updateMessage(sessionId, stream.id, { isStreaming: true });
             }
           }
+          if (inputMode !== 'steer' && recovery.previousProcessing && predecessorCompleted) {
+            drainRecoveredQueue = true;
+          }
         }
+        pruneOrdinarySendAttempts();
         const errorMsg = webError.code === 'JEV_CONFIGURATION_REQUIRED'
           ? t('chat.modelSelector.jevConfigurationRequired')
           : webError.message || t('network.sendMessageFailed');
@@ -2743,6 +2838,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
         });
+        if (drainRecoveredQueue) drainTaskQueueIfIdle(sessionId);
         return false;
       }
     },
@@ -2753,6 +2849,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       markPendingAgentGroupBinding,
       persistDocuments,
       persistMedia,
+      pruneOrdinarySendAttempts,
+      rememberSupersededChatRequest,
       reconcileAgentGroupBinding,
       request,
       flushPendingStreamDelta,
@@ -5324,6 +5422,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // backfillOptimisticBubbleTimestamp 注释）。仅命中 sendMessage 登记的乐观气泡。
         const acceptedSessionId = getPayloadSessionId(payload);
         if (acceptedSessionId) {
+          if (payload.accepted === true) {
+            admitOrdinarySend(acceptedSessionId, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
+          }
           backfillOptimisticBubbleTimestamp(acceptedSessionId, payload);
         }
         // Goal 的 loading 正常路径下统一以 goal.snapshot 为准（文档 §4 中 set/resume 均先于
@@ -5570,6 +5671,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (statusRuntime?.switchingMode) return;
         if (statusRuntime?.isLoadingHistory) return;
         const isProcessingNow = Boolean(payload.is_processing);
+        const statusRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+        if (isProcessingNow && statusRequestId && supersededChatRequestIdsRef.current.has(statusRequestId) &&
+          !knownGoalStreamRequestIdsRef.current.has(statusRequestId) &&
+          !extractAutomation(payload) && !extractCrossSessionMessage(payload)) return;
         if (!isProcessingNow && isStaleForegroundTerminal(sessionId, payload)) {
           const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
           if (requestId) {
@@ -5678,8 +5783,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           (!isRecord(marker) || marker.replayed !== true) && processingRequestId !== undefined &&
           processingRequestId !== processingRequestIdsRef.current.get(sessionId);
         useChatStore.getState().setProcessing(sessionId, isProcessingNow, { newTurn });
+        if (isProcessingNow) {
+          admitOrdinarySend(sessionId, processingRequestId || readOutputOrder(payload)?.requestId);
+        }
         if (isProcessingNow && processingRequestId) {
           processingRequestIdsRef.current.set(sessionId, processingRequestId);
+          pruneOrdinarySendAttempts();
         }
         const sessionPatch: Partial<Session> = {
           is_processing: isProcessingNow,
@@ -6970,6 +7079,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       unsubs.forEach((fn) => fn());
     };
   }, [
+    admitOrdinarySend,
+    pruneOrdinarySendAttempts,
     appendTeamMemberOutputDelta,
     closeHeartbeatSessionState,
     drainTaskQueueIfIdle,
