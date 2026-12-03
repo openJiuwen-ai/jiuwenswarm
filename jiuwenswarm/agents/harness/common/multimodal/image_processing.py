@@ -25,7 +25,14 @@ _VISION_INLINE_IMAGE_MIME_TYPES = frozenset({
     "image/webp",
     "image/gif",
 })
-_MAX_VISION_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+# 单图发送上限（压缩后的字节数），对话上传与 read_file 两条路径必须同值。
+#
+# 10MB 起不到防请求体超限的作用：base64 后约 13MB，一张图就可能超过模型网关的请求体
+# 上限；而请求总预算只有 6MiB，单图超过 6MiB 就会被预算换掉，上限再高也用不上。
+# 取 1MB：与 FlashReadFileTool.READ_IMAGE_MAX_BYTES 一致，6MiB 预算下能放 6 张；
+# 先按 _MAX_VISION_INLINE_IMAGE_DIMENSION 缩小再压缩到上限内，文档页面与幻灯片的文字
+# 仍可辨认。
+_MAX_VISION_INLINE_IMAGE_BYTES = 1_000_000
 _MAX_VISION_INLINE_IMAGE_DIMENSION = 2048
 
 _IMAGE_FORMAT_TO_MIME = {

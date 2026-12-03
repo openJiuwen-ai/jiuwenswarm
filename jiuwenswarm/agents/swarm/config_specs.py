@@ -59,6 +59,10 @@ from jiuwenswarm.common.config import (
     resolve_shared_ttse_bank,
 )
 from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.agents.harness.common.multimodal.image_budget import (
+    resolve_multimodal_image_max_count,
+    resolve_multimodal_image_total_bytes,
+)
 from jiuwenswarm.agents.harness.common.tools.model_capabilities import (
     supports_native_image,
 )
@@ -837,9 +841,14 @@ def _multimodal_image_rail_params(
     react = _config_section(config, "react")
     return {
         "enable_image_multimodal": bool(native_image_enabled),
-        "max_total_bytes": react.get("multimodal_image_budget", 0),
+        # 字节预算缺项回落到出厂默认而非 0：0 是"不限"，缺省即不限等于没有闸门。
+        "max_total_bytes": resolve_multimodal_image_total_bytes(
+            react.get("multimodal_image_budget")
+        ),
         "max_visual_tokens": react.get("multimodal_image_token_budget", 0),
-        "max_count": react.get("multimodal_image_max_count", 0),
+        "max_count": resolve_multimodal_image_max_count(
+            react.get("multimodal_image_max_count")
+        ),
     }
 
 

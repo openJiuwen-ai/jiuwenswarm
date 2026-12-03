@@ -74,6 +74,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | 四阶段 | deepresearch 的 stage 常量与节点→阶段映射，只落全 completed 项 [[S_06]] |
 | per-call 重试预算 | 重试计数挂在请求 `ctx.extra["_llm_retry_counts"]` 而非 rail 实例（实例复用不带状态），peek 与 consume 分离 [[S_07]] |
 | 溢出恢复链 | 413 等溢出错误触发 force_compact 后**无论成败一律 request_retry(0)**，连续溢出达阈值实例级熔断 [[S_07]] |
+| 请求体预算 | 单次请求图片总字节的出厂上限 6 MiB：配置缺项回落到该值、显式 0 才是不限（[[S_22]] N12）；flash `read_file` 单图上限 1 MB、单次最多附带 8 张图。区别于 token 溢出——请求体超限的 413 由 `MultimodalImageRail` 摘图后纯文本重试一次、不走 force_compact（[[S_22]] N13） |
 | 循环断路器（非恢复型） | CircuitBreakerRail 阈值命中即 force-finish 会话，**没有 OPEN/HALF_CLOSED 恢复态**——恢复靠新会话 [[S_08]] |
 | 裸错误前缀 | 工具结果文本以 `[ERROR]:` 开头且无结构化错误时的判定通道；功能前缀必须经 `register_plain_error_prefix` 注册，准入标准"失败独有" [[S_08]] |
 | binding 双因子 | todo 挂件与 (workspace_dir, id(fs)) 的绑定身份 `sha256(...)[:24]`；`is fs` 不可放松为 `==` [[S_09]] |

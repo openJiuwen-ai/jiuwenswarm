@@ -47,6 +47,49 @@ _IMAGE_STATE_SYNC_WINDOW_MUTATOR_ATTR = "_jiuwenswarm_multimodal_image_state_syn
 # 对应华为 AgentArts 的 "the content of image_url.url field is unsafe"。
 _IMAGE_UNSAFE_MARKERS = ("image_url", "unsafe")
 
+# 请求体超限：模型网关对单次请求体有上限，多张大图 base64 后超过上限即整轮 413。
+#
+# 只按状态码识别，不按错误文本：413 是 HTTP 协议里"请求体过大"的标准语义，与厂商
+# 无关；而错误文本是各家自己写的措辞，按文本匹配既容易误伤别的错误，也等于在
+# jiuwenswarm 里理解某一家服务的文案。
+#
+# agent-core 会把上游异常包成 ``[181001] model call failed, reason: ...``：外层
+# BaseError 自身没有 ``status_code``，但包装时用 ``from`` 保留了原始异常，状态码仍在
+# 异常链上，所以沿 ``__cause__`` 向里找即可拿到。
+_REQUEST_TOO_LARGE_STATUS = 413
+
+# 单次降级护栏：置位表示本 invoke 已因请求体超限摘图重试过一次。
+_REQUEST_TOO_LARGE_STRIPPED_EXTRA_KEY = "_multimodal_image_too_large_stripped"
+
+
+def _status_code_on_exception_chain(exc: BaseException | None) -> int | None:
+    """沿 ``__cause__`` / ``cause`` 链找 HTTP 状态码。
+
+    agent-core 包装后的外层 BaseError 不带 ``status_code``，原始异常挂在 ``__cause__``
+    上；链上第一个带整数 ``status_code`` 的节点即为上游返回的状态码。
+    """
+
+    seen: set[int] = set()
+    current: Any = exc
+    for _ in range(8):
+        if current is None or id(current) in seen:
+            return None
+        seen.add(id(current))
+        code = getattr(current, "status_code", None)
+        if isinstance(code, int):
+            return code
+        current = getattr(current, "__cause__", None) or getattr(current, "cause", None)
+    return None
+
+
+def is_request_too_large_error(exc: Any) -> bool:
+    """判断异常是否为"请求体超限"：上游明确返回了 413。"""
+
+    if exc is None:
+        return False
+    return _status_code_on_exception_chain(exc) == _REQUEST_TOO_LARGE_STATUS
+
+
 # 单次降级护栏：置位表示本 invoke 已摘图重试过一次。它同时是黑名单的"本轮保留"
 # 信号——before_model_call 只在未置位时清空请求级 unsafe 黑名单（见 N11）。
 _IMAGE_UNSAFE_STRIPPED_EXTRA_KEY = "_multimodal_image_unsafe_stripped"
@@ -746,11 +789,27 @@ class MultimodalImageRail(DeepAgentRail):
         """
 
         exc = getattr(ctx, "exception", None)
-        if exc is None or not _is_image_unsafe_error(exc):
+        if exc is None:
             return
-        if ctx.extra.get(_IMAGE_UNSAFE_STRIPPED_EXTRA_KEY):
+        too_large = is_request_too_large_error(exc)
+        if not too_large and not _is_image_unsafe_error(exc):
             return
-        ctx.extra[_IMAGE_UNSAFE_STRIPPED_EXTRA_KEY] = True
+
+        extra = getattr(ctx, "extra", None)
+        extra = extra if isinstance(extra, dict) else None
+        if too_large:
+            # 请求体超限与图片内容无关：只摘图重试一次，不写 unsafe 黑名单——重试后
+            # 模型仍可分批 read_file 同一批图。窗口里没有图片时 413 与图片无关
+            # （例如超大文本工具结果），交上层处理，不空跑一次重试。
+            if extra is None or extra.get(_REQUEST_TOO_LARGE_STRIPPED_EXTRA_KEY):
+                return
+            if not self._window_has_images(ctx):
+                return
+            extra[_REQUEST_TOO_LARGE_STRIPPED_EXTRA_KEY] = True
+        else:
+            if extra is None or extra.get(_IMAGE_UNSAFE_STRIPPED_EXTRA_KEY):
+                return
+            extra[_IMAGE_UNSAFE_STRIPPED_EXTRA_KEY] = True
 
         removed = 0
         context = getattr(ctx, "context", None)
@@ -764,7 +823,7 @@ class MultimodalImageRail(DeepAgentRail):
                     "[MultimodalImageRail] read messages after unsafe rejection failed",
                     exc_info=True,
                 )
-        if messages:
+        if messages and not too_large:
             try:
                 unsafe_paths = collect_image_content_paths(messages)
             except Exception:  # pragma: no cover - 收集失败不阻断摘图 / 重试
@@ -780,22 +839,45 @@ class MultimodalImageRail(DeepAgentRail):
                     len(unsafe_paths),
                     unsafe_paths,
                 )
+        if messages:
             try:
                 removed = strip_image_content_from_messages(
-                    messages, reason="unsafe"
+                    messages,
+                    reason="request too large" if too_large else "unsafe",
                 )
             except Exception:  # pragma: no cover - 摘图失败不阻断，仍尝试重试一次
                 logger.warning(
-                    "[MultimodalImageRail] strip image content after unsafe "
-                    "rejection failed",
+                    "[MultimodalImageRail] strip image content after "
+                    "%s rejection failed",
+                    "too-large" if too_large else "unsafe",
                     exc_info=True,
                 )
-        logger.info(
-            "[MultimodalImageRail] image_url unsafe rejected; stripped %d image "
-            "block(s), retrying text-only",
-            removed,
-        )
+        if too_large:
+            logger.info(
+                "[MultimodalImageRail] request rejected as too large; stripped %d image "
+                "block(s), retrying text-only",
+                removed,
+            )
+        else:
+            logger.info(
+                "[MultimodalImageRail] image_url unsafe rejected; stripped %d image "
+                "block(s), retrying text-only",
+                removed,
+            )
         ctx.request_retry(delay_seconds=0)
+
+    @staticmethod
+    def _window_has_images(ctx: Any) -> bool:
+        """本次模型调用窗口里是否有图片块（没有则 413 与图片无关）。"""
+
+        context = getattr(ctx, "context", None)
+        get_messages = getattr(context, "get_messages", None)
+        if not callable(get_messages):
+            return False
+        try:
+            return count_image_content_blocks(list(get_messages())) > 0
+        except Exception:  # pragma: no cover - 读历史失败按"无图"处理
+            return False
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         """leader 给成员发消息时，把"只提了文件名 / 路径"的上传图补成引用行。
