@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 import { loadModules, webSource } from './testSupport.mjs';
 const { RealtimeDuplexSession, SpeechGate } = await loadModules([
-  "VideoLivePanel/qwenOmniSession.ts",
+  "VideoLivePanel/realtimeDuplexSession.ts",
   webSource("utils/speechDetection/speechGate.ts"),
 ]);
 
@@ -13,14 +13,14 @@ const { RealtimeDuplexSession, SpeechGate } = await loadModules([
 test('tool output diagnostics distinguish sending from provider acknowledgement without result text', () => {
   const { session, diagnostics, sent } = createSession();
   session.enqueueOperationResult('call-trace', { state: 'accepted', result: 'private result body' });
-  const transmitted = diagnostics.find(event => event.event === 'qwen_tool_output_sent');
+  const transmitted = diagnostics.find(event => event.event === 'realtime_tool_output_sent');
   assert.equal(transmitted.call_id, 'call-trace');
   assert.equal(sent[0].item.call_id, 'call-trace');
-  assert.equal(diagnostics.some(event => event.event === 'qwen_tool_output_acknowledged'), false);
+  assert.equal(diagnostics.some(event => event.event === 'realtime_tool_output_acknowledged'), false);
   session.handleEvent({ type: 'conversation.item.created', item: {
     type: 'function_call_output', call_id: 'call-trace', id: 'item-trace',
   } });
-  const acknowledged = diagnostics.find(event => event.event === 'qwen_tool_output_acknowledged');
+  const acknowledged = diagnostics.find(event => event.event === 'realtime_tool_output_acknowledged');
   assert.equal(acknowledged.call_id, 'call-trace');
   assert.equal(acknowledged.item_id, 'item-trace');
   assert.equal(JSON.stringify(diagnostics).includes('private result body'), false);
@@ -53,7 +53,7 @@ test('a tool receipt delayed past a new spoken turn does not use its expired cal
   assert.equal(sent[0].item.type, 'message');
   assert.match(sent[0].item.content[0].text, /first-job/);
   assert.equal(sent.some((event) => event.item?.type === 'function_call_output'), false);
-  assert.equal(diagnostics.some((event) => event.event === 'qwen_late_tool_output_rerouted'), true);
+  assert.equal(diagnostics.some((event) => event.event === 'realtime_late_tool_output_rerouted'), true);
 });
 
 test('provider speech and its pending automatic answer exclude notification responses', () => {
@@ -909,7 +909,7 @@ test('native transcription events drive user text callbacks', () => {
     { text: '香港', final: false },
     { text: '香港天气', final: true },
   ]);
-  assert.equal(diagnostics.at(-1).event, 'qwen_native_asr_completed');
+  assert.equal(diagnostics.at(-1).event, 'realtime_native_asr_completed');
 });
 
 test('Qwen error diagnostics preserve the original websocket event', () => {
@@ -934,7 +934,7 @@ test('Qwen error diagnostics preserve the original websocket event', () => {
       message: diagnostics.at(-1).message,
     },
     {
-      event: 'qwen_realtime_error',
+      event: 'realtime_error',
       raw_event: rawEvent,
       code: 'context_length_exceeded',
       error_type: 'invalid_request_error',
@@ -984,7 +984,7 @@ test('rejected Qwen image frame stays diagnostic and does not report voice failu
     type: 'error', error: { type: 'invalid_request_error', message: 'Error append image before append audio.' },
   });
   assert.deepEqual(errors, []);
-  assert.equal(diagnostics.at(-1).event, 'qwen_realtime_error');
+  assert.equal(diagnostics.at(-1).event, 'realtime_error');
   assert.equal(diagnostics.at(-1).message, 'Error append image before append audio.');
 
   session.sendAudio(new Int16Array([3]), true);
@@ -1012,7 +1012,7 @@ test('user speech cancels an active response and discards unclassified text', ()
   assert.deepEqual(assistantTexts, []);
   assert.equal(session.heldOutput.size, 0);
   assert.equal(states.at(-1), 'listening');
-  assert.equal(diagnostics.at(-1).event, 'qwen_response_interrupted_by_user');
+  assert.equal(diagnostics.at(-1).event, 'realtime_response_interrupted_by_user');
 });
 
 test('continuous speech cancels a reserved response only after response.created', () => {
@@ -1022,7 +1022,7 @@ test('continuous speech cancels a reserved response only after response.created'
   assert.equal(session.responseId, null);
   for (let i = 0; i < 5; i++) session.interruptResponse('next-speech', 256 + i * 32, 900, 80);
   assert.equal(sent.filter((event) => event.type === 'response.cancel').length, 0);
-  assert.equal(diagnostics.filter((event) => event.event === 'qwen_response_interrupted_by_user').length, 1);
+  assert.equal(diagnostics.filter((event) => event.event === 'realtime_response_interrupted_by_user').length, 1);
   session.handleEvent({ type: 'response.created', response: { id: 'receipt-response' } });
   assert.equal(sent.filter((event) => event.type === 'response.cancel').length, 1);
   session.handleEvent({ type: 'response.done', response: { id: 'receipt-response', status: 'cancelled' } });
@@ -1131,7 +1131,7 @@ test('function calls are emitted once with parsed arguments', () => {
       task: '打开桌面的复习提纲并转换为 PDF',
     },
   ]);
-  assert.equal(diagnostics.at(-1).event, 'qwen_tool_call_received');
+  assert.equal(diagnostics.at(-1).event, 'realtime_tool_call_received');
 });
 
 test('a separate tool response preserves the earlier message and its delayed audio', async () => {
@@ -1273,7 +1273,7 @@ test('an earlier task still gets a spoken follow-up after a newer question', () 
   );
 
   assert.deepEqual(sent, []);
-  assert.equal(diagnostics.at(-1).event, 'qwen_tool_result_waiting');
+  assert.equal(diagnostics.at(-1).event, 'realtime_tool_result_waiting');
   session.handleEvent({ type: 'response.done', response_id: 'new-question' });
   assert.deepEqual(dispatchedToolResults, ['old-file-task']);
   assert.deepEqual(
@@ -1291,7 +1291,7 @@ test('an earlier task still gets a spoken follow-up after a newer question', () 
   assert.match(sent[1].item.content[0].text, /even if the user has asked other questions/);
   assert.doesNotMatch(sent[0].item.output, /Do not answer it again/);
   assert.equal(session.responseActive, true);
-  assert.equal(diagnostics.at(-1).event, 'qwen_tool_result_returned');
+  assert.equal(diagnostics.at(-1).event, 'realtime_tool_result_returned');
 });
 
 test('a completed earlier task avoids a function output after a newer spoken input', () => {
@@ -1334,7 +1334,7 @@ test('each task waits for user speech to finish and is sent exactly once in comp
   assert.equal(diagnostics.at(-1).event, 'search_result_queued');
   session.dispatchQueuedToolResult();
   session.dispatchQueuedToolResult();
-  assert.equal(diagnostics.filter((event) => event.event === 'qwen_tool_result_waiting').length, 1);
+  assert.equal(diagnostics.filter((event) => event.event === 'realtime_tool_result_waiting').length, 1);
   session.userActivityActive = false;
   session.dispatchQueuedToolResult();
   assert.equal(sent[0].item.call_id, 'call-first-async');
@@ -1538,7 +1538,7 @@ test('upstream startup error is not overwritten by the relay normal close', asyn
   socket.onopen();
   await opening;
   socket.onmessage({ data: JSON.stringify({
-    type: 'error', error: { code: 'qwen_gateway_upstream_error', message: 'HTTP 403: Workspace endpoint access denied.' },
+    type: 'error', error: { code: 'realtime_gateway_upstream_error', message: 'HTTP 403: Workspace endpoint access denied.' },
   }) });
   socket.onclose({ code: 1000, reason: '' });
   assert.equal(errors.length, 1);
@@ -1684,7 +1684,7 @@ for (const code of [1000, 1006, 1011]) {
 test('quota error survives gateway closure and a subsequent generic socket close', async () => {
   const { socket, errors } = await createConnectedSocketSession();
   socket.onmessage({ data: JSON.stringify({ type: 'error', error: { message: 'quota exhausted' } }) });
-  socket.onmessage({ data: JSON.stringify({ type: 'error', error: { code: 'qwen_gateway_upstream_closed', message: 'closed' } }) });
+  socket.onmessage({ data: JSON.stringify({ type: 'error', error: { code: 'realtime_gateway_upstream_closed', message: 'closed' } }) });
   socket.onclose({ code: 1000, reason: '' });
   assert.equal(errors.at(-1), 'quota exhausted [stage=error]');
 });
@@ -1902,7 +1902,7 @@ test('permission cards stay manual and never submit spoken consent', () => {
   session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'consent' });
   spokenTurn(session, '同意', 'consent');
   assert.equal(functionCalls.length, 0);
-  assert.equal(diagnostics.some(event => event.event === 'qwen_card_spoken_answer'), false);
+  assert.equal(diagnostics.some(event => event.event === 'realtime_card_spoken_answer'), false);
 });
 
 
@@ -2321,7 +2321,7 @@ for (const provider of ['qwen_omni','doubao']) for (const generating of [false,t
     assert.equal(posted.at(-1).type,'clear');
     assert.equal(session.assistantPlaying,false);
     assert.equal(sent.some(e=>e.type==='response.cancel'),generating);
-    assert.equal(diagnostics.some(e=>e.event==='qwen_response_interrupted_by_user' && e.source==='provider_speech'),true);
+    assert.equal(diagnostics.some(e=>e.event==='realtime_response_interrupted_by_user' && e.source==='provider_speech'),true);
     const count=posted.length;
     session.enqueueAudioDelta({},'AAE=','old-response');
     await session.playbackOperation;
@@ -2369,7 +2369,7 @@ for (const ending of ['response.done', 'error', 'response.cancelled', 'interrupt
 for (const [missing, remaining] of [['qwenOmniProtocol.ts', 'doubao'], ['doubaoRealtimeProtocol.ts', 'qwen_omni']]) {
   test(`removing ${missing} preserves the other provider and shared session`, async () => {
     const { RealtimeProtocol, RealtimeDuplexSession, availableRealtimeProviders } = await loadModules([
-      'VideoLivePanel/realtimeProtocol.ts', 'VideoLivePanel/qwenOmniSession.ts',
+      'VideoLivePanel/realtimeProtocol.ts', 'VideoLivePanel/realtimeDuplexSession.ts',
     ], { omitProviders: [`./${missing}`] });
     assert.deepEqual(availableRealtimeProviders, [remaining]);
     const protocol = new RealtimeProtocol(remaining);

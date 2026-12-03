@@ -19,7 +19,7 @@ from jiuwenswarm.extensions.video_duplex.backend import (
     video_search,
 )
 from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import qwen_omni_tools
-from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+from jiuwenswarm.server.runtime.video_task.files import normalize_file_items
 
 from .realtime_gateway import get_provider
 from .task_adapter import task_agent_query
@@ -73,8 +73,8 @@ def _append_jsonl(path: Path, event: dict[str, Any]) -> None:
 
 
 _VERBOSE_REALTIME_EVENTS = {
-    "qwen_vad_candidate_rejected", "qwen_provider_vad",
-    "qwen_audio_blocked_during_speech", "qwen_tool_result_waiting",
+    "realtime_vad_candidate_rejected", "realtime_provider_vad",
+    "realtime_audio_blocked_during_speech", "realtime_tool_result_waiting",
     "search_result_duplicate_ignored",
 }
 _CONTENT_FIELDS = {
@@ -101,7 +101,7 @@ def _append_realtime_log(source: str, event: dict[str, Any]) -> None:
                     if debug or (failed and key in {"raw_content", "model_raw_content"}):
                         result[key] = item[:2_000]
                 elif key in {"search_job", "queue_management"} and isinstance(item, dict):
-                    from .tasks.diagnostics import receipt_state
+                    from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state
 
                     result[key] = receipt_state(item)
                 else:
@@ -130,8 +130,8 @@ def _append_realtime_session_log(event: dict[str, Any]) -> None:
     _append_realtime_log("session", event)
 
 
-def _append_qwen_realtime_error_log(event: dict[str, Any]) -> None:
-    _append_realtime_log("qwen", event)
+def _append_realtime_error_log(event: dict[str, Any]) -> None:
+    _append_realtime_log("realtime_error", event)
 
 
 def _append_video_event_log(event: dict[str, Any]) -> None:
@@ -214,6 +214,9 @@ def register_video_live_handler(
 
     async def _realtime_telemetry(ws, req_id, params, session_id):
         event_name = str(params.get("event") or "").strip() if isinstance(params, dict) else ""
+        # Older clients may still send shared diagnostics under the Qwen prefix.
+        if event_name.startswith("qwen_"):
+            event_name = "realtime_error" if event_name == "qwen_realtime_error" else "realtime_" + event_name[5:]
         if not _REALTIME_TELEMETRY_EVENT.fullmatch(event_name):
             await channel.send_response(
                 ws, req_id, ok=False, error="unsupported telemetry event", code="BAD_REQUEST"
@@ -225,12 +228,13 @@ def register_video_live_handler(
                 continue
             if isinstance(value, (str, int, float, bool)):
                 allowed[key] = value
-        if event_name == "qwen_tool_call_invalid":
+        if event_name == "realtime_tool_call_invalid":
             arguments = params.get("arguments")
             if isinstance(arguments, dict):
                 arguments = json.dumps(arguments, ensure_ascii=False)
             if isinstance(arguments, str):
                 allowed["arguments"] = arguments[:2_000]
+        allowed["event"] = event_name
         for key in ("question", "query", "text", "transcript"):
             if isinstance(allowed.get(key), str):
                 allowed[key] = allowed[key][:1_000]
@@ -238,7 +242,7 @@ def register_video_live_handler(
             if isinstance(allowed.get(key), str):
                 allowed[key] = allowed[key][:50_000]
         if event_name.startswith("task_trace_"):
-            from .tasks.diagnostics import trace_task
+            from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 
             if event_name.startswith("task_trace_") and isinstance(params.get("jobs"), list):
                 allowed["jobs"] = []
@@ -251,8 +255,8 @@ def register_video_live_handler(
                         if isinstance(job.get(key), (str, int, float, bool))
                     })
             trace_task(event_name, **{key: value for key, value in allowed.items() if key != "event"})
-        elif event_name == "qwen_realtime_error":
-            await asyncio.to_thread(_append_qwen_realtime_error_log, allowed)
+        elif event_name == "realtime_error":
+            await asyncio.to_thread(_append_realtime_error_log, allowed)
         elif event_name in {
             "realtime_answer_final",
             "search_result_received",
@@ -443,7 +447,8 @@ def register_video_live_handler(
         "video.core.subscribe": _core_receipts,
         "video.realtime.telemetry": _realtime_telemetry,
         "video.conversation.append": _append_conversation,
-        "video.qwen.tool": search_manager.handle_qwen_tool,
+        "video.realtime.tool": search_manager.handle_realtime_tool,
+        "video.qwen.tool": search_manager.handle_realtime_tool,
         "video.search.status": search_manager.handle_status,
         "video.search.answer": search_manager.handle_answer,
         "video.search.list": search_manager.handle_list,

@@ -3968,7 +3968,7 @@ async def test_cron_team_followup_retains_bounded_round_ownership(monkeypatch, r
         user_id="owner",
     )
     if request_kind == "design":
-        from jiuwenswarm.extensions.video_duplex.backend.tasks import design_execution
+        from jiuwenswarm.server.runtime.video_task import design_execution
 
         @contextlib.asynccontextmanager
         async def task_binding(*_):

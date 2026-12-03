@@ -657,7 +657,7 @@ class SDKExecutionDriver:
         cua_cancel_requested = False
         if cua_active:
             from jiuwenswarm.server.runtime.video_task.execution import capture_task_execution
-            from jiuwenswarm.extensions.video_duplex.backend.tasks.diagnostics import trace_task
+            from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 
             executions = active_cua_executions(managed_task_request)
             for execution in executions:

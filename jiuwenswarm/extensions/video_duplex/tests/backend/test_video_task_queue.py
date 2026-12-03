@@ -1135,7 +1135,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
         expired if session == "expired-session" else None
     ))
     monkeypatch.setattr(service, "get_auth_service", lambda: SimpleNamespace(try_refresh=refresh))
-    monkeypatch.setattr(passthrough, "refreshed_credential_for_ref", lambda ref: (
+    monkeypatch.setattr(passthrough, "refreshed_credential_for_ref", lambda ref, *, service=None: (
         {"credential_ref": ref, "revoked": True} if login == "revoked-session" else
         {"credential_ref": ref, "api_key": "id-fresh"}
     ))
@@ -1194,7 +1194,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
                 "type": "model", "id": "selected-login-model",
             }
         if bound:
-            live_session.assert_called_once_with(login, allow_refresh=False)
+            live_session.assert_called_once_with(login, allow_refresh=False, service=None)
         else:
             live_session.assert_not_called()
         if login == "expired-session":
