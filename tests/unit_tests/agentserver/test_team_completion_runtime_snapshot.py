@@ -64,6 +64,188 @@ async def recovery_snapshot(dispatcher, request):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ledger_state", [None, "empty", "running", "waiting_for_input"])
+async def test_settled_team_round_is_idle_while_handler_drains(ledger_state):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "draining-team")
+    if ledger_state is not None:
+        executions = () if ledger_state == "empty" else (team_execution(request.request_id, ledger_state),)
+        dispatcher._runtime = SimpleNamespace(
+            get_session_snapshot=lambda _: SimpleNamespace(executions=executions),
+        )
+    for payload in [
+        {"event_type": "chat.processing_status", "is_processing": True},
+        {"event_type": "chat.final", "content": "The result is ready"},
+        {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True},
+    ]:
+        bridge.events.append(
+            encode_agent_chunk_for_wire(
+                AgentResponseChunk(request_id=request.request_id, channel_id="web", payload=payload),
+                response_id=request.request_id, sequence=1,
+            ), record.dispatch_id,
+        )
+
+    # A memory drain can leave the response handler alive after the round's idle.
+    assert record.active is True
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+    assert record.active is True
+
+    # Another accepted input must remain visible, including across channels.
+    queued = replace(team_request("next-input"), channel_id="__cron__")
+    next_record = bridge.events.register(queued, "queued-next-input")
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+    bridge.events.finish(next_record.dispatch_id)
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+
+    # A persistent stream can start a genuinely new round without being closed.
+    if ledger_state is not None:
+        executions = (team_execution(request.request_id, "running"),)
+    bridge.events.append(
+        {"body": {"event_type": "chat.processing_status", "is_processing": True}}, record.dispatch_id,
+    )
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [False, None, 1, "true"])
+async def test_nonterminal_team_false_does_not_retire_an_active_handler(complete):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "unfinished-team")
+    bridge.events.append(
+        {"body": {"event_type": "chat.processing_status", "is_processing": False, "is_complete": complete}},
+        record.dispatch_id,
+    )
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("processing_value", [True, 1, "true", ["running"]])
+async def test_truthy_processing_claim_starts_a_new_round_without_losing_approval(processing_value):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "normalized-start")
+    bridge.events.append({"body": {
+        "event_type": "chat.processing_status", "is_processing": False, "is_complete": True,
+    }}, record.dispatch_id)
+    bridge.events.append({"body": {
+        "event_type": "chat.processing_status", "is_processing": processing_value,
+    }}, record.dispatch_id)
+    bridge.events.append({"body": {
+        "event_type": "chat.permission", "control_id": "approval",
+    }}, record.dispatch_id)
+    execution = team_execution(
+        request.request_id, "waiting_for_control", waiting_control_ids=frozenset({"approval"}),
+    )
+    dispatcher._runtime = SimpleNamespace(
+        get_session_snapshot=lambda _: SimpleNamespace(executions=(execution,)),
+    )
+
+    snapshot = await recovery_snapshot(dispatcher, request)
+
+    assert record.round_settled is False
+    assert record.terminal is None
+    assert snapshot["is_processing"] is True
+    assert [item["control_id"] for item in snapshot["dispatches"][0]["pending_interactions"]] == ["approval"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("processing_value", [False, 0, None, "", []])
+async def test_falsey_processing_claim_completes_the_round(processing_value):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "normalized-terminal")
+    bridge.events.append({"body": {
+        "event_type": "chat.processing_status", "is_processing": processing_value, "is_complete": True,
+    }}, record.dispatch_id)
+
+    assert record.round_settled is True
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+
+
+@pytest.mark.asyncio
+async def test_complete_without_processing_claim_does_not_settle_the_round():
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "missing-processing")
+    bridge.events.append({"body": {
+        "event_type": "chat.processing_status", "is_complete": True,
+    }}, record.dispatch_id)
+
+    assert record.round_settled is False
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["chat.error", "runtime.completed", "chat.final"])
+async def test_quiet_round_preserves_questions_until_execution_terminal(terminal):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    request = team_request()
+    record = bridge.events.register(request, "pending-question")
+    record.interactions = {
+        "question": {"event_type": "chat.ask_user_question", "request_id": "question"},
+        "approval": {"event_type": "chat.permission", "control_id": "approval"},
+    }
+    bridge.events.append({"body": {
+        "event_type": "chat.processing_status", "is_processing": False, "is_complete": True,
+    }}, record.dispatch_id)
+    assert list(record.interactions) == ["question"]
+    assert bridge.events.snapshot(request)["is_processing"] is False
+
+    bridge.events.append({"body": {"event_type": terminal}}, record.dispatch_id)
+    bridge.events.finish(record.dispatch_id)
+
+    assert not record.interactions
+    bridge.events.register(request, "replacement-after-terminal")
+
+
+@pytest.mark.asyncio
+async def test_question_recovery_retains_reused_control_until_its_current_owner_resolves():
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "reused-question-control")
+    question_pending = True
+
+    def recoverable_control(session_id, control_id, execution_id):
+        if question_pending and execution_id == "current-execution":
+            return SimpleNamespace(generation=1, execution_id=execution_id)
+        return None
+
+    dispatcher._runtime = SimpleNamespace(
+        get_session_snapshot=lambda _: SimpleNamespace(executions=()),
+        recoverable_control=recoverable_control,
+    )
+    for execution_id in ["old-execution", "current-execution"]:
+        bridge.events.append({"body": {
+            "event_type": "chat.ask_user_question", "interaction_id": "question-id",
+            "execution_id": execution_id,
+        }}, record.dispatch_id)
+    bridge.events.append({"body": {
+        "event_type": "chat.processing_status", "is_processing": False, "is_complete": True,
+    }}, record.dispatch_id)
+    bridge.events.finish(record.dispatch_id)
+
+    snapshot = await recovery_snapshot(dispatcher, request)
+    pending = snapshot["dispatches"][0]["pending_interactions"]
+    assert [item["execution_id"] for item in pending] == ["current-execution"]
+    assert record.interactions["question-id"]["execution_id"] == "current-execution"
+
+    question_pending = False
+    snapshot = await recovery_snapshot(dispatcher, request)
+    assert not snapshot["dispatches"][0]["pending_interactions"]
+    assert not record.interactions
+    bridge.events.register(request, "replacement-after-question-answer")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("handler_active", [True, False])
 @pytest.mark.parametrize(
     "state", ["queued", "running", "waiting_for_control", "waiting_for_input", "succeeded", "failed", "cancelled"],
@@ -237,6 +419,13 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
         assert observed_execution.waiting_control_ids == frozenset()
         if idle_before_answer:
             report_round(request.session_id, session.generation, False)
+            bridge.events.append({"body": {
+                "event_type": "chat.processing_status", "is_processing": False, "is_complete": True,
+            }}, owner.dispatch_id)
+            for _ in range(2):
+                quiet_snapshot = await recovery_snapshot(dispatcher, request)
+                pending = [item for dispatch in quiet_snapshot["dispatches"] for item in dispatch["pending_interactions"]]
+                assert [item["request_id"] for item in pending] == ["question-id"]
         if rejection is not None:
             async def rejected_answer(_context):
                 report_round(request.session_id, session.generation, True)
@@ -296,6 +485,8 @@ async def test_completed_team_question_round_recovers_idle_with_live_observer(id
         assert execution.state is SessionExecutionState.SUCCEEDED
         assert execution.waiting_control_ids == frozenset()
         assert not coordinator.unanswered_interactions(request.session_id)
+        assert not owner.interactions
+        bridge.events.register(request, "replacement-after-answer")
         observer_next_round.set()
         assert (await anext(observer_stream)).payload["content"] == "later round"
         assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False

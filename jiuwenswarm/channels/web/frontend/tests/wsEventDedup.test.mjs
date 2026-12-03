@@ -6,6 +6,26 @@ import { makeEventDedupKey } from '../node_modules/.cache/ws-event-dedup/utils/w
 const session = 'web_sess_1';
 const requestId = 'req_msr7rhfm_290';
 
+test('distinct Team idle frames on one request do not suppress each other', () => {
+  const idle = {
+    session_id: session,
+    event_type: 'chat.processing_status',
+    request_id: requestId,
+    is_processing: false,
+    is_complete: true,
+    runtime_event: { worker_instance: 'worker', sequence: 10 },
+  };
+  const completed = { ...idle, rid: 1, runtime_event: { worker_instance: 'worker', sequence: 11 } };
+  assert.notEqual(
+    makeEventDedupKey('chat.processing_status', idle),
+    makeEventDedupKey('chat.processing_status', completed),
+  );
+  assert.equal(
+    makeEventDedupKey('chat.processing_status', completed),
+    makeEventDedupKey('chat.processing_status', { ...completed, timestamp: 'later delivery' }),
+  );
+});
+
 const modelRetryNotice = {
   session_id: session,
   event_type: 'chat.notice',

@@ -50,6 +50,9 @@ class DispatchRecord:
     # Set only by events carrying an explicit is_processing payload; distinguishes
     # the stream's own processing claim from busy flags set by other bookkeeping.
     stream_processing_claim: bool = False
+    # A round can finish before its persistent handler finishes memory cleanup.
+    # Keep that fact independently of segment finals and the execution ledger.
+    round_settled: bool = False
     entered_at_ns: int | None = None
     interactions: dict[str, dict[str, Any]] = field(default_factory=dict)
     terminal: dict[str, Any] | None = None
@@ -74,6 +77,8 @@ class DispatchRecord:
         terminals: the failure handler may still be writing the last frame, but
         the conversation must not be reported as processing again.
         """
+        if self.round_settled:
+            return True
         terminal = self.terminal
         if not isinstance(terminal, dict):
             return False
@@ -91,6 +96,13 @@ class DispatchRecord:
             action = str(self.request.params.get("action") or "get").strip().lower()
             return action != "get"
         return True
+
+    def retain_pending_user_questions(self) -> None:
+        """Keep questions for authoritative recovery after a quiet round."""
+        self.interactions = {
+            key: value for key, value in self.interactions.items()
+            if value.get("event_type") == "chat.ask_user_question"
+        }
 
 
 class WorkerEventStore:
@@ -238,13 +250,24 @@ class WorkerEventStore:
                 if isinstance(nested, dict):
                     body = {**body, **nested}
                 record.last_execution_id = str(body.get("execution_id") or record.last_execution_id)
-                if "is_processing" in body:
-                    record.is_processing = bool(body["is_processing"])
+                processing_value = bool(body["is_processing"]) if "is_processing" in body else None
+                if processing_value is not None:
+                    record.is_processing = processing_value
+                    if processing_value:
+                        record.round_settled = False
+                        record.terminal = None
                     # The stream's own claim survives ledger pruning in
                     # dispatcher._reconcile_execution_state; only the stream's
                     # false or a terminal event retires it.
-                    record.stream_processing_claim = bool(body["is_processing"])
+                    record.stream_processing_claim = processing_value
                 event = str(body.get("event_type") or wire.get("response_kind") or "")
+                round_terminal = (
+                    event == "chat.processing_status"
+                    and processing_value is False
+                    and body.get("is_complete") is True
+                )
+                if round_terminal:
+                    record.round_settled = True
                 interaction = str(body.get("interaction_id") or body.get("control_id")
                                   or (body.get("request_id") if "ask_user" in event else "") or "")
                 if interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
@@ -253,11 +276,15 @@ class WorkerEventStore:
                 # A suspended interaction emits chat.final for the output
                 # segment. Only execution completion clears its pending input.
                 final_segment = "chat.final" in event and body.get("final_mode") != "patch_segment"
-                if "runtime.completed" in event or "chat.error" in event or final_segment:
+                execution_terminal = "runtime.completed" in event or "chat.error" in event
+                if execution_terminal or final_segment or round_terminal:
                     record.terminal = copy.deepcopy(body)
                     record.is_processing = False
                     record.stream_processing_claim = False
-                    record.interactions.clear()
+                    if round_terminal:
+                        record.retain_pending_user_questions()
+                    else:
+                        record.interactions.clear()
                     if not record.active:
                         self.finish(dispatch_id)
             record.last_sequence = self._sequence
