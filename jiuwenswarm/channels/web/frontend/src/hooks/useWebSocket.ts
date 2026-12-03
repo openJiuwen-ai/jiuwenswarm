@@ -3346,7 +3346,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       if (isTeamOrganizationUiEnabled() && String(payload.source ?? '').startsWith('org_') &&
         payload.source !== 'org_expert_direct' && payload.team_id) return;
       const runtime = useChatStore.getState().getRuntime(sessionId);
-      if (!runtime?.isProcessing && !runtime?.isLoadingHistory && !runtime?.isPaused) {
+      if (
+        !runtime?.isProcessing &&
+        !runtime?.isLoadingHistory &&
+        !runtime?.isPaused &&
+        runtime?.interruptSettledEpoch == null
+      ) {
         useChatStore.getState().setProcessing(sessionId, true);
       }
     },
@@ -5426,7 +5431,26 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const statusRuntime = useChatStore.getState().getRuntime(sessionId);
         // 切换模式或加载历史时，普通 processing 状态保持原有忽略语义。
         if (statusRuntime?.switchingMode) return;
-        if (statusRuntime?.isLoadingHistory) return;
+        const completedLiveRound =
+          payload.is_processing === false &&
+          payload.is_complete === true &&
+          recoveryRevision === undefined &&
+          !isReplayedFrame(payload);
+        if (completedLiveRound) {
+          // Completion refreshes metadata for the title. Its lagging busy snapshot
+          // and synthetic recovery event must not reopen this settled round.
+          useChatStore.getState().markInterruptSettled(sessionId);
+        }
+        if (statusRuntime?.isLoadingHistory) {
+          if (completedLiveRound) {
+            // History owns message rendering, not the live execution's lifecycle.
+            useChatStore.getState().setProcessing(sessionId, false);
+            useChatStore.getState().setThinking(sessionId, false);
+            updateSession(sessionId, { is_processing: false });
+            useWorkspaceStore.getState().patchSession(sessionId, { is_processing: false });
+          }
+          return;
+        }
         const isProcessingNow = Boolean(payload.is_processing);
         // Delayed foreground status must not relight an explicitly stopped Owner.
         if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;

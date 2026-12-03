@@ -64,6 +64,66 @@ async def recovery_snapshot(dispatcher, request):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ledger_state", [None, "empty", "running", "waiting_for_input"])
+async def test_settled_team_round_is_idle_while_handler_drains(ledger_state):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "draining-team")
+    if ledger_state is not None:
+        executions = () if ledger_state == "empty" else (team_execution(request.request_id, ledger_state),)
+        dispatcher._runtime = SimpleNamespace(
+            get_session_snapshot=lambda _: SimpleNamespace(executions=executions),
+        )
+    for payload in [
+        {"event_type": "chat.processing_status", "is_processing": True},
+        {"event_type": "chat.final", "content": "The result is ready"},
+        {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True},
+    ]:
+        bridge.events.append(
+            encode_agent_chunk_for_wire(
+                AgentResponseChunk(request_id=request.request_id, channel_id="web", payload=payload),
+                response_id=request.request_id, sequence=1,
+            ), record.dispatch_id,
+        )
+
+    # A memory drain can leave the response handler alive after the round's idle.
+    assert record.active is True
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+    assert record.active is True
+
+    # Another accepted input must remain visible, including across channels.
+    queued = replace(team_request("next-input"), channel_id="__cron__")
+    next_record = bridge.events.register(queued, "queued-next-input")
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+    bridge.events.finish(next_record.dispatch_id)
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is False
+
+    # A persistent stream can start a genuinely new round without being closed.
+    if ledger_state is not None:
+        executions = (team_execution(request.request_id, "running"),)
+    bridge.events.append(
+        {"body": {"event_type": "chat.processing_status", "is_processing": True}}, record.dispatch_id,
+    )
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [False, None])
+async def test_nonterminal_team_false_does_not_retire_an_active_handler(complete):
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    request = team_request()
+    record = bridge.events.register(request, "unfinished-team")
+    bridge.events.append(
+        {"body": {"event_type": "chat.processing_status", "is_processing": False, "is_complete": complete}},
+        record.dispatch_id,
+    )
+    assert (await recovery_snapshot(dispatcher, request))["is_processing"] is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("handler_active", [True, False])
 @pytest.mark.parametrize(
     "state", ["queued", "running", "waiting_for_control", "waiting_for_input", "succeeded", "failed", "cancelled"],

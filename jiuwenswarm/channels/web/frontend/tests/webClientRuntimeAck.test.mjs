@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadCallback } from './loadProductionCallback.mjs';
+import { loadCallback, loadProcessingStatusHandler } from './loadProductionCallback.mjs';
 
 globalThis.window = globalThis;
 globalThis.window.location = { protocol: 'http:', host: 'localhost:18180' };
@@ -48,6 +48,10 @@ globalThis.WebSocket = FakeWebSocket;
 
 const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
+const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing } = await import(
+  '../node_modules/.cache/web-client-runtime-ack/interruptSettleGuard.mjs'
+);
+
 const { attachTeamSession, resetTeamAttachments } = await import(
   '../node_modules/.cache/web-client-runtime-ack/teamAttach.mjs'
 );
@@ -66,6 +70,89 @@ test('HTTP Team sessions do not submit a persistent WebSocket attachment', async
 
 await webClient.connect();
 
+function roundLifecycleFixture(client, sessionId) {
+  const noop = () => {};
+  const errors = [];
+  const listProcessing = {};
+  const sessionApi = new Proxy(
+    { getRuntime: () => ({ mode: 'team' }) },
+    {
+      get: (target, key) => target[key] ?? noop,
+    },
+  );
+  const bindings = {
+    useChatStore,
+    useSessionStore: { getState: () => sessionApi },
+    useWorkspaceStore: {
+      getState: () => ({
+        upsertSession(session) {
+          listProcessing.workspace = session.is_processing;
+        },
+        patchSession: noop,
+      }),
+    },
+    useCronStore: { getState: () => ({ lastRunSessionId: {}, jobs: [] }) },
+    browserClientCapabilities: { getEpoch: () => 0 },
+    organizationOwnerStateRevision: () => 0,
+    isOrganizationOwnerStopped: () => false,
+    setOrganizationOwnerStopped: noop,
+    isTeamOrganizationUiEnabled: () => false,
+    handleTaskInputReceipt: () => false,
+    resolveEventSessionId: (payload) => payload.session_id,
+    shouldDropDuplicatedEvent: () => false,
+    isProactiveRecommendationPayload: () => false,
+    isCompletedResumeResult: () => false,
+    extractCrossSessionMessage: () => null,
+    extractAutomation: () => null,
+    isRecord: (value) => value !== null && typeof value === 'object',
+    isReplayedFrame: (payload) => payload.runtime_event?.replayed === true,
+    teamCancelLiveSuppressRef: { current: new Set() },
+    localSendPendingRef: { current: new Set() },
+    processingRequestIdsRef: { current: new Map([[sessionId, 'original-request']]) },
+    pauseSettleGuardRef: { current: new Map() },
+    goalSteerPendingRef: { current: new Map() },
+    flushPendingStreamDelta: noop,
+    getPayloadRequestId: (payload) => payload.request_id,
+    mayProcessingTrueFrameRelight,
+    maySnapshotRelightProcessing,
+    updateSession: noop,
+    isAuthRequiredError: () => false,
+    requestWithClientContextRetry: (request, ...args) => request(...args),
+    sessionAuthRequiredRef: { current: new Set() },
+    sessionIdRef: { current: 'other-session' },
+    metadataDowngradeAllowedRef: { current: new Set() },
+    upsertSessionMetadata(session) {
+      listProcessing.sessions = session.is_processing;
+    },
+    restoreSessionEquipment: noop,
+    restoreSessionModelSelection: noop,
+    parseModelSelection: () => null,
+    normalizeTeamLeaderIdentity: (value) => value,
+    normalizeTeamDispatchMode: () => null,
+    normalizeTeamBootstrapMode: () => null,
+    resolveRestoredTeamDispatchMode: () => null,
+    enforceSwarmflowPlanPrecedence: noop,
+    restoredGitIdentity: () => undefined,
+    navigate: noop,
+    setMissingSessionId: noop,
+    shouldKeepLocalCronProcessing: () => false,
+    isTeamAgentMode: () => true,
+    webClient: client,
+    request: client.request.bind(client),
+    setProcessing: (...args) => useChatStore.getState().setProcessing(...args),
+    setThinking: (...args) => useChatStore.getState().setThinking(...args),
+    console: { warn: (...args) => errors.push(args.map(String).join(' ')) },
+  };
+  const handler = loadProcessingStatusHandler(bindings);
+  return {
+    handler,
+    errors,
+    listProcessing,
+    refresh: loadCallback('App.tsx', 'fetchSessionMetadata', bindings),
+    restoreOutput: loadCallback('hooks/useWebSocket.ts', 'restoreForegroundProcessing', bindings),
+  };
+}
+
 function gatewayResponse(id, ok = true) {
   FakeWebSocket.instance.receive({ type: 'res', id, ok, payload: { accepted: ok } });
 }
@@ -80,7 +167,7 @@ function runtimeEvent(event, requestId, payload = {}) {
 
 test('request without a deadline accepts delayed receipts and remains abortable', async () => {
   const pending = webClient.request('video.qwen.tool', {}, { timeoutMs: 0 });
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   const id = FakeWebSocket.instance.lastRequest.id;
   await new Promise(resolve => setTimeout(resolve, 20));
   gatewayResponse(id);
@@ -88,7 +175,7 @@ test('request without a deadline accepts delayed receipts and remains abortable'
 
   const controller = new AbortController();
   const aborted = webClient.request('video.qwen.tool', {}, { timeoutMs: 0, signal: controller.signal });
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   controller.abort();
   await assert.rejects(aborted, error => error.code === 'REQUEST_ABORTED');
 });
@@ -124,12 +211,12 @@ test('runtime-ack request stays pending after gateway response and resolves exac
     .finally(() => {
       settled = true;
     });
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   const requestId = FakeWebSocket.instance.lastRequest.id;
 
   gatewayResponse(requestId);
   runtimeEvent('runtime.accepted', 'other-request');
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settled, false);
 
   runtimeEvent('runtime.accepted', requestId, { accepted: true });
@@ -142,14 +229,14 @@ test('runtime-ack request rejects exact Host error while ordinary request keeps 
     { source: 'permission_interrupt' },
     { awaitRuntimeAccepted: true, timeoutMs: 1000 },
   );
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   const permissionId = FakeWebSocket.instance.lastRequest.id;
   gatewayResponse(permissionId);
   runtimeEvent('chat.error', permissionId, { error: 'send failed' });
   await assert.rejects(permission, /send failed/);
 
   const ordinary = webClient.request('chat.send', { source: 'ask_user_interrupt' });
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   const ordinaryId = FakeWebSocket.instance.lastRequest.id;
   gatewayResponse(ordinaryId);
   assert.deepEqual(await ordinary, { accepted: true });
@@ -166,14 +253,14 @@ test('abort keeps runtime-ack request rejected without waiting for Host event', 
       signal: controller.signal,
     },
   );
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   const requestId = FakeWebSocket.instance.lastRequest.id;
   gatewayResponse(requestId);
   controller.abort();
 
   await assert.rejects(pending, (error) => error.code === 'REQUEST_ABORTED');
   runtimeEvent('runtime.accepted', requestId);
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
 });
 
 test('request identity is bound before send and runtime errors preserve their code and payload', async () => {
@@ -196,7 +283,7 @@ test('request identity is bound before send and runtime errors preserve their co
         },
       },
     );
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     runtimeEvent('chat.error', boundId, { code: 'SESSION_INPUT_DELIVERY_UNKNOWN', error: 'uncertain' });
     await assert.rejects(pending, (error) => {
       assert.equal(error.code, 'SESSION_INPUT_DELIVERY_UNKNOWN');
@@ -216,7 +303,7 @@ test('legacy content wrapping an acceptance is routed as ACK, not final output',
   });
   try {
     const pending = webClient.request('chat.send', { input_mode: 'steer' }, { awaitRuntimeAccepted: true });
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     const requestId = FakeWebSocket.instance.lastRequest.id;
     FakeWebSocket.instance.receive({
       type: 'content',
@@ -235,7 +322,7 @@ test('timeout and disconnect reject runtime-ack requests after gateway acceptanc
     { source: 'permission_interrupt' },
     { awaitRuntimeAccepted: true, timeoutMs: 5 },
   );
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   gatewayResponse(FakeWebSocket.instance.lastRequest.id);
   await assert.rejects(timedOut, (error) => error.code === 'REQUEST_TIMEOUT');
 
@@ -244,7 +331,7 @@ test('timeout and disconnect reject runtime-ack requests after gateway acceptanc
     { source: 'permission_interrupt' },
     { awaitRuntimeAccepted: true, timeoutMs: 1000 },
   );
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   gatewayResponse(FakeWebSocket.instance.lastRequest.id);
   const closed = webClient.disconnect();
   await assert.rejects(disconnected, (error) => error.code === 'WS_CLOSED');
@@ -316,7 +403,7 @@ test('a fresh page subscribes to the execution discovered in session metadata', 
   });
   try {
     const pending = fresh.request('session.get_metadata', { session_id: 'fresh-session' });
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     socket.receive({
       type: 'res',
       id: socket.lastRequest.id,
@@ -354,7 +441,7 @@ test('a fresh page subscribes to the execution discovered in session metadata', 
 async function beginMetadataRecovery(client, sessionId, options) {
   const socket = FakeWebSocket.instance;
   const result = client.request('session.get_metadata', { session_id: sessionId }, options);
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   const query = socket.lastRequest;
   const sessionDetails = { session_id: sessionId, title: 'Original metadata', mode: 'team' };
   socket.receive({
@@ -432,7 +519,7 @@ test('metadata still rejects when the first request fails', async () => {
   await client.connect();
   try {
     const result = client.request('session.get_metadata', { session_id: 'missing-session' });
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     const socket = FakeWebSocket.instance;
     socket.receive({ type: 'res', id: socket.lastRequest.id, ok: false, code: 'NOT_FOUND' });
     await assert.rejects(result, { code: 'NOT_FOUND' });
@@ -470,6 +557,9 @@ test('the page only marks a session missing when metadata reports NOT_FOUND', as
   let code = 'WS_DISCONNECTED';
   const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
     browserClientCapabilities: { getEpoch: () => 0 },
+    requestWithClientContextRetry: (request, ...args) => request(...args),
+    isAuthRequiredError: () => false,
+    sessionAuthRequiredRef: { current: new Set() },
     organizationOwnerStateRevision: () => 0,
     useChatStore,
     sessionIdRef: { current: sessionId },
@@ -772,7 +862,7 @@ test('late callbacks from a replaced socket preserve current requests, processin
       },
     });
     const pending = fresh.request('config.get');
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     const currentRequest = currentSocket.lastRequest;
     oldSocket.onopen?.();
     oldSocket.receive({
@@ -831,7 +921,7 @@ test('replaced pending connections reject only their own promise on late lifecyc
       assert.equal(fresh.getState(), 'ready', callback);
       const currentSocket = FakeWebSocket.instance;
       const pending = fresh.request('config.get');
-      await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
       currentSocket.receive({ type: 'res', id: currentSocket.lastRequest.id, ok: true, payload: { callback } });
       assert.deepEqual(await pending, { callback });
     } finally {
@@ -863,3 +953,79 @@ test('team attachment is fire-and-forget and resets only for reconnect', async (
   await attachTeamSession('team-session-1', 'team.work.normal');
   assert.equal(socket.sentRequests.length, initialCount + 2);
 });
+
+for (const timing of ['idle-before-query', 'idle-during-query', 'idle-during-history']) {
+  test(`completed Team stays idle through metadata and cursor recovery: ${timing}`, async () => {
+    const previousSocket = FakeWebSocket.instance;
+    const client = new webClient.constructor();
+    const sessionId = `settled-team-${timing}`;
+    const store = useChatStore.getState();
+    store.ensureRuntime(sessionId);
+    store.setProcessing(sessionId, true);
+    const revision = store.getRuntime(sessionId).turnRevision;
+    const fixture = roundLifecycleFixture(client, sessionId);
+    const off = client.on('chat.processing_status', fixture.handler);
+    const idle = (sequence) => ({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        request_id: 'original-request',
+        event_type: 'chat.processing_status',
+        is_processing: false,
+        is_complete: true,
+        runtime_event: { worker_instance: 'worker', sequence },
+      },
+    });
+    try {
+      await client.connect();
+      const socket = FakeWebSocket.instance;
+      if (timing === 'idle-during-history') store.setLoadingHistory(sessionId, true);
+      if (timing !== 'idle-during-query') socket.receive(idle(10));
+      const pending = fixture.refresh(sessionId);
+      await new Promise((resolve) => setImmediate(resolve));
+      if (timing === 'idle-during-query') socket.receive(idle(10));
+      const busy = {
+        session_id: sessionId,
+        title: 'Completed title',
+        status: 'processing',
+        is_processing: true,
+        runtime: { worker_instance: 'worker', cursor: 10, is_processing: true, history_required: false },
+      };
+      socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
+      await new Promise((resolve) => setImmediate(resolve));
+      const recovery = socket.lastRequest;
+      assert.ok(recovery.params.runtime_resume);
+      socket.receive({ type: 'res', id: recovery.id, ok: true, payload: busy });
+      const metadata = await pending;
+      assert.deepEqual(fixture.errors, []);
+      assert.equal(metadata.is_processing, false);
+      assert.equal(metadata.title, 'Completed title');
+      assert.deepEqual(fixture.listProcessing, { sessions: false, workspace: false });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+      assert.equal(store.getRuntime(sessionId).turnRevision, revision, 'snapshot must not manufacture a new turn');
+      store.setLoadingHistory(sessionId, false);
+      fixture.restoreOutput(sessionId, { request_id: 'original-request' });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false, 'cleanup output cannot reopen the round');
+      socket.receive(idle(11));
+      socket.receive({
+        type: 'event',
+        event: 'chat.processing_status',
+        payload: {
+          session_id: sessionId,
+          request_id: 'next-request',
+          event_type: 'chat.processing_status',
+          is_processing: true,
+          runtime_event: { worker_instance: 'worker', sequence: 12 },
+        },
+      });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a real new round must start normally');
+      assert.equal(store.getRuntime(sessionId).turnRevision, revision + 1);
+    } finally {
+      off();
+      await client.disconnect();
+      store.removeRuntime(sessionId);
+      FakeWebSocket.instance = previousSocket;
+    }
+  });
+}

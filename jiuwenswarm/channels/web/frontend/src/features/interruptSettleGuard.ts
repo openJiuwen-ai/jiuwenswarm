@@ -1,5 +1,5 @@
 /**
- * 权威终态后的 metadata 快照守卫（bug1112 / Goal stream terminal）。
+ * 权威终态后的 metadata 快照守卫（pause/cancel、Goal 或普通轮次完成）。
  *
  * pause/cancel ack 已经权威收尾本轮时，worker 运行态快照可能滞后于收尾
  * （leader 流记录未退役、team 轮未排空），session.get_metadata 会继续报
