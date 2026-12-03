@@ -130,22 +130,16 @@ async def test_platform_401_uses_api_base_from_env(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
-async def test_assembly_rail_resolves_platform_base_from_track_b_overlay() -> None:
-    """The factory-built rail must see the Track B tip, not only os.environ."""
+async def test_rail_resolves_platform_base_from_track_b_overlay() -> None:
+    """An empty api_base must resolve through read_env's Track B overlay path."""
     from jiuwenswarm.common.local_env_config import (
         bind_task_env_overlay,
         reset_task_env_overlay,
     )
-    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
-        _build_llm_retry_rail,
-    )
 
     token = bind_task_env_overlay({"API_BASE": PLATFORM_BASE})
     try:
-        rail = _build_llm_retry_rail(
-            {"execution_guard": {"llm_retry_rail": {"enabled": True}}}
-        )
-        assert rail is not None
+        rail = _rail(api_base="")
         ctx = _ctx(_platform_auth_401())
         await rail.on_model_exception(ctx)
         assert ctx.consume_retry_request() is not None

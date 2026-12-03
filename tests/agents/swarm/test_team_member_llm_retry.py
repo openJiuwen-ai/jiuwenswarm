@@ -19,6 +19,9 @@ from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 
 _RETRY_PROVIDER = "swarm.team_member_llm_retry"
 _STREAM_404 = "openAI API async stream error: NotFoundError: Error code: 404"
+_PLATFORM_BASE = (
+    "https://modelgw-0008.officeace.cn-southwest-2.huaweicloud-agentarts.com/v2"
+)
 
 
 def _retry_spec(
@@ -49,6 +52,24 @@ def _ctx(message: str = _STREAM_404) -> AgentCallbackContext:
         inputs=ModelCallInputs(messages=[], tools=None, model_context=None),
         exception=RuntimeError(message),
     )
+
+
+def test_member_rail_resolves_platform_base_from_track_b_overlay() -> None:
+    """Swarm assembly must resolve the model endpoint from the Track B tip."""
+    from jiuwenswarm.common.local_env_config import (
+        bind_task_env_overlay,
+        reset_task_env_overlay,
+    )
+
+    token = bind_task_env_overlay({"API_BASE": _PLATFORM_BASE})
+    try:
+        register_swarm_providers()
+        rail = _retry_spec({}).build(
+            language="cn", context=SwarmBuildContext(session_id="s1", mode="team")
+        )
+        assert rail._is_platform_gateway() is True
+    finally:
+        reset_task_env_overlay(token)
 
 
 @pytest.mark.parametrize("mode", ["team", "code.team", "team.plan"])
