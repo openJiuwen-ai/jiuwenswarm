@@ -281,7 +281,7 @@ class AutoPermissionBeforeToolMixin:
             invocation, kwargs, shell_path_scope=shell_path_scope,
         )
         invocation, native_contract_error = _normalize_native_path_invocation_for_execution(
-            invocation, kwargs, workspace_root=self.workspace_root,
+            invocation, kwargs, workspace_root=self.native_workspace_root,
         )
         command_contract_error = command_contract_error or native_contract_error
         normalized_args = normalize_invocation_tool_args(
@@ -413,7 +413,7 @@ class AutoPermissionBeforeToolMixin:
                 if result is None or classify_permission_result(result) == "allow":
                     self.session_artifact_paths.stage(
                         artifact_key, tool_name=facts.tool_name,
-                        tool_args=facts.untrusted_args, facts=facts,
+                        tool_args=facts.untrusted_args, facts=facts, writer=self.artifact_writer,
                     )
             if (
                 manual_resume
