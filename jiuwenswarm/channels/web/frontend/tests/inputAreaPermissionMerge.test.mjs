@@ -1295,8 +1295,43 @@ for (const mode of ['agent', 'auto_harness']) {
   });
 }
 
-test('team hides the permission selector without overwriting the persisted profile', async () => {
-  await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId }) => {
+for (const workMode of ['work', 'code']) {
+  test(`new autonomous ${workMode} Team offers all three profiles`, async () => {
+    await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      await render();
+      const trigger = byId('chat-panel-permission-selector-trigger');
+      assert.equal(trigger.dataset.variant, 'automatic');
+      assert.equal(trigger.disabled, false);
+      await click(trigger);
+      const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.deepEqual(options.map((option) => option.dataset.variant), ['default', 'automatic', 'full_access']);
+      assert.deepEqual(saved, []);
+    });
+  });
+  test(`historical autonomous ${workMode} Team hides the global profile`, async () => {
+    await mount({ mode: 'team' }, async ({ saved, sessionId, props, render }) => {
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      for (const profile of ['default', 'automatic', 'full_access']) {
+        props.permissionProfile = profile;
+        await render();
+        assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+      }
+      assert.deepEqual(saved, []);
+    });
+  });
+}
+
+test('scheduled team hides the permission selector without overwriting the persisted profile', async () => {
+  await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId, render }) => {
+    await act(async () => useSessionStore.getState().setTeamDispatchMode(sessionId, 'scheduled'));
+    await render();
     assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
     await act(async () => useSessionStore.getState().setMode(sessionId, 'agent'));
     assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');

@@ -5537,9 +5537,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     {teamQuotaHint}
                   </span>
                 ) : null}
-                {!enterprise && !isTeamMode && (
+                {!enterprise && (
+                  !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                ) && (
                   <PermissionSelector
                     mode={mode}
+                    teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
                     onSavePermission={onSavePermission}
                   />
@@ -6662,19 +6665,19 @@ function ComposerSuggestionMenu({
 }
 
 function PermissionSelector({
-  disabled = false,
+  teamSmartSupported = false,
   mode,
   permissionProfile,
   onSavePermission,
 }: {
-  disabled?: boolean;
+  teamSmartSupported?: boolean;
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const permission = effectivePermissionProfile(permissionProfile, mode);
-  const permissionOptions = permissionOptionsForMode(mode);
+  const permission = effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
+  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported);
 
   const [isOpen, setIsOpen] = useState(false);
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -6726,14 +6729,11 @@ function PermissionSelector({
           type="button"
           className={clsx(
             'chat-mode-select__trigger',
-            permission === 'full_access' && !disabled && 'chat-mode-select__trigger--danger',
+            permission === 'full_access' && 'chat-mode-select__trigger--danger',
           )}
-          disabled={disabled}
           data-testid="chat-panel-permission-selector-trigger"
           data-variant={permission}
-          title={disabled ? t('chat.configLockedHistory') : undefined}
           onClick={() => {
-            if (disabled) return;
             if (!isOpen && menuRef.current) {
               const rect = menuRef.current.getBoundingClientRect();
               setMenuDirection(resolveMenuDirection(rect.bottom, 358));
