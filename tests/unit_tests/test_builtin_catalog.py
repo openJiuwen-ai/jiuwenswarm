@@ -535,19 +535,23 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt(tmp_path, 
 
 
 @pytest.mark.parametrize("customized", [False, True])
-def test_release_system_plugin_copy_migrates_only_when_its_full_resources_match(tmp_path, monkeypatch, customized):
-    builtin = _resource_path(utils.get_builtin_skills_dir())
+def test_packaged_system_plugin_copy_migrates_only_when_its_full_resources_match(tmp_path, monkeypatch, customized):
+    shipped = _resource_path(utils.get_builtin_skills_dir())
+    builtin = _resource_path(tmp_path / "builtin")
     skills = _resource_path(tmp_path / "skills")
     name = "jiuwen-system-plugin-dev"
-    source = builtin / BUILTIN_CATALOG_NAME / "references" / "capabilities" / name
+    seed = builtin / BUILTIN_CATALOG_NAME
+    source = seed / "references" / "capabilities" / name
+    shutil.copytree(shipped / BUILTIN_CATALOG_NAME / "references" / "capabilities" / name, source)
+    shutil.copyfile(shipped / BUILTIN_CATALOG_NAME / "SKILL.md", seed / "SKILL.md")
+    (seed / "legacy_hashes.json").write_text(
+        json.dumps({name: skill_tree_digest(source)}), encoding="utf-8",
+    )
     legacy = skills / name
     shutil.copytree(source, legacy)
-    expected = json.loads((builtin / BUILTIN_CATALOG_NAME / "legacy_hashes.json").read_text())[name]
-    assert skill_tree_digest(legacy) == expected
-    assert len([
-        path for path in legacy.rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
-    ]) == 16
+    assert skill_tree_digest(legacy) == skill_tree_digest(source)
+    assert (legacy / "scripts/build_package.py").is_file()
+    assert (legacy / "scripts/finalize_package.py").is_file()
     if customized:
         with (legacy / "SKILL.md").open("a", encoding="utf-8") as page:
             page.write("\nUser-authored local instructions.\n")
@@ -579,6 +583,20 @@ def test_release_system_plugin_copy_migrates_only_when_its_full_resources_match(
         assert name in state["builtin_catalog_migrated"]
         assert name in state["builtin_catalog_disabled"]
     assert state["skill_configs"][name]["enabled"] is False
+
+
+def test_previous_develop_plugin_skill_digests_are_registered_for_catalog_upgrade():
+    catalog = _resource_path(utils.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME
+    versions = json.loads((catalog / "legacy_versions.json").read_text(encoding="utf-8"))
+    legacy_hashes = json.loads((catalog / "legacy_hashes.json").read_text(encoding="utf-8"))
+    previous = {
+        "jiuwen-system-plugin-dev": "13bb81e8aaa78f4276a1701f94d29b3cb99e666548f1156da02f745040270f85",
+        "deepseek-harness-plugin-converter": "5e785a1f588781366cb40e6d27fddce6f8fea9430636895c6a4e39e8ad6688f3",
+    }
+    assert legacy_hashes["jiuwen-system-plugin-dev"] == previous["jiuwen-system-plugin-dev"]
+    for name, digest in previous.items():
+        assert {"digest": digest, "revision": "54b1a83736a5bc358417be6b539b785d84d95515"} in versions[name]
+        assert skill_tree_digest(catalog / "references" / "capabilities" / name) != digest
 
 
 def test_failed_seed_copy_does_not_hide_legacy_install(tmp_path, monkeypatch):
