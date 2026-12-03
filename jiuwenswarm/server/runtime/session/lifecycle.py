@@ -915,12 +915,16 @@ def event_snapshots() -> list[dict]:
     # hand every entry its own already-loaded value instead of letting
     # projection() re-read the same resource file.
     project_states: dict[str, dict] = {}
-    paths_iter = (
-        (directory / name for name in sorted(signature))
-        if signature is not None
-        else directory.glob("*.json")
-    )
-    for path in paths_iter:
+    try:
+        paths = (
+            [directory / name for name in sorted(signature)]
+            if signature is not None
+            else list(directory.glob("*.json"))
+        )
+    except OSError:
+        # 目录在迭代期间被删/无权访问：本轮返回空，下一轮重新建缓存。
+        return []
+    for path in paths:
         try:
             value = read_json(path)
             operation = value.get("operation")
@@ -1128,7 +1132,9 @@ def _sweep_dead_resources(now: float) -> None:
                     _compress_tombstone(path)
                     compressed = True
         except Exception:  # noqa: BLE001 - 单文件压缩失败不影响其余回收
-            logger.debug("lifecycle GC tombstone compress failed: %s", path.name)
+            logger.warning(
+                "lifecycle GC tombstone compress failed: %s", path.name, exc_info=True
+            )
         # 压缩后锁回收，同样在 resource_lock 块外（句柄已关）。墓碑不再
         # 被加锁——guard/begin 对 completed+deleted 资源不会再碰。
         if compressed:
@@ -1141,8 +1147,10 @@ def _remove_lock_under_probe(lock_path: Path) -> None:
     """孤儿锁删除：POSIX 上先 flock 抢锁证明无持有者再在持锁窗口内 unlink。
 
     只对"数据 JSON 已不存在"的孤儿锁使用。POSIX flock 锁的是 inode：
-    持锁窗口内 unlink 后，迟到的 open 会创建新 inode 走全新生命周期，
-    不会与旧持有者产生假互斥；无门槛 unlink 正被持有的锁文件会让并发
+    持锁窗口内 unlink 后，迟到的 open 会创建新 inode 走全新生命周期；
+    已经 open 旧 inode、正在 flock 重试的等待者，在拿到锁后由 ``file_lock``
+    复核路径与 fd 是否仍指向同一 inode，发现被替换会释放并重新打开，因此
+    不会与旧 inode 产生假互斥。无门槛 unlink 正被持有的锁文件会让并发
     open 建新 inode，两个进程各自持锁、互斥静默失效（检视意见 3①）。
     Windows 的 msvcrt 锁要求文件保持打开，而打开期间 unlink 必然
     PermissionError（实测 WinError 32），"持锁窗口内删"不可行——退化为
