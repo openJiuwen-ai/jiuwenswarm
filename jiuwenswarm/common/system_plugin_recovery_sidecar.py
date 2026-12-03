@@ -13,6 +13,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import portalocker
+
 from jiuwenswarm.common.system_plugin_recovery import (
     RECOVERY_MAX_BODY_BYTES,
     RecoveryRecordNotFound,
@@ -568,7 +570,11 @@ class _RecoveryHandler(BaseHTTPRequestHandler):
             except RecoveryRecordNotFound:
                 self._json({"error": "record not found"}, status=HTTPStatus.NOT_FOUND)
                 return
-            except (OSError, ValueError):
+            except (OSError, ValueError, portalocker.LockException):
+                # preview()/restore() run under portalocker.Lock(timeout=5);
+                # LockException inherits Exception, not OSError, so listing
+                # it here is what keeps a busy lock from dropping the
+                # connection without a response.
                 self._json({"error": "recovery preview is unavailable"}, status=HTTPStatus.CONFLICT)
                 return
             self._json({"packages": packages})
@@ -597,7 +603,7 @@ class _RecoveryHandler(BaseHTTPRequestHandler):
         except RecoveryRecordNotFound:
             self._json({"error": "record not found"}, status=HTTPStatus.NOT_FOUND)
             return
-        except (OSError, ValueError):
+        except (OSError, ValueError, portalocker.LockException):
             self._json({"error": "recovery could not update managed packages"}, status=HTTPStatus.CONFLICT)
             return
         self._json({"record": record, "restart_requested": True})
