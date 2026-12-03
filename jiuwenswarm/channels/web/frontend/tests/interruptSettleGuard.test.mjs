@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   mayProcessingTrueFrameRelight,
   maySnapshotRelightProcessing,
+  ProcessingRoundGuard,
   shouldReportWorkerInterruption,
 } from '../node_modules/.cache/interrupt-settle/interruptSettleGuard.mjs';
 import { useChatStore } from '../node_modules/.cache/interrupt-settle/chatStore.mjs';
@@ -143,4 +144,19 @@ test('App filters a settled busy snapshot before writing either session store', 
     optionalActivityGuard > callbackStart,
     'metadata without is_processing cannot consume the reconnect allowance',
   );
+});
+
+test('settled round attribution is scoped to the session and resets with its runtime', () => {
+  const guard = new ProcessingRoundGuard();
+  const completed = {
+    request_id: 'old-request',
+    is_processing: false,
+    is_complete: true,
+    runtime_event: { worker_instance: 'worker', sequence: 1 },
+  };
+  guard.observe('first-session', completed, 10);
+  const current = { revision: 11, ownerRequestId: 'new-request', localSendPending: false, pendingRequestId: undefined };
+  assert.equal(guard.accepts('first-session', completed, current), false);
+  assert.equal(guard.accepts('another-session', completed, current), true);
+  assert.equal(guard.accepts('first-session', completed, { ...current, revision: 1 }), true);
 });

@@ -60,3 +60,110 @@ export function shouldReportWorkerInterruption(
 ): boolean {
   return snapshotInterrupted && (metadataIsProcessing || localForegroundIsProcessing);
 }
+
+interface ProcessingRoundIdentity {
+  requestId: string | undefined;
+  roundId: string | undefined;
+  executionId: string | undefined;
+  worker: string | undefined;
+  sequence: number | undefined;
+  revision: number;
+}
+
+interface ProcessingRoundState {
+  start?: ProcessingRoundIdentity;
+  settled: ProcessingRoundIdentity[];
+}
+
+function processingRoundIdentity(
+  payload: Record<string, unknown>,
+  revision: number,
+): ProcessingRoundIdentity {
+  const text = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  const round = payload.round_id ?? payload.rid;
+  const marker = payload.runtime_event as Record<string, unknown> | undefined;
+  return {
+    requestId: text(payload.turn_request_id) ?? text(payload.request_id),
+    roundId: typeof round === 'number' && Number.isFinite(round) ? String(round) : text(round),
+    executionId: text(payload.execution_id),
+    worker: text(marker?.worker_instance),
+    sequence: typeof marker?.sequence === 'number' ? marker.sequence : undefined,
+    revision,
+  };
+}
+
+/** Attribute delayed lifecycle frames without treating an observer as a new owner. */
+export class ProcessingRoundGuard {
+  private sessions = new Map<string, ProcessingRoundState>();
+
+  accepts(
+    sessionId: string,
+    payload: Record<string, unknown>,
+    context: {
+      revision: number;
+      ownerRequestId: string | undefined;
+      localSendPending: boolean;
+      pendingRequestId: string | undefined;
+    },
+  ): boolean {
+    if (payload.runtime_recovery_revision !== undefined) return true;
+    let state = this.sessions.get(sessionId);
+    if (
+      state &&
+      Math.max(state.start?.revision ?? 0, state.settled[state.settled.length - 1]?.revision ?? 0) > context.revision
+    ) {
+      this.sessions.delete(sessionId);
+      state = undefined;
+    }
+    const incoming = processingRoundIdentity(payload, context.revision);
+    if (
+      context.localSendPending && payload.is_processing === false &&
+      (!context.pendingRequestId || incoming.requestId !== context.pendingRequestId)
+    ) return false;
+    const start = state?.start;
+    const sameWorker = (other: ProcessingRoundIdentity): boolean =>
+      !incoming.worker || !other.worker || incoming.worker === other.worker;
+    if (
+      start && incoming.worker && incoming.worker === start.worker &&
+      incoming.sequence !== undefined && start.sequence !== undefined && incoming.sequence < start.sequence
+    ) {
+      return false;
+    }
+    const currentRequest = context.localSendPending ? context.pendingRequestId : context.ownerRequestId;
+    // Only a previously settled identity proves that a mismatched request is
+    // old. An unfamiliar observer request can still deliver this round's idle.
+    return !state?.settled.some((settled) => {
+      if (settled.revision >= context.revision || !sameWorker(settled)) return false;
+      if (incoming.roundId && settled.roundId && incoming.roundId !== settled.roundId) return false;
+      const matchesRequest = incoming.requestId && settled.requestId
+        ? incoming.requestId === settled.requestId
+        : incoming.executionId && incoming.executionId === settled.executionId &&
+          incoming.roundId !== undefined && incoming.roundId === settled.roundId;
+      const matchesOldRound = incoming.roundId && incoming.roundId === settled.roundId &&
+        start?.roundId && sameWorker(start) && start.roundId !== incoming.roundId;
+      if (!matchesRequest && !matchesOldRound) return false;
+      return (context.localSendPending && !currentRequest) ||
+        (currentRequest && incoming.requestId && currentRequest !== incoming.requestId) ||
+        (start && sameWorker(start) && start.roundId && incoming.roundId && start.roundId !== incoming.roundId);
+    });
+  }
+
+  observe(sessionId: string, payload: Record<string, unknown>, revision: number): void {
+    const marker = payload.runtime_event as Record<string, unknown> | undefined;
+    if (payload.runtime_recovery_revision !== undefined || marker?.replayed === true) return;
+    const identity = processingRoundIdentity(payload, revision);
+    const state: ProcessingRoundState = this.sessions.get(sessionId) ?? { settled: [] };
+    if (payload.is_processing === true && typeof payload.event_type === 'string') {
+      state.start = identity;
+    } else if (payload.is_processing === false && payload.is_complete === true) {
+      state.settled.push(identity);
+      if (state.settled.length > 32) state.settled.shift();
+    } else {
+      return;
+    }
+    this.sessions.delete(sessionId);
+    this.sessions.set(sessionId, state);
+    if (this.sessions.size > 256) this.sessions.delete(this.sessions.keys().next().value!);
+  }
+}
