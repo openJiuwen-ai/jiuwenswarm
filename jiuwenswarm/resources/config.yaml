@@ -1258,6 +1258,15 @@ agent_ras:
       overthinking_progress_min_novelty: 0.3
       # 通道累计字符超过该值后豁免不再适用（兜底真死循环；0 = 不限量）
       overthinking_progress_exempt_max_chars: 200000
+      # semantic_deadlock 置信度门控：判官置信度低于该值的死锁判定降级为
+      # 仅观察（不软停、不恢复）；置信度缺失/不可解析时不门控
+      semantic_deadlock_min_confidence: 0.8
+      # 死锁推进豁免：判官标死锁但程序化证据显示有推进（has_progress=true
+      # + 新颖度达标）时判为误判，降级仅观察；与 overthinking 豁免共享计数上限
+      semantic_deadlock_progress_exempt: true
+      # 契约完整性兜底（bf337187）：死锁判决缺失必填 has_progress 字段时视为
+      # 不完整判决，降级仅观察而非必杀；false 恢复旧的 fail-closed 行为
+      semantic_deadlock_missing_progress_observe_only: true
   # 恢复侧通用配置
   recovery:
     # LOW 警告时是否向用户推送可见 notice（steering 始终按 policy 执行）
