@@ -21,17 +21,13 @@ export type WorkflowStatus =
 
 export type WorkflowNodeType = 'agent' | 'agent_session' | 'agent_session_fork' | 'human' | 'human_session';
 
-function isTerminalWorkflowStatus(status?: WorkflowStatus): boolean {
-  return status === 'completed' || status === 'failed' || status === 'stopped';
-}
-
-/** Empty phases settle when they terminate themselves or their run succeeds. */
+/** Empty phases settle only on success; stopped and failed phases stay at zero. */
 function isEmptyWorkflowWorkSettled(status?: WorkflowStatus, runStatus?: WorkflowStatus): boolean {
-  return isTerminalWorkflowStatus(status) ||
+  return status === 'completed' ||
     (runStatus === 'completed' && (status === 'planned' || status === 'pending'));
 }
 
-/** Empty work reaches 100% when its phase terminates or a successful run settles it. */
+/** Empty work reaches 100% only when completed or settled by a successful run. */
 export function workflowAgentProgressPercent(
   completed: number,
   total: number,
