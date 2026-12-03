@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadCallback } from './loadProductionCallback.mjs';
+import { loadCallback, loadProcessingStatusHandler } from './loadProductionCallback.mjs';
 
 globalThis.window = Object.assign(new EventTarget(), {
   location: { protocol: 'http:', host: 'localhost:18180' },
@@ -51,6 +51,9 @@ globalThis.WebSocket = FakeWebSocket;
 
 const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
+const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing } = await import(
+  '../node_modules/.cache/web-client-runtime-ack/interruptSettleGuard.mjs'
+);
 const { attachTeamSession, resetTeamAttachments } = await import(
   '../node_modules/.cache/web-client-runtime-ack/teamAttach.mjs'
 );
@@ -68,6 +71,89 @@ test('HTTP Team sessions do not submit a persistent WebSocket attachment', async
 });
 
 await webClient.connect();
+
+function roundLifecycleFixture(client, sessionId) {
+  const noop = () => {};
+  const errors = [];
+  const listProcessing = {};
+  const sessionApi = new Proxy(
+    { getRuntime: () => ({ mode: 'team' }) },
+    {
+      get: (target, key) => target[key] ?? noop,
+    },
+  );
+  const bindings = {
+    useChatStore,
+    useSessionStore: { getState: () => sessionApi },
+    useWorkspaceStore: {
+      getState: () => ({
+        upsertSession(session) {
+          listProcessing.workspace = session.is_processing;
+        },
+        patchSession: noop,
+      }),
+    },
+    useCronStore: { getState: () => ({ lastRunSessionId: {}, jobs: [] }) },
+    browserClientCapabilities: { getEpoch: () => 0 },
+    organizationOwnerStateRevision: () => 0,
+    isOrganizationOwnerStopped: () => false,
+    setOrganizationOwnerStopped: noop,
+    isTeamOrganizationUiEnabled: () => false,
+    handleTaskInputReceipt: () => false,
+    resolveEventSessionId: (payload) => payload.session_id,
+    shouldDropDuplicatedEvent: () => false,
+    isProactiveRecommendationPayload: () => false,
+    isCompletedResumeResult: () => false,
+    extractCrossSessionMessage: () => null,
+    extractAutomation: () => null,
+    isRecord: (value) => value !== null && typeof value === 'object',
+    isReplayedFrame: (payload) => payload.runtime_event?.replayed === true,
+    teamCancelLiveSuppressRef: { current: new Set() },
+    localSendPendingRef: { current: new Set() },
+    processingRequestIdsRef: { current: new Map([[sessionId, 'original-request']]) },
+    pauseSettleGuardRef: { current: new Map() },
+    goalSteerPendingRef: { current: new Map() },
+    flushPendingStreamDelta: noop,
+    getPayloadRequestId: (payload) => payload.request_id,
+    mayProcessingTrueFrameRelight,
+    maySnapshotRelightProcessing,
+    updateSession: noop,
+    isAuthRequiredError: () => false,
+    requestWithClientContextRetry: (request, ...args) => request(...args),
+    sessionAuthRequiredRef: { current: new Set() },
+    sessionIdRef: { current: 'other-session' },
+    metadataDowngradeAllowedRef: { current: new Set() },
+    upsertSessionMetadata(session) {
+      listProcessing.sessions = session.is_processing;
+    },
+    restoreSessionEquipment: noop,
+    restoreSessionModelSelection: noop,
+    parseModelSelection: () => null,
+    normalizeTeamLeaderIdentity: (value) => value,
+    normalizeTeamDispatchMode: () => null,
+    normalizeTeamBootstrapMode: () => null,
+    resolveRestoredTeamDispatchMode: () => null,
+    enforceSwarmflowPlanPrecedence: noop,
+    restoredGitIdentity: () => undefined,
+    navigate: noop,
+    setMissingSessionId: noop,
+    shouldKeepLocalCronProcessing: () => false,
+    isTeamAgentMode: () => true,
+    webClient: client,
+    request: client.request.bind(client),
+    setProcessing: (...args) => useChatStore.getState().setProcessing(...args),
+    setThinking: (...args) => useChatStore.getState().setThinking(...args),
+    console: { warn: (...args) => errors.push(args.map(String).join(' ')) },
+  };
+  const handler = loadProcessingStatusHandler(bindings);
+  return {
+    handler,
+    errors,
+    listProcessing,
+    refresh: loadCallback('App.tsx', 'fetchSessionMetadata', bindings),
+    restoreOutput: loadCallback('hooks/useWebSocket.ts', 'restoreForegroundProcessing', bindings),
+  };
+}
 
 function gatewayResponse(id, ok = true) {
   FakeWebSocket.instance.receive({ type: 'res', id, ok, payload: { accepted: ok } });
@@ -508,6 +594,9 @@ test('the page only marks a session missing when metadata reports NOT_FOUND', as
   let code = 'WS_DISCONNECTED';
   const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
     browserClientCapabilities: { getEpoch: () => 0 },
+    requestWithClientContextRetry: (request, ...args) => request(...args),
+    isAuthRequiredError: () => false,
+    sessionAuthRequiredRef: { current: new Set() },
     organizationOwnerStateRevision: () => 0,
     useChatStore,
     sessionIdRef: { current: sessionId },
@@ -934,3 +1023,79 @@ test('stale connection timeout cannot close a replacement socket', async () => {
     window.setTimeout = originalSetTimeout;
   }
 });
+
+for (const timing of ['idle-before-query', 'idle-during-query', 'idle-during-history']) {
+  test(`completed Team stays idle through metadata and cursor recovery: ${timing}`, async () => {
+    const previousSocket = FakeWebSocket.instance;
+    const client = new webClient.constructor();
+    const sessionId = `settled-team-${timing}`;
+    const store = useChatStore.getState();
+    store.ensureRuntime(sessionId);
+    store.setProcessing(sessionId, true);
+    const revision = store.getRuntime(sessionId).turnRevision;
+    const fixture = roundLifecycleFixture(client, sessionId);
+    const off = client.on('chat.processing_status', fixture.handler);
+    const idle = (sequence) => ({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        request_id: 'original-request',
+        event_type: 'chat.processing_status',
+        is_processing: false,
+        is_complete: true,
+        runtime_event: { worker_instance: 'worker', sequence },
+      },
+    });
+    try {
+      await client.connect();
+      const socket = FakeWebSocket.instance;
+      if (timing === 'idle-during-history') store.setLoadingHistory(sessionId, true);
+      if (timing !== 'idle-during-query') socket.receive(idle(10));
+      const pending = fixture.refresh(sessionId);
+      await new Promise((resolve) => setImmediate(resolve));
+      if (timing === 'idle-during-query') socket.receive(idle(10));
+      const busy = {
+        session_id: sessionId,
+        title: 'Completed title',
+        status: 'processing',
+        is_processing: true,
+        runtime: { worker_instance: 'worker', cursor: 10, is_processing: true, history_required: false },
+      };
+      socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
+      await new Promise((resolve) => setImmediate(resolve));
+      const recovery = socket.lastRequest;
+      assert.ok(recovery.params.runtime_resume);
+      socket.receive({ type: 'res', id: recovery.id, ok: true, payload: busy });
+      const metadata = await pending;
+      assert.deepEqual(fixture.errors, []);
+      assert.equal(metadata.is_processing, false);
+      assert.equal(metadata.title, 'Completed title');
+      assert.deepEqual(fixture.listProcessing, { sessions: false, workspace: false });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false);
+      assert.equal(store.getRuntime(sessionId).turnRevision, revision, 'snapshot must not manufacture a new turn');
+      store.setLoadingHistory(sessionId, false);
+      fixture.restoreOutput(sessionId, { request_id: 'original-request' });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, false, 'cleanup output cannot reopen the round');
+      socket.receive(idle(11));
+      socket.receive({
+        type: 'event',
+        event: 'chat.processing_status',
+        payload: {
+          session_id: sessionId,
+          request_id: 'next-request',
+          event_type: 'chat.processing_status',
+          is_processing: true,
+          runtime_event: { worker_instance: 'worker', sequence: 12 },
+        },
+      });
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'a real new round must start normally');
+      assert.equal(store.getRuntime(sessionId).turnRevision, revision + 1);
+    } finally {
+      off();
+      await client.disconnect();
+      store.removeRuntime(sessionId);
+      FakeWebSocket.instance = previousSocket;
+    }
+  });
+}

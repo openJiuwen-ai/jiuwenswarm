@@ -271,6 +271,13 @@ class WorkerDispatcher:
             if record.is_passive_subscription:
                 record.is_processing = False
                 continue
+            if record.round_settled:
+                # The stream's explicit round terminal precedes response cleanup.
+                # A lagging RUNNING ledger entry must not revive that same round.
+                # A real processing(true) frame clears this marker for a new round.
+                record.is_processing = False
+                record.interactions.clear()
+                continue
             executions = self._record_executions(record, state.executions)
             if not executions:
                 # The Coordinator retains live executions. A returned handler
