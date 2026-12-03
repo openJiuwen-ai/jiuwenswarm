@@ -164,6 +164,8 @@ for (const lineage of [
             'confirmed old descendants cannot end B');
         }
         assert.equal(guard.accepts('session', { ...oldTerminal, execution_id: 'execution-B' }, context), true);
+        assert.equal(guard.accepts('session', { ...oldTerminal, request_id: 'observer-event',
+          turn_request_id: 'task-B' }, context), true, 'current canonical request can reuse an observer identity');
       }
     });
   }
