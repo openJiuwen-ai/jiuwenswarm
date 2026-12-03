@@ -857,6 +857,7 @@ async def _deliver_followup_interact_across_boundary(
     )
 
 
+TEAM_PREPARED_TURN_KEY = "team_prepared_turn"
 _TEAM_PERMISSION_CARD = "_team_permission_card"
 
 
@@ -1564,7 +1565,7 @@ def _resolve_user_turn(
     Returns:
         The ``UserTurn`` for this request.
     """
-    turn = inputs.get(TEAM_USER_TURN_KEY)
+    turn = inputs.get(TEAM_PREPARED_TURN_KEY, inputs.get(TEAM_USER_TURN_KEY))
     if isinstance(turn, UserTurn):
         # 团队路径与单 agent 必须用同一回合语言：adapter 预构造的 turn 带的是
         # 入口解析值，这里按调用方重算结果覆盖，避免 lead-in 仍停在 UI 语言。
@@ -4242,8 +4243,6 @@ async def process_team_message_stream(
     request: Any,
     inputs: dict[str, Any],
     deep_agent: DeepAgent,
-    *,
-    original_user_turn: UserTurn | None = None,
 ) -> AsyncIterator[AgentResponseChunk]:
     from jiuwenswarm.server.runtime.video_task.design_execution import bind_design_voice_task
     from jiuwenswarm.common.config import get_config
@@ -4264,7 +4263,9 @@ async def process_team_message_stream(
     query = inputs.get("query")
     permission_reply = isinstance(query, InteractiveInput) and params.get("source") == "permission_interrupt"
     permissions = get_config().get("permissions", {})
-    fresh = getattr(original_user_turn, "origin_kind", None) == HOST_USER_ORIGIN_EXTERNAL
+    original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
+    fresh = (isinstance(original_user_turn, UserTurn)
+             and original_user_turn.origin_kind == HOST_USER_ORIGIN_EXTERNAL)
     eligible = (
         not is_enterprise() and fresh
         and isinstance(original_user_turn.text, str) and original_user_turn.text.strip()
