@@ -213,6 +213,11 @@ end;
 function RunLegacyAdminUninstaller(const ExePath: String): Boolean;
 begin
   Result := False;
+  if CompareText(ExePath, ConfirmedLegacyUninstaller) <> 0 then
+  begin
+    LegacyMigrationFailure := 'An unconfirmed administrator installation was detected. Restart Setup to review the uninstall prompt.';
+    Exit;
+  end;
 
   if not PreserveWindowsCli(ExtractFileDir(ExePath), 'Preserve') then
     Exit;
@@ -242,9 +247,8 @@ begin
     Exit;
   end;
   // Same-AppId per-user installs update in place. Only migrate an early admin install.
-  if (ConfirmedLegacyUninstaller <> '') and GetLegacyAdminUninstaller(AdminUninstaller) then
-    if (CompareText(AdminUninstaller, ConfirmedLegacyUninstaller) <> 0) or
-       not RunLegacyAdminUninstaller(AdminUninstaller) then
+  if GetLegacyAdminUninstaller(AdminUninstaller) then
+    if not RunLegacyAdminUninstaller(AdminUninstaller) then
     begin
       if LegacyMigrationFailure <> '' then
         Result := LegacyMigrationFailure

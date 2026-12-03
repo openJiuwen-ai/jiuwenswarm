@@ -591,10 +591,11 @@ var
 begin
   Result := True;
   // No old admin install: clean per-user install, no UAC at all.
-  if (ConfirmedLegacyUninstaller = '') or not GetLegacyAdminUninstaller(LegacyUninstaller) then
+  if not GetLegacyAdminUninstaller(LegacyUninstaller) then
     Exit;
   if CompareText(LegacyUninstaller, ConfirmedLegacyUninstaller) <> 0 then
   begin
+    LegacyMigrationFailure := 'An unconfirmed administrator installation was detected. Restart Setup to review the uninstall prompt.';
     Result := False;
     Exit;
   end;
