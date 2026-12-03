@@ -194,3 +194,27 @@ handler active、账本 running、drain pending 时，两个最新目标均报 b
 
 没有调用真实模型，也未部署原测试机重放完整 swarmflow；上游记忆写入/drain 的超时策略保持独立，
 最新远端 CI 和原环境最终验收仍需分别按实际提交确认。本地按仓库规则未运行格式化或静态检查。
+
+## 旧根淘汰后恢复真实新业务的子执行
+
+对 `ea7183301` / `5a40c6fa2` 的独立复核发现，上一节 nested 保护过严：A 的旧 execution 已淘汰，
+B 只剩 running 子执行时，currentBusinessRoots 为空，前端拒绝 Worker 的 busy=true 快照。
+同输入在上一轮 PR `696b8cd2b` / `a7b6aa953` 可恢复；两个分支均有 1 个真实 Worker 反例失败。
+此处修正前端恢复结论，原 Worker 轮次结算与 Core drain 对照仍有效。
+
+现增加独立根 dispatch 作为证据：候选显式 root_request_id 对应的 dispatch 请求及 execution 均不属于旧身份，
+也不是已识别的观察订阅，且根请求没有明确的轮次完成或 chat.error，才可证明新的业务归属。
+因此旧根 execution 不必仍在账本；父 execution 的 runtime.completed 与整轮完成保持区分，活跃子/孙执行仍可恢复。
+旧后代排除、当前业务 owner 门槛、canonical 请求优先、查询版本/收尾 token 和 Worker/cursor 检查保持生效；
+缺少独立根证据且归属不明的孤立执行继续保护，没有直接移除原防复活条件。
+
+正式新增 14 项根 dispatch 正反组合、5 项完整 HTTP/SSE 场景、2 项 WS cursor 场景；修复前分别 6、2、1 项失败。
+覆盖 raw/canonical、仅 execution、legacy 仅 request、父完成子运行、已结算/错误/观察/其它会话根请求，
+以及旧 child、B 的新 child/grandchild、保留 A 和 B 为独立根的对照，恢复后旧 A 不能结束 B，B 可正常完成。
+
+原样冻结的本次真实 Worker 反例及两个正对照、此前 SSE 帧头和观察归属反例每个分支均 7/7 通过，文件 SHA256 未变。
+真实反例由默认容量 512 的 SessionExecutionRegistry 触发淘汰，Worker 原样快照交给真实 HTTP 服务、WebHttpClient 和完整 hook。
+本轮验证源码 develop `2c8c1c405` / release `e4edf2988`，已合入目标 `3d02e0345` / `1b91d643c`：
+前端分别 240 / 219 项通过，后台分别 226 / 234 项通过，两边 Vite 构建通过。
+真实 Core drain 挂起对照仍确认：handler active、账本 running、drain pending 时，目标报 busy=true，候选报 busy=false。
+后续仅追加本记录及 PR 描述；没有原测试机完整 LLM/swarmflow 回放，远端 CI 按推送后实际 head 单独确认。
