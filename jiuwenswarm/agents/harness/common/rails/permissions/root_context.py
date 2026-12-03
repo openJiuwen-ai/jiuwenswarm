@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from typing import Any
@@ -349,22 +349,10 @@ def append_root_clarification(
         RootIntentTurnKind.ASK_USER_CLARIFICATION,
         clarifications=clarifications,
     )
-    turns = [*context.trusted_turns[-(ROOT_INTENT_MAX_TURNS - 1):], answer]
-    truncated = len(context.trusted_turns) >= ROOT_INTENT_MAX_TURNS
-    while sum(
-        len(root_intent_turn_text(turn, include_question=True)) for turn in turns
-    ) > ROOT_INTENT_MAX_TOTAL_CHARS:
-        if len(turns) == 1:
-            return replace(
-                context,
-                trusted_turns=(),
-                auto_review_block_reason=AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED,
-            )
-        turns.pop(0)
-        truncated = True
+    turns, truncated = _select_root_intent_window([*context.trusted_turns, answer])
     return replace(
         context,
-        trusted_turns=tuple(turns),
+        trusted_turns=turns,
         auto_review_block_reason=(
             AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED
             if truncated
@@ -477,7 +465,6 @@ def build_root_intent_projection(
     current_request_id: str,
     current_kind: str,
 ) -> RootIntentProjection:
-    block = ""
     turns: list[RootIntentTurn | None] = []
     iterator = iter(messages) if context_available and messages is not None else iter(())
     for message in iterator:
@@ -491,26 +478,46 @@ def build_root_intent_projection(
                 if len(content) > ROOT_INTENT_MAX_TURN_CHARS
                 else RootIntentTurn("", RootIntentTurnKind.HISTORY, content)
             )
+    return append_root_user_intent(
+        turns, current_text=current_text, request_id=current_request_id, kind=current_kind,
+    )
+
+
+def append_root_user_intent(
+    history: Sequence[RootIntentTurn | None],
+    *,
+    current_text: str,
+    request_id: str,
+    kind: str,
+    previous_block_reason: str = "",
+) -> RootIntentProjection:
+    """Project a validated user turn onto the existing trusted intent window."""
     current = current_text.strip() if isinstance(current_text, str) else ""
-    if current:
-        if len(current) > ROOT_INTENT_MAX_TURN_CHARS:
-            block = AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE
-        else:
-            turns.append(RootIntentTurn(current_request_id, current_kind, current))
+    block = previous_block_reason
+    if len(current) > ROOT_INTENT_MAX_TURN_CHARS:
+        block = AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE
+    elif current:
+        history = [*history, RootIntentTurn(request_id, kind, current)]
+    turns, truncated = _select_root_intent_window(history)
+    if truncated and not block:
+        block = AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED
+    return RootIntentProjection(turns, block)
+
+
+def _select_root_intent_window(
+    turns: Sequence[RootIntentTurn | None],
+) -> tuple[tuple[RootIntentTurn, ...], bool]:
     selected: list[RootIntentTurn] = []
     total = 0
     for turn in reversed(turns):
         if turn is None or len(selected) >= ROOT_INTENT_MAX_TURNS:
-            block = block or AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED
-            break
+            return tuple(reversed(selected)), True
         length = len(root_intent_turn_text(turn, include_question=True))
         if total + length > ROOT_INTENT_MAX_TOTAL_CHARS:
-            block = block or AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED
-            break
+            return tuple(reversed(selected)), True
         selected.append(turn)
         total += length
-    selected.reverse()
-    return RootIntentProjection(tuple(selected), block)
+    return tuple(reversed(selected)), False
 
 
 def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

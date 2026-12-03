@@ -591,9 +591,7 @@ class TeamManager:
         self._session_generations[session_id] = generation
         permission_state = self._smart_permission_sessions.get(session_id)
         if permission_state is not None and permission_state.generation != generation:
-            permission_state.active = False
-            permission_state.clear_recovery()
-            permission_state.dispose_artifacts()
+            permission_state.close()
 
     def get_smart_permission_session(self, session_id: str) -> Any:
         """Return only the live Host permission scope of this generation."""
@@ -613,9 +611,7 @@ class TeamManager:
     def _close_smart_permission_admission(self, session_id: str) -> None:
         state = self.get_smart_permission_session(session_id)
         if state is not None:
-            state.active = False
-            state.clear_recovery()
-            state.dispose_artifacts()
+            state.close()
 
     def has_smart_permission_sessions(self) -> bool:
         return any(state.active for state in self._smart_permission_sessions.values())
@@ -643,8 +639,7 @@ class TeamManager:
         if state is None:
             previous = self._smart_permission_sessions.get(session_id)
             if previous is not None:
-                previous.active = False
-                previous.dispose_artifacts()
+                previous.close()
             state = TeamSmartPermissionSession(
                 session_id, self._session_generations.get(session_id),
                 installed_permissions=copy.deepcopy(permissions if permissions is not None else
@@ -3284,9 +3279,7 @@ class TeamManager:
     def _clear_team_rail_registries(self, session_id: str, *, preserve_smart_permissions: bool = False) -> None:
         permission_state = None if preserve_smart_permissions else self._smart_permission_sessions.pop(session_id, None)
         if permission_state is not None:
-            permission_state.active = False
-            permission_state.clear_recovery()
-            permission_state.dispose_artifacts()
+            permission_state.close()
         self._team_skill_rails.pop(session_id, None)
         self._team_member_skill_evolution_rails.pop(session_id, None)
         self._team_skill_create_rails.pop(session_id, None)
