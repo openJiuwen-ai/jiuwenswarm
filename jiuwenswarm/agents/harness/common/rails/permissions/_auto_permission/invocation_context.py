@@ -533,8 +533,8 @@ def _replace_invocation_tool_args(
     )
 
 
-def _has_empty_execution_overlay(resolver: Any) -> bool:
-    """Recognize SDK and Host resolvers that add no environment at dispatch."""
+async def _overlay_supports_shell_path_analysis(resolver: Any) -> bool:
+    """Recognize SDK and Host environments compatible with local POSIX path analysis."""
     if resolver is None:
         return True
     if not isinstance(resolver, MethodType):
@@ -546,14 +546,24 @@ def _has_empty_execution_overlay(resolver: Any) -> bool:
 
     from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 
-    return (
-        resolver.__func__ is SwarmBuildContext.resolve_execution_environment
-        and isinstance(resolver.__self__, SwarmBuildContext)
-        and not resolver.__self__.execution_settings_managed
-    )
+    if (resolver.__func__ is not SwarmBuildContext.resolve_execution_environment
+            or not isinstance(resolver.__self__, SwarmBuildContext)):
+        return False
+    if not resolver.__self__.execution_settings_managed:
+        return True
+    try:
+        environment = await resolver()
+    except Exception:
+        # Optional evidence. Dispatch retains its own settings resolution and error handling.
+        return False
+    # User settings (including unset requests) always live in values. The Host
+    # generates Git identity overrides independently for each executing member.
+    return not environment.values and environment.overrides.keys() <= {
+        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+    }
 
 
-def _normalize_command_invocation_for_execution(
+async def _normalize_command_invocation_for_execution(
     invocation: ToolInvocation,
     kwargs: dict[str, Any],
     *,
@@ -612,7 +622,7 @@ def _normalize_command_invocation_for_execution(
         return invocation, "command_workdir_writeback_failed"
     if invocation.tool_name == "bash" and shell_path_scope is not None:
         manager = invocation.ctx.agent.ability_manager
-        if hasattr(manager, "execution_environment_resolver") and _has_empty_execution_overlay(
+        if hasattr(manager, "execution_environment_resolver") and await _overlay_supports_shell_path_analysis(
             manager.execution_environment_resolver,
         ):
             shell_path_scope.bind(tool, execution_args)
