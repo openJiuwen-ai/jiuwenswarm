@@ -201,6 +201,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261128_1329_group-reinstall-team-memory](jiuwenswarm/server/runtime/agent_adapter/B_20261128_1329_group-reinstall-team-memory.md) | B | 专家团重装后恢复团队记忆访问 | zhengpeng | 无独立 D：沿用稳定团队身份和显式成员管理契约。 |
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
+| [B_20261203_2245_memory-plugin-root-data-dir](jiuwenswarm/agents/harness/common/memory/B_20261203_2245_memory-plugin-root-data-dir.md) | B | 自定义记忆插件目录忽略 JIUWENSWARM_DATA_DIR / JIUWENSWARM_HOME | yuanyujie1993 | 无独立 D：无独立设计文档；沿用 d906500cd 记录的自定义记忆插件装载契约，仅把发现目录改为经数据根取值函数解析。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-prompt"></a>
 
