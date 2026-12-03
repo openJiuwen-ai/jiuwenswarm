@@ -150,3 +150,47 @@ WS 新旧执行对照 2 项。独立 live 测试覆盖新执行、Worker 换代�
 Cron 完整 hook 继续只补测试资源 loader。真实 Core drain 挂起对照再次确认：handler 仍 active、账本仍 running 时，
 目标基线快照 busy=true，当前候选 busy=false。此轮没有调用真实模型，没有部署到原测试环境；
 旧浏览器/WHL 证据仍不当作当前安装验收，远端 CI 按实际 head 单独核对。
+
+## SSE 帧头身份与已淘汰父执行的后代归属
+
+再次复核 `696b8cd2b` / `a7b6aa953`，发现合法 SSE 帧只在 `id:` 提供请求身份时，转换器只保留帧外层
+request_id，轮次守卫却只读取 payload。父 execution 已从账本淘汰、dispatch 仍保留时，旧 child 会被选作新任务；
+即使真实 B 同时存在，停止目标也可能错误指向旧 child。两个分支的完整 HTTP/SSE 反例各 2 项失败。
+这修正上一节关于恢复归属覆盖已充分的判断，原 Worker 轮次结算对照仍成立。
+
+- SSE 转换只为缺少 payload.request_id 的 processing_status 补齐传输请求身份，保留已有正文与 turn_request_id，
+  不把传输 ID 写进 ask_user 的控制身份。
+- 在会话范围内构造 dispatch 双向请求映射、canonical root 关联及父到子执行关系，通过有访问集合的遍历排除旧后代。
+  父记录缺失、孙执行先出现和循环关系均不依赖数组顺序；观察身份不能提供当前业务 owner 证据。
+- 若祖先与旧业务 root 均无法确认，嵌套执行的不同 ID 不能单独证明新业务，继续保护；独立新 root B 仍可恢复。
+  已有旧 root 证据时，也允许恢复父记录已淘汰的真实新业务子执行。
+- 保存本轮已确认的后代身份，以过滤恢复 B 后仅带 execution_id 的旧终态。每个结算记录只保留本轮快照关系，
+  沿用最多 32 轮的历史上限，不累积所有历史关系；同一 execution 的后续真实新轮继续由 round 身份区分。
+  归属回退不覆盖明确的新业务请求；补测 canonical B 复用观察身份，修复前 9 个组合失败，修复后通过。
+  携带局部 control request 的旧 child 终态也需按已确认的业务 execution 排除，该断言修复前 6 个组合失败。
+  观察执行不充当此回退的业务证据，复用观察身份的新订阅仍能正常投递当前轮 idle。
+
+新增 20 项归属组合、6 项完整 HTTP/SSE 恢复及 2 项 WS cursor 场景，并验证 SSE 正文/帧头和问答 ID 契约。
+修复前 develop 归属套件 16 项失败、HTTP 套件 7 项失败、WS 套件 1 项失败；修复中迟到的 execution-only 终态
+测试又暴露了结束 B 的路径，现已纳入相同修复。两个分支均原封重跑本轮及上一轮冻结反例，各 4/4 通过。
+
+合入最新目标后前端最终验证源码为 develop `ab218e90d`、0.2.10 `625af9b3a`，目标分别为 `254f9abab` / `b32623a73`。
+后台与 Core drain 验证在 `b3b18af0c` / `19af6184d` 完成，随后仅前端归属回退和本文变化，后台源码未变。
+本轮结果如下，后续仅追加此记录与 PR 描述，不把旧结果当作新源码的验证：
+
+| 验证 | develop | 0.2.10 |
+| --- | --- | --- |
+| 主要前端回归 | 162 passed | 157 passed |
+| Cron / sidebar / 会话错误相邻回归 | 30 passed | 14 passed |
+| 既有 HTTP 转换契约 | 27 passed | 27 passed |
+| 后台 Worker / Runtime / 问题恢复 | 226 passed | 234 passed |
+| Vite 构建 | 通过 | 通过 |
+
+release 后台包含目标分支新合入的 8 项 Team 旧终态过滤测试。HTTP 纯转换套件使用 enterprise 身份语义，
+并显式选择 websocket 全局单例以避免独立服务入口的导入环；完整 HTTP/SSE 套件仍使用实际 WebHttpClient 和完整 hook。
+初次使用 personal 环境运行旧转换测试的两个帧头预期不成立，该夹具配置结果不计入通过数，未改产品行为来适配测试。
+Cron 完整 hook 继续仅补资源 loader。真实 Worker subscribe/snapshot 与已安装 Core rail.drain 挂起对照再次通过：
+handler active、账本 running、drain pending 时，两个最新目标均报 busy=true，修复候选均报 busy=false。
+
+没有调用真实模型，也未部署原测试机重放完整 swarmflow；上游记忆写入/drain 的超时策略保持独立，
+最新远端 CI 和原环境最终验收仍需分别按实际提交确认。本地按仓库规则未运行格式化或静态检查。
