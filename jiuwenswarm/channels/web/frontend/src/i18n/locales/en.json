@@ -1375,7 +1375,7 @@
       "customModels": "Custom models",
       "tabsLabel": "Model settings categories",
       "modelsTab": "Models",
-      "jevTab": "JEV",
+      "jevTab": "Decision models",
       "jevTabHelp": "Single-agent chats with multi-member groups use JEV when configured and the primary model otherwise. Browser subagents can also use this connection.",
       "jevModels": "Jev models",
       "jevDeleteFailed": "Failed to clear the Jev configuration. Please try again.",
@@ -1632,7 +1632,7 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "Custom",
       "jevConfig": "Jev Model Configuration",
-      "jevKeyMissing": "Configure a JEV connection in Models → JEV first.",
+      "jevKeyMissing": "Configure a JEV connection in Settings → Models → Decision models first.",
       "clearSharedJevConfirm": "Clear the current JEV API key and display name? Connection settings will be retained, and browser decisions will return to LLM only. Single-agent chats with multi-member groups will use the primary model for evaluation.",
       "jevBaseInvalid": "Enter an HTTPS API base URL without credentials, query parameters or fragments",
       "jevModelInvalid": "Enter a valid OpenRouter Jev model, such as typesafe/jev-1.13"
@@ -1769,7 +1769,7 @@
       },
       "decision_mode": {
         "title": "Browser decisions",
-        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Models → JEV."
+        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Settings → Models → Decision models."
       },
       "decision_provider": {
         "title": "Jev provider",
@@ -3070,7 +3070,7 @@
       "selectionFailed": "Model selection could not be applied. Please choose again.",
       "empty": "No models available. Add a model in Settings first.",
       "placeholder": "Select Model",
-      "jevConfigurationRequired": "Configure JEV in Settings → Models → JEV, then try again."
+      "jevConfigurationRequired": "Configure JEV in Settings → Models → Decision models, then try again."
     },
     "contextUsage": {
       "title": "Context usage",
