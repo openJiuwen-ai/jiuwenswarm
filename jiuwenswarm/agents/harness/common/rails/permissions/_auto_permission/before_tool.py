@@ -340,11 +340,12 @@ class AutoPermissionBeforeToolMixin:
             kwargs=kwargs,
         )
         native_answer = self._native_permission_answer(invocation.ctx, tool_call_id)
-        if native_answer is not None:
-            user_input = native_answer.value
-        manual_resume = invocation_resume is not None or native_answer is not None
         if invocation_resume is not None:
             request_id = invocation_resume.card.key.request_id
+            user_input = invocation_resume.user_input
+        elif native_answer is not None:
+            user_input = native_answer.value
+        manual_resume = invocation_resume is not None or native_answer is not None
 
         def runtime_result(
             result: Any,
