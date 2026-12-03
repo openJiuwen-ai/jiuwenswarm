@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+from enum import Enum
 from typing import Any
 
 from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
@@ -24,6 +25,25 @@ _ROUTING_KEYS = (
     "context_id",
     "correlation_id",
 )
+
+_TOOL_RESULT_PREVIEW_CHARS = 60000
+_TOOL_RESULT_TRUNCATION_NOTICE = "\n【展示已截断】工具结果过大，客户端未收到完整原始数据。"
+_FETCH_TOOL_NAMES = frozenset({"fetch_webpage", "mcp_fetch_webpage"})
+_RESEARCH_TOOL_NAMES = frozenset({"deepresearch_execute", "deepresearch_stream"})
+# These fields are consumed for terminal/error classification, usage and brief delivery.
+_RESEARCH_CONTROL_FIELDS = frozenset({
+    "schema_version", "kind", "status", "success", "is_error", "isError",
+    "error", "error_code", "errorCode", "error_message", "returncode",
+    "prepared_brief_report", "conversation_id", "timing", "workflow_llm_token_usage",
+})
+
+
+class SendBudgetStatus(Enum):
+    """Keep transformed data separate from the decision to stop a stream."""
+
+    ORIGINAL = "original"
+    REDUCED = "reduced"
+    TERMINAL_ERROR = "terminal_error"
 
 
 def _oversized_payload(actual_bytes: int) -> dict[str, Any]:
@@ -93,12 +113,66 @@ def _build_oversized_fallback(
     return fallback
 
 
-def enforce_send_budget(wire: dict[str, Any]) -> tuple[str, bool]:
+def enforce_send_budget(wire: dict[str, Any]) -> tuple[str, SendBudgetStatus]:
     """把一帧wire序列化，并施加发送预算"""
     serialized = json.dumps(wire, ensure_ascii=False)
     actual_bytes = len(serialized.encode("utf-8"))
     if actual_bytes <= AGENT_WS_SEND_BUDGET_BYTES:
-        return serialized, True
+        return serialized, SendBudgetStatus.ORIGINAL
+
+    body = wire.get("body")
+    source = body.get("delta") if isinstance(body, dict) else None
+    if (
+        wire.get("response_kind") == "e2a.chunk" and not wire.get("is_final")
+        and isinstance(body, dict) and body.get("delta_kind") == "custom"
+        and isinstance(source, dict) and source.get("event_type") == "chat.tool_result"
+        and isinstance(source.get("result"), str)
+    ):
+        # Only known contracts may lose data; copy every layer we modify.
+        tool_name = source.get("tool_name")
+        raw = source.get("raw_output", source.get("rawOutput"))
+        payload = None
+        if tool_name in _FETCH_TOOL_NAMES:
+            payload = dict(source)
+            payload.pop("raw_output", None)
+            payload["raw_output_omitted"] = True
+        elif tool_name in _RESEARCH_TOOL_NAMES and isinstance(raw, dict):
+            signals = ("completed", "error", "cancelled", "interaction", "interrupted")
+            if (
+                raw.get("schema_version") in (None, "openjiuwen.deepresearch.execute.v1")
+                and (raw.get("kind") in signals or raw.get("status") in signals)
+            ):
+                payload = dict(source)
+                payload["raw_output"] = {
+                    key: value for key, value in raw.items() if key in _RESEARCH_CONTROL_FIELDS
+                }
+                payload["raw_output_truncated"] = True
+        if payload is not None:
+            payload.pop("rawOutput", None)
+            # display can duplicate the body and override the bounded result.
+            payload.pop("display", None)
+            payload["result_truncated"] = True
+            text = source["result"][:_TOOL_RESULT_PREVIEW_CHARS]
+            reduced_wire = {**wire, "body": {**body, "delta": payload}}
+            payload["result"] = _TOOL_RESULT_TRUNCATION_NOTICE.lstrip("\n")
+            reduced = json.dumps(reduced_wire, ensure_ascii=False)
+            if len(reduced.encode("utf-8")) <= AGENT_WS_SEND_BUDGET_BYTES:
+                # Include JSON escaping, envelope and notice in every measurement.
+                low, high = 0, len(text)
+                while low <= high:
+                    middle = (low + high) // 2
+                    payload["result"] = text[:middle] + _TOOL_RESULT_TRUNCATION_NOTICE
+                    candidate = json.dumps(reduced_wire, ensure_ascii=False)
+                    if len(candidate.encode("utf-8")) <= AGENT_WS_SEND_BUDGET_BYTES:
+                        reduced = candidate
+                        low = middle + 1
+                    else:
+                        high = middle - 1
+                logger.warning(
+                    "AgentServer tool result display reduced: request_id=%s actual_bytes=%d sent_bytes=%d max_bytes=%d",
+                    wire.get("request_id"), actual_bytes, len(reduced.encode("utf-8")), AGENT_WS_SEND_BUDGET_BYTES,
+                )
+                return reduced, SendBudgetStatus.REDUCED
 
     _preview = serialized[:1000]
     if len(serialized) > 1000:
@@ -126,11 +200,11 @@ def enforce_send_budget(wire: dict[str, Any]) -> tuple[str, bool]:
             f"actual_bytes={fallback_bytes} "
             f"max_bytes={AGENT_WS_SEND_BUDGET_BYTES}"
         )
-    return fallback_json, False
+    return fallback_json, SendBudgetStatus.TERMINAL_ERROR
 
 
 async def send_wire_payload(ws: Any, wire: dict[str, Any]) -> bool:
-    """Send one bounded wire payload, replacing oversized data with an error."""
-    payload, sent_original = enforce_send_budget(wire)
+    """Send a bounded payload; False means a terminal error replaced the data."""
+    payload, status = enforce_send_budget(wire)
     await ws.send(payload)
-    return sent_original
+    return status is not SendBudgetStatus.TERMINAL_ERROR

@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,120 @@ class FakeWebSocket:
 
     async def send(self, payload: str) -> None:
         self.sent.append(payload)
+
+
+def _tool_result_wire(tool_name, raw_output, result="网页预览", **fields):
+    payload = {
+        "event_type": "chat.tool_result", "tool_name": tool_name,
+        "tool_call_id": "call-nvd", "result": result,
+        "raw_output": raw_output, "success": True, **fields,
+    }
+    wire = encode_agent_chunk_for_wire(
+        AgentResponseChunk(
+            request_id="r-nvd", channel_id="officeclaw", payload=payload,
+            is_complete=False, agent_ref={"mode": "team", "id": "team-1"},
+        ), response_id="r-nvd", sequence=88,
+    )
+    wire["session_id"] = "session-nvd"
+    wire["metadata"] = {E2A_WIRE_SERVER_PUSH_KEY: True}
+    return wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["fetch_webpage", "mcp_fetch_webpage"])
+async def test_large_fetch_result_continues_without_mutating_source(monkeypatch, tool_name):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 2048)
+    raw = [{"url": "https://services.nvd.nist.gov/rest/json/cves/2.0", "content": "CVE" * 3000}]
+    source = _tool_result_wire(tool_name, raw)
+    before = deepcopy(source)
+    shared_raw = source["body"]["delta"]["raw_output"]
+    ws = FakeWebSocket()
+
+    assert await ws_send.send_wire_payload(ws, source) is True
+
+    sent = json.loads(ws.sent[0])
+    chunk = parse_agent_server_wire_chunk(sent)
+    assert chunk.payload["event_type"] == "chat.tool_result"
+    assert chunk.payload["tool_call_id"] == "call-nvd"
+    assert chunk.payload["success"] is True
+    assert chunk.payload["result_truncated"] is True
+    assert chunk.payload["raw_output_omitted"] is True
+    assert "raw_output" not in chunk.payload
+    assert "展示已截断" in chunk.payload["result"]
+    assert chunk.is_complete is False
+    for key in ("request_id", "response_id", "sequence", "agent_ref", "session_id", "metadata"):
+        assert sent[key] == source[key]
+    assert len(ws.sent[0].encode("utf-8")) <= 2048
+    assert source == before
+    assert source["body"]["delta"]["raw_output"] is shared_raw
+
+
+@pytest.mark.asyncio
+async def test_large_fetch_display_fits_with_unicode_and_json_escaping(monkeypatch):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 2048)
+    text = '漏洞"\\\n' * 3000
+    source = _tool_result_wire("fetch_webpage", [], result=text, display=text)
+    ws = FakeWebSocket()
+
+    assert await ws_send.send_wire_payload(ws, source) is True
+
+    payload = parse_agent_server_wire_chunk(json.loads(ws.sent[0])).payload
+    assert payload["result"].endswith("【展示已截断】工具结果过大，客户端未收到完整原始数据。")
+    assert "display" not in payload
+    assert len(ws.sent[0].encode("utf-8")) <= 2048
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["deepresearch_execute", "deepresearch_stream"])
+@pytest.mark.parametrize("kind", ["completed", "error", "cancelled", "interaction"])
+async def test_large_research_preserves_terminal_envelope(monkeypatch, kind, tool_name):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 4096)
+    controls = {
+        "schema_version": "openjiuwen.deepresearch.execute.v1", "kind": kind,
+        "status": "interrupted" if kind == "interaction" else kind,
+        "error_code": "upstream_error", "error": "真实错误", "returncode": 1,
+        "workflow_llm_token_usage": {"total_tokens": 123},
+        "prepared_brief_report": {"report_path": "brief.md"},
+    }
+    source = _tool_result_wire(tool_name, {**controls, "content": "正文" * 5000}, success=kind != "error")
+    before = deepcopy(source)
+    ws = FakeWebSocket()
+
+    assert await ws_send.send_wire_payload(ws, source) is True
+
+    payload = parse_agent_server_wire_chunk(json.loads(ws.sent[0])).payload
+    assert payload["raw_output"] == controls
+    assert payload["raw_output_truncated"] is True
+    assert "raw_output_omitted" not in payload
+    assert payload["success"] is (kind != "error")
+    assert len(ws.sent[0].encode("utf-8")) <= 4096
+    assert source == before
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_and_required_data_still_fail(monkeypatch):
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 2048)
+    for tool, raw in [
+        ("custom_tool", {"content": "x" * 5000}),
+        ("deepresearch_execute", {"unknown_schema": "x" * 5000}),
+        ("deepresearch_execute", {"schema_version": "future.v2", "kind": "completed", "content": "x" * 5000}),
+        ("deepresearch_execute", {"kind": "completed", "prepared_brief_report": "x" * 5000}),
+    ]:
+        ws = FakeWebSocket()
+        assert await ws_send.send_wire_payload(ws, _tool_result_wire(tool, raw)) is False
+        chunk = parse_agent_server_wire_chunk(json.loads(ws.sent[0]))
+        assert chunk.payload["code"] == "response_too_large"
+        assert chunk.is_complete is True
+
+
+@pytest.mark.asyncio
+async def test_tool_result_exact_budget_is_unchanged(monkeypatch):
+    source = _tool_result_wire("fetch_webpage", [{"content": "完整"}])
+    size = len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", size)
+    ws = FakeWebSocket()
+    assert await ws_send.send_wire_payload(ws, source) is True
+    assert json.loads(ws.sent[0]) == source
 
 
 @pytest.mark.asyncio
