@@ -173,3 +173,8 @@ test('worker lifecycle close while the same request is still running stays a tas
     true,
   );
 });
+
+test('JEV configuration errors point selected groups to the connection settings', () => {
+  assert.equal(describeChatError({ code: 'JEV_CONFIGURATION_REQUIRED' }, 'configure JEV', t),
+    '<chat.modelSelector.jevConfigurationRequired>');
+});
