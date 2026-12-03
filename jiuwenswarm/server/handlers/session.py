@@ -1610,12 +1610,16 @@ async def apply_session_equipment_defaults_payload(params: dict) -> dict[str, An
     """Validate and atomically replace the runtime default set (WS/HTTP core).
 
     ``params.mcp`` is the full desired default list (state.json ``is_default``
-    flags are replaced atomically). Every name must have a live
-    (connected/connecting) state.json record — a default entry for a
-    disconnected MCP would silently no-op at restore time, so reject it here
-    where the user can see the error. The response is assembled by
-    ``read_session_equipment_defaults_payload`` after the write, so SET and
-    GET return the same post-write view (including ``unavailable``).
+    flags are replaced atomically). A name may only be added to the list when
+    it has a live (connected/connecting) state.json record — a new default
+    entry for a disconnected MCP would silently no-op at restore time, so
+    reject it here where the user can see the error. A name that already
+    carries the flag may stay while disconnected: restore skips it until it
+    reconnects, and the settings UI echoes the flagged set back on every
+    write, so rejecting it would lock the whole list. The response is
+    assembled by ``read_session_equipment_defaults_payload`` after the write,
+    so SET and GET return the same post-write view (including
+    ``unavailable``).
     """
     raw = params.get("mcp")
     if not isinstance(raw, list):
@@ -1633,16 +1637,18 @@ async def apply_session_equipment_defaults_payload(params: dict) -> dict[str, An
 
     from jiuwenswarm.server.runtime.mcp.state_store import (
         get_mcp_record,
+        list_default_flagged_mcps,
         replace_default_mcps,
     )
 
+    flagged = set(await asyncio.to_thread(list_default_flagged_mcps))
     invalid: list[str] = []
     for name in names:
         rec = await asyncio.to_thread(get_mcp_record, name)
         if not isinstance(rec, dict):
             invalid.append(f"{name} (not installed)")
             continue
-        if rec.get("state") not in ("connected", "connecting"):
+        if rec.get("state") not in ("connected", "connecting") and name not in flagged:
             invalid.append(f"{name} (state={rec.get('state')})")
     if invalid:
         raise EquipmentDefaultsError(

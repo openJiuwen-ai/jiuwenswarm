@@ -40,7 +40,7 @@ author_email: chensitong2@huawei.com
 
 - **存储**：`state_store.py` 新增 `is_default` 字段和三个读写函数；`replace_default_mcps` 加锁整体替换，防止并发写坏。
 - **挂载规则**：`interface.py` `restore_chat_send_equipment_params()` 末尾加一级：会话无快照且消息省略 `mcp` 时补默认。「没有快照」和「快照是空的（用户清空过）」用返回值区分，后者不再补默认（逃生门）。
-- **读写接口**：`session_equipment.defaults.get/set` 两个 RPC；set 整体替换、只收已连接项；WS 与 HTTP 共用 `handlers/session.py` 的同一份实现。
+- **读写接口**：`session_equipment.defaults.get/set` 两个 RPC；set 整体替换，新加入的项必须已连接，已带默认标记的断连项可保留；WS 与 HTTP 共用 `handlers/session.py` 的同一份实现。
 - **前端**：McpDetailPage 复选框（读 `runtime` 集、写完整清单）；新会话面板预勾选（`sessionStore.prefillDefaultMcps`），手动改过的会话以快照为准不被覆盖。
 - **取舍**：默认来源只有 `state.json`（2026-11-24 社区简化，config.yaml 预置层已删）；数量不设上限（评审决定）。
 

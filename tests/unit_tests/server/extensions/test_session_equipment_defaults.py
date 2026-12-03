@@ -255,6 +255,7 @@ class TestSessionEquipmentDefaultsHandlers:
         from jiuwenswarm.server.runtime.mcp import state_store as ss
 
         monkeypatch.setattr(ss, "get_mcp_record", lambda name: record)
+        monkeypatch.setattr(ss, "list_default_flagged_mcps", lambda: [])
         ctx = _ctx({"mcp": ["dead-mcp"]})
         await session_handlers.handle_session_equipment_defaults_set(ctx)
 
@@ -262,6 +263,27 @@ class TestSessionEquipmentDefaultsHandlers:
         assert ok is False
         assert payload["code"] == "BAD_REQUEST"
         assert needle in payload["error"]
+
+    async def test_set_keeps_flagged_disconnected_name(self, monkeypatch) -> None:
+        """A flagged connector stays default while disconnected; other edits go through."""
+        from jiuwenswarm.common import config as cfg_mod
+        from jiuwenswarm.server.handlers import session as session_handlers
+        from jiuwenswarm.server.runtime.mcp import state_store as ss
+
+        replaced: list[list[str]] = []
+        records = {"dead-z": {"state": "disconnected"}, "live-y": {"state": "connected"}}
+        monkeypatch.setattr(ss, "get_mcp_record", lambda name: records[name])
+        monkeypatch.setattr(ss, "replace_default_mcps", lambda names: replaced.append(names))
+        monkeypatch.setattr(cfg_mod, "get_default_equipment_mcp_names", lambda: ["live-y"])
+        monkeypatch.setattr(ss, "list_default_flagged_mcps", lambda: ["dead-z", "live-y"])
+
+        ctx = _ctx({"mcp": ["dead-z", "live-y"]})
+        await session_handlers.handle_session_equipment_defaults_set(ctx)
+
+        ok, payload = await _resp_payload(ctx)
+        assert ok is True
+        assert replaced == [["dead-z", "live-y"]]
+        assert payload["unavailable"] == ["dead-z"]
 
     async def test_set_accepts_connecting_state(self, monkeypatch) -> None:
         from jiuwenswarm.common import config as cfg_mod
