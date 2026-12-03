@@ -2773,6 +2773,7 @@ class JiuWenSwarmDeepAdapter:
         # (e.g., supplement while previous task still winding down) don't
         # prematurely remove the entry when the first task finishes.
         self._active_session_ids: Counter[str] = Counter()
+        self._permission_admission_reservations: Counter[tuple[str, asyncio.Task[Any] | None]] = Counter()
         # Provenance of assistant text currently forwarded on the shared
         # interaction stream. A late user-round chat.final must not be demoted
         # just because a goal round already became active.
@@ -5936,12 +5937,18 @@ class JiuWenSwarmDeepAdapter:
     def _has_conflicting_inflight_turn(self, session_id: str) -> bool:
         """True when a peer turn is already executing for this session.
 
-        The current request may be reserved in ``_session_agent_tasks`` before
-        equipment sync; that self-reservation is ignored here.
+        Ignore activity reserved by the current task for permission admission,
+        as well as its registration in ``_session_agent_tasks``.
         """
         sid = self._resolve_interrupt_session_id(session_id)
-        if self._active_session_ids.get(sid, 0) > 0:
-            return True
+        active_count = self._active_session_ids.get(sid, 0)
+        if active_count:
+            try:
+                task = asyncio.current_task()
+            except RuntimeError:
+                task = None
+            if active_count > self._permission_admission_reservations.get((sid, task), 0):
+                return True
         if self._session_has_other_running_agent_tasks(sid):
             return True
         return self._is_deep_agent_executing_for_session(sid)
@@ -14305,9 +14312,14 @@ class JiuWenSwarmDeepAdapter:
                 pass
         else:
             await admit()
+        reservation = (self._resolve_interrupt_session_id(sid), asyncio.current_task())
+        self._permission_admission_reservations[reservation] += 1
         try:
             yield
         finally:
+            self._permission_admission_reservations[reservation] -= 1
+            if not self._permission_admission_reservations[reservation]:
+                del self._permission_admission_reservations[reservation]
             self._unmark_session_active(sid)
 
     async def _ensure_permission_rail_live_registered(self) -> None:
