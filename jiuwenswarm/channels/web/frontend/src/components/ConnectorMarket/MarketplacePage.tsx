@@ -205,6 +205,7 @@ export function MarketplacePage({
   const pluginIsLoading = usePluginPackageStore((s) => s.isLoading);
   const pluginInstallPendingMap = usePluginPackageStore((s) => s.installPendingMap);
   const clearPluginInstallPending = usePluginPackageStore((s) => s.clearInstallPending);
+  const discardImportedPlugin = usePluginPackageStore((s) => s.discardImported);
 
   const systemCatalog = useSystemPluginStore((s) => s.catalog);
   const systemMine = useSystemPluginStore((s) => s.mine);
@@ -388,7 +389,11 @@ export function MarketplacePage({
       if (!id) return;
       pendingInstallIdRef.current = null;
       clearPluginInstallPending(id);
-      void installPlugin(id);
+      void installPlugin(id).then((outcome) => {
+        // 连接续跑成功后补装仍失败时，上传导入的副本会滞留（mine 不展示且占住 id）；
+        // discardImported 只对本次上传标记过的 id 生效，普通安装不受影响。
+        if (outcome.status === 'failed') void discardImportedPlugin(id, { silent: true });
+      });
     },
     () => {
       // 依赖 connector 自动连接失败/被取消：清掉这条 pending 记录。不清的话下面这个 effect 会
@@ -396,7 +401,11 @@ export function MarketplacePage({
       // flow 一结束 active 变 false 就重新触发，直接死循环狂打 mcp.connect（2026-08-31 修）。
       const id = pendingInstallIdRef.current;
       pendingInstallIdRef.current = null;
-      if (id) clearPluginInstallPending(id);
+      if (!id) return;
+      clearPluginInstallPending(id);
+      // pending 的包尚 installed=false、在「我的」里不可见；中止后若不回滚，它既用不了也挡住
+      // 下次上传（already exists）。仅回滚本次上传导入的副本，见 store.discardImported。
+      void discardImportedPlugin(id);
     },
   );
 
