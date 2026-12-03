@@ -115,11 +115,12 @@ class SkillToolkit:
                 continue
             if child.name == BUILTIN_CATALOG_NAME:
                 cap_root = child / _BUILTIN_CAPABILITY_RELATIVE
-                if not cap_root.is_dir():
-                    continue
-                for cap in cap_root.iterdir():
-                    if cap.is_dir() and not cap.name.startswith("_"):
-                        yield cap, cap.name
+                if cap_root.is_dir():
+                    for cap in cap_root.iterdir():
+                        if cap.is_dir() and not cap.name.startswith("_"):
+                            yield cap, cap.name
+                # 总目录本身仍是可安装技能；已安装时由调用方按目录名跳过。
+                yield child, None
                 continue
             yield child, None
 

@@ -310,9 +310,14 @@ def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path)
     ):
         results = toolkit._search_builtin_skills("wiki", set(), 10)
         result = asyncio.run(toolkit.search_skill("wiki", source="builtin"))
+        hidden_catalog = toolkit._search_builtin_skills("bundled", set(), 10)
         (user_skills_dir / "llm-wiki").mkdir()
         installed = toolkit._search_builtin_skills("wiki", set(), 10)
+        (user_skills_dir / "workswarm-builtin").rmdir()
+        catalog_hit = toolkit._search_builtin_skills("bundled", set(), 10)
 
+    assert hidden_catalog == []
+    assert [item["identifier"] for item in catalog_hit] == ["workswarm-builtin"]
     assert [item["identifier"] for item in results] == ["llm-wiki"]
     assert results[0]["source"] == "builtin"
     assert result["success"] is True
