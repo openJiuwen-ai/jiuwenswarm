@@ -33,6 +33,10 @@
 ; 路径后可触顶 Windows MAX_PATH(260)，报"系统找不到指定的路径"；因此 dist 与
 ; 图标统一用基于 SourcePath（脚本所在目录，ISPP 预定义变量）的绝对路径引用。
 #define ProjectRoot ExtractFileDir(RemoveBackslashUnlessRoot(SourcePath))
+#define ElectronPayload ProjectRoot + "\dist\" + MyAppName + "-Electron"
+#if FileExists(ElectronPayload + "\resources\backend\runtime\node-runtime\node.exe")
+  #define ReplacingElectronNode
+#endif
 
 [Setup]
 ; Keep the established desktop AppId so per-user Python desktop installs are
@@ -67,6 +71,7 @@ PrivilegesRequired=lowest
 ; （jiuwenswarm_exe_entry.py），Setup/Uninstall 在应用运行时直接拒绝，
 ; 而不是靠 CloseApplications 强杀丢掉未保存的界面状态。
 AppMutex=JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App
+SetupMutex=Global\WorkSwarm.Setup
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
@@ -90,7 +95,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#ProjectRoot}\scripts\preserve-windows-cli.ps1"; Flags: dontcopy
-Source: "{#ProjectRoot}\dist\{#MyAppName}-Electron\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ElectronPayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ProjectRoot}\jiuwenswarm\channels\web\frontend\public\logo.ico"; DestDir: "{app}"; DestName: "logo-{#MyAppVersion}.ico"; Flags: ignoreversion
 
 [InstallDelete]
@@ -126,7 +131,6 @@ Type: dirifempty; Name: "{app}"
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall
 
 [Code]
-#include "windows-cli-preservation.iss"
 // ─── 早期管理员安装迁移 ────────────────────────────────────────────────────
 // 当前 Python 桌面版与 Electron 版共享 AppId，per-user 安装由 Inno 原位升级并
 // 沿用注册表中的安装目录，不运行旧卸载器。仅更早的 Program Files + HKLM 管理员
@@ -135,8 +139,6 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Descrip
 const
   LegacyUninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6DC96977-C194-44FE-812D-D4F0B576BD905}_is1';
   LegacyUninstallWowSubkey = 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{6DC96977-C194-44FE-812D-D4F0B576BD905}_is1';
-  LegacyAdminUninstallPollIntervalMs = 500;
-  LegacyAdminUninstallWaitAttempts = 240;
 
 function StripQuotes(const S: String): String;
 var
@@ -160,23 +162,12 @@ begin
   end;
 end;
 
+function IsExistingPerUserInstallDir(): Boolean; forward;
+#include "windows-cli-preservation.iss"
+
 function IsExistingPerUserInstallDir(): Boolean;
-var
-  ExePath: String;
-  InstallDir: String;
-  AppDir: String;
 begin
-  Result := False;
-  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  // [InstallDelete] must never erase a user-selected directory on first install.
-  // Only clean application-owned layouts when this exact directory is registered
-  // as an existing non-administrative installation of the same AppId.
-  if TryRegUninstaller(HKCU, LegacyUninstallSubkey, ExePath) and
-     RegQueryStringValue(HKCU, LegacyUninstallSubkey, 'InstallLocation', InstallDir) then
-    Result := CompareText(RemoveBackslashUnlessRoot(InstallDir), AppDir) = 0
-  else if TryRegUninstaller(HKCU, LegacyUninstallWowSubkey, ExePath) and
-          RegQueryStringValue(HKCU, LegacyUninstallWowSubkey, 'InstallLocation', InstallDir) then
-    Result := CompareText(RemoveBackslashUnlessRoot(InstallDir), AppDir) = 0;
+  Result := MatchesRegisteredPerUserInstall(LegacyUninstallSubkey, LegacyUninstallWowSubkey);
 end;
 
 function TryFallbackUninstaller(const ProgramFilesRoot, FolderName: String; var ExePath: String): Boolean;
@@ -219,67 +210,18 @@ begin
   end;
 end;
 
-function LegacyAdminUninstallEntryExists(): Boolean;
-begin
-  Result := RegKeyExists(HKLM, LegacyUninstallSubkey) or
-    RegKeyExists(HKLM, LegacyUninstallWowSubkey);
-end;
-
-function WaitForLegacyAdminUninstall(const ExePath: String): Boolean;
-var
-  Attempt: Integer;
-begin
-  for Attempt := 1 to LegacyAdminUninstallWaitAttempts do
-  begin
-    // The old uninstaller may self-copy to TEMP. Its registered entry and the
-    // original uninstaller must both be gone before files can be installed,
-    // including when the old administrator install used a custom directory.
-    if (not LegacyAdminUninstallEntryExists()) and (not FileExists(ExePath)) then
-    begin
-      Result := True;
-      Exit;
-    end;
-    Sleep(LegacyAdminUninstallPollIntervalMs);
-  end;
-  Result := False;
-end;
-
 function RunLegacyAdminUninstaller(const ExePath: String): Boolean;
-var
-  ErrorCode: Integer;
 begin
   Result := False;
-
-  if MsgBox('检测到旧版本（管理员安装，位于 Program Files）。' + #13#10 +
-            '安装新版前将卸载旧版本，期间会弹出权限确认，请点击“是”。' + #13#10 +
-            '若应用正在运行，请先关闭后再继续。' + #13#10 + #13#10 +
-            '是否现在卸载旧版本？',
-            mbConfirmation, MB_YESNO) <> IDYES then
+  if CompareText(ExePath, ConfirmedLegacyUninstaller) <> 0 then
+  begin
+    LegacyMigrationFailure := 'An unconfirmed administrator installation was detected. Restart Setup to review the uninstall prompt.';
     Exit;
+  end;
 
   if not PreserveWindowsCli(ExtractFileDir(ExePath), 'Preserve') then
     Exit;
-  if not PreserveWindowsCli(ExtractFileDir(ExePath), 'PreserveConfig') then
-    Exit;
-
-  // 旧 unins000.exe 携带管理员清单；runas 让它删除自己的 Program Files
-  // 目录与 HKLM 项。/VERYSILENT 保持无界面。
-  if not ShellExec('runas', ExePath,
-                   '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '',
-                   SW_HIDE, ewWaitUntilTerminated, ErrorCode) then
-  begin
-    MsgBox('启动旧版本卸载程序失败（错误码：' + IntToStr(ErrorCode) + '）。' + #13#10 +
-           '请手动卸载旧版本后再运行本安装程序。', mbError, MB_OK);
-    Exit;
-  end;
-  if not WaitForLegacyAdminUninstall(ExePath) then
-  begin
-    MsgBox('旧管理员版本未能在 120 秒内完成卸载。' + #13#10 +
-           '请确认旧版本已完全卸载后再重新运行本安装程序。', mbError, MB_OK);
-    Exit;
-  end;
-
-  Result := True;
+  Result := RunBoundedLegacyUninstall(ExePath, LegacyUninstallSubkey, LegacyUninstallWowSubkey);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -289,6 +231,7 @@ begin
   // Do not remove the installed app until the user confirms installation.
   // This also leaves it intact when a distribution's license is declined.
   Result := '';
+  LegacyMigrationFailure := '';
   #if Ver < EncodeVer(7,0,0,0)
     // Inno 6 cannot install long paths. Check before touching the old install.
     if Length(ExpandConstant('{app}')) + 1 + {#MaxPayloadRelativePath} > 249 then
@@ -307,21 +250,31 @@ begin
   if GetLegacyAdminUninstaller(AdminUninstaller) then
     if not RunLegacyAdminUninstaller(AdminUninstaller) then
     begin
-      Result := 'The previous version was not uninstalled. Installation has stopped.';
+      if LegacyMigrationFailure <> '' then
+        Result := LegacyMigrationFailure
+      else
+        Result := 'The previous administrator installation could not be removed. See the setup log or uninstall it manually before retrying.';
       AbortCliProgress;
       Exit;
     end;
+  #ifdef ReplacingElectronNode
+  if not QuarantineVerifiedElectronNodeOverlay() then
+  begin
+    Result := 'The old Node directory could not be moved. Installation stopped before replacing it.';
+    AbortCliProgress;
+  end;
+  #endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    if not PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize') then
-      RaiseException('External CLI initialization failed. Preserved files remain in the user data directory.');
+    { CLI initialization reports failures in the setup log. }
+    PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize');
     #ifndef ELECTRON_FRONTEND_ONLY
     if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\resources\backend\{#BackendExecutableName}')) then
-      RaiseException('External CLI configuration recovery failed.');
+      RaiseException('Legacy agent configuration could not be restored. See the setup log for the recovery result.');
     #endif
     FinishCliProgress;
   end;

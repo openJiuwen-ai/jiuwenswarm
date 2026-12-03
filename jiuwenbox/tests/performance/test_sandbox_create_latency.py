@@ -11,8 +11,9 @@ Sample count and concurrent width reuse the performance suite knobs:
 - ``JIUWENBOX_PERF_CONCURRENCY``: sandboxes created together (default 4)
 
 ``JIUWENBOX_PERF_SANDBOX_RUNTIME`` selects the create body. ``process`` (default)
-appends user and group ``app`` and read-write binds of ``/app/build`` and ``/app/dist``
-onto the server default policy. ``conch`` requires ``JIUWENBOX_CONCH_TEMPLATE_NAME``
+appends user and group ``app`` and read-write binds of ``/app/docker`` and ``/app/src``
+onto the server default policy, and each create sends a new stdout/stderr pair
+under ``JIUWENBOX_RUNTIME_LOG_DIR``. ``conch`` requires ``JIUWENBOX_CONCH_TEMPLATE_NAME``
 and skips otherwise.
 """
 
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.performance.conftest import process_create_body
+from tests.performance.conftest import process_create_body, random_stdio_paths
 
 pytestmark = [pytest.mark.performance, pytest.mark.slow, pytest.mark.asyncio]
 
@@ -123,8 +124,11 @@ async def _wait_until_ready(client, sandbox_id: str, phase: str) -> None:
 
 
 async def _create_ready_sandbox(client, payload: dict, index: int) -> CreateSample:
+    body = dict(payload)
+    if body.get("sandbox_runtime") != "conch":
+        body.update(random_stdio_paths())
     started = time.perf_counter()
-    response = await client.post("/api/v1/sandboxes", json=payload)
+    response = await client.post("/api/v1/sandboxes", json=body)
     assert response.status_code == 201, response.text
     body = response.json()
     sandbox_id = body["id"]

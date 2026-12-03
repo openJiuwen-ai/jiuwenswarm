@@ -209,6 +209,11 @@ class InferencePrivacyProxyManager:
         """Return the shared proxy instance for test inspection."""
         return self._proxies.get("default")
 
+    async def service_started(self) -> bool:
+        """Return whether a proxy was created and can accept management calls."""
+        async with self._lock:
+            return self._proxies.get("default") is not None
+
     async def list_proxies(self) -> list[dict[str, Any]]:
         """List all proxy configurations and their state.
         
