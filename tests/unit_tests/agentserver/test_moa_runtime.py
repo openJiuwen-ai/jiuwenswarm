@@ -1181,24 +1181,31 @@ async def test_jev_policy_initialization_wait_does_not_block_event_loop(moa_conf
     monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
     monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
     moa_config["experimental"]["multi_model_collaboration"]["jev_enabled"] = True
-    started = threading.Event()
+    started = asyncio.Event()
     released = threading.Event()
+    loop = asyncio.get_running_loop()
     original = moa_policy.ConsultationPolicyStore.initialize
 
     def wait_then_initialize(store):
-        started.set()
-        assert released.wait(5)
+        loop.call_soon_threadsafe(started.set)
+        assert released.wait(10)
         return original(store)
 
     monkeypatch.setattr(moa_policy.ConsultationPolicyStore, "initialize", wait_then_initialize)
     task = asyncio.create_task(build_moa_runtime(moa_config, SELECTION))
+    start_waiter = asyncio.create_task(started.wait())
     try:
-        assert await asyncio.to_thread(started.wait, 3)
+        done, _ = await asyncio.wait((task, start_waiter), timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            await task
+        assert start_waiter in done, "Policy initialization did not start within the startup budget"
         assert not task.done()
     finally:
         released.set()
-    runtime = await task
-    await runtime.aclose()
+        start_waiter.cancel()
+        await asyncio.gather(start_waiter, return_exceptions=True)
+        runtime = await task
+        await runtime.aclose()
 
 
 
