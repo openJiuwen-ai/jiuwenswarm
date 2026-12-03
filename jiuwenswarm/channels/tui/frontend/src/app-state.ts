@@ -869,8 +869,15 @@ export class CliPiAppState {
               message: string;
             }[])
           : [];
-        this.memoryWarnings = largeFiles;
-        this.emitChange();
+        // Only re-render when the warning payload actually changed; the
+        // memory status rarely changes, so an unconditional emitChange here
+        // forced a full transcript re-render every 30s even while idle.
+        if (
+          JSON.stringify(largeFiles) !== JSON.stringify(this.memoryWarnings)
+        ) {
+          this.memoryWarnings = largeFiles;
+          this.emitChange();
+        }
       } catch {
         // ignore — next interval will retry
       }
@@ -3399,6 +3406,35 @@ export class CliPiAppState {
     }
   }
 
+  /** 与 getSnapshot 的 cancellableWork 同条件，但不做全量快照深拷贝。 */
+  private hasCancellableWork(): boolean {
+    const isProcessing =
+      this.streamingState === StreamingState.Responding ||
+      this.streamingState === StreamingState.WaitingForConfirmation;
+    const hasRunningTools = this.toolExecutionOrder.some((id) => {
+      const ex = this.toolExecutions.get(id);
+      return ex?.tool.status === "running";
+    });
+    const hasActiveSubtasks = [...this.activeSubtasks.values()].some(
+      (s) => s.status !== "completed" && s.status !== "error",
+    );
+    const hasActiveSwarmflowRun =
+      isTeamMode(this.mode) &&
+      this.workflowRuns.some(
+        (wf) => wf.status === "running" || wf.status === "waiting_for_human",
+      );
+    return (
+      isProcessing ||
+      this.streamingState === StreamingState.Paused ||
+      hasRunningTools ||
+      hasActiveSubtasks ||
+      this.evolutionStatus === "running" ||
+      this.activeCommandRequestId !== null ||
+      hasActiveSwarmflowRun ||
+      (isTeamMode(this.mode) && isTeamWorking(this.teamMemberEvents, this.teamMessageEvents))
+    );
+  }
+
   /** 周期性检查是否满足自动回顾条件。 */
   private checkAutoRecap(): void {
     // 条件1：空闲时间 >= 5分钟
@@ -3410,8 +3446,8 @@ export class CliPiAppState {
       return;
     }
     // 条件3：当前没有正在执行的任务
-    const snapshot = this.getSnapshot();
-    if (snapshot.isProcessing || snapshot.cancellableWork) {
+    // 轻量判断（与 getSnapshot 同条件但零深拷贝），避免每 tick 全量复制 entries。
+    if (this.hasCancellableWork()) {
       return;
     }
     // 条件4：WebSocket 已连接
