@@ -149,18 +149,18 @@ class ModelRoutingRail(DeepAgentRail):
             if current_multimodal_image_files_from_agent(ctx.agent):
                 return True
         except Exception:
-            pass
+            logger.debug("[ModelRouting] carry-image probe (agent attr) failed", exc_info=True)
         try:
             if team_request_image_files(_team_request_metadata(ctx)):
                 return True
         except Exception:
-            pass
+            logger.debug("[ModelRouting] carry-image probe (team metadata) failed", exc_info=True)
         if prompt_text:
             try:
                 if parse_image_references(prompt_text):
                     return True
             except Exception:
-                pass
+                logger.debug("[ModelRouting] carry-image probe (query parse) failed", exc_info=True)
         return False
 
     def _bind_request_id(self, ctx: AgentCallbackContext) -> None:
