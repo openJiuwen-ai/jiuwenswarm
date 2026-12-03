@@ -131,13 +131,36 @@ _TOOL_CALL_PATCH_FLAG = "_tool_call_fragment_patch_applied"
 _THINKING_PROBE_PATCH_FLAG = "_thinking_probe_patch_applied"
 
 
+def _in_image_probe_scope() -> bool:
+    """Return True while agent-core's internal image probe is invoking.
+
+    Core wraps the probe call in ``LlmObservationSuppression``; an ordinary
+    user request never runs under that scope. Requiring it keeps a user turn
+    that happens to send the same image and question from being rewritten as
+    a probe. A core without the scope API never matches, which keeps the
+    patch off rather than guessing from user-controlled content.
+    """
+    try:
+        from openjiuwen.core.foundation.llm.call_scope import (
+            is_llm_observation_suppressed,
+        )
+
+        return bool(is_llm_observation_suppressed())
+    except Exception:  # noqa: BLE001 - probe detection must not break requests
+        return False
+
+
 def _is_image_probe_messages(messages: Any) -> bool:
     """Return True when *messages* is the image modality probe request.
 
-    The probe is the only caller that sends one user message holding exactly
-    one image block plus the fixed color question, so that shape identifies
-    it without touching any ordinary conversation.
+    The probe runs inside core's internal observation-suppression scope and
+    is the only caller that sends one user message holding exactly one image
+    block plus the fixed color question. Matching both the scope and the shape
+    identifies the probe without letting an ordinary user turn opt in by
+    copying the prompt text.
     """
+    if not _in_image_probe_scope():
+        return False
     if not isinstance(messages, list) or len(messages) != 1:
         return False
     message = messages[0]

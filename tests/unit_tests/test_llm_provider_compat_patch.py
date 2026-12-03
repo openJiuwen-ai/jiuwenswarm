@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+from openjiuwen.core.foundation.llm.call_scope import LlmObservationSuppression
+
 from jiuwenswarm.common import reasoning_injector
 from jiuwenswarm.common.llm_provider_compat_patch import (
     _coalesce_tool_call_fragments,
@@ -206,6 +208,11 @@ def _ordinary_messages():
     return [{"role": "user", "content": "What color is this image? Reply with one word."}]
 
 
+def _probe_request_params(client):
+    with LlmObservationSuppression():
+        return client._build_request_params(messages=_probe_messages())
+
+
 def test_image_probe_drops_thinking_switches_for_always_thinking_model():
     from jiuwenswarm.common.llm_provider_compat_patch import (
         _patch_openai_image_probe_thinking,
@@ -219,7 +226,7 @@ def test_image_probe_drops_thinking_switches_for_always_thinking_model():
         extra_body={"thinking": {"type": "disabled"}, "enable_thinking": False, "reasoning": {"enabled": False}},
     )
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     assert "extra_body" not in params
     assert params["max_tokens"] == 256
@@ -236,7 +243,7 @@ def test_image_probe_keeps_switches_for_toggle_model():
         "glm-5.2", "https://gw.example/v1", extra_body=switches, max_tokens=64
     )
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     assert params["extra_body"] == switches
     assert params["max_tokens"] == 256
@@ -258,7 +265,7 @@ def test_image_probe_widens_budget_for_switchless_retry():
         max_tokens=64,
     )
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     assert "extra_body" not in params
     assert params["max_tokens"] == 256
@@ -280,6 +287,33 @@ def test_ordinary_requests_keep_their_params():
     )
 
     params = client._build_request_params(messages=_ordinary_messages())
+
+    assert params["extra_body"] == switches
+    assert params["max_tokens"] == 64
+
+
+def test_probe_shaped_user_request_outside_probe_scope_is_not_rewritten():
+    """A user copying the probe prompt must not opt into probe rewriting.
+
+    The probe is identified by core's internal observation-suppression scope,
+    not by the message text alone: the same image and question sent as a
+    normal user turn keeps the user's budget and thinking switches.
+    """
+    from jiuwenswarm.common.llm_provider_compat_patch import (
+        _patch_openai_image_probe_thinking,
+    )
+
+    _patch_openai_image_probe_thinking(_FakeProbeOpenAIClient)
+    switches = {"thinking": {"type": "disabled"}, "enable_thinking": False}
+    client = _FakeProbeOpenAIClient(
+        "glm-5.3-flash",
+        "https://open.bigmodel.cn/api/paas/v4",
+        provider="zhipu",
+        extra_body=switches,
+        max_tokens=64,
+    )
+
+    params = client._build_request_params(messages=_probe_messages())
 
     assert params["extra_body"] == switches
     assert params["max_tokens"] == 64
@@ -336,17 +370,18 @@ def test_image_probe_matches_real_core_probe_request():
             api_base="https://open.bigmodel.cn/api/paas/v4",
         ),
     )
-    params = client._build_request_params(
-        messages=probe_call["messages"],
-        tools=None,
-        temperature=probe_call["temperature"],
-        top_p=None,
-        model=None,
-        stop=None,
-        max_tokens=probe_call["max_tokens"],
-        stream=False,
-        extra_body=dict(image_modality_probe._THINKING_DISABLED_EXTRA_BODY),
-    )
+    with LlmObservationSuppression():
+        params = client._build_request_params(
+            messages=probe_call["messages"],
+            tools=None,
+            temperature=probe_call["temperature"],
+            top_p=None,
+            model=None,
+            stop=None,
+            max_tokens=probe_call["max_tokens"],
+            stream=False,
+            extra_body=dict(image_modality_probe._THINKING_DISABLED_EXTRA_BODY),
+        )
 
     # glm-5.3-flash behind the zhipu host has no reasoning-off option in the
     # capability table, so the probe request must leave without the switches
@@ -392,7 +427,7 @@ def test_image_probe_strips_top_level_switches_from_model_entry_extras():
     _patch_openai_image_probe_thinking(_TopLevelSwitchClient)
     client = _TopLevelSwitchClient()
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     assert "enable_thinking" not in params
     assert "extra_body" not in params
@@ -417,7 +452,7 @@ def test_image_probe_keeps_non_switch_extra_body_keys():
         },
     )
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     assert params.get("extra_body") == {"user_field": "keep-me"}
 
@@ -436,7 +471,7 @@ def test_image_probe_never_narrows_a_larger_budget():
         max_tokens=1024,
     )
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     assert params["max_tokens"] == 1024
     assert 1024 > _IMAGE_PROBE_WIDE_MAX_TOKENS
@@ -463,7 +498,7 @@ def test_image_probe_capability_lookup_failure_keeps_core_behavior(monkeypatch):
         extra_body=switches,
     )
 
-    params = client._build_request_params(messages=_probe_messages())
+    params = _probe_request_params(client)
 
     # A failed lookup falls back to core's own behavior: keep the switches
     # (the probe retries once without them on gateway rejection), still widen
