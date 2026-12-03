@@ -9,6 +9,7 @@ without spawning bwrap per call.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import ctypes
 import dataclasses
@@ -781,6 +782,46 @@ def _safe_close_fd(fd: int) -> None:
         logger.debug("Failed to close fd %d", fd, exc_info=True)
 
 
+def _warm_commit_socketpair() -> tuple[int, int]:
+    """Return inheritable read and private write ends for a warm checkout."""
+    read_sock, write_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    read_sock.set_inheritable(True)
+    write_sock.set_inheritable(False)
+    return read_sock.detach(), write_sock.detach()
+
+
+def _send_warm_commit(fd: int, payload: bytes, pass_fds: list[int]) -> None:
+    """Write the checkout message and any stdout/stderr descriptors."""
+    client = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        view = memoryview(payload)
+        ancillary = []
+        if pass_fds:
+            ancillary = [(
+                socket.SOL_SOCKET,
+                socket.SCM_RIGHTS,
+                array.array("i", pass_fds).tobytes(),
+            )]
+        while view:
+            sent = client.sendmsg([view], ancillary)
+            if sent <= 0:
+                raise OSError("failed to send warm commit")
+            view = view[sent:]
+            ancillary = []
+    finally:
+        client.close()
+
+
+def _close_warm_capture(startup_log: Any, output: RuntimeOutput | None) -> None:
+    """Close the park log and any checkout output files."""
+    try:
+        startup_log.close()
+    except OSError:
+        pass
+    if output is not None:
+        output.close()
+
+
 def _netns_file(namespace: str) -> str:
     """Return the nsfs file for a named netns created by ``ip netns add``."""
     for root in ("/run/netns", "/var/run/netns"):
@@ -1350,8 +1391,9 @@ class ProcessRuntime(RuntimeAdapter):
                 process_gid,
             )
         if warm_commit_fd is not None:
-            # Identity and Landlock arrive on this pipe at checkout. Start as
-            # root in the sandbox namespaces so setuid can still run then.
+            # Identity, Landlock, and optional stdio fds arrive on this socket
+            # at checkout. Start as root in the sandbox namespaces so setuid
+            # can still run then.
             config.uid = None
             config.gid = None
             config.env.pop(DROP_UID_ENV, None)
@@ -2186,9 +2228,7 @@ class ProcessRuntime(RuntimeAdapter):
         policy = boot_policy(template)
         self._runtime_policies[slot_id] = policy
         self._network_modes[slot_id] = policy.network.mode
-        commit_r, commit_w = os.pipe()
-        os.set_inheritable(commit_w, False)
-        os.set_inheritable(commit_r, True)
+        commit_r, commit_w = _warm_commit_socketpair()
         self._warm_commits[slot_id] = commit_w
         try:
             self._spawn_parked_process(slot_id, policy, commit_r)
@@ -2407,31 +2447,45 @@ class ProcessRuntime(RuntimeAdapter):
     ) -> None:
         commit_fd = self._warm_commits.pop(sandbox_id)
         startup_log = self._warm_logs.pop(sandbox_id)
+        output: RuntimeOutput | None = None
         try:
             uid = resolve_posix_id(policy.process.run_as_user, kind="user")
             gid = resolve_posix_id(policy.process.run_as_group, kind="group")
-            message = json.dumps({
+            stdout, stderr = self._output_paths.get(sandbox_id, ("", ""))
+            message: dict[str, Any] = {
                 "uid": uid,
                 "gid": gid,
                 "landlock_b64": self._landlock_payloads[sandbox_id],
                 "env": env,
-            }).encode()
-            os.write(commit_fd, message)
+            }
+            pass_fds: list[int] = []
+            if stdout or stderr:
+                output = RuntimeOutput(stdout or None, stderr or None)
+                stdio: list[str] = []
+                if stdout:
+                    stdio.append("stdout")
+                    pass_fds.append(output.stdout.fileno())
+                if stderr:
+                    stdio.append("stderr")
+                    pass_fds.append(output.stderr.fileno())
+                message["stdio"] = stdio
+            _send_warm_commit(commit_fd, json.dumps(message).encode(), pass_fds)
+        except Exception:
+            _close_warm_capture(startup_log, output)
+            raise
         finally:
             _safe_close_fd(commit_fd)
         proc = self._processes[sandbox_id]
+        ready_log = output.startup_log if output is not None and stderr else startup_log
         try:
             self._wait_for_startup_marker(
                 sandbox_id,
                 proc,
-                startup_log,
+                ready_log,
                 DAEMON_READY_MARKER.encode(),
             )
         finally:
-            try:
-                startup_log.close()
-            except OSError:
-                pass
+            _close_warm_capture(startup_log, output)
         self._daemon_socket_ready[sandbox_id] = True
 
     def _wait_for_startup_marker(
@@ -2634,11 +2688,9 @@ class ProcessRuntime(RuntimeAdapter):
             self._network_modes[sandbox_id] = policy.network.mode
             self._policy_paths[sandbox_id] = Path(policy_path)
         self._output_paths[sandbox_id] = (stdout, stderr)
-        # Parked stdio descriptors cannot be rebound at checkout.
-        if not stdout and not stderr:
-            adopted = await self._try_warm_adopt(sandbox_id, policy, Path(policy_path), env)
-            if adopted is not None:
-                return adopted
+        adopted = await self._try_warm_adopt(sandbox_id, policy, Path(policy_path), env)
+        if adopted is not None:
+            return adopted
         # A failed checkout destroys the id. Put the request policy back
         # before the cold path builds a new sandbox under the same id.
         self._runtime_policies[sandbox_id] = policy
