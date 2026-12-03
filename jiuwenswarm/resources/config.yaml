@@ -1153,11 +1153,13 @@ heartbeat:
     end: 22:00
 
 execution_guard:
-  # LLM 重试护栏：处理模型重复输出、流式帧超时，以及非流式 invoke 的瞬时网络/超时错误
+  # LLM 重试护栏：处理模型重复输出、流式帧超时、非流式 invoke 的瞬时网络/超时错误，
+  # 以及平台托管 MaaS 网关的瞬时 401（独立预算 2 次 / 5s / 10s，不占本 max_retries）
   llm_retry_rail:
     # 总开关。关闭后不注册 LLMRetryRail，也不会额外拦截重复输出/流式帧超时
     enabled: true
     # 同一类异常连续失败的最多重试次数，模型调用成功后清零；超过后把异常继续抛给上层
+    # 不作用于平台 401：该原因使用 rail 内置的独立预算（2 次，5s/10s）
     max_retries: 2
     # 非流式 invoke 遇到 Connection error / Request timed out 等瞬时错误时是否自动重试
     retry_transient_invoke_errors: true

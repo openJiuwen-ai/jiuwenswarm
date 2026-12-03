@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import random
 from typing import Any
@@ -13,10 +14,18 @@ from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.llm_retry_rail import LLMRetryRail
 
+try:
+    from openai import AuthenticationError as _OpenAIAuthenticationError
+except ImportError:  # pragma: no cover - openai is a runtime dependency
+    _OpenAIAuthenticationError = None
+
+from jiuwenswarm.common.local_env_config import read_env
+
 _REASON_LABELS: dict[str, str] = {
     "repeat": "重复输出",
     "stream_timeout": "流式超时",
     "transient_invoke": "连接/超时",
+    "auth_transient": "云端凭证校验",
 }
 _TRANSIENT_MESSAGE_MARKERS = (
     "connection error",
@@ -26,6 +35,15 @@ _TRANSIENT_MESSAGE_MARKERS = (
     "read timeout",
     "connect timeout",
 )
+# 平台托管 MaaS 网关（账户面 / 专属面）的 api_base 特征。第三方自配 Key 的
+# 端点不命中，因此不会被平台 401 重试规则误伤。
+_PLATFORM_MAAS_BASE_MARKERS = (
+    "huaweicloud-agentarts.com",
+    "agentarts",
+)
+# 平台网关 401 的独立预算：不占 repeat/stream_timeout/transient_invoke 的额度。
+_AUTH_TRANSIENT_MAX_RETRIES = 2
+_AUTH_TRANSIENT_BACKOFF_SECONDS = (5.0, 10.0)
 # Observed wrapper: agent-core OpenAIModelClient.stream() exception text.
 # Require all markers to avoid broadening retries to bare or unrelated 404s.
 # Wrapper wording drift disables this extra 404 rule; generic retry rules remain.
@@ -42,6 +60,7 @@ _COUNT_ATTRS: dict[str, str] = {
     "repeat": "repeat_retry_count",
     "stream_timeout": "stream_timeout_retry_count",
     "transient_invoke": "transient_invoke_retry_count",
+    "auth_transient": "auth_transient_retry_count",
 }
 
 _INITIAL_BACKOFF = 5.0
@@ -71,11 +90,24 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         notify_user_on_retry: bool = True,
         notify_user_on_exhausted: bool = True,
         retry_transient_invoke_errors: bool = True,
+        api_base: str = "",
+        auth_transient_max_retries: int = _AUTH_TRANSIENT_MAX_RETRIES,
+        auth_transient_backoff_seconds: list[float] | None = None,
         **kwargs: Any,
     ) -> None:
         self.notify_user_on_retry = notify_user_on_retry
         self.notify_user_on_exhausted = notify_user_on_exhausted
         self.retry_transient_invoke_errors = retry_transient_invoke_errors
+        # Empty api_base falls back to the runtime model env/config; tests pass
+        # an explicit value so the platform-gateway decision stays deterministic.
+        self.api_base = api_base
+        self.auth_transient_max_retries = max(0, int(auth_transient_max_retries))
+        if auth_transient_backoff_seconds is None:
+            self.auth_transient_backoff_seconds = list(_AUTH_TRANSIENT_BACKOFF_SECONDS)
+        else:
+            self.auth_transient_backoff_seconds = [
+                max(0.0, float(value)) for value in auth_transient_backoff_seconds
+            ]
 
         parent_kwargs = dict(kwargs)
         if _parent_accepts_retry_transient_invoke_errors():
@@ -95,6 +127,8 @@ class NotifyingLLMRetryRail(LLMRetryRail):
 
         if not hasattr(self, "transient_invoke_retry_count"):
             self.transient_invoke_retry_count = 0
+        if not hasattr(self, "auth_transient_retry_count"):
+            self.auth_transient_retry_count = 0
 
     @classmethod
     def _looks_like_transient_invoke(cls, exc: BaseException | None) -> bool:
@@ -107,12 +141,91 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                 return True
         return False
 
+    def _resolve_api_base(self) -> str:
+        """Resolve the model endpoint for the platform-gateway decision.
+
+        The rail may be built with an explicit ``api_base``. Otherwise read the
+        Track B tip (``agents[].env`` through ``read_env``), which is the same
+        plane the model factory uses: OfficeClaw's sidecar launchEnv only carries
+        Track A keys, and ``pop_track_b_bare_from_environ`` removes the business
+        mirror keys from ``os.environ``. Reading ``os.environ`` here would never
+        see the model endpoint in production.
+        """
+        if self.api_base:
+            return self.api_base
+        for key in ("API_BASE", "OPENAI_BASE_URL", "OPENAI_API_BASE"):
+            value = str(read_env(key, "") or "").strip()
+            if value:
+                return value
+        return ""
+
+    def _is_platform_gateway(self) -> bool:
+        """Whether this rail serves the platform-managed Huawei MaaS gateway."""
+        base = self._resolve_api_base().lower()
+        return any(marker in base for marker in _PLATFORM_MAAS_BASE_MARKERS)
+
+    @staticmethod
+    def _is_auth_401(exc: BaseException | None) -> bool:
+        """Match an ``AuthenticationError`` (or a wrapper whose cause is one).
+
+        Classification is type-based: 403 is ``PermissionDeniedError`` and must
+        stay non-retryable (re-login, not retry). The check walks the cause chain
+        because agent-core wraps the SDK error in a ``FrameworkError`` whose own
+        type name is not ``AuthenticationError``.
+        """
+        if exc is None:
+            return False
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while current is not None and id(current) not in seen:
+            if isinstance(current, asyncio.CancelledError):
+                return False
+            seen.add(id(current))
+            try:
+                status = getattr(current, "status_code", None)
+                if status is None:
+                    status = getattr(current, "status", None)
+                type_name = type(current).__name__.lower()
+                is_401 = status == 401 or str(status) == "401"
+            except Exception as inspect_exc:  # noqa: BLE001 - a broken exception must not mask the model error
+                logger.debug(
+                    "[NotifyingLLMRetryRail] auth 401 inspection failed: %s",
+                    inspect_exc,
+                )
+                return False
+            is_auth_type = (
+                isinstance(current, _OpenAIAuthenticationError)
+                if _OpenAIAuthenticationError is not None
+                else "authenticationerror" in type_name
+            )
+            if is_auth_type and is_401:
+                return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    def _is_platform_auth_transient(self, exc: BaseException | None) -> bool:
+        return self._is_platform_gateway() and self._is_auth_401(exc)
+
+    def _max_retries_for(self, reason: str) -> int:
+        if reason == "auth_transient":
+            return self.auth_transient_max_retries
+        return self.max_retries
+
+    def _delay_for(self, reason: str, count: int) -> float:
+        if reason == "auth_transient":
+            schedule = self.auth_transient_backoff_seconds
+            if not schedule:
+                return 0.0
+            return schedule[min(count, len(schedule) - 1)]
+        return self._apply_backoff_jitter(self.backoff_delay(count))
+
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         """Reset per-ctx retry budgets at the start of each call/invoke."""
         ctx.extra[_RETRY_COUNTS_KEY] = {
             "repeat": 0,
             "stream_timeout": 0,
             "transient_invoke": 0,
+            "auth_transient": 0,
         }
         await super().before_invoke(ctx)
 
@@ -129,6 +242,7 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                 "repeat": 0,
                 "stream_timeout": 0,
                 "transient_invoke": 0,
+                "auth_transient": 0,
             }
             ctx.extra[_RETRY_COUNTS_KEY] = counts
         for key in _COUNT_ATTRS:
@@ -145,6 +259,11 @@ class NotifyingLLMRetryRail(LLMRetryRail):
             reason = "repeat"
         elif self._is_stream_timeout_exception(ctx.exception):
             reason = "stream_timeout"
+        elif self._is_platform_auth_transient(ctx.exception):
+            # Platform MaaS 401 is a transient gateway rejection of a still-valid
+            # key (new-plan entitlement propagation). Retry it on its own budget;
+            # third-party 401s never reach here because the gateway gate fails.
+            reason = "auth_transient"
         elif self.retry_transient_invoke_errors and self._looks_like_transient_invoke(
             ctx.exception
         ):
@@ -155,7 +274,14 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         will_retry, attempt, max_attempts, delay = self._peek_retry(ctx, reason)
         if will_retry and self.notify_user_on_retry:
             await self._emit_retry_notification(ctx, reason, attempt, max_attempts, delay)
-        elif not will_retry and self.notify_user_on_exhausted:
+        elif (
+            not will_retry
+            and self.notify_user_on_exhausted
+            and reason != "auth_transient"
+        ):
+            # auth_transient exhaustion must propagate unchanged so relay-claw
+            # can attribute OA.05002008 with the "retry later" copy. Writing a
+            # generic retry-exhausted error here would race that terminal copy.
             await self._emit_retry_exhausted(ctx, reason, ctx.exception)
 
         self._request_retry_or_reset(ctx, reason, delay=delay)
@@ -175,9 +301,10 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         counts = self._retry_counts(ctx)
         count = counts.get(reason, 0)
         attr = _COUNT_ATTRS.get(reason)
-        if count < self.max_retries:
+        max_retries = self._max_retries_for(reason)
+        if count < max_retries:
             if delay is None:
-                delay = self._apply_backoff_jitter(self.backoff_delay(count))
+                delay = self._delay_for(reason, count)
             counts[reason] = count + 1
             if attr is not None:
                 setattr(self, attr, counts[reason])
@@ -186,7 +313,7 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                 "(%d/%d) after %.2fs backoff: %r",
                 reason,
                 counts[reason],
-                self.max_retries,
+                max_retries,
                 delay,
                 ctx.exception,
             )
@@ -196,16 +323,23 @@ class NotifyingLLMRetryRail(LLMRetryRail):
         counts[reason] = 0
         if attr is not None:
             setattr(self, attr, 0)
+        if reason == "auth_transient":
+            logger.warning(
+                "[NotifyingLLMRetryRail] auth_transient retries exhausted; "
+                "propagating for platform attribution: %r",
+                ctx.exception,
+            )
 
     def _peek_retry(
         self, ctx: AgentCallbackContext, reason: str
     ) -> tuple[bool, int, int, float]:
         """Return ``(will_retry, attempt_number, max_attempts, delay_seconds)``."""
         count = self._retry_counts(ctx).get(reason, 0)
-        if count < self.max_retries:
-            delay = self._apply_backoff_jitter(self.backoff_delay(count))
-            return True, count + 1, self.max_retries, delay
-        return False, count, self.max_retries, 0.0
+        max_retries = self._max_retries_for(reason)
+        if count < max_retries:
+            delay = self._delay_for(reason, count)
+            return True, count + 1, max_retries, delay
+        return False, count, max_retries, 0.0
 
     @staticmethod
     async def _emit_retry_notification(
