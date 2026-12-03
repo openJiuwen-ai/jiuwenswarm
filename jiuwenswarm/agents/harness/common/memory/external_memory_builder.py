@@ -9,6 +9,10 @@ Dispatches on `memory.external.provider`:
   - <plugin>    -> user-installed plugin from ~/.jiuwenswarm/plugins/memory/
   - ""          -> disabled (returns None)
 
+``build_memory_provider`` is the provider-selection single source of truth;
+``build_external_memory_rail`` (single agent) and the swarm team rail provider
+(``swarm.team_external_memory``) both consume it.
+
 Any failure returns None — the main flow is never blocked.
 """
 
@@ -33,6 +37,50 @@ logger = logging.getLogger(__name__)
 _BUILTIN_PROVIDERS = {"openjiuwen", "mem0", "openviking", "officeace_cloud"}
 
 
+def build_memory_provider(
+    config: Optional[Dict[str, Any]] = None,
+    session_id: Optional[str] = None,
+) -> Optional[Any]:
+    """Build the configured ``MemoryProvider``, or None if disabled/failed.
+
+    Single source of truth for external provider selection (builtin names +
+    the ``~/.jiuwenswarm/plugins/memory/`` plugin channel). Both mount paths —
+    the single-agent ``build_external_memory_rail`` and the swarm team rail
+    provider (``swarm.team_external_memory``) — consume this so provider
+    selection never drifts between the single-agent and team mounts.
+
+    Args:
+        config: Full config dict (``memory.external.*`` selects the provider).
+        session_id: Only consumed by the ``officeace_cloud`` timing wrapper
+            (perf request context); every provider ignores it otherwise.
+    """
+    ext_cfg = get_external_memory_config(config)
+    provider_name = ext_cfg.get("provider", "")
+    if not provider_name:
+        return None
+
+    try:
+        if provider_name == "openjiuwen":
+            return _build_openjiuwen_provider(ext_cfg, config)
+        if provider_name == "mem0":
+            return _build_mem0_provider(ext_cfg)
+        if provider_name == "openviking":
+            return _build_openviking_provider(ext_cfg)
+        if provider_name == "lakebase":
+            return _build_lakebase_provider(ext_cfg)
+        if provider_name == "officeace_cloud":
+            return _build_officeace_cloud_provider(ext_cfg, session_id=session_id)
+        return _load_plugin_provider(
+            provider_name, ext_cfg.get("allowed_plugins") or None
+        )
+    except Exception as exc:
+        logger.warning(
+            "[ExternalMemoryBuilder] build provider '%s' failed: %s",
+            provider_name, exc,
+        )
+        return None
+
+
 def build_external_memory_rail(
     config: Optional[Dict[str, Any]] = None,
     workspace_dir: str = ".",
@@ -40,6 +88,9 @@ def build_external_memory_rail(
     thread_id: Optional[str] = None,
 ) -> Optional[Any]:
     """Build an ExternalMemoryRail from config, or None if disabled/failed.
+
+    Provider selection is delegated to :func:`build_memory_provider` (single
+    source of truth shared with the swarm team rail provider).
 
     Args:
         config: Full config dict (memory.external.* selects the provider).
@@ -60,27 +111,7 @@ def build_external_memory_rail(
     if not provider_name:
         return None
 
-    provider = None
-    try:
-        if provider_name == "openjiuwen":
-            provider = _build_openjiuwen_provider(ext_cfg, config)
-        elif provider_name == "mem0":
-            provider = _build_mem0_provider(ext_cfg)
-        elif provider_name == "openviking":
-            provider = _build_openviking_provider(ext_cfg)
-        elif provider_name == "lakebase":
-            provider = _build_lakebase_provider(ext_cfg)
-        elif provider_name == "officeace_cloud":
-            provider = _build_officeace_cloud_provider(ext_cfg, session_id=session_id)
-        else:
-            provider = _load_plugin_provider(provider_name, ext_cfg.get("allowed_plugins") or None)
-    except Exception as exc:
-        logger.warning(
-            "[ExternalMemoryBuilder] build provider '%s' failed: %s",
-            provider_name, exc,
-        )
-        return None
-
+    provider = build_memory_provider(config, session_id=session_id)
     if provider is None:
         return None
 
