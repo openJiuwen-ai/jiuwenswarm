@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 
+from jiuwenswarm.common.builtin_skills import BUILTIN_CATALOG_NAME
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 _AUTO_SOURCE = "auto"
 _DEFAULT_SOURCE = _AUTO_SOURCE
 _SEARCHABLE_SOURCES = {"clawhub", "teamskillshub", "builtin"}
+_BUILTIN_CAPABILITY_RELATIVE = Path("references") / "capabilities"
 _SUPPORTED_SOURCES = {"clawhub", "teamskillshub", "builtin"}
 # identifier 对模型是统一字段；这里根据其形态推断底层来源。
 _INSTALL_SOURCE_BY_TARGET: tuple[tuple[str, str], ...] = (
@@ -105,6 +107,22 @@ class SkillToolkit:
             str(item.get("name", "")) for item in self._manager.get_installed_plugins()
         }
 
+    @staticmethod
+    def _iter_builtin_search_dirs(builtin_dir: Path):
+        """顶层扁平技能，以及总目录 workswarm-builtin/references/capabilities 下的能力。"""
+        for child in builtin_dir.iterdir():
+            if not child.is_dir() or child.name.startswith("_"):
+                continue
+            if child.name == BUILTIN_CATALOG_NAME:
+                cap_root = child / _BUILTIN_CAPABILITY_RELATIVE
+                if not cap_root.is_dir():
+                    continue
+                for cap in cap_root.iterdir():
+                    if cap.is_dir() and not cap.name.startswith("_"):
+                        yield cap, cap.name
+                continue
+            yield child, None
+
     def _search_builtin_skills(
         self,
         query: str,
@@ -125,26 +143,25 @@ class SkillToolkit:
         query_lower = query.lower()
         results: list[dict[str, Any]] = []
 
-        for child in builtin_dir.iterdir():
-            if not child.is_dir() or child.name.startswith("_"):
-                continue
-            user_skill_path = user_skills_dir / child.name
+        for skill_dir, catalog_name in self._iter_builtin_search_dirs(builtin_dir):
+            # 总目录已安装时仍要搜其中的能力；只跳过同名的那一份能力。
+            user_skill_path = user_skills_dir / skill_dir.name
             if user_skill_path.exists() and user_skill_path.is_dir():
                 continue
 
-            meta = self._manager.get_skill_meta(child.name)
+            meta = self._manager.get_skill_meta(skill_dir.name)
             if meta is None:
-                md_path = child / "SKILL.md"
+                md_path = skill_dir / "SKILL.md"
                 if md_path.exists():
                     parsed = _parse_skill_md_from_path(md_path)
                     if parsed is None:
                         continue
                     meta = parsed
-                    meta.setdefault("name", child.name)
+                    meta.setdefault("name", skill_dir.name)
                 else:
                     continue
 
-            name = str(meta.get("name", child.name))
+            name = str(meta.get("name", skill_dir.name))
             description = str(meta.get("description", ""))
             if (
                 query_lower not in name.lower()
@@ -152,13 +169,14 @@ class SkillToolkit:
             ):
                 continue
 
+            identifier = catalog_name or name
             results.append(
                 {
                     "name": name,
                     "description": description[:80],
                     "source": "builtin",
-                    "identifier": name,
-                    "installed": name in installed_names,
+                    "identifier": identifier,
+                    "installed": identifier in installed_names or name in installed_names,
                     "is_builtin": True,
                     "is_builtin_source": True,
                     "score": None,
