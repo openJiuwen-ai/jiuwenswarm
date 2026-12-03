@@ -66,7 +66,10 @@ Opening a launch link retains the 45-second frontend limit. The proxy allows 5 s
 30 seconds of network wait for pages and bootstrap, and 300 seconds for Portal business APIs. These are not end-to-end deadlines.
 A stopped service returns 503, a connection failure 502, and a network timeout 504. Upstream business and authorization errors
 retain their original status. Writes are never retried automatically: refresh and check the result before resubmitting.
-Remote clipboard access still requires a browser-recognized secure context, normally HTTPS; loopback follows browser rules.
+Clipboard writes in the same-origin embedded Portal prefer the browser Clipboard API. If unavailable or denied,
+Swarm falls back to selecting and copying text in the Portal document, including detail dialogs on plain HTTP.
+If both methods fail, the page asks for manual copying. This compatibility layer does not run in cross-origin
+standalone Portals or grant clipboard read access.
 
 For a separate Vite development frontend, keep a Python Web service running with the same `JIUWENSWARM_DATA_DIR`
 and set `JIUWENSWARM_PORTAL_WEB_TARGET` to its address, for example `http://127.0.0.1:6273`. Run Vite on a different port.

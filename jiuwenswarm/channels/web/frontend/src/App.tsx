@@ -2,9 +2,8 @@ import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
-import { supportsMultiModelCollaboration } from './multi-session/state/conversationModelSelection';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
-import { HistoryRefreshQueue } from './features/historyRefreshQueue';
+import { hasPendingPlanApproval, HistoryRefreshQueue } from './features/historyRefreshQueue';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
@@ -76,7 +75,10 @@ import { watchCronExecutionSessions, watchCronRunUpdates } from './features/cron
 import {
   markCronOptimisticProcessing,
   shouldKeepLocalCronProcessing,
+  shouldMarkCronOptimisticProcessing,
 } from './features/cron/cronProcessingGuard';
+import { shouldDiscoverCronActiveSessions } from './features/cron/cronActiveSessionDiscovery';
+import type { CronSelectSessionOptions } from './components/CronPanel';
 import { maySnapshotRelightProcessing } from './features/interruptSettleGuard';
 import { mergeCronRunUserSeed } from './features/cron/cronSeedMessage';
 import HeartbeatPanel from './components/HeartbeatPanel';
@@ -3139,7 +3141,9 @@ function AppContent({
         typeof payload.runtime_recovery_revision === 'number' ||
         !historyRefreshQueueRef.current.has(sessionId)
       ) return;
-      const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (hasPendingPlanApproval(runtime?.pendingQuestions)) return;
+      const turnRevision = runtime?.turnRevision;
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         if (useChatStore.getState().getRuntime(sessionId)?.turnRevision !== turnRevision) return;
@@ -3154,21 +3158,19 @@ function AppContent({
 
   useEffect(() => {
     if (!isConnected || !sessionId) return;
-    // A recovered old request must not clear a newer turn's stream buffers.
     const currentRuntime = useChatStore.getState().getRuntime(sessionId);
-    if (!historyRefreshQueueRef.current.take(sessionId, (currentRuntime?.isProcessing ?? false) || isLoadingHistory)) return;
+    // The approval ACK can remove the card before the resumed turn reports processing.
+    if (hasPendingPlanApproval(currentRuntime?.pendingQuestions)) return;
+    const isBusy = (currentRuntime?.isProcessing ?? false) || isLoadingHistory;
+    if (!historyRefreshQueueRef.current.take(sessionId, isBusy)) return;
     recoveryHistoryRefreshRef.current.add(sessionId);
-    disposeInFlightHistoryHandles(sessionId);
-    setHistoryPagerMeta(sessionId, null);
     forcedHistoryRefreshRef.current.add(sessionId);
     setHistoryBootstrapKey((key) => key + 1);
   }, [
-    disposeInFlightHistoryHandles,
     historyRecoveryRevision,
     isConnected,
     isLoadingHistory,
     sessionId,
-    setHistoryPagerMeta,
   ]);
 
   // 聊天处理完成后更新本地会话元数据，以便拾取自动生成的标题等更新。
@@ -3222,6 +3224,12 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     const forceRefresh = forcedHistoryRefreshRef.current.delete(sessionId);
     const recoveryRefresh = recoveryHistoryRefreshRef.current.delete(sessionId);
+    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
+    // An approval can arrive between scheduling recovery and starting the request.
+    if (recoveryRefresh && hasPendingPlanApproval(existingRuntime?.pendingQuestions)) {
+      historyRefreshQueueRef.current.request(sessionId);
+      return;
+    }
     
     if (!forceRefresh && sessionIdsCreatedInThisPageRef.current.has(sessionId)) {
       releasePendingSessionEvents(sessionId);
@@ -3243,7 +3251,6 @@ function AppContent({
 
     // 当前页面新建的会话已在上方复用实时内存数据；对于其他会话，
     // historyPagerMeta 表示已完成 history 首屏恢复，可直接复用并继续补齐剩余分页。
-    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
     const subagentRuntime = useSubagentStore.getState().getRuntime(sessionId);
     const hasStorageOnlySubagentCache = Object.keys(subagentRuntime?.cacheOnlySubagentIds ?? {}).length > 0;
     // 只有“真的显示了内容”才能复用已恢复状态。登录回跳/断线重连时网关会丢弃没有
@@ -3352,7 +3359,9 @@ function AppContent({
       sessionId: sessionId,
       shouldApply: recoveryRefresh ? () => {
         const runtime = useChatStore.getState().getRuntime(sessionId);
-        return runtime?.turnRevision === recoveryTurnRevision && !runtime?.isProcessing;
+        return runtime?.turnRevision === recoveryTurnRevision
+          && !runtime?.isProcessing
+          && !hasPendingPlanApproval(runtime?.pendingQuestions);
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
       requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
@@ -4384,10 +4393,7 @@ function AppContent({
           createParams.previous_session_id = previousSession.sessionId;
           createParams.previous_mode = previousSession.mode;
         }
-        if (
-          runtimeSettings.selectedModelSelection?.type === 'model_group'
-          && supportsMultiModelCollaboration(runtimeSettings.mode)
-        ) {
+        if (runtimeSettings.selectedModelSelection?.type === 'model_group') {
           createParams.model_selection = runtimeSettings.selectedModelSelection;
         } else if (runtimeSettings.selectedModelName) {
           createParams.model_name = runtimeSettings.selectedModelName;
@@ -4726,7 +4732,13 @@ function AppContent({
   ]);
 
   const performSessionRestore = useCallback(
-    async (targetSessionId: string, targetMode?: string, targetSession?: Session, seedUserMessage?: string, options?: { canActivate?: () => boolean }) => {
+    async (
+      targetSessionId: string,
+      targetMode?: string,
+      targetSession?: Session,
+      seedUserMessage?: string,
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
+    ) => {
       if (options?.canActivate && !options.canActivate()) return;
       for (const sid of pendingSessionEventReleasesRef.current.keys()) {
         if (sid !== targetSessionId) releasePendingSessionEvents(sid);
@@ -4799,16 +4811,23 @@ function AppContent({
         resetHarnessStore(targetSessionId);
         historyRestoreFromPanelHintRef.current = !targetSession?.cron_id;
       }
-      // 企业版 live 不推「正在执行中」占位气泡；普通发消息会乐观标 processing，
+      // 企业版 HTTP live 不推「正在执行中」占位气泡；普通发消息会乐观标 processing，
       // 「立即执行」跳进会话时同样立刻标上，对话里才会马上出现「任务执行 Xs」提示。
       // 必须放在上面 ensureRuntime 默认 setProcessing(false) 之后，否则会被盖掉。
       // mark 开启宽限期：挡住紧随其后的 metadata 误报，超时后仍放行以免永久卡住。
+      // 无 cron live（个人版 / 企业版 websocket）时，非 web 推送渠道不亮灯：
+      // 结果只去飞书等渠道，网页收不到终态会一直转圈。
       if (seedUserMessage?.trim()) {
         // An immediate cron run is a new execution. Do not let a settle barrier
         // retained from the previous Goal rewrite its busy metadata to idle.
         useChatStore.getState().clearInterruptSettled(targetSessionId);
-        markCronOptimisticProcessing(targetSessionId);
-        setProcessing(targetSessionId, true);
+        if (shouldMarkCronOptimisticProcessing({
+          cronLiveCanSettle: shouldDiscoverCronActiveSessions(),
+          targets: options?.cronDeliveryChannel,
+        })) {
+          markCronOptimisticProcessing(targetSessionId);
+          setProcessing(targetSessionId, true);
+        }
       }
       // 确保 session runtime 存在；否则 useSessionStore.setMode 会因找不到 runtime 而直接跳过，
       // 导致从会话页签恢复后前端 mode 不会切换到目标会话对应的 mode。
@@ -4883,7 +4902,7 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean },
+      options?: { canActivate?: () => boolean; cronDeliveryChannel?: string },
     ): Promise<void> => {
       // WebSocket requests are processed concurrently by AgentServer. Queue
       // navigation here so rapid A -> B -> C clicks cannot race and let an
@@ -6158,9 +6177,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               <CronPanel
                   sessionId={sessionId}
                   onCreateViaChat={(initialInputValue) => requestSessionNavigation('new', { initialInputValue })}
-                  onSelectSession={(session, seedUserMessage) => {
+                  onSelectSession={(session, seedUserMessage, selectOptions?: CronSelectSessionOptions) => {
                   if (typeof session === 'string') {
-                    return handleRestoreSession(session, undefined, undefined, seedUserMessage);
+                    return handleRestoreSession(session, undefined, undefined, seedUserMessage, {
+                      cronDeliveryChannel: selectOptions?.deliveryChannel,
+                    });
                   }
                   requestSessionNavigation(session);
                   }}

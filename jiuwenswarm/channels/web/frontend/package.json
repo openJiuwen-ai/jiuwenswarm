@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "test:memory-portal": "node --test tests/memoryPortal.test.mjs",
+    "test:memory-portal": "node --test tests/memoryPortal.test.mjs tests/portalClipboard.test.mjs",
     "test:entity-header-tags": "esbuild src/components/ui/EntityHeader/EntityHeader.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/entity-header/EntityHeader.mjs && node --test tests/entityHeaderTags.test.mjs",
     "test:expert-team-batch": "node --test tests/expertTeamBatch.test.mjs",
     "test:video-duplex": "node ../../../extensions/video_duplex/tests/frontend/testSupport.mjs",
@@ -19,6 +19,7 @@
     "test:designer-entry": "esbuild src/features/designer/designerGraphLock.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/designer-graph-lock/designerGraphLock.js --define:import.meta.env.DEV=false && node --test tests/designerEntry.test.mjs tests/appDesignerMoaRouting.test.mjs",
     "test:designer-node-send": "esbuild src/features/designer/designerNodeGenerationKind.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/designer-node-send/designerNodeGenerationKind.mjs && node --test tests/designerNodeSendGate.test.mjs",
     "test:skill-marketplace": "esbuild src/components/SkillPanel/MarketplaceView.tsx src/components/SkillPanel/skillPanelUtils.ts --bundle --splitting --packages=external --platform=node --format=esm --jsx=automatic --out-extension:.js=.mjs --outdir=node_modules/.cache/skill-marketplace --loader:.svg=dataurl --loader:.png=dataurl --loader:.css=empty --define:import.meta.env={} && node --test tests/skillMarketplace.test.mjs",
+    "test:skill-net-url": "esbuild src/utils/skillNetUrl.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-net-url/skillNetUrl.mjs && node --test tests/skillNetUrl.test.mjs",
   "test:skill-install-toast": "esbuild src/components/SkillPanel/SkillToasts.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/skill-install-toast/SkillToasts.mjs && node --test tests/skillInstallToast.test.mjs",
     "test:skill-detail-description": "node --test tests/skillDetailDescription.test.mjs",
     "test:skillpack-install": "esbuild src/components/SkillPanel/skillPackInstall.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skillpack-install/skillPackInstall.mjs && node --test tests/skillPackInstall.test.mjs",
