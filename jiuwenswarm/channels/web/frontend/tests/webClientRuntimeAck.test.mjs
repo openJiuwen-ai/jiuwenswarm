@@ -1307,11 +1307,16 @@ test('history loading does not consume completion effects for the settled round'
   }
 });
 
-for (const newExecution of [false, true]) {
-  test(`cursor recovery distinguishes a new execution from the draining owner: new=${newExecution}`, async () => {
+for (const scenario of [
+  { name: 'old-business' }, { name: 'new-business', newExecution: true },
+  { name: 'old-observer', observer: true }, { name: 'old-legacy', legacy: true },
+  { name: 'new-legacy', legacy: true, newExecution: true },
+]) {
+  const { newExecution = false, observer = false, legacy = false } = scenario;
+  test(`cursor recovery distinguishes a new execution from the draining owner: ${scenario.name}`, async () => {
     const previousSocket = FakeWebSocket.instance;
     const client = new webClient.constructor();
-    const sessionId = `snapshot-owner-${newExecution}`;
+    const sessionId = `snapshot-owner-${scenario.name}`;
     const store = useChatStore.getState();
     store.ensureRuntime(sessionId);
     const fixture = roundLifecycleFixture(client, sessionId);
@@ -1324,8 +1329,10 @@ for (const newExecution of [false, true]) {
       await client.connect();
       const socket = FakeWebSocket.instance;
       const status = (busy, sequence) => socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
-        session_id: sessionId, event_type: 'chat.processing_status', request_id: 'original-request',
-        execution_id: 'execution-A', is_processing: busy, is_complete: !busy,
+        session_id: sessionId, event_type: 'chat.processing_status',
+        request_id: observer || (legacy && !busy) ? 'observer-request' : 'original-request',
+        execution_id: observer || (legacy && !busy) ? 'observer-execution' : legacy ? undefined : 'execution-A',
+        is_processing: busy, is_complete: !busy,
         runtime_event: { worker_instance: 'worker', sequence },
       } });
       status(true, 1);
@@ -1335,7 +1342,15 @@ for (const newExecution of [false, true]) {
       const busy = {
         session_id: sessionId, is_processing: true, status: 'processing', mode: 'team',
         runtime: { worker_instance: 'worker', cursor: 4, is_processing: true, history_required: false,
-          executions: [{ session_id: sessionId, execution_id: newExecution ? 'execution-B' : 'execution-A',
+          dispatches: [{ request_id: 'original-request', execution_id: 'execution-A' },
+            { request_id: 'observer-request', execution_id: 'observer-execution' }],
+          executions: [
+            ...(observer || legacy ? [
+              { session_id: sessionId, execution_id: 'observer-execution', request_id: 'observer-request',
+                state: 'running', team: { observation_only: true } },
+              { session_id: sessionId, execution_id: 'execution-A', request_id: 'original-request', state: 'running' },
+            ] : []),
+            { session_id: sessionId, execution_id: newExecution ? 'execution-B' : 'execution-A',
             request_id: newExecution ? 'new-request' : 'original-request', state: 'running' }] },
       };
       socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
