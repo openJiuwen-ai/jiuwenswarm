@@ -21,7 +21,9 @@ from .tasks.prompts import (
     REVISION_CONFLICT_INSTRUCTIONS,
     task_query_instructions,
 )
-from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call
+from jiuwenswarm.runtime.tool_calls.types import ToolExecutionContext
+from .settings import realtime_provider
+from .tool_adapters.qwen_rpc import execute_qwen_rpc
 from .core_receipts import receipt_payload
 
 logger = logging.getLogger(__name__)
@@ -572,7 +574,7 @@ class VideoSearchManager:
                 self.client, ReqMethod.SESSION_GET_METADATA,
                 {"session_id": saved_session}, saved_session, owner,
             )
-            if not metadata or str(metadata.get("user_id") or "").strip() != owner:
+            if not metadata or metadata.get("archived") or str(metadata.get("user_id") or "").strip() != owner:
                 raise ValueError("Conversation is unavailable to this user")
             from .mode_routing import execution_target
 
@@ -883,6 +885,32 @@ class VideoSearchManager:
 
         target = await resolve_execution_target(self.client, owner, scope)
         credential_ref = await task_login_credential_ref(ws, target)
+        return self.submit_task(
+            owner, scope, target, question=question, query=query, visual_context=visual_context,
+            frame_data_url=frame_data_url, tool_call_id=tool_call_id, tool_name=tool_name,
+            turn_id=turn_id, command_id=command_id, scheduling=scheduling, title=title,
+            credential_ref=credential_ref,
+        )
+
+    def submit_task(
+        self,
+        owner: str,
+        scope: str,
+        target: dict[str, Any],
+        *,
+        question: str,
+        query: str,
+        visual_context: str = "",
+        frame_data_url: str = "",
+        tool_call_id: str = "",
+        tool_name: str = "",
+        turn_id: str = "",
+        command_id: str = "",
+        scheduling: dict[str, Any] | None = None,
+        title: str = "",
+        credential_ref: str = "",
+    ) -> dict[str, Any]:
+        """Shared task admission after the transport has established owner and routing."""
         request = dict(
             title=title,
             query=query,
@@ -926,58 +954,9 @@ class VideoSearchManager:
     async def handle_qwen_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            call = parse_qwen_omni_tool_call(params)
-            if call.name == "jiuwen_queue_manage":
-                instruction = str(params.get("question") or call.task).strip()
-                result = await self.manage_queue_call(owner, scope, call, instruction)
-                return {"tool_result": result, "call_id": call.call_id}
-            if call.name in {"jiuwen_delegate", "jiuwen_research"}:
-                question = str(params.get("question") or "").strip()
-                if question and not delegate_matches_input(question, call.task):
-                    return {
-                        "tool_result": {
-                            "state": "rejected", "applied": False, "retryable": True,
-                            "code": "TASK_INPUT_MISMATCH",
-                            "message": (
-                                "No task was created. The proposed task does not match the latest user utterance. "
-                                "Read that utterance again and call jiuwen_delegate with the user's actual goal. "
-                                "If the utterance is only a short answer, use the preceding conversation for context."
-                            ),
-                        },
-                        "call_id": call.call_id,
-                    }
-                from .video_search import _frame_media_item, MAX_FRAME_CHARS
-
-                frame = params.get("frame_data_url", "")
-                if frame and (
-                    len(frame) > MAX_FRAME_CHARS or _frame_media_item(frame) is None
-                ):
-                    raise ValueError("Invalid video frame")
-                task = await self.start(
-                    ws,
-                    question=params.get("question") or call.task,
-                    query=call.task,
-                    title=(call.arguments.get("title", "")
-                           if delegate_matches_input(question or call.task, call.arguments.get("title", ""))
-                           else ""),
-                    search_session_id=scope,
-                    frame_data_url=frame,
-                    tool_call_id=call.call_id,
-                    tool_name=call.name,
-                    turn_id=params.get("turn_id", ""),
-                    scheduling={
-                        k: call.arguments[k]
-                        for k in ("independent", "depends_on", "resources")
-                        if k in call.arguments
-                    },
-                )
-                return {"search_job": task, "call_id": call.call_id}
-            return {
-                "tool_result": await self.operate(
-                    owner, scope, call, ws=ws, user_instruction=params.get("question") or "",
-                ),
-                "call_id": call.call_id,
-            }
+            if realtime_provider() not in {"qwen_omni", "doubao"}:
+                raise ValueError("Qwen Omni Realtime is not the active provider")
+            return await execute_qwen_rpc(self, ws, params, ToolExecutionContext(owner, scope))
 
         await self._respond(ws, req_id, run, trace={
             "source": "qwen", "call_id": params.get("call_id"),
@@ -1009,6 +988,13 @@ class VideoSearchManager:
             ))
             self._queue_requests[key] = (signature, task)
         return await asyncio.shield(self._queue_requests[key][1])
+
+    async def cancel_queue_call(self, owner: str, scope: str, command_id: str) -> None:
+        """Cancel the exact shielded management worker without touching its target tasks."""
+        cached = self._queue_requests.get((owner, scope, command_id))
+        if cached is not None and not cached[1].done():
+            cached[1].cancel()
+            await asyncio.gather(cached[1], return_exceptions=True)
 
     async def operate(self, owner, scope, call, *, ws=None, user_instruction=""):
         args = call.arguments
