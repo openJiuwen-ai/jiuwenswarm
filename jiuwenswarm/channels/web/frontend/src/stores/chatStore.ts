@@ -382,12 +382,14 @@ function assignMessageRenderKeys(
 }
 
 function requestOutputContext(messages: readonly Message[], requestId: string) {
-  const inputIndex = messages.findIndex((message) => message.role === 'user' &&
+  const isIndependent = (message: Message) => Boolean(message.automation || message.crossSession);
+  const inputIndex = messages.findIndex((message) => message.role === 'user' && !isIndependent(message) &&
     (message.inputRequestId === requestId || message.outputOrder?.requestId === requestId));
   const nextInput = messages.findIndex((message, index) =>
-    index > inputIndex && message.role === 'user' && !message.supplementalInput);
+    index > inputIndex && message.role === 'user' && !message.supplementalInput && !isIndependent(message));
   const end = nextInput < 0 ? messages.length : nextInput;
   const ownsOutput = (message: Message, index: number) => {
+    if (isIndependent(message)) return false;
     if (message.role !== 'assistant' && !message.id.startsWith('team-leader-')) return false;
     const owner = message.outputOrder?.requestId || message.teamStream?.requestId;
     return owner ? owner === requestId : inputIndex >= 0 && index > inputIndex && index < end;

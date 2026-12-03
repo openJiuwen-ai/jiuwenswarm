@@ -1423,3 +1423,106 @@ for (const boundary of ['empty final', 'idle', 'execution error', 'chat error'])
     } finally { await c.dispose(); }
   });
 }
+
+for (const background of ['heartbeat', 'cross-session']) {
+  for (const boundary of ['final', 'replace_turn', 'patch_segment', 'append', 'idle', 'execution error', 'chat error']) {
+    test(`superseded ${boundary} preserves independent ${background} output`, async (context) => {
+      const sid = `independent-${background}-${boundary}`;
+      const c = await mountConnection(context, [sid]);
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      const event = (name, id, payload = {}) => c.receive(name, { event_type: name, session_id: sid, request_id: id, ...payload });
+      const metadata = background === 'heartbeat'
+        ? { metadata: { automation: { kind: 'heartbeat', job_id: 'independent-job', run_id: 'independent-run' } } }
+        : { cross_session: { message_id: 'independent-cross', source_session_id: 'source', content: 'background task' } };
+      try {
+        event('chat.processing_status', 'background-request', { is_processing: true, content: 'background task', ...metadata });
+        const initial = await c.send('first');
+        const firstRequest = sends().at(-1);
+        await c.respond(firstRequest, {});
+        assert.equal(await initial.pending, true);
+        const first = firstRequest.id;
+        event('runtime.accepted', first, { accepted: true });
+        event('chat.processing_status', first, { is_processing: true });
+        event('chat.delta', first, { content: 'old foreground prefix', output_order: { request_id: first, sequence: 1 } });
+        c.tick(16);
+        const oldCursor = c.runtime().currentStreamId;
+        event('chat.delta', 'background-request', { content: 'independent background output', ...metadata });
+        c.tick(16);
+        const independent = c.runtime().messages.find(m => m.content === 'independent background output');
+        assert.ok(independent?.automation || independent?.crossSession);
+        await c.send('newer');
+        const newer = sends().at(-1).id;
+        event('runtime.accepted', newer, { accepted: true });
+        event('chat.processing_status', newer, { is_processing: true, execution_id: 'new-execution' });
+        event('chat.delta', newer, { content: 'new foreground output', output_order: { request_id: newer, sequence: 1 } });
+        c.tick(16);
+        const newCursor = c.runtime().currentStreamId;
+        const revision = c.runtime().turnRevision;
+        act(() => useChatStore.getState().addToTaskQueue(sid, 'wait for newer'));
+        if (boundary === 'idle') event('chat.processing_status', first, { is_processing: false });
+        else if (boundary === 'execution error') event('execution.error', first, { message: 'old failure', goal: null });
+        else if (boundary === 'chat error') event('chat.error', first, { error: 'old failure', code: 'MODEL_ERROR' });
+        else event('chat.final', first, {
+          content: 'complete foreground final', output_order: { request_id: first, sequence: 2 },
+          ...(boundary === 'final' ? {} : { final_mode: boundary, segment_id: oldCursor }),
+        });
+        await act(async () => {});
+        assert.deepEqual(c.runtime().messages.find(m => m.id === independent.id), independent,
+          'ordinary request settlement cannot alter an independent run message');
+        assert.equal(c.runtime().currentStreamId, newCursor);
+        assert.equal(c.runtime().messages.find(m => m.id === newCursor).content, 'new foreground output');
+        assert.equal(c.runtime().messages.find(m => m.id === newCursor).isStreaming, true);
+        assert.equal(c.runtime().activeExecutionId, 'new-execution');
+        assert.equal(c.runtime().turnRevision, revision);
+        assert.equal(c.runtime().isProcessing, true);
+        assert.deepEqual(c.runtime().taskQueue.map(task => task.content), ['wait for newer']);
+        assert.equal(sends().length, 2);
+        if (!['idle', 'execution error', 'chat error'].includes(boundary)) {
+          const oldFinal = c.runtime().messages.find(m => m.content === 'complete foreground final');
+          assert.ok(oldFinal);
+          assert.ok(c.runtime().messages.indexOf(oldFinal) < c.runtime().messages.findIndex(m => m.content === 'newer'));
+        }
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+for (const background of ['heartbeat', 'cross-session']) {
+  for (const ordered of [false, true]) {
+    test(`independent ${background} input does not split foreground ownership (ordered=${ordered})`, async (context) => {
+      const sid = `independent-input-${background}-${ordered}`;
+      const c = await mountConnection(context, [sid]);
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      const event = (name, id, payload = {}) => c.receive(name, { event_type: name, session_id: sid, request_id: id, ...payload });
+      const metadata = background === 'heartbeat'
+        ? { metadata: { automation: { kind: 'heartbeat', job_id: 'late-job', run_id: 'late-run' } } }
+        : { cross_session: { message_id: 'late-cross', source_session_id: 'source', content: 'late background input' } };
+      try {
+        await c.send('first');
+        const first = sends().at(-1).id;
+        event('chat.processing_status', 'background-request', { is_processing: true, content: 'late background input', ...metadata });
+        event('runtime.accepted', first, { accepted: true });
+        event('chat.processing_status', first, { is_processing: true });
+        const order = ordered ? { output_order: { request_id: first, sequence: 1 } } : {};
+        event('chat.delta', first, { content: 'old prefix', ...order });
+        c.tick(16);
+        const oldCursor = c.runtime().currentStreamId;
+        event('chat.delta', 'background-request', { content: 'independent reply', ...metadata });
+        const independent = c.runtime().messages.find(m => m.content === 'independent reply');
+        assert.ok(independent);
+        const pending = await c.send('replacement');
+        event('chat.delta', first, { content: ' and tail', ...order });
+        c.tick(16);
+        await c.respond(sends().at(-1), {}, false);
+        assert.equal(await pending.pending, false);
+        assert.equal(c.runtime().currentStreamId, oldCursor);
+        assert.equal(c.runtime().messages.find(m => m.id === oldCursor).content, 'old prefix and tail');
+        event('chat.final', first, { content: 'old complete final', ...order });
+        await act(async () => {});
+        assert.equal(c.runtime().messages.find(m => m.id === oldCursor).content, 'old complete final');
+        assert.deepEqual(c.runtime().messages.find(m => m.id === independent.id), independent);
+        assert.equal(c.runtime().messages.filter(m => m.role === 'assistant' && !m.automation && !m.crossSession).length, 1);
+      } finally { await c.dispose(); }
+    });
+  }
+}
