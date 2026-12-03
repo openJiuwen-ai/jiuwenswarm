@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -147,6 +147,13 @@ async function mountConnection(context, sessionIds, setup = () => {}) {
     requests: socket.requests,
     async respond(request, payload, ok = true) {
       await act(async () => socket.onmessage({ data: JSON.stringify({ type: 'res', id: request.id, ok, payload, ...(!ok ? { error: 'send rejected', code: 'SEND_REJECTED' } : {}) }) }));
+    },
+    async control(intent, sessionId = sessionIds[0]) {
+      let pending;
+      await act(async () => {
+        pending = intent === 'cancel' ? api.cancel(sessionId) : api.interrupt(sessionId, intent);
+      });
+      return { pending };
     },
     beginSend(content, sessionId = sessionIds[0], mediaItems) {
       let pending;
@@ -2021,6 +2028,382 @@ for (const original of ['idle', 'running']) {
       c.receive('chat.final', { session_id: sid, request_id: 'backend-owner', content: 'backend final' });
       await act(async () => {});
       assert.equal(sends().at(-1).params.content, 'after backend');
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const mode of ['agent', 'team']) {
+  for (const intent of ['cancel', 'pause']) {
+    test(`settled ${intent} prevents waiting preparation from dispatching (${mode})`, async (context) => {
+      const sid = `controlled-preparation-${mode}-${intent}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      try {
+        const a = await c.send('A'); const requestA = sends().at(-1);
+        await c.respond(requestA, {}); await a.pending;
+        c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: requestA.id, is_processing: true });
+        const b = await c.send('B attachment', sid, [{ type: 'document', filename: 'note.txt', base64Data: 'bm90ZQ==' }]);
+        const persist = c.requests.find(r => r.method === 'document.persist');
+        assert.ok(persist);
+        const d = await c.send('C submitted before stop');
+        const requestC = sends().find(r => r.params.content === 'C submitted before stop');
+        if (requestC) { await c.respond(requestC, {}); assert.equal(await d.pending, true); }
+        const control = await c.control(intent, sid);
+        const interrupt = c.requests.find(r => r.method === 'chat.interrupt');
+        assert.equal(interrupt.params.intent, intent);
+        c.receive('chat.interrupt_result', {
+          session_id: sid, intent, success: true, has_active_task: intent === 'pause', work_stopped: true, resumable: intent === 'pause',
+        });
+        await c.respond(interrupt, { success: true });
+        assert.equal(await control.pending, true);
+        assert.equal(c.runtime().isProcessing, false);
+        const stoppedCount = sends().length;
+        await c.respond(persist, {}, false); assert.equal(await b.pending, false);
+        await act(async () => {});
+        const unexpected = sends().slice(stoppedCount).map(r => r.params.content);
+        assert.deepEqual(unexpected, [], 'a successful stop must invalidate submissions already waiting in preparation');
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+async function settleOrdinaryInputControl(c, sid, intent, { success = true, workStopped = true } = {}) {
+  const control = await c.control(intent, sid);
+  const request = c.requests.filter(r => r.method === 'chat.interrupt').at(-1);
+  c.receive('chat.interrupt_result', {
+    session_id: sid, request_id: request.id, intent, success,
+    has_active_task: intent !== 'cancel', work_stopped: workStopped, resumable: intent === 'pause',
+  });
+  await c.respond(request, { success });
+  assert.equal(await control.pending, success);
+  return request;
+}
+
+async function startOrdinaryStopPredecessor(c, sid) {
+  const sending = await c.send('original', sid);
+  const request = c.requests.filter(r => r.method === 'chat.send').at(-1);
+  await c.respond(request, {}); assert.equal(await sending.pending, true);
+  c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: request.id, is_processing: true });
+  return request;
+}
+
+const stopPreparationDocument = [{ type: 'document', filename: 'note.txt', base64Data: 'bm90ZQ==' }];
+const stopPreparationResult = { media_items: [{ type: 'document', filename: 'note.txt', path: 'C:/session/uploads/note.txt' }] };
+
+for (const mode of ['agent', 'team']) {
+  for (const intent of ['cancel', 'pause']) {
+    for (const upload of ['success', 'rejection']) {
+      test(`stopped preparations cannot affect a later send (${mode}, ${intent}, upload=${upload})`, async (context) => {
+        const sid = `stop-upload-${mode}-${intent}-${upload}`;
+        const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+        const sends = () => c.requests.filter(r => r.method === 'chat.send');
+        try {
+          await startOrdinaryStopPredecessor(c, sid);
+          const b = await c.send('B attachment', sid, stopPreparationDocument);
+          const persist = c.requests.find(r => r.method === 'document.persist');
+          const waiting = await c.send('C waiting');
+          await settleOrdinaryInputControl(c, sid, intent);
+          assert.equal(await waiting.pending, false, 'a stopped waiter exits without waiting for its predecessor upload');
+          for (const content of ['B attachment', 'C waiting']) {
+            const bubble = c.runtime().messages.find(m => m.role === 'user' && m.content === content);
+            assert.equal(bubble.inputOutcome, 'stopped');
+            assert.equal(bubble.isAcceptedPending, false);
+          }
+          if (intent === 'pause' && mode === 'agent') await settleOrdinaryInputControl(c, sid, 'resume');
+          assert.equal(sends().length, 1, 'resume does not resubmit stopped preparation');
+          const fresh = await c.send('fresh after stop');
+          const request = sends().at(-1);
+          assert.equal(request.params.content, 'fresh after stop', 'a new send is not blocked by the old upload');
+          await c.respond(request, {}); assert.equal(await fresh.pending, true);
+          c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: request.id, is_processing: true });
+          const revision = c.runtime().turnRevision;
+          const notices = c.runtime().messages.filter(m => m.role === 'system').length;
+          act(() => useChatStore.getState().setInputValue(sid, 'new draft'));
+          if (mode === 'agent') act(() => useChatStore.getState().addToTaskQueue(sid, 'after fresh'));
+          if (upload === 'success') await c.respond(persist, stopPreparationResult);
+          else await c.respond(persist, {}, false);
+          assert.equal(await b.pending, false);
+          assert.equal(c.runtime().isProcessing, true);
+          assert.equal(c.runtime().turnRevision, revision);
+          assert.equal(c.runtime().inputValue, 'new draft');
+          assert.equal(c.runtime().messages.filter(m => m.role === 'system').length, notices, 'a stopped upload does not report a new send error');
+          assert.deepEqual(sends().map(r => r.params.content), ['original', 'fresh after stop']);
+          c.receive('chat.processing_status', { session_id: sid, request_id: request.id, is_processing: false });
+          await act(async () => {});
+          if (mode === 'agent') assert.equal(sends().at(-1).params.content, 'after fresh');
+          else assert.equal(c.runtime().isProcessing, false);
+        } finally { await c.dispose(); }
+      });
+    }
+  }
+}
+
+for (const [mode, intent] of [['agent', 'cancel'], ['team', 'pause']]) {
+  for (const response of ['success', 'rejection', 'timeout']) {
+    test(`stopped send ignores a late RPC result (${mode}, ${response})`, async (context) => {
+      const sid = `stop-rpc-${mode}-${response}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      try {
+        await startOrdinaryStopPredecessor(c, sid);
+        const b = await c.send('B pending RPC'); const requestB = sends().at(-1);
+        await settleOrdinaryInputControl(c, sid, intent);
+        if (intent === 'pause' && mode === 'agent') await settleOrdinaryInputControl(c, sid, 'resume');
+        const fresh = await c.send('fresh after stop'); const request = sends().at(-1);
+        await c.respond(request, {}); assert.equal(await fresh.pending, true);
+        c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: request.id, is_processing: true });
+        if (mode === 'agent') act(() => useChatStore.getState().addToTaskQueue(sid, 'after fresh'));
+        const notices = c.runtime().messages.filter(m => m.role === 'system').length;
+        if (response === 'timeout') { c.tick(16000); await act(async () => {}); }
+        else await c.respond(requestB, {}, response === 'success');
+        assert.equal(await b.pending, false, 'the stopped operation cannot report a later successful submission');
+        const stoppedBubble = c.runtime().messages.find(m => m.content === 'B pending RPC');
+        assert.equal(stoppedBubble.inputOutcome, 'stopped');
+        for (const [event, payload] of [
+          ['chat.processing_status', { is_processing: true }], ['chat.final', { content: '' }],
+          ['chat.processing_status', { is_processing: false }], ['execution.error', { goal: null, message: 'old error' }],
+          ['chat.error', { code: 'MODEL_ERROR', error: 'old error' }],
+        ]) c.receive(event, { event_type: event, session_id: sid, request_id: requestB.id, ...payload });
+        await act(async () => {});
+        assert.equal(c.runtime().isProcessing, true);
+        assert.equal(c.runtime().messages.filter(m => m.role === 'system').length, notices);
+        assert.equal(sends().length, 3);
+        c.receive('chat.processing_status', { session_id: sid, request_id: request.id, is_processing: false });
+        await act(async () => {});
+        if (mode === 'agent') assert.equal(sends().at(-1).params.content, 'after fresh');
+        else assert.equal(c.runtime().isProcessing, false);
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+for (const mode of ['agent', 'team']) {
+  for (const intent of ['cancel', 'pause']) {
+    test(`stop closes the request-id allocation window (${mode}, ${intent})`, async (context) => {
+      const sid = `stop-allocation-${mode}-${intent}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      try {
+        await startOrdinaryStopPredecessor(c, sid);
+        const pending = c.beginSend('not yet on wire');
+        c.receive('chat.interrupt_result', { session_id: sid, intent, success: true, work_stopped: true, resumable: intent === 'pause' });
+        await act(async () => {});
+        assert.equal(await pending, false);
+        assert.deepEqual(c.requests.filter(r => r.method === 'chat.send').map(r => r.params.content), ['original'],
+          'readiness completion cannot dispatch a stopped request');
+        assert.equal(c.runtime().messages.find(m => m.content === 'not yet on wire').inputOutcome, 'stopped');
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+for (const mode of ['agent', 'team']) {
+  for (const intent of ['cancel', 'pause']) {
+    test(`rejected stop preserves the ordinary preparation chain (${mode}, ${intent})`, async (context) => {
+      const sid = `stop-rejected-${mode}-${intent}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      const sends = () => c.requests.filter(r => r.method === 'chat.send');
+      const stopRevision = c.runtime().sendStopRevision;
+      try {
+        const b = await c.send('B attachment', sid, stopPreparationDocument);
+        const persist = c.requests.find(r => r.method === 'document.persist');
+        const waiting = await c.send('C waiting');
+        await settleOrdinaryInputControl(c, sid, intent, { success: false, workStopped: false });
+        assert.equal(c.runtime().sendStopRevision, stopRevision);
+        await c.respond(persist, stopPreparationResult);
+        await act(async () => {});
+        assert.equal(sends().length, 2);
+        assert.ok(sends()[0].params.content.startsWith('B attachment'));
+        assert.equal(sends()[1].params.content, 'C waiting');
+        await c.respond(sends()[0], {}); await c.respond(sends()[1], {});
+        assert.equal(await b.pending, true); assert.equal(await waiting.pending, true);
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+for (const mode of ['agent', 'team']) {
+  test(`non-stopping pause preserves preparation (${mode})`, async (context) => {
+    const sid = `pause-no-stop-${mode}`;
+    const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+    const stopRevision = c.runtime().sendStopRevision;
+    try {
+      const b = await c.send('attachment', sid, stopPreparationDocument);
+      const persist = c.requests.find(r => r.method === 'document.persist');
+      await settleOrdinaryInputControl(c, sid, 'pause', { workStopped: false });
+      assert.equal(c.runtime().sendStopRevision, stopRevision);
+      await c.respond(persist, stopPreparationResult);
+      await act(async () => {});
+      const request = c.requests.find(r => r.method === 'chat.send');
+      assert.ok(request);
+      await c.respond(request, {}); assert.equal(await b.pending, true);
+    } finally { await c.dispose(); }
+  });
+}
+
+test('stopping preparation is isolated per session', async (context) => {
+  const c = await mountConnection(context, ['stop-one', 'keep-two']);
+  try {
+    const b = await c.send('stopped attachment', 'stop-one', stopPreparationDocument);
+    const waiting = await c.send('stopped waiter', 'stop-one');
+    const x = await c.send('other attachment', 'keep-two', stopPreparationDocument);
+    const y = await c.send('other waiter', 'keep-two');
+    const persists = c.requests.filter(r => r.method === 'document.persist');
+    const otherRevision = c.runtime('keep-two').sendStopRevision;
+    await settleOrdinaryInputControl(c, 'stop-one', 'cancel');
+    assert.equal(await waiting.pending, false);
+    assert.equal(c.runtime('keep-two').sendStopRevision, otherRevision);
+    await c.respond(persists.find(r => r.params.session_id === 'keep-two'), stopPreparationResult);
+    await act(async () => {});
+    const sends = c.requests.filter(r => r.method === 'chat.send');
+    assert.equal(sends.length, 2);
+    assert.ok(sends.every(r => r.params.session_id === 'keep-two'));
+    await c.respond(sends[0], {}); await c.respond(sends[1], {});
+    assert.equal(await x.pending, true); assert.equal(await y.pending, true);
+    await c.respond(persists.find(r => r.params.session_id === 'stop-one'), {}, false);
+    assert.equal(await b.pending, false);
+  } finally { await c.dispose(); }
+});
+
+test('stopping ordinary preparation preserves the dedicated Goal steer path', async (context) => {
+  const sid = 'stop-goal-path';
+  const c = await mountConnection(context, [sid]);
+  try {
+    const b = await c.send('ordinary attachment', sid, stopPreparationDocument);
+    const persist = c.requests.find(r => r.method === 'document.persist');
+    c.receive('goal.updated', { session_id: sid, goal: { goal_id: 'stop-goal', session_id: sid, objective: 'goal', status: 'active' } });
+    const steer = await c.send('Goal supplement');
+    const request = c.requests.find(r => r.method === 'chat.send');
+    assert.equal(request.params.input_mode, 'steer');
+    c.receive('chat.interrupt_result', { session_id: sid, intent: 'pause', success: true, work_stopped: true, resumable: true });
+    await c.respond(request, {}); assert.equal(await steer.pending, true);
+    await c.respond(persist, stopPreparationResult); assert.equal(await b.pending, false);
+    assert.equal(c.requests.filter(r => r.method === 'chat.send').length, 1);
+    assert.equal(c.runtime().messages.find(m => m.content === 'ordinary attachment').inputOutcome, 'stopped');
+  } finally { await c.dispose(); }
+});
+
+test('stopping an attachment send prevents the remaining uploads', async (context) => {
+  const sid = 'stop-multiple-uploads';
+  const c = await mountConnection(context, [sid]);
+  try {
+    const sending = await c.send('two attachments', sid, [
+      ...stopPreparationDocument, { ...stopPreparationDocument[0], filename: 'second.txt' },
+    ]);
+    const persist = c.requests.find(r => r.method === 'document.persist');
+    await settleOrdinaryInputControl(c, sid, 'cancel');
+    await c.respond(persist, stopPreparationResult);
+    assert.equal(await sending.pending, false);
+    assert.equal(c.requests.filter(r => r.method === 'document.persist').length, 1);
+    assert.equal(c.requests.filter(r => r.method === 'chat.send').length, 0);
+  } finally { await c.dispose(); }
+});
+
+for (const mode of ['agent', 'team']) {
+  for (const intent of ['cancel', 'pause']) {
+    test(`replayed stop cannot invalidate current preparation (${mode}, ${intent})`, async (context) => {
+      const sid = `replayed-input-stop-${mode}-${intent}`;
+      const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, mode));
+      const stopRevision = c.runtime().sendStopRevision;
+      try {
+        const b = await c.send('B attachment', sid, stopPreparationDocument);
+        const persist = c.requests.find(r => r.method === 'document.persist');
+        const waiting = await c.send('C waiting');
+        c.receive('chat.interrupt_result', {
+          session_id: sid, request_id: 'historical-stop', intent, success: true, work_stopped: true, resumable: true,
+          runtime_event: { replayed: true, worker_instance: 'previous-worker', sequence: 1 },
+        });
+        assert.equal(c.runtime().sendStopRevision, stopRevision);
+        assert.equal(c.runtime().isPaused, false);
+        await c.respond(persist, stopPreparationResult);
+        await act(async () => {});
+        const sends = c.requests.filter(r => r.method === 'chat.send');
+        assert.equal(sends.length, 2);
+        await c.respond(sends[0], {}); await c.respond(sends[1], {});
+        assert.equal(await b.pending, true); assert.equal(await waiting.pending, true);
+      } finally { await c.dispose(); }
+    });
+  }
+}
+
+for (const recreate of [false, true]) {
+  test(`stopped send cannot restore an old composer draft (recreate=${recreate})`, async (context) => {
+    const sid = `stop-draft-runtime-${recreate}`;
+    const c = await mountConnection(context, [sid]);
+    try {
+      const app = await readFile(new URL('src/App.tsx', frontendRoot), 'utf8');
+      const begin = app.indexOf('function restoreUnsentInput(');
+      const end = app.indexOf('\nfunction waitForNextPaint', begin);
+      assert.ok(begin >= 0 && end > begin);
+      const { code } = await transform(`export function createRestore(useChatStore, window, CustomEvent) {
+        ${app.slice(begin, end)}
+        return restoreUnsentInput;
+      }`, { loader: 'ts', format: 'esm' });
+      const { createRestore } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+      const restore = createRestore(useChatStore, window, window.CustomEvent);
+      const capturedRevision = c.runtime().sendStopRevision;
+      const sending = await c.send('old stopped input', sid, stopPreparationDocument);
+      const persist = c.requests.find(r => r.method === 'document.persist');
+      await settleOrdinaryInputControl(c, sid, 'cancel');
+      act(() => {
+        if (recreate) {
+          useChatStore.getState().removeRuntime(sid);
+          useChatStore.getState().ensureRuntime(sid);
+        }
+        useChatStore.getState().setInputValue(sid, 'new composer draft');
+      });
+      assert.notEqual(c.runtime().sendStopRevision, capturedRevision);
+      await c.respond(persist, stopPreparationResult);
+      assert.equal(await sending.pending, false);
+      restore(sid, 'old stopped input', capturedRevision);
+      assert.equal(c.runtime().inputValue, 'new composer draft', 'the production App restore helper preserves the new draft');
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const accepted of [true, false]) {
+  test(`resuming an Agent retains its admitted stream (${accepted})`, async (context) => {
+    const sid = `resume-stopped-agent-${accepted}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    try {
+      const sending = await c.send('original Agent input'); const original = sends().at(-1);
+      c.receive('runtime.accepted', { session_id: sid, request_id: original.id, accepted: true });
+      c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: original.id, is_processing: true });
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'after resumed Agent'));
+      await settleOrdinaryInputControl(c, sid, 'pause');
+      await settleOrdinaryInputControl(c, sid, 'resume');
+      await c.respond(original, {}, accepted); assert.equal(await sending.pending, false);
+      c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: original.id, is_processing: true });
+      c.receive('chat.delta', { session_id: sid, request_id: original.id, content: 'resumed Agent output', output_order: { request_id: original.id, sequence: 1 } });
+      c.tick(16);
+      c.receive('chat.final', { session_id: sid, request_id: original.id, content: 'resumed Agent final', output_order: { request_id: original.id, sequence: 2 } });
+      await act(async () => {});
+      assert.equal(sends().at(-1).params.content, 'after resumed Agent', 'the original admitted stream still owns its resumed terminal');
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const oldTerminalFirst of [false, true]) {
+  test(`new Team input isolates the paused stream (${oldTerminalFirst})`, async (context) => {
+    const sid = `resume-stopped-team-${oldTerminalFirst}`;
+    const c = await mountConnection(context, [sid], () => useSessionStore.getState().setMode(sid, 'team'));
+    try {
+      const sending = await c.send('original Team input');
+      const original = c.requests.find(r => r.method === 'chat.send');
+      c.receive('runtime.accepted', { session_id: sid, request_id: original.id, accepted: true });
+      c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: original.id, is_processing: true });
+      await settleOrdinaryInputControl(c, sid, 'pause');
+      const continuing = await c.send('next Team input');
+      const next = c.requests.filter(r => r.method === 'chat.send').at(-1);
+      await c.respond(next, {}); assert.equal(await continuing.pending, true);
+      c.receive('chat.processing_status', { event_type: 'chat.processing_status', session_id: sid, request_id: next.id, is_processing: true });
+      const oldTerminal = () => c.receive('chat.processing_status', { session_id: sid, request_id: original.id, is_processing: false });
+      if (oldTerminalFirst) oldTerminal();
+      await c.respond(original, {}); assert.equal(await sending.pending, false);
+      if (!oldTerminalFirst) oldTerminal();
+      assert.equal(c.runtime().isProcessing, true, 'the ended Team stream cannot settle its next input');
+      c.receive('chat.processing_status', { session_id: sid, request_id: next.id, is_processing: false });
+      assert.equal(c.runtime().isProcessing, false);
     } finally { await c.dispose(); }
   });
 }

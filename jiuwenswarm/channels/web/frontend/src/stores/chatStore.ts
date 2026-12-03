@@ -299,7 +299,12 @@ export interface ChatRuntime {
    * send clears it.
    */
   interruptSettledEpoch: number | null;
+  /** Successful input stops are retained across later sends for draft restoration guards. */
+  sendStopRevision: number;
 }
+
+// Runtime recreation must also invalidate callbacks captured before a stop.
+let sendStopSequence = 0;
 
 function createEmptyRuntime(): ChatRuntime {
   return {
@@ -319,6 +324,7 @@ function createEmptyRuntime(): ChatRuntime {
     pausedTask: null,
     interruptResult: null,
     interruptSettledEpoch: null,
+    sendStopRevision: ++sendStopSequence,
     switchingMode: false,
     modeSwitchPending: false,
     isNewSession: false,
@@ -500,6 +506,7 @@ interface ChatState {
   ) => void;
   setInterruptResult: (sessionId: string, result: InterruptResultPayload | null) => void;
   markInterruptSettled: (sessionId: string) => void;
+  advanceSendStopRevision: (sessionId: string) => void;
   clearInterruptSettled: (sessionId: string) => void;
   /**
    * 会话生命周期动作（归档/删除）已停掉本轮：后端不会补发终态线帧，
@@ -1611,6 +1618,19 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, interruptSettledEpoch: Date.now() },
+        },
+      };
+    });
+  },
+
+  advanceSendStopRevision: (sessionId) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, sendStopRevision: ++sendStopSequence },
         },
       };
     });

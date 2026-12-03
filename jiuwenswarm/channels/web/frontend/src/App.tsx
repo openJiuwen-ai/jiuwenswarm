@@ -464,7 +464,9 @@ function clearTeamRuntimeState(sessionId: string): void {
 }
 
 // An unsent message goes back into the composer, which shows it only when told.
-function restoreUnsentInput(sessionId: string, content: string): void {
+function restoreUnsentInput(sessionId: string, content: string, sendStopRevision?: number): void {
+  if (sendStopRevision !== undefined &&
+    useChatStore.getState().getRuntime(sessionId)?.sendStopRevision !== sendStopRevision) return;
   useChatStore.getState().setInputValue(sessionId, content);
   window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId, value: content } }));
 }
@@ -4518,9 +4520,11 @@ function AppContent({
           queueOrAddGoalObjectiveMessage(newSid, messageContent);
           setGoalObjective(newSid, messageContent);
         } else {
-          chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+          const sending = sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+          const sendStopRevision = useChatStore.getState().getRuntime(newSid)?.sendStopRevision;
+          chatSent = await sending;
           if (chatSent !== true) {
-            restoreUnsentInput(newSid, messageContent);
+            restoreUnsentInput(newSid, messageContent, sendStopRevision);
           }
         }
         newConversationPreviousSessionRef.current = null;
@@ -4553,7 +4557,9 @@ function AppContent({
       return;
     }
     disposeInFlightHistoryHandles(currentSessionId);
-    const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+    const sending = sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+    const sendStopRevision = useChatStore.getState().getRuntime(currentSessionId)?.sendStopRevision;
+    const sent = await sending;
     if (sent === true) {
       const sessionState = useSessionStore.getState();
       const session =
@@ -4562,7 +4568,7 @@ function AppContent({
           : sessionState.sessions.find((item) => item.session_id === currentSessionId);
       await useWorkspaceStore.getState().refreshSessionWorkspace(session);
     } else {
-      restoreUnsentInput(currentSessionId, content);
+      restoreUnsentInput(currentSessionId, content, sendStopRevision);
     }
     return sent === true ? currentSessionId : undefined;
   }, [disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
