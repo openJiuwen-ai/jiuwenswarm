@@ -1170,6 +1170,15 @@ def test_enrich_applies_scheduled_fork_default(
     assert spec.enable_fork is enabled
 
 
+def test_enrich_keeps_fork_off_for_a_cli_leader() -> None:
+    spec = _make_team_spec()
+    spec.dispatch_mode = "scheduled"
+    spec.spawn_mode = "inprocess"
+    spec.leader.cli_agent = "claude"
+    enrich_team_spec_for_swarm(spec, session_id="s", mode="team", channel_id="web")
+    assert spec.enable_fork is False
+
+
 @pytest.mark.parametrize(
     ("mode", "dispatch_mode", "disable", "expected"),
     [
