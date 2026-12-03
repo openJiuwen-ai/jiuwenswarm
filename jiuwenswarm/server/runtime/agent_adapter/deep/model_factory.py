@@ -17,6 +17,10 @@ from openjiuwen.harness import (
     AudioModelConfig,
     VisionModelConfig,
 )
+from jiuwenswarm.agents.harness.common.multimodal.image_budget import (
+    resolve_multimodal_image_max_count,
+    resolve_multimodal_image_total_bytes,
+)
 from jiuwenswarm.agents.harness.common.rails import MultimodalImageRail
 from jiuwenswarm.common.model_config_validation import is_placeholder_api_base
 from jiuwenswarm.common.local_env_config import read_env
@@ -562,17 +566,19 @@ def _resolve_enable_read_image_multimodal(config: dict[str, Any], model: Any | N
 def _build_multimodal_image_rail(
     enable_image_multimodal: bool | None = None,
     *,
-    max_total_bytes: int = 0,
+    max_total_bytes: int | None = None,
     max_visual_tokens: int = 0,
-    max_count: int = 0,
+    max_count: int | None = None,
 ) -> MultimodalImageRail | None:
     """Build MultimodalImageRail."""
     try:
         multimodal_image_rail = MultimodalImageRail(
             enable_image_multimodal=enable_image_multimodal,
-            max_total_bytes=max_total_bytes,
+            # 字节 / 张数预算缺项（配置里没有对应 react.multimodal_image_* 项）回落到
+            # 出厂默认，而不是被 rail 当成 0 = 不限；用户显式写 0 仍表示不限。
+            max_total_bytes=resolve_multimodal_image_total_bytes(max_total_bytes),
             max_visual_tokens=max_visual_tokens,
-            max_count=max_count,
+            max_count=resolve_multimodal_image_max_count(max_count),
         )
         logger.info("[JiuWenSwarmDeepAdapter] MultimodalImageRail create success")
     except Exception as exc:

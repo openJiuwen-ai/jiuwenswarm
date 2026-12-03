@@ -115,6 +115,17 @@ _LOCAL_MEMORY_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 请求体超限（模型网关 413）：agent-core 包装后的错误文本形如
+# ``[181001] model call failed, reason: ... APIStatusError: Error code: 413``。
+# 没有结构化 code 时 host 只能按 errorKind=stream_error 归类，把请求体超限这种
+# 确定性失败说成连接中断，诱导用户反复重试同一个请求。
+_REQUEST_TOO_LARGE_MARKERS = (
+    "error code: 413",
+    "request entity too large",
+    "payload too large",
+    "request too large",
+)
+
 
 def _image_unsafe_error_code(message: Any) -> str | None:
     msg = str(message or "").lower()
@@ -160,6 +171,13 @@ def _local_memory_error_text(msg_str: str) -> str:
     return f"{base} ({msg_str})" if is_en else f"{base}（{msg_str}）"
 
 
+def _request_too_large_error_code(message: Any) -> str | None:
+    msg = str(message or "").lower()
+    if any(marker in msg for marker in _REQUEST_TOO_LARGE_MARKERS):
+        return "request_too_large"
+    return None
+
+
 def _structured_error_code(source: Any) -> str | None:
     """Derive the structured error code to forward on a ``chat.error`` frame.
 
@@ -196,17 +214,21 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     All model-exception ``chat.error`` emission points must use this builder
     (adapter top-level run failure / exception, skill_turbo node error chunks)
     instead of constructing a bare ``{"event_type": "chat.error", "error": ...}``
-    dict — otherwise the image_url unsafe lexical fallback is silently lost on
-    those paths. Memory-error text is localized from the deployment-level
+    dict — otherwise the lexical fallbacks (image_url unsafe / request too large /
+    MemoryError) are silently lost on those paths. Memory-error text is localized from the deployment-level
     language config; downstream consumers should still prefer ``code`` for
     their own user-visible wording.
     """
     event: dict[str, Any] = {"event_type": "chat.error", "error": message}
     code = _structured_error_code(source)
     if not code:
-        # 结构化 code 缺失时按错误正文兜底识别一次（image_url unsafe / MemoryError 等已知分型），
-        # 避免落入 unknown / OA.05000090 的未分类兜底。
-        code = _image_unsafe_error_code(message) or _local_memory_error_code(message)
+        # 结构化 code 缺失时按错误正文兜底识别已知分型（image_url unsafe / 请求体超限 /
+        # MemoryError），避免落入 unknown / OA.05000090 的未分类兜底。
+        code = (
+            _image_unsafe_error_code(message)
+            or _request_too_large_error_code(message)
+            or _local_memory_error_code(message)
+        )
     if code == _LOCAL_MEMORY_ERROR_CODE:
         msg_str = str(message or "").strip()
         # Skip only when the text is already one of our localized messages;

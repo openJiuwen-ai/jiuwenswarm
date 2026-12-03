@@ -263,6 +263,26 @@ def test_rail_params_carry_image_budgets() -> None:
     }
 
 
+def test_rail_params_fall_back_to_bounded_byte_budget_when_unconfigured() -> None:
+    """``react`` 段缺省时字节预算回落到出厂默认（非 0），而不是"不限"。
+
+    回归 OfficeAce 2026-12-01 E-1201-1113-c19e：三处装配点此前都用 ``.get(key, 0)``
+    回落，用户配置里没有这一项就等于关闭了唯一的请求体字节闸门。
+    """
+
+    from jiuwenswarm.agents.harness.common.multimodal.image_budget import (
+        DEFAULT_MULTIMODAL_IMAGE_MAX_COUNT,
+        DEFAULT_MULTIMODAL_IMAGE_TOTAL_BYTES,
+    )
+
+    leader = build_member_deep_agent_spec(_config(modalities=["text", "image"]), "team", "leader", DeepAgentSpec())
+
+    params = _leader_rail(leader).params
+    assert params["max_total_bytes"] == DEFAULT_MULTIMODAL_IMAGE_TOTAL_BYTES > 0
+    # 张数同理：缺项回落到出厂 8，而不是 0 = 不限（否则与 read_file 的单次名额漂移）。
+    assert params["max_count"] == DEFAULT_MULTIMODAL_IMAGE_MAX_COUNT > 0
+
+
 def test_provider_binds_round_manifest_from_build_context() -> None:
     """provider 构造 rail 时快照 build context 里的本轮上传清单。"""
 
