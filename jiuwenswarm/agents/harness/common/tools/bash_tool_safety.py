@@ -30,8 +30,8 @@ _COMPACT_BASH_DESCRIPTION = {
         "禁止按进程名/镜像名批量结束进程（taskkill /IM、Stop-Process -Name、"
         "wmic process delete、pkill/killall）：这类命令会连带杀掉宿主进程和用户"
         "自己的程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止。"
-        "可设置 run_in_background=true 在后台运行；后台任务会立即返回，"
-        "后续可用输出查询工具读取结果。"
+        "可设置 run_in_background=true 在后台运行；后台任务完成时会自动收到完成通知。"
+        "查询一次仍在运行就先去做别的，不要用 sleep 循环轮询。"
     ),
     "en": (
         "Execute a command with Bash and return its output. "
@@ -42,9 +42,9 @@ _COMPACT_BASH_DESCRIPTION = {
         "Stop-Process -Name, wmic process delete, pkill/killall): such commands "
         "also kill the host runtime and the user's own programs. Stop a "
         "background script you started by its PID instead. "
-        "Set run_in_background=true to run in the background; a background "
-        "launch returns immediately and its output can be read later with the "
-        "output query tool."
+        "Set run_in_background=true to run in the background; a completion "
+        "notification arrives when a background task finishes. Check it once, "
+        "and if it is still running go do other work — do not poll in a loop."
     ),
 }
 _COMPACT_POWERSHELL_DESCRIPTION = {
@@ -262,15 +262,25 @@ def _apply_background_contract(
         decision_note = (
             "The command is still running after the foreground timeout. "
             "Keep it with bash_output(task_id) or discard it with bash_kill(task_id). "
-            "If you run a different command, first decide this task with "
-            "bash_output or bash_kill; do not rerun the same command unchanged."
+            "If the next command replaces this one (same goal, better approach), "
+            "bash_kill this task first; if it is a different task, you may keep "
+            "this running — a completion notification arrives. "
+            "Do not rerun the same command unchanged."
         )
         next_actions = [
             f"bash_output(task_id={task_id!r}) to read the result",
             f"bash_kill(task_id={task_id!r}) if it is no longer needed",
-            "If you choose a different command, first resolve this task with "
-            "bash_output or bash_kill.",
+            "If the next command replaces this one (same goal, better approach), "
+            f"bash_kill(task_id={task_id!r}) first — do not leave a superseded "
+            "command running; if it is a different task, you may keep this one "
+            "running and a completion notification arrives.",
             "Do not rerun the same command unchanged.",
+            "For long outputs, read incrementally (offset=next_offset) or use "
+            "filter='<regex>' (e.g. 'error|warn|failed'); use mode=tail for the "
+            "latest status instead of pulling everything.",
+            "Check the task once with bash_output; if it is still running, go "
+            "do other work — a completion notification arrives when it finishes. "
+            "Do not poll in a loop.",
         ]
     else:
         data["status"] = "background"
@@ -278,6 +288,16 @@ def _apply_background_contract(
         next_actions = [
             f"bash_output(task_id={task_id!r}) to read the result",
             f"bash_kill(task_id={task_id!r}) if it is no longer needed",
+            "If the next command replaces this one (same goal, better approach), "
+            f"bash_kill(task_id={task_id!r}) first — do not leave a superseded "
+            "command running; if it is a different task, you may keep this one "
+            "running and a completion notification arrives.",
+            "For long outputs, read incrementally (offset=next_offset) or use "
+            "filter='<regex>' (e.g. 'error|warn|failed'); use mode=tail for the "
+            "latest status instead of pulling everything.",
+            "Check the task once with bash_output; if it is still running, go "
+            "do other work — a completion notification arrives when it finishes. "
+            "Do not poll in a loop.",
         ]
     data["kind"] = "background_task"
     data["is_complete"] = False

@@ -34,6 +34,11 @@ class BackgroundTask:
 _TASKS: dict[str, BackgroundTask] = {}
 _LOCK = threading.Lock()
 
+# Shared policy constant: above this many bytes, reading guidance switches to
+# "prefer filter / incremental offsets" (used by bash_output hints, the
+# DETACHED next_actions, and completion notifications).
+LARGE_OUTPUT_BYTES = 100_000
+
 
 def register_background_task(task: BackgroundTask) -> BackgroundTask:
     with _LOCK:

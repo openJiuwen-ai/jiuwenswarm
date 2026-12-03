@@ -1,24 +1,27 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""BackgroundTaskNotificationRail — deliver finished background-task notices.
+"""BackgroundTaskNotificationRail — deliver finished background-task notices
+and a turn-end disposition reminder for still-running tasks.
 
-A background task that finishes while the agent is busy cannot push to the
-frontend or wake the model. This rail delivers a Claude-Code-style
-``<task-notification>`` at the next model-call boundary instead: a context
-window mutator inserts one ephemeral ``UserMessage`` right before the current
-user input, containing the notices of every session task that reached a
-terminal state and has not been consumed yet.
+Two injected blocks, one ephemeral ``UserMessage`` before the current user
+input on every model call:
 
-Delivery repeats on every model call until the task is consumed — the model
-reads it (``bash_output`` sets ``read=True``), stops it (``bash_kill``), or
-dismisses the list (``bash_list``). Reliability therefore does not depend on
-the model remembering that a detached task exists; the harness guarantees the
-notice is in every window until it is resolved.
+1. ``<task-notification>`` — a task finished and was never consumed. Delivered
+   until the model reads it (``bash_output`` sets ``read=True``) or stops it
+   (``bash_kill``), so reliability does not depend on the model's memory.
+
+2. ``<background-task-reminder>`` — tasks still running/detached. Because the
+   rail runs before EVERY model call, the call that generates the final answer
+   also carries this reminder: the model must explicitly dispose of each task
+   before finishing — read the result, kill it, or state in the answer that it
+   keeps running (server/watch tasks). No auto-cleanup happens at final time;
+   the harness only cleans up at session delete/interrupt/abort.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from openjiuwen.core.foundation.llm import UserMessage
@@ -27,9 +30,11 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.common.tools.background_notifier import build_notification
 from jiuwenswarm.agents.harness.common.tools.background_tasks import (
+    BackgroundTask,
     list_background_tasks,
     update_background_task,
 )
+from jiuwenswarm.agents.harness.common.tools.background_tools import _refresh_status
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +47,8 @@ _NOTIFICATION_MUTATOR_MARKER = "_jiuwenswarm_background_notification_mutator"
 # Statuses the rail delivers. "killed" is excluded: the model already acted on
 # the task, so there is nothing to nudge about.
 _DELIVERABLE_STATUSES = frozenset({"completed", "failed", "exited"})
+# Statuses that belong in the turn-end disposition reminder instead.
+_NON_TERMINAL_STATUSES = frozenset({"running", "detached", "background", "unknown"})
 
 
 def collect_pending_notifications(session_id: str | None) -> list[str]:
@@ -56,6 +63,63 @@ def collect_pending_notifications(session_id: str | None) -> list[str]:
         if not task.notified:
             update_background_task(task.task_id, notified=True)
     return blocks
+
+
+def build_pending_task_reminder(tasks: list[BackgroundTask]) -> str | None:
+    """Render the turn-end disposition reminder for still-running tasks."""
+    if not tasks:
+        return None
+    now = time.time()
+    lines = [
+        "<background-task-reminder>",
+        "Background tasks still running for this session "
+        "(do not poll them with sleep loops):",
+    ]
+    for task in tasks:
+        elapsed = max(0, int(now - task.started_at))
+        lines.append(f"  - {task.task_id} [{task.status}, {elapsed}s] {task.command[:120]}")
+    lines.extend(
+        [
+            "If you are about to finish your answer, you must explicitly dispose "
+            "of each one:",
+            "  1. Need the result now -> bash_output(task_id, wait_ms=...) and "
+            "include it in your answer",
+            "  2. No longer needed -> bash_kill(task_id)",
+            "  3. Should keep running (server/watch/long build) -> say so "
+            "explicitly in your answer",
+            "</background-task-reminder>",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def collect_session_task_context(
+    session_id: str | None,
+) -> tuple[list[str], str | None]:
+    """Collect (completion notifications, turn-end reminder) for a session.
+
+    Non-terminal tasks are refreshed from the live process first, so a task
+    that finished without its monitor firing moves to the notification path
+    within the same model call.
+    """
+    if not session_id:
+        return [], None
+    notifications: list[str] = []
+    running: list[BackgroundTask] = []
+    for task in list_background_tasks(session_id):
+        status = task.status
+        if status in _NON_TERMINAL_STATUSES:
+            status = _refresh_status(task)
+        if status in _DELIVERABLE_STATUSES:
+            if not task.read:
+                notifications.append(build_notification(task))
+                if not task.notified:
+                    update_background_task(task.task_id, notified=True)
+        elif status in _NON_TERMINAL_STATUSES:
+            running.append(task)
+        # killed/lost: the model already acted or the state is unrecoverable;
+        # nothing to deliver.
+    return notifications, build_pending_task_reminder(running)
 
 
 class BackgroundTaskNotificationRail(DeepAgentRail):
@@ -90,7 +154,10 @@ class BackgroundTaskNotificationRail(DeepAgentRail):
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         session_id = self._resolve_session_id(ctx) or self._fallback_session_id
-        blocks = collect_pending_notifications(session_id)
+        notifications, reminder = collect_session_task_context(session_id)
+        blocks = list(notifications)
+        if reminder:
+            blocks.append(reminder)
 
         context = getattr(ctx, "context", None)
         mutators = getattr(context, "_window_mutators", None)
@@ -156,5 +223,7 @@ class BackgroundTaskNotificationRail(DeepAgentRail):
 
 __all__ = [
     "BackgroundTaskNotificationRail",
+    "build_pending_task_reminder",
     "collect_pending_notifications",
+    "collect_session_task_context",
 ]

@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
+import re
 import time
 from typing import Literal
 
@@ -17,6 +17,7 @@ from openjiuwen.core.sys_operation.shell_process_registry import (
 )
 
 from jiuwenswarm.agents.harness.common.tools.background_tasks import (
+    LARGE_OUTPUT_BYTES,
     BackgroundTask,
     get_background_task,
     list_background_tasks,
@@ -24,8 +25,13 @@ from jiuwenswarm.agents.harness.common.tools.background_tasks import (
 )
 
 _MAX_READ_BYTES = 200_000
-_MAX_WAIT_MS = 30_000
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "killed", "lost", "exited"})
+# filter scan policy
+_MAX_FILTER_MATCHES = 1_000
+_MAX_FILTER_LINE_CHARS = 2_000
+_MAX_FILTER_CONTENT_CHARS = 60_000
+_MAX_SCAN_BYTES = 50_000_000
+_FILTER_CHUNK_BYTES = 1 << 16
 
 
 def _session_id() -> str:
@@ -99,6 +105,117 @@ def _is_complete(status: str) -> bool:
     return status in _TERMINAL_STATUSES
 
 
+def _count_lines_before(path: str, offset: int) -> int:
+    """Count newlines in [0, offset) so filter matches can carry absolute line numbers."""
+    if offset <= 0:
+        return 0
+    count = 0
+    with open(path, "rb") as handle:
+        remaining = offset
+        while remaining > 0:
+            chunk = handle.read(min(_FILTER_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            count += chunk.count(b"\n")
+            remaining -= len(chunk)
+    return count
+
+
+def _filter_output(
+    path: str | None,
+    offset: int,
+    pattern: re.Pattern,
+    max_matches: int,
+) -> dict:
+    """Stream lines from offset, keep regex-matching ones up to max_matches.
+
+    Scans incrementally in chunks (never loads the whole file) and stops at
+    eof, the match cap, or the byte-scan cap — whichever comes first.
+    ``next_offset`` is the end of the last fully consumed line, so continuing
+    from there never skips or repeats content.
+    """
+    result = {
+        "matches": [],
+        "content": "",
+        "next_offset": offset,
+        "eof": True,
+        "matches_capped": False,
+        "scan_truncated": False,
+        "bytes_total": 0,
+    }
+    if not path or not os.path.isfile(path):
+        return result
+    bytes_total = os.path.getsize(path)
+    result["bytes_total"] = bytes_total
+    if offset >= bytes_total:
+        result["next_offset"] = bytes_total
+        return result
+
+    line_no = _count_lines_before(path, offset)
+    matches: list[dict] = []
+    content_chars = 0
+    capped = False
+    truncated = False
+    consumed = offset
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        buf = b""
+        pos = offset
+        while True:
+            chunk = handle.read(_FILTER_CHUNK_BYTES)
+            if not chunk:
+                break
+            pos += len(chunk)
+            buf += chunk
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                line = buf[:nl]
+                buf = buf[nl + 1:]
+                consumed = pos - len(buf)
+                line_no += 1
+                if line.endswith(b"\r"):  # CRLF endings: keep the text clean
+                    line = line[:-1]
+                text = line.decode("utf-8", errors="replace")
+                if pattern.search(text):
+                    if len(text) > _MAX_FILTER_LINE_CHARS:
+                        text = text[:_MAX_FILTER_LINE_CHARS] + " ...[truncated]"
+                    matches.append({"line": line_no, "text": text})
+                    content_chars += len(text) + 1
+                    if len(matches) >= max_matches or content_chars >= _MAX_FILTER_CONTENT_CHARS:
+                        capped = True
+                        break
+            if capped:
+                break
+            if pos - offset >= _MAX_SCAN_BYTES:
+                truncated = True
+                break
+        if not capped and not truncated and buf:
+            # final line without trailing newline
+            line_no += 1
+            consumed = pos
+            if buf.endswith(b"\r"):
+                buf = buf[:-1]
+            text = buf.decode("utf-8", errors="replace")
+            if pattern.search(text):
+                if len(text) > _MAX_FILTER_LINE_CHARS:
+                    text = text[:_MAX_FILTER_LINE_CHARS] + " ...[truncated]"
+                matches.append({"line": line_no, "text": text})
+
+    result.update(
+        {
+            "matches": matches,
+            "content": "\n".join(f"{m['line']}: {m['text']}" for m in matches),
+            "next_offset": consumed,
+            "eof": not capped and not truncated,
+            "matches_capped": capped,
+            "scan_truncated": truncated,
+        }
+    )
+    return result
+
+
 def _task_payload(task: BackgroundTask, status: str) -> dict:
     return {
         "task_id": task.task_id,
@@ -117,15 +234,39 @@ def _task_payload(task: BackgroundTask, status: str) -> dict:
     }
 
 
-async def _wait_for_terminal(task: BackgroundTask, wait_ms: int) -> int:
-    wait_ms = max(0, min(int(wait_ms or 0), _MAX_WAIT_MS))
-    deadline = time.monotonic() + wait_ms / 1000
-    while wait_ms and not _is_complete(_refresh_status(task)):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        await asyncio.sleep(min(0.1, remaining))
-    return wait_ms
+def _read_hint(payload: dict, bytes_total: int, status: str) -> str:
+    """Conditional reading guidance, keyed on task state.
+
+    - Still running: do NOT poll — go do other work, the completion notification
+      arrives on its own; bash_kill if the content already suffices.
+    - Terminal: guide incremental/filter reads for large or truncated output.
+    """
+    if status in ("running", "detached", "background", "unknown"):
+        elapsed = int(payload.get("elapsed_seconds") or 0)
+        return (
+            f"Task is still running (elapsed ~{elapsed}s). Do not poll in a "
+            "loop: go do other work — a completion notification arrives when "
+            "it finishes. Read again later for progress, or bash_kill if you "
+            "no longer need it."
+        )
+    if payload.get("matches_capped") or payload.get("scan_truncated"):
+        return (
+            "Scan stopped early (match cap or scan limit) — continue with "
+            "offset=next_offset to scan the rest."
+        )
+    if bytes_total > LARGE_OUTPUT_BYTES:
+        return (
+            f"Output is large ({bytes_total} bytes). Prefer filter='<regex>' "
+            "(e.g. 'error|warn|failed') to extract relevant lines, mode=tail "
+            "for the latest status, and offset=next_offset to continue "
+            "incrementally — avoid reading everything."
+        )
+    if not payload.get("eof"):
+        return (
+            "Output continues — call bash_output again with offset=next_offset "
+            "to read more."
+        )
+    return "Task finished; this is the complete available output."
 
 
 async def _bash_output_impl(
@@ -134,7 +275,8 @@ async def _bash_output_impl(
     mode: Literal["tail", "offset", "full"] = "offset",
     offset: int = 0,
     limit: int = 20000,
-    wait_ms: int = 0,
+    filter: str | None = None,
+    max_matches: int = 200,
 ) -> str:
     task = get_background_task(task_id, session_id=_session_id())
     if task is None:
@@ -161,9 +303,74 @@ async def _bash_output_impl(
         )
     offset = max(0, int(offset or 0))
     limit = max(1, min(int(limit or 20000), _MAX_READ_BYTES))
-    waited_ms = await _wait_for_terminal(task, wait_ms)
     status = _refresh_status(task)
     payload = _task_payload(task, status)
+
+    if filter is not None:
+        try:
+            rx = re.compile(filter)
+        except re.error as exc:
+            return json.dumps(
+                {
+                    "error": "invalid_filter",
+                    "filter": filter,
+                    "message": str(exc),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        max_matches = max(1, min(int(max_matches or 200), _MAX_FILTER_MATCHES))
+        if stream == "both":
+            s_out = _filter_output(task.stdout_path, offset, rx, max_matches)
+            s_err = _filter_output(task.stderr_path, offset, rx, max_matches)
+            content = "[stdout]\n" + (s_out["content"] or "")
+            if s_err["content"]:
+                content += f"\n\n[stderr]\n{s_err['content']}"
+            payload.update(
+                {
+                    "stream": "both",
+                    "filter": filter,
+                    "content": content,
+                    "matches": {"stdout": s_out["matches"], "stderr": s_err["matches"]},
+                    "match_count": len(s_out["matches"]) + len(s_err["matches"]),
+                    "matches_capped": s_out["matches_capped"] or s_err["matches_capped"],
+                    "scan_truncated": s_out["scan_truncated"] or s_err["scan_truncated"],
+                    "bytes_total": {"stdout": s_out["bytes_total"], "stderr": s_err["bytes_total"]},
+                    "offset": offset,
+                    "next_offset": max(s_out["next_offset"], s_err["next_offset"]),
+                    "next_offsets": {"stdout": s_out["next_offset"], "stderr": s_err["next_offset"]},
+                    "eof": s_out["eof"] and s_err["eof"],
+                }
+            )
+            hint_bytes = max(s_out["bytes_total"], s_err["bytes_total"])
+        else:
+            path = task.stdout_path if stream == "stdout" else task.stderr_path
+            s = _filter_output(path, offset, rx, max_matches)
+            payload.update(
+                {
+                    "stream": stream,
+                    "filter": filter,
+                    "content": s["content"],
+                    "matches": s["matches"],
+                    "match_count": len(s["matches"]),
+                    "matches_capped": s["matches_capped"],
+                    "scan_truncated": s["scan_truncated"],
+                    "bytes_total": s["bytes_total"],
+                    "offset": offset,
+                    "next_offset": s["next_offset"],
+                    "eof": s["eof"],
+                }
+            )
+            hint_bytes = s["bytes_total"]
+        payload.update(
+            {
+                "mode": "filter",
+                "max_matches": max_matches,
+                "hint": _read_hint(payload, hint_bytes, status),
+            }
+        )
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
     if stream == "both":
         stdout, stdout_next, stdout_eof, stdout_trunc, stdout_total = _read_output(
             task.stdout_path, offset, limit, mode
@@ -207,16 +414,16 @@ async def _bash_output_impl(
                 "truncated": truncated,
             }
         )
+    hint_bytes = (
+        max(payload["bytes_total"].values())
+        if isinstance(payload.get("bytes_total"), dict)
+        else int(payload.get("bytes_total") or 0)
+    )
     payload.update(
         {
             "mode": mode,
             "limit": limit,
-            "wait_ms": waited_ms,
-            "hint": (
-                "Call bash_output again with offset=next_offset to read more."
-                if not payload.get("eof")
-                else "No more output currently available for this stream."
-            ),
+            "hint": _read_hint(payload, hint_bytes, status),
         }
     )
     return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -296,7 +503,12 @@ async def _bash_list_impl(include_finished: bool = True) -> str:
     description=(
         "Read stdout/stderr from a background bash task by task_id. "
         "Supports stream=stdout|stderr|both, mode=tail|offset|full, offset, limit, "
-        "and wait_ms to briefly wait for completion. "
+        "and filter=<regex> with max_matches to extract only matching lines "
+        "(e.g. 'error|warn|failed') from large outputs. For long-running tasks "
+        "prefer filter, mode=tail, or incremental offset reads instead of "
+        "pulling everything. This is a snapshot read: if the task is still "
+        "running, go do other work — a completion notification arrives when it "
+        "finishes. Do not poll in a loop. "
         "Use this after a background command returns a task_id."
     ),
 )
@@ -306,9 +518,12 @@ async def bash_output(
     mode: Literal["tail", "offset", "full"] = "offset",
     offset: int = 0,
     limit: int = 20000,
-    wait_ms: int = 0,
+    filter: str | None = None,
+    max_matches: int = 200,
 ) -> str:
-    return await _bash_output_impl(task_id, stream, mode, offset, limit, wait_ms)
+    return await _bash_output_impl(
+        task_id, stream, mode, offset, limit, filter, max_matches
+    )
 
 
 @tool(
