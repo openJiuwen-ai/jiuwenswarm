@@ -572,16 +572,16 @@ async def test_native_bash_uses_same_frozen_workdir_for_review_and_execution(nat
     assert not h.owner._accepted
 
 
-def test_bash_name_alone_does_not_freeze_workdir(native):
+async def test_bash_name_alone_does_not_freeze_workdir(native):
     args = {"command": "pwd"}
     invocation = _invocation(native, "bash", args)
-    result, error = inv._normalize_command_invocation_for_execution(invocation, {})
+    result, error = await inv._normalize_command_invocation_for_execution(invocation, {})
     assert not error
     assert result is invocation
 
 
 @pytest.mark.parametrize("arguments", ["{}", "{invalid"])
-def test_native_bash_leaves_empty_or_invalid_arguments_to_existing_validation(native, arguments):
+async def test_native_bash_leaves_empty_or_invalid_arguments_to_existing_validation(native, arguments):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
     tool = BashTool(native.operation)
@@ -590,13 +590,13 @@ def test_native_bash_leaves_empty_or_invalid_arguments_to_existing_validation(na
     invocation.ctx.inputs.tool_args = arguments
     invocation.tool_call.arguments = arguments
     invocation = inv._extract_invocation((invocation.ctx,), {})
-    result, error = inv._normalize_command_invocation_for_execution(invocation, {})
+    result, error = await inv._normalize_command_invocation_for_execution(invocation, {})
     assert not error
     assert result is invocation
     assert invocation.tool_call.arguments == arguments
 
 
-def test_native_bash_failed_partial_workdir_writeback_still_blocks(native):
+async def test_native_bash_failed_partial_workdir_writeback_still_blocks(native):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
     tool = BashTool(native.operation)
@@ -614,14 +614,14 @@ def test_native_bash_failed_partial_workdir_writeback_still_blocks(native):
 
     invocation.ctx.inputs = ReadOnlyInputs()
     scope = Mock()
-    result, error = inv._normalize_command_invocation_for_execution(invocation, {}, shell_path_scope=scope)
+    result, error = await inv._normalize_command_invocation_for_execution(invocation, {}, shell_path_scope=scope)
     assert error == "command_workdir_writeback_failed"
     scope.bind.assert_not_called()
     assert result is invocation
     assert json.loads(invocation.tool_call.arguments)["workdir"] == str(native.work)
 
 
-def test_native_bash_freezes_workdir_with_or_without_scope(native):
+async def test_native_bash_freezes_workdir_with_or_without_scope(native):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
     tool = BashTool(native.operation)
@@ -637,7 +637,7 @@ def test_native_bash_freezes_workdir_with_or_without_scope(native):
         if scope is not None:
             scope.bind.side_effect = check_writeback
         forwarded = {}
-        result, error = inv._normalize_command_invocation_for_execution(
+        result, error = await inv._normalize_command_invocation_for_execution(
             invocation, forwarded, shell_path_scope=scope,
         )
         assert not error and result.tool_args["workdir"] == str(native.work)
@@ -646,13 +646,13 @@ def test_native_bash_freezes_workdir_with_or_without_scope(native):
             scope.bind.assert_called_once()
 
 
-def test_native_bash_preserves_explicit_relative_workdir(native):
+async def test_native_bash_preserves_explicit_relative_workdir(native):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
     tool = BashTool(native.operation)
     native.manager.add_ability(tool.card, tool)
     invocation = _invocation(native, "bash", {"command": "pwd", "workdir": "sub"})
-    result, error = inv._normalize_command_invocation_for_execution(invocation, {})
+    result, error = await inv._normalize_command_invocation_for_execution(invocation, {})
     assert not error
     assert result is invocation
 
@@ -932,6 +932,50 @@ async def test_posix_path_evidence_uses_available_environment(native_history, mo
     else:
         assert (local / "output.txt").read_bytes() == b"DATA"
         assert not (alternate / "output.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="Requires a local POSIX shell")
+@pytest.mark.parametrize(("settings", "complete"), [
+    pytest.param({}, True, id="empty"),
+    pytest.param({"independent_git_identity": True}, True, id="member-git-identity"),
+    pytest.param({"environment": {"GIT_AUTHOR_NAME": "custom"}}, False, id="user-git-identity"),
+    pytest.param({"environment": {"BUILD_PROFILE": None}}, False, id="user-unset"),
+])
+async def test_managed_code_team_shell_path_evidence(native_history, monkeypatch, settings, complete):
+    from openjiuwen.agent_teams.rails import team_context
+    from openjiuwen.harness.tools.shell.bash._tool import BashTool
+    from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+
+    for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def get_settings(_session_id):
+        return {"settings": settings}
+
+    backend = SimpleNamespace(db=SimpleNamespace(session_settings=SimpleNamespace(get=get_settings)))
+    monkeypatch.setattr(team_context, "get_team_backend", lambda _: backend)
+    h = native_history
+    member = SwarmBuildContext(mode="team.code.normal", member_name="writer", execution_settings_managed=True)
+    h.manager.execution_environment_resolver = member.resolve_execution_environment
+    bash = BashTool(h.operation)
+    h.manager.add_ability(bash.card, bash)
+    (h.work / "sub").mkdir()
+
+    await h.execute("bash", {"command": "cd sub && printf '%s' CONTENT > report.txt"})
+
+    evidence = h.client.requests[0].review_evidence
+    assert evidence["path_targets_incomplete"] is (not complete)
+    if complete:
+        assert any(entry["operation"] == "write" and entry["location"]["relative_path"] == "work/sub/report.txt"
+                   for entry in evidence["path_targets"])
+    assert (h.work / "sub/report.txt").read_text() == "CONTENT"
+
+
+async def test_unavailable_managed_settings_omit_shell_path_evidence():
+    from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+
+    member = SwarmBuildContext(mode="team.code.normal", execution_settings_managed=True)
+    assert not await inv._overlay_supports_shell_path_analysis(member.resolve_execution_environment)
 
 
 @pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="Requires a local POSIX shell")

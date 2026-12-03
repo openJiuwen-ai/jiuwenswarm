@@ -277,8 +277,8 @@ class AutoPermissionBeforeToolMixin:
             invocation.tool_args
         )
         invocation = _repair_invocation_args_for_execution(invocation)
-        invocation, command_contract_error = (
-            _normalize_command_invocation_for_execution(invocation, kwargs, shell_path_scope=shell_path_scope)
+        invocation, command_contract_error = await _normalize_command_invocation_for_execution(
+            invocation, kwargs, shell_path_scope=shell_path_scope,
         )
         invocation, native_contract_error = _normalize_native_path_invocation_for_execution(
             invocation, kwargs, workspace_root=self.workspace_root,
