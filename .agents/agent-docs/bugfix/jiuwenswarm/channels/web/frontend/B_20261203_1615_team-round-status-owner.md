@@ -127,3 +127,26 @@ WS 新旧执行对照 2 项。独立 live 测试覆盖新执行、Worker 换代�
 扩展原用例覆盖普通轮次/已 idle 轮次、完整日志/帧全部淘汰四种组合，再验证成功回答后不重放、可复用请求 ID。
 修复前四种组合均失败，修复后两个分支后台各 226 项通过，包含完整问题恢复、Team/Cron 快照、Worker 恢复、
 生命周期、Coordinator 与消息队列回归。本轮两个分支 Vite 构建通过；旧 WHL/浏览器证据的适用范围不变。
+
+## 观察身份与业务归属的修正
+
+对 develop `af5473b63` / 0.2.10 `275d65d54` 的补充审计发现：完成帧属于观察 execution，
+或开始帧只有业务 request_id 时，恢复集合可能只记住观察身份，将仍在收尾的旧业务 execution 当作新轮。
+真实 HTTP/SSE 客户端和完整 hook 的两个反例均重新置忙，turnRevision 从 1 增为 2；同输入在上一版 PR 保持 idle。
+此结果修正上文恢复归属检查已充分的结论，不影响已验证的 Worker 轮次结算与记忆耗时边界。
+
+- 正常完成同时保留开始请求的 ownerRequestId，后续可通过 dispatch / execution 映射恢复缺失的旧业务执行身份。
+- 已结算历史只用于排除旧执行；放行必须有当前 revision 的业务 owner 证据，更早轮次不能替当前观察流提供依据。
+- 根据快照识别 Team observation_only 与 Goal attach，观察执行和观察请求不能充当当前业务 owner。
+  只有观察身份、无法解析业务归属时保持收尾保护；实际新业务 B 的归属可确认时仍恢复 B 的 busy 和停止目标。
+- 新旧轮、查询版本、单调收尾 token、Worker/cursor、暂停取消和 child 排除条件继续生效。
+
+新增 10 个身份场景，修复前 9 项失败；新增 HTTP 反例和旧/新业务分离场景中，3 项在修复前失败。
+修复后两个分支各自保留的原始反例脚本均 2/2 通过，确认没有放宽输入或改写旧探针预期。
+正式测试覆盖 16 项完整 HTTP/SSE 恢复、5 项 WS cursor 归属对照，以及历史 owner、Goal owner、旧 child、
+仅 request_id、dispatch 缺失、业务映射缺失与 canonical turn_request_id 的正反场景。
+
+合入当前 develop 目标后，本轮前端分别 163 / 142 项通过，后台各 226 项通过，两个分支 Vite 构建通过。
+Cron 完整 hook 继续只补测试资源 loader。真实 Core drain 挂起对照再次确认：handler 仍 active、账本仍 running 时，
+目标基线快照 busy=true，当前候选 busy=false。此轮没有调用真实模型，没有部署到原测试环境；
+旧浏览器/WHL 证据仍不当作当前安装验收，远端 CI 按实际 head 单独核对。
