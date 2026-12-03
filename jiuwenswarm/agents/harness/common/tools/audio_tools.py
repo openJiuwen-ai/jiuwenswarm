@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -176,7 +177,10 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
         elif "home/user" in audio_path_or_url:
             return _build_sandbox_unavailable_msg("audio_question_answering")
         else:
-            target_path = _download_audio_to_tempfile(audio_path_or_url)
+            target_path = await asyncio.to_thread(
+                _download_audio_to_tempfile,
+                audio_path_or_url,
+            )
             cleanup_needed = True
 
         try:
@@ -197,7 +201,8 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
                 "Note: YouTube video URL is not supported."
             )
 
-        resp = client.chat.completions.create(
+        resp = await asyncio.to_thread(
+            client.chat.completions.create,
             model=audio_model,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant specializing in audio analysis."},
@@ -241,7 +246,10 @@ async def audio_metadata(audio_path_or_url: str) -> str:
                 "the local path instead."
             )
         else:
-            local_path = _download_audio_to_tempfile(audio_path_or_url)
+            local_path = await asyncio.to_thread(
+                _download_audio_to_tempfile,
+                audio_path_or_url,
+            )
             cleanup = True
 
         duration = _compute_audio_length_seconds(local_path)
@@ -289,7 +297,8 @@ async def audio_metadata(audio_path_or_url: str) -> str:
             "signature_version": "1",
         }
 
-        r = requests.post(
+        r = await asyncio.to_thread(
+            requests.post,
             ACR_BASE_URL,
             files=files_payload,
             data=form_data,
