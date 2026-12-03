@@ -800,6 +800,7 @@
   "settingsPanel": {
     "memory": {
       "reconnect": "Reconnect",
+      "copyFailed": "Unable to copy automatically. Select the text and copy it manually.",
       "errors": {
         "not_enabled": "Enable the Memory management page in Settings.",
         "disconnected": "Swarm is disconnected. Reconnect and retry.",
