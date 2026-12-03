@@ -30,6 +30,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -333,6 +334,15 @@ def detect_credential_kind(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# Serialize CredentialStore read-modify-write cycles (save_token /
+# delete_mcp). Module-level on purpose, matching state_store.py: real
+# callers construct a fresh CredentialStore per call (oauth_flow._store,
+# registry), so an instance-level lock would not serialize two concurrent
+# instances writing the same <name>.json — the last writer would still
+# clobber the other's token.
+_STORE_LOCK = threading.Lock()
+
+
 class CredentialStore:
     """File-backed per-MCP token storage.
 
@@ -420,9 +430,10 @@ class CredentialStore:
                 pass
 
     def save_token(self, name: str, key: str, value: str) -> None:
-        data = self._load(name)
-        data[str(key)] = str(value)
-        self._save(name, data)
+        with _STORE_LOCK:
+            data = self._load(name)
+            data[str(key)] = str(value)
+            self._save(name, data)
 
     def get_token(self, name: str, key: str) -> str | None:
         return self._load(name).get(str(key))
@@ -432,11 +443,12 @@ class CredentialStore:
 
     def delete_mcp(self, name: str) -> None:
         p = self._path(name)
-        if p.is_file():
-            try:
-                p.unlink()
-            except OSError as exc:  # noqa: BLE001
-                logger.warning("[mcp.credential] failed to delete %s: %s", p, exc)
+        with _STORE_LOCK:
+            if p.is_file():
+                try:
+                    p.unlink()
+                except OSError as exc:  # noqa: BLE001
+                    logger.warning("[mcp.credential] failed to delete %s: %s", p, exc)
 
 
 # ---------------------------------------------------------------------------
