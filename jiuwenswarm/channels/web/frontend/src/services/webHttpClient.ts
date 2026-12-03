@@ -563,10 +563,14 @@ export function sseFrameToWsEvent(frame: SseFrame): WsEvent | null {
     payload,
     isEnterprise() ? frame.id : undefined
   );
+  // Lifecycle consumers attribute rounds from the payload. Only fill a missing
+  // status identity: question/control request IDs have a separate meaning.
+  const statusNeedsRequestId = eventName === 'chat.processing_status' && requestId &&
+    !(typeof payload.request_id === 'string' && payload.request_id.trim());
   return {
     type: 'event',
     event: eventName,
-    payload,
+    payload: statusNeedsRequestId ? { ...payload, request_id: requestId } : payload,
     ...(requestId ? { request_id: requestId } : {}),
   };
 }

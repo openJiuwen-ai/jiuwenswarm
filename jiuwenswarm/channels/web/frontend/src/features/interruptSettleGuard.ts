@@ -67,6 +67,8 @@ interface ProcessingRoundIdentity {
   executionId: string | undefined;
   ownerExecutionId?: string;
   ownerRequestId?: string;
+  relatedExecutionIds?: string[];
+  relatedRequestIds?: string[];
   worker: string | undefined;
   sequence: number | undefined;
   revision: number;
@@ -95,6 +97,70 @@ function processingRoundIdentity(
     sequence: typeof marker?.sequence === 'number' ? marker.sequence : undefined,
     revision,
   };
+}
+
+interface SnapshotExecutionIdentities {
+  owners: Set<string | undefined>;
+  requests: Set<string | undefined>;
+}
+
+function executionIdentityNode(kind: 'e' | 'r', value: unknown): string | undefined {
+  return typeof value === 'string' && value ? `${kind}:${value}` : undefined;
+}
+
+function snapshotExecutionLinks(
+  executions: Record<string, unknown>[],
+  dispatches: Record<string, unknown>[],
+): Map<string, Set<string>> {
+  const links = new Map<string, Set<string>>();
+  const link = (from: string | undefined, to: string | undefined): void => {
+    if (!from || !to) return;
+    if (!links.has(from)) links.set(from, new Set());
+    links.get(from)!.add(to);
+  };
+  for (const dispatch of dispatches) {
+    const request = executionIdentityNode('r', dispatch.request_id);
+    const execution = executionIdentityNode('e', dispatch.execution_id);
+    link(request, execution);
+    link(execution, request);
+  }
+  for (const execution of executions) {
+    const id = executionIdentityNode('e', execution.execution_id);
+    const request = executionIdentityNode('r', execution.request_id);
+    const root = executionIdentityNode('r', execution.root_request_id) ?? request;
+    link(request, id);
+    link(root, id);
+    link(id, root);
+    // Follow descendants even when their parent has left the bounded ledger.
+    // A control input's local request ID is not its canonical business root.
+    link(executionIdentityNode('e', execution.parent_execution_id), id);
+  }
+  return links;
+}
+
+function expandExecutionIdentities(
+  links: Map<string, Set<string>>,
+  identities: SnapshotExecutionIdentities,
+  blocked?: SnapshotExecutionIdentities,
+): void {
+  const visited = new Set<string>();
+  const queue: string[] = [];
+  const visit = (node: string | undefined): void => {
+    if (!node || visited.has(node)) return;
+    const blockedIds = node.startsWith('e:') ? blocked?.owners : blocked?.requests;
+    if (blockedIds?.has(node.slice(2))) return;
+    visited.add(node);
+    queue.push(node);
+  };
+  for (const owner of identities.owners) visit(executionIdentityNode('e', owner));
+  for (const request of identities.requests) visit(executionIdentityNode('r', request));
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const target of links.get(queue[index]) ?? []) visit(target);
+  }
+  for (const node of visited) {
+    const ids = node.startsWith('e:') ? identities.owners : identities.requests;
+    ids.add(node.slice(2));
+  }
 }
 
 /** Attribute delayed lifecycle frames without treating an observer as a new owner. */
@@ -140,9 +206,14 @@ export class ProcessingRoundGuard {
     return !state?.settled.some((settled) => {
       if (settled.revision >= context.revision || !sameWorker(settled)) return false;
       if (incoming.roundId && settled.roundId && incoming.roundId !== settled.roundId) return false;
-      const matchesRequest = incoming.requestId && settled.requestId
-        ? incoming.requestId === settled.requestId
-        : incoming.executionId && incoming.executionId === settled.executionId &&
+      const oldExecutions = [settled.executionId, settled.ownerExecutionId, ...(settled.relatedExecutionIds ?? [])];
+      const oldRequests = [settled.requestId, settled.ownerRequestId, ...(settled.relatedRequestIds ?? [])];
+      if (incoming.executionId && oldExecutions.includes(incoming.executionId)) {
+        if (start?.executionId && start.executionId !== incoming.executionId && sameWorker(start)) return true;
+      }
+      const matchesRequest = incoming.requestId
+        ? oldRequests.includes(incoming.requestId)
+        : incoming.executionId && oldExecutions.includes(incoming.executionId) &&
           incoming.roundId !== undefined && incoming.roundId === settled.roundId;
       const matchesOldRound = incoming.roundId && incoming.roundId === settled.roundId &&
         start?.roundId && sameWorker(start) && start.roundId !== incoming.roundId;
@@ -199,7 +270,9 @@ export class ProcessingRoundGuard {
     const records = (value: unknown): Record<string, unknown>[] => Array.isArray(value)
       ? value.map(record).filter((item): item is Record<string, unknown> => item !== undefined) : [];
     const text = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined;
-    const executions = records(payload.executions);
+    const inSession = (item: Record<string, unknown>): boolean =>
+      item.session_id === undefined || item.session_id === sessionId;
+    const executions = records(payload.executions).filter(inSession);
     const isObserver = (execution: Record<string, unknown>): boolean =>
       execution.work_kind === 'goal_attach' || record(execution.team)?.observation_only === true;
     const observers = executions.filter(isObserver);
@@ -208,42 +281,40 @@ export class ProcessingRoundGuard {
     const currentIdentities = [...settled];
     if (state.start?.revision === revision) currentIdentities.push(state.start);
     const identities = [...state.settled, ...currentIdentities];
-    const owners = new Set(identities.flatMap((item) => [item.executionId, item.ownerExecutionId]).filter(Boolean));
-    const requests = new Set(identities.flatMap((item) => [item.requestId, item.ownerRequestId]).filter(Boolean));
+    const owners = new Set(identities.flatMap((item) => [
+      item.executionId, item.ownerExecutionId, ...(item.relatedExecutionIds ?? []),
+    ]).filter(Boolean));
+    const requests = new Set(identities.flatMap((item) => [
+      item.requestId, item.ownerRequestId, ...(item.relatedRequestIds ?? []),
+    ]).filter(Boolean));
     // A different execution is new only relative to this round's business
     // owner. An observer or an older round cannot supply that evidence.
     const currentOwners = new Set(currentIdentities.flatMap((item) => [item.executionId, item.ownerExecutionId])
       .filter((id) => id && !observerIds.has(id)));
     const currentRequests = new Set(currentIdentities.flatMap((item) => [item.requestId, item.ownerRequestId])
       .filter((id) => id && !observerRequests.has(id)));
-    const dispatches = records(payload.dispatches);
-    for (const dispatch of dispatches) {
-      const executionId = text(dispatch.execution_id);
-      if (requests.has(text(dispatch.request_id)) && executionId) owners.add(executionId);
-      if (currentRequests.has(text(dispatch.request_id)) && executionId && !observerIds.has(executionId)) {
-        currentOwners.add(executionId);
-      }
-    }
-    for (const execution of executions) {
-      const executionId = text(execution.execution_id);
-      const requestId = text(execution.request_id);
-      const rootRequestId = text(execution.root_request_id) ?? requestId;
-      if (owners.has(executionId)) requests.add(rootRequestId);
-      if (requests.has(requestId) || requests.has(rootRequestId)) {
-        if (executionId) owners.add(executionId);
-      }
-      if (currentRequests.has(requestId) || currentRequests.has(rootRequestId)) {
-        if (executionId && !isObserver(execution)) currentOwners.add(executionId);
-      }
-    }
+    const links = snapshotExecutionLinks(executions, records(payload.dispatches).filter(inSession));
+    expandExecutionIdentities(links, { owners, requests });
+    expandExecutionIdentities(links, { owners: currentOwners, requests: currentRequests }, {
+      owners: observerIds, requests: observerRequests,
+    });
     if (!currentOwners.size) return;
+    const currentBusinessRoots = new Set(executions
+      .filter((item) => currentOwners.has(text(item.execution_id)) && !isObserver(item))
+      .map((item) => text(item.root_request_id) ??
+        (text(item.parent_execution_id) ? undefined : text(item.request_id)))
+      .filter(Boolean));
     const current = executions.find((execution) => {
-      if (execution.session_id !== undefined && execution.session_id !== sessionId) return false;
       if (!['queued', 'running', 'waiting_for_control'].includes(String(execution.state))) return false;
       if (isObserver(execution) || execution.cancellation_requested === true) return false;
       const executionId = text(execution.execution_id);
       const requestId = text(execution.root_request_id) ?? text(execution.request_id);
       if (!executionId || !requestId) return false;
+      const nested = text(execution.parent_execution_id) ||
+        (text(execution.root_request_id) && execution.root_request_id !== execution.request_id);
+      // With all ancestry evicted, a different nested ID cannot prove a new
+      // business task. Independent roots can still recover without that proof.
+      if (nested && !currentBusinessRoots.size) return false;
       return !owners.has(executionId) && !requests.has(requestId);
     });
     if (!current) return;
@@ -255,6 +326,10 @@ export class ProcessingRoundGuard {
       roundId: undefined,
       revision: revision + 1,
     };
+    // Retain only this settled round's confirmed lineage, bounded by the
+    // snapshot and the existing 32-round history. Do not accumulate all history.
+    latest.relatedExecutionIds = [...currentOwners].filter((id): id is string => !!id);
+    latest.relatedRequestIds = [...currentRequests].filter((id): id is string => !!id);
     state.start = identity;
     state.settlementEpoch = undefined;
     return identity;

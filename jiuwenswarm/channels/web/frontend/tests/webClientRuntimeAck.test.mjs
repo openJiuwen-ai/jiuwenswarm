@@ -1311,8 +1311,10 @@ for (const scenario of [
   { name: 'old-business' }, { name: 'new-business', newExecution: true },
   { name: 'old-observer', observer: true }, { name: 'old-legacy', legacy: true },
   { name: 'new-legacy', legacy: true, newExecution: true },
+  { name: 'execution-only-old-child', executionOnly: true },
+  { name: 'execution-only-new-task', executionOnly: true, newExecution: true },
 ]) {
-  const { newExecution = false, observer = false, legacy = false } = scenario;
+  const { newExecution = false, observer = false, legacy = false, executionOnly = false } = scenario;
   test(`cursor recovery distinguishes a new execution from the draining owner: ${scenario.name}`, async () => {
     const previousSocket = FakeWebSocket.instance;
     const client = new webClient.constructor();
@@ -1330,7 +1332,7 @@ for (const scenario of [
       const socket = FakeWebSocket.instance;
       const status = (busy, sequence) => socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
         session_id: sessionId, event_type: 'chat.processing_status',
-        request_id: observer || (legacy && !busy) ? 'observer-request' : 'original-request',
+        request_id: executionOnly ? undefined : observer || (legacy && !busy) ? 'observer-request' : 'original-request',
         execution_id: observer || (legacy && !busy) ? 'observer-execution' : legacy ? undefined : 'execution-A',
         is_processing: busy, is_complete: !busy,
         runtime_event: { worker_instance: 'worker', sequence },
@@ -1345,6 +1347,8 @@ for (const scenario of [
           dispatches: [{ request_id: 'original-request', execution_id: 'execution-A' },
             { request_id: 'observer-request', execution_id: 'observer-execution' }],
           executions: [
+            ...(executionOnly ? [{ session_id: sessionId, execution_id: 'old-child-A', request_id: 'child-A',
+              parent_execution_id: 'execution-A', root_request_id: 'original-request', state: 'running' }] : []),
             ...(observer || legacy ? [
               { session_id: sessionId, execution_id: 'observer-execution', request_id: 'observer-request',
                 state: 'running', team: { observation_only: true } },
@@ -1361,6 +1365,7 @@ for (const scenario of [
       assert.deepEqual(fixture.errors, []);
       assert.equal(metadata.is_processing, newExecution);
       assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, newExecution);
+      if (newExecution) assert.equal(store.getRuntime(sessionId).activeExecutionId, 'execution-B');
       status(false, 5);
       assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, newExecution, 'old idle cannot end recovered work');
       assert.deepEqual(fixture.errors, []);
