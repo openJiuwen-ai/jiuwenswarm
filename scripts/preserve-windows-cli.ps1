@@ -6,7 +6,13 @@ param(
     [Parameter(Mandatory=$true)][string]$InstallDir,
     [ValidateSet('Preserve','Initialize','PreserveConfig','DescribeBundle')][string]$Mode = 'Preserve',
     [Parameter(Mandatory=$true)][string]$ReportPath,
-    [string]$ProgressPath = ''
+    [string]$ProgressPath = '',
+    [switch]$ReplacingElectronNode,
+    [switch]$PreparingElectronNodeOverlay,
+    [ValidateSet('Auto','None','Python','Electron')][string]$BundledNodeLayout = 'Auto',
+    [string]$LegacyUninstaller = '',
+    [string]$LegacyNativeSubkey = '',
+    [string]$LegacyWowSubkey = ''
 )
 $ErrorActionPreference = 'Stop'
 # Use this interpreter's built-in modules even when Setup was launched from pwsh.
@@ -48,7 +54,7 @@ catch [NotSupportedException] { $script:DevicePathSupported=$false }
 catch { $script:DevicePathSupported=$true }
 
 function Full-Path([string]$Path) {
-    [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Path)).TrimEnd('\')
+    [IO.Path]::GetFullPath($Path).TrimEnd('\')
 }
 function Long-Path([string]$Path) {
     if ($Path.StartsWith('\\?\')) { return $Path }
@@ -103,7 +109,7 @@ function Tree-Files([string]$Root) {
         $attributes=[IO.File]::GetAttributes($entry)
         if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked content requires manual preservation: $entry" }
         if ($attributes -band [IO.FileAttributes]::Directory) { Tree-Files (Normal-Path $entry) }
-        else { [pscustomobject]@{FullName=(Normal-Path $entry); Length=(New-Object IO.FileInfo($entry)).Length} }
+        else { [pscustomobject]@{FullName=(Normal-Path $entry); Length=([IO.FileInfo]::new($entry)).Length} }
     }
 }
 function File-Hash([string]$Path) {
@@ -138,6 +144,15 @@ function Inventory([string]$Root, [switch]$Verify) {
 function Write-Json([string]$Path, $Value) {
     [IO.File]::WriteAllText((Long-Path $Path),(ConvertTo-Json -InputObject $Value -Depth 8),$utf8)
 }
+function Write-PhaseTimings([string]$Path) {
+    try {
+        [IO.File]::WriteAllLines("$Path.timing", [string[]]@(
+            foreach ($phase in $timings.Keys) { "$phase=$([Math]::Round($timings[$phase], 1))" }
+        ), $utf8)
+    } catch {
+        Write-Warning "Could not save optional CLI timings: $($_.Exception.Message)"
+    }
+}
 function Read-BundleDigest([string]$Path) {
     Check-Parents $Path
     if (-not [IO.File]::Exists((Long-Path $Path))) { return $null }
@@ -151,13 +166,20 @@ function Bundle-RecordPath([string]$Source) {
     Join-Path (Join-Path $npmRoot 'bundled-node') ((Text-Hash $Source.ToLowerInvariant())+'.json')
 }
 function Is-UnmodifiedBundle([string]$Source, [string]$Digest) {
+    if ($PreparingElectronNodeOverlay -and $Source -ieq $electronNode) { return $false }
     $path=Bundle-RecordPath $Source
     Check-Parents $path
-    if (-not [IO.File]::Exists((Long-Path $path))) { return $false }
     try {
         $record=[IO.File]::ReadAllText((Long-Path $path)) | ConvertFrom-Json
         return ($record.schema -eq 1 -and $record.source -ceq $Source -and
             $record.digest -cmatch '^[0-9a-f]{64}$' -and $record.digest -ceq $Digest)
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        # The released 0.2.9 Electron payload can predate the per-user record.
+        # Legacy .NET can also report an unreachable long path as missing.
+        $electron029Digest='32e6e1e2fd5eda2af93c37abc20db26e6849a800ef39331f6cbff3be23c176a9'
+        return ($ReplacingElectronNode -and $Digest -ceq $electron029Digest -and
+            $Source -ieq (Join-Path $InstallDir 'resources\backend\runtime\node-runtime') -and
+            ($script:DevicePathSupported -or -not (Test-DevicePathExists $path)))
     } catch { return $false } # Unknown identity must take the full preservation path.
 }
 function Register-Bundle([string]$Source, [string]$Digest) {
@@ -196,6 +218,85 @@ function Preserve-UpgradeConfig() {
     if ([IO.File]::Exists((Long-Path $pending))) { [IO.File]::Replace((Long-Path $stage),(Long-Path $pending),[NullString]::Value) }
     else { [IO.File]::Move((Long-Path $stage),(Long-Path $pending)) }
 }
+
+function Record-AbsentUpgradeConfig() {
+    # On an I/O error, let the backend perform its normal check.
+    try {
+        $pending=Join-Path $dataRoot 'runtime\upgrade-config\pending.json'
+        Check-Parents $pending
+        try { [void][IO.File]::GetAttributes((Long-Path $pending)); return }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            if (-not $script:DevicePathSupported -and (Test-DevicePathExists $pending)) { return }
+        }
+        [IO.File]::WriteAllText("$ReportPath.no-config-restore", '', $utf8)
+    } catch { } # Optional check: leave recovery enabled if absence cannot be established.
+}
+
+function Invoke-LegacyUninstaller([string]$Filename) {
+    Report-Progress 95 'Removing previous administrator installation...' '' -Force
+    Check-Parents $legacyUninstallState
+    $name=[IO.Path]::GetFileName($Filename)
+    Write-Json $legacyUninstallState @{process_id=0; name=$name}
+    try {
+        $process=Start-Process -FilePath $Filename -Verb RunAs -PassThru -WindowStyle Hidden `
+            -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES'
+    } catch {
+        [IO.File]::Delete((Long-Path $legacyUninstallState))
+        throw
+    }
+    try {
+        $deadline=[Diagnostics.Stopwatch]::StartNew()
+        # Keep a retry from racing the old process after a timeout or interruption.
+        $pendingState=$legacyUninstallState+'.'+$PID+'.pending'
+        Write-Json $pendingState @{process_id=$process.Id; name=$name}
+        [IO.File]::Replace((Long-Path $pendingState),(Long-Path $legacyUninstallState),[NullString]::Value)
+        $lock.Dispose()
+        if (-not $process.WaitForExit(120000)) { throw 'The old uninstaller did not exit within 120 seconds.' }
+        if ($process.ExitCode -ne 0) { throw "The old uninstaller returned exit code $($process.ExitCode)." }
+        # Inno starts the TEMP phase as a direct child and can let the original
+        # process exit before that child finishes removing directories.
+        $filter="ParentProcessId = $($process.Id) AND Name = '_unins.tmp'"
+        $registry=[Microsoft.Win32.RegistryKey]::OpenBaseKey(
+            [Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+        try {
+            do {
+                $hasRegistration=$false
+                foreach ($subkey in @($LegacyNativeSubkey,$LegacyWowSubkey)) {
+                    if (-not $subkey) { continue }
+                    $entry=$registry.OpenSubKey($subkey)
+                    if ($entry) {
+                        $entry.Dispose()
+                        $hasRegistration=$true
+                        break
+                    }
+                }
+                if (-not $hasRegistration -and -not [IO.File]::Exists((Long-Path $Filename)) -and
+                    -not (Get-CimInstance -ClassName Win32_Process -Filter $filter -OperationTimeoutSec 1)) {
+                    [IO.File]::Delete((Long-Path $legacyUninstallState))
+                    return
+                }
+                if ($deadline.ElapsedMilliseconds -ge 120000) { throw 'The old uninstaller did not finish cleanup within 120 seconds.' }
+                Start-Sleep -Milliseconds 100
+            } while ($true)
+        } finally { $registry.Dispose() }
+    } finally { $process.Dispose() }
+}
+
+function Assert-LegacyUninstallFinished() {
+    if (-not [IO.File]::Exists((Long-Path $legacyUninstallState))) { return }
+    Check-Parents $legacyUninstallState
+    $record=[IO.File]::ReadAllText((Long-Path $legacyUninstallState)) | ConvertFrom-Json
+    $previous=[int]$record.process_id
+    if ($previous -lt 0 -or -not $record.name) { throw 'The previous uninstaller state is invalid.' }
+    $filter=if ($previous) { "ProcessId = $previous OR (ParentProcessId = $previous AND Name = '_unins.tmp')" }
+        else { "Name = '_unins.tmp' OR Name = '$($record.name.Replace("'","''"))'" }
+    $active=Get-CimInstance -ClassName Win32_Process -Filter $filter -OperationTimeoutSec 1 |
+        Where-Object { -not $previous -or $_.ParentProcessId -eq $previous -or $_.Name -ieq $record.name }
+    if ($active) {
+        throw 'The previous administrator uninstaller is still running. Retry after it finishes.'
+    }
+    [IO.File]::Delete((Long-Path $legacyUninstallState))
+}
 function Copy-Tree([string]$Source, [string]$Target) {
     Report-Progress $script:progressValue 'Backing up CLI environment...' 'Copying files to the user data directory.'
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -211,6 +312,23 @@ function Copy-TreeEntries([string]$Source, [string]$Target) {
         $destination=Join-Path $Target ([IO.Path]::GetFileName($entry))
         if ($attributes -band [IO.FileAttributes]::Directory) { Copy-TreeEntries (Normal-Path $entry) $destination }
         else { [IO.File]::Copy($entry,(Long-Path $destination),$false) }
+    }
+}
+function Remove-FailedInitializeStage([string]$Stage) {
+    try {
+        $path=Long-Path $Stage
+        if (-not [IO.Directory]::Exists($path)) { return }
+        Check-Parents $Stage
+        foreach ($file in Tree-Files $Stage) {
+            $filePath=Long-Path $file.FullName
+            $attributes=[IO.File]::GetAttributes($filePath)
+            if ($attributes -band [IO.FileAttributes]::ReadOnly) {
+                [IO.File]::SetAttributes($filePath,($attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            }
+        }
+        [IO.Directory]::Delete($path,$true)
+    } catch {
+        Write-Warning "Could not remove the failed CLI initialization staging directory: $($_.Exception.Message)"
     }
 }
 function Assert-PrefixIdle([string]$Source, [switch]$ExecutableOnly) {
@@ -348,7 +466,13 @@ function Preserve-Prefix([string]$Source, [string]$RuntimeName = '') {
     }
     [pscustomobject]@{source=$Source; target=$active; backup=$prefix; digest=$digest; previous=$previous}
 }
-function Add-UserPaths($Mappings, $Additional) {
+function Normalize-UserPath([string]$Value, [bool]$Expand) {
+    $Value=$Value.Trim().Trim('"')
+    if ($Expand) { $Value=[Environment]::ExpandEnvironmentVariables($Value) }
+    $Value.Replace('/','\').TrimEnd('\')
+}
+
+function Add-UserPaths($Mappings, $Additional, [switch]$PromotingManagedPrefix) {
     if (-not @($Mappings).Count -and -not @($Additional).Count) { return }
     $key=$null
     try {
@@ -356,16 +480,17 @@ function Add-UserPaths($Mappings, $Additional) {
         $raw=[string]$key.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         $kind=[Microsoft.Win32.RegistryValueKind]::ExpandString
         if ($key.GetValueNames() -contains 'Path') { $kind=$key.GetValueKind('Path') }
+        $expand=$kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString
         $parts=New-Object 'Collections.Generic.List[string]'
         $seen=@{}
         $existing=@{}
         foreach ($part in @($raw -split ';')) {
-            $identity=[Environment]::ExpandEnvironmentVariables($part.Trim().Trim('"')).TrimEnd('\').ToLowerInvariant()
+            $identity=(Normalize-UserPath $part $expand).ToLowerInvariant()
             $existing[$identity]=$true
         }
         foreach ($part in @($raw -split ';')) {
             $value=$part
-            $expanded=[Environment]::ExpandEnvironmentVariables($part.Trim().Trim('"')).TrimEnd('\')
+            $expanded=Normalize-UserPath $part $expand
             foreach ($mapping in @($Mappings)) {
                 foreach ($suffix in @('','\node_modules\.bin')) {
                     if ($expanded.Equals($mapping.source+$suffix,[StringComparison]::OrdinalIgnoreCase)) { $value=$mapping.target+$suffix }
@@ -379,7 +504,7 @@ function Add-UserPaths($Mappings, $Additional) {
                     }
                 }
             }
-            $identity=[Environment]::ExpandEnvironmentVariables($value.Trim().Trim('"')).TrimEnd('\').ToLowerInvariant()
+            $identity=(Normalize-UserPath $value $expand).ToLowerInvariant()
             $parts.Add($value); $seen[$identity]=$true
         }
         foreach ($part in @($Additional)) {
@@ -390,12 +515,12 @@ function Add-UserPaths($Mappings, $Additional) {
         # npm installs write into global; activate those commands ahead of all
         # preserved generations, including an old layout absent after cleanup.
         $managed=Join-Path $npmRoot 'global'
-        if (Test-Path -LiteralPath (Join-Path $managed '.workswarm-prefix.json') -PathType Leaf) {
+        if ($PromotingManagedPrefix -or (Test-Path -LiteralPath (Join-Path $managed '.workswarm-prefix.json') -PathType Leaf)) {
             $ordered=New-Object 'Collections.Generic.List[string]'
             $inserted=$false
             $owned=(Join-Path $npmRoot 'installed')+'\'
             foreach ($part in $parts) {
-                $expanded=[Environment]::ExpandEnvironmentVariables($part.Trim().Trim('"')).Replace('/','\').TrimEnd('\')
+                $expanded=Normalize-UserPath $part $expand
                 if ($expanded.Equals($managed,[StringComparison]::OrdinalIgnoreCase)) {
                     if (-not $inserted) { $ordered.Add($managed); $inserted=$true }
                     continue
@@ -423,6 +548,7 @@ function Add-UserPaths($Mappings, $Additional) {
 }
 try {
     $InstallDir=Full-Path $InstallDir
+    $electronNode=Join-Path $InstallDir 'resources\backend\runtime\node-runtime'
     if ($Mode -eq 'DescribeBundle') {
         Check-Parents $InstallDir
         Write-Json $ReportPath @{schema=1; digest=(Text-Hash (Inventory $InstallDir))}
@@ -443,12 +569,18 @@ try {
     $store=Join-Path $npmRoot 'preserved'
     New-Item -ItemType Directory -Path $store -Force | Out-Null
     $lockPath=Join-Path $npmRoot '.migration.lock'
+    $legacyUninstallState=Join-Path $npmRoot '.legacy-uninstall.json'
     $lock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try {
+        Assert-LegacyUninstallFinished
         if ($Mode -eq 'PreserveConfig') {
             Report-Progress 5 'Preserving upgrade settings...' '' -Force
-            Preserve-UpgradeConfig
+            try { Preserve-UpgradeConfig }
+            catch { throw "Could not back up legacy configuration: $($_.Exception.Message)" }
             Write-Json $ReportPath @{success=$true; mode=$Mode}
+            if ($LegacyUninstaller) {
+                Invoke-LegacyUninstaller $LegacyUninstaller
+            }
             Report-Progress 100 'Upgrade settings preserved.' '' -Force
             exit 0
         }
@@ -456,7 +588,14 @@ try {
         if ($Mode -eq 'Initialize') {
             Report-Progress 70 'Initializing CLI tools...' 'Preparing the managed npm environment.' -Force
             $nodeSource=@()
-            foreach ($relative in @('runtime\node-runtime','resources\backend\runtime\node-runtime')) {
+            $pythonNode='runtime\node-runtime'
+            $electronNodeRelative='resources\backend\runtime\node-runtime'
+            $layouts=switch ($BundledNodeLayout) {
+                'Auto' { $pythonNode; $electronNodeRelative }
+                'Python' { $pythonNode }
+                'Electron' { $electronNodeRelative }
+            }
+            foreach ($relative in $layouts) {
                 $candidate=Full-Path (Join-Path $InstallDir $relative)
                 Check-Parents $candidate
                 $candidateIsDirectory=$false
@@ -476,28 +615,70 @@ try {
             }
             $globalPrefix=Join-Path $npmRoot 'global'
             Check-Parents $globalPrefix
-            if (-not (Test-Path -LiteralPath $globalPrefix)) {
+            $requiredFiles=@('node.exe','node_modules\npm\bin\npm-cli.js','node_modules\npm\bin\npx-cli.js',
+                'node_modules\npm\lib\cli.js','.workswarm-prefix.json')
+            $repair=$null
+            $prefixExists=Test-Path -LiteralPath $globalPrefix
+            $incomplete=$false
+            if ($prefixExists) {
+                foreach ($required in $requiredFiles) {
+                    if (-not (Test-Path -LiteralPath (Join-Path $globalPrefix $required) -PathType Leaf)) { $incomplete=$true; break }
+                }
+            }
+            if ($incomplete -and -not $nodeSource.Count) { throw 'Managed npm prefix is incomplete and no bundled runtime is available for repair.' }
+            if (-not $prefixExists -or $incomplete) {
                 if ($nodeSource.Count) {
                     $selected=$nodeSource[-1]
                     Check-Parents $selected.source
                     Assert-PrefixIdle $selected.source
-                    $initialDigest=Text-Hash (Inventory $selected.source)
-                    if ($selected.digest -and $initialDigest -cne $selected.digest) { throw 'Bundled Node runtime differs from its package manifest.' }
+                    # The package manifest supplies the expected identity. Legacy
+                    # layouts without one still need an inventory before copying.
+                    $expectedDigest=$selected.digest
+                    if (-not $expectedDigest) { $expectedDigest=Text-Hash (Inventory $selected.source) }
                     $stage=Join-Path $npmRoot ('.global-pending-'+[guid]::NewGuid().ToString('N'))
                     Copy-Tree $selected.source $stage
-                    # Compare against the original verified content identity,
-                    # not a second read of a backup that could itself change.
-                    if ((Text-Hash (Inventory $stage)) -ne $initialDigest) { throw 'Managed npm prefix verification failed.' }
-                    if ((Text-Hash (Inventory $selected.source)) -cne $initialDigest) { throw 'Bundled Node runtime changed during initialization.' }
+                    try {
+                        if ((Text-Hash (Inventory $stage -Verify)) -cne $expectedDigest) {
+                            if ($selected.digest -and
+                                (Text-Hash (Inventory $selected.source -Verify)) -cne $expectedDigest) {
+                                throw 'Bundled Node runtime differs from its package manifest.'
+                            }
+                            throw 'Managed npm prefix verification failed.'
+                        }
+                        if ((Text-Hash (Inventory $selected.source -Verify)) -cne $expectedDigest) {
+                            throw 'Bundled Node runtime changed during initialization.'
+                        }
+                    } catch {
+                        Remove-FailedInitializeStage $stage
+                        throw
+                    }
                     Assert-PrefixIdle $selected.source
                     Write-Json (Join-Path $stage '.workswarm-prefix.json') @{schema=1; source=$selected.source; node_sha256=(File-Hash (Join-Path $stage 'node.exe'))}
-                    [IO.Directory]::Move((Long-Path $stage),(Long-Path $globalPrefix))
+                    foreach ($required in $requiredFiles) {
+                        if (-not [IO.File]::Exists((Long-Path (Join-Path $stage $required)))) { throw 'Bundled npm prefix is incomplete.' }
+                    }
+                    if ($incomplete) {
+                        $repair=Preserve-Prefix $globalPrefix
+                        Assert-PrefixIdle $globalPrefix
+                        if ((Text-Hash (Inventory $globalPrefix -Verify)) -ne $repair.digest) { throw 'Managed npm prefix changed during repair.' }
+                        # Make the verified working copy reachable before the switch.
+                        # A retry may find a complete new global even after interruption.
+                        $paths += $repair.target
+                        $localBin=Join-Path $repair.target 'node_modules\.bin'
+                        if (Test-Path -LiteralPath $localBin -PathType Container) { $paths += $localBin }
+                        Add-UserPaths @($repair) (@($globalPrefix)+$paths) -PromotingManagedPrefix
+                        if ($script:pathWarning) { throw $script:pathWarning }
+                        $old=Join-Path (Split-Path -Parent $repair.backup) ('previous-live-'+[guid]::NewGuid().ToString('N'))
+                        [IO.Directory]::Move((Long-Path $globalPrefix),(Long-Path $old))
+                        try { [IO.Directory]::Move((Long-Path $stage),(Long-Path $globalPrefix)) }
+                        catch {
+                            if (-not (Test-Path -LiteralPath $globalPrefix)) { [IO.Directory]::Move((Long-Path $old),(Long-Path $globalPrefix)) }
+                            throw
+                        }
+                    } else { [IO.Directory]::Move((Long-Path $stage),(Long-Path $globalPrefix)) }
                 }
             }
             if (Test-Path -LiteralPath $globalPrefix) {
-                foreach ($required in @('node.exe','node_modules\npm\bin\npm-cli.js','node_modules\npm\bin\npx-cli.js','.workswarm-prefix.json')) {
-                    if (-not (Test-Path -LiteralPath (Join-Path $globalPrefix $required) -PathType Leaf)) { throw 'Managed npm prefix is incomplete; preserving it for repair.' }
-                }
                 $bin=Join-Path $npmRoot 'bin'
                 Check-Parents $bin
                 New-Item -ItemType Directory -Path $bin -Force | Out-Null
@@ -515,9 +696,13 @@ try {
             foreach ($bundle in $nodeSource) {
                 if ($bundle.digest) { Register-Bundle $bundle.source $bundle.digest }
             }
-            Add-UserPaths @() $paths
-            Write-Json $ReportPath @{success=$true; mode=$Mode; device_path_supported=$script:DevicePathSupported; mappings=@(); sdk_mappings=@(); npm_root=$npmRoot; path_warning=$script:pathWarning}
+            $repairedMappings=@()
+            if ($repair) { $repairedMappings += $repair }
+            else { Add-UserPaths @() $paths }
+            Write-Json $ReportPath @{success=$true; mode=$Mode; device_path_supported=$script:DevicePathSupported; mappings=$repairedMappings; sdk_mappings=@(); npm_root=$npmRoot; path_warning=$script:pathWarning; timings=$timings}
             Report-Progress 100 'CLI environment ready.' '' -Force
+            Write-PhaseTimings $ReportPath
+            Record-AbsentUpgradeConfig
             exit 0
         }
         $mappings=@()
@@ -588,15 +773,12 @@ try {
         if ($sdkMappings.Count) { Assert-PrefixIdle $InstallDir -ExecutableOnly }
         Add-UserPaths $mappings $paths
         Write-Json $ReportPath @{success=$true; mode=$Mode; device_path_supported=$script:DevicePathSupported; mappings=$mappings; sdk_mappings=$sdkMappings; unchanged_bundles=$bundledChecks; npm_root=$npmRoot; path_warning=$script:pathWarning; timings=$timings}
-        Report-Progress 100 'CLI environment ready.' '' -Force
-        try {
-            [IO.File]::WriteAllLines("$ReportPath.timing", [string[]]@(
-                foreach ($phase in $timings.Keys) { "$phase=$([Math]::Round($timings[$phase], 1))" }
-            ), $utf8)
-        } catch {
-            Write-Warning "Could not save optional CLI timings: $($_.Exception.Message)"
+        if ($PreparingElectronNodeOverlay -and ($mappings | Where-Object { $_.source -ieq $electronNode })) {
+            [IO.File]::WriteAllText("$ReportPath.node-overlay", $electronNode, $utf8)
         }
-    } finally { $lock.Dispose() }
+        Report-Progress 100 'CLI environment ready.' '' -Force
+        Write-PhaseTimings $ReportPath
+    } finally { if ($lock) { $lock.Dispose() } }
 } catch {
     $message=$_.Exception.Message+"`r`n"+$_.ScriptStackTrace
     [IO.File]::WriteAllText($ReportPath,$message,$utf8)
