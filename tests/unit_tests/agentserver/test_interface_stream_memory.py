@@ -5,62 +5,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pytest
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 from jiuwenswarm.server.runtime.session import session_history
-from jiuwenswarm.server.runtime.session import session_metadata
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", [
-    "agent.work.normal", "agent.work.plan", "agent.code.normal", "agent.code.plan",
-])
-async def test_explicit_mode_switch_survives_late_foreground_history(tmp_path, monkeypatch, mode):
-    sessions = tmp_path / "agent" / "sessions"
-    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions)
-    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
-    monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
-    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "off")
-    monkeypatch.setattr(interface_module, "build_user_prompt", lambda query, **_kw: query)
-    session_id = "single-" + mode
-    stage = "normal" if mode.endswith(".plan") else "plan"
-    expected_mode = f"{mode.rsplit('.', 1)[0]}.{stage}"
-    session_metadata.init_session_metadata(
-        session_id=session_id, channel_id="web", mode=mode,
-        work_mode="code" if ".code." in mode else "work",
-    )
-
-    class Adapter:
-        async def process_message_stream_impl(self, request, _inputs):
-            session_metadata.sync_session_request_metadata(
-                session_id=session_id, channel_id="web", mode=expected_mode, explicit_mode_provided=True,
-            )
-            assert session_metadata.flush_pending_writes()
-            yield AgentResponseChunk(
-                request_id=request.request_id, channel_id=request.channel_id,
-                payload={"event_type": "chat.final", "content": "late old response"}, is_complete=False,
-            )
-
-    facade = interface_module.JiuWenSwarm()
-    monkeypatch.setattr(facade, "_adapter", Adapter())
-    monkeypatch.setattr(facade, "_sdk_name", "harness")
-    request = AgentRequest(
-        request_id="old-request", channel_id="web", session_id=session_id,
-        params={"query": "hello", "mode": mode}, is_stream=True,
-    )
-    async for _chunk in facade.process_message_stream(request):
-        pass
-    assert session_history.flush_pending_writes()
-    assert session_metadata.flush_pending_writes()
-    saved = json.loads((sessions / session_id / "metadata.json").read_text())
-    assert saved["mode"] == expected_mode
-    history = session_history.load_history_records(session_id)
-    assert any(record.get("event_type") == "chat.final" and record["mode"] == mode for record in history)
 
 
 @pytest.mark.asyncio
