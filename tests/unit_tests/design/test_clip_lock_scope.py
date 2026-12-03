@@ -97,6 +97,40 @@ def test_a_scene_sheet_replaces_the_room_description() -> None:
     assert "warm lamp key light" in bare
 
 
+def test_a_partial_character_with_a_sheet_gets_no_wardrobe_prose() -> None:
+    cfg = _cfg(
+        on_screen=["char_1"],
+        character_ids=["char_1"],
+        cast_names=["Grandma"],
+        occupancy={"partial": ["Maya"]},
+    )
+
+    plated = _prompt(cfg, [_slot(1, "character", "Grandma"), _slot(2, "character", "Maya")])
+    bare = _prompt(cfg, [_slot(1, "character", "Grandma")])
+
+    # A sheet attached for the person already draws the look; without one the
+    # words are all the model has.
+    assert "goose-yellow knit dress" not in plated
+    assert "goose-yellow knit dress" in bare
+
+
+def test_an_offscreen_speaker_with_a_sheet_gets_no_wardrobe_prose() -> None:
+    cfg = _cfg(
+        on_screen=["char_1"],
+        character_ids=["char_1"],
+        cast_names=["Grandma"],
+        offscreen=["char_2"],
+        speech_by_character={"char_2": "Are you there?"},
+    )
+
+    plated = _prompt(cfg, [_slot(1, "character", "Grandma"), _slot(2, "character", "Maya")])
+    bare = _prompt(cfg, [_slot(1, "character", "Grandma")])
+
+    assert "Are you there?" in plated
+    assert "goose-yellow knit dress" not in plated
+    assert "goose-yellow knit dress" in bare
+
+
 def test_a_wardrobe_delta_reads_once_as_now_wearing() -> None:
     cfg = _cfg(wardrobe_delta={"char_1": "now wearing Grandma's wool shawl"})
 

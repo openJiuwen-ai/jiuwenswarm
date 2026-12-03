@@ -1011,6 +1011,15 @@ _DELTA_LEADS = (
 )
 
 
+def _sheet_names(slots: list[ReferenceSlot] | None) -> frozenset[str]:
+    """Names whose own sheet this call attaches, so their look is drawn not written."""
+    return frozenset(
+        str(slot.label or "").strip().casefold()
+        for slot in slots or []
+        if slot.role == "character" and str(slot.label or "").strip()
+    )
+
+
 def garment_clause(text: str) -> str:
     """The garment part of a wardrobe delta: "now wearing a shawl" -> "a shawl"."""
     value = " ".join(str(text or "").split())
@@ -1102,6 +1111,7 @@ def compose_practice_prompt(
     names = [n for n in on_screen_names(cfg, graph) if n.casefold() not in gone_names]
     lang = current_content_language()
     zh = lang == "zh"
+    sheet_names = _sheet_names(slots)
     if slots is None:
         scene_word = _image_word(len(tokens) + 1, family)
         extras: list[tuple[str, str]] = []
@@ -1231,11 +1241,16 @@ def compose_practice_prompt(
     for who in _partial_names(cfg, graph):
         if who.casefold() in gone_names:
             continue
+        # Same rule as the main cast: a sheet attached for this person already
+        # shows the wardrobe, so the words would only compete with it.
+        partial_wardrobe = (
+            "" if who.casefold() in sheet_names else _wardrobe_for(who, cfg, graph, lang)
+        )
         sentences.append(
             _story_cast_sentence(
                 who=who,
                 image_word=phrase(_PHRASES, lang, "cast_references"),
-                wardrobe=_wardrobe_for(who, cfg, graph, lang),
+                wardrobe=partial_wardrobe,
                 seat=_seat_for(who, cfg, graph, lang),
                 doing=_action_for(who, cfg, graph, ""),
                 in_scene=in_scene,
@@ -1252,7 +1267,9 @@ def compose_practice_prompt(
         if who.casefold() not in speakers:
             # Omitted from the call — occupancy lock stays on the node.
             continue
-        wardrobe = _wardrobe_for(who, cfg, graph, lang)
+        wardrobe = (
+            "" if who.casefold() in sheet_names else _wardrobe_for(who, cfg, graph, lang)
+        )
         wearing = phrase(_PHRASES, lang, "offscreen_wearing", wardrobe=wardrobe) if wardrobe else ""
         sentences.append(
             phrase(_PHRASES, lang, "offscreen_heard", who=who, wearing=wearing, in_scene=in_scene)
