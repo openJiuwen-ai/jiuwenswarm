@@ -9,6 +9,17 @@ from jiuwenswarm.agents.harness.flash.tools import web_flash
 from jiuwenswarm.common.tool_display import inject_call_goal_schema
 
 
+def _validate(arguments: dict) -> None:
+    Draft202012Validator(web_flash._input_params("cn")).validate(arguments)
+
+
+def _nested_action(schema: dict, name: str) -> dict:
+    """The nested-object schema of an action (with or without a bare-value branch)."""
+    action = schema["properties"][name]
+    branches = action.get("anyOf")
+    return branches[0] if branches else action
+
+
 class _ChildTool:
     def __init__(self, label: str, calls: list[tuple[str, dict]]) -> None:
         self._label = label
@@ -74,7 +85,7 @@ def test_web_flash_flattened_shortcuts_declare_no_schema_default() -> None:
     for key in shortcuts:
         assert "default" not in schema["properties"][key], key
     # The nested action fields keep their defaults (the backend schema for them).
-    assert schema["properties"]["search"]["properties"]["max_results"]["default"] == 8
+    assert _nested_action(schema, "search")["properties"]["max_results"]["default"] == 8
 
 
 def test_web_flash_explicit_flattened_values_survive_schema_filling() -> None:
@@ -151,6 +162,175 @@ def test_web_flash_schema_keeps_images_nested_only() -> None:
         validate({"query": "cat", "max_images": 3})
     with pytest.raises(ValidationError):
         validate({"query": "cat", "output_dir": "workspace/img"})
+
+
+# --- Bare-string actions -------------------------------------------------------
+# Production (OfficeAce, openpangu-2.1-pro): {"search": "AI短剧 市场规模 2026"} and
+# {"search": "AI短剧 监管 新规 2026", "max_results": 8}. The schema used to accept
+# nested objects only, and the permission projection turned the resulting
+# ``ValueError`` into ``[PERMISSION_DENIED] Invalid Flash action or resources``.
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"search": "current news"},
+        {"search": "current news", "max_results": 8},
+        {"fetch": "https://example.com"},
+        {"fetch": ["https://example.com/a", "https://example.com/b"]},
+        {"images": "cat"},
+    ],
+)
+def test_web_flash_schema_accepts_bare_string_actions(arguments: dict) -> None:
+    _validate(arguments)
+    # ``LocalFunction.invoke`` re-validates through a pydantic DynamicModel built
+    # from the same schema; it must accept the string form as well.
+    filled = SchemaUtils.format_with_schema(arguments, web_flash._input_params("cn"))
+    assert filled["search"] == arguments.get("search")
+    assert filled["fetch"] == arguments.get("fetch")
+    assert filled["images"] == arguments.get("images")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"search": ""},
+        {"search": "   "},
+        {"search": 8},
+        {"fetch": []},
+        {"images": ["cat"]},
+        # The nested object form stays strict.
+        {"search": {"query": "q", "bogus": 1}},
+    ],
+)
+def test_web_flash_schema_still_rejects_malformed_actions(arguments: dict) -> None:
+    with pytest.raises(ValidationError):
+        _validate(arguments)
+
+
+def test_web_flash_nested_object_branch_stays_strict() -> None:
+    """Accepting a bare value must not relax the nested object form."""
+    schema = web_flash._input_params("cn")
+    for name in ("search", "fetch", "images"):
+        branches = schema["properties"][name]["anyOf"]
+        assert len(branches) == 2, name
+        nested = branches[0]
+        assert nested["type"] == "object", name
+        assert nested["additionalProperties"] is False, name
+        assert nested["required"], name
+
+
+@pytest.mark.parametrize(
+    "arguments,expected",
+    [
+        ({"search": "current news"}, ("search", {"query": "current news"})),
+        (
+            {"search": "current news", "max_results": 8},
+            ("search", {"query": "current news", "max_results": 8}),
+        ),
+        ({"fetch": "https://example.com"}, ("fetch", {"url": ["https://example.com"]})),
+        (
+            {"fetch": ["https://example.com/a", "https://example.com/b"]},
+            ("fetch", {"url": ["https://example.com/a", "https://example.com/b"]}),
+        ),
+        ({"images": "cat"}, ("images", {"query": "cat"})),
+        # An explicit nested object always wins over the bare string.
+        (
+            {"search": "ignored", "query": "flattened", "max_results": 5},
+            ("search", {"query": "ignored", "max_results": 5}),
+        ),
+    ],
+)
+def test_web_flash_bare_string_actions_are_normalized(
+    arguments: dict, expected: tuple[str, dict]
+) -> None:
+    assert web_flash.normalize_web_action(arguments) == expected
+    filled = SchemaUtils.format_with_schema(arguments, web_flash._input_params("cn"))
+    assert web_flash.normalize_web_action(filled) == expected
+
+
+def test_web_flash_unrecognised_arguments_raise_invalid_argument() -> None:
+    for arguments in ({"max_results": 8}, {"search": "q", "fetch": {"url": ["u"]}}, {}):
+        with pytest.raises(web_flash.WebFlashArgumentError) as exc_info:
+            web_flash.normalize_web_action(arguments)
+        message = str(exc_info.value)
+        assert message.startswith("[INVALID_ARGUMENT]")
+        assert '{"search": {"query": "...", "max_results": 8}}' in message
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"search": {"query": "q", "bogus": 1}},
+        {"search": {"max_results": 8}},
+        {"search": {"query": "q", "max_results": 99}},
+        {"fetch": {"url": ["https://example.com"], "bogus": 1}},
+        {"images": {"query": "q", "max_images": 99}},
+        {"images": {"max_images": 2}},
+    ],
+)
+def test_web_flash_malformed_nested_actions_raise_invalid_argument(
+    arguments: dict,
+) -> None:
+    """The nested object keeps its published constraints at runtime.
+
+    agent-core's schema check falls back to a pydantic model whose nested
+    objects accept extra keys, so without this guard a malformed nested value
+    would reach the web backends unchanged instead of telling the model.
+    """
+    with pytest.raises(web_flash.WebFlashArgumentError) as exc_info:
+        web_flash.normalize_web_action(arguments)
+    message = str(exc_info.value)
+    assert message.startswith("[INVALID_ARGUMENT] web_flash: ")
+    action = next(iter(arguments))
+    assert message.split("web_flash: ", 1)[1].startswith(action), message
+
+
+def test_web_flash_nested_fetch_url_string_is_normalized() -> None:
+    """``{"fetch": {"url": "https://..."}}`` is the nested form of the bare value."""
+    expected = ("fetch", {"url": ["https://example.com"]})
+    arguments = {"fetch": {"url": "https://example.com"}}
+    assert web_flash.normalize_web_action(arguments) == expected
+    filled = SchemaUtils.format_with_schema(arguments, web_flash._input_params("cn"))
+    assert web_flash.normalize_web_action(filled) == expected
+
+
+@pytest.mark.asyncio
+async def test_web_flash_malformed_nested_action_never_reaches_backend(monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessWebSearchTool",
+        lambda **_kwargs: _ChildTool("search", calls),
+    )
+    tool = web_flash.build_web_flash_tool(agent_id="agent")
+
+    with pytest.raises(web_flash.WebFlashArgumentError):
+        await tool.invoke({"search": {"query": "q", "bogus": 1}})
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_web_flash_bare_string_search_reaches_search_backend(monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessWebSearchTool",
+        lambda **_kwargs: _ChildTool("search", calls),
+    )
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessFetchWebpageTool",
+        lambda **_kwargs: _ChildTool("fetch", calls),
+    )
+    tool = web_flash.build_web_flash_tool(agent_id="agent")
+
+    await tool.invoke({"search": "current news", "max_results": 3})
+    await tool.invoke({"fetch": "https://example.com"})
+
+    assert calls == [
+        ("search", {"query": "current news", "max_results": 3}),
+        ("fetch", {"url": ["https://example.com"]}),
+    ]
 
 
 @pytest.mark.asyncio
