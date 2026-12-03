@@ -1588,6 +1588,15 @@ def _web_graph_payload(
     def artifact_ref(value: Any) -> str:
         return str(value or "") if mixed else _capability_id(value)
 
+    # Use the installed pack definitions for both the ordinary graph filter
+    # and the dedicated pack layer.
+    skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
+    try:
+        packs = scan_skillpacks(skills_dir)
+    except Exception:  # noqa: BLE001
+        packs = []
+    pack_ids = {definition.name for definition in packs}
+
     skills = []
     web_skill_refs: dict[str, str] = {}
     web_node_refs: dict[str, str] = {}
@@ -1597,7 +1606,7 @@ def _web_graph_payload(
         for value in disabled_skill_names
         if _normalize_capability_ref(value)
     }
-    disabled_ids: set[str] = set()
+    excluded_ids: set[str] = set()
     for raw_capability in artifact.get("capabilities") or []:
         if not isinstance(raw_capability, dict):
             continue
@@ -1612,11 +1621,12 @@ def _web_graph_payload(
         capability["type"] = capability_type
         layer = "expert" if capability_type == "expert" else "skill"
         artifact_id = f"{layer}:{capability_id}" if mixed else capability_id
-        if capability_type != "expert" and (
+        is_disabled = (
             _normalize_capability_ref(capability_id) in disabled_refs
             or _normalize_capability_ref(capability.get("name")) in disabled_refs
-        ):
-            disabled_ids.add(artifact_id)
+        )
+        if capability_type != "expert" and (capability_id in pack_ids or is_disabled):
+            excluded_ids.add(artifact_id)
             continue
         web_type = capability_type if capability_type in {"skill", "expert"} else "capability"
         web_ref = f"{web_type}:{capability_id}"
@@ -1631,7 +1641,7 @@ def _web_graph_payload(
         if not isinstance(node, dict):
             continue
         capability_id = artifact_ref(node.get("id"))
-        if capability_id in disabled_ids:
+        if capability_id in excluded_ids:
             continue
         web_node = dict(node)
         if capability_id in web_node_refs:
@@ -1645,9 +1655,7 @@ def _web_graph_payload(
             continue
         source_id = artifact_ref(edge.get("source"))
         target_id = artifact_ref(edge.get("target"))
-        if source_id in disabled_ids:
-            continue
-        if target_id in disabled_ids:
+        if source_id in excluded_ids or target_id in excluded_ids:
             continue
         web_edge = dict(edge)
         web_edge["source"] = web_node_refs.get(
@@ -1662,14 +1670,11 @@ def _web_graph_payload(
 
     graph = {"nodes": nodes, "edges": edges}
 
-    # Scan installed SkillPacks from the workspace skills directory; the graph,
-    # the skills page, and the execution-disabled check all read one source.
     pack_nodes = []
     pack_edges = []
     pack_member_nodes = []  # Track member skill nodes that need to be added
     try:
-        skills_dir = Path(skills_root) if skills_root is not None else graph_dir.parent.parent / "skills"
-        for definition in scan_skillpacks(skills_dir):
+        for definition in packs:
             pack_id = definition.name
             member_ids = list(definition.members)
             pack_node_id = f"pack:{pack_id}"
@@ -1695,6 +1700,8 @@ def _web_graph_payload(
             })
             # Create contains edges from pack to each member
             for member_id in member_ids:
+                if member_id in pack_ids:
+                    continue
                 member_ref = web_skill_refs.get(member_id)
                 if not member_ref:
                     # Member skill not in main graph, create a node for it

@@ -192,9 +192,9 @@ Configuration upgrades are saved even if the graph import fails. An interrupted 
 
 | Element | Description |
 |---------|-------------|
-| **Node** | An installed skill. The node label usually matches the skill name or skill ID |
-| **Edge** | A connectable relationship between two skills, meaning the upstream skill output can be used by the downstream skill |
-| **Direction** | `A -> B` means skill A can feed its output into skill B |
+| **Node** | Blue nodes represent individual skills. Each installed skill pack appears as one orange node |
+| **Edge** | A solid line connects compatible skills. Dashed orange lines point from a skill pack to its member skills |
+| **Direction** | On a solid line, `A -> B` means skill A can feed its output into skill B |
 | **Link strength** | The percentage indicating how strongly two skills can connect; higher link strength makes an edge a stronger orchestration candidate |
 | **In-degree** | How many upstream skills can feed into this skill under the current filters |
 | **Out-degree** | How many downstream skills this skill can feed under the current filters |
