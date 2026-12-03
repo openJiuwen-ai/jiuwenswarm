@@ -76,7 +76,6 @@ def _resolve_binding(request: AgentRequest) -> _Binding:
         raise _RnsError("A matching routed TUI session is required for RNS")
     if not _SESSION_ID.fullmatch(sid) or params.get("session_id", sid) != sid:
         raise _RnsError("A matching routed TUI session is required for RNS")
-    lifecycle.validate_id(sid)
     sessions_dir = get_agent_sessions_dir().resolve()
     session_dir, _ = lifecycle.session_paths(sid, sessions_root=sessions_dir)
     metadata = lifecycle.read_json(session_dir / "metadata.json")

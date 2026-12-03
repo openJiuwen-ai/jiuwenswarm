@@ -22,22 +22,19 @@ interface RnsListPayload extends RnsProtocol {
   active_restore_id?: string;
 }
 
-interface RnsRestorePayload {
-  k: number;
-  terminated_tasks: number;
-  notice?: string;
-  remaining_turns?: number | null;
-  session_id: string;
-}
-
 interface RnsPendingOperation extends RnsProtocol {
   state: "pending";
   operation_id: string;
 }
 
-interface RnsCompletedOperation extends RnsProtocol, RnsRestorePayload {
+interface RnsCompletedOperation extends RnsProtocol {
   state: "completed";
   operation_id: string;
+  k: number;
+  terminated_tasks: number;
+  notice?: string;
+  remaining_turns?: number | null;
+  session_id: string;
 }
 
 interface RnsTerminalOperation extends RnsProtocol {
@@ -50,7 +47,6 @@ type RnsOperation = RnsPendingOperation | RnsCompletedOperation | RnsTerminalOpe
 
 const RESTORE_LABEL = "恢复文件";
 const LAST_RESTORE = "查看上次恢复结果";
-const RPC_TIMEOUT_MS = 30_000;
 const RESTORE_WAIT_MS = 180_000;
 const STATUS_INTERVAL_MS = 1_000;
 const STATUS_TIMEOUT_MS = 5_000;
@@ -59,7 +55,7 @@ async function requestRns<T extends RnsProtocol>(
   ctx: CommandContext,
   method: "rns.list" | "rns.restore" | "rns.status",
   params: Record<string, unknown>,
-  timeoutMs = RPC_TIMEOUT_MS,
+  timeoutMs?: number,
 ): Promise<T> {
   const response = await ctx.request<T>(method, { ...params, session_id: ctx.sessionId }, timeoutMs);
   if (response?.rns_protocol !== 1) {
@@ -179,7 +175,7 @@ async function executeRns(ctx: CommandContext, rawArgs: string): Promise<void> {
       question: "选择文件恢复点（1=最近一轮）",
       options,
     }], "rns_select");
-    const selectedOption = selection[0]?.selected_options?.[0] || selection[0]?.custom_input;
+    const selectedOption = selection[0]?.selected_options?.[0];
     if (!selectedOption || selectedOption === "current") {
       ctx.addItem(addInfo(ctx.sessionId, "已取消 RNS 恢复，保持当前状态。", "c"));
       return;
@@ -241,7 +237,6 @@ export function createRnsCommand(): SlashCommand {
     usage: "/rns",
     example: "/rns",
     kind: CommandKind.BUILT_IN,
-    takesArgs: false,
     action: executeRns,
   };
 }
