@@ -296,8 +296,8 @@ export interface ChatRuntime {
   interruptResultClearTimer: ReturnType<typeof setTimeout> | null;
   /**
    * Epoch of the last authoritative settlement (pause/cancel, lifecycle stop,
-   * or Goal stream terminal) for this turn. While set, a lagging runtime
-   * snapshot or synthetic recovery event must not relight foreground
+   * Goal stream terminal, or completed live round) for this turn. While set,
+   * a lagging runtime snapshot or synthetic recovery event must not relight foreground
    * processing; the next real processing_status(true), Goal command, or user
    * send clears it.
    */
@@ -1472,7 +1472,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, interruptSettledEpoch: Date.now() },
+          [sessionId]: { ...runtime, interruptSettledEpoch: Math.max(Date.now(), (runtime.interruptSettledEpoch ?? 0) + 1) },
         },
       };
     });
