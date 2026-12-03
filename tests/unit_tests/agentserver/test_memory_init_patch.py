@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -153,6 +155,52 @@ def test_coding_memory_rail_is_not_deferred(memory_patch):
     )
 
 
+def test_patch_requires_synchronous_upstream_vector_loader(memory_patch):
+    """补丁依赖新版 agent-core 的同步向量加载；pin 未升级时应在此失败。"""
+    assert not inspect.iscoroutinefunction(memory_init_patch._original_load_vector)
+    assert MemoryIndexManager._load_vector_extension is memory_init_patch._load_vector_once
+
+
+@pytest.mark.asyncio
+async def test_missing_embedding_config_triggers_rebuild(memory_patch, tmp_path):
+    """provider 为空的重建判断回归上游后，移除 embedding 配置仍要清表重建。"""
+    assert (
+        MemoryIndexManager._needs_rebuild_on_config_change.__name__
+        == "_needs_rebuild_on_config_change"
+    )
+    memory_dir = tmp_path / "memory"
+    memory_dir.mkdir()
+    manager = MemoryIndexManager(
+        "agent-rebuild",
+        _DirWorkspace(str(memory_dir)),
+        MemorySettings(),
+        "memory",
+    )
+    await manager.initialize()
+    try:
+        assert manager.provider is None
+
+        def _mark_old_provider() -> None:
+            row = manager.db.execute(
+                "SELECT value FROM meta WHERE key = ?",
+                ("memory_index_meta_v1",),
+            ).fetchone()
+            assert row is not None
+            meta = json.loads(row["value"])
+            meta["provider"] = "openai"
+            meta["model"] = "text-embedding-3-small"
+            manager.db.execute(
+                "UPDATE meta SET value = ? WHERE key = ?",
+                (json.dumps(meta), "memory_index_meta_v1"),
+            )
+            manager.db.commit()
+
+        await manager._db(_mark_old_provider)
+        assert await manager._needs_rebuild_on_config_change() is True
+    finally:
+        await manager.close()
+
+
 def test_template_stable_path_is_process_private():
     path = memory_init_patch._template_stable_path()
     assert f"jws_empty_memory_{os.getpid()}.db" in path
@@ -254,8 +302,8 @@ async def test_existing_db_is_not_replaced(memory_patch, tmp_path, monkeypatch):
         await manager.close()
 
 
-def test_adapter_init_defers_memory_only_on_enterprise() -> None:
-    """个人版不装推迟建库补丁，保持上游原路径。"""
+def test_adapter_init_applies_memory_patch_for_all_editions() -> None:
+    """记忆初始化补丁不依赖企业版门禁。"""
     src = (
         Path(__file__).resolve().parents[3]
         / "jiuwenswarm"
@@ -265,20 +313,20 @@ def test_adapter_init_defers_memory_only_on_enterprise() -> None:
         / "interface_deep.py"
     ).read_text(encoding="utf-8")
     start = src.find("apply_deepagent_task_plan_binding_patch()")
-    body = src[start : start + 1200]
+    body = src[start : start + 1400]
     enterprise_at = body.find("enterprise = is_enterprise()")
-    if_at = body.find("if enterprise:")
     mem_at = body.find("apply_memory_init_patch()")
+    if_at = body.find("if enterprise:")
     ctx_at = body.find("apply_context_read_patch()")
     assert enterprise_at != -1
-    assert if_at != -1
     assert mem_at != -1
+    assert if_at != -1
     assert ctx_at != -1
-    assert enterprise_at < if_at < mem_at < ctx_at
+    assert enterprise_at < mem_at < if_at < ctx_at
 
 
-def test_non_enterprise_adapter_skips_memory_patches(monkeypatch):
-    """运行时：非企业版构造 adapter 不安装 memory / context 补丁。"""
+def test_non_enterprise_adapter_applies_memory_patch_only(monkeypatch):
+    """运行时：非企业版只装 memory 补丁，不装 context 补丁。"""
     import jiuwenswarm.server.runtime.agent_adapter.interface_deep as deep_mod
 
     calls: list[str] = []
@@ -308,7 +356,7 @@ def test_non_enterprise_adapter_skips_memory_patches(monkeypatch):
 
     adapter = deep_mod.JiuWenSwarmDeepAdapter.__new__(deep_mod.JiuWenSwarmDeepAdapter)
     deep_mod.JiuWenSwarmDeepAdapter.__init__(adapter)
-    assert calls == []
+    assert calls == ["memory"]
 
 
 def test_enterprise_adapter_applies_memory_patches(monkeypatch):

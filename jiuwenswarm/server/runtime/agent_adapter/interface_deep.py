@@ -1204,9 +1204,9 @@ class JiuWenSwarmDeepAdapter:
         # 与索引全写进 agent_default。agent_id / service_id 保持企业语义不变
         # （个人版的租户身份经 env 命名空间传递，不走这两个字段）。
         enterprise = is_enterprise()
+        # 空记忆库拷模板、建库放线程、第一句回复不等建库：个人版同样需要。
+        apply_memory_init_patch()
         if enterprise:
-            # 空记忆库拷模板、建库放线程、第一句回复不等建库。仅企业版。
-            apply_memory_init_patch()
             # 读人设文件时跳过跨进程读写锁。仅企业版。
             apply_context_read_patch()
         if workspace_dir:
