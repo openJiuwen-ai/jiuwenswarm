@@ -155,9 +155,9 @@ async function mountConnection(context, sessionIds, setup = () => {}) {
       });
       return { pending };
     },
-    beginSend(content, sessionId = sessionIds[0], mediaItems) {
+    beginSend(content, sessionId = sessionIds[0], mediaItems, options) {
       let pending;
-      act(() => { pending = api.sendMessage(content, sessionId, mediaItems); });
+      act(() => { pending = api.sendMessage(content, sessionId, mediaItems, options); });
       return pending;
     },
     async send(content, sessionId = sessionIds[0], mediaItems) {
@@ -2406,4 +2406,79 @@ for (const oldTerminalFirst of [false, true]) {
       assert.equal(c.runtime().isProcessing, false);
     } finally { await c.dispose(); }
   });
+}
+
+for (const workMode of ['work', 'code']) {
+  for (const boundary of ['none', 'chat.final', 'chat.error']) {
+    const identities = boundary === 'none' ? ['top-level'] : ['top-level', 'output order'];
+    const phases = boundary === 'none' ? ['running'] : ['pending start', 'running'];
+    for (const identity of identities) {
+      for (const phase of phases) {
+        test(`old terminal preserves the queued input execution target (${workMode}, ${boundary}, ${identity}, ${phase})`, async (context) => {
+          const sid = `execution-target-${workMode}-${boundary}-${identity}-${phase}`;
+          const c = await mountConnection(context, [sid], () => {
+            useSessionStore.getState().setCurrentSession({ session_id: sid, mode: 'agent', work_mode: workMode });
+          });
+          const sends = () => c.requests.filter((request) => request.method === 'chat.send');
+          const event = (name, requestId, payload = {}) => c.receive(name, {
+            event_type: name, session_id: sid, request_id: requestId, ...payload,
+          });
+          const start = (requestId, executionId) => {
+            event('runtime.accepted', requestId, { accepted: true });
+            event('chat.processing_status', requestId, { is_processing: true, execution_id: executionId });
+          };
+          try {
+            await c.send('guide');
+            const guide = sends().at(-1).id;
+            start(guide, 'execution-guide');
+            act(() => {
+              useChatStore.getState().addToTaskQueue(sid, 'hello');
+              useChatStore.getState().addToTaskQueue(sid, 'weather');
+            });
+            event('chat.final', guide, { content: 'guide reply', execution_id: 'execution-guide' });
+            await act(async () => {});
+            const hello = sends().at(-1).id;
+            assert.notEqual(hello, guide);
+            if (phase === 'running') start(hello, 'execution-hello');
+            const queued = c.runtime().taskQueue[0];
+            const ownerExecutionId = phase === 'running' ? 'execution-hello' : null;
+            assert.equal(c.runtime().activeExecutionId, ownerExecutionId);
+            const oldIdentity = identity === 'output order'
+              ? { request_id: undefined, output_order: { request_id: guide, sequence: 9 } } : {};
+            if (boundary === 'chat.final') {
+              event(boundary, guide, {
+                event_type: '', content: '', execution_id: 'execution-guide', ...oldIdentity,
+              });
+            } else if (boundary === 'chat.error') {
+              event(boundary, guide, {
+                code: 'MODEL_ERROR', error: 'old failure', execution_id: 'execution-guide', ...oldIdentity,
+              });
+            }
+            await act(async () => {});
+            assert.equal(c.runtime().activeExecutionId, ownerExecutionId,
+              'an old terminal cannot replace or invent the new execution target');
+            assert.equal(c.runtime().isProcessing, true);
+            assert.deepEqual(c.runtime().taskQueue.map((task) => task.content), ['weather']);
+            assert.deepEqual(sends().map((request) => request.params.content), ['guide', 'hello']);
+            if (phase === 'pending start') start(hello, 'execution-hello');
+            const pending = c.beginSend(queued.content, sid, [], { queuedTaskId: queued.id });
+            await act(async () => {});
+            const steer = sends().at(-1);
+            assert.equal(steer.params.input_mode, 'steer');
+            assert.equal(steer.params.expected_execution_id, 'execution-hello');
+            event('runtime.accepted', steer.id, {
+              accepted: true, input_boundary: 'stream', execution_id: 'execution-hello',
+            });
+            await c.respond(steer, { accepted: true });
+            assert.equal(await pending, true);
+            assert.equal(c.runtime().taskInputReceipts[queued.id].status, 'accepted');
+            assert.equal(c.runtime().taskQueue.length, 0);
+            assert.equal(c.runtime().isProcessing, true);
+            assert.equal(c.runtime().activeExecutionId, 'execution-hello');
+            assert.equal(sends().filter((request) => request.params.input_mode !== 'steer').length, 2);
+          } finally { await c.dispose(); }
+        });
+      }
+    }
+  }
 }

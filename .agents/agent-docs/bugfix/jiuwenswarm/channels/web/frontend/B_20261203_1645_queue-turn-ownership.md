@@ -259,3 +259,29 @@ session-error-lifecycle 4/4；两分支 Vite 生产构建通过。
 合并后 session-input 为 130/135、129/134，仍是原基线相同的 5 项失败；
 App personal workflow 为 16/17、13/17，失败名称与前述同环境修复前对照相同。
 上述失败和未执行的事故 WHL 真实模型/浏览器全量验收不计入通过项。
+
+## 2026-12-03 旧终态执行身份写入隔离
+
+复核 !11669 `0a1e34d15` / !11670 `688600250` 发现：普通旧 final / chat.error 在被
+isStaleForegroundTerminal 拦住之前，resolveEventSessionId 已将旧 execution_id 写回当前
+Runtime。队列虽不再提前出队，运行中的 hello 却被标成旧 guide 的执行；点击队列“立即发送”
+时会携带错误的 expected_execution_id。服务端 enqueue_bound_session_input 对已结束或不存在
+的目标执行拒绝补充输入。前述读代码与真实 hook 回放证据位于 artifacts/issue7660-stop-review-20261203。
+
+在普通旧 final 路由前判定归属，仅抑制其执行身份写入，保留旧输出的原有收尾路径；Goal、
+跨会话、自动化和子任务总结继续沿各自现有路径。chat.error 同样在路由前计算旧轮判定，
+并复用该结果收尾旧输出。有效当前事件仍可更新执行身份，不改公共协议或服务端准入规则。
+
+新增 18 项真实 hook / store / WebClient 回归，覆盖 Work/Code、旧 final/error、顶层及
+output_order 单号、下一轮待开始/已运行，以及无旧帧的正向对照。修复前两分支均 2 通过、
+16 失败；修复后均 18/18。断言旧终态不会污染或凭空恢复新轮 execution_id，天气查询仍在
+队列；随后通过实际 queuedTaskId 发送入口，断言 input_mode=steer、
+expected_execution_id=execution-hello，并以 runtime.accepted 验证输入被接收、移出队列，
+原 hello 执行继续运行。
+
+完整流式套件 develop 257/257、release 254/254；ACK 57/57、55/55；
+Team HTTP/SSE live recovery 两分支均 28/28；develop session-error-lifecycle 4/4；
+两分支 Vite 生产构建通过。session-input 为 130/135、129/134，仍保留与修复前完整名称
+一致的 5 项失败，不计入通过项。证据位于 artifacts/issue7660-identity-fix-20261203。
+原生 WebSocket 传输由测试替身回放；未重跑事故 WHL 的真实模型/浏览器全量验收，
+新提交远端 CI 另行核对。未运行本地静态检查或格式化。
