@@ -765,15 +765,12 @@ async def _finalize(
         open_issue_count = _count_open_issues(report)
 
     # Prefer multi-version tabs already synced from ppt_flow (V0/V1/V2…).
-    existing_wb: dict[str, Any] = {}
     wb_path = run_dir / "ppt_workbench.json"
-    if wb_path.is_file():
-        try:
-            loaded = json.loads(wb_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                existing_wb = loaded
-        except (OSError, json.JSONDecodeError):
-            existing_wb = {}
+    try:
+        loaded = json.loads(await asyncio.to_thread(wb_path.read_text, encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        loaded = None
+    existing_wb = loaded if isinstance(loaded, dict) else {}
     versions = [
         item for item in (existing_wb.get("versions") or []) if isinstance(item, dict)
     ]

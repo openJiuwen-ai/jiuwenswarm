@@ -63,6 +63,7 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         )
     if not versions:
         versions = [{"version": "V0", "artifact_id": artifact_id, "label": "V0", "score": None}]
+    compare_from = str(params.get("compare_from_artifact_id") or "").strip()
     evaluation_summary = _evaluation_summary_for_artifact(task, workbench, artifact_id)
     report = _evaluation_report_for_artifact(task, artifact_id)
     if report:
@@ -110,6 +111,14 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         "slides": slides,
         "evaluation_summary": evaluation_summary,
         "open_issue_count": open_issue_count,
+        "evaluated_open_issue_count": (
+            open_issue_count if report and isinstance(report.get("issues"), list) else None
+        ),
+        **(
+            {"comparison_rounds": _comparison_rounds(task, versions, compare_from, artifact_id)}
+            if compare_from
+            else {}
+        ),
         "download_url": download_url,
         "brief_question": question,
         "wait_reason": wait_reason,
@@ -673,6 +682,57 @@ def _evaluation_report_for_artifact(task: Any, artifact_id: str) -> dict[str, An
     if not reports:
         return None
     return max(reports, key=lambda item: (item[0], item[1]))[2]
+
+
+def _comparison_rounds(
+    task: Any, versions: list[dict[str, Any]], before: str, after: str, *, model_evidence: bool = False
+) -> list[dict[str, Any]]:
+    """Return recorded issue transitions after the earlier version through the later version."""
+    artifact_ids = [item.get("artifact_id") for item in versions]
+    if before not in artifact_ids or after not in artifact_ids:
+        raise RsiBadRequest("对比版本不存在")
+    start, end = artifact_ids.index(before), artifact_ids.index(after)
+    if start >= end:
+        raise RsiBadRequest("请选择两个不同版本，并将较早版本作为对比起点")
+    rounds = []
+    for version in versions[start + 1:end + 1]:
+        report = _evaluation_report_for_artifact(task, version["artifact_id"]) or {}
+        issues = report.get("issues")
+        tracked = report.get("tracking_version") is not None and isinstance(issues, list)
+        changes = dict.fromkeys(("new", "resolved", "reopened"), 0)
+        excerpts: dict[str, list[str]] = {change: [] for change in changes}
+        excerpt_limit = 6 if model_evidence else 2
+        excerpt_length = 500 if model_evidence else 400
+        if tracked:
+            for issue in issues:
+                if not isinstance(issue, dict):
+                    continue
+                change = issue.get("change")
+                if not isinstance(change, str) or change not in changes:
+                    continue
+                changes[change] += 1
+                description = issue.get("description")
+                if isinstance(description, str) and description.strip() and len(excerpts[change]) < excerpt_limit:
+                    evidence = description.strip()[:excerpt_length]
+                    verification = issue.get("verification")
+                    verification_text = verification.strip() if isinstance(verification, str) else ""
+                    if model_evidence and change == "resolved" and verification_text:
+                        evidence += "\n复核记录：" + verification_text[:excerpt_length]
+                    excerpts[change].append(evidence)
+        rounds.append({
+            "artifact_id": version["artifact_id"],
+            "version": version.get("version") or version.get("label") or version["artifact_id"],
+            "new_count": changes["new"] if tracked else None,
+            "resolved_count": changes["resolved"] if tracked else None,
+            "reopened_count": changes["reopened"] if tracked else None,
+            "coverage_incomplete": report.get("coverage_complete") is False,
+            "highlights": [
+                {"change": change, "description": description}
+                for change, descriptions in excerpts.items()
+                for description in descriptions
+            ],
+        })
+    return rounds
 
 
 def _evaluation_summary_for_artifact(

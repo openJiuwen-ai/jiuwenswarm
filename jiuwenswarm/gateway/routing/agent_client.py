@@ -49,7 +49,12 @@ class _ReceiverFailure:
 
 
 def _unary_timeout_seconds(envelope: E2AEnvelope) -> float:
-    """The PPT flow covers the full optimize loop. Other unary calls stay at 600s."""
+    """Return the Gateway's wait limit for the AgentServer response.
+
+    After one hour, Gateway stops waiting for the PPT flow response. This
+    timeout does not cancel the run. AgentServer applies the flow's own
+    runtime budget (12 hours by default). Other unary calls wait up to 600s.
+    """
     method = getattr(envelope, "method", None)
     if method == "rsi.ppt.flow":
         return _PPT_FLOW_TIMEOUT_SECONDS
