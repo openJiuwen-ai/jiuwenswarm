@@ -83,6 +83,7 @@ _AUTO_REVIEWER_UI_METADATA_KEYS = (
     "remaining_forbidden_actions",
     "reviewer_status",
     "risk_level",
+    "tool_category",
     "user_authorization",
     "user_review_hint",
 )
@@ -205,6 +206,8 @@ def build_permission_rail(
     trusted_search_urls: Any = None,
     channel_id: str = "",
     session_artifact_paths: Any = None,
+    base_rail_factory: Callable[..., Any] | None = None,
+    policy_evaluator_factory: Callable[..., Any] | None = None,
 ) -> Any | None:
     """Build openjiuwen PermissionInterruptRail for tool permission checks.
 
@@ -962,7 +965,7 @@ def build_permission_rail(
         if channel_id == "process_cli":
             from jiuwenswarm.channels.process_cli.permissions import ProcessCliPermissionInterruptRail
             permission_rail_class = ProcessCliPermissionInterruptRail
-        permission_rail = permission_rail_class(
+        permission_rail = (base_rail_factory or permission_rail_class)(
             config=permission_config,
             tool_names=tool_names,
             llm=llm,
@@ -1026,6 +1029,10 @@ def build_permission_rail(
                 trusted_search_urls=trusted_search_urls,
                 written_permissions=_get_written_permissions,
                 session_artifact_paths=session_artifact_paths,
+                policy_evaluator=(
+                    policy_evaluator_factory(permission_rail, effective_workspace_root)
+                    if policy_evaluator_factory is not None else None
+                ),
             )
             permission_rail.set_trusted_dirs(None)
 

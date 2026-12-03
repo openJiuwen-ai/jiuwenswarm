@@ -540,6 +540,7 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
                     "status",
                     "is_error",
                     "summary",
+                    "reviewer_metadata",
                     "graph_status",
                     "graph_build",
                     "direct_display",
