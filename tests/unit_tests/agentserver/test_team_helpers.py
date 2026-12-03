@@ -471,7 +471,7 @@ async def test_apply_team_skill_selection_includes_builtin_catalog_for_capabilit
         scope=SCOPE_TEAM,
         entity_id="creator-team",
     )
-    assert visibility.allow == ["workswarm-builtin", "skill-creator"]
+    assert visibility.allow == ["skill-creator", "workswarm-builtin"]
     assert visibility.deny == []
     assert reloads == ["session-creator"]
 
