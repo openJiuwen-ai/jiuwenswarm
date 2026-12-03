@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../utils/uuid';
 import { webClient } from '../services/webClient';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { assetPublishApi } from '../services/assetPublishApi';
@@ -232,7 +233,7 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     }
     if (!attempt.current) {
       const draftId = draft.draft_id;
-      attempt.current = createCommitAttempt(crypto.randomUUID(), (requestId) =>
+      attempt.current = createCommitAttempt(generateUuidV4(), (requestId) =>
         assetPublishApi.commit(draftId, requestId),
       );
     }
@@ -282,7 +283,7 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     try {
       // Resume the persisted plan, not a new preflight: independently uploaded
       // members and uncertain upload IDs must remain owned by this operation.
-      const next = await assetPublishApi.commit(record.draft_id || operationId, crypto.randomUUID());
+      const next = await assetPublishApi.commit(record.draft_id || operationId, generateUuidV4());
       if (current(version)) updateSubmission(next);
     } catch (failure) {
       if (current(version)) {
