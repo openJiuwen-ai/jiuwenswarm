@@ -117,6 +117,25 @@ Default）要配置源，否则合并 YAML 模板 + 用户 override 并经 `reso
   非法值在创建或热重载时引发 `ValueError`。适配器先校验再发布配置快照，
   重载遇到非法时限时保留原时限。该值约束整轮经过的时间，轮内活动不会重置计时。
 
+- **N18 spawn 出口剥离 Track B 业务键**：N5 的「Track B 永不驻留 os.environ」靠事后
+  pop 维持（启动 ingest、memory/同步清理），但 deep 适配器 `create_instance` 每次会话
+  都会 `load_dotenv_runtime(override=True)` 重灌 config/.env（会话配置 `${VAR}` 插值
+  依赖，不可删），pop 触发时机又随 node 同步行为漂移——驻留污染不可根除，泄露窗口
+  不可消除。防线前移到子进程环境的两条已知出口：`server/runtime/spawn_env_strip_patch.py`
+  按名单（`BUSINESS_MIRROR_KEYS` 全集，`env_keys_with_product_aliases` 连
+  `JIUWENCLAW_*` 别名）剥离：① agent-core `OperationUtils.prepare_environment`
+  （ShellOperation/CodeOperation 全部 spawn 点的汇聚处）；② worktree `_git_env`
+  （WorktreeRail 全部 git 子进程；`git worktree add` 会执行仓库侧 post-checkout
+  钩子，泄露面与 bash 工具同类）。语义与 command_tools._build_subprocess_env 同序：
+  先剥 os.environ 驻留副本、再 merge `custom_env`/`extra_env`——skill 凭证注入等
+  显式出口恒生效（凭证键往往同时驻留 .env，先 merge 后剥会把显式值一并误剥）。
+  安装点两处：app_agentserver 启动序列（H1 卫生区之后、任何会话之前）与
+  extensions/clawee.py（yuanrong FaaS 入口，不经 app_agentserver）的
+  `_ensure_server_initialized_async`。安装 fail-soft：core 符号漂移仅告警放弃、
+  不阻断启动（task_tool_debug_patch 的 unsupported_sdk 先例）。名单在产品侧维护，
+  agent-core 不反向依赖；非名单键照常透传。新增业务键必须同步
+  `BUSINESS_MIRROR_KEYS`。
+
 ## 接口契约
 
 | 模块 | 关键符号 | 语义要点 |
@@ -131,6 +150,7 @@ Default）要配置源，否则合并 YAML 模板 + 用户 override 并经 `reso
 | `mode_matrix.py` | `resolve_request_mode` / `ResolvedMode` / `deprecate_mode` / `DEPRECATION_MAP` / `NEW_CANONICAL_MODES` / `WEB_COMPOSABLE_MODES` / `is_plan_mode` 等 | N13；8 种 canonical 三段 |
 | `work_mode.py` | `SUPPORTED_WORK_MODES` / `normalize_work_mode` / `resolve_default_project_id` / `is_default_project_id` | N14 |
 | `context_keys.py` | `JIUWENSWARM_CHANNEL_CONTEXT_KEY` | [[S_01]] N5 |
+| `server/runtime/spawn_env_strip_patch.py` | `apply/remove_spawn_env_strip_patch` / `_track_b_child_env_blacklist` | N18；agent-core 两条 spawn 出口（prepare_environment + worktree _git_env）按名单剥离 Track B 驻留键 |
 
 ## 数据结构
 
@@ -163,6 +183,8 @@ Default）要配置源，否则合并 YAML 模板 + 用户 override 并经 `reso
   [[S_03]] Mode 枚举同步。
 - 改代理解析 → Windows 大小写 / NO_PROXY 四形态 / 去代理重试回归
   （`test_http_proxy_config.py`）。
+- 新增 Track B 业务键 → 同步 `BUSINESS_MIRROR_KEYS`（N18 出口剥离与 command_tools
+  黑名单共用该名单）+ `test_spawn_env_strip_patch.py` 名单键断言确认覆盖。
 
 ## 与其它 spec 的关系
 

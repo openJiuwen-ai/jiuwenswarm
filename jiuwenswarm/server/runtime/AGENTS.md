@@ -45,6 +45,7 @@ Agent 运行时域：负责 agent 实例的**装配、缓存、借用、预热�
 | [tenant_catalog_registry.py](tenant_catalog_registry.py) | 110 | 租户目录注册表 |
 | [runtime_scope.py](runtime_scope.py) | 95 | `RuntimeScopeKey`（租户/服务/agent 三级作用域） |
 | [tenant_context.py](tenant_context.py) | 91 | ContextVar 租户工作区绑定 |
+| [spawn_env_strip_patch.py](spawn_env_strip_patch.py) | 140 | agent-core 两条 spawn 出口（prepare_environment + worktree _git_env）剥离 Track B 业务键 patch（app_agentserver + clawee 两安装点，防 printenv 泄露，[[S_08]] N18） |
 | [mem_reclaimer.py](mem_reclaimer.py) | 81 | 周期 gc.collect + malloc_trim（默认关，`JIUWENSWARM_GC_RECLAIM_INTERVAL`） |
 | [context_read_patch.py](context_read_patch.py) | 78 | 人设文件读锁 patch（仅企业版） |
 | [session_owner_routing.py](session_owner_routing.py) | 23 | 控制续跑绑定到已验证 session owner |
