@@ -19,6 +19,7 @@ gateway 拆分：ConfigAdapter（AgentServer 进程）复用这些成熟实现�
 
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
 import importlib.util
 import inspect
@@ -35,7 +36,9 @@ from typing import Any
 
 from openjiuwen.core.foundation.llm import ProviderType
 
+from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
 from jiuwenswarm.common.config import (
     DEFAULT_SWARMFLOW_ENABLED,
     DEFAULT_SWARMFLOW_WORKTREE_ENABLED,
@@ -50,6 +53,7 @@ from jiuwenswarm.common.config import (
     TEAM_MEMBER_MESSAGING_CONFIG_PATH,
     TEAM_MEMBER_SUBTASK_DEPTH_CONFIG_PATH,
     TEAM_TASK_VERIFICATION_CONFIG_PATH,
+    coerce_config_bool,
     coerce_subtask_depth,
     get_config,
     get_config_raw,
@@ -68,6 +72,7 @@ from jiuwenswarm.common.config import (
     update_memory_forbidden_enabled_in_config,
     update_permissions_profile_in_config,
     update_progressive_tool_optimize_in_config,
+    update_rea_enabled_in_config,
     update_rsi_enabled_in_config,
     update_setup_guide_enabled_in_config,
     update_skill_evolution_enabled_in_config,
@@ -80,8 +85,8 @@ from jiuwenswarm.common.config import (
     update_team_organization_ui_in_config,
     update_comfyui_workflow_enabled_in_config,
     update_task_asr_in_config,
-    update_team_scheduled_dispatch_in_config,
     update_team_code_todo_reminder_disabled_in_config,
+    update_team_goal_settings_in_config,
     update_team_member_messaging_in_config,
     update_team_member_subtasks_in_config,
     update_team_task_verification_in_config,
@@ -93,6 +98,7 @@ from jiuwenswarm.common.recommendation_switches import (
     flatten_recommendation_for_config_panel,
     save_recommendation_switches,
 )
+from jiuwenswarm.common.config_panel.cua_permission_guide import open_macos_cua_permission_guide
 from jiuwenswarm.common.config_panel.external_cli_read import (
     EXTERNAL_CLI_AGENT_KEY_SUFFIXES,
     EXTERNAL_CLI_AGENT_KINDS,
@@ -120,6 +126,9 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     normalize_affinity_request,
     parse_bool as parse_kvc_bool,
     get_affinity_status,
+)
+from jiuwenswarm.common.config_panel.memory_config import (
+    MEMORY_FIELDS, flatten_memory_config, parse_memory_updates, save_memory_updates,
 )
 from jiuwenswarm.common.utils import get_env_file
 from jiuwenswarm.common.version import get_runtime_version
@@ -229,6 +238,10 @@ class ConfigChangeSet:
             scopes.add("search")
         for key in self.yaml_updated:
             key_text = str(key)
+            if key_text == "team_leader_goal_enabled":
+                # New-team policy only: do not rebuild active runners.
+                scopes.add("web_ui")
+                continue
             if key_text in MOA_CONFIG_KEYS:
                 # Refresh UI settings; execution adopts snapshots at the next turn.
                 scopes.add("web_ui")
@@ -244,7 +257,9 @@ class ConfigChangeSet:
             elif key_text == "trajectory_ui_diagnosis_enabled":
                 # Diagnosis owns the trajectory data plane and diagnosis entry.
                 scopes.update({"agent_runtime", "web_ui"})
-            elif key_text in WEB_UI_YAML_KEYS or key_text.startswith("a2ui_"):
+            elif key_text == "memory_portal_enabled":
+                scopes.add("web_ui")
+            elif key_text in WEB_UI_YAML_KEYS or key_text == "rea_enabled" or key_text.startswith("a2ui_"):
                 scopes.add("web_ui")
             else:
                 scopes.add("agent_runtime")
@@ -272,6 +287,7 @@ class ConfigApplyResult:
     canonical_config: dict[str, str] | None = None
     pending_permission_profile: str | None = None
     pending_permission_key: str | None = None
+    cua_agent_just_enabled: bool = False
 
 
 # .env 路径（调用方可 monkeypatch 本模块属性以隔离测试）
@@ -398,6 +414,7 @@ CONFIG_YAML_KEYS = frozenset({
     "memory_forbidden_enabled",
     "memory_forbidden_description",
     "a2ui_enabled",
+    "rea_enabled",
     "rsi_enabled",
     "cua_agent_enabled",
     "trajectory_ui_diagnosis_enabled",
@@ -414,6 +431,7 @@ CONFIG_YAML_KEYS = frozenset({
     "team_member_messaging_enabled",
     "team_member_subtasks_enabled",
     "team_code_todo_reminder_disabled",
+    "team_leader_goal_enabled",
     "external_cli_agent_claude_enabled",
     "external_cli_agent_claude_use_builtin",
     "external_cli_agent_claude_cli_path",
@@ -435,6 +453,7 @@ TEAM_DISPATCH_CONFIG_KEYS = frozenset({
     "team_member_messaging_enabled",
     "team_member_subtasks_enabled",
     "team_code_todo_reminder_disabled",
+    "team_leader_goal_enabled",
 })
 # Settings toggles that only change YAML; AgentServer reads the file next turn.
 RECOMMENDATION_UI_CONFIG_KEYS = frozenset({
@@ -642,7 +661,9 @@ def flatten_team_dispatch_for_config_panel(raw: dict[str, Any]) -> dict[str, str
         DEFAULT_TEAM_MEMBER_MESSAGING_ENABLED,
     )
     subtask_depth = get_nested_config_value(raw, TEAM_MEMBER_SUBTASK_DEPTH_CONFIG_PATH, 0)
+    team = get_nested_config_value(raw, ("modes", "team", "jiuwen_team"), {})
     return {
+        "team_leader_goal_enabled": "true" if leader_goal_enabled(team) else "false",
         "team_scheduled_dispatch_enabled": "true" if str(dispatch_mode).strip() == "scheduled" else "false",
         "team_task_verification_enabled": "true" if parse_config_switch_bool(verification) else "false",
         "team_member_messaging_enabled": "true" if parse_config_switch_bool(member_messaging) else "false",
@@ -979,14 +1000,67 @@ def _detect_custom_agent_cli(cli_agent: str, cli_path: str) -> dict[str, Any]:
 
 
 def _detect_cli_at(normalized_agent: str, cli_path: str, use_builtin: bool = False) -> dict[str, Any]:
-    # use_builtin 且未显式给路径时，优先解析内置托管 CLI；解析失败再回退 PATH 搜索。
+    # 内置 agent（claude/codex）的所有探测统一以"内置 SDK 是否可用"为前提
+    # （集群模式拉成员依赖 SDK，PATH 上的裸 CLI 不算数——!10678 讨论）：
+    # runtime 清单 required_modules 全部可导入 + reference_version 非空，
+    # 任一不满足即 missing（卡片出"一键安装"入口）——显式配置的自定义路径
+    # 同样受此门控，SDK 缺失时自定义 CLI 单独存在并不能让成员被拉起。
+    # SDK 就绪后再按路径来源判 CLI：显式路径 → 校验该路径；无显式路径 →
+    # 内置托管 CLI 文件存在。
+    # 自定义（上传）agent 不在 runtime 清单里，missing_external_cli_sdk_modules
+    # 会对它们抛 ValueError、reference_version 也恒为空——门控只对清单覆盖
+    # 的内置 agent 生效，自定义 agent 的可用性由上传 CLI 自身的探测校验
+    # （!10678 第二轮检视）。
+    reference_version = external_cli_reference_version(normalized_agent)
+    if normalized_agent in EXTERNAL_CLI_AGENT_KINDS:
+        try:
+            missing_modules = missing_external_cli_sdk_modules(normalized_agent)
+        except RuntimeError as exc:
+            # 清单缺失/损坏/schema 不符是环境级错误，与 _verify_installed_runtime
+            # 的验收失败同语义：按"内置 SDK 未就绪"降级为 missing（卡片出
+            # 一键安装入口），不让清单错误穿透到探测/保存接口——保存管线只把
+            # ValueError 转 BadRequest，RuntimeError 会变成 500（!10678 检视）。
+            return {
+                "cli_agent": normalized_agent,
+                "status": "missing",
+                "path": "",
+                "version": "",
+                "reference_version": reference_version,
+                "reason": "builtin_not_installed",
+                "message": f"{normalized_agent} builtin sdk not installed: manifest unavailable: {exc}",
+            }
+        if missing_modules or not reference_version:
+            return {
+                "cli_agent": normalized_agent,
+                "status": "missing",
+                "path": "",
+                "version": "",
+                "reference_version": reference_version,
+                "reason": "builtin_not_installed",
+                "message": f"{normalized_agent} builtin sdk not installed"
+                + (
+                    f": missing modules {', '.join(missing_modules)}"
+                    if missing_modules
+                    else "; reference version unavailable"
+                ),
+            }
     effective_cli_path = cli_path.strip()
-    if not effective_cli_path and use_builtin:
-        effective_cli_path = external_cli_managed_cli_path(normalized_agent)
+    if normalized_agent in EXTERNAL_CLI_AGENT_KINDS and not effective_cli_path:
+        managed = external_cli_managed_cli_path(normalized_agent)
+        if not managed:
+            return {
+                "cli_agent": normalized_agent,
+                "status": "missing",
+                "path": "",
+                "version": "",
+                "reference_version": reference_version,
+                "reason": "builtin_not_installed",
+                "message": f"{normalized_agent} builtin managed cli missing",
+            }
+        effective_cli_path = managed
     resolved_path, path_error, path_reason = resolve_external_cli_path(
         normalized_agent, effective_cli_path
     )
-    reference_version = external_cli_reference_version(normalized_agent)
     if not resolved_path:
         return {
             "cli_agent": normalized_agent,
@@ -1448,6 +1522,29 @@ def apply_config_payload(
         value = params["cua_agent_enabled"]
         if value is not None and not isinstance(value, bool) and value not in ("true", "false"):
             raise ConfigPanelBadRequest("cua_agent_enabled must be true, false or null")
+    if "team_leader_goal_enabled" in params:
+        value = params["team_leader_goal_enabled"]
+        if not isinstance(value, bool) and value not in ("true", "false"):
+            raise ConfigPanelBadRequest("team_leader_goal_enabled must be true or false")
+    goal_settings: dict[str, bool] = {}
+    for key in ("team_scheduled_dispatch_enabled", "team_leader_goal_enabled"):
+        if key in params:
+            goal_settings[key] = parse_config_bool(params[key])
+    if goal_settings:
+        raw_team = get_nested_config_value(get_config_raw(), ("modes", "team", "jiuwen_team"), {})
+        try:
+            resolve_leader_goal_update(
+                raw_team,
+                scheduled=goal_settings.get("team_scheduled_dispatch_enabled"),
+                enabled=goal_settings.get("team_leader_goal_enabled"),
+            )
+        except ValueError as exc:
+            raise ConfigPanelBadRequest(str(exc)) from exc
+    try:
+        memory_updates = parse_memory_updates(params)
+    except ValueError as exc:
+        raise ConfigPanelBadRequest(str(exc)) from exc
+    params = {key: value for key, value in params.items() if key not in MEMORY_FIELDS}
     moa_params = {key: value for key, value in params.items() if key in MOA_CONFIG_KEYS}
     if moa_params:
         try:
@@ -1459,6 +1556,7 @@ def apply_config_payload(
     params = encrypt_config_params({key: value for key, value in params.items() if key not in MOA_CONFIG_KEYS})
     env_updates: dict[str, str] = {}
     yaml_updated: list[str] = []
+    cua_agent_just_enabled = False
     codex_dependency_install: dict[str, Any] | None = None
     external_cli_dependency_installs: dict[str, dict[str, Any]] = {}
     canonical_config: dict[str, str] | None = None
@@ -1526,6 +1624,16 @@ def apply_config_payload(
             logger.warning("[config.set] 写回 modes.team 失败: %s", exc)
             raise ConfigPanelInternalError("failed to update modes.team") from exc
 
+    if goal_settings:
+        try:
+            update_team_goal_settings_in_config(
+                scheduled=goal_settings.get("team_scheduled_dispatch_enabled"),
+                enabled=goal_settings.get("team_leader_goal_enabled"),
+            )
+        except ValueError as exc:
+            raise ConfigPanelBadRequest(str(exc)) from exc
+        yaml_updated.append("team_leader_goal_enabled")
+
     external_cli_agents_updated = False
     try:
         from jiuwenswarm.common.design_generation_selection import (
@@ -1553,8 +1661,10 @@ def apply_config_payload(
                 update_setup_guide_enabled_in_config(parsed)
             elif param_key == "rsi_enabled":
                 update_rsi_enabled_in_config(parsed)
+            elif param_key == "rea_enabled":
+                update_rea_enabled_in_config(parsed)
             elif param_key == "cua_agent_enabled":
-                update_cua_agent_enabled_in_config(None if val is None else parsed)
+                cua_agent_just_enabled = update_cua_agent_enabled_in_config(None if val is None else parsed)
             elif param_key == "enable_free_models":
                 update_enable_free_models_in_config(parsed)
             elif param_key == "memory_forbidden_enabled":
@@ -1567,7 +1677,7 @@ def apply_config_payload(
             elif param_key == "swarmflow_budget":
                 update_swarmflow_budget_in_config(str(val).strip())
             elif param_key == "team_scheduled_dispatch_enabled":
-                update_team_scheduled_dispatch_in_config(parsed)
+                # Dispatch and leader goal were committed together above.
                 if not parsed:
                     # Reset the child switches when scheduled dispatch is disabled.
                     update_team_task_verification_in_config(False)
@@ -1578,6 +1688,8 @@ def apply_config_payload(
                     yaml_updated.append("team_member_subtasks_enabled")
                     update_team_code_todo_reminder_disabled_in_config(False)
                     yaml_updated.append("team_code_todo_reminder_disabled")
+            elif param_key == "team_leader_goal_enabled":
+                continue
             elif param_key in (
                 "team_task_verification_enabled",
                 "team_member_messaging_enabled",
@@ -1736,6 +1848,11 @@ def apply_config_payload(
             # A crypto provider may include credentials in exception text.
             raise ConfigPanelInternalError("failed to save MoA configuration") from None
 
+    try:
+        yaml_updated.extend(save_memory_updates(encrypt_config_params(memory_updates)))
+    except Exception:
+        raise ConfigPanelInternalError("failed to save memory configuration") from None
+
     if "kv_cache_affinity_enabled" in params:
         try:
             update_kv_cache_affinity_enabled_in_config(
@@ -1769,6 +1886,7 @@ def apply_config_payload(
             if "permissions_enabled" in params
             else None
         ),
+        cua_agent_just_enabled=cua_agent_just_enabled,
     )
 
 
@@ -1790,7 +1908,7 @@ async def _clear_agent_config_cache(agent_client=None) -> None:
 
     try:
         if agent_client is not None:
-            from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+            from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
             from jiuwenswarm.common.schema.message import ReqMethod
 
             env = e2a_from_agent_fields(
@@ -1857,7 +1975,13 @@ async def config_get_handler(
             "true" if setup_guide_cfg.get("enabled", True) else "false"
         )
         rsi_cfg = raw.get("rsi") or {}
-        payload["rsi_enabled"] = "true" if rsi_cfg.get("enabled", True) else "false"
+        payload["rsi_enabled"] = (
+            "true" if coerce_config_bool(rsi_cfg.get("enabled"), True) else "false"
+        )
+        rea_cfg = raw.get("rea") or {}
+        payload["rea_enabled"] = (
+            "true" if coerce_config_bool(rea_cfg.get("enabled"), True) else "false"
+        )
         crypto_provider = _get_crypto_provider()
         if crypto_provider is not None:
             for key, val in list(payload.items()):
@@ -1883,6 +2007,7 @@ async def config_get_handler(
         payload["skill_evolution"] = "true" if evolution_cfg.get("skill_evolution", False) else "false"
         ttse_cfg = (raw.get("react") or {}).get("ttse") or {}
         payload["ttse_enabled"] = "true" if ttse_cfg.get("enabled", False) else "false"
+        payload.update(flatten_memory_config(raw))
         memory_cfg = (raw.get("memory") or {}).get("forbidden_memory_definition") or {}
         payload["memory_forbidden_enabled"] = "true" if memory_cfg.get("enabled", False) else "false"
         memory_desc = memory_cfg.get("description") or {}
@@ -1935,6 +2060,7 @@ async def config_get_handler(
         payload.setdefault("context_engine_enabled", "false")
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
+        payload.setdefault("rea_enabled", "true")
         payload.setdefault("rsi_enabled", "true")
         payload.setdefault("cua_agent_enabled", "true" if is_cua_agent_enabled(None) else "false")
         payload.setdefault("permissions_profile", "full_access")
@@ -1955,6 +2081,7 @@ async def config_get_handler(
         )
         payload.setdefault("team_member_subtasks_enabled", "false")
         payload.setdefault("team_code_todo_reminder_disabled", "false")
+        payload.setdefault("team_leader_goal_enabled", "false")
         for key, value in _default_a2ui_config_payload().items():
             payload.setdefault(key, value)
         payload.setdefault("trajectory_ui_enabled", "false")
@@ -2016,6 +2143,8 @@ async def config_set_handler(
     env_updates = apply_result.env_updates
     yaml_updated = apply_result.yaml_updated
     change_set = ConfigChangeSet(env_updates, yaml_updated)
+    if apply_result.cua_agent_just_enabled:
+        await asyncio.to_thread(open_macos_cua_permission_guide)
     try:
         applied_without_restart = await apply_config_change_set(
             change_set,
@@ -2158,6 +2287,8 @@ async def config_save_all_handler(
         commit_pending_permission_profile(apply_result)
         yaml_updated.extend(apply_result.yaml_updated)
 
+        if apply_result.cua_agent_just_enabled:
+            await asyncio.to_thread(open_macos_cua_permission_guide)
         change_set = ConfigChangeSet(
             env_updates,
             yaml_updated,

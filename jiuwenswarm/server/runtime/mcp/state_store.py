@@ -303,10 +303,19 @@ def upsert_mcp_record(
         if "enabled" not in record and prior is None:
             record["enabled"] = False
         # Merge the entry's transport/connection fields (placeholders kept).
-        for k in ("transport", "url", "headers", "command", "args", "env",
-                  "timeout_s", "server_id_scope"):
-            if k in entry:
-                record[k] = entry[k]
+        # None / "" clears optional fields so edit forms can wipe timeout /
+        # dynamic_token_url instead of leaving the previous value behind.
+        for k in (
+            "transport", "url", "headers", "command", "args", "env",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+        ):
+            if k not in entry:
+                continue
+            value = entry[k]
+            if value is None or value == "":
+                record.pop(k, None)
+            else:
+                record[k] = value
         record["state"] = state
         if integration_type is not None:
             record["integration_type"] = integration_type
@@ -353,6 +362,25 @@ def set_mcp_state(name: str, *, state: str) -> None:
         _save(st)
 
 
+def set_mcp_state_if(name: str, *, expected: str, state: str) -> bool:
+    """Flip state only when the record is still in ``expected``.
+
+    Lets a startup probe settle a ``connecting`` record without overwriting a
+    connect that completed while the probe was in flight.
+    """
+    n = str(name or "").strip()
+    if not n:
+        raise ValueError("mcp name is required")
+    with _lock:
+        st = _load()
+        rec = (st.get("mcp") or {}).get(n)
+        if not isinstance(rec, dict) or rec.get("state") != expected:
+            return False
+        rec["state"] = str(state or "").strip()
+        _save(st)
+        return True
+
+
 def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | None:
     """Convert a state.json MCP record into an mcp.servers-shaped dict.
 
@@ -377,8 +405,10 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     entry: dict[str, Any] = {"name": n}
     transport = record.get("transport") or "streamable-http"
     entry["transport"] = transport
-    for k in ("url", "headers", "command", "args", "env",
-              "timeout_s", "server_id_scope"):
+    for k in (
+        "url", "headers", "command", "args", "env",
+        "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+    ):
         if k in record and record[k] is not None:
             entry[k] = record[k]
     # enabled is TUI-only; carry it through so TUI's loader can filter on it.
@@ -420,6 +450,7 @@ __all__ = [
     "upsert_mcp_record",
     "remove_mcp_record",
     "set_mcp_state",
+    "set_mcp_state_if",
     "set_mcp_enabled",
     "record_to_mcp_entry",
 ]

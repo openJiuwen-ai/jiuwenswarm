@@ -15,6 +15,10 @@ import {
 } from '../utils/crossSessionMessage';
 import { isA2UIClientEventContent } from './a2ui/a2uiContent';
 import { buildQaSummaryContent } from '../components/InteractionSlot/qaSummary';
+import {
+  askUserDispositionDisplayKey,
+  remapAskUserDispositionLine,
+} from '../types/askUserDisposition';
 import i18n from '../i18n';
 import { normalizeToolCallPayload, normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
 import {
@@ -1281,6 +1285,7 @@ function parseSessionHistoryTimelineEntry(
         role: 'system',
         content: errorMsg,
         timestamp: at,
+        ...(!extractAutomation(payload) && !extractAutomation(record) ? { turnError: errorMsg } : {}),
         ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
       },
     };
@@ -1533,6 +1538,15 @@ function parseSessionHistoryTimelineEntry(
       ...(typeof payload.interrupt_id === 'string' && payload.interrupt_id.trim()
         ? { interruptId: payload.interrupt_id }
         : {}),
+      ...(typeof payload.plan_approval_kind === 'string'
+        ? { planApprovalKind: payload.plan_approval_kind }
+        : {}),
+      ...(typeof payload.plan_content === 'string'
+        ? { planContent: payload.plan_content }
+        : {}),
+      ...(payload.plan_language === 'cn' || payload.plan_language === 'en'
+        ? { planLanguage: payload.plan_language }
+        : {}),
     };
     return {
       kind: 'pending_question',
@@ -1780,7 +1794,7 @@ function buildAnsweredQaSummaryMessage(
   const items = (pending.questions ?? []).map((q) => {
     const ans = answerByQuestion.get(q.question);
     const answerTexts: string[] = [];
-    const answerSources: Array<'option' | 'input'> = [];
+    const answerSources: Array<'option' | 'input' | 'skipped'> = [];
     if (ans) {
       for (const opt of ans.selected_options ?? []) {
         if (opt.trim()) {
@@ -1789,8 +1803,15 @@ function buildAnsweredQaSummaryMessage(
         }
       }
       if (ans.custom_input && ans.custom_input.trim()) {
-        answerTexts.push(ans.custom_input);
-        answerSources.push('input');
+        const custom = ans.custom_input;
+        answerTexts.push(
+          remapAskUserDispositionLine(custom, (key) => i18n.t(key)),
+        );
+        const dispositionSource =
+          ans.disposition === 'skipped'
+          || ans.disposition === 'cancelled'
+          || askUserDispositionDisplayKey(custom) != null;
+        answerSources.push(dispositionSource ? 'skipped' : 'input');
       }
     }
     const header = q.header && q.header.trim() ? q.header : undefined;
@@ -1870,8 +1891,30 @@ function materializeHistoryTimeline(
   );
   // Inspect the original order, before unanswered summaries are moved to the turn's end.
   const resumableAskUserId = restorePendingAskUser ? findResumableAskUserRequest(sortedEntries) : undefined;
+  // Rebuild live plan bubbles at the approval event's original time, before pending cards move.
+  const planBubbleIds = new Set<string>();
+  const entriesWithPlanBubbles = sortedEntries.flatMap((entry): HistoryTimelineEntry[] => {
+    if (
+      entry.kind !== 'pending_question'
+      || entry.payload.planApprovalKind !== 'plan_approval'
+      || !entry.payload.planContent
+    ) return [entry];
+    const id = 'plan-' + entry.payload.request_id;
+    if (planBubbleIds.has(id)) return [entry];
+    planBubbleIds.add(id);
+    return [{
+      kind: 'message',
+      message: {
+        id,
+        role: 'assistant',
+        content: entry.payload.planContent,
+        timestamp: entry.at,
+        ...(entry.forkedFromSessionId ? { forkedFromSessionId: entry.forkedFromSessionId } : {}),
+      },
+    }, entry];
+  });
   const entries = sinkUnansweredQuestionsToTurnEnd(
-    sinkGoalCompletionCardsToTurnEnd(sortedEntries),
+    sinkGoalCompletionCardsToTurnEnd(entriesWithPlanBubbles),
   );
   const messages: Message[] = [];
   const toolReplay: HistoryToolReplayItem[] = [];
@@ -2325,6 +2368,21 @@ function isHistoryBatchEnd(payload: Record<string, unknown>): boolean {
 }
 
 /**
+ * Identify one record so re-delivery does not append it twice.
+ *
+ * Frames carry no request id, so a superseded `history.get` that is still streaming is
+ * indistinguishable from the active one. Its records are byte-identical, and applying the same
+ * record twice would duplicate the user turn and the answer in the restored timeline.
+ */
+function historyRecordFingerprint(record: Record<string, unknown>): string | null {
+  try {
+    return JSON.stringify(record);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 仅处理属于当前 `history.get` 会话的帧，避免多标签/乱序下的串台。
  * 无 `session_id` 时：丢弃数据行；仍接受明确的结束帧（兼容未注入 id 的旧链路）。
  */
@@ -2406,6 +2464,7 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
   let finalized = false;
   let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   const reassembler = new HistoryRecordReassembler();
+  const appliedRecordFingerprints = new Set<string>();
 
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) {
@@ -2468,6 +2527,11 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       const full = reassembler.feed(record);
       if (!full) {
         return;
+      }
+      const fingerprint = historyRecordFingerprint(full);
+      if (fingerprint !== null) {
+        if (appliedRecordFingerprints.has(fingerprint)) return;
+        appliedRecordFingerprints.add(fingerprint);
       }
       const entry = parseHistoryTimelineEntry(full, options.sessionId, options.subagentId);
       if (entry) {
@@ -2716,6 +2780,7 @@ export function fetchHistoryCursorBatch(
   let finalized = false;
   let restoreTimer: ReturnType<typeof setTimeout> | null = null;
   const reassembler = new HistoryRecordReassembler();
+  const appliedRecordFingerprints = new Set<string>();
 
   const unsubscribe = webClient.on(HISTORY_MESSAGE_EVENT, (event: WsEvent) => {
     if (disposed) return;
@@ -2763,6 +2828,11 @@ export function fetchHistoryCursorBatch(
     if (record) {
       const full = reassembler.feed(record);
       if (!full) return;
+      const fingerprint = historyRecordFingerprint(full);
+      if (fingerprint !== null) {
+        if (appliedRecordFingerprints.has(fingerprint)) return;
+        appliedRecordFingerprints.add(fingerprint);
+      }
       const entry = parseHistoryTimelineEntry(full, options.sessionId, options.subagentId);
       if (entry) entries.unshift(entry);
       const reasoningText = extractHistoryReasoningText(full);

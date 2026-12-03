@@ -31,6 +31,8 @@ from jiuwenswarm.server.jiuwenmate.activity_query import ActivityQuery
 from jiuwenswarm.server.jiuwenmate.channel_records import ChannelRecords
 from jiuwenswarm.server.jiuwenmate.feishu_group_fanout import configured_feishu_bindings, feishu_member_names
 from jiuwenswarm.server.jiuwenmate.agent_manager import AgentManager
+from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningEvent
+from jiuwenswarm.server.jiuwenmate.execution_repository import private_tool_view
 from jiuwenswarm.server.jiuwenmate.execution_models import AccessSnapshot, ConversationRef, PersistentContractError
 from jiuwenswarm.server.jiuwenmate.models import ColleagueSettings, PersistentAgentError
 from jiuwenswarm.server.jiuwenmate.group_access import configure_group_access
@@ -64,6 +66,8 @@ MAX_WATCHERS = 8
 _STREAM_KINDS = {
     EventType.REPLY_DELTA: "delta",
     EventType.MODEL_COMPLETED: "segment",
+    EventType.TOOL_INTENT: "tool",
+    EventType.TOOL_COMPLETED: "tool",
     EventType.EXECUTION_FINAL: "ended",
     EventType.EXECUTION_PAUSED: "ended",
 }
@@ -257,16 +261,22 @@ def _settings(params: Mapping[str, Any]) -> ColleagueSettings:
 
 
 def _default_manager(service: PersistentAgentService, *, on_event: Callable[[AgentEvent], None]) -> AgentManager:
-    return AgentManager.create_default(service, on_event=on_event, approval_channels=frozenset({"web"}))
+    return AgentManager.create_default(service, on_event=on_event, approval_channels=frozenset({"web", "swarmchat"}))
 
 
 def _coalesce(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     for frame in frames:
         last = merged[-1] if merged else None
-        consecutive_delta = last is not None and frame["kind"] == "delta"
-        if consecutive_delta and last["kind"] == "delta" and last["execution_id"] == frame["execution_id"]:
-            merged[-1] = {**last, "seq": frame["seq"], "text": last["text"] + frame["text"]}
+        consecutive_delta = (
+            last is not None and frame["kind"] in {"delta", "reasoning"} and last["kind"] == frame["kind"]
+        )
+        if (consecutive_delta and last["execution_id"] == frame["execution_id"]
+                and last.get("segment_id") == frame.get("segment_id")):
+            # Keep the last event's display time while preserving the original segment start.
+            merged[-1] = {**last, **frame, "text": last["text"] + frame["text"]}
+            if frame["kind"] == "reasoning":
+                merged[-1]["offset"] = last["offset"]
         else:
             merged.append(frame)
     return merged
@@ -292,7 +302,16 @@ class StreamPublisher:
         while len(watchers) > MAX_WATCHERS:
             watchers.pop(next(iter(watchers)))
 
-    def observe(self, event: AgentEvent) -> None:
+    def observe(self, event: AgentEvent | PrivateReasoningEvent) -> None:
+        if isinstance(event, PrivateReasoningEvent):
+            if self._queue is not None:
+                self._queue.put_nowait({
+                    "kind": event.kind, "agent_id": event.agent_id, "request_id": event.request_id,
+                    "execution_id": event.execution_id, "segment_id": event.segment_id,
+                    "seq": event.seq, "text": event.text, "offset": event.offset,
+                    "started_at": event.started_at, "updated_at": event.updated_at,
+                })
+            return
         kind = _STREAM_KINDS.get(event.event_type)
         if kind is None or self._queue is None:
             return
@@ -304,6 +323,7 @@ class StreamPublisher:
                 "execution_id": event.execution_id,
                 "seq": event.local_seq,
                 "text": event.payload.text if kind == "delta" else "",
+                **({"tool": private_tool_view(event)} if kind == "tool" else {}),
             }
         )
 
@@ -409,13 +429,25 @@ class JiuwenMateWebAdapter(GatewayAdapter):
                 manager = await asyncio.to_thread(self._manager_factory, service, on_event=observer)
                 configure_group_access(manager, self._inspect_feishu_group)
                 if self._stream is not None:
+                    manager.set_private_reasoning_observer(self._stream.observe)
                     self._stream.start()
                 await manager.start()
+                await manager.start_swarmchat()
                 # Feishu routes continue on the fanout runtime, which can verify group membership.
                 await manager.recover(WEB_NAMESPACE, channels=frozenset({"web"}), include_unrouted=True)
                 self._conversations = await asyncio.to_thread(WebConversationStore, manager.db_path)
                 self._manager = manager
             return self._manager
+
+    async def stop_swarmchat_group(self, group_id: str, *, user_id: str, channel_id: str) -> None:
+        manager = await self._runtime()
+        await manager.stop_swarmchat_group(group_id, user_id=user_id, channel_id=channel_id)
+
+    async def cancel_swarmchat_member(
+        self, group_id: str, agent_id: str, member_name: str | None = None,
+    ) -> None:
+        if self._manager is not None:
+            await self._manager.cancel_swarmchat_member(group_id, agent_id, member_name)
 
     async def refresh_models(self, config_payload: dict[str, Any] | None = None) -> bool:
         async with self._model_refresh_lock:
@@ -434,9 +466,10 @@ class JiuwenMateWebAdapter(GatewayAdapter):
     async def _refresh_models(self, config_payload: dict[str, Any] | None = None) -> bool:
         """Refresh published models for future Web and Feishu Requests, without starting either runtime."""
         from jiuwenswarm.common.config import get_default_models
-        from jiuwenswarm.server.jiuwenmate.service import ConfiguredModelProvider, default_data_dir
+        from jiuwenswarm.common.paths import get_jiuwenmate_dir
+        from jiuwenswarm.server.jiuwenmate.service import ConfiguredModelProvider
 
-        if self._service is None and not (default_data_dir() / "agents.sqlite3").is_file():
+        if self._service is None and not (get_jiuwenmate_dir() / "agents.sqlite3").is_file():
             return True
         try:
             service = await asyncio.to_thread(self._colleagues)

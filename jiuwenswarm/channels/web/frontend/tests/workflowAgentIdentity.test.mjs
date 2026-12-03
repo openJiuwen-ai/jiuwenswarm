@@ -6,11 +6,65 @@ import {
   workflowAgentDisplayName,
   workflowAgentFullName,
   workflowAgentIdentity,
+  workflowAgentProgressPercent,
+  workflowAgentProgressLabel,
+  workflowPhaseDisplayStatus,
+  computeLoopStatus,
   workflowPhaseWorkers,
   isWorkflowRunEnded,
   orderRunsForTreeView,
   partitionWorkflowRunsByLiveness,
 } from '../node_modules/.cache/workflow-agent-identity/workflowTypes.js';
+
+test('empty workflow phases reach 100% only when completed or settled by a successful run', () => {
+  assert.equal(workflowAgentProgressPercent(0, 0, 'running'), 0);
+  assert.equal(workflowAgentProgressLabel(0, 0, 'running'), '0%');
+  assert.equal(workflowAgentProgressPercent(0, 0, 'completed'), 100);
+  assert.equal(workflowAgentProgressLabel(0, 0, 'completed'), '100%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'planned', 'failed'), '0%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'planned', 'stopped'), '0%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'planned', 'completed'), '100%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'pending', 'completed'), '100%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'planned', 'running'), '0%');
+  assert.equal(workflowAgentProgressLabel(0, 0, 'failed', 'running'), '0%');
+  assert.equal(workflowAgentProgressLabel(0, 3), '0/3 (0%)');
+  assert.equal(workflowAgentProgressLabel(2, 4), '2/4 (50%)');
+});
+
+test('empty author phases and subworkflows keep stopped or failed progress at zero', () => {
+  for (const phaseType of [null, 'child']) {
+    for (const status of ['stopped', 'failed']) {
+      for (const runStatus of ['running', 'completed', 'stopped', 'failed']) {
+        const phase = { status, phase_type: phaseType, agent_count: 0, agents: [] };
+        const displayStatus = workflowPhaseDisplayStatus(phase, runStatus);
+        assert.equal(displayStatus, status);
+        assert.equal(workflowAgentProgressLabel(0, 0, status, runStatus), '0%');
+        assert.equal(workflowAgentProgressLabel(0, 0, displayStatus, runStatus), '0%');
+      }
+    }
+    const phase = { status: 'completed', phase_type: phaseType, agent_count: 0, agents: [] };
+    assert.equal(workflowPhaseDisplayStatus(phase, 'stopped'), 'completed');
+    assert.equal(workflowAgentProgressLabel(0, 0, phase.status, 'stopped'), '100%');
+  }
+});
+
+test('a planned empty phase is shown completed only after its parent run completes successfully', () => {
+  const phase = { status: 'planned', agent_count: 0, agents: [] };
+  assert.equal(workflowPhaseDisplayStatus(phase, 'running'), 'planned');
+  assert.equal(workflowPhaseDisplayStatus(phase, 'completed'), 'completed');
+  assert.equal(workflowPhaseDisplayStatus(phase, 'failed'), 'planned');
+  assert.equal(workflowPhaseDisplayStatus({ ...phase, status: 'pending' }, 'completed'), 'completed');
+  assert.equal(workflowPhaseDisplayStatus({ ...phase, status: 'pending' }, 'stopped'), 'pending');
+  assert.equal(workflowPhaseDisplayStatus({ ...phase, agent_count: 1 }, 'completed'), 'planned');
+  assert.equal(
+    computeLoopStatus([phase].map((member) => ({ ...member, status: workflowPhaseDisplayStatus(member, 'completed') }))),
+    'completed',
+  );
+  assert.equal(
+    computeLoopStatus([phase].map((member) => ({ ...member, status: workflowPhaseDisplayStatus(member, 'running') }))),
+    'planned',
+  );
+});
 
 test('third-party node resolves to its CLI brand identity', () => {
   assert.deepEqual(workflowAgentIdentity({ agent_type: 'codex', kind: 'agent' }), { cliAgent: 'codex' });

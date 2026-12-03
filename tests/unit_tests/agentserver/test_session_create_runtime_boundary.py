@@ -95,6 +95,7 @@ class CreateRuntime:
                 # lazy migration to ``agent.work.normal``.
                 canonical_mode="agent",
                 execution_profile=provision_input.execution_profile,
+                npc_session=provision_input.npc_session or provision_input.execution_profile == "app_role",
             ),
         )
         self.prepared.append(prepared)
@@ -190,6 +191,7 @@ async def test_role_creation_fields_cross_server_runtime_boundary():
     assert runtime.inputs[0].role_instructions == "Fisherman"
     response = parse_agent_server_wire_unary(ws.sent[0])
     assert response.payload["execution_profile"] == "app_role"
+    assert response.payload["npc_session"] is True
 
 
 def test_session_create_handler_is_runtime_adapter_only() -> None:
@@ -260,6 +262,27 @@ def test_session_create_handler_is_runtime_adapter_only() -> None:
     assert forbidden.isdisjoint(
         called_attributes | called_names | referenced_names | referenced_attributes
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["handle_session_create_for_test", "handle_ws_unary_for_test"])
+async def test_client_execution_contract_survives_session_create_wire(entry):
+
+    trace = []
+    runtime = CreateRuntime(trace)
+    server = make_server(runtime)
+    ws = RecordingWebSocket(trace)
+    request = AgentRequest(
+        request_id="client-create", channel_id="ag-ui", req_method=ReqMethod.SESSION_CREATE,
+        params={"mode": "agent", "create_token": "client-token",
+                "role_instructions": "Help the application."},
+    )
+    await getattr(server, entry)(ws, request, asyncio.Lock())
+    response = parse_agent_server_wire_unary(ws.sent[0])
+    assert response.ok
+    assert "capabilities" not in response.payload
+    assert "execution_policy" not in response.payload
+    assert runtime.inputs[0].role_instructions == "Help the application."
 
 
 @pytest.mark.asyncio

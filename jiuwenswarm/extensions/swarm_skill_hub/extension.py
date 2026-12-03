@@ -23,9 +23,9 @@ from jiuwenswarm.extensions.sdk.skill_source import (
     SkillSourceExtension,
     SkillSourceProvider,
     SourceConfig,
-    TrustPolicy,
 )
 
+from .hub_verify import HubTrustPolicy
 from .provider import (
     SWARM_SKILL_HUB_SOURCE_ID,
     SwarmSkillHubProvider,
@@ -44,8 +44,6 @@ _ENV_REF_RE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 # 与 SkillManager legacy Team Skills Hub 白名单保持一致的内置下载主机。
 _DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "openjiuwen-market.obs.*.myhuaweicloud.com",
-    "127.0.0.1",
-    "localhost",
 )
 
 _DEFAULTS: dict[str, Any] = {
@@ -100,19 +98,17 @@ def _resolve_endpoint_ref(reference: str | None) -> str | None:
     return resolved or None
 
 
-def trust_policy_from_env() -> TrustPolicy:
+def trust_policy_from_env() -> HubTrustPolicy:
     """从扩展包 config.yaml 构建信任策略（密钥走 secret_ref 引用，不落盘）。"""
-    key_id = str(_config_value("hmac_key_id") or "default").strip()
+    key_id = str(_config_value("hmac_key_id") or "default").strip() or "default"
     secret_ref = str(
         _config_value("hmac_secret_ref") or "env://SKILL_DOWNLOAD_HMAC_SECRET"
     ).strip()
     verification = str(_config_value("verification") or "if-present").strip().lower()
-    if verification not in {"required", "if-present"}:
-        logger.warning("Invalid verification=%s; using if-present", verification)
-        verification = "if-present"
-    return TrustPolicy(
+    return HubTrustPolicy(
         verification=verification,
-        hmac_key_refs={key_id: secret_ref},
+        hmac_key_id=key_id,
+        hmac_secret_ref=secret_ref,
     )
 
 
@@ -173,6 +169,7 @@ class SwarmSkillHubSourceExtension(SkillSourceExtension):
             display_name=display_name,
             timeout=timeout,
             verify_ssl=config.verify_ssl,
+            allow_insecure_http=config.allow_insecure_http,
         )
         # 信任策略内聚 Provider：构造后从 config.yaml 注入验签策略，并显式声明
         # 下载主机白名单（注册时并入来源 download_policy）。

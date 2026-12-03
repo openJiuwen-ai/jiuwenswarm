@@ -15,6 +15,7 @@ from jiuwenswarm.agents.harness.team.config_loader import (
     get_team_template_snapshot,
     list_team_template_summaries,
     load_team_spec_dict,
+    resolve_team_hide_dm,
     resolve_team_sqlite_db_path,
 )
 
@@ -1586,6 +1587,26 @@ def test_load_team_spec_dict_no_auto_fill_skills_when_missing(monkeypatch, tmp_p
     assert "skills" not in spec["agents"]["writer"]
 
 
+@pytest.mark.parametrize(
+    ("hide_dm_value", "expected"),
+    [
+        (None, False),  # key absent
+        (True, True),
+        (False, False),
+        ("true", True),
+        ("false", False),
+    ],
+)
+def test_resolve_team_hide_dm_reads_selected_team_template(hide_dm_value, expected):
+    """``hide_dm`` rides next to ``storage`` and parses without truthiness surprises.
+
+    The env-substituted string ``"false"`` must not flip the switch on.
+    """
+    template = {} if hide_dm_value is None else {"hide_dm": hide_dm_value}
+    config = _wrap_modes_team({"demo_team": {"team_name": "demo_team", **template}})
+    assert resolve_team_hide_dm(config_base=config) is expected
+
+
 def test_resolve_team_sqlite_db_path_defaults_to_agent_teams_home(monkeypatch, tmp_path):
     """Missing connection_string should fall back to openjiuwen agent-teams team.db."""
     config = _wrap_modes_team(
@@ -1831,3 +1852,98 @@ def test_leader_from_top_level_reference_is_unbounded():
     assert spec["agents"]["leader"]["max_iterations"] is None
     assert spec["agents"]["leader"]["completion_timeout"] == 6000.0
     assert config["agents"]["agent_leader"]["max_iterations"] == 200
+
+
+@pytest.mark.parametrize("mode,enabled", [("scheduled", True), ("autonomous", False)])
+def test_leader_goal_only_applies_to_scheduled_templates(mode: str, enabled: bool) -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team["dispatch_mode"] = mode
+    team["leader"] = {"display_name": "Goal Leader", "goal": {}}
+    original = deepcopy(config)
+    loaded = load_team_spec_dict(config_base=config)
+    spec = TeamAgentSpec.model_validate(loaded)
+    assert (spec.leader.goal is not None) == enabled
+    if enabled:
+        assert spec.leader.goal.max_attempts == 10
+        assert spec.leader.goal.strategy == "hybrid"
+        assert spec.leader.goal.token_budget is None
+    assert spec.member_goal is None
+    assert config == original
+
+
+def test_goal_template_snapshot_takes_precedence_over_global_settings() -> None:
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    snapshot = deepcopy(config["modes"]["team"]["demo_team"])
+    snapshot.update({"dispatch_mode": "scheduled", "leader": {"goal": {"max_attempts": 3}}})
+    config["modes"]["team"]["demo_team"]["leader"] = {"goal": None}
+    loaded = load_team_spec_dict(config_base=config, template_snapshot=snapshot)
+    assert loaded["leader"]["goal"]["max_attempts"] == 3
+    assert snapshot["leader"]["goal"] == {"max_attempts": 3}
+
+
+def test_member_goal_remains_yaml_only_and_leader_cli_is_rejected() -> None:
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team["member_goal"] = {"max_attempts": 2}
+    loaded = load_team_spec_dict(config_base=config)
+    assert loaded["member_goal"] == {"strategy": "hybrid", "max_attempts": 2}
+    assert loaded["leader"]["goal"] is None
+    team.update({"dispatch_mode": "scheduled", "leader": {"goal": {}, "cli_agent": "codex"}})
+    with pytest.raises(ValueError, match="CLI leader"):
+        load_team_spec_dict(config_base=config)
+
+
+def test_goal_enablement_rejects_an_old_core_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openjiuwen.agent_teams.schema.blueprint import LeaderSpec
+
+    config = _config_with_team({"leader": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team.update({"dispatch_mode": "scheduled", "leader": {"goal": {}}})
+    monkeypatch.setattr(LeaderSpec, "__pydantic_fields__", {})
+    with pytest.raises(ValueError, match="updated openjiuwen"):
+        load_team_spec_dict(config_base=config)
+
+
+def test_team_runtime_language_memo_en_overrides_yaml_zh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Request memo (UI language) must win over config_base preferred_language zh."""
+    from jiuwenswarm.enterprise.config import preferred_language as pref
+
+    _set_gateway_db(monkeypatch, db_type="mariadb")
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["preferred_language"] = "zh"
+    with pref.bind_preferred_language_memo(user_id="alice", language="en"):
+        spec = load_team_spec_dict(config_base=config)
+    assert spec["language"] == "en"
+
+
+def test_team_runtime_language_falls_back_to_yaml_zh_without_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No request memo → resolve_preferred_language / yaml zh → harness cn."""
+    from jiuwenswarm.enterprise.config import preferred_language as pref
+
+    _set_gateway_db(monkeypatch, db_type="mariadb")
+    monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["preferred_language"] = "en"  # config_base alone must not override memo/yaml path
+    assert pref.resolve_preferred_language() == "zh"
+    spec = load_team_spec_dict(config_base=config)
+    assert spec["language"] == "cn"
+
+
+def test_team_runtime_language_follows_turn_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turn language (not ui_language) drives the team harness spec language."""
+    from jiuwenswarm.enterprise.config import preferred_language as pref
+
+    _set_gateway_db(monkeypatch, db_type="mariadb")
+    monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["preferred_language"] = "zh"
+    with pref.bind_preferred_language_memo(user_id="alice", language="en"):
+        spec = load_team_spec_dict(config_base=config)
+    assert spec["language"] == "en"

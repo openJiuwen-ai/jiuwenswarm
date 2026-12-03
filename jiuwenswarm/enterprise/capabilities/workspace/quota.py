@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-import contextvars
+import json
 import logging
 import os
 import threading
@@ -37,14 +37,21 @@ QuotaStatus = Literal["ok", "warn", "block"]
 
 
 def is_workspace_quota_enabled() -> bool:
-    """用户空间配额特性开关；默认关闭。
+    """用户空间配额特性开关；仅企业版生效，默认开启。
 
-    真值：``1/true/yes/on``；假值：``0/false/no/off/""``（未设置亦为假）。
-    与 Manager 共用 ``WORKSPACE_QUOTA_ENABLED``（企业部署由同一 .env 注入）。
+    须 ``is_enterprise()`` 为真。``WORKSPACE_QUOTA_ENABLED`` 未设置或空串时默认
+    ``true``；显式 ``0/false/no/off`` 关闭，``1/true/yes/on`` 开启。
+    与 Manager / Gateway 共用同名变量（企业部署由同一 .env / ConfigMap 注入）。
+    个人版恒为关闭。
     """
-    from jiuwenswarm.common.config import coerce_config_bool
+    from jiuwenswarm.enterprise import is_enterprise
 
-    return coerce_config_bool(os.environ.get(FEATURE_ENABLED_ENV), False)
+    if not is_enterprise():
+        return False
+    raw = os.environ.get(FEATURE_ENABLED_ENV)
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -81,43 +88,16 @@ class WorkspaceQuotaExceeded(Exception):
         self.decision = decision
 
 
-_QUOTA_USER_CV: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "workspace_quota_user_id", default=""
-)
-_QUOTA_GROUP_CV: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "workspace_quota_group_id", default=""
-)
-_QUOTA_BOT_CV: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "workspace_quota_bot_id", default=""
-)
-
-
-def bind_quota_identity(
-    *,
-    user_id: str | None = None,
-    group_id: str | None = None,
-    bot_id: str | None = None,
-) -> tuple[contextvars.Token, contextvars.Token, contextvars.Token]:
-    return (
-        _QUOTA_USER_CV.set(str(user_id or "").strip()),
-        _QUOTA_GROUP_CV.set(str(group_id or "").strip()),
-        _QUOTA_BOT_CV.set(str(bot_id or "").strip()),
-    )
-
-
-def reset_quota_identity(
-    tokens: tuple[contextvars.Token, contextvars.Token, contextvars.Token],
-) -> None:
-    _QUOTA_USER_CV.reset(tokens[0])
-    _QUOTA_GROUP_CV.reset(tokens[1])
-    _QUOTA_BOT_CV.reset(tokens[2])
-
-
 def _get_quota_identity() -> dict[str, str]:
+    """Read plaintext triple + agent_id from the multi-tenant request envelope."""
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    group_id, bot_id, user_id = TenantContext.current_triple()
     return {
-        "user_id": _QUOTA_USER_CV.get() or "",
-        "group_id": _QUOTA_GROUP_CV.get() or "",
-        "bot_id": _QUOTA_BOT_CV.get() or "",
+        "user_id": user_id,
+        "group_id": group_id,
+        "bot_id": bot_id,
+        "agent_id": TenantContext.current_agent_id(),
     }
 
 
@@ -262,6 +242,14 @@ def get_cached_used(tenant_root: Path | str) -> int:
         if entry is None or not entry.has_value:
             return 0
         return max(0, int(entry.used_bytes))
+
+
+def has_cached_used(tenant_root: Path | str) -> bool:
+    """是否已有一次有效 du 结果（区别于「用量恰好为 0」）。"""
+    key = _root_key(tenant_root)
+    with _USAGE_CACHE_LOCK:
+        entry = _USAGE_CACHE.get(key)
+        return bool(entry is not None and entry.has_value)
 
 
 def set_cached_used(
@@ -539,12 +527,42 @@ def _evaluate_write(
     return QuotaGateDecision(allowed=True, status=snap.status, snapshot=snap)
 
 
+def _decode_match_expr(raw: Any) -> Any:
+    """Normalize a DB-stored match_expr into the form e2a.matches() expects.
+
+    e2a._parse_match_expr accepts a raw expression string, a JSON array string
+    (``"['expr1','expr2']"``) or a Python list. Manager persists single-clause
+    policies as a JSON string literal (``"\"bot_id in ('x')\""``) and multi-
+    clause policies as a JSON array string. The JSON array form is already
+    handled by e2a, but the JSON string literal form is not: ast.parse sees a
+    string constant and _validate_match_ast rejects it as "not a comparison",
+    so every JSON-encoded single-clause policy silently falls back to
+    local_default (issue #7427). Decode JSON string literals / arrays here so
+    matches() receives the raw expression.
+    """
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if not text:
+        return raw
+    if text[0] not in ('"', '['):
+        return raw
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        return raw
+    if isinstance(decoded, (str, list)):
+        return decoded
+    return raw
+
+
 def _pick_policy(
     policies: list[dict[str, Any]],
     *,
     user_id: str,
     group_id: str,
     bot_id: str,
+    agent_id: str = "",
 ) -> dict[str, Any] | None:
     """命中 enabled 策略中 priority 最小的一条。
 
@@ -553,15 +571,30 @@ def _pick_policy(
     """
     from agent_gateway.config.enterprise.expressions import matches
 
-    identity = {"user_id": user_id, "group_id": group_id, "bot_id": bot_id}
+    identity = {
+        "user_id": user_id,
+        "group_id": group_id,
+        "bot_id": bot_id,
+        "agent_id": str(agent_id or ""),
+    }
     hits: list[tuple[int, dict[str, Any]]] = []
     for row in policies:
         if not bool(row.get("enabled", True)):
             continue
         try:
-            if not matches(row.get("match_expr"), identity):
+            if not matches(_decode_match_expr(row.get("match_expr")), identity):
                 continue
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # match_expr evaluation rejects this policy (e.g. unknown name when
+            # the locked openjiuwen-e2a allowlist lacks a field). Log at debug
+            # so silent fallback to local_default stays observable instead of
+            # masking agent-level quota misconfigurations (issue #7427).
+            logger.debug(
+                "quota policy %s skipped: match_expr %r evaluation failed: %r",
+                row.get("policy_id"),
+                row.get("match_expr"),
+                exc,
+            )
             continue
         try:
             priority = int(row.get("priority", 0))
@@ -579,9 +612,9 @@ def resolve_tenant_root(tenant_root: Path | None = None) -> Path:
     root = tenant_root
     if root is None:
         try:
-            from jiuwenswarm.enterprise.tenant.tenant_context import get_bound_tenant_root
+            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
-            bound = get_bound_tenant_root()
+            bound = TenantContext.current_tenant_root()
             if bound is not None:
                 root = bound
         except Exception:  # noqa: BLE001
@@ -601,9 +634,10 @@ def _snapshot_for_used(
     user_id: str,
     group_id: str,
     bot_id: str,
+    agent_id: str = "",
 ) -> QuotaSnapshot:
     policies = get_db_policy_cache() if db_policies_loaded() else []
-    policy = _pick_policy(policies, user_id=user_id, group_id=group_id, bot_id=bot_id)
+    policy = _pick_policy(policies, user_id=user_id, group_id=group_id, bot_id=bot_id, agent_id=agent_id)
     if policy is None:
         return compute_quota_status(
             used,
@@ -626,6 +660,7 @@ def resolve_effective_quota(
     user_id: str = "",
     group_id: str = "",
     bot_id: str = "",
+    agent_id: str = "",
     used_bytes: int | None = None,
     tenant_root: Path | None = None,
     force_refresh: bool = False,
@@ -635,30 +670,35 @@ def resolve_effective_quota(
 
     - 默认只读缓存（不 du）；
     - ``force_refresh``：强制同步 du（页面刷新）；
-    - ``sync_on_near_limit``：缓存已是 warn/block 时门禁路径同步校准（展示路径应关）。
+    - ``sync_on_near_limit``（门禁路径默认开；展示路径应关）：
+      - 尚无有效缓存时同步 du（避免冷启动按 0 误判为 ok 放行超限写盘/建会话）；
+      - 或缓存已是 warn/block 时再同步校准。
     """
     identity = _get_quota_identity()
     uid = (user_id or identity.get("user_id") or "").strip()
     gid = (group_id or identity.get("group_id") or "").strip()
     bid = (bot_id or identity.get("bot_id") or "").strip()
+    aid = (agent_id or identity.get("agent_id") or "").strip()
 
     root = resolve_tenant_root(tenant_root)
     if used_bytes is not None:
         return _snapshot_for_used(
-            int(used_bytes), user_id=uid, group_id=gid, bot_id=bid
+            int(used_bytes), user_id=uid, group_id=gid, bot_id=bid, agent_id=aid
         )
 
     mark_usage_active(root, user_id=uid, group_id=gid, bot_id=bid)
+    cached = has_cached_used(root)
     used = get_cached_used(root)
-    snap = _snapshot_for_used(used, user_id=uid, group_id=gid, bot_id=bid)
+    snap = _snapshot_for_used(used, user_id=uid, group_id=gid, bot_id=bid, agent_id=aid)
     need_du = bool(force_refresh) or (
-        sync_on_near_limit and snap.status in ("warn", "block")
+        sync_on_near_limit
+        and (not cached or snap.status in ("warn", "block"))
     )
     if need_du:
         used = measure_and_cache(
             root, user_id=uid, group_id=gid, bot_id=bid
         )
-        snap = _snapshot_for_used(used, user_id=uid, group_id=gid, bot_id=bid)
+        snap = _snapshot_for_used(used, user_id=uid, group_id=gid, bot_id=bid, agent_id=aid)
     return snap
 
 
@@ -669,6 +709,7 @@ def check_workspace_write(
     user_id: str = "",
     group_id: str = "",
     bot_id: str = "",
+    agent_id: str = "",
     used_bytes: int | None = None,
 ) -> QuotaGateDecision:
     """写盘前检查。拒绝时抛 ``WorkspaceQuotaExceeded``。"""
@@ -678,6 +719,7 @@ def check_workspace_write(
         user_id=user_id,
         group_id=group_id,
         bot_id=bot_id,
+        agent_id=agent_id,
         used_bytes=used_bytes,
         tenant_root=tenant_root,
     )
@@ -725,11 +767,14 @@ def check_path_write(
     encoding: str = "utf-8",
     append: bool = False,
     tenant_root: Path | None = None,
+    agent_id: str | None = None,
 ) -> QuotaGateDecision:
     add = estimate_text_write_additional(
         path, content, encoding=encoding, append=append
     )
-    return check_workspace_write(additional_bytes=add, tenant_root=tenant_root)
+    return check_workspace_write(
+        additional_bytes=add, tenant_root=tenant_root, agent_id=agent_id or "",
+    )
 
 
 __all__ = [
@@ -748,7 +793,6 @@ __all__ = [
     "UsageCacheEntry",
     "WORKSPACE_QUOTA_EXCEEDED",
     "WorkspaceQuotaExceeded",
-    "bind_quota_identity",
     "check_path_write",
     "check_workspace_write",
     "clear_used_bytes_cache",
@@ -759,12 +803,12 @@ __all__ = [
     "fallback_limit_bytes",
     "get_cached_used",
     "get_db_policy_cache",
+    "has_cached_used",
     "is_workspace_quota_enabled",
     "list_usage_reconcile_targets",
     "mark_usage_active",
     "measure_and_cache",
     "reconcile_interval_seconds",
-    "reset_quota_identity",
     "resolve_effective_quota",
     "resolve_tenant_root",
     "set_cached_used",

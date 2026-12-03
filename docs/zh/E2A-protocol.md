@@ -30,6 +30,8 @@
 `aggregator_model_name` 和 `aggregator_alias`，不包含凭据。AgentServer 客户端
 缺失或尚未就绪时，Gateway 返回 `SERVICE_UNAVAILABLE`，不在自身目录中回退执行配置检查。
 
+AgentServer 将 Gateway 注入的顶层 `traceparent` 映射到请求 metadata，经 Worker IPC 透传；顶层真值优先于 channel_context 中的同名值，顶层缺失时保留 channel_context 中的同名值（兼容只写 channel_context 的入口）。Worker 仅在请求执行任务内绑定有效的 W3C 父上下文，并在正常结束、异常和取消时恢复原上下文。缺失或无效输入保留 SDK 原有上下文行为；采集开关与 exporter 配置沿用原有优先级。
+
 ---
 
 ## 2. 易混点：`method` 的两种含义（必读）
@@ -70,6 +72,7 @@
 | `session_id` | string / null | 会话 |
 | `message_id` | string / null | 平台或 A2A 消息 id；语义勿与 `request_id` 混 |
 | `is_stream` | boolean | 是否流式响应 |
+| `traceparent` | string / null | Gateway 注入的 W3C 父上下文；AgentServer 将其归一进请求 metadata，顶层真值优先于 `channel_context` 同名值，顶层缺失时保留 channel 值 |
 
 ### 4.2 `provenance`（`E2AProvenance`）
 
@@ -102,6 +105,8 @@
 | `expected_output_modes` | A2A `acceptedOutputModes` |
 
 AgentServer 的 Gateway WebSocket 入口将显式传入的方法名转换为本服务的 `ReqMethod`；未知或非字符串方法返回终态错误响应，`payload.code` 为 `METHOD_NOT_FOUND`。未传方法的内部请求保持原有处理路径。
+
+`ReqMethod` 由 `jiuwenswarm.common.schema.message` 本地定义，`common.schema.agent` 复用该枚举，不再重导出或运行时扩展 `e2a` 的请求枚举。现有方法名及字符串值保持不变；新增 AgentServer 方法在本仓维护，无需仅为枚举成员更新协议依赖。`Message` 和 `AgentRequest` 保留共享模型字段，使用本地请求方法类型。出站请求通过 `jiuwenswarm.common.e2a.request_wire` 将枚举转为字符串，入站 E2A 与 Worker IPC 再解析为本地枚举；跨仓通信不依赖 Python 枚举对象身份。
 
 **`params` 常用键约定**（可按业务扩展，以下为与 ACP 桥接协作的推荐名）：
 
@@ -143,6 +148,9 @@ AgentServer 的 Gateway WebSocket 入口将显式传入的方法名转换为本�
 - **`E2A_RESPONSE_KINDS`**、**`E2A_RESPONSE_STATUS_*`**、**`E2A_A2A_STREAM_BRANCHES`**：响应 `response_kind` / `status` / `a2a.stream_event.branch`（见 **§12**）
 
 **网关 RPC**（`chat.send` 等）由项目自行约定，**不**放在上述元组中。
+
+- 普通对话派发时若会话输出已被其他请求占用，AgentServer 返回 `SESSION_BUSY`。流式请求通过 `chat.error` 返回该错误。
+- `tts.synthesize` 由网关语音处理器提供。请求落到 AgentServer 时返回 `METHOD_NOT_FOUND`。
 
 ---
 
@@ -296,6 +304,18 @@ Python：`e2a.merge_params_to_acp_prompt(envelope)`。
 
 ---
 
+### 11.6 每次请求的 `workspace_dir`
+
+外部客户端可在 `params` 中传入 `workspace_dir`。AgentServer 将路径转为绝对路径并尝试创建，
+成功后将它作为当前请求的工作目录；创建失败时沿用已有 cwd/默认目录回退。
+
+对于独立 `minimal` 模式，首次业务请求必须使用同一份归一化后的项目/工作目录信息完成运行时绑定、
+权限和工具装配，以及后续请求校验。创建会话时未传项目目录的旧客户端，可以在首次
+`chat.send` 中使用 `workspace_dir`；不能因为默认项目的 `project_dir` 为空而误绑定到另一个临时目录。
+裸 `cwd` 不自动提升为项目根目录。会话运行后，其根目录保持不变；需要切换根目录时新建会话。
+
+---
+
 ## 12. E2A 响应协议（`E2AResponse`）
 
 Agent → 网关 → 客户端的**每一条**出站记录（含流式多帧）使用 **`E2AResponse`** 表达，与 **`E2AEnvelope`** 字段命名对称（`snake_case`、RFC 3339 `timestamp`、复用 **`E2AProvenance`**）。
@@ -441,6 +461,10 @@ Server 自己的 `TEAM_SKILLS_HUB_BASE_URL` 决定查询哪个 Hub。WebSocket �
 
 通过 `tool_call` 调度工具时，如果目标工具返回的对象明确报告失败，工具结果事件携带 `success: false`、`status: "error"` 和 `is_error: true`。即使调度成功，客户端也会将该工具调用显示为失败。
 
+被渐进式工具 Rail 拒绝的调用也属于失败，不能显示为已执行完成。为兼容旧版 core 和记忆适配器，
+仅含非空字符串 `error` 的结果对象也按失败处理；显式结果状态优先，业务对象附带的普通 `error` 字段不单独决定状态。
+Web 对缺少状态的旧结构化错误结果采用相同规则，实时消息与历史回放保持一致。
+
 `text/plain` 表示原始字符串，`application/json` 表示完整结构化值。`raw_output_truncated=true` 表示内联预览已缩减，对应的 `payload_refs` 引用用于读取完整工件。工件存储失败时，工具事件仍发送有界预览，不携带不可用的引用，并记录失败日志。已有小结果和内联历史保持原语义。
 
 使用非流式 `history.get` 请求，传入以下 `params`：
@@ -487,5 +511,9 @@ Web 仅在用户查看原文时读取内容，本地只保留最多 64 KiB 的�
 ## 会话快照与模型列表的自动恢复
 
 `session.get_metadata` 的运行时快照通过共享 Worker IPC 查询。等待发送超时或连接回收取消发送时，元数据请求仍返回 `runtime.recovery_pending=true`；对应的 `recovery_reason` 分别为 `snapshot_transport_timeout`、`snapshot_transport_cancelled`。这类响应保留持久化元数据中的 `is_processing` 和 `status`，不能把尚未取得快照解释为会话已经空闲。查询等待超时不会取消共享管道写；连接回收仍负责取消和清理发送任务。
+
+替换 Worker 启动时，新聊天请求会等待该 Worker 完成 IPC 握手。等待超时时，请求在分发前返回 `RUNTIME_WARMING`。冷会话的恢复队列已满或排队超时时，返回 `HISTORY_RESTORE_BUSY`。收到这两种错误时，客户端均可稍后重试。历史迁移返回 `HISTORY_RESTORE_LIMIT` 表示超出了恢复预算，对未变化的历史重复同一请求可能再次触及该限制。
+
+Team 聊天在分发前因历史恢复失败时，如果会话内没有其他进行中的团队任务，客户端会先收到 `chat.processing_status`（`is_processing=false`、`is_complete=true`），再收到带恢复错误码的请求错误。如果还有其他团队任务在执行，本次请求仍会返回该错误，会话继续显示处理中。
 
 模型设置页在保持连接且页面可用时，对 `models.list` 返回的 `WORKER_CLOSED`、`WORKER_UNSTABLE`、`RUNTIME_WARMING`、`RUNTIME_FAILED` 和 `SERVICE_UNAVAILABLE` 自动重试：先等待 1、2、4 秒，之后每 10 秒继续查询。`RUNTIME_FAILED` 也可能表示后端正在等待自动恢复，因此不能仅凭该错误码停止观察。成功后更新列表、清除临时错误并恢复添加按钮；断开连接或离开页面会清理重试定时器。该恢复流程不需要手动重新加载入口。

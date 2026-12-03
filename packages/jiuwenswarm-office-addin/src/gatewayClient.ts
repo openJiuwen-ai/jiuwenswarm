@@ -41,9 +41,7 @@ export class GatewayClient {
   private everConnected = false;
   private stopped = false;
 
-  constructor(private readonly appId: string) {
-    window.addEventListener('beforeunload', () => this.disconnect(), { once: true });
-  }
+  constructor(private readonly appId: string) {}
 
   connect(): Promise<void> {
     if (this.stopped) return Promise.reject(new GatewayRequestError('Gateway client has stopped'));
@@ -52,7 +50,7 @@ export class GatewayClient {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const query = new URLSearchParams({ app_id: this.appId, user_id: getOrCreateOfficeUserId(this.appId) });
+    const query = new URLSearchParams({ app_id: this.appId, user_id: getOrCreateOfficeUserId() });
     const socket = new WebSocket(`${protocol}//${window.location.host}/ws?${query}`);
     this.socket = socket;
     const opening = new Promise<void>((resolve, reject) => {
@@ -126,7 +124,8 @@ export class GatewayClient {
   async request(
     method: string, params: JsonObject = {}, options: { stream?: boolean; timeoutMs?: number } = {},
   ): Promise<JsonObject> {
-    await this.connect();
+    // On an open socket the request goes out before this returns, so a page going away still sends its last one.
+    if (this.socket?.readyState !== WebSocket.OPEN) await this.connect();
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) throw new GatewayRequestError('Gateway connection is not open');
     const id = `office_${crypto.randomUUID()}`;
@@ -177,15 +176,18 @@ export class GatewayClient {
   }
 }
 
-function getOrCreateOfficeUserId(appId: string): string {
-  // The desktop install puts one id for every host in the pane URL; a development sideload has none.
+/** Kept once per page origin, which WPS's presentation, writer and spreadsheet panes share. */
+const USER_ID_KEY = 'jiuwenswarm-office-user-id';
+
+function getOrCreateOfficeUserId(): string {
+  // The desktop install puts one id for every Office host in the pane URL; WPS panes and a development sideload have
+  // none, so their hosts share the one kept here and see each other's documents.
   const installed = new URLSearchParams(window.location.search).get('u');
   if (installed) return installed;
-  const storageKey = `jiuwenswarm-office-user-id:${appId}`;
-  const existing = window.localStorage.getItem(storageKey);
+  const existing = window.localStorage.getItem(USER_ID_KEY);
   if (existing) return existing;
   const created = `office-${crypto.randomUUID()}`;
-  window.localStorage.setItem(storageKey, created);
+  window.localStorage.setItem(USER_ID_KEY, created);
   return created;
 }
 

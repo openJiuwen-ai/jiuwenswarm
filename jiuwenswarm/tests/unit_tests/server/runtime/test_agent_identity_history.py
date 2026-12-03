@@ -1,14 +1,14 @@
 from types import SimpleNamespace
 
 from agent_gateway.channel_manager.web.web_connect import WebChannel
+from e2a.gateway_normalize import (
+    e2a_response_from_agent_chunk,
+    e2a_response_to_agent_chunk,
+)
 
 from jiuwenswarm.server.runtime.agent_adapter.interface import (
     _with_web_agent_template_metadata,
     _with_web_agent_template_payload,
-)
-from jiuwenswarm.common.e2a.gateway_normalize import (
-    e2a_response_from_agent_chunk,
-    e2a_response_to_agent_chunk,
 )
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 
@@ -133,6 +133,7 @@ def test_eventless_stream_payload_does_not_get_agent_identity() -> None:
 
 def test_web_identity_is_forwarded_for_reasoning_text_and_tool_events() -> None:
     message = SimpleNamespace(
+        id="message-1",
         payload={
             "event_type": "chat.reasoning",
             "content": "reasoning",

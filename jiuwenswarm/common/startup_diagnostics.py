@@ -282,12 +282,12 @@ def _process_role(argv: Sequence[str]) -> str:
 
 
 def write_startup_failure(
-    exc: BaseException,
+    exc: BaseException | int,
     *,
     argv: Sequence[str],
     diagnostics_dir: Path | None = None,
 ) -> Path | None:
-    """Atomically record an exception for the current desktop startup session."""
+    """Atomically record an exception or process exit code for this startup session."""
     if diagnostics_dir is None:
         configured = os.environ.get(STARTUP_DIAGNOSTICS_DIR_ENV)
         if not configured:
@@ -301,7 +301,7 @@ def write_startup_failure(
         "pid": os.getpid(),
         "process_role": _process_role(argv),
         "argv": list(argv),
-        "error_type": type(exc).__name__,
+        "error_type": "SystemExit" if isinstance(exc, int) else type(exc).__name__,
         "message": str(exc),
         "traceback": traceback.format_exc(),
     }
@@ -576,7 +576,10 @@ def doctor_supervisor_main(argv: Sequence[str] | None = None) -> int:
     return completed.returncode
 
 
+def main() -> int:
+    doctor_entry = doctor_main if DOCTOR_WORKER_FLAG in sys.argv else doctor_supervisor_main
+    return doctor_entry()
+
+
 if __name__ == "__main__":
-    if DOCTOR_WORKER_FLAG in sys.argv:
-        raise SystemExit(doctor_main())
-    raise SystemExit(doctor_supervisor_main())
+    sys.exit(main())

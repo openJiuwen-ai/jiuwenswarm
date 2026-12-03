@@ -28,7 +28,7 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from openjiuwen.agent_teams.rails.builtin_elements import SKILL_USE as CORE_SKILL_USE
@@ -88,7 +88,6 @@ from jiuwenswarm.agents.swarm.config_specs import (
     build_member_deep_agent_spec,
     build_member_subagent_specs,
 )
-from agent_gateway.common.mode_matrix import NEW_TEAM_DESIGN
 from jiuwenswarm.agents.swarm.providers import (
     code_rails,
     evolution_rails,
@@ -911,13 +910,13 @@ def test_swarm_list_skill_composes_member_team_and_global_visibility(
     assert tools.visible_skill_names_for_list_skill(ctx) == {"alpha", "beta"}
 
 
-@pytest.mark.parametrize("extra_expert_source", [False, True])
+@pytest.mark.parametrize("extra_source_kind", [None, "expert", "mcp", "connector", "unknown"])
 def test_swarm_skill_retrieval_prompt_uses_same_live_inventory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    extra_expert_source: bool,
+    extra_source_kind: str | None,
 ) -> None:
-    """Use the member inventory when Core can start and skip unsupported configurations."""
+    """Use the member inventory with supported sources, including the legacy connector alias."""
     workspace_root = str(tmp_path / "member-workspace")
     global_skills_dir = tmp_path / "global-skills"
     skill_dir = global_skills_dir / "demo-skill"
@@ -933,8 +932,8 @@ def test_swarm_skill_retrieval_prompt_uses_same_live_inventory(
     )
 
     sources = [{"type": "skill", "root": str(tmp_path / "catalog-skills")}]
-    if extra_expert_source:
-        sources.append({"type": "expert", "root": str(tmp_path / "experts")})
+    if extra_source_kind is not None:
+        sources.append({"type": extra_source_kind, "root": str(tmp_path / extra_source_kind)})
     factory = resolve_factory(get_catalog()[registry.SKILL_RETRIEVAL_PROMPT].factory_ref)
     rail = factory(
         {},
@@ -949,7 +948,7 @@ def test_swarm_skill_retrieval_prompt_uses_same_live_inventory(
         ),
     )
 
-    if extra_expert_source:
+    if extra_source_kind == "unknown":
         assert rail is None
         return
 
@@ -1133,7 +1132,7 @@ def test_enrich_team_spec_for_swarm_has_no_deep_agent_param() -> None:
 
     assert "deep_agent" not in params
     assert "deep_agent_spec" not in params
-    # The exact public surface is the session/request descriptors only.
+    # Accept session/request descriptors and a resolved configuration snapshot.
     assert params == {
         "spec",
         "session_id",
@@ -1146,6 +1145,7 @@ def test_enrich_team_spec_for_swarm_has_no_deep_agent_param() -> None:
         "request_metadata",
         "agent_group_name",
         "agent_group_package",
+        "config_base",
     }
 
 
@@ -1196,6 +1196,20 @@ def test_enrich_gates_code_todo_reminders_by_effective_dispatch_mode(
     else:
         assert len(reminders) == 1
         assert reminders[0].params.get("enable_task_reminders", True) is expected
+
+
+def test_reenrich_keeps_one_code_todo_rail_with_reminders_disabled():
+    base = build_member_deep_agent_spec(
+        {}, "code.team", "teammate", DeepAgentSpec(), disable_code_todo_reminder=True,
+    )
+    restored = DeepAgentSpec.model_validate_json(base.model_dump_json())
+    member = build_member_deep_agent_spec(
+        {}, "code.team", "teammate", restored, disable_code_todo_reminder=True,
+    )
+
+    reminders = [rail for rail in member.rails if rail.type == registry.CODE_TASK_PLANNING]
+    assert len(reminders) == 1
+    assert reminders[0].params["enable_task_reminders"] is False
 
 
 @pytest.mark.parametrize("mode", ["team", "code.team"])
@@ -1267,6 +1281,56 @@ def test_enrich_team_spec_for_swarm_rewrites_spec_in_place() -> None:
     # The parent-free contract: openjiuwen removed the imperative customizer
     # hook entirely, so the field no longer exists on the spec.
     assert not hasattr(spec, "agent_customizer")
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_private_expert_team_does_not_reappend_group_capabilities(tmp_path, monkeypatch, restored):
+    from jiuwenswarm.agents.swarm.group_chat import RUN_TEAM
+    from jiuwenswarm.server.runtime import extension_package_manager as packages
+    from tests.agents.swarm.agent_group_fixtures import _minimal_group
+
+    package = _minimal_group(tmp_path)
+    monkeypatch.setattr(packages, "resolve_agent_group_dir", lambda _: package)
+    outer = _make_team_spec()
+    enrich_team_spec_for_swarm(
+        outer, session_id="group-session", mode="team", channel_id="web",
+        request_metadata={"group_members": [{"kind": "agent_group", "id": "group", "member_name": "expert"}]},
+    )
+    if restored:
+        outer = TeamAgentSpec.model_validate_json(outer.model_dump_json(exclude={"build_context"}))
+    proxy = next(tool for tool in outer.agents["expert"].tools if tool.type == RUN_TEAM)
+    child = TeamAgentSpec.model_validate(proxy.params["child_spec"])
+    child.team_name = "private-team"
+
+    enrich_team_spec_for_swarm(child, session_id="private-session", mode="team", channel_id="web")
+
+    assert child.build_context.session_id == "private-session"
+    for name in ("leader", "teammate", "member1"):
+        member = child.agents[name]
+        fetch = [tool for tool in member.tools if tool.type == registry.WEB_FETCH]
+        assert len(fetch) == 1
+        assert fetch[0].build(language="cn").card.name == "fetch_webpage"
+        assert sum(rail.type == registry.RESPONSE_PROMPT for rail in member.rails) == 1
+        subagent_names = [sub.agent_card.name for sub in member.subagents or []]
+        assert subagent_names.count("statusline-setup") == (0 if name == "leader" else 1)
+    assert child.agents["leader"].agent_template_spec
+
+
+def test_reenrich_keeps_saved_audio_declaration_when_defaults_change(monkeypatch):
+    audio = BuiltinToolSpec(
+        type=registry.AUDIO, params={"dedicated": False, "audio_model_config": {}},
+    )
+    saved = DeepAgentSpec(tools=[audio]).model_dump_json()
+    restored = DeepAgentSpec.model_validate_json(saved)
+    monkeypatch.setattr(tools, "audio_dedicated_configured", lambda _: True)
+    monkeypatch.setattr(tools, "audio_model_config_params", lambda _: {"transcription_model": "test-model"})
+
+    member = build_member_deep_agent_spec({}, "team", "teammate", restored)
+
+    declarations = [tool for tool in member.tools if isinstance(tool, BuiltinToolSpec) and tool.type == registry.AUDIO]
+    names = [tool.card.name for entry in declarations for tool in entry.build(language="cn")]
+    assert names == ["audio_metadata"]
+    assert declarations == [audio]
 
 
 @pytest.mark.parametrize(
@@ -2032,12 +2096,17 @@ def test_model_anomaly_detection_params_from_execution_guard() -> None:
                 "model_anomaly_detection_rail": {
                     "enabled": True,
                     "tool_loop_compact": {"enabled": True},
+                    "transient_max_retries": 0,
                 }
             }
         }
     )
     assert params["rail_config"]["enabled"] is True
     assert params["rail_config"]["tool_loop_compact"]["enabled"] is True
+    assert params["rail_config"]["transient_max_retries"] == 0
+    rail = member_rails._build_model_anomaly_detection(params, SwarmBuildContext())
+    assert rail is not None
+    assert rail.transient_max_retries == 0
 
 
 def test_team_workspace_report_path_returns_none_without_root() -> None:
@@ -2389,7 +2458,9 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
     class _FakeManager:
         @staticmethod
         def register_team_live_rail(session_id, agent, rail) -> None:
-            calls.append(f"live:{session_id}")
+            assert rail is approval_rail or isinstance(rail, evolution_rails.SwarmTeamSkillEvolutionRail)
+            kind = "interrupt" if rail is approval_rail else "evolution"
+            calls.append(f"live:{session_id}:{kind}")
 
         @staticmethod
         def register_team_skill_rail(session_id, rail) -> None:
@@ -2420,7 +2491,9 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
     rail = evolution_rails.SwarmTeamSkillEvolutionRail.__new__(
         evolution_rails.SwarmTeamSkillEvolutionRail
     )
+    approval_rail = evolution_rails.EvolutionInterruptRail()
     rail.bind_swarm_context(
+        approval_rail=approval_rail,
         channel="web",
         session_id="sess-1",
         team_ws_root=None,
@@ -2432,7 +2505,8 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
 
     assert rail._review_feedback_skill_create_rail is create_rail
     assert calls == [
-        "live:sess-1",
+        "live:sess-1:interrupt",
+        "live:sess-1:evolution",
         "skill:sess-1",
         "create:sess-1",
         "consume:sess-1",
@@ -2817,6 +2891,57 @@ def test_leader_deep_agent_spec_forces_enable_task_planning_off(mode: str) -> No
 
     assert leader_spec.enable_task_planning is False
     assert teammate_spec.enable_task_planning is True
+
+
+@pytest.mark.parametrize("mode", ["team", "code.team", "team.plan.normal", "team.plan.code"])
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_spec_selects_event_tool_registration_when_core_supports_it(
+    mode: str,
+    role: str,
+) -> None:
+    """Swarm opts into event registration only on the new Core contract."""
+    spec = build_member_deep_agent_spec({}, mode, role, DeepAgentSpec())
+
+    expected = (
+        registry.TOOL_REGISTRATION_MODE
+        if registry.supports_tool_registration_event()
+        else "legacy"
+    )
+    assert getattr(spec, "tool_registration_mode", "legacy") == expected
+    if expected == registry.TOOL_REGISTRATION_MODE:
+        assert spec.event_tool_types == list(registry.EVENT_TOOL_TYPES)
+
+
+def test_member_spec_event_allowlist_excludes_swarm_owned_tools() -> None:
+    """The first event slice never opts swarm-owned providers into the bridge."""
+    spec = build_member_deep_agent_spec({}, "team", "leader", DeepAgentSpec())
+
+    declared_types = {
+        tool.type for tool in spec.tools or [] if isinstance(tool, BuiltinToolSpec)
+    }
+    assert set(registry.EVENT_TOOL_TYPES).issubset(declared_types)
+    assert not set(spec.event_tool_types or ()) & {
+        tool_type for tool_type in declared_types if tool_type.startswith("swarm.")
+    }
+
+
+def test_member_spec_forwards_team_extension_bus_into_agent_core() -> None:
+    """The live Team build context reaches agent-core's event-mode parts."""
+    bus = object()
+    spec = DeepAgentSpec(
+        tool_registration_mode=registry.TOOL_REGISTRATION_MODE,
+        enable_task_loop=False,
+        enable_sys_operation=False,
+        enable_security_rail=False,
+        rails=[],
+    )
+    context = SwarmBuildContext(extras={"team.extension_bus": bus})
+
+    parts = spec.resolve_parts(context)
+
+    assert parts.config.tool_registration_mode == registry.TOOL_REGISTRATION_MODE
+    assert parts.event_tool_instances is None
+    assert parts.extension_bus is bus
 
 
 @pytest.mark.parametrize("mode", ["team", "code.team", "team.plan.normal", "team.plan.code"])
@@ -3374,6 +3499,8 @@ def test_code_member_builds_declaratively_without_post_processing(
     """
     register_swarm_providers()
     config = get_config()
+    # Exercise native memory independently of the repository default provider.
+    monkeypatch.setitem(config["memory"]["builtin"], "provider", "")
     base = DeepAgentSpec(
         model=TeamModelConfig(
             model_client_config=ModelClientConfig(
@@ -3532,8 +3659,15 @@ def test_build_context_factory_rebuilds_and_shares_processor() -> None:
     assert other.trajectory_span_processor is ctx.trajectory_span_processor
 
 
-def test_enrich_sets_serializable_build_context_seed() -> None:
-    """Enrichment leaves a serializable seed mirroring the live build context."""
+@pytest.mark.asyncio
+async def test_enrich_sets_serializable_build_context_seed(monkeypatch) -> None:
+    """Enrichment and membership preparation keep the seed aligned with the live context."""
+    from jiuwenswarm.agents.harness.common.memory import team_memory_members
+    from jiuwenswarm.agents.swarm.providers.team_memory import build_team_memory
+
+    config = {"memory": {"builtin": {"provider": "jiuwen"}}}
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.assembly.get_config", lambda: config)
+    monkeypatch.setattr(team_memory_members, "_prepare_members", AsyncMock(return_value=False))
     spec = _make_team_spec()
     enrich_team_spec_for_swarm(
         spec,
@@ -3547,8 +3681,15 @@ def test_enrich_sets_serializable_build_context_seed() -> None:
     assert spec.build_context_seed["project_dir"] == "/tmp/proj"
     assert spec.build_context_seed["disable_teammate_worktree"] is False
     assert spec.build_context_seed["team_id"] == spec.team_name
-    # The seed equals what the live context exports.
+    assert not await team_memory_members.prepare_team_memory(
+        spec.build_context, seed=spec.build_context_seed,
+    )
     assert spec.build_context_seed == spec.build_context.to_seed()
+    restored = SwarmBuildContext.from_seed(
+        spec.build_context_seed, config=config, trajectory_span_processor=None,
+    )
+    assert restored.extras["team.memory_members_ready"] is False
+    assert build_team_memory({}, restored) is None
 
 
 @pytest.mark.parametrize(
@@ -3892,13 +4033,89 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
     config = {"react": {"subagents": {"browser_agent": {"enabled": True}}}}
     spec = build_member_deep_agent_spec(config, "team", "teammate", base)
 
-    # The shared entry must be gone and exactly one SWARM_BROWSER_AGENT present.
-    subagent_factories = [
-        getattr(s, "factory_name", None) for s in (spec.subagents or [])
+    browser_factories = [
+        subagent.factory_name for subagent in spec.subagents or []
+        if subagent.agent_card.name == "browser_agent"
     ]
-    shared_entries = []
-    for s in (spec.subagents or []):
-        if getattr(s, "factory_name", None) is None and getattr(s, "subagent_type", None) == "browser_agent":
-            shared_entries.append(s)
-    assert not shared_entries, "shared playwright_official_stdio entry must be removed"
-    assert subagent_factories.count(SWARM_BROWSER_AGENT) == 1
+    assert browser_factories == [SWARM_BROWSER_AGENT]
+
+
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
+@pytest.mark.parametrize("configured,expected", [("shared", "main_agent"), (None, "main_agent")])
+@pytest.mark.parametrize("memory_enabled", [False, True, None])
+def test_jiuwen_team_binds_configured_identity_and_replaces_native_memory(
+    monkeypatch, tmp_path, mode, configured, expected, memory_enabled,
+):
+    from jiuwenswarm.agents.swarm.providers import team_memory
+    from jiuwenswarm.common.team_memory_binding import team_memory_key
+
+    config = {"memory": {"builtin": {
+        "provider": "jiuwen", "jiuwen": {"mode": "sdk", "scope_id": "org", "user_id": "user", "agent_id": configured},
+    }}}
+    if memory_enabled is not None:
+        config["modes"] = {
+            "agent": {"memory": {"enabled": memory_enabled}},
+            "code": {"memory": {"enabled": memory_enabled}},
+            "team": {"jiuwen_team": {"memory": {"enabled": memory_enabled}}},
+        }
+        # Team routing must not inherit single-agent memory gates.
+        config["memory"].update(mode="cloud", engine="external")
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.assembly.get_config", lambda: config)
+    from openjiuwen.agent_teams.memory import TeamMemoryConfig
+    spec = _make_team_spec()
+    spec.memory = TeamMemoryConfig(enabled=bool(memory_enabled))
+    enrich_team_spec_for_swarm(spec, session_id="new-chat", mode=mode,
+        project_dir=str(tmp_path))
+    base = spec.build_context
+    assert base.memory_agent_name == expected
+    assert base.memory_team == team_memory_key("org", "", "user")
+    assert not spec.memory.enabled
+    for role in ("leader", "teammate"):
+        names = {rail.type for rail in spec.agents[role].rails}
+        assert registry.TEAM_MEMORY in names
+        assert registry.CODE_CODING_MEMORY not in names
+    seed = base.to_seed()
+    seed["memory_agent_name"] = "old-runtime-agent"
+    restored = SwarmBuildContext.from_seed(seed, config=config, trajectory_span_processor=None)
+    assert restored.memory_team == base.memory_team
+    assert restored.memory_agent_name == expected
+    calls = []
+    def build(*args, **kwargs):
+        calls.append(kwargs)
+        return object()
+    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", build)
+    leader = team_memory.build_team_memory({}, base.derive(member_name="leader"))
+    member = team_memory.build_team_memory({}, restored.derive(member_name="replacement"))
+    assert leader is not None and member is not None
+    assert leader[-1] is not member[-1]
+    assert all("agent_name" not in call for call in calls)
+    assert {call["collective_agent"] for call in calls} == {"main_agent"}
+    assert {call["team_binding"]["team"] for call in calls} == {base.memory_team}
+    assert calls[0]["team_binding"]["member"] != calls[1]["team_binding"]["member"]
+    assert team_memory_key("org", "", "user", "experts") != base.memory_team
+    assert team_memory_key("org", "", "other") != base.memory_team
+
+
+def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, caplog):
+    from jiuwenswarm.agents.swarm.providers import team_memory
+    config = {"memory": {"mode": "local", "engine": "builtin", "builtin": {"provider": "jiuwen"}},
+              "modes": {"agent": {"memory": {"enabled": True}}}}
+    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", lambda *args, **kw: None)
+    context = SwarmBuildContext(config=config, mode="team.work.normal", memory_team="bound")
+    assert team_memory.build_team_memory({}, context) is None
+    def unexpected_build(*args, **kwargs):
+        pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
+    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", unexpected_build)
+    context.mode = "team.design"
+    assert team_memory.build_team_memory({}, context) is None
+    context.mode = "agent.work.normal"
+    assert team_memory.build_team_memory({}, context) is None
+    context.mode = "team.work.normal"
+    context.memory_team = ""
+    assert team_memory.build_team_memory({}, context) is None
+    assert "missing host-bound team coordinate" in caplog.text
+    caplog.clear()
+    context.memory_team = "bound"
+    config["memory"]["builtin"]["provider"] = ""
+    assert team_memory.build_team_memory({}, context) is None
+    assert not caplog.records, "disabled Team memory must not warn about coordinates"

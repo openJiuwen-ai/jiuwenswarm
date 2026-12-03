@@ -231,16 +231,17 @@ function cronDrawer(overrides = {}) {
   });
 }
 
-test('enterprise chat model stays visible but cannot open its menu or show a dropdown arrow', async () => {
+test('enterprise chat model can switch among defaults but cannot add models', async () => {
   await withFixture(async ({ mount, click, byId }) => {
     window.__JIUWENSWARM_EDITION__ = 'enterprise';
     await mount(createElement(ChatModelSelector));
     const trigger = byId('chat-panel-model-selector-trigger');
-    assert.equal(trigger.disabled, true);
+    assert.equal(trigger.disabled, false);
     assert.match(trigger.textContent, /Configured A/);
-    assert.equal(trigger.querySelector('.chat-mode-select__chevron'), null);
+    assert.ok(trigger.querySelector('.chat-mode-select__chevron'));
     await click(trigger);
-    assert.equal(byId('chat-panel-model-selector-menu'), null);
+    assert.ok(byId('chat-panel-model-selector-menu'));
+    assert.equal(byId('chat-panel-model-selector-add'), null);
     assert.equal(useSessionStore.getState().getRuntime(sessionId).selectedModelName, 'configured-a');
   });
 });
@@ -1802,7 +1803,10 @@ test('unsupported generation protocols stay listed and are not a choice', async 
     assert.equal(blockedOption.getAttribute('aria-disabled'), 'true');
     assert.equal(blockedOption.getAttribute('aria-checked'), 'false');
     assert.equal(allowedOption.getAttribute('aria-checked'), 'true');
-    assert.equal(allowedOption.getAttribute('title'), allowed.api_base);
+    assert.equal(allowedOption.getAttribute('title'), null);
+    assert.equal(blockedOption.getAttribute('title'), null);
+    await hover(allowedOption.querySelector('.chat-mode-select__label'));
+    assert.equal(document.querySelector('[role="tooltip"]').textContent, 'DashScope · dashscope · wan');
     assert.equal(
       blockedOption.parentElement.getAttribute('data-tooltip'),
       'Design does not support the openai protocol.',

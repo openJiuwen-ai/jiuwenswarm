@@ -2,10 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionId } from '../clientAttachment';
-import { addUserMessage, applyEvent, emptyConversation, type Conversation } from '../conversationModel';
+import {
+  addUserMessage, applyEvent, emptyConversation, replayHistory, startTurn, type Conversation,
+} from '../conversationModel';
 import { documentCopy } from '../copy';
 import type { GatewayEvent, JsonObject } from '../gatewayClient';
 import type { PaneState } from '../paneController';
+import { HostLine } from '../hostLine';
 import { POWERPOINT } from '../powerPointApp';
 import { ENTER_GUARD_MS } from './interaction';
 import { mountPane } from './paneView';
@@ -28,7 +31,8 @@ const PERMISSION: JsonObject = {
 
 function conversationOf(...events: [string, JsonObject][]): Conversation {
   return events.map(([event, payload]): GatewayEvent => ({ event, payload }))
-    .reduce((conversation, event) => applyEvent(conversation, event, POWERPOINT.contract), emptyConversation);
+    .reduce((conversation, event) => applyEvent(conversation, event, POWERPOINT.contract, Date.now()),
+      emptyConversation);
 }
 
 let ticks: (() => void)[];
@@ -47,10 +51,11 @@ afterEach(() => {
 });
 
 /** The pane on a controller whose state the test sets and whose actions it records. */
-function mounted(initial: Partial<PaneState> = {}) {
+function mounted(initial: Partial<PaneState> = {}, lines: { waiting?: HostLine; selection?: HostLine } = {}) {
   let state: PaneState = {
     attachment: ATTACHED, conversation: emptyConversation, conversations: [], documents: new Map([['s9', { name: '市场分析.pptx', kind: 'presentation', current: false }]]),
-    loadingHistory: false, connection: { kind: 'open' }, models: [], undo: { offers: new Set() }, ...initial,
+    loadingHistory: false, earlier: false, connection: { kind: 'open' }, models: [], undo: { offers: new Set() },
+    queue: [], ...initial,
   };
   const listeners = new Set<(state: PaneState) => void>();
   const controller = {
@@ -60,7 +65,7 @@ function mounted(initial: Partial<PaneState> = {}) {
       return () => listeners.delete(listener);
     },
     send: vi.fn(async (_text: string) => true),
-    stop: vi.fn(async () => undefined),
+    stop: vi.fn(async () => true),
     answer: vi.fn(async (): Promise<void> => undefined),
     switchTo: vi.fn(async () => undefined),
     newConversation: vi.fn(async () => undefined),
@@ -69,17 +74,23 @@ function mounted(initial: Partial<PaneState> = {}) {
     dismissAlert: vi.fn(),
     undo: vi.fn(async (_card: string, _overwrite?: boolean) => undefined),
     cancelUndo: vi.fn(),
+    retry: vi.fn(async () => undefined),
+    sendNow: vi.fn(async (_id: string) => undefined),
+    unqueue: vi.fn((id: string) => state.queue.find(item => item.id === id)),
+    loadModels: vi.fn(async () => undefined),
+    loadEarlier: vi.fn(async () => undefined),
   };
   const root = document.createElement('div');
   document.body.replaceChildren(root);
   mountPane(root, controller, documentCopy.presentation,
-    { clock: { now: () => clockNow, every: (_ms, tick) => ticks.push(tick) } });
+    { clock: { now: () => clockNow, every: (_ms, tick) => ticks.push(tick) }, ...lines });
   const set = (change: Partial<PaneState>): void => {
     state = { ...state, ...change };
     listeners.forEach(listener => listener(state));
   };
   unmount = () => set({ conversation: emptyConversation });
-  const buttons = (): HTMLButtonElement[] => [...root.querySelectorAll('button')];
+  const buttons = (): HTMLButtonElement[] => (
+    [...root.querySelectorAll('button')].filter(item => !item.closest('[hidden]')));
   const button = (name: string): HTMLButtonElement => {
     const found = buttons().find(item => (item.getAttribute('aria-label') ?? item.textContent) === name);
     if (!found) throw new Error(`no button ${name}; there are ${buttons().map(item => item.textContent).join(' | ')}`);
@@ -121,6 +132,20 @@ describe('the approval sheet', () => {
     const { controller, button } = mounted({ conversation: conversationOf(['chat.ask_user_question', PERMISSION]) });
     button('本对话内始终允许').click();
     expect(controller.answer).toHaveBeenCalledWith([{ selected: [{ value: 'session_allow', label: '会话内记住' }] }]);
+  });
+
+  it('offers a plan approval\'s approve beside reject, and answers with it', () => {
+    const plan: JsonObject = {
+      request_id: 'call_8', interrupt_id: 'int_8', source: 'confirm_interrupt',
+      questions: [{
+        question: '**计划审批**', header: 'Exit Plan and Execute',
+        options: [{ value: 'approve', label: '批准' }, { value: 'reject', label: '拒绝' }],
+      }],
+    };
+    const { controller, buttons, button } = mounted({ conversation: conversationOf(['chat.ask_user_question', plan]) });
+    expect(buttons().filter(item => item.closest('.sheet-actions')).map(item => item.textContent)).toEqual(['拒绝', '批准']);
+    button('批准').click();
+    expect(controller.answer).toHaveBeenCalledWith([{ selected: [{ value: 'approve', label: '批准' }] }]);
   });
 
   it('rejects on Esc', () => {
@@ -276,19 +301,26 @@ describe('the composer', () => {
     expect(root.querySelectorAll('.composer-image')).toHaveLength(0);
   });
 
-  it('says which files it did not take, and why', async () => {
-    const { root, button, text } = mounted();
+  it('takes documents as chips with their name and size, and says which files it did not take, and why', async () => {
+    const { root, button, text, controller } = mounted();
     const big = png('big.png');
     Object.defineProperty(big, 'size', { value: 11 * 1024 * 1024 });
     vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementationOnce(function (this: FileReader) {
       this.dispatchEvent(new ProgressEvent('error'));
     });
     root.querySelector('.composer-card')!.dispatchEvent(withData('drop', 'dataTransfer',
-      { files: [new File(['%PDF'], 'brief.pdf', { type: 'application/pdf' }), big, png('gone.png'), png('ok.png')] }));
-    await vi.waitFor(() => expect(text('.composer-note')).toBe('图片类型不支持：brief.pdf（支持 PNG、JPEG、WebP、GIF）；'
+      { files: [new File(['tool'], 'tool.exe'), big, png('gone.png'), png('ok.png'),
+        new File(['%PDF'], 'brief.pdf', { type: 'application/pdf' }), new File(['# 纪要'], 'notes.md')] }));
+    await vi.waitFor(() => expect(text('.composer-note')).toBe(
+      '不支持这种文件：tool.exe（支持图片、PDF、Word、Excel、PowerPoint、CSV、TXT、JSON、Markdown）；'
       + '图片太大：big.png（单张最大 10 MB）；图片读取失败：gone.png'));
     expect(root.querySelector('.composer-image img')?.getAttribute('alt')).toBe('ok.png');
-    expect(button('发送').disabled).toBe(false);
+    expect([...root.querySelectorAll('.composer-file')].map(item => item.textContent)).toEqual(
+      ['brief.pdf4 B', 'notes.md8 B']);
+    button('发送').click();
+    expect(controller.send).toHaveBeenCalledWith('', [expect.objectContaining({ filename: 'ok.png' }),
+      { filename: 'brief.pdf', mimeType: 'application/pdf', base64Data: 'JVBERg==' },
+      { filename: 'notes.md', mimeType: 'text/markdown', base64Data: expect.any(String) }]);
   });
 
   it('shows an image as soon as it is added, and one that never reads holds the message only until removed or given up', async () => {
@@ -310,16 +342,43 @@ describe('the composer', () => {
     expect(button('发送').disabled).toBe(false);
   });
 
-  it('holds images until the running turn ends, as a supplement carries text only', async () => {
-    const { root, set, button, text, input } = mounted();
-    root.querySelector('.composer-card')!.dispatchEvent(withData('drop', 'dataTransfer', { files: [png('a.png')] }));
-    await vi.waitFor(() => expect(root.querySelectorAll('.composer-image img')).toHaveLength(1));
-    set({ conversation: conversationOf(['chat.processing_status', { is_processing: true }]) });
-    expect(button('停止').disabled).toBe(false);
-    expect(text('.composer-note')).toBe('图片要等这一轮结束后发送');
-    input().value = '用这张图';
-    input().dispatchEvent(new Event('input'));
-    expect(button('发送').disabled).toBe(true);
+  it('lists the messages waiting for the turn: one goes back to the box for editing, goes now, or is dropped', async () => {
+    const logo = { filename: 'logo.png', mimeType: 'image/png', base64Data: 'QUJD' };
+    const { root, set, button, controller, input } = mounted({
+      conversation: conversationOf(['chat.processing_status', { is_processing: true }]),
+      queue: [{ id: 'q1', text: '只看前 3 页', attachments: [] }, { id: 'q2', text: '用这张图', attachments: [logo] }],
+    });
+    const rows = (): string[] => [...root.querySelectorAll('.queue-text')].map(item => item.textContent ?? '');
+    expect(rows()).toEqual(['只看前 3 页', '用这张图']);
+    expect(root.querySelectorAll('.queue-item')[1].querySelector('button[aria-label="立即发送"]')).toBeNull();
+
+    button('立即发送').click();
+    expect(controller.sendNow).toHaveBeenCalledWith('q1');
+    button('移除 只看前 3 页').click();
+    expect(controller.unqueue).toHaveBeenCalledWith('q1');
+
+    (root.querySelectorAll('.queue-text')[1] as HTMLElement).click();
+    expect(controller.unqueue).toHaveBeenCalledWith('q2');
+    expect(input().value).toBe('用这张图');
+    expect(root.querySelectorAll('.composer-image img')).toHaveLength(1);
+    set({ queue: [] });
+    expect(root.querySelector('.queue')!.hasAttribute('hidden')).toBe(true);
+  });
+
+  it('puts back only the queued attachments the box still has room for, and says why the others stay out', async () => {
+    const logo = { filename: 'logo.png', mimeType: 'image/png', base64Data: 'QUJD' };
+    const { root, text } = mounted({
+      conversation: conversationOf(['chat.processing_status', { is_processing: true }]),
+      queue: [{ id: 'q1', text: '用这张图', attachments: [logo] }],
+    });
+    root.querySelector('.composer-card')!.dispatchEvent(withData('drop', 'dataTransfer',
+      { files: Array.from({ length: 8 }, (_, index) => png(`${index}.png`)) }));
+    await vi.waitFor(() => expect(root.querySelectorAll('.composer-image img')).toHaveLength(8));
+
+    (root.querySelector('.queue-text') as HTMLElement).click();
+    expect(root.querySelectorAll('.composer-image')).toHaveLength(8);
+    expect(root.querySelector('.composer-image img[alt="logo.png"]')).toBeNull();
+    expect(text('.composer-note')).toBe('每条消息最多 8 张图片');
   });
 
   it('shows the images a message carried, and a replayed message\'s by name', () => {
@@ -376,6 +435,7 @@ describe('the tray', () => {
     expect(announced()).toBe('连接已中断，5 秒后重连（第 2 次）');
     set({ connection: { kind: 'open' } });
     expect(root.querySelector<HTMLElement>('.tray')!.hidden).toBe(true);
+    expect(announced()).toBe('');
   });
 
   it('offers to continue here when another window holds the document, with the composer off', () => {
@@ -405,6 +465,19 @@ describe('the tray', () => {
     button('关闭提示').click();
     expect(controller.dismissAlert).toHaveBeenCalled();
   });
+
+  it('shows what a call waits for the user to do, and above the message box what they selected', () => {
+    const [waiting, selection] = [new HostLine(), new HostLine()];
+    const { root, text } = mounted({}, { waiting, selection });
+    waiting.set('你正在编辑单元格，按 Enter 或 Esc 结束编辑后，WorkSwarm 才能继续');
+    selection.set('已选中 A1:B3');
+    expect(text('.tray')).toBe('你正在编辑单元格，按 Enter 或 Esc 结束编辑后，WorkSwarm 才能继续');
+    expect(root.querySelector('.selection-line + .composer')?.previousElementSibling?.textContent).toBe('已选中 A1:B3');
+    waiting.set(undefined);
+    selection.set(undefined);
+    expect(text('.tray')).toBe('');
+    expect(root.querySelector<HTMLElement>('.selection-line')!.hidden).toBe(true);
+  });
 });
 
 describe('the tool timeline', () => {
@@ -427,11 +500,47 @@ describe('the tool timeline', () => {
     expect(text('.step:last-child .step-time')).toBe('2 秒');
 
     set({ conversation: applyEvent(running, { event: 'chat.tool_result', payload: { tool_result: {
-      tool_call_id: 'c2', status: 'success' } } }, POWERPOINT.contract) });
+      tool_call_id: 'c2', status: 'success' } } }, POWERPOINT.contract, Date.now()) });
     expect(text('.activity-summary')).toBe('查看过程');
     expect(root.querySelector('.activity-steps')!.hasAttribute('hidden')).toBe(false);
     root.querySelector<HTMLButtonElement>('.activity-head')!.click();
     expect(root.querySelector('.activity-steps')!.hasAttribute('hidden')).toBe(true);
+  });
+
+  it('sums its steps\' seconds in the run\'s line, not the time the model took between them', () => {
+    let conversation = conversationOf(['chat.processing_status', { is_processing: true }]);
+    const { set, text, second } = mounted({ conversation });
+    const next = ([event, payload]: [string, JsonObject]): void => {
+      conversation = applyEvent(conversation, { event, payload }, POWERPOINT.contract, Date.now());
+      set({ conversation });
+    };
+    next(call('c1', 'read_presentation_context'));
+    second();
+    next(result('c1'));
+    for (let at = 0; at < 10; at += 1) second();
+    next(call('c2', 'list_slide_shapes'));
+    second();
+    second();
+    next(result('c2'));
+    expect(text('.activity-time')).toBe('3 秒');
+  });
+
+  it('times the steps of a reopened conversation as they ran', () => {
+    // As the history stores them: a tool call's time in milliseconds, the others in seconds.
+    const { root, text } = mounted({ conversation: replayHistory([
+      { role: 'user', content: '看看第 2 页', timestamp: 1796009500 },
+      { role: 'assistant', event_type: 'chat.tool_call', timestamp: 1796009530000,
+        tool_call: { id: 'c1', name: 'read_presentation_context' } },
+      { role: 'assistant', event_type: 'chat.tool_result', timestamp: 1796009531.2,
+        tool_result: { tool_call_id: 'c1', status: 'success' } },
+      { role: 'assistant', event_type: 'chat.tool_call', timestamp: 1796009560000,
+        tool_call: { id: 'c2', name: 'list_slide_shapes' } },
+      { role: 'assistant', event_type: 'chat.tool_result', timestamp: 1796009565,
+        tool_result: { tool_call_id: 'c2', status: 'success' } },
+      { role: 'assistant', event_type: 'chat.final', timestamp: 1796009570, content: '第 2 页有 3 个形状。' },
+    ]) });
+    expect([...root.querySelectorAll('.step-time')].map(node => node.textContent)).toEqual(['1 秒', '5 秒']);
+    expect(text('.activity-time')).toBe('6 秒');
   });
 
   it('keeps arguments hidden and opens one step\'s details at a time', () => {
@@ -459,7 +568,7 @@ describe('the tool timeline', () => {
       call('c2', 'presentation_apply_patch'), result('c2', { status: 'error' }),
       call('c3', 'verify_slide_visual', { slide_id: '258' }),
       result('c3', { result: '<verifier-result verdict="needs_work" slide_id="258">…</verifier-result>' })) });
-    expect(text('.activity-head')).toBe('查看过程');
+    expect(text('.activity-head')).toBe('查看过程0 秒');
     expect(root.querySelector('.activity.has-failed, .activity .chip')).toBeNull();
     root.querySelector<HTMLButtonElement>('.activity-head')!.click();
     expect([...root.querySelectorAll('.step-title')].map(node => node.textContent)).toEqual(['读取演示文稿', '更新页面', '视觉复核']);
@@ -512,6 +621,26 @@ describe('the end of a turn', () => {
     expect(controller.undo).toHaveBeenCalledWith(card);
   });
 
+  it('offers a failure\'s way out under it: retry while it is the latest, a new conversation, or its details', async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const busy = conversationOf(['chat.error', { error: 'error code: 429', code: 'rate_limited' }]);
+    const { button, buttons, controller, set } = mounted({ conversation: busy, retry: busy.entries[0].id });
+    button('重试').click();
+    expect(controller.retry).toHaveBeenCalled();
+    set({ retry: undefined });
+    expect(buttons().map(item => item.textContent)).not.toContain('重试');
+    expect(buttons().map(item => item.textContent)).toContain('复制详情');
+
+    set({ conversation: conversationOf(['chat.error', { error: 'gone', code: 'SESSION_ARCHIVED' }]) });
+    button('新对话').click();
+    expect(controller.newConversation).toHaveBeenCalled();
+
+    set({ conversation: conversationOf(['chat.error', { error: 'quota', code: 'quota_exhausted' }]) });
+    button('复制详情').click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('quota_exhausted: quota'));
+  });
+
   it('copies the whole reply of the turn, and shows for a moment that it did', async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.assign(navigator, { clipboard: { writeText } });
@@ -541,6 +670,37 @@ describe('the end of a turn', () => {
     expect(step(['chat.tool_result', { tool_result: { tool_call_id: 'r1', status: 'success' } }])).toBe(true);
     expect(step(['chat.delta', { content: '共' }])).toBe(false);
     expect(step(['chat.final', { content: '共 4 页。' }], ['chat.processing_status', { is_processing: false }])).toBe(false);
+  });
+
+  it('says so when nothing has come for 15 s, and while the conversation is being compacted', () => {
+    const { set, second, text } = mounted();
+    const events: [string, JsonObject][] = [['chat.processing_status', { is_processing: true }]];
+    set({ conversation: conversationOf(...events) });
+    for (let at = 0; at < 14; at += 1) second();
+    expect(text('.thinking')).toBe('');
+    second();
+    expect(text('.thinking')).toBe('仍在处理，请稍候');
+
+    events.push(['context.compression_state', { status: 'started', phase: 'active_compress' }]);
+    set({ conversation: conversationOf(...events) });
+    expect(text('.thinking')).toBe('正在压缩对话');
+    events.push(['context.compression_state', { status: 'completed', phase: 'active_compress' }]);
+    set({ conversation: conversationOf(...events) });
+    expect(text('.thinking')).toBe('');
+  });
+
+  it('counts the time the model reasons, rather than call the turn slow', () => {
+    let conversation = conversationOf(['chat.processing_status', { is_processing: true }]);
+    const { set, second, text } = mounted({ conversation });
+    for (let at = 1; at <= 40; at += 1) {
+      second();
+      if (at % 10 === 0) {
+        conversation = applyEvent(conversation, { event: 'chat.reasoning', payload: { content: '先看版式' } },
+          POWERPOINT.contract, Date.now());
+        set({ conversation });
+      }
+    }
+    expect(text('.thinking')).toBe('正在思考 30 秒');
   });
 
   it('asks in one short line before it overwrites slides changed since', () => {
@@ -617,6 +777,32 @@ describe('the header', () => {
     button('新对话').click();
     expect(controller.newConversation).toHaveBeenCalled();
   });
+
+  it('asks before it leaves a conversation whose turn runs or waits on the user, as leaving stops it', () => {
+    const { root, set, button, controller } = mounted({ conversation: startTurn(emptyConversation), conversations: [
+      { sessionId: S1, title: '改标题', lastMessageAt: 0 },
+      { sessionId: 's0' as SessionId, title: '旧的', lastMessageAt: 0 },
+    ] });
+    const ask = root.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    button('本文档的对话').click();
+    root.querySelectorAll<HTMLButtonElement>('#history-menu .menu-item')[1].click();
+    expect(ask.textContent).toBe(
+      '停止当前对话？切换对话会停止正在进行的对话。取消停止并切换');
+    button('停止并切换').click();
+    expect(controller.switchTo).toHaveBeenCalledWith('s0');
+
+    set({ conversation: conversationOf(['chat.ask_user_question', PERMISSION]) });
+    button('新对话').click();
+    expect(ask.textContent).toBe(
+      '停止当前对话？新建对话会停止正在进行的对话。取消停止并新建');
+    expect(document.activeElement).toBe(button('取消'));
+    key('Escape', document.activeElement!);
+    expect([ask.hidden, document.activeElement]).toEqual([true, button('新对话')]);
+    expect(controller.answer).not.toHaveBeenCalled();
+    button('新对话').click();
+    button('停止并新建').click();
+    expect(controller.newConversation).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('the model picker', () => {
@@ -629,9 +815,52 @@ describe('the model picker', () => {
     expect(root.querySelector<HTMLElement>('#model-menu')!.hidden).toBe(true);
   });
 
+  it('reads the models again each time it opens, so one added meanwhile is there to pick', () => {
+    const { button, controller } = mounted({ models: ['jiuwen-pro'], model: 'jiuwen-pro' });
+    button('模型：jiuwen-pro').click();
+    button('模型：jiuwen-pro').click();
+    button('模型：jiuwen-pro').click();
+    expect(controller.loadModels).toHaveBeenCalledTimes(2);
+  });
+
   it('is not there while the server offers no model', () => {
     const { root } = mounted();
     expect(root.querySelector<HTMLElement>('.composer-foot')!.hidden).toBe(true);
+  });
+});
+
+describe('a long conversation', () => {
+  it('asks for the turns before the shown ones when the reader scrolls to the top', () => {
+    const { root, controller, set } = mounted({ conversation: conversationOf(['chat.final', { content: '好了。' }]),
+      earlier: true });
+    const transcript = root.querySelector<HTMLElement>('.transcript')!;
+    transcript.dispatchEvent(new Event('scroll'));
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+    set({ earlier: false });
+    transcript.dispatchEvent(new Event('scroll'));
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for earlier turns when the shown ones are too short to scroll', () => {
+    const { root, controller, set } = mounted({ conversation: conversationOf(['chat.final', { content: '好了。' }]) });
+    const transcript = root.querySelector<HTMLElement>('.transcript')!;
+    Object.defineProperty(transcript, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 200 });
+    set({ earlier: true });
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the turns before short ones once for each earliest turn, not again for a page that failed', () => {
+    const { root, controller, set } = mounted({ conversation: conversationOf(['chat.final', { content: '好了。' }]) });
+    const transcript = root.querySelector<HTMLElement>('.transcript')!;
+    Object.defineProperty(transcript, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 200 });
+    set({ earlier: true });
+    set({ alert: { tone: 'error', text: '历史消息暂时无法加载：Gateway request timed out' } });
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(1);
+
+    set({ conversation: conversationOf(['chat.final', { content: '早先的回复。' }], ['chat.final', { content: '好了。' }]) });
+    expect(controller.loadEarlier).toHaveBeenCalledTimes(2);
   });
 });
 

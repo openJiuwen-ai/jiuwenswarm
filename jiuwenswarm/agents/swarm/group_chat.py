@@ -116,6 +116,17 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             raise ValueError("group member_name must be valid and unique")
         names.add(name)
         kind, definition = item.get("kind"), item.get("id")
+        if kind == "colleague":
+            # Identity comes from the saved roster. Availability is checked when the
+            # colleague joins and before each execution, so a disabled or deleted
+            # colleague never prevents the rest of the group from starting.
+            member = TeamMemberSpec(
+                member_name=name, display_name=item.get("display_name") or name,
+                desc=item.get("description") or "AI colleague", prompt="",
+                role_type=TeamRole.HOST_MANAGED,
+            )
+            prepared.append((name, None, member))
+            continue
         if kind == "agent_template":
             template = load_agent_template_package(
                 resolve_agent_template_dir(definition) / "manifest.json"
@@ -169,6 +180,8 @@ def assemble_group_members(spec, members: list[dict]) -> None:
                 "and loads the context from its earlier child task. "
                 "Results are posted automatically; do not post or submit them twice. "
                 "For a message mentioning only multiple expert teams, the first mentioned team is the Owner. "
+                "An unmentioned message may also be assigned to several expert teams with a named Owner; "
+                "it follows the same rules. "
                 "Only the Owner decides: ordinary conversation uses group_send_message; "
                 "substantive work uses run_team; "
                 "missing requirements use ask_user. A mention alone does not require an organization task. "
@@ -196,7 +209,8 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             install_execution_policy(agent)
         prepared.append((name, agent, member))
     for name, agent, member in prepared:
-        spec.agents[name] = agent
+        if agent is not None:
+            spec.agents[name] = agent
         spec.predefined_members = [*spec.predefined_members, member]
     spec.metadata = {**spec.metadata, "group_members": members}
     spec.team_mode = "hybrid"
@@ -429,6 +443,45 @@ class CompleteTeamRun(_GroupTool):
         submission = {"result": result, "attachments": attachments} if attachments else result
         future.set_result(submission)
         return ToolOutput(success=True, data={"submitted": True})
+
+
+def _sync_child_model_config(child: TeamAgentSpec, backend) -> None:
+    """Sync private expert-team model pool from the live outer group runtime.
+
+    A group's compiled child_spec may be captured before the user picks a model
+    or model group in an empty group (or during live member addition). Aligning
+    with the outer group's active model pool keeps private teams consistent.
+    """
+    outer = getattr(backend, "group_chat_spec", None)
+    outer_pool = getattr(outer, "model_pool", None) if outer is not None else None
+    if not outer_pool:
+        return
+    outer_strategy = getattr(outer, "model_pool_strategy", None)
+    is_group_pool = (
+        (callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool())
+        or outer_strategy == "intelli_router"
+    )
+    if is_group_pool:
+        target_model = "*"
+    elif len(outer_pool) == 1 and getattr(outer_pool[0], "model_name", None):
+        target_model = outer_pool[0].model_name
+    else:
+        return
+    child.model_pool = [
+        entry.model_copy(deep=True) if hasattr(entry, "model_copy") else entry
+        for entry in outer_pool
+    ]
+    if outer_strategy:
+        child.model_pool_strategy = outer_strategy
+    if is_group_pool:
+        child.model_router = None
+        child.model_intelli_router = None
+    if getattr(child, "leader", None) is not None:
+        child.leader.model_name = target_model
+    for member in child.predefined_members or []:
+        role_type = getattr(member, "role_type", None)
+        if role_type != TeamRole.EXTERNAL_CLI and getattr(role_type, "value", role_type) != "external_cli":
+            member.model_name = target_model
 
 
 class RunTeam(_GroupTool):
@@ -929,6 +982,7 @@ class RunTeam(_GroupTool):
 
         if not state.get("result"):
             child = TeamAgentSpec.model_validate(self.child_spec)
+            _sync_child_model_config(child, self.backend)
             team_key = execution.get("private_team_key", key) if execution is not None else key
             child.team_name = f"group-expert-{team_key[:24]}"
             child_session = f"group-run-{team_key[:32]}"
@@ -940,6 +994,24 @@ class RunTeam(_GroupTool):
                     }
                 )
             # Build fresh host context for the private team, not the proxy's workspace.
+            from jiuwenswarm.agents.swarm.config import resolve_team_config
+            from jiuwenswarm.enterprise.config.config_provider import ConfigSource, resolve_config_source
+
+            config_base = getattr(self.context, "config", None)
+            needs_enterprise_snapshot = (
+                resolve_config_source() == ConfigSource.ENTERPRISE
+                and not getattr(self.context, "config_is_enterprise_snapshot", False)
+            )
+            if config_base is None or needs_enterprise_snapshot:
+                config_base = await resolve_team_config(
+                    self.context.session_id,
+                    request_metadata=getattr(self.context, "request_metadata", None),
+                )
+            child_metadata = dict(getattr(self.context, "request_metadata", None) or {})
+            # The roster belongs to the public group, not its private worker.
+            # Keep routing identity without assembling the outer members again.
+            child_metadata.pop("group_members", None)
+            child_metadata["mode"] = self.context.mode
             enrich_team_spec_for_swarm(
                 child,
                 session_id=child_session,
@@ -948,7 +1020,8 @@ class RunTeam(_GroupTool):
                 trusted_dirs=self.context.trusted_dirs,
                 user_id=self.context.user_id,
                 channel_id=self.context.channel_id,
-                request_metadata={"mode": self.context.mode},
+                request_metadata=child_metadata,
+                config_base=config_base,
             )
             child.agents["leader"].tools = [
                 *(child.agents["leader"].tools or []),

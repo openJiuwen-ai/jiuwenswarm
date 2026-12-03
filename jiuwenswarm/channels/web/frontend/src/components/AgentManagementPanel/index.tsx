@@ -54,11 +54,14 @@ import {
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
 import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
+import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
 import { Button, CategoryTabs, CloseButton, Dialog, PageHeader, PageToolbarSearch, Tabs, toast } from '../ui';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { webRequest } from '../../services/webClient';
 
 type PanelView = 'catalog' | 'teams' | 'mine' | 'detail' | 'group-detail' | 'create' | 'group-create';
@@ -308,6 +311,9 @@ export function AgentManagementPanel({
   const [groupCreateError, setGroupCreateError] = useState<string | null>(null);
   const [groupUploadDialogOpen, setGroupUploadDialogOpen] = useState(false);
   const [groupUploadError, setGroupUploadError] = useState<string | null>(null);
+  const [pendingUninstallGroup, setPendingUninstallGroup] = useState<{ id: string; name: string } | null>(null);
+  const [pendingDeleteAgent, setPendingDeleteAgent] = useState<{ id: string; name: string } | null>(null);
+  const [pendingUninstallAgent, setPendingUninstallAgent] = useState<{ id: string; name: string } | null>(null);
   const catalogRevisionRef = useRef(0);
   const skillsRevisionRef = useRef(0);
   const panelMountedRef = useRef(false);
@@ -365,6 +371,19 @@ export function AgentManagementPanel({
       showActionNotice(message, true);
     }
   }, [showActionNotice]);
+  const showActionSuccess = useCallback((message: string) => {
+    toast.open({
+      id: 'agent-management-action-success',
+      content: message,
+      variant: 'success',
+      position: 'right',
+      // Match the established resource-action success toast surface (skill
+      // install/uninstall, settings save): light-green semantic background.
+      style: { backgroundColor: 'var(--color-feedback-success-toast)' },
+      testId: 'agent-management-action-notice',
+      dataVariant: 'success',
+    });
+  }, []);
   const markBusy = useCallback((id: string) => {
     setBusyIds((current) => {
       if (current.has(id)) return current;
@@ -986,6 +1005,18 @@ export function AgentManagementPanel({
     }
   };
 
+  const requestUninstallAgent = (id: string) => {
+    const before = state.detail?.id === id ? state.detail : catalogRef.current.find(item => item.id === id);
+    setPendingUninstallAgent({ id, name: before?.displayName ?? id });
+  };
+
+  const confirmUninstallAgent = async () => {
+    if (!pendingUninstallAgent) return;
+    const { id } = pendingUninstallAgent;
+    await handleUninstall(id);
+    setPendingUninstallAgent(current => (current?.id === id ? null : current));
+  };
+
   const handleUninstall = async (id: string) => {
     markBusy(id);
     setActionNotice(null);
@@ -1019,6 +1050,14 @@ export function AgentManagementPanel({
     },
     [groupSelectedId, loadGroups, openGroupDetail, view],
   );
+
+  // A reinstall restores the AgentGroup for sessions that were blocked by
+  // AGENT_GROUP_NOT_INSTALLED. The chat surface is unmounted on this page, so
+  // release the store directly and then notify any mounted listeners.
+  const announceAgentGroupAvailability = (id: string) => {
+    clearAgentGroupUnavailable(id);
+    window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
+  };
 
   const getSelectableGroup = async (id: string) => {
     const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
@@ -1064,6 +1103,7 @@ export function AgentManagementPanel({
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
@@ -1072,10 +1112,14 @@ export function AgentManagementPanel({
     }
   };
 
-  const handleUninstallGroup = async (id: string) => {
+  const requestUninstallGroup = (id: string) => {
     const before = groupDetail?.id === id ? groupDetail : [...groupCatalogRef.current, ...groupMineRef.current].find(item => item.id === id);
-    const confirmed = window.confirm(t('agentManagement.confirm.uninstallGroupMessage', { name: before?.displayName ?? id }));
-    if (!confirmed) return;
+    setPendingUninstallGroup({ id, name: before?.displayName ?? id });
+  };
+
+  const confirmUninstallGroup = async () => {
+    if (!pendingUninstallGroup) return;
+    const { id } = pendingUninstallGroup;
     markBusy(id);
     setActionNotice(null);
     try {
@@ -1093,6 +1137,7 @@ export function AgentManagementPanel({
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
     } finally {
       clearBusy(id);
+      setPendingUninstallGroup(null);
     }
   };
 
@@ -1200,6 +1245,7 @@ export function AgentManagementPanel({
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
       await groupClient.installGroup(result.id);
+      announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
       setMineKind('group');
@@ -1217,19 +1263,25 @@ export function AgentManagementPanel({
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    const confirmed = window.confirm(t('agentManagement.confirm.deleteMessage', { name }));
-    if (!confirmed) return;
+  const requestDeleteAgent = (id: string, name: string) => {
+    setPendingDeleteAgent({ id, name });
+  };
+
+  const confirmDeleteAgent = async () => {
+    if (!pendingDeleteAgent) return;
+    const { id, name } = pendingDeleteAgent;
     markBusy(id);
     setActionNotice(null);
     try {
       await client.deleteDefinition(id);
       await loadCatalog();
       setView('mine');
+      showActionSuccess(t('agentManagement.states.deleteSuccess', { name }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
       clearBusy(id);
+      setPendingDeleteAgent(null);
     }
   };
 
@@ -1256,15 +1308,20 @@ export function AgentManagementPanel({
     setUploadError(null);
     setGroupUploadError(null);
     try {
-      const result = kind === 'group'
-        ? await groupClient.importGroup(path)
-        : await client.importAgentTemplate(path);
+      // Unified import entry (design contract: two-step import = staged path,
+      // then assets.import). Both dialog channels hand over a staged path:
+      // browser files via upload-temp, desktop local picks via
+      // assets.stage_local. An explicit kind skips server-side sniffing; the
+      // unified adapters delegate to the same package-manager functions the
+      // legacy per-kind methods used.
+      const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
       let installFailed = false;
       let installOutcomeUnknown = false;
       let installErrorMessage = '';
       if (kind === 'group') {
         try {
           await groupClient.installGroup(result.id);
+          announceAgentGroupAvailability(result.id);
         } catch (installError) {
           // The package is already imported at this point; keep the imported
           // group visible and report "imported but install failed" instead of
@@ -1313,7 +1370,13 @@ export function AgentManagementPanel({
         showActionNotice(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
       }
     } catch (error) {
-      const message = formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'));
+      // Import failures carrying an ASSET_* contract code map to precise i18n
+      // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
+      // first); anything else keeps the legacy generic fallback with details.
+      const issueKey = assetIssueKeyForKind(error, kind);
+      const message = issueKey === 'assetTransfer.errors.requestFailed'
+        ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
+        : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
     }
@@ -1602,8 +1665,8 @@ export function AgentManagementPanel({
           onUsePrompt={onUsePrompt}
           onReconnect={handleReconnect}
           onInstall={handleInstall}
-          onUninstall={handleUninstall}
-          onDelete={handleDelete}
+          onUninstall={requestUninstallAgent}
+          onDelete={requestDeleteAgent}
           onEdit={handleEdit}
         />
       )}
@@ -1659,7 +1722,7 @@ export function AgentManagementPanel({
           onUse={handleUseGroup}
           onUsePrompt={handleUseGroupPrompt}
           onInstall={handleInstallGroup}
-          onUninstall={handleUninstallGroup}
+          onUninstall={requestUninstallGroup}
         />
       )}
       {view === 'group-create' && (
@@ -1710,6 +1773,49 @@ export function AgentManagementPanel({
           </Button>
         </footer>
       </Dialog>
+      {pendingUninstallGroup ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.uninstallGroupTitle', { name: pendingUninstallGroup.name })}
+          message={t('agentManagement.confirm.uninstallGroupMessage', { name: pendingUninstallGroup.name })}
+          confirmLabel={t('agentManagement.group.actions.uninstall')}
+          loading={busyIds.has(pendingUninstallGroup.id)}
+          onCancel={() => {
+            if (!busyIds.has(pendingUninstallGroup.id)) setPendingUninstallGroup(null);
+          }}
+          onConfirm={() => {
+            void confirmUninstallGroup();
+          }}
+        />
+      ) : null}
+      {pendingDeleteAgent ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.deleteTitle', { name: pendingDeleteAgent.name })}
+          message={t('agentManagement.confirm.deleteMessage', { name: pendingDeleteAgent.name })}
+          confirmLabel={t('agentManagement.actions.delete')}
+          loading={busyIds.has(pendingDeleteAgent.id)}
+          onCancel={() => {
+            if (!busyIds.has(pendingDeleteAgent.id)) setPendingDeleteAgent(null);
+          }}
+          onConfirm={() => {
+            void confirmDeleteAgent();
+          }}
+        />
+      ) : null}
+      {pendingUninstallAgent ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.uninstallTitle', { name: pendingUninstallAgent.name })}
+          message={t('agentManagement.confirm.uninstallMessage', { name: pendingUninstallAgent.name })}
+          confirmLabel={t('agentManagement.actions.uninstall')}
+          loading={busyIds.has(pendingUninstallAgent.id)}
+          loadingLabel={t('agentManagement.actions.uninstalling')}
+          onCancel={() => {
+            if (!busyIds.has(pendingUninstallAgent.id)) setPendingUninstallAgent(null);
+          }}
+          onConfirm={() => {
+            void confirmUninstallAgent();
+          }}
+        />
+      ) : null}
       {pendingConnectorModals}
       {uploadDialog}
       {groupUploadDialog}

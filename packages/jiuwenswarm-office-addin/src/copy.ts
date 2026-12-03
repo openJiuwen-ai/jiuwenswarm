@@ -25,6 +25,9 @@ export const documentCopy: Record<Surface, DocumentCopy> = {
   },
 };
 
+/** How the line a message starts with after an undo opens; the transcript shows the message without it. */
+const UNDO_NOTE_OPENING = '（已撤销你此前的修改';
+
 /** Every text the task pane shows, in one place. */
 export const copy = {
   history: '本文档的对话',
@@ -55,16 +58,21 @@ export const copy = {
   connecting: (noun: string) => `正在连接${noun}…`,
   connectionDown: (seconds: number, attempt: number) => `连接已中断，${seconds} 秒后重连（第 ${attempt} 次）`,
   reconnecting: '连接已中断，正在重连…',
-  displaced: (noun: string) => `这份${noun}已在另一个窗口中打开，那里会继续执行它的操作。`,
+  displaced: (noun: string) => `这份${noun}已在另一个窗口中打开，现在由那个窗口使用。`,
   continueHere: '在这里继续',
   failed: (noun: string, reason: string) => `无法连接${noun}：${reason}`,
   retry: '重试',
-  paneFailed: (reason: string) => `WorkSwarm 无法在这份演示文稿中打开：${reason}`,
-  presentationClosed: '这个窗格的演示文稿已经关闭。',
-  presentationShared: '有两份打开的演示文稿带有同一个标识（一份是另一份的副本）。关闭其中一份后点“重试”。',
+  paneFailed: (noun: string, reason: string) => `WorkSwarm 无法在这份${noun}中打开：${reason}`,
+  documentClosed: (noun: string) => `这个窗格的${noun}已经关闭。`,
+  documentShared: (noun: string) => `有两份打开的${noun}带有同一个标识（一份是另一份的副本）。关闭其中一份后点“重试”。`,
+  cellEditWait: '你正在编辑单元格，按 Enter 或 Esc 结束编辑后，WorkSwarm 才能继续',
+  selectedCells: (ranges: string) => `已选中 ${ranges}`,
+  selectedChart: (name: string) => `已选中图表「${name}」`,
+  selectedSlides: (slides: string, shapes: number) => `已选中第 ${slides} 页${shapes ? ` · ${shapes} 个形状` : ''}`,
+  selectedText: (characters: number) => `已选中 ${characters} 个字`,
 
   placeholder: '需要我帮你做些什么？',
-  placeholderRunning: '补充要求，会加入当前任务',
+  placeholderRunning: '继续输入，这一轮结束后发送',
   placeholderDisabled: (noun: string) => `${noun}连接后即可发送`,
   placeholderPrompt: '请先处理上方的请求',
   placeholderDisplaced: '点上方的“在这里继续”后可发送',
@@ -73,19 +81,41 @@ export const copy = {
   messageLabel: '给 WorkSwarm 的消息，Enter 发送，Shift+Enter 换行',
   send: '发送',
   stop: '停止',
-  addImages: '添加图片',
+  queue: '等待发送的消息',
+  sendNow: '立即发送',
+  editQueued: '放回输入框修改',
+  removeQueued: (text: string) => `移除 ${text}`,
+  addFiles: '添加图片或文件',
   removeImage: (name: string) => `移除图片 ${name}`,
-  imageType: (name: string) => `图片类型不支持：${name}（支持 PNG、JPEG、WebP、GIF）`,
+  fileType: (name: string) => `不支持这种文件：${name}（支持图片、PDF、Word、Excel、PowerPoint、CSV、TXT、JSON、Markdown）`,
+  removeFile: (name: string) => `移除文件 ${name}`,
+  documentSize: (name: string, megabytes: number) => `文件太大：${name}（单个最大 ${megabytes} MB）`,
+  fileCount: (limit: number) => `每条消息最多 ${limit} 个附件`,
+  fileRead: (name: string) => `文件读取失败：${name}`,
+  fileSize: (bytes: number) => (bytes < 1024 ? `${bytes} B`
+    : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`),
   imageSize: (name: string, megabytes: number) => `图片太大：${name}（单张最大 ${megabytes} MB）`,
   imageCount: (limit: number) => `每条消息最多 ${limit} 张图片`,
   imageRead: (name: string) => `图片读取失败：${name}`,
-  imagesWait: '图片要等这一轮结束后发送',
   transcriptImage: (name: string) => `[图片：${name}]`,
+  transcriptDocument: (name: string) => `[文件：${name}]`,
   sendFailed: (reason: string) => `发送失败：${reason}`,
   stopFailed: (reason: string) => `停止任务失败：${reason}`,
   stopped: '已停止任务。',
+  endedWhileAway: '连接中断期间，这一轮已结束。',
+  leaveTitle: '停止当前对话？',
+  leaveForSwitch: '切换对话会停止正在进行的对话。',
+  leaveForNew: '新建对话会停止正在进行的对话。',
+  stopAndSwitch: '停止并切换',
+  stopAndCreate: '停止并新建',
   turnError: (reason: string) => `出错了：${reason}`,
   turnErrorFallback: '执行失败',
+  failureBusy: '模型服务繁忙或暂时连不上，请稍后重试。',
+  failureLogin: '免费模型的登录已失效，请在 WorkSwarm 里重新登录后重试。',
+  failureQuota: '免费模型的额度已用完，请换用已配置的模型。',
+  failureEnded: '这段对话已被删除或归档，无法继续。',
+  failureImage: '当前模型读不了图片。去掉图片再发，或换一个能看图的模型。',
+  copyDetails: '复制详情',
   replied: (text: string) => `WorkSwarm 回复：${text}`,
 
   seconds: (seconds: number) => `${seconds} 秒`,
@@ -94,6 +124,8 @@ export const copy = {
   copyReply: '复制',
   copied: '已复制',
   thinking: '正在思考',
+  stalled: '仍在处理，请稍候',
+  compacting: '正在压缩对话',
   undo: '撤销本轮修改',
   undoChanged: '后续修改会被覆盖',
   undoAnyway: '仍然撤销',
@@ -101,7 +133,7 @@ export const copy = {
   undoGone: '已无法撤销',
   undoFailed: (reason: string) => `撤销失败：${reason}`,
   /** The line the next message starts with, so the agent rereads the slides the undo gave new ids. */
-  undoNote: (positions: readonly number[]) => `（已撤销你此前的修改${
+  undoNote: (positions: readonly number[]) => `${UNDO_NOTE_OPENING}${
     positions.length ? `，恢复了第 ${positions.join('、')} 页` : ''}；这些页的 id 已变化，请先重新读取演示文稿。）`,
 
   approvalTitle: '需要你的授权',
@@ -126,6 +158,7 @@ export const copy = {
   editSuggested: '建议',
   editApply: '直接修改',
   editTracked: '作为修订',
+  editApplyAll: { edit: '全部采用', tracked: '全部采用（作为修订）' },
   editComment: '加为批注',
   editSkip: '跳过',
   editUndo: '撤销',
@@ -177,6 +210,7 @@ export const copy = {
     set_cell_range: '写入单元格',
     copy_paste_range: '复制区域',
     execute_office_js: '运行代码',
+    execute_wps_js: '运行代码',
     read_surface_context: '读取当前选区',
     read_doc_section: '读取文档段落',
     search_doc_text: '查找文字',
@@ -206,4 +240,9 @@ export function toolLabel(name: string): string {
 /** The text of an error for the user. */
 export function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether ``line`` is the line ``copy.undoNote`` puts before a message for the agent. */
+export function isUndoNote(line: string): boolean {
+  return line.startsWith(UNDO_NOTE_OPENING) && line.endsWith('）');
 }

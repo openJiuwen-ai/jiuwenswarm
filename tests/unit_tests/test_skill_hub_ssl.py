@@ -17,9 +17,7 @@ import pytest
 
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
-    ArtifactRef,
     DownloadPolicy,
-    SkillRef,
     SourceConfig,
 )
 from jiuwenswarm.extensions.swarm_skill_hub.extension import SwarmSkillHubSourceExtension
@@ -69,9 +67,11 @@ def test_source_tls_setting_reaches_api_and_download_clients(setting):
         bundle.writestr("SKILL.md", "# TLS configuration regression\n")
     payload = archive.getvalue()
     descriptor = ArtifactDescriptor(
-        artifact_ref=ArtifactRef(SkillRef("swarmskillhub", "sample"), "v1"),
+        source_id="swarmskillhub",
+        skill_id="sample",
+        version_id="v1",
         download_url="https://download.example.com/sample.zip",
-        checksum_sha256=hashlib.sha256(payload).hexdigest(),
+        content_sha256=hashlib.sha256(payload).hexdigest(),
     )
     urls = []
     verify_values = []
@@ -109,6 +109,25 @@ def test_source_tls_setting_rejects_non_boolean_values(setting):
         _parse_source_config({"verify_ssl": setting})
 
 
+@pytest.mark.parametrize("setting", [None, True, False])
+def test_allow_insecure_http_reaches_provider(setting):
+    raw = {
+        "source_id": "swarmskillhub",
+        "provider_type": "swarmskillhub",
+        "endpoint_ref": "https://hub.example.com",
+    }
+    if setting is not None:
+        raw["allow_insecure_http"] = setting
+    provider = SwarmSkillHubSourceExtension().create_provider(_parse_source_config(raw))
+    assert provider.allow_insecure_http is (False if setting is None else setting)
+
+
+@pytest.mark.parametrize("setting", ["false", "true", 0, 1, None])
+def test_allow_insecure_http_rejects_non_boolean_values(setting):
+    with pytest.raises(SourceRegistryError, match="allow_insecure_http must be a boolean"):
+        _parse_source_config({"allow_insecure_http": setting})
+
+
 @pytest.mark.parametrize(
     ("scenario", "error"),
     [
@@ -126,9 +145,11 @@ def test_ported_download_tls_and_integrity_behavior(scenario, error):
     payload = archive.getvalue()
     checksum = hashlib.sha256(payload).hexdigest()
     descriptor = ArtifactDescriptor(
-        artifact_ref=ArtifactRef(SkillRef("swarmskillhub", "sample"), "v1"),
+        source_id="swarmskillhub",
+        skill_id="sample",
+        version_id="v1",
         download_url="https://download.example.com/sample.zip",
-        checksum_sha256="0" * 64 if scenario == "checksum" else checksum,
+        content_sha256="0" * 64 if scenario == "checksum" else checksum,
     )
     policy = DownloadPolicy(max_bytes=1 if scenario == "oversize" else 1024)
     provider = SwarmSkillHubSourceExtension().create_provider(

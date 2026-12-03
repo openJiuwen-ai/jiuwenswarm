@@ -45,6 +45,23 @@ describe('GatewayClient', () => {
     vi.useRealTimers();
   });
 
+  it('gives every host the same user without an installed one, so the hosts see each other\'s documents', async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('window', {
+      location: { protocol: 'http:', host: '127.0.0.1:5373', search: '?doc=a' },
+      localStorage: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => {
+        stored.set(key, value);
+      } },
+      addEventListener: vi.fn(),
+    });
+    const users = ['office_excel', 'office_powerpoint', 'office_word'].map(app => {
+      void new GatewayClient(app).connect();
+      return new URL(FakeWebSocket.instances.at(-1)!.url).searchParams.get('user_id');
+    });
+    expect(new Set(users).size).toBe(1);
+    expect(users[0]).toMatch(/^office-/);
+  });
+
   async function connected(): Promise<{ client: GatewayClient; socket: FakeWebSocket }> {
     const client = new GatewayClient('office_powerpoint');
     const opening = client.connect();
@@ -130,6 +147,14 @@ describe('GatewayClient', () => {
     client.disconnect();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it('sends a request made just before it disconnects, as a page going away sends its last one', async () => {
+    const { client, socket } = await connected();
+    const stop = client.request('chat.interrupt', { session_id: 's1', intent: 'cancel' });
+    client.disconnect();
+    await expect(stop).rejects.toBeInstanceOf(GatewayRequestError);
+    expect(socket.sent.map(frame => frame.method)).toEqual(['chat.interrupt']);
   });
 
   it('tells when the connection is down, which attempt comes next and when, and when it is open again', async () => {

@@ -1,5 +1,6 @@
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
+import { isEnterprise } from '../../edition';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Unlink2, Trash2, Wrench, Terminal, AlertCircle, Info, ExternalLink, Pencil } from 'lucide-react';
@@ -7,16 +8,27 @@ import { Unlink2, Trash2, Wrench, Terminal, AlertCircle, Info, ExternalLink, Pen
 // 移除。2026-08-19 用户明确要求恢复：自定义 MCP 断联态（已经解绑过一次）的按钮要变成真正的
 // "卸载"（彻底删除，见 mcp.delete_custom），配图标也要换成垃圾桶——Unlink2 是"解绑"语义的图标，
 // 用在"删除"上不对，见下方按钮渲染处的 icon 条件。
-import { useConnectorStore } from '../../stores/connectorStore';
-import { DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
+import { detailCacheKey, useConnectorStore } from '../../stores/connectorStore';
+import { Button, DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
 import { ConnectTokenModal } from './ConnectTokenModal';
 import { CliAuthModal } from './CliAuthModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { IconAvatar } from './Buttons';
-import { deriveCardState, deriveMcpAvailability } from './mcpState';
-import type { ConnectorConnectResponse, ConnectorIntegrationType } from '../../types/connector';
+import { canCancelConnect, deriveCardState, deriveMcpAvailability } from './mcpState';
+import type {
+  ConnectorConnectResponse,
+  ConnectorIntegrationType,
+} from '../../types/connector';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
+import {
+  resolveDetailConnector,
+  resolveDetailConnectorPersonal,
+} from './resolveDetailConnector';
+
+const MEMORY_CONNECTION = 'connectorMarket.detail.memoryConnection';
+const MEMORY_MCP_URL = 'AGENT_MEMORY_MCP_URL';
+const MEMORY_API_KEY = 'AGENT_MEMORY_API_KEY';
 
 // integrationType 决定了这个 MCP 的接入方式（要不要走 CLI OAuth、有没有"连接"按钮），之前
 // mcp.show 下发了这个字段但详情页完全没展示，用户看不出"为什么这个要跳浏览器授权""为什么那个
@@ -37,6 +49,8 @@ function integrationTypeLabelKey(type: ConnectorIntegrationType): string {
 
 interface McpDetailPageProps {
   name: string;
+  /** True when opened from「我的扩展」— prefer myConnectors in lookup order. */
+  fromMy?: boolean;
   onBack: () => void;
   /** "会话使用"点击——真正入口是 ChatPanel 输入框的"+"面板，这里没有真实目的地。 */
   onUse?: () => void;
@@ -86,19 +100,37 @@ interface McpDetailPageProps {
 // 数据模型下 source==='built_in' 分支的真实状态，用户已确认接受，**不额外加 source 判断特殊处理**
 // （不做"预置解绑就退回列表"这种分流，交给下面的派生逻辑统一渲染，跟 customize 走同一套代码）。
 //
-// 2026-08-17 之前这里是按 fromMy（进入路径：广场/我的）门控的，因为那时"我的MCP"恒等于
-// customize，fromMy 和 source 是等价判据；按 MCP 接口文档 v2 改造后"我的MCP"也会展示已连接的
-// 预置 MCP（见 connectorStore.ts 头注释），fromMy 不再等价于 source，入口路径（fromMy）不再需要
-// 作为 prop 传入。
-//
-// 详情页可达性也变了：新方案要求"已安装+未连接"这个中间态也能打开详情页（展示断联 banner），
+// 详情页可达性：新方案要求"已安装+未连接"这个中间态也能打开详情页（展示断联 banner），
 // 不再是旧版"不是 connected 就整个拒绝进入"，见 mcpState.ts deriveMcpAvailability。
-export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: McpDetailPageProps) {
+//
+// Enterprise only: fromMy 调整查找顺序；同 asset_id 多卡时 prefer installed。
+// Personal keeps legacy first-match lookup so standalone behavior stays unchanged.
+export function McpDetailPage({
+  name,
+  fromMy = false,
+  onBack,
+  onUse,
+  onUseExample,
+  onEdit,
+}: McpDetailPageProps) {
   const { t } = useTranslation();
-  const connector = useConnectorStore((s) => s.connectors.find((c) => c.id === name || c.runtimePackageName === name));
-  // Cache by the runtime name used by connect/disconnect and detail invalidation.
+  const connector = useConnectorStore((s) => {
+    const personalLists = [s.builtinConnectors, s.connectors, s.myConnectors];
+    if (!isEnterprise()) {
+      return resolveDetailConnectorPersonal(name, personalLists);
+    }
+    const lists = fromMy
+      ? [s.myConnectors, s.connectors, s.builtinConnectors]
+      : personalLists;
+    return resolveDetailConnector(name, lists);
+  });
+  // Cache by runtime name + sourceId (enterprise multi-source); see detailCacheKey.
   const runtimeName = connector?.runtimePackageName ?? name;
-  const detail = useConnectorStore((s) => s.detailCache[runtimeName]);
+  const catalogSourceId = useConnectorStore((s) => s.catalogSourceId);
+  const detailSourceId = connector?.sourceId || catalogSourceId || undefined;
+  const detail = useConnectorStore(
+    (s) => s.detailCache[detailCacheKey(runtimeName, connector?.sourceId || s.catalogSourceId)],
+  );
   const tools = detail?.tools;
   // mcp.show 一次性带回的预置技能（name+description），之前只用了同批返回的 tools，这份完全
   // 没消费出口——插件详情页（PluginDetailPage.tsx）有对称的"技能"分区，MCP 这边照抄视觉补上。
@@ -108,6 +140,7 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
   const installPackage = useConnectorStore((s) => s.installPackage);
   const uninstallPackage = useConnectorStore((s) => s.uninstallPackage);
   const disconnectAction = useConnectorStore((s) => s.disconnect);
+  const cancelConnectAction = useConnectorStore((s) => s.cancelConnectAction);
   const deleteConnectorAction = useConnectorStore((s) => s.deleteConnector);
   const busyMap = useConnectorStore((s) => s.busyMap);
   const [installing, setInstalling] = useState(false);
@@ -118,8 +151,9 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
   const confirmActionRef = useRef(false);
 
   // 卡片统一状态机（见 mcpState.ts）。busy 用 busyMap[name]。
+  const detailBusyKind = busyMap[name] ?? busyMap[runtimeName];
   const cardState = connector
-    ? deriveCardState({ connectionState: connector.connectionState, busy: busyMap[name] ?? busyMap[runtimeName] })
+    ? deriveCardState({ connectionState: connector.connectionState, busy: detailBusyKind })
     : 'idle';
   // 详情页可达性：installed=能不能看到这个详情页（"已安装"，含"已安装但未连接"这个中间态），
   // linked=是否已连接（決定"会话使用"能不能点、要不要展示断联 banner）。见 mcpState.ts
@@ -133,34 +167,85 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
   // 工具列表理应刷新），但停留在同一个详情页时 name 没变、loadDetail 这个函数引用也没变，这个
   // effect 根本不会重新跑，导致缓存清空后没人再去重新拉，工具/技能区块就那么空着，直到用户退出
   // 详情页重新进（组件重新挂载，effect 才会再跑一次）。现在把 detail 加进依赖——只要
-  // detailCache[name] 变成 undefined（不管是最初挂载时没缓存，还是被 connect/disconnect 之类的
+  // 对应 source 的缓存槽变成 undefined（不管是最初挂载时没缓存，还是被 connect/disconnect 之类的
   // 操作清空），这个 effect 就会重新触发去重新拉，不用等重新挂载。
   useEffect(() => {
-    // Uninstalled Hub packages have no local directory for mcp.show.
-    if (connector?.source === 'hub' && !connector.installed) return;
-    // mcp.show 一次性带回 skills+tools（见文档 §5.2）；loadDetail 内部已经按 name 缓存，
-    // detailCache[runtimeName] 有值时这里的调用会被它自己的守卫短路，不会产生多余请求。
+    // Need a catalogue card (or at least source_id) before calling mcp.show — enterprise
+    // remote hub detail rejects requests without source_id. Presets resolve without it.
+    if (!connector) return;
+    // mcp.show 一次性带回 skills+tools（见文档 §5.2）；未安装 Hub 也走远程 get_detail。
+    // 当前 source 的 cache key 有值时 loadDetail 自己的守卫会短路，不会产生多余请求。
     if (!detail) {
-      loadDetail(runtimeName);
+      const sourceId = connector.source === 'preset' ? undefined : detailSourceId;
+      if (connector.source === 'hub' && !connector.installed && !sourceId) return;
+      const showId =
+        connector.source === 'hub' && !connector.installed
+          ? connector.hubAssetId || connector.id
+          : runtimeName;
+      loadDetail(runtimeName, { sourceId, id: showId });
     }
-  }, [connector?.source, connector?.installed, runtimeName, detail, loadDetail]);
+  }, [
+    connector,
+    connector?.source,
+    connector?.sourceId,
+    connector?.installed,
+    connector?.hubAssetId,
+    connector?.id,
+    catalogSourceId,
+    detailSourceId,
+    runtimeName,
+    detail,
+    loadDetail,
+  ]);
 
   if (!connector) return null;
 
   const connectorId = connector.id;
   const connectorInstalled = connector.installed;
+  const connectorSourceId = connector.sourceId;
+  const connectorVersion = connector.version;
+  const connectorPackageName = connector.runtimePackageName || connector.name;
   // 自定义 MCP 一旦断联（已经解绑过一次），右上角那个按钮的语义从"解绑"变成"卸载"（彻底删除，
   // mcp.delete_custom）——用普通变量而不是每处都重新读 connector.source/!linked，也顺便避开
   // 闭包里 TS 认不出 `connector` 已经非空narrow 的问题（handleUnbind/handleDelete 定义在下面，
   // 是嵌套函数，TS 不会把上面 `if (!connector) return null` 的窄化带进闭包）。
   const isCustomize = connector.source === 'customize';
   const isHub = connector.source === 'hub';
-  const isDeleteMode = isHub || (isCustomize && !linked);
+  // Preset detail chrome is enterprise-only; personal edition keeps prior actions.
+  const isPreset = isEnterprise() && connector.source === 'preset';
+  // Presets are admin-delivered: no uninstall / disconnect / delete.
+  const isDeleteMode = !isPreset && (isHub || (isCustomize && !linked));
+  const canConfigureMemory =
+    connectorInstalled && !isCustomize && runtimeName === 'agent-memory' && connector.integrationType === 'remote-mcp';
+
+  function editMemoryConnection() {
+    setTokenTarget({
+      type: 'credentials_required',
+      requiredTokens: [MEMORY_MCP_URL, MEMORY_API_KEY],
+      title: t(`${MEMORY_CONNECTION}.edit`),
+      description: t(`${MEMORY_CONNECTION}.hint`),
+      fields: {
+        [MEMORY_MCP_URL]: {
+          label: t(`${MEMORY_CONNECTION}.url`),
+          placeholder: 'http://127.0.0.1:8138/mcp',
+          type: 'text',
+        },
+        [MEMORY_API_KEY]: {
+          label: t(`${MEMORY_CONNECTION}.key`),
+          type: 'password',
+        },
+      },
+    });
+  }
 
   async function handleInstall() {
     setInstalling(true);
     if (!connectorInstalled) {
-      const response = await installPackage(connectorId);
+      const response = await installPackage(connectorId, {
+        sourceId: connectorSourceId,
+        versionId: connectorVersion,
+        packageName: connectorPackageName,
+      });
       setInstalling(false);
       if (!response) return;
       const connectResult = response.connect;
@@ -279,7 +364,8 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
             .detail-action（见 index.css，发布/编辑/解绑为文字链接态、使用/安装为 28px 药丸），
             不再各写一套内联 Tailwind，保证 MCP 与插件详情页操作区视觉一致。 */
             <div className="detail-actions" data-testid="connector-market-mcp-detail-actions">
-              {canShowAssetPublish(connector.installed) && (
+              {/* Enterprise has no Hub publish for connectors (same gate as Agent/Group detail). */}
+              {canShowAssetPublish(connector.installed) && !isPreset && !isEnterprise() && (
                 <button
                   type="button"
                   className="detail-action"
@@ -304,12 +390,13 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
                   {t('connectorMarket.card.edit')}
                 </button>
               )}
-              {installed && (
+              {installed && !isPreset && (
                 // 2026-08-19 用户明确要求：自定义 MCP 断联态（isDeleteMode，即已经解绑过一次）这个
                 // 按钮不只是文案变"卸载"，点击后要走真删除（handleDelete/mcp.delete_custom），图标也
                 // 要换成垃圾桶 Trash2——Unlink2 是"解绑"语义，用在"删除"上不对。只在 isDeleteMode 时
                 // 切换，built_in 走 error 态落进 installed&&!linked 时（"从没连上过"，不是"卸载"
                 // 语境）维持原来的解绑图标/文案/行为。
+                // Enterprise mcp_template presets: no unbind / uninstall (admin-delivered).
                 <button
                   type="button"
                   className="detail-action"
@@ -329,14 +416,14 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
                 <button
                   type="button"
                   onClick={handleUse}
-                  disabled={installing || !linked}
+                  disabled={installing || !(linked || isPreset)}
                   className="detail-action detail-action--use"
                   data-testid="connector-market-mcp-detail-use"
                 >
                   {t('connectorMarket.card.use')}
                 </button>
               )}
-              {!installed && !installing && (
+              {!installed && !isPreset && !installing && (
                 <button
                   type="button"
                   className="detail-action detail-action--install"
@@ -361,8 +448,8 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
           }
         />
 
-        {/* 尚未连接是普通状态，只有连接失败才使用错误样式。 */}
-        {!linked && (
+        {/* 尚未连接是普通状态，只有连接失败才使用错误样式。预置连接器无连接态，不展示断联条。 */}
+        {!linked && !isPreset && (
           <div
             className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] ${cardState === 'error' ? 'bg-danger-subtle text-danger' : 'bg-secondary text-text-muted'}`}
             role={cardState === 'error' ? 'alert' : 'status'}
@@ -370,16 +457,27 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
           >
             {cardState === 'error' ? <AlertCircle size={14} /> : <Info size={14} />}
             <span>{t(cardState === 'error' ? 'connectorMarket.card.stateError' : cardState === 'connecting' ? 'connectorMarket.card.connecting' : 'connectorMarket.detail.mcpDisconnectedBannerSelf')}</span>
-            <button
-              type="button"
-              onClick={handleInstall}
-              disabled={installing || busy || cardState === 'connecting'}
-              className="flex items-center gap-0.5 font-medium text-[color:var(--color-chat-accent)] hover:opacity-80 disabled:opacity-60"
-              data-testid="connector-market-mcp-detail-connect-mcp"
-            >
-              {t('connectorMarket.detail.connectMcp')}
-              <ExternalLink size={12} />
-            </button>
+            {cardState === 'connecting' && canCancelConnect(detailBusyKind) ? (
+              <button
+                type="button"
+                onClick={() => void cancelConnectAction(runtimeName)}
+                className="flex items-center gap-0.5 font-medium text-text-link hover:opacity-80"
+                data-testid="connector-market-mcp-detail-cancel-connect"
+              >
+                {t('connectorMarket.cliAuth.cancelConnect')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleInstall}
+                disabled={installing || busy || cardState === 'connecting'}
+                className="flex items-center gap-0.5 font-medium text-[color:var(--color-chat-accent)] hover:opacity-80 disabled:opacity-60"
+                data-testid="connector-market-mcp-detail-connect-mcp"
+              >
+                {t('connectorMarket.detail.connectMcp')}
+                <ExternalLink size={12} />
+              </button>
+            )}
           </div>
         )}
 
@@ -441,6 +539,25 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
                   />
                 ),
               )}
+            </div>
+          </DetailSection>
+        )}
+
+        {canConfigureMemory && (
+          <DetailSection
+            title={t('connectorMarket.detail.sections.connectionConfig')}
+            titleTestId="connector-market-memory-connection-title"
+          >
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-text-muted">{t(`${MEMORY_CONNECTION}.hint`)}</p>
+              <Button
+                size="sm"
+                onClick={editMemoryConnection}
+                disabled={busy || installing || cardState === 'connecting'}
+                data-testid="connector-market-memory-connection-edit-button"
+              >
+                {t(`${MEMORY_CONNECTION}.edit`)}
+              </Button>
             </div>
           </DetailSection>
         )}

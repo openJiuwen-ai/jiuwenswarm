@@ -13,7 +13,7 @@
 | `tests/ui_e2e/` | UI 端到端 | 需要 Playwright 和已启动的服务 |
 | `tests/electron/` | Electron 桌面端 | Node/CJS 用例 |
 | `tests/frontend/` | 前端单点用例 | `.mjs` 文件，由 Node 运行 |
-| `tests/agents/`、`tests/symphony/` | 模块级测试 | 按领域划分 |
+| `tests/agents/` | 模块级测试 | 按领域划分 |
 
 运行前请注意两点：
 

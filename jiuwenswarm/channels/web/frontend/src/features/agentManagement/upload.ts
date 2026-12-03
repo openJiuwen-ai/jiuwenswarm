@@ -1,5 +1,7 @@
-const AGENT_ARCHIVE_EXTENSIONS = ['.zip', '.tar'] as const;
-const AGENT_GROUP_ARCHIVE_EXTENSIONS = ['.zip', '.tar', '.tar.gz'] as const;
+// 统一资产包契约仅 .zip（assets.stage_local / upload-temp / assets.import 同一
+// 判定），桌面与浏览器通道一致；历史上桌面通道曾额外放行 .tar(.gz)。
+const AGENT_ARCHIVE_EXTENSIONS = ['.zip'] as const;
+const AGENT_GROUP_ARCHIVE_EXTENSIONS = ['.zip'] as const;
 
 export function isAgentUploadFilename(name: string): boolean {
   const lower = name.toLowerCase();
@@ -30,6 +32,7 @@ export function mapLocalPackageImportError(
     manifest: string;
     persona?: string;
     skillPathNotRelative?: string;
+    alreadyInstalled?: string;
   },
 ): string {
   const text = message.trim();
@@ -48,6 +51,9 @@ export function mapLocalPackageImportError(
     && /(?:agent_template|agent_group|plugin) skill dir must be package-relative/i.test(text)
   ) {
     return translate(keys.skillPathNotRelative);
+  }
+  if (keys.alreadyInstalled && /already (?:installed|active)/i.test(text)) {
+    return translate(keys.alreadyInstalled);
   }
   return message;
 }

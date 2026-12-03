@@ -10,6 +10,7 @@ import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from weakref import WeakValueDictionary
 
 from openjiuwen.agent_teams.context import set_session_id, reset_session_id
@@ -25,29 +26,22 @@ from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 
 from agent_gateway.common.protocol_ids import validate_session_id
 from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.server.runtime.group_metadata import (
+    GROUP_METHODS, GroupError, normalize_group_member, read_group as read_group_metadata,
+)
 from jiuwenswarm.runtime.session_provisioner import SessionCreateInput
 from jiuwenswarm.server.runtime import group_files
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session.session_metadata import update_session_metadata
 
 logger = logging.getLogger(__name__)
-GROUP_METHODS = frozenset(
-    {
-        "group.create",
-        "group.delete",
-        "group.list",
-        "group.get",
-        "group.update",
-        "group.member.add",
-        "group.history.get",
-        "group.execution.list",
-        "group.execution.get",
-        "group.file.rename",
-        "group.file.delete",
-        "group.history.clear",
-    }
-)
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_group_creation_revision = 0
+
+
+def group_creation_revision() -> int:
+    """Return the current worker's revision of newly persisted groups."""
+    return _group_creation_revision
 
 
 async def _finish_group_lock_io(task: asyncio.Task) -> asyncio.CancelledError | None:
@@ -84,73 +78,37 @@ async def group_lock(group_id: str):
                 raise cancellation
 
 
-class GroupError(ValueError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
 
 
 def group_path(group_id: str) -> Path:
     return get_agent_sessions_dir() / validate_session_id(group_id) / "group.json"
 
 
-def normalize_group_member(member: dict) -> dict:
-    """Read legacy roster fields without changing the stored or requested object."""
-    if not isinstance(member, dict):
-        raise GroupError("BAD_REQUEST", "invalid group member fields")
-    result = copy.deepcopy(member)
-    result["kind"] = {"expert": "agent_template", "expert_team": "agent_group"}.get(
-        result.get("kind"), result.get("kind")
-    )
-    if "definition_id" in result:
-        result.setdefault("id", result.pop("definition_id"))
-    return result
+
+
+def _member_request_identity(member: Any) -> Any:
+    if isinstance(member, dict) and member.get("kind") == "colleague":
+        # Presentation comes from the colleague config, including for older saved rosters and receipts.
+        return {key: value for key, value in member.items() if key not in {"display_name", "description"}}
+    return member
+
+
+def _compiled_roster(members: list[dict], compiled: dict) -> list[dict]:
+    roster = []
+    for member in members:
+        if member.get("kind") == "colleague":
+            definition = compiled[member["member_name"]]
+            identity = definition["member"]
+            member = {
+                **member, "display_name": identity["display_name"],
+                "description": definition.get("description", member.get("description", identity.get("desc", ""))),
+            }
+        roster.append(member)
+    return roster
 
 
 def read_group(group_id: str) -> dict | None:
-    path = group_path(group_id)
-    if not path.is_file():
-        return None
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise GroupError("GROUP_CORRUPT", "invalid persisted group") from exc
-    required = {
-        "group_id",
-        "session_id",
-        "team_name",
-        "name",
-        "description",
-        "members",
-        "created_at",
-        "updated_at",
-        "status",
-        "user_id",
-        "channel_id",
-        "compiled",
-        "receipts",
-        "mode",
-    }
-    if (
-        not isinstance(state, dict)
-        or state.get("group_id") != group_id
-        or not required <= state.keys()
-    ):
-        raise GroupError("GROUP_CORRUPT", "invalid persisted group")
-    state.setdefault("configs", {})
-    state.setdefault("avatar", "")
-    state["members"] = [normalize_group_member(member) for member in state["members"]]
-    state["receipts"] = {
-        key: normalize_group_member(member) for key, member in state["receipts"].items()
-    }
-    retired_tools = {"swarm.group_adjust_task", "swarm.group_submit_task"}
-    for member in state["compiled"].values():
-        template = member.get("template")
-        if template is not None:
-            template["tools"] = [
-                tool for tool in template.get("tools", []) if tool.get("type") not in retired_tools
-            ]
-    return state
+    return read_group_metadata(group_id, path=group_path(group_id))
 
 
 def _organization_teams(state: dict) -> list[dict]:
@@ -329,6 +287,34 @@ def _save(state: dict) -> None:
         )
 
 
+def _auto_reply_settings(value, current: dict) -> dict:
+    """Merge a partial update; the judge model must resolve before it is saved."""
+    if not isinstance(value, dict) or set(value) - {"enabled", "model_selection"}:
+        raise GroupError("BAD_REQUEST", "auto_reply only accepts enabled and model_selection")
+    settings = {
+        "enabled": current.get("enabled", True) is not False,
+        "model_selection": current.get("model_selection"),
+    }
+    if "enabled" in value:
+        if not isinstance(value["enabled"], bool):
+            raise GroupError("BAD_REQUEST", "auto_reply.enabled must be a boolean")
+        settings["enabled"] = value["enabled"]
+    if "model_selection" in value:
+        selection = value["model_selection"]
+        if selection is not None:
+            from agent_gateway.common.model_selection import ModelSelection
+            from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+
+            try:
+                parsed = ModelSelection.model_validate(selection)
+                ModelSelectionResolver().resolve(parsed)
+            except Exception as exc:
+                raise GroupError("BAD_REQUEST", "auto_reply.model_selection cannot be resolved") from exc
+            selection = parsed.model_dump(exclude_none=True)
+        settings["model_selection"] = selection
+    return settings
+
+
 def _text(value, name: str, *, empty=False, maximum=2000) -> str:
     if not isinstance(value, str):
         raise GroupError("BAD_REQUEST", f"invalid {name}")
@@ -368,11 +354,31 @@ def _public(state: dict) -> dict:
     result = {}
     for key in keys:
         result[key] = copy.deepcopy(state[key])
+    from jiuwenswarm.server.runtime.group_auto_reply import AUTO_REPLY_FEATURE_ENABLED
+
+    settings = state.get("auto_reply") or {}
+    result["auto_reply"] = {
+        "enabled": AUTO_REPLY_FEATURE_ENABLED and (settings.get("enabled") is True),
+        "model_selection": copy.deepcopy(settings.get("model_selection")),
+    }
     for member in result.get("members", []):
         definition = state.get("compiled", {}).get(member["member_name"], {})
+        if member["kind"] == "colleague":
+            member["avatar_url"] = definition.get("avatar_url", "")
+            member["colleague_category"] = definition.get("colleague_category", "custom")
+            member["is_default"] = definition.get("is_default", False)
         external = definition.get("member", {}).get("external_cli") or {}
         if external.get("cli_agent") in {"claude", "codex"}:
             member["cli_agent"] = external["cli_agent"]
+    former_members = state.get("former_members")
+    if isinstance(former_members, dict) and former_members:
+        result["former_members"] = [
+            copy.deepcopy(item)
+            for item in former_members.values()
+            if isinstance(item, dict) and item.get("member_name")
+        ]
+    else:
+        result["former_members"] = []
     from jiuwenswarm.agents.swarm.group_route import public_routes
 
     result["organization_routes"] = public_routes(state["group_id"])
@@ -453,6 +459,7 @@ class GroupService:
         return state
 
     async def _compile(self, state: dict, members: list[dict]):
+        seen_colleagues = set()
         for member in members:
             if not isinstance(member, dict) or set(member) - {
                 "kind",
@@ -462,6 +469,10 @@ class GroupService:
                 "description",
             }:
                 raise GroupError("BAD_REQUEST", "invalid group member fields")
+            if member.get("kind") == "colleague":
+                if member.get("id") in seen_colleagues:
+                    raise GroupError("ALREADY_EXISTS", "colleague is already in this group")
+                seen_colleagues.add(member.get("id"))
         manager = self.manager_factory(state["channel_id"])
         spec = await manager.get_swarm_enriched_team_spec(
             session_id=state["session_id"],
@@ -483,6 +494,33 @@ class GroupService:
             if external is not None and member.member_name not in state.get("compiled", {}):
                 if external.cli_agent not in enabled_cli:
                     raise GroupError("EXTERNAL_CLI_DISABLED", external.cli_agent)
+            if member.role_type.value == "host_managed":
+                previous = state.get("compiled", {}).get(member.member_name)
+                if previous is not None:
+                    # An existing colleague keeps its joined identity even if it is
+                    # disabled or deleted later; only new colleagues are validated.
+                    compiled[member.member_name] = previous
+                    continue
+                from jiuwenswarm.server.jiuwenmate.models import PersistentAgentError
+                from jiuwenswarm.server.jiuwenmate.service import PersistentAgentService
+
+                source = next(item for item in members if item["member_name"] == member.member_name)
+                try:
+                    colleague = PersistentAgentService.create_default().get_colleague("local", source["id"])
+                except PersistentAgentError as exc:
+                    raise GroupError("BAD_REQUEST", "colleague not found") from exc
+                if not colleague.enabled:
+                    raise GroupError("BAD_REQUEST", "colleague is disabled")
+                identity = member.model_copy(update={
+                    "display_name": colleague.name, "desc": colleague.description or "AI colleague",
+                })
+                compiled[member.member_name] = {
+                    "member": identity.model_dump(mode="json"), "template": None,
+                    "description": colleague.description,
+                    "joined_at": time.time(), "avatar_url": colleague.avatar_url,
+                    "colleague_category": colleague.category, "is_default": colleague.is_default,
+                }
+                continue
             agent = spec.agents[member.member_name]
             template = copy.deepcopy(agent.agent_template_spec)
             if template is not None:
@@ -503,6 +541,7 @@ class GroupService:
     async def prepare_create(
         self, params: dict, *, user_id: str, channel_id: str, request_id: str
     ):
+        global _group_creation_revision
         name = _text(params.get("name"), "name", maximum=200)
         description = _text(params.get("description", ""), "description", empty=True)
         create_token = _text(
@@ -539,14 +578,14 @@ class GroupService:
                 existing_config = (
                     existing["name"],
                     existing["description"],
-                    existing["members"],
+                    [_member_request_identity(member) for member in existing["members"]],
                     existing["configs"],
                     existing["avatar"],
                 )
                 if existing_config != (
                     name,
                     description,
-                    members,
+                    [_member_request_identity(member) for member in members],
                     configs,
                     avatar,
                 ):
@@ -576,18 +615,20 @@ class GroupService:
             spec, compiled = await self._compile(state, members)
             state.update(
                 team_name=spec.team_name,
+                members=_compiled_roster(members, compiled),
                 compiled=compiled,
                 workspace_path=spec.workspace.root_path if spec.workspace else None,
             )
             update_session_metadata(
                 session_id=group_id,
-                group_members=members,
+                group_members=state["members"],
                 conversation_type="group_chat",
                 team_name=spec.team_name,
                 touch_last_message_at=False,
                 sync_write=True,
             )
             _save(state)
+            _group_creation_revision += 1
             return _public(state), prepared, True
         except BaseException:
             await self.runtime.abort_session_provision(prepared)
@@ -622,10 +663,12 @@ class GroupService:
     async def update(self, group_id, params, *, user_id, channel_id):
         async with group_lock(group_id):
             state = self.owned(group_id, user_id, channel_id)
-            if set(params) - {"group_id", "session_id", "name", "description", "avatar"}:
+            if set(params) - {"group_id", "session_id", "name", "description", "avatar", "auto_reply"}:
                 raise GroupError(
-                    "BAD_REQUEST", "group.update only accepts name, description and avatar"
+                    "BAD_REQUEST", "group.update only accepts name, description, avatar and auto_reply"
                 )
+            if "auto_reply" in params:
+                state["auto_reply"] = _auto_reply_settings(params["auto_reply"], state.get("auto_reply") or {})
             if "name" in params:
                 state["name"] = _text(params["name"], "name", maximum=200)
             if "description" in params:
@@ -656,7 +699,8 @@ class GroupService:
                     maximum=256,
                 )
                 previous = state["receipts"].get(receipt_id)
-                if previous is not None and previous != member:
+                same_member = _member_request_identity(previous) == _member_request_identity(member)
+                if previous is not None and not same_member:
                     raise GroupError(
                         "CONFLICT", "client_request_id was used for a different member"
                     )
@@ -667,7 +711,7 @@ class GroupService:
                     proposed = [*state["members"], member]
                     _, compiled = await self._compile(state, proposed)
                     backend = await self.backend_resolver(state)
-                    if backend is not None:
+                    if backend is not None and member.get("kind") != "colleague":
                         from jiuwenswarm.agents.swarm.group_chat import (
                             GROUP_MEMBER_TEMPLATE,
                         )
@@ -715,9 +759,9 @@ class GroupService:
                     # Adding a member must not silently upgrade existing experts.
                     compiled = {**compiled, **state["compiled"]}
                     state.update(
-                        members=proposed, compiled=compiled, updated_at=time.time()
+                        members=_compiled_roster(proposed, compiled), compiled=compiled, updated_at=time.time()
                     )
-                    state["receipts"][receipt_id] = member
+                    state["receipts"][receipt_id] = copy.deepcopy(member)
                     # Persist capabilities before exposing a routable DB identity.
                     _save(state)
                 update_session_metadata(
@@ -729,12 +773,242 @@ class GroupService:
                 backend = await self.backend_resolver(state)
                 if backend is not None:
                     await sync_group_roster(state, backend)
+                registered = next(
+                    (item for item in state["members"] if item["member_name"] == member["member_name"]), member,
+                )
                 return dict(
                     group_id=group_id,
-                    member=member,
+                    member=registered,
                     status="registered",
                     event_type="group.member.added",
                 )
+
+    async def remove_member(
+        self,
+        group_id,
+        params,
+        *,
+        user_id,
+        channel_id,
+        request_id,
+        colleague_canceller=None,
+    ):
+        manager = self.manager_factory(channel_id)
+        member_name = _text(params.get("member_name"), "member_name", maximum=256)
+        receipt_id = _text(
+            params.get("client_request_id", request_id),
+            "client_request_id",
+            maximum=256,
+        )
+        async with manager.get_startup_lock(group_id):
+            affected_org_ids: list[str] = []
+            async with group_lock(group_id):
+                state = self.owned(group_id, user_id, channel_id)
+                previous = state.get("remove_receipts", {}).get(receipt_id)
+                if previous is not None:
+                    if previous.get("member_name") != member_name:
+                        raise GroupError(
+                            "CONFLICT", "client_request_id was used for a different member"
+                        )
+                    return dict(
+                        group_id=group_id,
+                        member_name=member_name,
+                        member=copy.deepcopy(previous),
+                        status="removed",
+                        event_type="group.member.removed",
+                    )
+                target = next(
+                    (item for item in state["members"] if item["member_name"] == member_name),
+                    None,
+                )
+                if target is None:
+                    raise GroupError("NOT_FOUND", "member not found in this group")
+                if target.get("kind") == "agent_group":
+                    affected_org_ids = list(
+                        dict.fromkeys(
+                            item["organization_id"]
+                            for item in group_organization_teams(group_id)
+                            if item.get("member_name") == member_name and item.get("organization_id")
+                        )
+                    )
+
+            # Dissolve active organizations involving this expert team before removing it from roster.
+            if affected_org_ids:
+                from jiuwenswarm.agents.swarm.group_org_bootstrap import _dissolve_group_organization
+
+                for org_id in affected_org_ids:
+                    try:
+                        await _dissolve_group_organization(group_id, org_id)
+                    except Exception:
+                        logger.warning(
+                            "Failed to dissolve organization %s while removing member %s from group %s",
+                            org_id,
+                            member_name,
+                            group_id,
+                            exc_info=True,
+                        )
+            if target.get("kind") == "agent_group":
+                from jiuwenswarm.agents.swarm import group_route
+
+                for plan_id, route in list(group_route.routes(group_id).items()):
+                    if (
+                        route.get("status") not in {"completed", "failed"}
+                        and (
+                            route.get("owner_member") == member_name
+                            or member_name in (route.get("members") or [])
+                        )
+                    ):
+                        try:
+                            await group_route.set_status(group_id, plan_id, "failed")
+                        except Exception:
+                            logger.warning(
+                                "Failed to mark organization route %s failed while removing %s",
+                                plan_id,
+                                member_name,
+                                exc_info=True,
+                            )
+
+            async with group_lock(group_id):
+                state = self.owned(group_id, user_id, channel_id)
+                previous = state.get("remove_receipts", {}).get(receipt_id)
+                if previous is not None:
+                    return dict(
+                        group_id=group_id,
+                        member_name=member_name,
+                        member=copy.deepcopy(previous),
+                        status="removed",
+                        event_type="group.member.removed",
+                    )
+                target = next(
+                    (item for item in state["members"] if item["member_name"] == member_name),
+                    None,
+                )
+                if target is None:
+                    raise GroupError("NOT_FOUND", "member not found in this group")
+                definition = state.get("compiled", {}).get(member_name, {})
+                removed = copy.deepcopy(target)
+                if removed.get("kind") == "colleague":
+                    removed["avatar_url"] = definition.get("avatar_url", "")
+                    removed["colleague_category"] = definition.get("colleague_category", "custom")
+                    removed["is_default"] = definition.get("is_default", False)
+                external = definition.get("member", {}).get("external_cli") or {}
+                if external.get("cli_agent") in {"claude", "codex"}:
+                    removed["cli_agent"] = external["cli_agent"]
+                state["members"] = [
+                    item for item in state["members"] if item["member_name"] != member_name
+                ]
+                state.get("compiled", {}).pop(member_name, None)
+                former = state.setdefault("former_members", {})
+                former[member_name] = copy.deepcopy(removed)
+                state.setdefault("remove_receipts", {})[receipt_id] = copy.deepcopy(removed)
+                state["updated_at"] = time.time()
+                _save(state)
+                update_session_metadata(
+                    session_id=group_id,
+                    group_members=state["members"],
+                    touch_last_message_at=False,
+                    sync_write=True,
+                )
+
+            # Clean up in-flight executions, private team sessions, and pending questions.
+            from jiuwenswarm.agents.swarm.group_chat import cancel_waiting_runs
+            from jiuwenswarm.server.runtime.group_execution import GroupExecutions
+            from jiuwenswarm.server.runtime.group_questions import GroupQuestions
+
+            cancelled_executions = await GroupExecutions(group_id).cancel_for_member(member_name)
+            if cancelled_executions:
+                await cancel_waiting_runs([item["execution_id"] for item in cancelled_executions])
+                for execution in cancelled_executions:
+                    child_session = execution.get("team_session_id")
+                    if child_session:
+                        try:
+                            await manager.stop_session_runtime(
+                                child_session, reason="group.member.remove.private",
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Failed to stop private session %s while removing member %s",
+                                child_session,
+                                member_name,
+                                exc_info=True,
+                            )
+            await GroupQuestions(group_id).cancel_for_member(member_name)
+
+            # Shut down live core member identity if the group runtime is currently active.
+            backend = await self.backend_resolver(state)
+            if backend is not None:
+                token = set_session_id(state["session_id"])
+                try:
+                    await backend.db.initialize()
+                    existing_member = await backend.db.member.get_member(member_name, backend.team_name)
+                    if existing_member is not None:
+                        result = await backend.shutdown_member(member_name, force=True)
+                        if not result.ok:
+                            logger.warning(
+                                "Core shutdown_member returned failure group=%s member=%s reason=%s",
+                                group_id,
+                                member_name,
+                                result.reason,
+                            )
+                        elif removed.get("kind") != "colleague":
+                            display_name = removed.get("display_name") or member_name
+                            await backend.message_manager.send_message(
+                                content=f"Group member left: {display_name} ({member_name}).",
+                                to_member_name=backend.leader_member_name,
+                                from_member_name="user",
+                            )
+                except Exception:
+                    logger.warning(
+                        "Failed to shut down live group member group=%s member=%s",
+                        group_id,
+                        member_name,
+                        exc_info=True,
+                    )
+                finally:
+                    reset_session_id(token)
+
+            if removed.get("kind") == "colleague" and callable(colleague_canceller):
+                try:
+                    await colleague_canceller(group_id, removed["id"], member_name)
+                except Exception:
+                    logger.warning(
+                        "Failed to cancel SwarmChat colleague requests group=%s member=%s",
+                        group_id,
+                        member_name,
+                        exc_info=True,
+                    )
+
+            try:
+                from jiuwenswarm.server.gateway_push.transport import WebSocketGatewayPushTransport
+
+                await WebSocketGatewayPushTransport().send_push({
+                    "request_id": request_id,
+                    "session_id": group_id,
+                    "channel_id": channel_id,
+                    "is_complete": False,
+                    "payload": {
+                        "event_type": "group.member.removed",
+                        "group_id": group_id,
+                        "session_id": group_id,
+                        "member_name": member_name,
+                        "member": removed,
+                    },
+                })
+            except Exception:
+                logger.warning(
+                    "Group member removal push failed group=%s member=%s",
+                    group_id,
+                    member_name,
+                    exc_info=True,
+                )
+
+            return dict(
+                group_id=group_id,
+                member_name=member_name,
+                member=removed,
+                status="removed",
+                event_type="group.member.removed",
+            )
 
     async def history(self, group_id, params, *, user_id, channel_id):
         state = self.owned(group_id, user_id, channel_id)
@@ -753,8 +1027,11 @@ class GroupService:
             )
             page.append(item)
         page_end = offset + limit
+        from jiuwenswarm.server.runtime.group_auto_reply import public_records
+
         return dict(
             group_id=group_id,
+            auto_replies=public_records(state),
             messages=page,
             total=len(messages),
             limit=limit,
@@ -762,7 +1039,15 @@ class GroupService:
             next_offset=page_end if page_end < len(messages) else None,
         )
 
-    async def _messages(self, state):
+    async def public_messages(self, group_id: str, *, user_id: str, channel_id: str):
+        """Read visible public messages through the group's ownership boundary."""
+        state = self.owned(group_id, user_id, channel_id)
+        # Colleague reads are frequent; read the core table without rewriting history.jsonl.
+        messages = await self._messages(state, project=False)
+        cleared_at = state.get("history_cleared_at")
+        return [message for message in messages if not _cleared(_seconds(message.timestamp), cleared_at)]
+
+    async def _messages(self, state, *, project: bool = True):
         group_id = state["group_id"]
         backend = await self.backend_resolver(state)
         if backend is not None:
@@ -772,9 +1057,17 @@ class GroupService:
                 await initialize()
             token = set_session_id(state["session_id"])
             try:
-                messages = await sync_history(
-                    await backend.group_conversation(), backend.message_manager
-                )
+                if project:
+                    messages = await sync_history(
+                        await backend.group_conversation(), backend.message_manager
+                    )
+                else:
+                    from openjiuwen.agent_teams.group_chat.handler import conversation_message, group_metadata
+
+                    rows = await backend.db.message.get_team_messages(backend.team_name, broadcast=True)
+                    messages = [
+                        conversation_message(row, state["session_id"]) for row in rows if group_metadata(row)
+                    ]
             finally:
                 reset_session_id(token)
         else:
@@ -866,6 +1159,9 @@ class GroupService:
 
         group = self.owned(group_id, user_id, channel_id)
         members = params.get("mentions", [])
+        colleague_names = {member["member_name"] for member in group["members"] if member["kind"] == "colleague"}
+        if isinstance(members, list) and any(name in colleague_names for name in members if isinstance(name, str)):
+            raise GroupError("BAD_REQUEST", "AI colleagues support chat mentions rather than group task cards")
         if not isinstance(members, list):
             raise GroupError("BAD_REQUEST", "task mentions must be an array")
         backend = await self.backend_resolver(group)
@@ -1022,12 +1318,21 @@ async def sync_group_roster(state: dict, backend) -> None:
             if await backend.db.member.get_member(name, backend.team_name) is not None:
                 continue
             raw = definition["member"]
+            if raw.get("role_type") == "host_managed":
+                result = await backend.spawn_host_managed_member(
+                    member_name=name, display_name=raw["display_name"], desc=raw.get("desc", ""),
+                )
+                if not result.ok:
+                    raise GroupError("MEMBER_REGISTRATION_FAILED", result.reason)
+                continue
+            is_model_group = callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool()
+            requested_model = "*" if is_model_group and "external_cli" not in raw else raw.get("model_name")
             common = dict(
                 member_name=name,
                 display_name=raw["display_name"],
                 desc=raw["desc"],
                 prompt=raw["prompt"],
-                allocation=backend.allocate_model(raw.get("model_name")),
+                allocation=backend.allocate_model(requested_model),
             )
             if "external_cli" in raw:
                 member = ExternalCliMemberSpec.model_validate(raw)

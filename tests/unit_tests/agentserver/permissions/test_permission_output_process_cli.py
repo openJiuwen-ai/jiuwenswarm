@@ -171,6 +171,13 @@ async def cli_host(answer_host, monkeypatch):
         client = InProcessRuntimeClient(runtime)
         run = _CliRun(h, runtime, client)
         runs.append(run)
+        manager_cleanup = manager.cleanup
+
+        async def cleanup_manager():
+            await h.adapter.cleanup()
+            await manager_cleanup()
+
+        monkeypatch.setattr(manager, "cleanup", cleanup_manager)
         original_wait = OutputHandoff.wait
 
         async def wait_for_owner(handoff):
@@ -325,11 +332,23 @@ async def test_cli_real_runtime_two_cards_do_not_finish_on_suspended_tail(cli_ho
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending,card", [("timeout", 1), ("cancel", 1), ("eof", 1),
                                          ("cancel", 2), ("timeout", 2)])
-async def test_cli_real_runtime_wait_is_cancellable_without_approval(cli_host, ending, card):
+async def test_cli_real_runtime_wait_is_cancellable_without_approval(cli_host, ending, card, monkeypatch):
     run = await cli_host(two_cards=card == 2)
-    # The run timeout spans every card before it fires; under parallel CI load two
-    # cards can take longer than 2s, so give the second card its own budget.
-    run.start(timeout=2 * card + 1 if ending == "timeout" else 10)
+    if ending == "timeout":
+        # Arm the command deadline only once the target answer is waiting.
+        deadline = asyncio.Timeout(None)
+        timeout_factory = asyncio.timeout
+        command_timeout = 123
+
+        def controlled_timeout(delay: float | None) -> asyncio.Timeout:
+            if delay == command_timeout and asyncio.current_task() is run.task:
+                return deadline
+            return timeout_factory(delay)
+
+        monkeypatch.setattr(machine.asyncio, "timeout", controlled_timeout)
+        run.start(timeout=command_timeout)
+    else:
+        run.start()
     notice = await run.notice()
     if card == 2:
         run.answer(notice)
@@ -339,7 +358,9 @@ async def test_cli_real_runtime_wait_is_cancellable_without_approval(cli_host, e
     if ending != "eof":
         run.answer(notice)
         await run.waiting(dispatches=card)
-    if ending == "cancel":
+    if ending == "timeout":
+        deadline.reschedule(asyncio.get_running_loop().time())
+    elif ending == "cancel":
         run.reader.send({"schema_version": "0.1", "type": "cancel",
                          "request_id": "external-cli-run"})
     elif ending == "eof":

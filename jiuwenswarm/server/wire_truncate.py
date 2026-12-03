@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from agent_gateway.common.mode_matrix import is_team_mode
+
 # ---------------------------------------------------------------------------
 # Wire byte budgets
 # ---------------------------------------------------------------------------
@@ -74,6 +76,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "chat.reasoning",
         "chat.final",
         "chat.tool_call",
+        "chat.client_tool_request",
         "chat.tool_result",
         "chat.subtask_update",
         "chat.subagent_activity",
@@ -94,6 +97,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
 # 人数上限通知要在刷新后读回来。其它 chat.notice（例如图片工具降级）不进历史。
 _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
     "requested_team_size",
+    "team_predefined_size",
     "team_quota",
     "team_teammate_quota",
 })
@@ -102,6 +106,13 @@ _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
 def history_assistant_event_is_restorable(record: dict) -> bool:
     """True when an assistant history row should survive a session refresh."""
     event_type = record.get("event_type")
+    if event_type == "chat.ask_user_question" and record.get("source") == "confirm_interrupt":
+        questions = record.get("questions")
+        # The CUA approval rail emits one question with this persisted header.
+        # Keep the original approval in storage without replaying it as a clarification.
+        question = questions[0] if isinstance(questions, list) and len(questions) == 1 else None
+        if isinstance(question, dict) and question.get("header") == "操作确认: cua_agent":
+            return False
     if event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES:
         return True
     if event_type != "chat.notice":
@@ -112,6 +123,7 @@ _HISTORY_COLLAPSE_KEEP_KEYS = {
     "id",
     "role",
     "request_id",
+    "tool_call_id",
     "channel_id",
     "session_id",
     "timestamp",
@@ -274,11 +286,44 @@ def _restore_mcp_app_block(original: dict[str, Any], sanitized: dict[str, Any]) 
         sanitized_raw["mcp_app"] = block
 
 
+def is_restorable_history_record(record: Any) -> bool:
+    """Return whether a stored record belongs in the public main transcript."""
+    if not isinstance(record, dict):
+        return False
+    role = record.get("role")
+    content = record.get("content")
+    has_content = isinstance(content, str) and bool(content.strip())
+    has_media = (
+        isinstance(record.get("media_items"), list) and bool(record["media_items"])
+    ) or (
+        isinstance(record.get("mediaItems"), list) and bool(record["mediaItems"])
+    )
+    files = record.get("files")
+    if isinstance(files, dict):
+        has_media = has_media or (
+            isinstance(files.get("uploaded_images"), list)
+            and bool(files["uploaded_images"])
+        )
+    if role == "user":
+        mode = record.get("mode", "")
+        if is_team_mode(mode):
+            channel_id = record.get("channel_id", "")
+            if channel_id not in ("web", "tui"):
+                return False
+        return has_content or has_media
+    if role == "tool":
+        return bool(record.get("tool_call_id"))
+    event_type = record.get("event_type")
+    if not event_type:
+        return has_content
+    return history_assistant_event_is_restorable(record)
+
+
 def _sanitize_history_record_for_wire(record: Any) -> dict[str, Any]:
     """Sanitize one history record, collapsing if it exceeds the per-record budget."""
     if not isinstance(record, dict):
         return {"content": _sanitize_history_wire_value(record), "truncated": True}
-    sanitized = _sanitize_history_wire_value(record)
+    sanitized = _sanitize_history_wire_value({key: value for key, value in record.items() if key != "_session_append"})
     if not isinstance(sanitized, dict):
         return {"content": str(sanitized), "truncated": True}
     _restore_mcp_app_block(record, sanitized)
@@ -326,7 +371,7 @@ def split_history_record_for_stream(
     metadata = {
         key: _sanitize_history_wire_value(value)
         for key, value in record.items()
-        if key != "content"
+        if key not in ("content", "_session_append")
     }
     full = {**metadata, "content": content}
 
@@ -787,6 +832,7 @@ __all__ = [
     "_SPLITTABLE_AGENT_FIELDS",
     "_HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES",
     "history_assistant_event_is_restorable",
+    "is_restorable_history_record",
     "_json_wire_size",
     "_coerce_int",
     "_truncate_string_by_bytes",

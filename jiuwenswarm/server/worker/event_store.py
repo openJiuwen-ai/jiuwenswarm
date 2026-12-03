@@ -26,6 +26,7 @@ from jiuwenswarm.server.ipc.protocol import request_scope
 
 
 _SESSION_INSPECTION_METHODS = frozenset({
+    ReqMethod.HISTORY_GET,
     ReqMethod.TEAM_LIST,
     ReqMethod.ORG_SNAPSHOT,
     ReqMethod.TEAM_SNAPSHOT,
@@ -64,6 +65,21 @@ class DispatchRecord:
             self.request.req_method == ReqMethod.CHAT_SEND
             and self.request.params.get(TEAM_ATTACH_ONLY_PARAM) is True
         )
+
+    @property
+    def terminal_settles_turn(self) -> bool:
+        """Whether the recorded terminal already proves this turn is no longer running.
+
+        ``chat.final`` is only a segment boundary inside a Team round, so it must
+        keep the turn busy. ``chat.error`` and ``runtime.completed`` are true
+        terminals: the failure handler may still be writing the last frame, but
+        the conversation must not be reported as processing again.
+        """
+        terminal = self.terminal
+        if not isinstance(terminal, dict):
+            return False
+        event = str(terminal.get("event_type") or "")
+        return "chat.error" in event or "runtime.completed" in event
 
     @property
     def has_pending_execution(self) -> bool:
@@ -255,8 +271,12 @@ class WorkerEventStore:
             "worker_instance": self.instance,
             "cursor": self._sequence,
             "history_required": after < self._expired_sequence,
+            # Management RPCs can queue during startup without doing session
+            # work. A busy snapshot here can strand the first UI input in its
+            # task queue before chat.send is ever submitted.
             "is_processing": any(
-                record.has_pending_execution or record.is_processing
+                (record.has_pending_execution and not record.terminal_settles_turn)
+                or record.is_processing
                 for record in records if not record.is_passive_subscription
             ),
             "dispatches": [{

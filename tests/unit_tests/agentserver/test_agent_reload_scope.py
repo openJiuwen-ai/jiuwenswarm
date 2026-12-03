@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from e2a.wire_codec import parse_agent_server_wire_unary
+from jiuwenswarm.server.management import agents as agents_management_module
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
@@ -622,14 +624,6 @@ async def test_agent_reload_config_preserves_agent_owned_a4p_config(monkeypatch)
         reconfigure,
     )
     monkeypatch.setattr(server._agent_manager, "reload_agents_config", fake_reload)
-    monkeypatch.setattr(
-        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
-        lambda resp, response_id: {
-            "response_id": response_id,
-            "ok": resp.ok,
-            "payload": resp.payload,
-        },
-    )
     from jiuwenswarm.server.runtime import opencode_zen as _opencode_zen
 
     monkeypatch.setattr(_opencode_zen, "warm_zen_free_models", AsyncMock())
@@ -655,7 +649,7 @@ async def test_agent_reload_config_preserves_agent_owned_a4p_config(monkeypatch)
     assert order == ["reload"]
     reconfigure.assert_not_awaited()
     assert request.params["config"] == {"a4p": {"enabled": False}}
-    assert json.loads(ws.sent[-1])["ok"] is True
+    assert parse_agent_server_wire_unary(json.loads(ws.sent[-1])).ok is True
 
 
 @pytest.mark.asyncio
@@ -670,14 +664,6 @@ async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(
         team_harness_module,
         "stop_all_paused_team_session_runtimes_across_managers",
         stop_paused,
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
-        lambda resp, response_id: {
-            "response_id": response_id,
-            "ok": resp.ok,
-            "payload": resp.payload,
-        },
     )
 
     request = AgentRequest(
@@ -701,7 +687,7 @@ async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(
 
     reload_agents.assert_not_awaited()
     stop_paused.assert_not_awaited()
-    assert json.loads(ws.sent[-1])["ok"] is True
+    assert parse_agent_server_wire_unary(json.loads(ws.sent[-1])).ok is True
 
 
 @pytest.mark.asyncio
@@ -939,7 +925,7 @@ def _real_deep_reload_model(api_base: str, model_name: str):
 
 
 async def _reload_deep_adapter_config_for_test(
-    previous_config, deep_config_factory, *, live_reload=None,
+    previous_config, deep_config_factory, agent_definition=None, *, live_reload=None,
 ):
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep as interface_module
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
@@ -957,6 +943,7 @@ async def _reload_deep_adapter_config_for_test(
 
     configured_fields = []
     adapter = JiuWenSwarmDeepAdapter()
+    adapter._session_instance_agent_definition = agent_definition
     adapter._instance = MagicMock(spec=interface_module.DeepAgent)
     adapter._instance.react_agent = SimpleNamespace(register_callback=AsyncMock())
     adapter._instance._deep_config = previous_config
@@ -1276,7 +1263,8 @@ async def test_live_reload_preserves_selected_model(live_reload):
 
 
 @pytest.mark.asyncio
-async def test_deep_adapter_reload_omits_unchanged_model_and_system_prompt():
+@pytest.mark.parametrize("agent_name", [None, "custom-agent"])
+async def test_deep_adapter_reload_omits_unchanged_model_and_system_prompt(agent_name):
     from openjiuwen.harness import DeepAgentConfig
 
     def _new_config(model, agent_card, tool_cards, rails):
@@ -1294,11 +1282,15 @@ async def test_deep_adapter_reload_omits_unchanged_model_and_system_prompt():
             system_prompt="identity prompt",
         ),
         _new_config,
+        agent_definition={"name": agent_name} if agent_name else None,
     )
 
     assert configured_fields == [(None, None)]
     assert adapter._instance._deep_config.model is not None
     assert adapter._instance._deep_config.system_prompt == "identity prompt"
+
+    assert adapter._agent_name == (agent_name or "main_agent")
+    assert adapter._instance._deep_config.card.name == adapter._agent_name
 
 
 @pytest.mark.asyncio

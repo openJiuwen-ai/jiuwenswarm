@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
@@ -112,6 +113,8 @@ export interface TeamTrajectoryWorkspaceProps {
   };
 }
 
+type DisplayLane = TeamMemberLaneModel & { ordinal?: number };
+
 const EMPTY_WORKER_NAME_INDEX: ReadonlyMap<string, string> = new Map();
 
 /** `sha256(text)[:12]` — the ident the backend mints worker member names with. */
@@ -139,7 +142,7 @@ function MemberToolbarControl({
   canSelectAll,
   selectAllActive,
 }: {
-  lane: TeamMemberLaneModel;
+  lane: DisplayLane;
   expanded: boolean;
   onClick: () => void;
   included?: boolean;
@@ -150,9 +153,11 @@ function MemberToolbarControl({
   selectAllActive?: boolean;
 }) {
   const { t } = useTranslation();
-  const fullLabel = 'fullLabel' in lane && typeof lane.fullLabel === 'string'
+  const baseLabel = 'fullLabel' in lane && typeof lane.fullLabel === 'string'
     ? lane.fullLabel
     : lane.label;
+  const ordinal = lane.ordinal === undefined ? '' : `#${lane.ordinal}`;
+  const fullLabel = ordinal ? `${baseLabel} ${ordinal}` : baseLabel;
   const scheduledLane = 'taskId' in lane ? lane as ScheduledReviewerLane : undefined;
   const decision = scheduledLane?.decision;
   const pendingDecisionLabel = scheduledLane?.reviewer.toLowerCase().includes('inspector')
@@ -186,6 +191,9 @@ function MemberToolbarControl({
     >
       <span className={`${css.statusDot} ${css[`status_${lane.status}`]}`} aria-hidden="true" />
       <span className={css.memberName} title={fullLabel}>{lane.label}</span>
+      {ordinal && (
+        <span className={css.workflowGroupShortId} data-testid="team-trajectory-lane-ordinal">{ordinal}</span>
+      )}
       {decisionLabel === undefined ? null : (
         <span
           className={css.reviewDecision}
@@ -339,6 +347,8 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
   const [callsCollapsed, setCallsCollapsed] = useState(false);
   const lanesRef = useRef<HTMLDivElement>(null);
   const laneRowsRef = useRef(new Map<string, HTMLDivElement>());
+  const [selectedTaskRow, setSelectedTaskRow] = useState<{ subjectId: string; key: string } | null>(null);
+  const [expandedHeight, setExpandedHeight] = useState<number | null>(null);
   const [pinToken, setPinToken] = useState(0);
   const [collapsedTaskRuns, setCollapsedTaskRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
@@ -389,17 +399,51 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
     turnsCollapsed,
   ]);
   const viewState = externalViewState ?? localViewState;
+  const selectedRowKey = useMemo(() => {
+    if (!scheduledMode || selectedSubjectId === null) return selectedSubjectId;
+    const taskRowKeys = taskRuns
+      .filter(run => run.member?.subjectId === selectedSubjectId && !collapsedTaskRuns.has(run.key))
+      .map(run => `${run.key}:${selectedSubjectId}`);
+    if (selectedTaskRow?.subjectId === selectedSubjectId
+      && (selectedTaskRow.key === selectedSubjectId || taskRowKeys.includes(selectedTaskRow.key))) {
+      return selectedTaskRow.key;
+    }
+    return taskRowKeys[0] ?? selectedSubjectId;
+  }, [collapsedTaskRuns, scheduledMode, selectedSubjectId, selectedTaskRow, taskRuns]);
   useLayoutEffect(() => {
-    if (selectedSubjectId === null) return;
+    if (selectedRowKey === null) return;
     const lanesElement = lanesRef.current;
-    const rowElement = laneRowsRef.current.get(selectedSubjectId);
+    const rowElement = laneRowsRef.current.get(selectedRowKey);
     if (lanesElement === null || rowElement === undefined) return;
     const lanesBounds = lanesElement.getBoundingClientRect();
     const rowBounds = rowElement.getBoundingClientRect();
     lanesElement.scrollTop += rowBounds.top - lanesBounds.top;
-  }, [pinToken, selectedSubjectId]);
+  }, [pinToken, selectedRowKey]);
 
-  const renderLane = (lane: TeamMemberLaneModel) => {
+  useLayoutEffect(() => {
+    if (!scheduledMode || selectedRowKey === null) return undefined;
+    const lanesElement = lanesRef.current;
+    const rowElement = laneRowsRef.current.get(selectedRowKey);
+    const tablePane = rowElement?.querySelector<HTMLElement>('[data-trajectory-scroll]');
+    const table = tablePane?.querySelector('table');
+    if (lanesElement === null || rowElement === undefined || tablePane == null || table == null) {
+      return undefined;
+    }
+    const measure = () => {
+      if (!rowElement.isConnected || !tablePane.isConnected || !table.isConnected) return;
+      const fixedHeight = rowElement.clientHeight - tablePane.clientHeight;
+      const contentHeight = fixedHeight + table.offsetHeight;
+      const nextHeight = Math.min(lanesElement.clientHeight, Math.max(120, fixedHeight, contentHeight));
+      setExpandedHeight(current => current === nextHeight ? current : nextHeight);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(lanesElement);
+    observer.observe(table);
+    return () => observer.disconnect();
+  }, [groups.groups, scheduledMode, selectedRowKey]);
+
+  const renderLane = (lane: DisplayLane, rowKey = lane.subjectId) => {
     // Scheduled lanes carry their own fullLabel; swarmflow worker lanes get
     // the engine member id (call key) so same-label operators stay
     // distinguishable on hover.
@@ -407,23 +451,40 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
     const laneModel = fullName === null || fullName === lane.fullLabel
       ? lane
       : { ...lane, fullLabel: fullName };
-    const expanded = lane.subjectId === selectedSubjectId;
-    const select = () => onSelectSubject(expanded ? null : lane.subjectId);
+    const expanded = lane.subjectId === selectedSubjectId
+      && (!scheduledMode || selectedRowKey === rowKey);
+    const select = () => {
+      if (scheduledMode) {
+        setSelectedTaskRow(expanded ? null : { subjectId: lane.subjectId, key: rowKey });
+        setExpandedHeight(null);
+      }
+      onSelectSubject(expanded ? null : lane.subjectId);
+    };
     const expand = () => {
-      if (!expanded) onSelectSubject(lane.subjectId);
+      if (!expanded) {
+        if (scheduledMode) {
+          setSelectedTaskRow({ subjectId: lane.subjectId, key: rowKey });
+          setExpandedHeight(null);
+        }
+        onSelectSubject(lane.subjectId);
+      }
       setPinToken(value => value + 1);
     };
     const scheduled = 'taskId' in lane ? lane as ScheduledReviewerLane : undefined;
     return (
       <div
         ref={(element) => {
-          if (element === null) laneRowsRef.current.delete(lane.subjectId);
-          else laneRowsRef.current.set(lane.subjectId, element);
+          if (element === null) laneRowsRef.current.delete(rowKey);
+          else laneRowsRef.current.set(rowKey, element);
         }}
-        key={lane.subjectId}
+        key={rowKey}
         role="listitem"
         className={`${css.laneRow} ${expanded ? css.laneRowExpanded : ''}`}
+        style={expanded && scheduledMode && expandedHeight !== null
+          ? { '--trajectory-expanded-height': `${expandedHeight}px` } as CSSProperties
+          : undefined}
         data-member-subject={lane.subjectId}
+        data-variant={rowKey}
         data-review-task={scheduled?.taskId}
         data-review-round={scheduled?.round}
         data-review-attempt={scheduled?.attempt}
@@ -471,7 +532,7 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
               {t('trajectory.team.schedule.reviewCount', { count: round.lanes.length })}
             </span>
           </div>
-          {round.lanes.map(renderLane)}
+          {round.lanes.map(lane => renderLane(lane))}
         </div>
       ))
   );
@@ -519,12 +580,20 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
           aria-label={t(collapsed
             ? 'trajectory.team.schedule.expandReviews'
             : 'trajectory.team.schedule.collapseReviews')}
-          onClick={() => setCollapsedReviews((current) => {
-            const next = new Set(current);
-            if (next.has(task.taskId)) next.delete(task.taskId);
-            else next.add(task.taskId);
-            return next;
-          })}
+          onClick={() => {
+            if (!collapsedReviews.has(task.taskId)
+              && task.rounds.some(round => round.lanes.some(lane => lane.subjectId === selectedSubjectId))) {
+              onSelectSubject(null);
+              setSelectedTaskRow(null);
+              setExpandedHeight(null);
+            }
+            setCollapsedReviews((current) => {
+              const next = new Set(current);
+              if (next.has(task.taskId)) next.delete(task.taskId);
+              else next.add(task.taskId);
+              return next;
+            });
+          }}
           data-testid="team-trajectory-review-toggle"
         >
           {collapsed ? (
@@ -573,12 +642,19 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
             type="button"
             className={css.taskHeaderToggle}
             aria-expanded={!collapsed}
-            onClick={() => setCollapsedTaskRuns((current) => {
-              const next = new Set(current);
-              if (next.has(run.key)) next.delete(run.key);
-              else next.add(run.key);
-              return next;
-            })}
+            onClick={() => {
+              if (!collapsed && selectedRowKey === `${run.key}:${selectedSubjectId}`) {
+                onSelectSubject(null);
+                setSelectedTaskRow(null);
+                setExpandedHeight(null);
+              }
+              setCollapsedTaskRuns((current) => {
+                const next = new Set(current);
+                if (next.has(run.key)) next.delete(run.key);
+                else next.add(run.key);
+                return next;
+              });
+            }}
             data-testid="team-trajectory-review-task-toggle"
           >
             {collapsed ? (
@@ -606,7 +682,7 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
         </div>
         {collapsed ? null : (
           <div className={css.taskBody}>
-            {run.member === undefined ? null : renderLane(run.member)}
+            {run.member === undefined ? null : renderLane(run.member, `${run.key}:${run.member.subjectId}`)}
             {run.member === undefined
               ? null
               : (attachedWorkflowGroups.get(run.member) ?? []).map(renderWorkflowGroup)}
@@ -628,6 +704,17 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
     // selection never points at a hidden lane.
     const selected = group.lanes.some((lane) => lane.subjectId === selectedSubjectId);
     const expanded = expandedGroups.has(group.runId) || selected;
+    const labelTotals = new Map<string, number>();
+    for (const lane of group.lanes) {
+      labelTotals.set(lane.label, (labelTotals.get(lane.label) ?? 0) + 1);
+    }
+    const labelOrdinals = new Map<string, number>();
+    const displayLanes = group.lanes.map((lane) => {
+      if (labelTotals.get(lane.label) === 1) return lane;
+      const ordinal = (labelOrdinals.get(lane.label) ?? 0) + 1;
+      labelOrdinals.set(lane.label, ordinal);
+      return { ...lane, ordinal };
+    });
     const toggle = () => {
       const next = !expanded;
       if (!next && selected) onSelectSubject(null);
@@ -679,7 +766,7 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
         </button>
         {expanded ? (
           <div className={css.workflowGroupLanes} role="list">
-            {group.lanes.map(renderLane)}
+            {displayLanes.map(lane => renderLane(lane))}
           </div>
         ) : null}
       </div>
@@ -746,7 +833,7 @@ export const TeamTrajectoryWorkspace = memo(function TeamTrajectoryWorkspace({
             {taskRuns.map(renderTaskRun)}
             {laneSections.ungroupedReviewers.length === 0 ? null : (
               <div className={css.laneSection}>
-                {laneSections.ungroupedReviewers.map(renderLane)}
+                {laneSections.ungroupedReviewers.map(lane => renderLane(lane))}
               </div>
             )}
           </>

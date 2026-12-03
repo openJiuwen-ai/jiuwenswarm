@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  addUserMessage, applyEvent, emptyConversation, parsePrompt, promptAnswers, replayHistory,
+  addUserMessage, applyEvent, emptyConversation, parsePrompt, promptAnswers, replayHistory, startTurn,
   type Conversation, type Entry,
 } from './conversationModel';
+import { copy } from './copy';
 import type { JsonObject } from './gatewayClient';
 import { POWERPOINT } from './powerPointApp';
 
 
 function play(events: [string, JsonObject][], from: Conversation = emptyConversation): Conversation {
   return events.reduce(
-    (conversation, [event, payload]) => applyEvent(conversation, { event, payload }, POWERPOINT.contract), from);
+    (conversation, [event, payload]) => applyEvent(conversation, { event, payload }, POWERPOINT.contract, 0), from);
 }
 
 /** The transcript without the ids the model hands out. */
@@ -38,7 +39,7 @@ describe('a live turn', () => {
       ['chat.tool_result', { tool_result: { tool_call_id: 'c1:target', status: 'success' } }],
       ['chat.tool_result', { tool_result: { tool_call_id: 'c1', status: 'success' } }],
     ]);
-    expect(shown(conversation)).toEqual([{ kind: 'tool', name: 'verify_slides', status: 'done' }]);
+    expect(shown(conversation)).toEqual([{ kind: 'tool', name: 'verify_slides', status: 'done', start: 0, end: 0 }]);
   });
 
   it('shows a reply once when the backend repeats its final around a pause for a task pane tool', () => {
@@ -70,8 +71,8 @@ describe('a live turn', () => {
     ]);
     expect(shown(conversation)).toEqual([
       { kind: 'assistant', text: '先读一下。' },
-      { kind: 'tool', name: 'read_presentation_context', status: 'done' },
-      { kind: 'tool', name: 'verify_slides', status: 'failed' },
+      { kind: 'tool', name: 'read_presentation_context', status: 'done', start: 0, end: 0 },
+      { kind: 'tool', name: 'verify_slides', status: 'failed', start: 0, end: 0 },
       { kind: 'assistant', text: '共 12 页。' },
     ]);
     expect(conversation.turn).toBe('idle');
@@ -97,7 +98,9 @@ describe('a live turn', () => {
       ['chat.error', { error: '模型超时' }],
     ]);
     expect(failed.turn).toBe('idle');
-    expect(shown(failed)).toEqual([{ kind: 'notice', tone: 'error', text: '出错了：模型超时' }]);
+    expect(shown(failed)).toEqual([{
+      kind: 'notice', tone: 'error', text: '出错了：模型超时', failure: { action: 'copyDetails', detail: '模型超时' },
+    }]);
     const cancelled = play([
       ['chat.processing_status', { is_processing: true }],
       ['chat.ask_user_question', PERMISSION],
@@ -107,12 +110,39 @@ describe('a live turn', () => {
     expect(cancelled.prompt).toBeUndefined();
   });
 
+  it('names a failure the backend gives a code in plain words, with its one way out and the error word for word', () => {
+    const failure = (payload: JsonObject) => shown(play([['chat.error', payload]]))[0];
+    expect(failure({ error: 'error code: 429 too many requests', code: 'rate_limited', upstream: true })).toEqual({
+      kind: 'notice', tone: 'error', text: '模型服务繁忙或暂时连不上，请稍后重试。',
+      failure: { action: 'retry', detail: 'rate_limited: error code: 429 too many requests' },
+    });
+    expect(failure({ error: 'session not found', code: 'NOT_FOUND' })).toMatchObject({
+      text: '这段对话已被删除或归档，无法继续。', failure: { action: 'newConversation' } });
+    expect(failure({ error: 'no vision', code: 'SESSION_INPUT_IMAGE_UNAVAILABLE' })).toMatchObject({
+      text: '当前模型读不了图片。去掉图片再发，或换一个能看图的模型。', failure: { action: 'copyDetails' } });
+    expect(failure({ error: 'boom', code: 'toString' })).toMatchObject({
+      text: '出错了：boom', failure: { action: 'copyDetails', detail: 'toString: boom' } });
+  });
+
   it('says when the model cannot see the images sent, and nothing for other notices', () => {
     const notice = '当前模型不支持图片输入，已切换为图片理解工具处理。';
     expect(shown(play([
       ['chat.notice', { notice_type: 'image_tool_fallback', content: notice }],
       ['chat.notice', { notice_type: 'model_retry', content: '正在重试' }],
     ]))).toEqual([{ kind: 'notice', tone: 'info', text: notice }]);
+  });
+
+  it('times the model reasoning from its first reasoning event, and the next turn from nothing once one is stopped', () => {
+    const at = (conversation: Conversation, event: string, payload: JsonObject, ms: number) =>
+      applyEvent(conversation, { event, payload }, POWERPOINT.contract, ms);
+    let conversation = at(emptyConversation, 'chat.processing_status', { is_processing: true }, 0);
+    conversation = at(conversation, 'chat.reasoning', { content: '' }, 1_000);
+    conversation = at(conversation, 'chat.reasoning', { content: '' }, 9_000);
+    expect(conversation.reasoningSince).toBe(1_000);
+
+    conversation = at(conversation, 'chat.interrupt_result', { intent: 'cancel', success: true }, 320_000);
+    expect(conversation.reasoningSince).toBeUndefined();
+    expect(startTurn(at(conversation, 'chat.reasoning', { content: '' }, 321_000)).reasoningSince).toBeUndefined();
   });
 
   it('leaves no step running once the turn has ended, nor a task still sending', () => {
@@ -201,7 +231,7 @@ describe('messages between documents', () => {
       { target_session_id: 's9', message: '同步标题样式' }) } };
     const sending = play([['chat.tool_call', call]]);
     expect(shown(sending)).toEqual(
-      [{ kind: 'outgoing', targetSessionId: 's9', text: '同步标题样式', status: 'sending' }]);
+      [{ kind: 'outgoing', targetSessionId: 's9', text: '同步标题样式', status: 'sending', start: 0 }]);
     const failed = play([['chat.tool_result', { tool_result: { tool_call_id: 'c9', success: false } }]], sending);
     expect(shown(failed)[0]).toMatchObject({ status: 'failed' });
   });
@@ -225,6 +255,8 @@ describe('a conversation\'s history', () => {
         answers: [{ selected_options: ['本次允许'] }] },
       { role: 'assistant', event_type: 'chat.final', content: '改好了。', request_id: 'r1' },
       { role: 'assistant', event_type: 'chat.final', content: '另一轮。', request_id: 'r2' },
+      { role: 'user', content: '看看这份\n【上传文档】\n@/u/brief.pdf', media_items: { items: [
+        { type: 'document', filename: 'brief.pdf', path: '/u/brief.pdf', size_bytes: 2048 }] } },
       { role: 'user', content: '核对第 5 页', message_origin: 'cross_session_agent', cross_session: {
         message_id: 'm1', source_session_id: 's9', source_title: '市场分析.pptx' } },
     ]);
@@ -235,10 +267,21 @@ describe('a conversation\'s history', () => {
       { kind: 'notice', tone: 'info', text: '已回答：本次允许' },
       { kind: 'assistant', text: '改好了。' },
       { kind: 'assistant', text: '另一轮。' },
+      { kind: 'user', text: '看看这份', files: [{ filename: 'brief.pdf', size: 2048 }] },
       { kind: 'incoming', sourceTitle: '市场分析.pptx', text: '核对第 5 页', status: 'succeeded' },
     ]);
     expect(conversation.prompt).toBeUndefined();
     expect(conversation.turn).toBe('idle');
+  });
+
+  it('shows a message sent after an undo as the user wrote it, without the note for the agent', () => {
+    expect(shown(replayHistory([{ role: 'user', content: `${copy.undoNote([2, 3])}\n换个配色` }])))
+      .toEqual([{ kind: 'user', text: '换个配色' }]);
+  });
+
+  it('keeps a message that writes the documents\' line itself, without documents, as written', () => {
+    const text = '模板第一行是\n【上传文档】\n下面照抄';
+    expect(shown(replayHistory([{ role: 'user', content: text }]))).toEqual([{ kind: 'user', text }]);
   });
 });
 
@@ -252,7 +295,7 @@ describe('what a turn did', () => {
     const conversation = play([['chat.tool_call', { tool_call: {
       id: 'c1', name: 'list_slide_shapes', arguments: '{"slide_id":"258"}', call_goal: '找标题' } }]]);
     expect(shown(conversation)).toEqual([{
-      kind: 'tool', name: 'list_slide_shapes', status: 'running', goal: '找标题', args: { slide_id: '258' } }]);
+      kind: 'tool', name: 'list_slide_shapes', status: 'running', start: 0, goal: '找标题', args: { slide_id: '258' } }]);
   });
 
   it('closes a turn that changed the presentation with the calls its undo takes back, a failed edit too', () => {
