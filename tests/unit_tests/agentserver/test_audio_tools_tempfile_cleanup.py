@@ -123,7 +123,7 @@ def test_registered_path_is_cleaned_when_await_never_returns(monkeypatch, tmp_pa
     audio_tools = _load_audio_tools(monkeypatch)
     created = {}
 
-    def registering_download(url, on_created=None):
+    def registering_download(url, on_created=None, cancelled=None):
         handle = open(tmp_path / "audio.mp3", "wb")
         created["path"] = handle.name
         handle.close()
@@ -141,3 +141,52 @@ def test_registered_path_is_cleaned_when_await_never_returns(monkeypatch, tmp_pa
 
     assert created.get("path"), "the download must register its path before returning"
     assert not os.path.exists(created["path"]), "cancelled download left a temp file behind"
+
+
+def test_worker_removes_its_own_file_when_cancelled(monkeypatch, tmp_path):
+    """The worker deletes the file itself once its handle is closed.
+
+    On Windows the caller's removal fails with ``WinError 32`` while the worker
+    still holds the handle, so the worker has to finish the job. This exercises
+    the worker's tail directly: the cancellation event is already set when the
+    download completes, and the file must be gone.
+    """
+    audio_tools = _load_audio_tools(monkeypatch)
+    created = {}
+    cancelled = threading.Event()
+    cancelled.set()
+
+    def fake_named_tempfile(delete=False, suffix=""):
+        handle = open(tmp_path / ("audio" + suffix), "wb")
+        created["path"] = handle.name
+        return handle
+
+    monkeypatch.setattr(audio_tools.requests, "get",
+                        lambda url, **kw: _FakeResponse([b"abc"]))
+    monkeypatch.setattr(audio_tools.tempfile, "NamedTemporaryFile", fake_named_tempfile)
+
+    path = audio_tools._download_audio_to_tempfile(
+        "https://example.com/a.mp3", None, cancelled)
+
+    assert path == "", "a cancelled download must not hand a path back"
+    assert created.get("path")
+    assert not os.path.exists(created["path"]), "worker did not remove its own temp file"
+
+
+def test_completed_download_keeps_its_file(monkeypatch, tmp_path):
+    """Without cancellation the file survives and its path is returned."""
+    audio_tools = _load_audio_tools(monkeypatch)
+    cancelled = threading.Event()   # never set
+
+    def fake_named_tempfile(delete=False, suffix=""):
+        return open(tmp_path / ("audio" + suffix), "wb")
+
+    monkeypatch.setattr(audio_tools.requests, "get",
+                        lambda url, **kw: _FakeResponse([b"abc"]))
+    monkeypatch.setattr(audio_tools.tempfile, "NamedTemporaryFile", fake_named_tempfile)
+
+    path = audio_tools._download_audio_to_tempfile(
+        "https://example.com/a.mp3", None, cancelled)
+
+    assert path
+    assert os.path.exists(path)

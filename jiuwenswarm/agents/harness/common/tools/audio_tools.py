@@ -8,6 +8,7 @@ import logging
 import mimetypes
 import os
 import tempfile
+import threading
 import time
 import wave
 from urllib.parse import urlparse
@@ -98,14 +99,20 @@ def _load_audio_as_base64(file_path: str) -> tuple[str, str]:
     return b64_str, fmt
 
 
-def _download_audio_to_tempfile(url: str, on_created=None) -> str:
+def _download_audio_to_tempfile(url: str, on_created=None, cancelled=None) -> str:
     """Download *url* to a temp file and return its path.
 
     ``on_created`` is called with the path as soon as the file exists, before
     any bytes are written. The caller needs this: the download runs in a worker
     thread, and cancelling the awaiting coroutine does not stop that thread, so
-    the returned path may never reach the caller. Registering the path up front
-    lets the caller clean it up even when the await is cancelled.
+    the returned path may never reach the caller.
+
+    ``cancelled`` is an event the caller sets from its own ``finally`` when the
+    await did not deliver a path. The worker re-checks it after closing the file
+    and removes the file itself if it is set. This second path matters on
+    Windows: deleting a file while the worker still holds the handle fails with
+    ``WinError 32``, so the caller's attempt is best-effort only and the worker
+    has to finish the job once the handle is gone.
     """
     hdrs = {"User-Agent": DEFAULT_USER_AGENT}
     resp = requests.get(url, headers=hdrs, timeout=HTTP_TIMEOUT, stream=True, verify=get_requests_verify())
@@ -131,17 +138,30 @@ def _download_audio_to_tempfile(url: str, on_created=None) -> str:
             os.remove(tmp.name)
         raise
     tmp.close()
+    # The handle is gone now, so removal works on every platform. Covers both
+    # "caller cancelled while we were writing" and "caller never saw the path".
+    if cancelled is not None and cancelled.is_set():
+        _discard_tempfiles(tmp.name)
+        return ""
     return tmp.name
 
 
 def _discard_tempfiles(*paths) -> None:
-    """Best-effort removal of paths that may not have been created yet."""
+    """Best-effort removal of paths that may not have been created yet.
+
+    On Windows the file cannot be deleted while the download thread still holds
+    its handle (``WinError 32``). That case is expected and is not a leak: the
+    worker removes the file itself once its handle is closed, so it is logged at
+    debug level rather than as a warning.
+    """
     for path in paths:
         if not path:
             continue
         try:
             if os.path.exists(path):
                 os.remove(path)
+        except PermissionError:
+            logger.debug("temp audio file %s is still open; the download thread will remove it", path)
         except OSError:
             logger.warning("failed to remove temp audio file %s", path, exc_info=True)
 
@@ -196,6 +216,7 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
         # Registered by the worker thread as soon as the temp file exists, so a
         # cancelled await still has a path to clean up (see _download_audio_to_tempfile).
         downloaded = []
+        cancelled = threading.Event()
 
         if os.path.exists(audio_path_or_url):
             pass
@@ -207,13 +228,21 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
                     _download_audio_to_tempfile,
                     audio_path_or_url,
                     downloaded.append,
+                    cancelled,
                 )
             finally:
                 # Reached on success and on CancelledError alike; ``target_path``
-                # is still the original URL when the await was cancelled.
+                # is still the original URL when the await was cancelled. On
+                # Windows this attempt fails while the worker holds the handle,
+                # which is why the event is also handed to the worker.
                 if downloaded and target_path not in downloaded:
+                    cancelled.set()
                     _discard_tempfiles(*downloaded)
             cleanup_needed = True
+
+        if not target_path:
+            # The download observed the cancellation and removed its own file.
+            raise asyncio.CancelledError
 
         try:
             b64_data, fmt = _load_audio_as_base64(target_path)
@@ -267,6 +296,7 @@ async def audio_metadata(audio_path_or_url: str) -> str:
     cleanup = False
     local_path = audio_path_or_url
     downloaded = []
+    cancelled = threading.Event()
 
     try:
         if os.path.exists(audio_path_or_url):
@@ -284,11 +314,17 @@ async def audio_metadata(audio_path_or_url: str) -> str:
                     _download_audio_to_tempfile,
                     audio_path_or_url,
                     downloaded.append,
+                    cancelled,
                 )
             finally:
                 if downloaded and local_path not in downloaded:
+                    cancelled.set()
                     _discard_tempfiles(*downloaded)
             cleanup = True
+
+        if not local_path:
+            # The download observed the cancellation and removed its own file.
+            raise asyncio.CancelledError
 
         duration = _compute_audio_length_seconds(local_path)
 
