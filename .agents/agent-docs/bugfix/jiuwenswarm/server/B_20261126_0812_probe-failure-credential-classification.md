@@ -61,6 +61,9 @@ MCP 连接前会通过 `preflight_mcp_server_reachable` 做真实探活。此前
 - **保守判定**：body 必须能解析为含 `result` 的 dict；JSON 非法、SSE 事件流
   或非 result 响应都维持 `auth rejected`，宁可让用户重填一次，也不误留坏 token。
 - **401 永不改变**：auth challenge 语义确定，与 body 无关。
+- **调用方均显式传参**：当前所有 `rollback_failed_connect` 调用点都按分类结果显式传入
+  `wipe_credentials`，`cancel_connect` 也显式传 `False`（用户主动取消时保留凭据）；
+  函数签名上的 `True` 只是默认值，不再代表任何未分类调用方的实际契约。
 
 ## 回归证据
 
