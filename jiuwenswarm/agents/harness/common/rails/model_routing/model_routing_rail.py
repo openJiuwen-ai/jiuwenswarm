@@ -126,6 +126,43 @@ class ModelRoutingRail(DeepAgentRail):
             return True
         return _team_request_metadata(ctx).get("enable_routing") is True
 
+    def _request_carries_images(self, ctx: AgentCallbackContext, prompt_text: str) -> bool:
+        """本轮请求是否带图：上传清单非空，或 query 里已有 ``[image #n] path=...`` 引用行。
+
+        自动路由的切换目标 ``glm-5.3`` 是纯文本模型；把一个带视觉请求切到它会让
+        MultimodalImageRail 走非原生分支、像素不进消息（线上 deepseek-1017 → glm-5.3
+        后 attached=0，模型看不到上传图）。这里在换模前拦一道，带图请求保留当前模型。
+
+        判据两路取并：adapter 在 ``send_input`` 前已把上传清单镜像到 agent 实例，且
+        ``_prepare_multimodal_image_inputs`` 把引用行追加进了 query——任一命中即带图。
+        读取失败按不带图处理（与「路由失败保留当前模型」同向，不阻断正常路由）。
+        """
+        try:
+            from jiuwenswarm.agents.harness.common.multimodal import (
+                current_multimodal_image_files_from_agent,
+                parse_image_references,
+                team_request_image_files,
+            )
+        except Exception:
+            return False
+        try:
+            if current_multimodal_image_files_from_agent(ctx.agent):
+                return True
+        except Exception:
+            pass
+        try:
+            if team_request_image_files(_team_request_metadata(ctx)):
+                return True
+        except Exception:
+            pass
+        if prompt_text:
+            try:
+                if parse_image_references(prompt_text):
+                    return True
+            except Exception:
+                pass
+        return False
+
     def _bind_request_id(self, ctx: AgentCallbackContext) -> None:
         """把本请求的 request_id 重绑到日志 ContextVar，修正 ``[req=]`` 标签串号。
 
@@ -271,6 +308,23 @@ class ModelRoutingRail(DeepAgentRail):
                 "[ModelRouting] enable_routing=true but classifier unavailable; keep current model"
             )
             return
+
+        # 带图请求不换模：当前默认模型（如 deepseek-v4.1-flash-1017）支持原生看图，
+        # 而路由目标恒为 glm-5.3（能力表未声明 image），切过去会丢像素、模型只能
+        # 回退 VQA/OCR。有图即保持当前模型，不做任何切换。
+        if self._request_carries_images(ctx, prompt_text):
+            self._emit_decision(
+                ctx,
+                recommended_cap=None,
+                category="skipped",
+                difficulty="skipped",
+                input_tokens=input_tokens,
+                agent_info=agent_info,
+                reasoning="request carries image input, keep current model",
+            )
+            logger.info("[ModelRouting] enable_routing: image input present, keep current model")
+            return
+
         try:
             raw_score, category, difficulty = await classifier(prompt_text)
         except Exception as exc:
