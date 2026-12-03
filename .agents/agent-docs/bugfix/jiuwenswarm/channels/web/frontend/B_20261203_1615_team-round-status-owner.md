@@ -12,10 +12,15 @@ modules:
 files:
   - jiuwenswarm/channels/web/frontend/src/features/interruptSettleGuard.ts
   - jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+  - jiuwenswarm/channels/web/frontend/src/services/webClient.ts
+  - jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+  - jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
   - jiuwenswarm/channels/web/frontend/tests/interruptSettleGuard.test.mjs
   - jiuwenswarm/channels/web/frontend/tests/webClientRuntimeAck.test.mjs
+  - jiuwenswarm/channels/web/frontend/tests/teamLiveRecovery.test.mjs
   - jiuwenswarm/server/worker/event_store.py
   - jiuwenswarm/server/worker/dispatcher.py
+  - tests/unit_tests/agentserver/test_worker_question_recovery.py
 ---
 
 # Team 终态恢复与下一轮状态归属修复
@@ -85,3 +90,40 @@ Worker 的 round_settled、前端收尾保护与状态帧的 worker/sequence 去
 本轮修复后两个分支后台各 200 项通过，前端分别 117 / 100 项通过，含完整状态 handler 的副作用验证。
 Cron 完整 hook 延续上文仅补 SVG 资源 loader 的临时夹具，未更改其产品逻辑。
 上文 WHL/浏览器证据属于前一轮候选；本轮未将其充作新提交的安装或原远端业务验收。
+
+## Live SSE 独立重连的假空闲修复
+
+复查在 develop `80ccfd61e` 和 0.2.10 `eaf629df6` 上确认：A 完成后，live SSE 单独断开，
+B 的开始帧在无订阅窗口未交付；总连接仍为 ready。重连后的 B 正文已经 streaming，但旧收尾窗口
+仍拦截输出恢复与 busy metadata。两个分支的真实 HTTP 客户端、完整 hook、App metadata 回调受控对照
+均为基线恢复 busy、候选仍 idle；补齐真实 Runtime execution 身份后，修复前候选仍按预期失败。
+
+修复沿用 runtime.snapshot 内部事件，不凭陌生观察者请求或单个 busy 布尔值猜测新轮：
+
+- 普通完成在 ProcessingRoundGuard 保留所属 execution、原始开始的 owner 和收尾 token；
+  只有快照证明另一个正在执行的 owner，且查询仍匹配本地轮次和收尾 token，才解除旧保护。
+- 同 Worker 的旧 cursor、同 owner、旧 owner 的 child、观察者、待恢复或缺少身份的快照仍被阻止。
+  Worker 换代时序号不跨代比较，但仍要求不同的已确认执行与输入身份。
+- HTTP metadata 与 WS cursor recovery 都携带查询捕获版本；live SSE 单独重连后自动读取 metadata，
+  recovery_pending 最多重试三次。订阅关闭会中止所属查询，不重发 chat.send。
+- 快照恢复同时更新停止目标和轮次归属，A 的迟到终态不能结束恢复后的 B。
+  暂停、取消及生命周期收尾会更新单调 token，不能被先前已发出的查询穿透。
+
+两个分支前端相关回归分别 146 / 125 项通过，其中独立 live 恢复 12 项、身份与 token 用例 11 项、
+WS 新旧执行对照 2 项。独立 live 测试覆盖新执行、Worker 换代、pending 重试、旧 owner/child、观察者、
+无身份、暂停/终态交错和关闭订阅；混合执行列表中的 Goal/Team 旁路订阅不被选为前台 owner。
+使用真实 HTTP/SSE 与完整 hook，没有真实模型调用。develop 另含上游会话错误生命周期 4 项。
+缺少可靠执行身份的旧快照继续保持保护，等待真实开始帧或既有全连接恢复对账，不放宽普通 busy 回包。
+原环境完整 swarmflow 验收和上游记忆耗时策略仍是上文记录的独立边界。
+
+## 问题恢复的 claim 失败保护
+
+远端 develop `80ccfd61e` 的 UT 报告确认两个 claim-failure 失败，原因是 `recoverable_control()` 返回空
+既可能表示已解决，也可能表示回答正在投递。之前的恢复过滤把两者混同，提前移除了问题正文。
+清理前现在再次读取 Runtime 快照：属于该请求/execution 的非终态执行仍等待该 control 时，保留问题正文；
+快照或查询能力不可用时也不做破坏性清理。问题当前不可恢复时仍不下发卡片，投递失败后可再次恢复；
+回答成功后继续清理失效问题并释放已返回的请求槽位。
+
+扩展原用例覆盖普通轮次/已 idle 轮次、完整日志/帧全部淘汰四种组合，再验证成功回答后不重放、可复用请求 ID。
+修复前四种组合均失败，修复后两个分支后台各 226 项通过，包含完整问题恢复、Team/Cron 快照、Worker 恢复、
+生命周期、Coordinator 与消息队列回归。本轮两个分支 Vite 构建通过；旧 WHL/浏览器证据的适用范围不变。

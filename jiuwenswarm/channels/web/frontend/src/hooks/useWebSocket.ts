@@ -3444,6 +3444,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     [],
   );
 
+  const restoreForegroundFromSnapshot = useCallback((payload: Record<string, unknown>): void => {
+    const sessionId = getPayloadSessionId(payload);
+    if (!sessionId) return;
+    const store = useChatStore.getState();
+    const runtime = store.getRuntime(sessionId);
+    if (!runtime || runtime.foregroundIsProcessing || runtime.interruptSettledEpoch == null) return;
+    if (runtime.isPaused || isOrganizationOwnerStopped(sessionId)) return;
+    if (localSendPendingRef.current.has(sessionId) || teamCancelLiveSuppressRef.current.has(sessionId)) return;
+    const identity = processingRoundGuardRef.current.recoverFromSnapshot(
+      sessionId, payload, runtime.turnRevision, runtime.interruptSettledEpoch,
+    );
+    if (!identity) return;
+    store.clearInterruptSettled(sessionId);
+    store.setProcessing(sessionId, true, { newTurn: true });
+    if (identity.executionId) store.setActiveExecutionId(sessionId, identity.executionId);
+    if (identity.requestId) processingRequestIdsRef.current.set(sessionId, identity.requestId);
+    roundFailureRef.current.delete(sessionId);
+    updateSession(sessionId, { is_processing: true });
+    useWorkspaceStore.getState().patchSession(sessionId, { is_processing: true });
+  }, [updateSession]);
+
   const clearThinkingForVisibleOutput = useCallback((sessionId: string) => {
     const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
     const isProcessingNow = useChatStore.getState().getRuntime(sessionId)?.isProcessing;
@@ -3811,6 +3832,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     };
 
     const unsubs = [
+      webClient.on('runtime.snapshot', ({ payload }) => restoreForegroundFromSnapshot(payload)),
       webClient.on('cron.run.updated', ({ payload }) => {
         const store = useCronStore.getState();
         const update = store.applyRunUpdate(payload);
@@ -5609,6 +5631,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         processingRoundGuardRef.current.observe(
           sessionId, payload, useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
+          useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch ?? undefined,
         );
         const sessionPatch: Partial<Session> = {
           is_processing: isProcessingNow,
@@ -6973,6 +6996,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     updateSession,
     resolveEventSessionId,
     restoreForegroundProcessing,
+    restoreForegroundFromSnapshot,
     backfillOptimisticBubbleTimestamp,
     shouldDropDuplicatedEvent,
     t,

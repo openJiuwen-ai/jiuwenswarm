@@ -25,6 +25,57 @@ test('snapshot relight guard: interrupt-settled window blocks busy snapshot, oth
   assert.equal(maySnapshotRelightProcessing(true, true, true), true);
 });
 
+for (const scenario of ['new', 'mixed', 'goal-observer', 'same-owner', 'old-child', 'wrong-session', 'old-cursor', 'old-query', 'hard-stop', 'malformed']) {
+  test(`normal round snapshot recovery is scoped: ${scenario}`, () => {
+    const guard = new ProcessingRoundGuard();
+    guard.observe('session', {
+      event_type: 'chat.processing_status', request_id: 'owner-A', execution_id: 'execution-A', is_processing: true,
+      runtime_event: { worker_instance: 'worker', sequence: 1 },
+    }, 1);
+    guard.observe('session', {
+      event_type: 'chat.processing_status', request_id: 'observer-A', is_processing: false, is_complete: true,
+      runtime_event: { worker_instance: 'worker', sequence: 2 },
+    }, 1, 10);
+    const execution = { session_id: 'session', execution_id: 'execution-B', request_id: 'owner-B', state: 'running' };
+    const snapshot = {
+      is_processing: true, worker_instance: 'worker', cursor: 4,
+      runtime_recovery_revision: 1, runtime_recovery_settlement: 10, executions: [execution],
+    };
+    if (scenario === 'same-owner') Object.assign(execution, { execution_id: 'execution-A', request_id: 'owner-A' });
+    if (scenario === 'goal-observer') execution.work_kind = 'goal_attach';
+    if (scenario === 'mixed') snapshot.executions.unshift({
+      ...execution, execution_id: 'goal-observer', request_id: 'goal-observer', work_kind: 'goal_attach',
+    });
+    if (scenario === 'old-child') {
+      snapshot.executions.unshift({ ...execution, execution_id: 'execution-A', request_id: 'owner-A' });
+      execution.root_request_id = 'owner-A';
+    }
+    if (scenario === 'wrong-session') execution.session_id = 'another-session';
+    if (scenario === 'old-cursor') snapshot.cursor = 1;
+    if (scenario === 'old-query') snapshot.runtime_recovery_settlement = null;
+    if (scenario === 'malformed') snapshot.executions = [null, 42, {}];
+    const recovered = guard.recoverFromSnapshot('session', snapshot, 1, scenario === 'hard-stop' ? 11 : 10);
+    assert.equal(recovered?.executionId, ['new', 'mixed'].includes(scenario) ? 'execution-B' : undefined);
+  });
+}
+
+test('authoritative settlement tokens change even within one clock tick', () => {
+  const store = useChatStore.getState();
+  const sessionId = 'settlement-token';
+  const now = Date.now;
+  store.ensureRuntime(sessionId);
+  try {
+    Date.now = () => 100;
+    store.markInterruptSettled(sessionId);
+    const normalCompletion = store.getRuntime(sessionId).interruptSettledEpoch;
+    store.markInterruptSettled(sessionId);
+    assert.ok(store.getRuntime(sessionId).interruptSettledEpoch > normalCompletion);
+  } finally {
+    Date.now = now;
+    store.removeRuntime(sessionId);
+  }
+});
+
 test('synthetic processing(true) guard: frames without event_type are blocked while settled', () => {
   // Genuine wire frames carry event_type — always allowed.
   assert.equal(mayProcessingTrueFrameRelight(true, true), true);
