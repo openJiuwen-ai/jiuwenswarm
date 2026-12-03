@@ -9,16 +9,23 @@ research-team/
 ├── agents/
 │   ├── leader/
 │   │   ├── manifest.json
-│   │   ├── AGENT.md
-│   │   └── persona/leader.md
+│   │   ├── AGENT.zh.md             # 与 AGENT.en.md 成对；存量可暂用 AGENT.md
+│   │   ├── AGENT.en.md
+│   │   └── persona/
+│   │       ├── zh/leader.md
+│   │       └── en/leader.md
 │   ├── researcher/
 │   │   ├── manifest.json
-│   │   ├── persona/researcher.md
+│   │   ├── persona/
+│   │   │   ├── zh/researcher.md
+│   │   │   └── en/researcher.md
 │   │   └── skills/                 # 仅 researcher 使用
 │   │       └── source-research/SKILL.md
 │   └── reviewer/
 │       ├── manifest.json
-│       ├── persona/reviewer.md
+│       ├── persona/
+│       │   ├── zh/reviewer.md
+│       │   └── en/reviewer.md
 │       └── skills/                 # 仅 reviewer 使用
 │           └── review-evidence/SKILL.md
 └── skills/                         # 可选，共享给所有角色
@@ -34,7 +41,10 @@ research-team/
   "description": "围绕用户问题完成资料研究、独立复核和综合建议",
   "display_name": {"zh": "研究专家团", "en": "Research Team"},
   "display_description": {"zh": "资料研究与独立复核", "en": "Research with independent review"},
-  "instruction": "leader 明确目标并分派任务；researcher 返回研究结论和来源；reviewer 检查证据、矛盾与遗漏；leader 消解分歧后向用户提交完整结果。",
+  "instruction": {
+    "zh": "leader 明确目标并分派任务；researcher 返回研究结论和来源；reviewer 检查证据、矛盾与遗漏；leader 消解分歧后向用户提交完整结果。",
+    "en": "The leader clarifies goals and assigns work; the researcher returns findings with sources; the reviewer checks evidence, conflicts, and gaps; the leader resolves disagreements and delivers the final result."
+  },
   "agents": ["leader", "researcher", "reviewer"],
   "skills": ["evidence-check"],
   "tags": [{"zh": "研究", "en": "Research"}],
@@ -44,10 +54,11 @@ research-team/
 
 - `agents` 是角色目录名列表，必须非空、唯一并包含 `leader`，不能写对象、路径或独立专家 ID 来代替包内文件。
 - 角色 ID 会成为团队成员名（消息路由键与目录名），首字符必须是小写字母 `a-z`，其后仅允许小写字母、数字、下划线和连字符（推荐 kebab-case，如 `backend-dev-1`）；大写、中文、空格等会被加载器拒绝。
-- `instruction` 是共享给所有角色的字符串；写协作规则，不把 Leader 专属操作要求施加给每个成员。
+- `instruction` 是共享给所有角色的协作规则：推荐 `{zh, en}` 字典（与 `display_name` 同级语义）；字符串仍兼容但只填单语槽。不把 Leader 专属操作要求施加给每个成员。
 - `skills` 是共享技能目录名列表，列出的技能必须存在。根 `skills/` 下的有效技能目录也会自动加载，因此不要放入无关技能。
 - `member_templates` 可选：仅复用真实独立专家模板时填写角色 ID 到模板 ID 的映射，不编造来源。成员仍须完整复制到 `agents/`。
-- 展示字段使用 `zh/en`；空的可选字段可以省略。不要把单专家的根 manifest 直接当成专家团 manifest。
+- **包内语言标识统一 `zh` / `en`**（展示字段、`instruction`、persona 目录、`AGENT.*.md`）；不要再写 `cn`。空的可选字段可以省略。不要把单专家的根 manifest 直接当成专家团 manifest。
+- **`display_name` 双语 ≠ persona / instruction 双语**：卡片展示名已双语时，仍须提供分语种人设与 instruction。
 
 ## 角色 manifest.json
 
@@ -65,15 +76,15 @@ research-team/
 }
 ```
 
-新建成员的 `name` 与角色目录一致，展示名称放在 `display_name`；运行时角色 ID 取自 `agents` 列表和目录名。persona 必须为包内相对目录且包含 Markdown 文件。Leader 也可使用 `./persona`，加载器会额外挂载该角色根目录的 `AGENT.md`，不必扩大到 `.` 读取所有 Markdown。
+新建成员的 `name` 与角色目录一致，展示名称放在 `display_name`；运行时角色 ID 取自 `agents` 列表和目录名。persona 必须为包内相对目录且包含 Markdown 文件。Leader 使用 `persona.dir` 指向 `./persona`，加载器会额外挂载该角色根目录的 `AGENT.zh.md` / `AGENT.en.md`（或存量 `AGENT.md`），不必把 `persona.dir` 扩大到 `.`。
 
 每个成员按 [下方成员内容规范](#成员内容规范) 完成能力选型、persona、Skill 与可选 Tool/Rail 内容及自检。不要套用独立专家的安装目录或注册流程。
 
 persona 应写清角色定位、专业范围、输入要求、工作方法、交付格式及不确定性处理。不同成员应有实质不同的职责，不能只替换名字。输出中区分证据、推断和未完成事项。
 
-Leader 的 `AGENT.md` 写目标澄清、任务拆解、分派时的上下文与验收标准、成员结果复核、分歧处理和最终汇总。要求 Leader 将需用户回答的问题直接放在可见正文中，并在等待补充信息时明确说明；不编造工具名称或任务完成状态。
+Leader 的 `AGENT.*.md` 写目标澄清、任务拆解、分派时的上下文与验收标准、成员结果复核、分歧处理和最终汇总。要求 Leader 将需用户回答的问题直接放在可见正文中，并在等待补充信息时明确说明；不编造工具名称或任务完成状态。
 
-普通成员只用 persona，不放 `AGENT.md`。成员专用 tools/rails 如需扩展，应遵循当前运行时 AgentTemplate 格式并通过真实加载校验；不要复制单专家创建器中的占位配置。
+普通成员只用 persona，不放 `AGENT.md` / `AGENT.*.md`。成员专用 tools/rails 如需扩展，应遵循当前运行时 AgentTemplate 格式并通过真实加载校验；不要复制单专家创建器中的占位配置。
 
 ## 技能归属与路径
 
@@ -106,13 +117,13 @@ README.md 面向使用者介绍用途、成员分工、适用场景、输入与�
 
 - `name` 使用与角色目录一致的角色 ID，例如 `researcher`；中文名称放在 `display_name.zh`，不要混用唯一标识与展示名称。
 - 提供非空 `description`，并为成员填写双语 `display_name` 和 `display_description`，便于团队界面识别职责。
-- `persona.dir` 指向该成员的 `persona/`，正文文件推荐 `persona/<角色 ID>.md`。
+- `persona.dir` 指向该成员的专属 `persona/`（推荐 `./persona`），**不再推荐** `persona.dir="."`。正文按 [persona 规范](../../agent-creator/references/persona-spec.md) 使用 `persona/{zh,en}/<角色 ID>.md`（或兼容后缀 / 平铺单语）。
 - 团内成员不套用独立专家的 `source: local`、独立安装路径、单独版本递增、固定数量的标签或推荐问题要求。这些是独立资产的约定，不是成员加载条件。
 - 不生成 `agent_card`、独立 `model`、`mcps` 或 `subagents` 配置；复用已有模板时不扩充用户未授权的连接器或权限。
 
 ### 3. persona 与协作
 
-参考单专家的 [persona 规范](../../agent-creator/references/persona-spec.md)，将其中的包名和文件名替换为角色 ID。正文不写 YAML frontmatter，包含角色定位、核心能力、工作流程、输出规范和边界条件。
+参考单专家的 [persona 规范](../../agent-creator/references/persona-spec.md)，将其中的包名和文件名替换为角色 ID。正文不写 YAML frontmatter，包含角色定位、核心能力、工作流程、输出规范和边界条件；中英文正文分别落在对应语言文件中。
 
 在成员工作流程中写清：
 
@@ -120,7 +131,7 @@ README.md 面向使用者介绍用途、成员分工、适用场景、输入与�
 - 何时读取哪个 Skill、调用哪个已声明或运行时已提供的 Tool，以及必要的调用顺序。
 - 如何检查产物并向 Leader 返回结果、证据、不确定性、错误和未完成事项。
 
-新增或删除组件时，同步调整 persona 的工作流程与 manifest。不要引用不存在的工具、技能或文件。普通成员不写 Leader 专属的团队创建、调度和验收职责；Leader 的额外规则写入自己的 `AGENT.md`。
+新增或删除组件时，同步调整 persona 的工作流程与 manifest。不要引用不存在的工具、技能或文件。普通成员不写 Leader 专属的团队创建、调度和验收职责；Leader 的额外规则写入自己的 `AGENT.zh.md` / `AGENT.en.md`（存量可暂用单文件 `AGENT.md`，只填单语槽）。
 
 ### 4. Skill 内容
 
