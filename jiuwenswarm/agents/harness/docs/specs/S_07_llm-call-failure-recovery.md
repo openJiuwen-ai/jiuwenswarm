@@ -39,7 +39,7 @@
 - **N1（per-call 预算隔离）**：重试计数唯一权威存储是 `ctx.extra["_llm_retry_counts"]`（四键 `repeat` / `stream_timeout` / `transient_invoke` / `auth_transient` 各自独立计数）。`before_invoke` 只重置**本 ctx** 的计数——并发共享同一 rail 实例的 `call_llm` / `stream_llm`（SkillTurbo PPT 页收集）互不偷、互不清对方的计数。预算语义是**连续失败**：`after_model_call` 且 `ctx.exception is None` 时清零本 ctx 四键（重试中的失败尝试也会触发该 hook，但带异常，不清零）。长 invoke 里互不连续的失败不共用一份预算。实例属性（`repeat_retry_count` 等，`_COUNT_ATTRS` 映射）只是观测镜像，供日志 / 外部读数，不参与判定。
 - **N2（原因四分流有序互斥）**：`on_model_exception` 依次判 `_is_repeat_exception` → `_is_stream_timeout_exception` → `_is_platform_auth_transient`（平台 MaaS 网关 + `AuthenticationError: 401`）→ transient_invoke，**先命中先归类**，一次异常只消耗一个原因的预算。transient_invoke 受 `retry_transient_invoke_errors` 开关；前三类不受。`auth_transient` 使用独立预算与固定 5s/10s 退避（N14），不读 `max_retries`。
 - **N3（peek / consume 分离）**：`_peek_retry` 纯预演（供通知文案取 attempt 编号），**不消耗**计数；`_request_retry_or_reset` 才 `counts[reason] += 1` 并 `ctx.request_retry(delay_seconds=delay)`。两处对同一 delay 的 jitter 独立采样——通知展示的 delay 与实际生效 delay 允许不同（均为合法 jitter 值）。
-- **N4（耗尽重置不吞异常）**：某原因计数达 `max_retries` 后，`_request_retry_or_reset` 把该原因计数与镜像属性归零、**不再** `request_retry`，异常继续向上传播（由上层 / 父类框架决定终态）。rail 永不吞掉模型异常。
+- **N4（耗尽重置不吞异常）**：某原因计数达该原因上限（`max_retries` 或 `auth_transient_max_retries`）后，`_request_retry_or_reset` 把该原因计数与镜像属性归零、**不再** `request_retry`，异常继续向上传播（由上层 / 父类框架决定终态）。rail 永不吞掉模型异常。
 - **N5（通知 best-effort）**：session 为 None、无 `write_stream` 方法 → 通知静默跳过；`write_stream` 抛异常 → `logger.warning` 吞掉。恢复主链（retry / force_compact）**永远先于且不依赖**通知成功。
 - **N6（退避几何固定）**：自动生成序列 = `_exponential_backoff(i) = min(5.0 × 2^i, 60.0)`，长度取**父类已解析的** `self.max_retries`（不在子类复制父类默认值）。仅在构造时未传 `backoff_seconds`（含显式 `None`）才生成，并置 `_backoff_generated = True`。
 - **N7（jitter 双限定）**：jitter 因子 `random.uniform(0.5, 1.5)` 仅作用于自动生成序列（显式调用方序列精确执行、零抖动）；且**每次重试请求时重新采样**（非构造时烘进序列——并发调用者共享实例，构造期采样会让他们永远同步，jitter 失效）。
@@ -49,7 +49,7 @@
 - **N11（恢复动作与阈值）**：恢复 = `set_force_compact(True)` + `set_overflow_threshold_override(limit × RECOVERY_THRESHOLD_RATIO)`，比例恒 0.85（压缩后上下文至多占窗口 85%，留 15% 给输出）。`limit` 三级解析：异常文本解析值 → `deep_config.context_window_limit_tokens` → `None`（FullCompactProcessor 用默认 `trigger_total_tokens`）。**首次盲重试保留**：无论 force_compact 设置成败一律 `ctx.request_retry(delay_seconds=0)`；此后 `payload_fingerprint`（消息数 + 各条角色/长度 + 图片块数，存 `ctx.extra["_overflow_payload_fp"]`）**必须严格变小或变化**——连续两次相同说明压缩没有产生替换，原样重发只会得到同样的溢出，直接熔断，不再耗完剩余次数。processor 识别用**同名键**（`processor_type() == "FullCompactProcessor"`）而非 isinstance：`forked.activate()` 会把注册键覆盖为 forked 类，其实例不继承原始类，isinstance 漏判。
 - **N12（连续溢出计数三态）**：`_consecutive_overflow_count` 是 **rail 实例级**（跨 ctx / 跨 session 共享，装配层每 agent 一实例）。归零时机恰两处：`after_model_call` 且 `ctx.exception is None`（成功即清）；`_circuit_break` 的 error 事件**写出成功后**（写出失败只 warning、计数保留，下轮再熔断报）。超过 `max_recovery_attempts`（构造默认 2，装配层传 3）→ 熔断：发 `context_overflow_circuit_break` error 事件（建议 `/compact` 或新会话）、不再 retry。
 - **N13（冷启动水位播种）**：从磁盘回灌历史（`warmup_session_context`）的消息没有 `usage_metadata`，占用计数为 0，主动预压缩会整段跳过。恢复时一次性称重并写入 `context._jiuwenswarm_warmup_prompt_tokens`：取 `request_summaries.jsonl` 最近一条有值 `bottleneck.llm[].input_tokens`（单次调用值，**不得**取累加的 `summary.tokens.input`）与本次回灌消息计数（`count_context_tokens`，restore 只算一次）的 `max`。`_last_prompt_tokens` 先读 usage，取不到才回落播种值；热路径不发生全量 tokenize。成功调用后删除该属性，回到 usage 主路径。
-- **N14（平台 MaaS 401 有界重试）**：仅当 `api_base` 命中平台托管网关（`huaweicloud-agentarts.com` / `agentarts`，或 `OFFICE_CLAW_HUAWEI_MAAS_ENABLED=1`）且异常链中存在 `AuthenticationError` + 401 时归 `auth_transient`。预算固定 2 次、退避 5s/10s，独立于 `max_retries` 与其它三键；不计 jitter。重试耗尽后**不发** `llm_retry_exhausted` error 事件，异常原样上抛，由 relay-claw 归因 OA.05002008 并给出「云端鉴权临时失败，请稍后重试」——rail 自己再写一条 error 会与该终态文案竞争。第三方自配 Key 的 401、平台 403 均不重试；本单 Key 未变化时重试命中云端自愈窗口，Key 真轮换时本轮复用同一 client，重试不保证拿到新 Key。
+- **N14（平台 MaaS 401 有界重试）**：仅当模型端点命中平台托管网关（`_resolve_api_base()` 命中 `huaweicloud-agentarts.com` / `agentarts`）且异常链中存在带 401 状态码的 `AuthenticationError` 时归 `auth_transient`。端点解析优先用构造参数 `api_base`；未传时用 `local_env_config.read_env("API_BASE" / "OPENAI_BASE_URL" / "OPENAI_API_BASE")` 读 Track B tip（与模型工厂同一平面）——不能直接读 `os.environ`：OfficeClaw sidecar 的 launchEnv 只带 Track A 键，`pop_track_b_bare_from_environ` 会把 `API_BASE` 等业务镜像键从 `os.environ` 摘除。预算固定 2 次、退避 5s/10s，独立于 `max_retries` 与其它三键；不计 jitter。重试耗尽后**不发** `llm_retry_exhausted` error 事件，异常原样上抛，由 relay-claw 归因 OA.05002008 并给出「云端鉴权临时失败，请稍后重试」——rail 自己再写一条 error 会与该终态文案竞争。第三方自配 Key 的 401、平台 403 均不重试；本单 Key 未变化时重试命中云端自愈窗口，Key 真轮换时本轮复用同一 client，重试不保证拿到新 Key。
 
 ## 接口契约
 
@@ -62,7 +62,7 @@
 | `notify_user_on_retry` | bool / True | 重试进行中是否推 `retry_notification` |
 | `notify_user_on_exhausted` | bool / True | 耗尽后是否推 `error` 事件 |
 | `retry_transient_invoke_errors` | bool / True | transient_invoke 类是否参与重试（经 `_parent_accepts_retry_transient_invoke_errors` 签名探测决定是否也传给父类——父类签名演进时的兼容垫片） |
-| `api_base` | str / "" | 平台网关判定用端点；空串回落 `API_BASE` / `OPENAI_BASE_URL` / `OPENAI_API_BASE` 环境变量（N14） |
+| `api_base` | str / "" | 平台网关判定用端点；空串用 `local_env_config.read_env` 读 Track B tip 的 `API_BASE` / `OPENAI_BASE_URL` / `OPENAI_API_BASE`（N14） |
 | `auth_transient_max_retries` | int / 2 | 平台 401 独立预算（N14），不读 `max_retries` |
 | `auth_transient_backoff_seconds` | list[float] / (5.0, 10.0) | 平台 401 固定退避序列；条目用尽后复用末项 |
 | `backoff_seconds`（kwargs） | list[float] / None | 显式序列精确执行；缺省 / None 生成（N6/N7） |

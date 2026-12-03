@@ -31,6 +31,10 @@ class PermissionDeniedError(Exception):
     status_code = 403
 
 
+class OtherError(Exception):
+    status_code = 401
+
+
 class FrameworkError(Exception):
     pass
 
@@ -107,13 +111,75 @@ async def test_platform_401_matches_through_exception_cause_chain() -> None:
 
 @pytest.mark.asyncio
 async def test_platform_401_uses_api_base_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """OfficeClaw sidecar exports API_BASE; the rail resolves it when api_base is empty."""
+    """Process-env fallback for callers outside the OfficeClaw sidecar."""
     monkeypatch.setenv("API_BASE", PLATFORM_BASE)
     rail = _rail(api_base="")
     ctx = _ctx(_platform_auth_401())
 
     await rail.on_model_exception(ctx)
     assert ctx.consume_retry_request() is not None
+
+
+@pytest.mark.asyncio
+async def test_assembly_rail_resolves_platform_base_from_track_b_overlay() -> None:
+    """The factory-built rail must see the Track B tip, not only os.environ."""
+    from jiuwenswarm.common.local_env_config import (
+        bind_task_env_overlay,
+        reset_task_env_overlay,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
+        _build_llm_retry_rail,
+    )
+
+    token = bind_task_env_overlay({"API_BASE": PLATFORM_BASE})
+    try:
+        rail = _build_llm_retry_rail(
+            {"execution_guard": {"llm_retry_rail": {"enabled": True}}}
+        )
+        assert rail is not None
+        ctx = _ctx(_platform_auth_401())
+        await rail.on_model_exception(ctx)
+        assert ctx.consume_retry_request() is not None
+    finally:
+        reset_task_env_overlay(token)
+
+
+@pytest.mark.asyncio
+async def test_explicit_third_party_api_base_wins_over_track_b_api_base() -> None:
+    """An agent configured with an explicit third-party endpoint must not retry."""
+    from jiuwenswarm.common.local_env_config import (
+        bind_task_env_overlay,
+        reset_task_env_overlay,
+    )
+
+    token = bind_task_env_overlay({"API_BASE": PLATFORM_BASE})
+    try:
+        rail = _rail(api_base=THIRD_PARTY_BASE)
+        ctx = _ctx(_platform_auth_401())
+        await rail.on_model_exception(ctx)
+        assert ctx.consume_retry_request() is None
+    finally:
+        reset_task_env_overlay(token)
+
+
+@pytest.mark.asyncio
+async def test_auth_error_without_401_status_is_not_retried() -> None:
+    cause = AuthenticationError("Error code: 401")
+    cause.status_code = None
+    rail = _rail()
+    ctx = _ctx(_wrapper("model call failed", cause))
+
+    await rail.on_model_exception(ctx)
+    assert ctx.consume_retry_request() is None
+
+
+@pytest.mark.asyncio
+async def test_non_auth_401_is_not_retried() -> None:
+    rail = _rail()
+    ctx = _ctx(_wrapper("model call failed", OtherError("Error code: 401")))
+
+    await rail.on_model_exception(ctx)
+    assert ctx.consume_retry_request() is None
 
 
 @pytest.mark.asyncio

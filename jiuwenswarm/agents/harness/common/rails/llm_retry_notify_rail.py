@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import os
 import random
 from typing import Any
 
@@ -14,6 +13,13 @@ from openjiuwen.core.common.logging import logger
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.llm_retry_rail import LLMRetryRail
+
+try:
+    from openai import AuthenticationError as _OpenAIAuthenticationError
+except ImportError:  # pragma: no cover - openai is a runtime dependency
+    _OpenAIAuthenticationError = None
+
+from jiuwenswarm.common.local_env_config import read_env
 
 _REASON_LABELS: dict[str, str] = {
     "repeat": "重复输出",
@@ -138,22 +144,23 @@ class NotifyingLLMRetryRail(LLMRetryRail):
     def _resolve_api_base(self) -> str:
         """Resolve the model endpoint for the platform-gateway decision.
 
-        The rail may be built with an explicit ``api_base``; otherwise the
-        sidecar env is the source (it re-ingests ``API_BASE`` on every invoke,
-        so it is the freshest value available to the rail).
+        The rail may be built with an explicit ``api_base``. Otherwise read the
+        Track B tip (``agents[].env`` through ``read_env``), which is the same
+        plane the model factory uses: OfficeClaw's sidecar launchEnv only carries
+        Track A keys, and ``pop_track_b_bare_from_environ`` removes the business
+        mirror keys from ``os.environ``. Reading ``os.environ`` here would never
+        see the model endpoint in production.
         """
         if self.api_base:
             return self.api_base
         for key in ("API_BASE", "OPENAI_BASE_URL", "OPENAI_API_BASE"):
-            value = str(os.environ.get(key, "") or "").strip()
+            value = str(read_env(key, "") or "").strip()
             if value:
                 return value
         return ""
 
     def _is_platform_gateway(self) -> bool:
         """Whether this rail serves the platform-managed Huawei MaaS gateway."""
-        if str(os.environ.get("OFFICE_CLAW_HUAWEI_MAAS_ENABLED", "") or "").strip() == "1":
-            return True
         base = self._resolve_api_base().lower()
         return any(marker in base for marker in _PLATFORM_MAAS_BASE_MARKERS)
 
@@ -179,14 +186,18 @@ class NotifyingLLMRetryRail(LLMRetryRail):
                 if status is None:
                     status = getattr(current, "status", None)
                 type_name = type(current).__name__.lower()
-                is_401 = status is None or status == 401 or str(status) == "401"
+                is_401 = status == 401 or str(status) == "401"
             except Exception as inspect_exc:  # noqa: BLE001 - a broken exception must not mask the model error
                 logger.debug(
                     "[NotifyingLLMRetryRail] auth 401 inspection failed: %s",
                     inspect_exc,
                 )
                 return False
-            if "authenticationerror" in type_name and is_401:
+            is_auth_type = (
+                _OpenAIAuthenticationError is not None
+                and isinstance(current, _OpenAIAuthenticationError)
+            ) or "authenticationerror" in type_name
+            if is_auth_type and is_401:
                 return True
             current = current.__cause__ or current.__context__
         return False
