@@ -285,6 +285,35 @@ def test_event_snapshots_skips_schema_broken_resource(
     assert [event["payload"]["resource_id"] for event in events] == ["b_valid"]
 
 
+def test_event_snapshots_does_not_cache_transient_read_failure(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """瞬时 OSError 跳过文件时本轮不写缓存，下一轮必须重新读。"""
+    root = _setup_root(monkeypatch, tmp_path)
+    directory = _resource_dir(root)
+    _write_resource(directory, "session_a.json", status="running", mtime_age=10.0)
+    _write_resource(directory, "session_b.json", status="running", mtime_age=10.0)
+
+    failure = {"pending": True}
+    real_read_json = lc.read_json
+
+    def flaky_read_json(path: Path) -> dict:
+        if failure["pending"] and path.name == "session_a.json":
+            failure["pending"] = False
+            raise PermissionError("transient share violation")
+        return real_read_json(path)
+
+    lc.clear_snapshot_cache()
+    monkeypatch.setattr(lc, "read_json", flaky_read_json)
+
+    first = lc.event_snapshots()
+    assert [event["payload"]["resource_id"] for event in first] == ["b"]
+
+    # 读失败没有改变 mtime；若本轮写了缓存，下一轮会命中缺 a 的旧快照。
+    second = lc.event_snapshots()
+    assert {event["payload"]["resource_id"] for event in second} == {"a", "b"}
+
+
 # ---------- events_feed：GC 两段式回收 ----------
 
 

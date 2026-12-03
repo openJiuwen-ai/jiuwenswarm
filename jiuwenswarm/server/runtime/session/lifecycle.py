@@ -845,6 +845,8 @@ def page(items: list[dict], params: dict, key: str, maximum: int) -> dict:
 # （扫描开始时刻距它至少一个粒度窗口）时才读写缓存——FAT32 的 mtime 粒度
 # 是 2s、部分 SMB/NFS 是 1s，同桶内两次 rename 的 mtime 相同，仅比较
 # (文件名, mtime) 会让缓存永久返回旧快照（reviewer thesky58）。
+# 本轮有文件因瞬时 OSError 被跳过时同样不写缓存：内容与 mtime 都没变，
+# 若把缺事件的快照按签名缓存，后续轮询会一直命中它，直到别的文件被写。
 _SNAPSHOT_CACHE: dict[str, tuple[dict[str, tuple[int, int]], list[dict]]] = {}
 _SNAPSHOT_CACHE_LOCK = threading.Lock()
 # 单进程实际只有 1 个 lifecycle 目录（多租户/测试切换数据根才会出现多个），
@@ -908,6 +910,7 @@ def event_snapshots() -> list[dict]:
                 # 毒化后续命中（当前消费方只序列化，防御性隔离）。
                 return list(cached[1])
     result = []
+    scan_incomplete = False
     # Sessions share few projects: cache each project state once per poll and
     # hand every entry its own already-loaded value instead of letting
     # projection() re-read the same resource file.
@@ -958,18 +961,22 @@ def event_snapshots() -> list[dict]:
                     result=operation.get("result", {}),
                 )
             )
-        except (OSError, ValueError, LifecycleError, KeyError, TypeError):
+        except (OSError, ValueError, LifecycleError, KeyError, TypeError) as exc:
             # 单个坏资源只跳过本文件，不拖挂整轮 2s feed：语法非法/非 UTF-8
             # JSON 抛 ValueError，非 dict 抛 LifecycleError，读期间被并发删
             # 除或共享冲突抛 OSError，字段缺失/类型错误抛 KeyError/TypeError。
             # project 状态损坏时 state() 的读取也在本 try 内。文件仍在 mtime
             # 签名里，修复后 mtime 变化会触发下一轮重扫。
+            if isinstance(exc, OSError):
+                # 瞬时读失败不改变 mtime：本轮结果缺文件，不能写缓存，否则
+                # 下一轮会命中这份缺事件的快照直到别的文件被写。
+                scan_incomplete = True
             logger.debug(
                 "lifecycle event snapshot skipped unreadable resource: %s",
                 path.name,
             )
             continue
-    if cacheable and signature is not None:
+    if cacheable and signature is not None and not scan_incomplete:
         with _SNAPSHOT_CACHE_LOCK:
             # pop 再插回：覆盖写同样视为一次使用（否则热目录停在前端可能被淘汰）。
             _SNAPSHOT_CACHE.pop(key, None)
@@ -977,8 +984,8 @@ def event_snapshots() -> list[dict]:
             while len(_SNAPSHOT_CACHE) > _SNAPSHOT_CACHE_MAX_ENTRIES:
                 _SNAPSHOT_CACHE.pop(next(iter(_SNAPSHOT_CACHE)))
     elif signature is not None:
-        # mtime 桶尚未关闭：本轮结果只服务本次调用，不写缓存；同时清掉
-        # 旧条目，避免时钟回拨等异常路径复用与当前签名相同的旧快照。
+        # mtime 桶尚未关闭，或本轮有文件瞬时读失败：结果只服务本次调用，
+        # 不写缓存；同时清掉旧条目，避免时钟回拨/失败路径复用旧快照。
         with _SNAPSHOT_CACHE_LOCK:
             _SNAPSHOT_CACHE.pop(key, None)
     return result
