@@ -1311,3 +1311,162 @@ for (const mode of ['agent', 'team']) {
     });
   }
 }
+
+for (const streamed of [false, true]) {
+  for (const failure of ['rejected', 'timeout']) {
+    for (const identity of ['top-level', 'output order']) {
+      test(`failed replacement preserves in-flight predecessor output (streamed=${streamed}, ${failure}, ${identity})`, async (context) => {
+        const sid = `inflight-${streamed}-${failure}-${identity}`;
+        const c = await mountConnection(context, [sid]);
+        const sends = () => c.requests.filter(r => r.method === 'chat.send');
+        const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+        try {
+          const initial = await c.send('first');
+          const firstRequest = sends().at(-1);
+          const first = firstRequest.id;
+          await c.respond(firstRequest, {});
+          assert.equal(await initial.pending, true);
+          event('runtime.accepted', first, { accepted: true });
+          event('chat.processing_status', first, { is_processing: true });
+          if (streamed) {
+            event('chat.delta', first, { content: 'first prefix', output_order: { request_id: first, sequence: 1 } });
+            c.tick(16);
+          }
+          const replacement = await c.send('replacement');
+          const rejected = sends().at(-1);
+          const requestIdentity = identity === 'output order'
+            ? { request_id: undefined, output_order: { request_id: first, sequence: 2 } }
+            : {};
+          event('chat.delta', first, { content: streamed ? ' plus tail' : 'first prefix plus tail', ...requestIdentity });
+          c.tick(16);
+          if (failure === 'timeout') { c.tick(16000); await act(async () => {}); }
+          else await c.respond(rejected, {}, false);
+          assert.equal(await replacement.pending, false);
+          assert.equal(c.runtime().isProcessing, true);
+          const restored = c.runtime().messages.filter(m => m.role === 'assistant');
+          assert.equal(restored.length, 1);
+          assert.equal(restored[0].content, 'first prefix plus tail');
+          assert.equal(c.runtime().currentStreamId, restored[0].id);
+          event('chat.delta', first, { content: ' CONTINUED', output_order: { request_id: first, sequence: 3 } });
+          c.tick(16);
+          assert.equal(c.runtime().messages.find(m => m.id === restored[0].id).content, 'first prefix plus tail CONTINUED');
+          event('chat.final', first, { content: 'first prefix plus tail CONTINUED FINAL', output_order: { request_id: first, sequence: 4 } });
+          await act(async () => {});
+          const outputs = c.runtime().messages.filter(m => m.role === 'assistant');
+          assert.equal(outputs.length, 1, 'a rejected replacement cannot split the old reply under another input');
+          assert.equal(outputs[0].content, 'first prefix plus tail CONTINUED FINAL');
+          assert.ok(c.runtime().messages.indexOf(outputs[0]) < c.runtime().messages.findIndex(m => m.content === 'replacement'));
+        } finally { await c.dispose(); }
+      });
+    }
+  }
+}
+
+for (const identity of ['top-level', 'output order']) {
+  test(`in-flight old deltas preserve the newer stream and execution (${identity})`, async (context) => {
+    const sid = `inflight-newer-${identity}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      await c.send('first');
+      const first = sends().at(-1).id;
+      event('runtime.accepted', first, { accepted: true });
+      event('chat.processing_status', first, { is_processing: true });
+      event('chat.delta', first, { content: 'old prefix', output_order: { request_id: first, sequence: 1 } });
+      c.tick(16);
+      const oldBubble = c.runtime().messages.find(m => m.content === 'old prefix').id;
+      await c.send('newer');
+      const newer = sends().at(-1).id;
+      event('runtime.accepted', newer, { accepted: true });
+      event('chat.processing_status', newer, { is_processing: true, execution_id: 'new-execution' });
+      const revision = c.runtime().turnRevision;
+      const oldIdentity = identity === 'output order'
+        ? { request_id: undefined, output_order: { request_id: first, sequence: 2 } } : {};
+      event('chat.delta', first, { content: ' old tail', execution_id: 'old-execution', ...oldIdentity });
+      c.tick(16);
+      assert.equal(c.runtime().currentStreamId, null);
+      assert.equal(c.runtime().isThinking, true);
+      event('chat.delta', newer, { content: 'new output', output_order: { request_id: newer, sequence: 1 } });
+      c.tick(16);
+      const newCursor = c.runtime().currentStreamId;
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'wait for newer'));
+      event('chat.delta', first, { content: ' another old tail', execution_id: 'old-execution', ...oldIdentity });
+      c.tick(16);
+      assert.equal(c.runtime().messages.find(m => m.id === oldBubble).content, 'old prefix old tail another old tail');
+      assert.equal(c.runtime().messages.find(m => m.id === newCursor).content, 'new output');
+      assert.equal(c.runtime().currentStreamId, newCursor);
+      assert.equal(c.runtime().activeExecutionId, 'new-execution');
+      assert.equal(c.runtime().turnRevision, revision);
+      assert.equal(c.runtime().isProcessing, true);
+      assert.equal(sends().length, 2);
+      assert.deepEqual(c.runtime().taskQueue.map(task => task.content), ['wait for newer']);
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const inFlight of [false, true]) {
+  test(`failed replacement keeps completed predecessor segments closed (inFlight=${inFlight})`, async (context) => {
+    const sid = `inflight-after-tool-${inFlight}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      await c.send('first');
+      const first = sends().at(-1).id;
+      event('runtime.accepted', first, { accepted: true });
+      event('chat.processing_status', first, { is_processing: true });
+      event('chat.delta', first, { content: 'before tool', output_order: { request_id: first, sequence: 1 } });
+      c.tick(16);
+      const completed = c.runtime().currentStreamId;
+      c.tool(sid, 'old-tool');
+      assert.equal(c.runtime().currentStreamId, null);
+      const replacement = await c.send('replacement');
+      if (inFlight) event('chat.delta', first, { content: 'after tool', output_order: { request_id: first, sequence: 2 } });
+      c.tick(16);
+      await c.respond(sends().at(-1), {}, false);
+      assert.equal(await replacement.pending, false);
+      const messages = c.runtime().messages;
+      assert.equal(messages.find(m => m.id === completed).content, 'before tool');
+      assert.equal(messages.find(m => m.id === completed).isStreaming, false);
+      if (inFlight) {
+        const continued = messages.find(m => m.content === 'after tool');
+        assert.ok(continued);
+        assert.equal(c.runtime().currentStreamId, continued.id);
+        assert.ok(messages.indexOf(continued) < messages.findIndex(m => m.content === 'replacement'));
+      } else assert.equal(c.runtime().currentStreamId, null);
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const boundary of ['empty final', 'idle', 'execution error', 'chat error']) {
+  test(`preparation ${boundary} preserves the pending predecessor delta`, async (context) => {
+    const sid = `audit-preparation-${boundary}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      await c.send('first');
+      const first = sends().at(-1).id;
+      event('runtime.accepted', first, { accepted: true });
+      event('chat.processing_status', first, { is_processing: true });
+      event('chat.delta', first, { content: 'first prefix', output_order: { request_id: first, sequence: 1 } });
+      c.tick(16);
+      const original = c.runtime().currentStreamId;
+      event('chat.delta', first, { content: ' plus tail', output_order: { request_id: first, sequence: 2 } });
+      c.tick(1);
+      assert.equal(c.runtime().messages.find(m => m.id === original).content, 'first prefix');
+      const pending = c.beginSend('preparing');
+      if (boundary === 'empty final') event('chat.final', first, { content: '' });
+      else if (boundary === 'idle') event('chat.processing_status', first, { is_processing: false });
+      else if (boundary === 'execution error') event('execution.error', first, { message: 'old error', goal: null });
+      else event('chat.error', first, { code: 'MODEL_ERROR', error: 'old error' });
+      await act(async () => {});
+      c.tick(16);
+      await c.respond(sends().at(-1), {}, false);
+      await pending;
+      const output = c.runtime().messages.find(m => m.id === original);
+      assert.equal(output.content, 'first prefix plus tail', 'a terminal cannot discard text already received by the delta batcher');
+    } finally { await c.dispose(); }
+  });
+}

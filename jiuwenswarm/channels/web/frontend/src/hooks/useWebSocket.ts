@@ -1096,6 +1096,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const processingRequestIdsRef = useRef(new Map<string, string>());
   const supersededChatRequestIdsRef = useRef(new Set<string>());
+  const supersededChatStreamIdsRef = useRef(new Map<string, string>());
   // command.goal has no Gateway-generated processing=true frame. Remember its
   // request id at send time so segment finals and terminal status frames can be
   // attributed to the exact Goal stream without changing ordinary chat.send.
@@ -1342,6 +1343,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     const streamId = useChatStore.getState().getRuntime(sessionId)?.currentStreamId;
     if (!streamId) return;
     streamDeltaBatcherRef.current?.flush(streamDeltaBatchKey(sessionId, streamId));
+  }, []);
+
+  const flushPendingRequestStreamDelta = useCallback((sessionId: string, requestId: string) => {
+    for (const message of useChatStore.getState().getRequestOutputMessages(sessionId, requestId)) {
+      streamDeltaBatcherRef.current?.flush(streamDeltaBatchKey(sessionId, message.id));
+    }
   }, []);
 
   // Confirm the optimistic user bubble against the server's input boundary for stable ordering.
@@ -2693,12 +2700,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               const runtime = useChatStore.getState().getRuntime(sessionId);
               if (runtime?.currentStreamId) {
                 previousStream = { id: runtime.currentStreamId, content: runtime.currentStreamContent };
+                if (previous) supersededChatStreamIdsRef.current.set(previous, runtime.currentStreamId);
                 useChatStore.getState().stopStreaming(sessionId);
               }
               if (previous && previous !== requestId) superseded.add(previous);
               if (superseded.size > 256) {
                 const oldest = superseded.values().next().value;
-                if (oldest) superseded.delete(oldest);
+                if (oldest) {
+                  superseded.delete(oldest);
+                  supersededChatStreamIdsRef.current.delete(oldest);
+                }
               }
               processingRequestIdsRef.current.set(sessionId, requestId);
             }
@@ -2729,10 +2740,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const ownsTurn = current?.turnRevision === sendTurnRevision &&
           (inputMode === 'steer' || !chatRequestId || processingRequestIdsRef.current.get(sessionId) === chatRequestId);
         if (ownsTurn) {
+          const predecessorStreamId = previousProcessingRequestId
+            ? supersededChatStreamIdsRef.current.get(previousProcessingRequestId) : previousStream?.id;
           if (chatRequestId && inputMode !== 'steer') {
             if (previousProcessingRequestId) {
               processingRequestIdsRef.current.set(sessionId, previousProcessingRequestId);
-              if (!previousWasSuperseded) supersededChatRequestIdsRef.current.delete(previousProcessingRequestId);
+              if (!previousWasSuperseded) {
+                supersededChatRequestIdsRef.current.delete(previousProcessingRequestId);
+                supersededChatStreamIdsRef.current.delete(previousProcessingRequestId);
+              }
             } else {
               processingRequestIdsRef.current.delete(sessionId);
             }
@@ -2747,10 +2763,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const restoreProcessing = previousProcessing && !predecessorCompleted;
           useChatStore.getState().setProcessing(sessionId, restoreProcessing);
           useChatStore.getState().setThinking(sessionId, restoreProcessing && previousThinking);
-          if (restoreProcessing && previousStream && !current?.currentStreamId) {
-            useChatStore.getState().startStreaming(sessionId, previousStream.id);
-            useChatStore.getState().appendStreamContent(sessionId, previousStream.content);
-            useChatStore.getState().updateMessage(sessionId, previousStream.id, { isStreaming: true });
+          if (restoreProcessing && !current?.currentStreamId) {
+            const latest = current?.messages.find((message) => message.id === predecessorStreamId);
+            const stream = latest
+              ? { id: latest.id, content: latest.content }
+              : previousProcessingRequestId ? undefined : previousStream;
+            if (stream) {
+              useChatStore.getState().startStreaming(sessionId, stream.id);
+              useChatStore.getState().appendStreamContent(sessionId, stream.content);
+              useChatStore.getState().updateMessage(sessionId, stream.id, { isStreaming: true });
+            }
           }
         }
         const errorMsg = webError.message || t('network.sendMessageFailed');
@@ -3948,18 +3970,34 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.delta', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
-          const sessionId = resolveEventSessionId(payload, 'chat.delta');
-          if (!sessionId) return;
-          if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        const sourceSessionId = getPayloadSessionId(payload);
+        const deltaRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+        const agentTemplateName = readAgentTemplateName(payload);
+        const content = unescapeLiteralNewlines(
+          typeof payload.content === 'string' ? payload.content : ''
+        );
+        if (sourceSessionId && deltaRequestId && supersededChatRequestIdsRef.current.has(deltaRequestId) &&
+          !knownGoalStreamRequestIdsRef.current.has(deltaRequestId) &&
+          useSessionStore.getState().getRuntime(sourceSessionId)?.mode !== 'team' &&
+          !extractCrossSessionMessage(payload) && !extractAutomation(payload)) {
+          if (isOrganizationOwnerStopped(sourceSessionId) || expertTeamId(payload, sourceSessionId) ||
+            teamCancelLiveSuppressRef.current.has(sourceSessionId)) return;
+          const streamId = useChatStore.getState().appendRequestOutputDelta(sourceSessionId, deltaRequestId, {
+            id: prefixedMessageId('assistant-'), content,
+            timestamp: normalizeEventTimestampIso(payload.timestamp), outputOrder: readOutputOrder(payload),
+            ...(agentTemplateName ? { agentTemplateName } : {}),
+          }, supersededChatStreamIdsRef.current.get(deltaRequestId));
+          if (streamId) supersededChatStreamIdsRef.current.set(deltaRequestId, streamId);
+          return;
+        }
+        const sessionId = resolveEventSessionId(payload, 'chat.delta');
+        if (!sessionId) return;
+        if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
 
         // 页面刷新后收到活跃事件时恢复执行状态；已暂停会话的迟到事件不得重新拉起 processing
         restoreForegroundProcessing(sessionId, payload);
 
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
-        const agentTemplateName = readAgentTemplateName(payload);
-        const content = unescapeLiteralNewlines(
-          typeof payload.content === 'string' ? payload.content : ''
-        );
 
         // 跨会话后台轮使用 request_id 固定到自己的 assistant 气泡，不复用当前
         // session 的 currentStreamId；否则会把新回复追加/覆盖到上一轮回复。
@@ -4468,6 +4506,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           if (requestId) {
             const action = interpretChatFinalAction(payload);
             if (action.type !== 'append') rememberFinalizedRequest(requestId);
+            supersededChatStreamIdsRef.current.delete(requestId);
             useChatStore.getState().finalizeRequestOutput(sessionId, requestId, {
               content, kind: currentMode === 'team' ? 'team' : 'agent',
               finalId: stableEventId('request-final', sessionId, requestId, payload.output_phase_id, readOutputOrder(payload)?.sequence, content),
@@ -5337,6 +5376,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
           if (requestId) {
             rememberFinalizedRequest(requestId);
+            supersededChatStreamIdsRef.current.delete(requestId);
+            flushPendingRequestStreamDelta(failedSessionId, requestId);
             useChatStore.getState().finalizeRequestOutput(failedSessionId, requestId, {
               error: typeof payload.message === 'string' ? payload.message : undefined,
             });
@@ -5558,6 +5599,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
           if (requestId) {
             rememberFinalizedRequest(requestId);
+            supersededChatStreamIdsRef.current.delete(requestId);
+            flushPendingRequestStreamDelta(sessionId, requestId);
             useChatStore.getState().finalizeRequestOutput(sessionId, requestId);
           }
           return;
@@ -5901,6 +5944,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           isStaleForegroundTerminal(sessionId, payload)) {
           if (errorRequestId) {
             rememberFinalizedRequest(errorRequestId);
+            supersededChatStreamIdsRef.current.delete(errorRequestId);
+            flushPendingRequestStreamDelta(sessionId, errorRequestId);
             useChatStore.getState().finalizeRequestOutput(sessionId, errorRequestId, { error: errorMsg });
           }
           return;
@@ -6997,6 +7042,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     markTeamConnectionStateChanged,
     findExistingTeamMemberId,
     finishContextCompressionTurn,
+    flushPendingRequestStreamDelta,
     flushPendingStreamDelta,
     handleConnectionAck,
     handleContextCompressionState,
