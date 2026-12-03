@@ -127,3 +127,35 @@ async def test_automatic_recovery_stops_after_restart_budget(monkeypatch):
     assert len(attempts) == 2
     assert readiness.state is ReadinessState.FAILED
     await supervisor.stop()
+
+
+@pytest.mark.asyncio
+async def test_retirement_fence_does_not_consume_restart_budget(monkeypatch):
+    """An unobserved Worker exit is a cleanup fence, not a restart attempt.
+
+    Retirement retries must continue past ``max_restarts`` while the old
+    process may still be alive; only actual restart attempts consume the
+    budget. Replacing a live Worker would hand its IPC socket to two processes.
+    """
+    from jiuwenswarm.server.supervisor import runtime_supervisor as module
+
+    monkeypatch.setattr(module, "_RECOVERY_BACKOFF_INITIAL", 0.01)
+    monkeypatch.setattr(module, "_RECOVERY_BACKOFF_MAX", 0.02)
+    readiness = Readiness()
+    supervisor = RuntimeSupervisor(readiness, max_restarts=1)
+    attempts = []
+
+    async def recover():
+        attempts.append(True)
+        # 前 5 次卡在"退出未确认"，第 6 次才是真正的重启尝试
+        supervisor._recovery_retirement_pending = len(attempts) <= 5
+        return False
+
+    monkeypatch.setattr(supervisor, "recover_from_failed", recover)
+    supervisor._retryable_failure = True
+    readiness.mark_failed("worker exit unconfirmed")
+    async with asyncio.timeout(5):
+        await supervisor._recover_after_backoff()
+    assert len(attempts) == 6
+    assert readiness.state is ReadinessState.FAILED
+    await supervisor.stop()

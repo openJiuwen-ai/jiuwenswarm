@@ -237,6 +237,9 @@ class RuntimeSupervisor:
         self._automatic_recovery_task: asyncio.Task[None] | None = None
         self._closing = False
         self._retryable_failure = False
+        # 上一轮自动恢复是否卡在"旧 Worker 退出未确认"：这是清理栅栏，
+        # 不是一次重启尝试，不能消耗重启预算
+        self._recovery_retirement_pending = False
         self._restart_count = 0
         self._post_ready_crashes: deque[float] = deque()
         self._worker_reached_ready = False
@@ -535,6 +538,7 @@ class RuntimeSupervisor:
         failed to load never retries on its own, so keeping it alive only
         blocks the IPC socket a fresh Worker must claim.
         """
+        self._recovery_retirement_pending = False
         if self._stopping or self._closing:
             return False
         state = self._readiness.state
@@ -556,6 +560,9 @@ class RuntimeSupervisor:
             # supervise loop cannot reattach to the dying Worker socket.
             async with self._session_lock:
                 if not await self._terminate_failed_worker():
+                    # 旧 Worker 仍可能存活：替换会把 IPC 让给两个进程，
+                    # 只能保留栅栏继续重试退出观察，不能算作一次重启
+                    self._recovery_retirement_pending = True
                     return False
                 if self._stopping or self._closing or self._readiness.state is ReadinessState.DRAINING:
                     return False
@@ -1999,7 +2006,7 @@ class RuntimeSupervisor:
             await asyncio.sleep(delay)
             if self._stopping or self._closing or self._readiness.state is not ReadinessState.FAILED:
                 return
-            attempts += 1
+            self._recovery_retirement_pending = False
             try:
                 if await self.recover_from_failed():
                     return
@@ -2007,11 +2014,17 @@ class RuntimeSupervisor:
                 logger.exception("[Supervisor] automatic runtime recovery failed")
             if not self._retryable_failure:
                 return
+            if self._recovery_retirement_pending:
+                # 旧 Worker 退出未确认：继续按退避重试清理，不替换、不消耗
+                # 重启预算。仍在运行的 Worker 不能被新进程顶替。
+                delay = min(_RECOVERY_BACKOFF_MAX, delay * 2)
+                continue
             # recover_from_failed() resets _restart_count for the replacement
             # Worker, so the bounded restart budget would never stop this loop.
             # Keep a local attempt count: a permanent failure (bad config,
             # missing model files) must stop churning and stay FAILED until an
             # operator-triggered reload.
+            attempts += 1
             if attempts >= self._max_restarts:
                 logger.warning(
                     "[Supervisor] automatic recovery budget exhausted after %s attempt(s); "
