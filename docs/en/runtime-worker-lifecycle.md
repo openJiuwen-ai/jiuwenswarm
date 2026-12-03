@@ -81,6 +81,8 @@ Repeated delivery of the same request failure does not append another error. Bus
 
 When rewind or partial compaction removes a failed turn, its error summary is rebuilt from the retained history. An earlier retained failure can still restore its indicator. A metadata update queued before rewind cannot restore the user timestamp of a removed turn and hide a retained failure indicator. A new user turn after rewind still clears the current indicator. A delayed error write cannot recreate a removed turn, including when its background thread continues after a timeout. New requests after rewind can still persist their failure messages.
 
+Failures inherited from a parent session remain historical context in a fork. Rewind or partial compaction does not turn them into the fork's current error. New failures in the fork still display their normal error indicators.
+
 ## Process identity
 
 IPC protocol 2 HELLO messages must include a valid creation timestamp or process start counter. Missing or null values for both fields reject the handshake. Protocol 1 retains compatibility with missing birth fields and still requires OS ownership checks. Timestamps and start counters retain separate units; booleans and nonpositive values are invalid.

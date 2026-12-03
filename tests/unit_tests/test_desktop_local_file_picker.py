@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,6 +147,47 @@ def test_window_api_select_local_files_delegates(monkeypatch, tmp_path: Path):
     assert called["allow_multiple"] is False
     assert called["initial_dir"] is None
     assert out[0]["filename"] == "x.txt"
+
+
+def test_native_file_dialogs_are_serialized(monkeypatch):
+    monkeypatch.setattr(
+        desktop_app.webview,
+        "FileDialog",
+        SimpleNamespace(OPEN="open", FOLDER="folder", SAVE="save"),
+        raising=False,
+    )
+    runtime = _runtime()
+    first_dialog_started = threading.Event()
+    release_first_dialog = threading.Event()
+    calls = 0
+
+    class FakeWindow:
+        def create_file_dialog(self, *_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            first_dialog_started.set()
+            release_first_dialog.wait()
+            return []
+
+    runtime.window = FakeWindow()
+    first_result: list[list[dict[str, object]]] = []
+    worker = threading.Thread(
+        target=lambda: first_result.append(runtime.select_local_files(allow_multiple=True)),
+        daemon=True,
+    )
+    worker.start()
+
+    assert first_dialog_started.wait(timeout=10)
+    try:
+        assert runtime.select_local_files(allow_multiple=False) == []
+        assert runtime.select_project_directory() is None
+        assert calls == 1
+    finally:
+        release_first_dialog.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert first_result == [[]]
+    assert calls == 1
 
 
 def test_desktop_drag_script_rejects_directories_before_dom_bridge():

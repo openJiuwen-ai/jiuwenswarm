@@ -238,9 +238,14 @@ def reconcile_session_history_error(session_id: str, records: list[dict[str, Any
     if not current:
         return
     records = [record for record in records if isinstance(record, dict)]
+    # Parent failures remain historical context, not the fork's current error.
     failures = [
         record for record in records
-        if record.get("supervisor_failure_record") and isinstance(record.get("timestamp"), (int, float))
+        if (
+            record.get("supervisor_failure_record")
+            and not record.get("forked_from")
+            and isinstance(record.get("timestamp"), (int, float))
+        )
     ]
     latest = max(failures, key=lambda record: record.get("timestamp", 0), default=None)
     current["last_turn_error"] = None if latest is None else {
