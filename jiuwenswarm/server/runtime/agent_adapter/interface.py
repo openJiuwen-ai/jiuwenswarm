@@ -401,6 +401,8 @@ def compute_chat_send_mcp_needed(params: dict[str, Any] | None) -> list[str]:
 def restore_chat_send_equipment_params_sync(
     session_id: str | None,
     params: dict[str, Any],
+    *,
+    seed_defaults: bool = True,
 ) -> dict[str, Any]:
     """Synchronous core of :func:`restore_chat_send_equipment_params`.
 
@@ -410,6 +412,11 @@ def restore_chat_send_equipment_params_sync(
     only from worker threads (contexts without an event loop), such as the
     team/assembly resolution in ``agents/swarm/config.py`` that already runs
     inside ``asyncio.to_thread``.
+
+    ``seed_defaults=False`` keeps only the snapshot backfill. The team
+    assembly path uses it: defaults do not apply to team sessions (SDD-0030
+    §2.5), and that path never persists a snapshot, so seeding there could
+    not be "once" nor opted out of.
     """
     if not session_id:
         return params
@@ -425,7 +432,7 @@ def restore_chat_send_equipment_params_sync(
         if key not in params and key in saved:
             value = saved[key]
             params[key] = list(value) if isinstance(value, list) else value
-    if not saved and "mcp" not in params:
+    if seed_defaults and not saved and "mcp" not in params:
         from jiuwenswarm.common.config import get_default_equipment_mcp_names
 
         default_mcp = get_default_equipment_mcp_names()

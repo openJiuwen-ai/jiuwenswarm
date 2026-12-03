@@ -146,6 +146,40 @@ class TestRestoreChatSendEquipmentDefaults:
         assert "mcp" not in params
 
 
+class TestResolveTeamEquipmentDefaults:
+    """Team assembly only backfills from the snapshot; defaults do not apply."""
+
+    @pytest.fixture(autouse=True)
+    def _patch_sources(self, monkeypatch):
+        from jiuwenswarm.common import config as cfg_mod
+        from jiuwenswarm.server.runtime.session import session_metadata
+
+        self.saved: dict[str, Any] = {}
+        monkeypatch.setattr(
+            session_metadata, "get_session_equipment", lambda sid: self.saved
+        )
+        monkeypatch.setattr(
+            cfg_mod, "get_default_equipment_mcp_names", lambda: ["worklog-rag"]
+        )
+
+    def _resolve(self, params: dict[str, Any]) -> dict[str, Any]:
+        from jiuwenswarm.agents.swarm.config import resolve_team_equipment
+
+        return resolve_team_equipment("s1", SimpleNamespace(params=params))
+
+    def test_fresh_session_is_not_seeded_with_defaults(self) -> None:
+        self.saved = {}
+        assert self._resolve({})["mcp"] == []
+
+    def test_snapshot_is_backfilled(self) -> None:
+        self.saved = {"agent_template_name": "", "plugin_names": [], "mcp": ["a"]}
+        assert self._resolve({})["mcp"] == ["a"]
+
+    def test_explicit_mcp_wins(self) -> None:
+        self.saved = {"agent_template_name": "", "plugin_names": [], "mcp": ["a"]}
+        assert self._resolve({"mcp": ["custom"]})["mcp"] == ["custom"]
+
+
 class TestSessionEquipmentDefaultsHandlers:
     """session_equipment.defaults.get/set RPC handlers."""
 
