@@ -3542,7 +3542,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#491a696abb6fdc010f479b8b3659d9ac279edf3f" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#741ac00af57479d0b28727419594249a1869a09c" }
 dependencies = [
     { name = "agentdescent" },
     { name = "aiofiles" },
