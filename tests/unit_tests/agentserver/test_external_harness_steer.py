@@ -744,6 +744,7 @@ def _facade_over(monkeypatch, adapter: Any) -> tuple[Any, list[dict[str, Any]]]:
     monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "en"})
     monkeypatch.setattr(interface_module, "get_memory_mode", lambda _cfg: "off")
     monkeypatch.setattr(interface_module, "build_user_prompt", lambda q, **_kw: q)
+    monkeypatch.setattr(interface_module, "restore_chat_send_equipment_params", AsyncMock())
     return facade, recorded
 
 
