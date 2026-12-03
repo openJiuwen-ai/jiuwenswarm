@@ -582,6 +582,7 @@ generated: true
 | [B_20261130_1120_rea-assigned-issue-closure](jiuwenswarm/channels/web/B_20261130_1120_rea-assigned-issue-closure.md) | B | 负责人名下 REA issue 批次核验与残留修复 | zhongxiaotian | 无独立 D：批次内均为既有 REA 安装、状态投影和输入协议缺陷修复，不改变能力卡分组、安装模式或平台支持规则。 |
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
+| [B_20261126_1310_updater-status-progress-fields](jiuwenswarm/common/B_20261126_1310_updater-status-progress-fields.md) | B | pip 升级进度字段未声明于 UpdateStatus，被 asdict 静默丢弃，前端进度活动行永远空白 | linghb | 无独立 D：修复 UpdateStatus dataclass 字段集与运行时 setattr 写入之间的静默不一致，不改变更新源配置、安装方式与前端消费契约；无独立设计。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
