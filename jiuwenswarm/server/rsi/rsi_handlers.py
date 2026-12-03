@@ -188,7 +188,11 @@ class RsiAgentServerHandlers:
 
         return await run_ppt_flow(params)
 
-    def _do_ppt_rsi_workbench_get(self, params: dict[str, Any]) -> dict[str, Any]:
+    def _do_ppt_rsi_workbench_get(self, params: dict[str, Any]) -> Any:
+        if params.get("generate_comparison_summary") is True:
+            from jiuwenswarm.server.rsi.ppt_comparison_summary import generate_comparison_summary
+
+            return generate_comparison_summary(self.context, params)
         from jiuwenswarm.server.rsi.ppt_workbench import workbench_get
 
         return workbench_get(self.context, params)

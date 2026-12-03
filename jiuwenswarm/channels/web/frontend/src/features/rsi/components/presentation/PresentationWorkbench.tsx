@@ -29,6 +29,7 @@ import { FeedbackSidePanel, type PptFeedbackItem } from './FeedbackSidePanel';
 import { SlideStage } from './SlideStage';
 import { SlideThumbRail } from './SlideThumbRail';
 import { VersionTabs } from './VersionTabs';
+import { PptComparisonDialog } from './PptComparisonDialog';
 
 const BRIEF_WAIT_REASONS = new Set([
   'brief_questions',
@@ -234,6 +235,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   const [viewStep, setViewStep] = useState<PptStep | null>(null);
   const [briefSubmitting, setBriefSubmitting] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
+  const [comparisonTaskId, setComparisonTaskId] = useState<string | null>(null);
 
   const showNotice = useCallback((message: string) => {
     dispatch({ type: 'notice', message });
@@ -642,6 +644,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
                 versions={state.versions}
                 activeArtifactId={state.artifactId}
                 onSelect={handleVersionSelect}
+                onCompare={() => setComparisonTaskId(task.task_id)}
                 onOpenProcessTree={() => showNotice(t('rsi.pptWorkbench.processTreeSoon'))}
               />
               <SlideStage
@@ -709,6 +712,15 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
         ) : null}
         </div>
       </div>
+      {!guided && comparisonTaskId === task.task_id && state.versions.length > 1 ? (
+        <PptComparisonDialog
+          key={task.task_id}
+          taskId={task.task_id}
+          versions={state.versions}
+          activeArtifactId={state.artifactId}
+          onClose={() => setComparisonTaskId(null)}
+        />
+      ) : null}
     </div>
   );
 }

@@ -37,6 +37,21 @@ export interface PptEvaluationSummary {
   [key: string]: number | null | undefined;
 }
 
+export interface PptComparisonRound {
+  artifact_id: string;
+  version: string;
+  new_count: number | null;
+  resolved_count: number | null;
+  reopened_count: number | null;
+  coverage_incomplete: boolean;
+  highlights: { change: 'new' | 'resolved' | 'reopened'; description: string }[];
+}
+
+export interface PptComparisonSummary {
+  new_issues: string[];
+  resolved_issues: string[];
+}
+
 export interface PptWorkbenchResult {
   task_id: string;
   artifact_id: string;
@@ -44,6 +59,8 @@ export interface PptWorkbenchResult {
   slides: PptSlideInfo[];
   evaluation_summary: PptEvaluationSummary | null;
   open_issue_count: number;
+  evaluated_open_issue_count?: number | null;
+  comparison_rounds?: PptComparisonRound[];
   render_status: PptRenderStatus;
   download_url?: string | null;
   /** Brief 追问文案；有值且任务 PAUSED 时前端弹窗确认。 */
@@ -200,6 +217,26 @@ function normalizeSlide(raw: unknown, fallbackIndex: number): PptSlideInfo {
   };
 }
 
+function normalizeComparisonRound(value: unknown): PptComparisonRound {
+  const row = asRecord(value) ?? {};
+  return {
+    artifact_id: asString(row.artifact_id),
+    version: asString(row.version),
+    new_count: asNullableNumber(row.new_count),
+    resolved_count: asNullableNumber(row.resolved_count),
+    reopened_count: asNullableNumber(row.reopened_count),
+    coverage_incomplete: row.coverage_incomplete === true,
+    highlights: Array.isArray(row.highlights) ? row.highlights.flatMap((value) => {
+      const item = asRecord(value);
+      const change = item?.change;
+      const description = asNullableString(item?.description);
+      return description && (change === 'new' || change === 'resolved' || change === 'reopened')
+        ? [{ change, description }]
+        : [];
+    }) : [],
+  };
+}
+
 function normalizeVersion(raw: unknown, fallbackIndex: number): PptVersionInfo {
   const rec = asRecord(raw) ?? {};
   const version = asString(rec.version ?? rec.label, `V${fallbackIndex}`);
@@ -265,6 +302,10 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
     slides: slidesRaw.map((item, i) => normalizeSlide(item, i)),
     evaluation_summary: evaluation,
     open_issue_count: asNumber(raw.open_issue_count, 0),
+    evaluated_open_issue_count: asNullableNumber(raw.evaluated_open_issue_count),
+    comparison_rounds: Array.isArray(raw.comparison_rounds)
+      ? raw.comparison_rounds.map(normalizeComparisonRound)
+      : undefined,
     render_status: normalizeRenderStatus(raw.render_status ?? raw.status),
     download_url: asNullableString(raw.download_url),
     brief_question: asNullableString(raw.brief_question ?? raw.question),
@@ -297,9 +338,32 @@ export function pptDownloadUrl(taskId: string, artifactId?: string): string {
   return `/api/ppt-rsi/${encodeURIComponent(taskId)}/download${art}`;
 }
 
+export async function pptGenerateComparisonSummary(
+  taskId: string,
+  beforeId: string,
+  afterId: string,
+): Promise<PptComparisonSummary> {
+  const result = await webRequest<{ comparison_summary: PptComparisonSummary }>(
+    METHOD.workbenchGet,
+    withRsiSession({
+      task_id: taskId,
+      artifact_id: afterId,
+      compare_from_artifact_id: beforeId,
+      generate_comparison_summary: true,
+    }),
+    { timeoutMs: 80_000 },
+  );
+  const summary = result.comparison_summary;
+  if (!summary || !Array.isArray(summary.new_issues) || !Array.isArray(summary.resolved_issues)) {
+    throw new Error('Invalid comparison summary response');
+  }
+  return summary;
+}
+
 export async function pptWorkbenchGet(params: {
   task_id: string;
   artifact_id?: string;
+  compare_from_artifact_id?: string;
 }): Promise<PptWorkbenchResult> {
   if (isMockEnabled()) {
     return buildPptLocalSimWorkbench(params.task_id, params.artifact_id) ??
@@ -310,6 +374,7 @@ export async function pptWorkbenchGet(params: {
     withRsiSession({
       task_id: params.task_id,
       ...(params.artifact_id ? { artifact_id: params.artifact_id } : {}),
+      ...(params.compare_from_artifact_id ? { compare_from_artifact_id: params.compare_from_artifact_id } : {}),
     }),
   );
   const normalized = normalizeWorkbench(value, params.task_id);

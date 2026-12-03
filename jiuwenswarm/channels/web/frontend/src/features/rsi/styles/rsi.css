@@ -3302,6 +3302,169 @@ dialog.rsi-config-dialog.rsi-create-drawer::backdrop {
   margin-right: 4px;
 }
 
+.rsi-ppt-versions__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rsi-ppt-comparison {
+  box-sizing: border-box;
+  width: min(1200px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 20px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 16px;
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  box-shadow: var(--effect-shadow-lg);
+}
+
+.rsi-ppt-comparison::backdrop {
+  background: var(--color-backdrop);
+}
+
+.rsi-ppt-comparison__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.rsi-ppt-comparison__header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.rsi-ppt-comparison__columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.rsi-ppt-comparison__deck,
+.rsi-ppt-comparison__summary {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+}
+
+.rsi-ppt-comparison__deck {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 300px;
+}
+
+.rsi-ppt-comparison__deck label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.rsi-ppt-comparison__deck > [data-testid='artifact-presentation-preview'] {
+  height: clamp(260px, 44vh, 440px);
+}
+
+.rsi-ppt-comparison__summary {
+  margin-top: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.rsi-ppt-comparison__summary h3 {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.rsi-ppt-comparison__summary > p {
+  margin: 0 0 8px;
+  line-height: 1.6;
+}
+
+.rsi-ppt-comparison__balance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.rsi-ppt-comparison__balance > div {
+  flex: 1 0 140px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--color-surface-page);
+}
+
+.rsi-ppt-comparison__balance dd {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.rsi-ppt-comparison__round {
+  padding: 8px 0;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.rsi-ppt-comparison__model {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+}
+
+.rsi-ppt-comparison__model h4 {
+  margin: 8px 0 0;
+  font-weight: 600;
+}
+
+.rsi-ppt-comparison__model button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.rsi-ppt-comparison__round p {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.rsi-ppt-comparison__summary summary {
+  margin-top: 6px;
+  cursor: pointer;
+  color: var(--color-text-link);
+}
+
+.rsi-ppt-comparison__summary ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rsi-ppt-comparison__summary li {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--color-surface-page);
+  line-height: 1.6;
+}
+
+@media (max-width: 720px) {
+  .rsi-ppt-comparison__columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .rsi-ppt-vtab {
   height: 28px;
   padding: 0 10px;
