@@ -6,7 +6,7 @@
 |---|---|
 | 日期 | 2026-12-03 |
 | 严重程度 | 高——线上事故中用户可见的错误被覆盖丢失（23a3d8a4 / 15660738 家族） |
-| 范围 | `interface_deep.py`、`interface.py`、`jiuwenswarm/resources/config.yaml` |
+| 范围 | `interface_deep.py`、`interface.py`、`jiuwenswarm/resources/config.yaml`、`uv.lock` |
 | 测试基线 | `tests/unit_tests/agentserver/test_error_terminal_outbound_guard.py` 9 用例（6 adapter 级 + 3 门面级）；agentserver + server 全量 9786 passed（45 failed 为预先存在的环境/既有缺陷，逐项核实与本次路径无关） |
 | 关联 spec | 暂无（终态出站契约此前无 spec 覆盖） |
 
@@ -73,10 +73,12 @@ final 出站的路径（held flush、流末合成）执行，final 即覆盖 err
   （否则下一轮首个 delta 之前先出的 attempt-boundary final 可能被误降级）。
 - 配套（⑧）：`resources/config.yaml` 的 `agent_ras.recovery` 段新增
   `max_recovery_attempts: 1` 部署默认值（恢复续跑预算可经配置落地），一并合入
-  overthinking 进度豁免的 4 个键。该键依赖 agent-core 配套 PR 新增的
+  overthinking 进度豁免的 4 个键。该键依赖 agent-core !4142 新增的
   `RecoveryConfig.max_recovery_attempts` 字段（pin 包 `extra="forbid"` 会拒绝
-  未知键），合并顺序：agent-core 配套 PR 先合入，本仓随后升级 uv.lock pin；
-  pin 未升级前本键不可单独合入（否则 deep/code 会话创建将全量失败）。
+  未知键）。!4142 已合入 openJiuwen/agent-core dev-stable，本 commit 同步把
+  uv.lock 的 openjiuwen pin 从开发基线 97ca9bc 升至 dev-stable tip f8fa86555
+  （含 !4142；两 pin 间 agent-core 运行时依赖未变，仅补字段），键与字段同批
+  合入，无单独合入窗口（否则 deep/code 会话创建将全量失败）。
 
 ## 拒绝的方案
 
@@ -105,6 +107,11 @@ final 出站的路径（held flush、流末合成）执行，final 即覆盖 err
 - 线上 replay：两起事故原始场景重演通过——78 行 Excel 枚举任务两轮完整跑通
   （其中一轮真实死锁由判官复核 + 恢复链路救回，终态干净）；15660738 三条消息
   逐字 replay，判官先行门控、长篇评审完整交付，无终态双写。
+- pin 升级验证（检视补充）：uv.lock 的 openjiuwen pin 97ca9bc → f8fa86555
+  （dev-stable tip，含 !4142 的 `RecoveryConfig.max_recovery_attempts` 与 #4171
+  的 `LlmThinkingLoopConfig.semantic_deadlock_missing_progress_observe_only`）；
+  以出厂 config.yaml 的 `agent_ras` 段构造 `AgentRASConfig.model_validate` 通过，
+  实测 `recovery.max_recovery_attempts == 1`，`extra="forbid"` 不再拒绝未知键。
 
 ## 已知遗留
 
@@ -116,5 +123,6 @@ final 出站的路径（held flush、流末合成）执行，final 即覆盖 err
   经门面 flush 落库正文后已可代回复原；纯 error-only 轮（全程无任何正文）代回
   仍为空串，poller 会释放轮次并在下一轮重新 claim 重跑——无重试上限、无用户
   失败提示，属既有行为，另案评估。
-- `max_recovery_attempts` 键与 agent-core 配套 PR 强绑定（见决策段合并顺序），
-  pin 未升级前不可先行落地。
+- `max_recovery_attempts` 键与 agent-core !4142 的绑定已闭环：!4142 合入
+  dev-stable 后，本 MR 同步升级 uv.lock pin（97ca9bc → f8fa86555），
+  键与字段同批合入，无先行落地窗口问题。
