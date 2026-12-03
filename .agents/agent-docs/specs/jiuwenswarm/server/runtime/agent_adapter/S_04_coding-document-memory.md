@@ -14,7 +14,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
 
-最近一次修订日期：2026-12-02。
+最近一次修订日期：2026-12-03。
 
 ## 单人 Work / Code 插件
 
@@ -25,6 +25,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - 内置监听器最多并行处理 32 个连接，连接 I/O 超时为 5 秒。停止时断开监听端口和现有连接，不再准入宿主成员操作，宿主最多等待 5 秒；如有 HTTP 请求或宿主成员操作仍在执行，后台继续清理，在处理结束前不释放或重新打开同一记忆库。
 - 个人版在 AgentServer 启动时拉起监听器，在会话 Runtime 关闭后停止。仅监听回环地址，使用进程内生成并传递的密钥；插件详情只显示状态和本地地址。企业版不启用此单一身份的服务。
 - 装配复用现有 Rail 和 Provider；Work 使用 `JiuwenMemoryRail`，Code 使用 `JiuwenMemoryCodingRail` 和 Code 专用工具。单次挂载只有一个写入者。有效回合结束排队回写，卸载收束已有写入并移除工具、回调和临时上下文。超时不把任务假定为已结束。加载失败对该请求报告原因，不回退旧路线。
+- 会话插件按预检得到的生效选项、项目、宿主 Agent 和插件清单决定是否重新挂载。Portal 开关和其他不影响当前挂载的配置变化会复用插件。Work 卸载时，后台回写和可选的会话结束提取共用 10 秒预算。预算用尽时，取消未完成的本地任务并等待取消结束，再关闭 Provider。插件管理器仍等待资源关闭，整个关闭窗口为 15 秒。
 - HTTP 使用服务侧的身份映射、模型和存储，复用 `agent/memory/managed-http`，不自动迁移或删除 SDK、外部服务的旧记忆；卸载插件不删除存量数据。
 - `modes.code.memory.enabled` 单独控制 `ProjectMemoryRail`；Code 工具不能覆盖宿主绑定的项目键。
 
@@ -82,6 +83,10 @@ Jiuwen Team 入口不挂 ProjectMemoryRail，冷启动、模式切换和重建�
 Work 的 `SwarmJiuwenMemoryRail.after_invoke` 捕获本轮 query、output 和 project 后入队，不等待前一轮写入。每个 Rail 串行执行 `sync_turn`，最多保留 16 个待完成任务；积压已满或进入关闭阶段时拒绝新写入并记录警告。超时和熔断沿用锁定 Core 的配置。此后台化不改变 Code Rail 的回调契约。
 
 宿主卸载和内置插件 `aclose` 都先调用 `drain_pending_syncs`，再关闭 Provider。排空前停止接收新写入，沿用宿主 10 秒等待窗口；超时后取消剩余任务，等任务退出后再关闭资源。Provider 必须遵守 asyncio 取消契约。进程退出、超时取消或积压满时不保证写入落盘，日志记录未完成数量。
+
+Code 和 Team 插件在关闭时也最多等待后台写入 10 秒。超时后取消仍在执行或排队的写入，等任务退出后再关闭 Provider。最后一个共享 Agent 注销 Rail 时适用同样的预算。单个共享 Agent 离开时，其他 Agent 继续使用 Provider。Team 的停用和成员清理沿用 Team 自己的装配入口。
+
+内置 HTTP 会将插件发出的同步写入按请求中的作用域串行准入。插件取消等待时，服务端已接收的写入仍由当前监听器负责。同一作用域的新插件写入等待该请求处理结束，其他作用域可继续。尚未被服务端接收的请求在取消后失去写入资格，迟到的请求会被拒绝。
 
 ```mermaid
 flowchart LR
