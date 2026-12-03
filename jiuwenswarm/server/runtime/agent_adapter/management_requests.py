@@ -821,7 +821,7 @@ class ManagementRequests:
                 payload = {}
                 await _revoke_template_memory(runtime_name)
             elif method == ReqMethod.PLUGIN_PACKAGES_IMPORT_LOCAL:
-                payload = package_manager.import_plugin_package(params)
+                payload = await package_manager.import_plugin_package_checked(params)
             else:
                 # lifecycle: create → ok + {}
                 getattr(package_manager, _PACKAGE_ROUTES[method])(params)

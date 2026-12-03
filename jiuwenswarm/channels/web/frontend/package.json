@@ -270,6 +270,7 @@
     "test:designer-scene-binding": "esbuild src/features/designer/designerSceneBinding.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/designer-scene-binding/designerSceneBinding.js && node --test tests/designerSceneBinding.test.mjs",
     "test:pending-connector-flow": "node --test tests/pendingConnectorFlow.test.mjs",
     "test:plugin-mine-actions": "node --test tests/pluginMineActions.test.mjs",
+    "test:plugin-package-import": "node --test tests/pluginPackageStoreImport.test.mjs",
     "test:connector-store-uninstall-guard": "node --test tests/connectorStoreUninstallGuard.test.mjs",
     "test:connector-store-silent-refresh": "node --test tests/connectorStoreSilentRefresh.test.mjs",
     "test:connector-store-friendly-errors": "node --test tests/connectorStoreFriendlyErrors.test.mjs",
