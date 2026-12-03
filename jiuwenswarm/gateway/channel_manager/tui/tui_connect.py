@@ -37,6 +37,7 @@ from jiuwenswarm.common.config import (
     update_swarmflow_budget_in_config,
     update_swarmflow_enabled_in_config,
     update_config,
+    build_default_model_config_obj,
 )
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.common.local_env_config import (
@@ -1109,7 +1110,7 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                                 "model_name": "${MODEL_NAME}",
                                 "client_provider": "${MODEL_PROVIDER}",
                             },
-                            "model_config_obj": {"temperature": 0.95},
+                            "model_config_obj": build_default_model_config_obj(),
                             "is_default": True,
                         }]
                         _models["defaults"] = _defs
@@ -2399,8 +2400,12 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                 client_cfg["verify_ssl"] = False
             if "timeout" not in client_cfg:
                 client_cfg["timeout"] = 1800
-            if "temperature" not in model_config_obj:
-                model_config_obj["temperature"] = 0.95
+            # target 作为 model_name 的回退：若未通过 model= 参数指定，则以 target 为准。
+            # 回退必须在后续任何读取 model_name 的逻辑之前完成，否则只带 target 的
+            # /model add <name> 会拿着空模型名继续往下走。
+            if not client_cfg.get("model_name"):
+                client_cfg["model_name"] = target
+            effective_name = client_cfg["model_name"]
             _reasoning_level = str(model_config_obj.get("reasoning_level", "")).strip()
             if _reasoning_level and _reasoning_level not in {"off", "low", "medium", "high"}:
                 await channel.send_response(
@@ -2410,10 +2415,6 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                     error="reasoning_level must be one of: off, low, medium, high",
                 )
                 return
-            # target 作为 model_name 的回退：若未通过 model= 参数指定，则以 target 为准
-            if not client_cfg.get("model_name"):
-                client_cfg["model_name"] = target
-            effective_name = client_cfg["model_name"]
 
             # alias 为顶层字段，从 client_cfg 提取；提前算最终值，
             # 确保唯一性校验基于实际存储值
@@ -2442,7 +2443,7 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                                 "model_name": "${MODEL_NAME}",
                                 "client_provider": "${MODEL_PROVIDER}",
                             },
-                            "model_config_obj": {"temperature": 0.95},
+                            "model_config_obj": build_default_model_config_obj(),
                             "is_default": True,
                         }]
                         models["defaults"] = _raw_defs
@@ -2735,7 +2736,7 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                             "api_base": "${API_BASE}", "api_key": "${API_KEY}",
                             "model_name": "${MODEL_NAME}", "client_provider": "${MODEL_PROVIDER}",
                         },
-                        "model_config_obj": {"temperature": 0.95}, "is_default": True,
+                        "model_config_obj": build_default_model_config_obj(), "is_default": True,
                     }]
                     models["defaults"] = _raw_defaults
                     models.pop("default", None)
@@ -2888,7 +2889,9 @@ def register_cli_handlers(bind: CliHandlersBindParams) -> None:
                     "api_base": mcc.get("api_base", ""),
                     "api_key": mcc.get("api_key", ""),
                     "model_provider": mcc.get("client_provider", ""),
-                    "temperature": mco.get("temperature", 0.95),
+                    # 缺省 None = 未配置（不下发采样参数），与 web 通道回显口径一致；
+                    # 不要兜底成 0.95，否则同一份配置两个通道显示两个值。
+                    "temperature": mco.get("temperature"),
                     "reasoning_level": "off" if mco.get("reasoning_level") is False else mco.get("reasoning_level", ""),
                     "alias": entry.get("alias", ""),
                     "context_window_tokens": context_window_tokens,

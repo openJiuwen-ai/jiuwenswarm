@@ -549,7 +549,10 @@ def _merge_models_for_replace_all(
                 or not _values_match(item["model_provider"], resolved_mcc.get("client_provider"))
             ):
                 new_mcc["client_provider"] = item["model_provider"]
-            if not _values_match(item["temperature"], resolved_mco.get("temperature")):
+            # None = 前端未指定：应从配置中移除该键，而不是写入 null。
+            if item["temperature"] is None:
+                new_mco.pop("temperature", None)
+            elif not _values_match(item["temperature"], resolved_mco.get("temperature")):
                 new_mco["temperature"] = item["temperature"]
             reasoning_level = item.get("reasoning_level", "")
             if not _values_match(reasoning_level, resolved_mco.get("reasoning_level")):
@@ -582,7 +585,8 @@ def _merge_models_for_replace_all(
                     "verify_ssl": item["verify_ssl"],
                 },
                 "model_config_obj": {
-                    "temperature": item["temperature"],
+                    **({"temperature": item["temperature"]}
+                       if item["temperature"] is not None else {}),
                     **({"reasoning_level": _serialize_reasoning_level(item.get("reasoning_level"))}
                        if item.get("reasoning_level") else {}),
                 },
@@ -1663,7 +1667,7 @@ async def _enterprise_models_list_payload(
             "api_key": "",
             "model_provider": str(entity.get("model_provider") or "").strip(),
             "timeout": entity.get("timeout", 60),
-            "temperature": parameters.get("temperature", 0.95),
+            "temperature": parameters.get("temperature"),
             "reasoning_level": "off" if reasoning_level is False else reasoning_level,
             "is_default": idx == 0,
             "alias": "",
@@ -2882,10 +2886,15 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 raise _ConfigBadRequest(f"models[{idx}].api_key is required")
             if model_provider and model_provider not in available_model_providers:
                 raise _ConfigBadRequest(f"models[{idx}].model_provider must be one of: {available_model_providers}")
-            try:
-                temperature = float(item.get("temperature", 0.95))
-            except (ValueError, TypeError):
-                temperature = 0.95
+            # 缺省即“不指定”：多数端点会锁定或拒收采样参数，绝不能静默补一个值。
+            _raw_temperature = item.get("temperature")
+            if _raw_temperature in (None, ""):
+                temperature = None
+            else:
+                try:
+                    temperature = float(_raw_temperature)
+                except (ValueError, TypeError):
+                    temperature = None
             try:
                 timeout = int(item.get("timeout", 1800))
             except (ValueError, TypeError):
@@ -3145,7 +3154,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                     "api_base": mcc.get("api_base", ""),
                     "api_key": mcc.get("api_key", ""),
                     "model_provider": mcc.get("client_provider", ""),
-                    "temperature": mco.get("temperature", 0.95),
+                    "temperature": mco.get("temperature"),
                     "reasoning_level": "off" if mco.get("reasoning_level") is False else mco.get("reasoning_level", ""),
                     "is_default": is_default,
                     "alias": entry.get("alias", ""),
@@ -3231,10 +3240,15 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
         api_base = str(params.get("api_base") or "").strip()
         api_key = str(params.get("api_key") or "").strip()
         model_provider = _normalize_provider_value(str(params.get("model_provider") or "").strip())
-        try:
-            temperature = float(params.get("temperature", 0.95))
-        except (TypeError, ValueError):
-            temperature = 0.95
+        # 缺省即“不指定”，与 models 解析保持一致。
+        _raw_temperature = params.get("temperature")
+        if _raw_temperature in (None, ""):
+            temperature = None
+        else:
+            try:
+                temperature = float(_raw_temperature)
+            except (TypeError, ValueError):
+                temperature = None
 
         available_model_providers = [p.value for p in ProviderType]
         if model_provider and model_provider not in available_model_providers:
@@ -3266,7 +3280,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 "verify_ssl": bool(params.get("verify_ssl", False)),
             },
             "model_config_obj": {
-                "temperature": temperature,
+                # None = 未指定：省略该键，交由服务端默认值（多数端点会锁定/拒收采样参数）。
+                **({"temperature": temperature} if temperature is not None else {}),
             },
         }
 

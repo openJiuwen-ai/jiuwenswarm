@@ -357,7 +357,13 @@ def _build_scope_config(
         default_model = models_cfg.get("default", {}) if isinstance(models_cfg, dict) else {}
 
     client_cfg = default_model.get("model_client_config", {}) if isinstance(default_model, dict) else {}
-    model_obj_cfg = default_model.get("model_config_obj", {}) if isinstance(default_model, dict) else {}
+    # model_config_obj 可能是 None（模板留空节点 / 用户清空），后续要 .get 取采样参数，
+    # 因此这里必须归一成 dict 而不是沿用 .get 的默认值。
+    model_obj_cfg = (
+        default_model.get("model_config_obj") or {}
+    ) if isinstance(default_model, dict) else {}
+    if not isinstance(model_obj_cfg, dict):
+        model_obj_cfg = {}
 
     api_base = client_cfg.get("api_base", "")
     api_key = client_cfg.get("api_key", "")
