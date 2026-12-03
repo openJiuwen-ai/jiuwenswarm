@@ -116,6 +116,10 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     eventName === 'chat.final' && runtimeWorkerInstance && runtimeSequence
       ? `::frame:${runtimeWorkerInstance}:${runtimeSequence}`
       : '';
+  const segmentId = payload.segment_id ?? payload.team_output_segment_id;
+  const segmentKey = eventName === 'chat.final' && typeof segmentId === 'string'
+    ? `::segment:${segmentId}`
+    : '';
   // A retry notice updates one status message throughout the request. Do not
   // mistake a new attempt or another member's retry for a duplicate delivery.
   const modelRetryKey =
@@ -137,5 +141,5 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     eventName === 'chat.error' && typeof payload.error === 'string'
       ? `::err:${payload.error}`
       : '';
-  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${finalFrameKey}${modelRetryKey}${chatErrorKey}`;
+  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${finalFrameKey}${segmentKey}${modelRetryKey}${chatErrorKey}`;
 }

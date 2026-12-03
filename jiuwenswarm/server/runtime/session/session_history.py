@@ -1881,6 +1881,9 @@ def prepare_history_record(
                 )
     if mode:
         item["mode"] = str(mode)
+    segment_id = item.get("team_output_segment_id")
+    if event_type == "chat.final" and isinstance(segment_id, str) and segment_id:
+        item["id"] = f"segment-{segment_id}"
 
     return PreparedHistoryRecord(sid, item, {
         "request_id": rid, "channel_id": cid, "role": role_norm,
