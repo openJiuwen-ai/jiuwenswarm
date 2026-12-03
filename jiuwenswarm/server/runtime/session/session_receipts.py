@@ -78,7 +78,7 @@ def prepare_request(request):
     if current:
         params.setdefault("duplex_original_question", query)
     elif request.channel_id == "video_tool" and "Voice receipt protocol" not in query:
-        from .core_receipts import core_agent_brief_protocol
+        from jiuwenswarm.server.runtime.session.core_receipts import core_agent_brief_protocol
 
         params["query"] = params["content"] = query + core_agent_brief_protocol()
 
@@ -96,7 +96,7 @@ def apply_summary_policy(builder, session_id, ctx=None):
     if subscription(session_id) is None:
         return
     from openjiuwen.harness.prompts import PromptSection
-    from .core_receipts import core_agent_brief_protocol
+    from jiuwenswarm.server.runtime.session.core_receipts import core_agent_brief_protocol
 
     prompt = core_agent_brief_protocol()
     builder.add_section(PromptSection(name=name, content={"cn": prompt, "en": prompt}, priority=65))
@@ -121,7 +121,7 @@ async def publish_result(request, event):
     content = str(payload.get("content") or "").strip()
     if not content:
         return
-    from .core_receipts import receipt_payload
+    from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
 
     presented = receipt_payload({"answer": content})
     digest = hashlib.sha256(presented["display_result"].encode()).hexdigest()

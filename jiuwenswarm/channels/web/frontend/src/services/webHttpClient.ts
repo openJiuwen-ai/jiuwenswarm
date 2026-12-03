@@ -609,10 +609,14 @@ export function sseFrameToWsEvent(frame: SseFrame): WsEvent | null {
     payload,
     isEnterprise() ? frame.id : undefined
   );
+  // Lifecycle consumers attribute rounds from the payload. Only fill a missing
+  // status identity: question/control request IDs have a separate meaning.
+  const statusNeedsRequestId = eventName === 'chat.processing_status' && requestId &&
+    !(typeof payload.request_id === 'string' && payload.request_id.trim());
   return {
     type: 'event',
     event: eventName,
-    payload,
+    payload: statusNeedsRequestId ? { ...payload, request_id: requestId } : payload,
     ...(requestId ? { request_id: requestId } : {}),
   };
 }
@@ -823,6 +827,10 @@ export class WebHttpClient {
 
     const requestId = this.generateRequestId();
     options.onRequestId?.(requestId);
+    const snapshotSessionId = method === 'session.get_metadata' ? pickHeaderString(params?.session_id) : undefined;
+    const snapshotRuntime = snapshotSessionId ? useChatStore.getState().getRuntime(snapshotSessionId) : undefined;
+    const snapshotRevision = snapshotRuntime?.turnRevision ?? 0;
+    const snapshotSettlement = snapshotRuntime?.interruptSettledEpoch ?? null;
     const requestParams = withSwarmChatSurface(method, withExpertUiLanguage(method, params));
     let assembled;
     try {
@@ -971,6 +979,19 @@ export class WebHttpClient {
       // 不会进入 pumpSse，必须在这里卸下，否则后续 abortSseInflight 会把
       // 该 id 永久留在 sseSuperseded。
       this.sseInflight.delete(requestId);
+      const canPublishSnapshot = !controller.signal.aborted && this.state === 'ready';
+      if (snapshotSessionId && canPublishSnapshot && isRecord(payload)) {
+        if (isRecord(payload.runtime)) {
+          this.dispatchEvent({
+            type: 'event', event: 'runtime.snapshot',
+            payload: {
+              ...payload.runtime, session_id: snapshotSessionId,
+              runtime_recovery_revision: snapshotRevision,
+              runtime_recovery_settlement: snapshotSettlement,
+            },
+          });
+        }
+      }
       if (method === 'chat.interrupt') {
         const event = interruptUnaryToEvents(payload, requestId);
         if (event && chatSessionId && this.pendingInterrupts.get(chatSessionId) === requestId) {
@@ -1378,6 +1399,7 @@ export class WebHttpClient {
       getGatewayHttpBase(),
       `/sessions/${encodeURIComponent(sessionId)}/live`,
     );
+    let connectedOnce = false;
     while (!controller.signal.aborted && generation === this.sessionLiveGeneration) {
       const requestId = this.generateRequestId();
       let latestProcessing: boolean | null = null;
@@ -1395,6 +1417,13 @@ export class WebHttpClient {
           throw new Error('session live failed');
         }
         setTeamSessionLive(sessionId, true);
+        if (connectedOnce) {
+          // Live SSE reconnects independently of the control connection. Read
+          // the current execution so a missed start cannot leave it behind the
+          // previous round's settlement barrier. Never resubmit chat input.
+          void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
+        }
+        connectedOnce = true;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1427,6 +1456,22 @@ export class WebHttpClient {
         turnOffLiveLamp(sessionId);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
+    }
+  }
+
+  private async recoverSessionLive(
+    sessionId: string,
+    controller: AbortController,
+    generation: number,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
+      const metadata = await this.request<Record<string, unknown>>(
+        'session.get_metadata', { session_id: sessionId }, { signal: controller.signal },
+      );
+      const runtime = isRecord(metadata) ? metadata.runtime : undefined;
+      if (!isRecord(runtime) || runtime.recovery_pending !== true) return;
+      if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 300));
     }
   }
 

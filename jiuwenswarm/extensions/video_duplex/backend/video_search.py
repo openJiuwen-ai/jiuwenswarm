@@ -9,10 +9,10 @@ import time
 from typing import Any, Awaitable, Callable
 import uuid
 
-from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+from jiuwenswarm.server.runtime.video_task.files import normalize_file_items
 from jiuwenswarm.common.utils import mask_sensitive
 
-from .core_receipts import (
+from jiuwenswarm.server.runtime.session.core_receipts import (
     MAX_REALTIME_BRIEF_CHARS, core_agent_brief_protocol, full_answer_language_rule, present_core_agent_result,
 )
 from .tasks.prompts import build_execution_prompt

@@ -792,7 +792,7 @@ async def test_legacy_array_bookmark_keeps_unconsumed_input_once(stored):
 
 @pytest.mark.asyncio
 async def test_legacy_voice_ids_survive_compaction_and_restart(stored):
-    from jiuwenswarm.extensions.video_duplex.backend.conversation_context import sync_conversation_context
+    from jiuwenswarm.server.runtime.session.conversation_context import sync_conversation_context
     legacy = stored.path.with_suffix(".json")
     stored.path.unlink()
     rows = [{**user("voice", "OLD_VOICE"), "channel_id": "video_duplex", "id": "voice:user"},

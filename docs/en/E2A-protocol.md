@@ -565,6 +565,14 @@ Web loads originals only on request, retains one window of at most 64 KiB locall
 member and role attribution. Start events are durable even with empty content.
 Each call start assigns `llm_start_ts` to associate its start and usage events.
 
+A Team leader reply uses a `team-leader-segment-` ID to match live output to
+history. Web `chat.delta` carries this ID as `output_phase_id`, and `chat.final`
+carries it as `segment_id`. When the previous reply has only streamed text, the
+next `chat.llm_call_start` carries its `segment_id`. The server saves the previous
+reply before recording the call start, and the Team round continues. In
+`history.get`, `chat.final` records retain the segment identity as
+`team_output_segment_id` so clients can match them to live replies.
+
 Session history appends new messages and events. Main-agent and sub-agent call
 events omit the input prompt and its artifact reference. User messages, tool calls,
 tool results and replies are persisted through their respective events. Clients must

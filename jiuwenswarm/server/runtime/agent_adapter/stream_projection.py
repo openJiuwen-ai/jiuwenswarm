@@ -569,6 +569,8 @@ class StreamResponsePipeline:
                     payload_content, data.payload
                 )
                 should_record = False
+            elif et == "chat.llm_call_start" and data.payload.get("team_output_segment_id"):
+                await self.history_committer.persist_pending_final_text()
             elif et == "chat.reasoning":
                 self.history_committer.note_durable_reasoning_delta(data.payload)
                 self.history_committer.pending_reasoning_chunks.append(payload_content)
@@ -870,6 +872,8 @@ class StreamResponsePipeline:
                 payload_content, data
             )
             should_record = False
+        elif et == "chat.llm_call_start" and data.get("team_output_segment_id"):
+            await self.history_committer.persist_pending_final_text()
         elif et == "chat.reasoning":
             self.history_committer.note_durable_reasoning_delta(data)
             self.history_committer.pending_reasoning_chunks.append(payload_content)

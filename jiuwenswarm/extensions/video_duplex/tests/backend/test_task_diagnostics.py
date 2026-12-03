@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from jiuwenswarm.common.utils import append_jsonl_log
-from jiuwenswarm.extensions.video_duplex.backend.tasks import diagnostics
+from jiuwenswarm.server.runtime.video_task import diagnostics
 
 
 def test_jsonl_rotation_bounds_backups_and_preserves_unicode(tmp_path):

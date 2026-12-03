@@ -2129,7 +2129,7 @@ class AgentRuntime:
                     agent_execution=_agent_execution,
                 )
             finally:
-                from jiuwenswarm.extensions.video_duplex.backend.session_receipts import finish_request
+                from jiuwenswarm.server.runtime.session.session_receipts import finish_request
 
                 try:
                     finish_request(request)
@@ -2149,7 +2149,7 @@ class AgentRuntime:
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
-        from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+        from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
         prepare_request(request)
         channel_id = request.channel_id or "default"
@@ -2335,7 +2335,7 @@ class AgentRuntime:
                 raise end_error
         if cancellation is not None:
             raise cancellation
-        from jiuwenswarm.extensions.video_duplex.backend.session_receipts import publish_result, finish_request
+        from jiuwenswarm.server.runtime.session.session_receipts import publish_result, finish_request
 
         for event in events:
             await publish_result(request, event)
@@ -2843,7 +2843,7 @@ class AgentRuntime:
                     and event.event_type != "chat.moa_status"
                 ):
                     event.payload["execution_id"] = execution_id
-                from jiuwenswarm.extensions.video_duplex.backend.session_receipts import publish_result
+                from jiuwenswarm.server.runtime.session.session_receipts import publish_result
 
                 await publish_result(request, event)
                 yield event
@@ -2860,7 +2860,7 @@ class AgentRuntime:
                         cause=ExecutionCancelCause.CONSUMER_CLOSED,
                     )
                 await stream.aclose()
-                from jiuwenswarm.extensions.video_duplex.backend.session_receipts import finish_request
+                from jiuwenswarm.server.runtime.session.session_receipts import finish_request
 
                 finish_request(request)
             finally:
@@ -2881,7 +2881,7 @@ class AgentRuntime:
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
-        from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+        from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
         prepare_request(request)
         channel_id = request.channel_id or "default"

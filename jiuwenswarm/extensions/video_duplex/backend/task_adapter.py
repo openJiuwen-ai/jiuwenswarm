@@ -7,12 +7,16 @@ import time
 from typing import Any
 
 from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
+
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskModification
 from jiuwenswarm.extensions.video_duplex.backend.tasks.store import task_database
+from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
+from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state, task_state, trace_task
+
+from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call as parse_realtime_tool_call
 from .tasks.errors import QueueVersionConflict, TaskRevisionConflict, TaskNotFound
 from .tasks.interactions import approval_cards, approval_option_labels, voice_approval_answers
-from .tasks.diagnostics import receipt_state, task_state, trace_task
 from .tasks.prompts import (
     EMPTY_QUERY_INSTRUCTIONS,
     QUEUE_CONFLICT_INSTRUCTIONS,
@@ -21,8 +25,6 @@ from .tasks.prompts import (
     REVISION_CONFLICT_INSTRUCTIONS,
     task_query_instructions,
 )
-from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call
-from .core_receipts import receipt_payload
 
 logger = logging.getLogger(__name__)
 EVENT_SEND_TIMEOUT = 2
@@ -923,10 +925,10 @@ class VideoSearchManager:
                        receipt=receipt_state(payload), elapsed_ms=round((time.monotonic() - started) * 1000))
         await self.channel.send_response(ws, req_id, ok=True, payload=payload)
 
-    async def handle_qwen_tool(self, ws, req_id, params, session_id):
+    async def handle_realtime_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            call = parse_qwen_omni_tool_call(params)
+            call = parse_realtime_tool_call(params)
             if call.name == "jiuwen_queue_manage":
                 instruction = str(params.get("question") or call.task).strip()
                 result = await self.manage_queue_call(owner, scope, call, instruction)
@@ -980,11 +982,14 @@ class VideoSearchManager:
             }
 
         await self._respond(ws, req_id, run, trace={
-            "source": "qwen", "call_id": params.get("call_id"),
+            "source": "realtime", "call_id": params.get("call_id"),
             "name": params.get("name"), "search_session_id": params.get("search_session_id"),
             "arguments": str(params.get("arguments") or "")[:6000],
             "question": str(params.get("question") or "")[:1000],
         })
+
+    # Compatibility entry point for existing gateway integrations.
+    handle_qwen_tool = handle_realtime_tool
 
     async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language="match"):
         """Share deduplication and lifecycle for provider queue management calls."""
