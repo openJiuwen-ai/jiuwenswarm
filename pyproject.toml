@@ -18,12 +18,11 @@ dependencies = [
     "lark-oapi>=1.5.3",
     "loguru>=0.7.3",
     "markdown>=3.4,<4",
-    # Match DeepSearch's agent-core URL. uv.lock pins the resolved commit.
     "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@dev-stable",
     "openjiuwen-protocol @ git+https://gitcode.com/openJiuwen/agent-protocol.git@9ec0370818bbb89a1dd446781e56fb063c54cd53#subdirectory=openjiuwen-protocol",
     # Gateway/AgentServer share the reviewed Runtime foundation implementation.
     "openjiuwen-runtime-foundation[link-mtls] @ git+https://gitcode.com/openJiuwen/agent-runtime.git@develop#subdirectory=foundation",
-    "openjiuwen_deepsearch @ git+https://gitcode.com/openJiuwen/deepsearch.git@4b7c2af0072feccfa1a82d9a8f82a098332d9001#subdirectory=deepsearch",
+    "openjiuwen_deepsearch @ git+https://gitcode.com/openJiuwen/deepsearch.git@dev-stable#subdirectory=deepsearch",
     "pgvector>=0.4.2",
     "portalocker>=3.2.0",
     # AgentServer 的 _FastPongServerProtocol（OA.05000010：pong 抑制 drain）
