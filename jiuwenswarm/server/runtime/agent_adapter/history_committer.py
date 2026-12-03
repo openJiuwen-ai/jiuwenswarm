@@ -299,7 +299,11 @@ class HistoryCommitter:
         extra = {
             **self.output_phase_metadata,
             **({"output_order": self.pending_final_order} if self.pending_final_order else {}),
-            **({"team_output_segment_id": self.pending_team_segment_id} if self.pending_team_segment_id else {}),
+            **(
+                {"team_output_segment_id": self.pending_team_segment_id}
+                if self.pending_team_segment_id
+                else {}
+            ),
             **({"completed_at": completed_at} if completed_at is not None else {}),
         }
         if self._inherit_request_source:

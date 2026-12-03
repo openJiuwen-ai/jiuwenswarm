@@ -6354,8 +6354,8 @@ async def _consume_stream_with_query(
             await _observe_recovery(event)
             recovery_busy = activity
         if not npc_team and event.get("role") == TeamRole.LEADER.value:
-            event_type = event.get("event_type")
-            is_text_event = event_type in {"chat.delta", "chat.final"}
+            leader_event_type = event.get("event_type")
+            is_text_event = leader_event_type in {"chat.delta", "chat.final"}
             is_segment_final = event.get("final_mode") in {None, FINAL_MODE_PATCH_SEGMENT}
             has_segment_text = bool(event.get("content") or leader_segment_id)
             if is_text_event and is_segment_final and has_segment_text:
@@ -6364,13 +6364,16 @@ async def _consume_stream_with_query(
             segment_id = event.get("team_output_segment_id")
             if segment_id:
                 # E2A text deltas carry the output phase; full events carry the segment ID.
-                wire_key = "output_phase_id" if event_type == "chat.delta" else "segment_id"
+                wire_key = "output_phase_id" if leader_event_type == "chat.delta" else "segment_id"
                 event[wire_key] = f"team-leader-segment-{segment_id}"
-            if event_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or event_type in {
+            if leader_event_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or leader_event_type in {
                 "chat.final", "chat.llm_call_start", "chat.input_received",
             }:
                 leader_segment_id = None
-        if event.get("event_type") == "chat.processing_status" and event.get("is_processing") is False:
+        if (
+            event.get("event_type") == "chat.processing_status"
+            and event.get("is_processing") is False
+        ):
             leader_segment_id = None
         if event.get("event_type") == "chat.final" or (
             event.get("event_type") == "chat.processing_status"
@@ -7977,7 +7980,11 @@ class _UnattendedTeamRoundHistoryWriter:
         is_leader_segment_start = (
             evt_type == "chat.llm_call_start" and bool(event.get("team_output_segment_id"))
         )
-        if evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or evt_type == "chat.final" or is_leader_segment_start:
+        if (
+            evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES
+            or evt_type == "chat.final"
+            or is_leader_segment_start
+        ):
             await self.flush_pending_final()
             return
         # Other events leave the buffers untouched: the next boundary, a
