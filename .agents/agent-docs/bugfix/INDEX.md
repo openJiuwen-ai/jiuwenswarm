@@ -405,6 +405,7 @@ generated: true
 | [B_20261201_1009_approval-resume-session-input](jiuwenswarm/runtime/session/B_20261201_1009_approval-resume-session-input.md) | B | 审批恢复期间队列补充输入被拒绝且没有失败提示 | 刘瑜 | 无独立 D：对既有补充输入和审批恢复契约的局部修复，无独立设计。 |
 | [B_20261201_1918_iframe-bridge-session-isolation](jiuwenswarm/channels/web/frontend/B_20261201_1918_iframe-bridge-session-isolation.md) | B | 插件桥接来源校验及轨迹选择会话隔离修复 | wangcan103 | 无独立 D：根据用户确认的四条检视意见修复现有宿主集成，无独立设计文档。 |
 | [B_20261202_1702_macos-git-availability](jiuwenswarm/server/runtime/session/B_20261202_1702_macos-git-availability.md) | B | 修复 macOS 项目 Git 不可用时的分支名误报 | kdgmpw | 无独立 D：修复现有项目 Git 接口的错误归类，沿用项目与会话管理文档定义的 Git 状态。 |
+| [B_20261203_1645_queue-turn-ownership](jiuwenswarm/channels/web/frontend/B_20261203_1645_queue-turn-ownership.md) | B | 旧请求结束事件导致等待队列连续出队并取消首条消息 | 刘瑜 | 无独立 D：修复既有等待队列按序执行契约，无独立设计；复用普通聊天请求身份，不改变 Goal 或 Gateway 协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 
