@@ -18,6 +18,8 @@ import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -25,6 +27,7 @@ import {
   Clock,
   GitFork,
   LayoutList,
+  ListTree,
   Pause,
   Play,
   RotateCcw,
@@ -64,6 +67,8 @@ import {
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph, ToolGlyph } from './replayIcons';
 import { ReplayGraphTheater } from './ReplayGraphTheater';
+import { ReplayMarkdown, ReplayTooltip } from './ReplayMarkdown';
+import { ReplaySequenceTheater } from './ReplaySequenceTheater';
 import { ReplaySwimlaneTheater, type ReplayTranslate } from './ReplaySwimlaneTheater';
 import {
   buildReplayTimeline,
@@ -78,7 +83,7 @@ import type { TrajectorySnapshot } from './trajectory/model';
 import { formatTokenCount } from './trajectory/record';
 import css from './ReplayStage.module.css';
 
-export type ReplayViewMode = 'graph' | 'swimlanes';
+export type ReplayViewMode = 'graph' | 'swimlanes' | 'sequence';
 
 export interface ReplayStageProps {
   sessionKey: string;
@@ -227,6 +232,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
   const [edgeThreadBothWays, setEdgeThreadBothWays] = useState(true);
   const [expandedInteractionIds, setExpandedInteractionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [feedOnlySelected, setFeedOnlySelected] = useState(false);
+  const [exportState, setExportState] = useState<'idle' | 'saving' | 'done'>('idle');
 
   const dialogRef = useRef<HTMLElement | null>(null);
   const backdropMouseDownRef = useRef(false);
@@ -417,15 +423,16 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     });
   }, [clearEdgeThread]);
 
-  const toggleThreadBody = useCallback((itemId: string, itemTimeMs: number, isFuture: boolean) => {
+  const toggleThreadBody = useCallback((itemId: string, itemTimeMs: number, itemEndMs: number | null, isFuture: boolean) => {
     const currentlyShown = expandedInteractionIdsRef.current.has(itemId) && !isFuture;
     const next = new Set(expandedInteractionIdsRef.current);
     if (currentlyShown) {
       next.delete(itemId);
     } else {
       next.add(itemId);
-      if (itemTimeMs > playheadRef.current) {
-        setClock(current => pauseReplay(seekPlayhead(current, itemTimeMs, timelineRef.current.totalMs)));
+      const settleTarget = itemEndMs !== null && itemEndMs > itemTimeMs ? itemEndMs : itemTimeMs;
+      if (settleTarget > playheadRef.current) {
+        setClock(current => pauseReplay(seekPlayhead(current, settleTarget, timelineRef.current.totalMs)));
       }
     }
     setExpandedInteractionIds(next);
@@ -474,6 +481,63 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     setFocusedInteractionId(null);
     setClock(current => (current.playing ? pauseReplay(current) : playReplay(current, timelineRef.current.totalMs)));
   }, []);
+
+  const handleExportPng = useCallback(() => {
+    const target = dialogRef.current;
+    if (target === null || exportState === 'saving') return;
+    setExportState('saving');
+    const run = async () => {
+      // Inline computed SVG presentation styles temporarily because html-to-image deep-clones <svg>
+      // subtrees without copying CSS Module styles (otherwise curved edges & sparklines render as black fills).
+      const svgRestores: Array<{ el: SVGElement; prev: string | null }> = [];
+      const svgProps = [
+        'fill',
+        'fill-opacity',
+        'stroke',
+        'stroke-width',
+        'stroke-dasharray',
+        'stroke-linecap',
+        'stroke-linejoin',
+        'stroke-opacity',
+        'opacity',
+        'color',
+      ] as const;
+      try {
+        const svgNodes = target.querySelectorAll<SVGElement>('svg, svg *');
+        svgNodes.forEach(node => {
+          const prev = node.getAttribute('style');
+          svgRestores.push({ el: node, prev });
+          const cs = window.getComputedStyle(node);
+          for (const prop of svgProps) {
+            const val = cs.getPropertyValue(prop);
+            if (val) node.style.setProperty(prop, val);
+          }
+        });
+        const { toPng } = await import('html-to-image');
+        const bg = window.getComputedStyle(target).backgroundColor;
+        const dataUrl = await toPng(target, {
+          pixelRatio: 2,
+          cacheBust: true,
+          backgroundColor: bg && bg !== 'rgba(0, 0, 0, 0)' ? bg : undefined,
+        });
+        const link = document.createElement('a');
+        const clockSlug = formatClock(playheadRef.current).replace(':', '-');
+        link.download = `swarm-replay-${viewMode}-${clockSlug}.png`;
+        link.href = dataUrl;
+        link.click();
+        setExportState('done');
+        window.setTimeout(() => setExportState('idle'), 1800);
+      } catch {
+        setExportState('idle');
+      } finally {
+        for (const { el, prev } of svgRestores) {
+          if (prev === null) el.removeAttribute('style');
+          else el.setAttribute('style', prev);
+        }
+      }
+    };
+    void run();
+  }, [exportState, viewMode]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -526,6 +590,11 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [jumpMilestone, onClose, togglePlay]);
+
+  const timelineHasTokens = useMemo(
+    () => timeline.lanes.some(lane => lane.activities.some(activity => (activity.tokens ?? 0) > 0)),
+    [timeline.lanes],
+  );
 
   const atEnd = timeline.totalMs > 0 && frame.playheadMs >= timeline.totalMs;
   const hasPrevMilestone = stepMilestone(milestones, frame.playheadMs, 'prev') !== null;
@@ -619,6 +688,20 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
               <LayoutList size={13} strokeWidth={1.75} aria-hidden="true" />
               <span>{t('trajectory.replay.viewSwimlanes')}</span>
             </button>
+            {timeline.lanes.length >= 2 ? (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'sequence'}
+                className={css.viewSegmentBtn}
+                data-active={viewMode === 'sequence' ? 'true' : 'false'}
+                onClick={() => setViewMode('sequence')}
+                data-testid="trajectory-replay-view-sequence"
+              >
+                <ListTree size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('trajectory.replay.viewSequence')}</span>
+              </button>
+            ) : null}
           </div>
 
           <div className={css.headerRight}>
@@ -651,7 +734,11 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                   <span>{t('trajectory.replay.tokens')}</span>
                 </dt>
                 <dd data-testid="trajectory-replay-tokens">
-                  {frame.tokensKnown ? formatTokenCount(frame.totalTokens) : t('trajectory.replay.tokensUnknown')}
+                  {frame.tokensKnown
+                    ? formatTokenCount(frame.totalTokens)
+                    : timelineHasTokens
+                      ? formatTokenCount(0)
+                      : t('trajectory.replay.tokensUnknown')}
                 </dd>
               </div>
               <span className={css.kpiDivider} aria-hidden="true" />
@@ -664,25 +751,54 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
               </div>
             </dl>
 
-            <button
-              type="button"
-              className={css.closeButton}
-              onClick={onClose}
-              aria-label={t('trajectory.replay.close')}
-              title={t('trajectory.replay.close')}
-              data-testid="trajectory-replay-close"
+            <ReplayTooltip
+              title={exportState === 'done'
+                ? t('trajectory.replay.exportedPng')
+                : t('trajectory.replay.exportPngHint')}
+              placement="bottom"
             >
-              <X size={16} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                className={css.headerActionBtn}
+                onClick={handleExportPng}
+                disabled={exportState === 'saving'}
+                aria-label={t('trajectory.replay.exportPng')}
+                data-done={exportState === 'done' ? 'true' : 'false'}
+                data-testid="trajectory-replay-export-png"
+              >
+                {exportState === 'done'
+                  ? <Check size={14} strokeWidth={2} aria-hidden="true" />
+                  : <Camera size={14} strokeWidth={1.75} aria-hidden="true" />}
+                <span>
+                  {exportState === 'done'
+                    ? t('trajectory.replay.exportedPng')
+                    : t('trajectory.replay.exportPng')}
+                </span>
+              </button>
+            </ReplayTooltip>
+
+            <ReplayTooltip title={t('trajectory.replay.close')} placement="bottom">
+              <button
+                type="button"
+                className={css.closeButton}
+                onClick={onClose}
+                aria-label={t('trajectory.replay.close')}
+                data-testid="trajectory-replay-close"
+              >
+                <X size={16} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
           </div>
         </header>
 
-        {/* Main workspace: Graph or Swimlane stage + rich editorial right inspector */}
+        {/* Main workspace: Graph, Swimlane, or Sequence stage + rich editorial right inspector */}
         <div className={css.workspace}>
           {viewMode === 'graph' ? (
             <ReplayGraphTheater {...rendererProps} />
-          ) : (
+          ) : viewMode === 'swimlanes' ? (
             <ReplaySwimlaneTheater {...rendererProps} />
+          ) : (
+            <ReplaySequenceTheater {...rendererProps} />
           )}
 
           <aside className={css.inspector}>
@@ -783,7 +899,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                               type="button"
                               className={css.edgeThreadBodyToggle}
                               aria-expanded={isExpanded}
-                              onClick={() => toggleThreadBody(stableKey, item.timeMs, isFuture)}
+                              onClick={() => toggleThreadBody(stableKey, item.timeMs, item.endMs, isFuture)}
                               data-testid="trajectory-replay-edge-body-toggle"
                             >
                               {isExpanded
@@ -803,10 +919,10 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                                   <div className={css.edgeThreadSummary}>{detail.summary}</div>
                                 ) : null}
                                 {detail.body !== undefined ? (
-                                  <p className={css.edgeThreadBodyText}>{detail.body}</p>
+                                  <ReplayMarkdown text={detail.body} className={css.edgeThreadMarkdown} />
                                 ) : null}
                                 {detail.summary === undefined && detail.body === undefined && detail.result !== undefined ? (
-                                  <p className={css.edgeThreadBodyText}>{detail.result}</p>
+                                  <ReplayMarkdown text={detail.result} className={css.edgeThreadMarkdown} />
                                 ) : null}
                               </>
                             )}
@@ -942,7 +1058,11 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                                     </span>
                                     <span className={css.ioBlockTime}>{formatClock(primaryInput.timeMs)}</span>
                                   </div>
-                                  <pre className={css.ioPre}>{primaryInput.input}</pre>
+                                  {primaryInput.kind === 'tool' && primaryInput.input.trimStart().startsWith('{') ? (
+                                    <pre className={css.ioPre}>{primaryInput.input}</pre>
+                                  ) : (
+                                    <ReplayMarkdown text={primaryInput.input} className={css.ioMarkdown} />
+                                  )}
                                 </div>
                               ) : null}
 
@@ -967,7 +1087,11 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                                     </span>
                                     <span className={css.ioBlockTime}>{formatClock(shownOutput.timeMs)}</span>
                                   </div>
-                                  <pre className={css.ioPre}>{shownOutput.output}</pre>
+                                  {shownOutput.kind === 'tool' ? (
+                                    <pre className={css.ioPre}>{shownOutput.output}</pre>
+                                  ) : (
+                                    <ReplayMarkdown text={shownOutput.output} className={css.ioMarkdown} />
+                                  )}
                                 </div>
                               ) : null}
 
@@ -977,7 +1101,7 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                                     <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
                                     <span>{t('trajectory.replay.ioThinking')}</span>
                                   </summary>
-                                  <pre className={css.ioPre}>{thinkingText}</pre>
+                                  <ReplayMarkdown text={thinkingText} className={css.ioMarkdown} />
                                 </details>
                               ) : null}
                             </>
@@ -1108,26 +1232,28 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
         {/* Clean editorial transport footer */}
         <footer className={css.transportBar}>
           <div className={css.transportGroup}>
-            <button
-              type="button"
-              className={css.iconBtn}
-              onClick={() => jumpMilestone('prev')}
-              disabled={!hasPrevMilestone}
-              title={t('trajectory.replay.prevMilestone')}
-              aria-label={t('trajectory.replay.prevMilestone')}
-              data-testid="trajectory-replay-prev-milestone"
-            >
-              <SkipBack size={14} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={css.iconBtn}
-              onClick={() => seekTo(frame.playheadMs - STEP_MS)}
-              title={t('trajectory.replay.stepBack')}
-              aria-label={t('trajectory.replay.stepBack')}
-            >
-              <ChevronLeft size={15} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+            <ReplayTooltip title={t('trajectory.replay.prevMilestone')}>
+              <button
+                type="button"
+                className={css.iconBtn}
+                onClick={() => jumpMilestone('prev')}
+                disabled={!hasPrevMilestone}
+                aria-label={t('trajectory.replay.prevMilestone')}
+                data-testid="trajectory-replay-prev-milestone"
+              >
+                <SkipBack size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
+            <ReplayTooltip title={t('trajectory.replay.stepBack')}>
+              <button
+                type="button"
+                className={css.iconBtn}
+                onClick={() => seekTo(frame.playheadMs - STEP_MS)}
+                aria-label={t('trajectory.replay.stepBack')}
+              >
+                <ChevronLeft size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
             <button
               type="button"
               className={css.playBtn}
@@ -1147,26 +1273,28 @@ function ReplayTheaterDialog({ timeline, snapshots, onClose }: ReplayTheaterDial
                     : t('trajectory.replay.play')}
               </span>
             </button>
-            <button
-              type="button"
-              className={css.iconBtn}
-              onClick={() => seekTo(frame.playheadMs + STEP_MS)}
-              title={t('trajectory.replay.stepForward')}
-              aria-label={t('trajectory.replay.stepForward')}
-            >
-              <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={css.iconBtn}
-              onClick={() => jumpMilestone('next')}
-              disabled={!hasNextMilestone}
-              title={t('trajectory.replay.nextMilestone')}
-              aria-label={t('trajectory.replay.nextMilestone')}
-              data-testid="trajectory-replay-next-milestone"
-            >
-              <SkipForward size={14} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+            <ReplayTooltip title={t('trajectory.replay.stepForward')}>
+              <button
+                type="button"
+                className={css.iconBtn}
+                onClick={() => seekTo(frame.playheadMs + STEP_MS)}
+                aria-label={t('trajectory.replay.stepForward')}
+              >
+                <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
+            <ReplayTooltip title={t('trajectory.replay.nextMilestone')}>
+              <button
+                type="button"
+                className={css.iconBtn}
+                onClick={() => jumpMilestone('next')}
+                disabled={!hasNextMilestone}
+                aria-label={t('trajectory.replay.nextMilestone')}
+                data-testid="trajectory-replay-next-milestone"
+              >
+                <SkipForward size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
           </div>
 
           <div className={css.segmentedSpeeds} role="group" aria-label={t('trajectory.replay.speed')}>

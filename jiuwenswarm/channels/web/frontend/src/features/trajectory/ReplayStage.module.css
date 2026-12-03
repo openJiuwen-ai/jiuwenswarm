@@ -1743,7 +1743,7 @@
 
 .ioPanel {
   display: flex;
-  max-height: 230px;
+  max-height: 320px;
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
@@ -1760,6 +1760,7 @@
 
 .ioBlock {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 4px;
   border: 1px solid var(--color-border-default);
@@ -1767,6 +1768,11 @@
   padding: 7px 9px;
   background: var(--color-surface-card);
   overflow: hidden;
+}
+
+.ioBlock[data-kind='pending'] {
+  padding: 6px 9px;
+  line-height: 1.4;
 }
 
 .ioBlock[data-kind='input'] {
@@ -1826,6 +1832,7 @@
 }
 
 .ioThinkingDetails {
+  flex: none;
   border: 1px solid var(--color-border-default);
   border-radius: 8px;
   padding: 6px 9px;
@@ -2912,7 +2919,7 @@
 
 /* Compact vertical density for 720p / short laptop viewports so 4-node Mesh fits cleanly without clipping */
 @media (max-height: 820px) {
-  .overlay {
+  .backdrop {
     padding: 10px;
   }
 
@@ -2974,7 +2981,7 @@
     padding: 8px 20px 6px;
   }
 
-  .footer {
+  .transportBar {
     padding: 8px 16px;
   }
 }
@@ -3544,9 +3551,271 @@
 .traceBarTool:focus-visible,
 .traceCommPill:focus-visible,
 .minimapPresetBtn:focus-visible,
-.minimapIconBtn:focus-visible {
+.minimapIconBtn:focus-visible,
+.headerActionBtn:focus-visible,
+.sequenceCopyBtn:focus-visible {
   outline: none;
   box-shadow: var(--effect-focus-ring);
+}
+
+/* ============================================================================
+   Step 2: Export PNG Action, Compact Markdown Renderer, Mermaid Sequence Theater
+   ============================================================================ */
+
+.headerActionBtn {
+  display: inline-flex;
+  height: 30px;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.headerActionBtn:hover:not(:disabled) {
+  border-color: var(--color-border-accent);
+  background: var(--color-surface-hover);
+  color: var(--color-text-strong);
+}
+
+.headerActionBtn[data-done='true'] {
+  border-color: var(--color-feedback-success);
+  background: var(--color-connector-toast-success-surface);
+  color: var(--color-connector-toast-success-text);
+}
+
+.headerActionBtn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* Compact XSS-safe Markdown inside Edge Thread & Member I/O Inspector */
+.replayMd {
+  color: var(--color-text-primary);
+  font-size: 11.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.replayMd p {
+  margin: 0 0 6px;
+}
+
+.replayMd p:last-child {
+  margin-bottom: 0;
+}
+
+.replayMd h1,
+.replayMd h2,
+.replayMd h3,
+.replayMd h4 {
+  margin: 8px 0 4px;
+  color: var(--color-text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.replayMd h1:first-child,
+.replayMd h2:first-child,
+.replayMd h3:first-child,
+.replayMd h4:first-child {
+  margin-top: 0;
+}
+
+.replayMd ul,
+.replayMd ol {
+  margin: 0 0 6px;
+  padding-left: 16px;
+}
+
+.replayMd li {
+  margin: 2px 0;
+}
+
+.replayMd code {
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: var(--color-surface-muted);
+  color: var(--color-text-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.replayMd pre {
+  margin: 6px 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  padding: 7px 9px;
+  background: var(--color-surface-page);
+  overflow-x: auto;
+}
+
+.replayMd pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.replayMd blockquote {
+  margin: 6px 0;
+  border-left: 2px solid var(--color-border-accent);
+  padding-left: 8px;
+  color: var(--color-text-secondary);
+}
+
+.replayMd table {
+  width: 100%;
+  margin: 6px 0;
+  border-collapse: collapse;
+  font-size: 10.5px;
+}
+
+.replayMd th,
+.replayMd td {
+  border: 1px solid var(--color-border-default);
+  padding: 3px 6px;
+  text-align: left;
+}
+
+.replayMd th {
+  background: var(--color-surface-muted);
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.replayMd a {
+  color: var(--color-action-primary);
+  text-decoration: underline;
+}
+
+.edgeThreadMarkdown {
+  font-size: 11px;
+}
+
+.ioMarkdown {
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 2px 2px 2px 0;
+  font-size: 11px;
+}
+
+/* Mermaid Sequence Diagram Theater */
+.sequenceTheater {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface-page);
+}
+
+.sequenceToolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--color-border-default);
+  padding: 8px 20px;
+  background: var(--color-surface-card);
+}
+
+.sequenceMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sequenceCountBadge {
+  border-radius: 999px;
+  padding: 2px 9px;
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sequenceHint {
+  color: var(--color-text-meta);
+  font-size: 11px;
+}
+
+.sequenceActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sequenceCopyBtn {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  padding: 0 9px;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.sequenceCopyBtn:hover:not(:disabled) {
+  border-color: var(--color-border-accent);
+  background: var(--color-surface-hover);
+  color: var(--color-text-strong);
+}
+
+.sequenceCopyBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sequenceViewport {
+  display: block;
+  min-height: 0;
+  flex: 1 1 0;
+  overflow: auto;
+  padding: 20px 24px 32px;
+}
+
+.sequenceCanvas {
+  margin: 0 auto;
+  max-width: none;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  padding: 20px 24px;
+  background: var(--color-surface-card);
+  box-shadow: var(--effect-shadow-sm);
+}
+
+.sequenceCanvas :global(svg) {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.sequenceEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  color: var(--color-text-meta);
+  font-size: 13px;
 }
 
 @keyframes fadeIn {

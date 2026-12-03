@@ -74,34 +74,65 @@ function clipBlock(text: string | undefined, limit = REPLAY_IO_LIMIT): string | 
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit)}\u2026`;
 }
 
+function unescapeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
 function formatReadableInput(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
-  if (!trimmed.includes('<team-clock') && !trimmed.includes('<team-inbound') && !trimmed.includes('<team-note')) {
+  if (!/<team-(clock|inbound|note|event)\b/i.test(trimmed)) {
     return clipBlock(trimmed);
   }
-  // Strip noisy internal clock/envelope/note XML wrappers so opt-in member inputs read cleanly.
-  let cleaned = trimmed.replace(/<team-clock\b[^>]*\/>\s*/gi, '');
-  cleaned = cleaned.replace(/<team-note\b[^>]*>[\s\S]*?<\/team-note>\s*/gi, '');
+  // Strip noisy internal clock/note XML wrappers (self-closing or paired) so opt-in member inputs read cleanly.
+  let cleaned = trimmed
+    .replace(/<team-clock\b[^>]*\/>\s*/gi, '')
+    .replace(/<team-clock\b[^>]*>[\s\S]*?<\/team-clock>\s*/gi, '')
+    .replace(/<team-note\b[^>]*\/>\s*/gi, '')
+    .replace(/<team-note\b[^>]*>[\s\S]*?<\/team-note>\s*/gi, '');
+
+  // Unwrap <team-inbound from="..." type="...">...</team-inbound> (both quote styles + OTLP-truncated tail).
+  const formatInbound = (attrs: string, inner: string): string => {
+    const fromMatch = /\bfrom=["']([^"']+)["']/i.exec(attrs);
+    const typeMatch = /\btype=["']([^"']+)["']/i.exec(attrs);
+    const headerParts = [fromMatch?.[1], typeMatch?.[1]].filter((s): s is string => s !== undefined && s.length > 0);
+    const body = unescapeXmlEntities(inner.trim());
+    if (headerParts.length === 0) return body;
+    return `**[${headerParts.join(' · ')}]**\n\n${body}`;
+  };
   cleaned = cleaned.replace(
     /<team-inbound\b([^>]*)>([\s\S]*?)<\/team-inbound>/gi,
-    (_full, attrs: string, inner: string) => {
-      const fromMatch = /\bfrom="([^"]+)"/i.exec(attrs);
-      const typeMatch = /\btype="([^"]+)"/i.exec(attrs);
-      const headerParts = [fromMatch?.[1], typeMatch?.[1]].filter((s): s is string => s !== undefined && s.length > 0);
-      const body = inner
-        .trim()
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/&amp;/g, '&');
-      if (headerParts.length === 0) return body;
-      return `[${headerParts.join(' · ')}]\n${body}`;
-    },
+    (_full, attrs: string, inner: string) => formatInbound(attrs, inner),
   );
-  return clipBlock(cleaned.trim().length > 0 ? cleaned : trimmed);
+  cleaned = cleaned.replace(
+    /<team-inbound\b([^>]*)>([\s\S]*)$/gi,
+    (_full, attrs: string, inner: string) => formatInbound(attrs, inner),
+  );
+
+  // Unwrap <team-event kind="...">...</team-event> (including truncated tail).
+  const formatEvent = (attrs: string, inner: string): string => {
+    const kindMatch = /\bkind=["']([^"']+)["']/i.exec(attrs);
+    const body = unescapeXmlEntities(inner.trim());
+    if (kindMatch?.[1] === undefined) return body;
+    return `**[${kindMatch[1]}]**\n\n${body}`;
+  };
+  cleaned = cleaned.replace(
+    /<team-event\b([^>]*)>([\s\S]*?)<\/team-event>/gi,
+    (_full, attrs: string, inner: string) => formatEvent(attrs, inner),
+  );
+  cleaned = cleaned.replace(
+    /<team-event\b([^>]*)>([\s\S]*)$/gi,
+    (_full, attrs: string, inner: string) => formatEvent(attrs, inner),
+  );
+
+  // Never leak raw XML back when the payload contained only internal clock/note envelopes.
+  return clipBlock(cleaned.trim());
 }
 
 function toolArgumentsText(cell: TrajectoryCell): string | undefined {
@@ -114,21 +145,21 @@ function toolArgumentsText(cell: TrajectoryCell): string | undefined {
     raw = idx >= 0 ? cell.text.slice(idx + sep.length).trim() : cell.text.trim();
   }
   if (raw === undefined || raw.length === 0) return undefined;
-  // Pretty-format peer messaging JSON into readable summary/body lines instead of raw escaped JSON.
+  // Pretty-format peer messaging JSON into readable Markdown paragraphs instead of raw escaped JSON.
   if (raw.startsWith('{') && raw.endsWith('}')) {
     try {
       const parsed = JSON.parse(raw) as unknown;
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const rec = parsed as Record<string, unknown>;
-        const content = typeof rec.content === 'string' ? rec.content.trim() : undefined;
-        const summary = typeof rec.summary === 'string' ? rec.summary.trim() : undefined;
-        const to = typeof rec.to === 'string' ? rec.to.trim() : undefined;
+        const content = typeof rec.content === 'string' && rec.content.trim().length > 0 ? rec.content.trim() : undefined;
+        const summary = typeof rec.summary === 'string' && rec.summary.trim().length > 0 ? rec.summary.trim() : undefined;
+        const to = typeof rec.to === 'string' && rec.to.trim().length > 0 ? rec.to.trim() : undefined;
         if (content !== undefined || summary !== undefined) {
-          const lines: string[] = [];
-          if (to !== undefined && to.length > 0) lines.push(`to: ${to}`);
-          if (summary !== undefined && summary.length > 0 && summary !== content) lines.push(summary);
-          if (content !== undefined && content.length > 0) lines.push(content);
-          return clipBlock(lines.join('\n'));
+          const blocks: string[] = [];
+          if (to !== undefined) blocks.push(`**to:** \`${to}\``);
+          if (summary !== undefined && summary !== content) blocks.push(`**${summary}**`);
+          if (content !== undefined) blocks.push(content);
+          return clipBlock(blocks.join('\n\n'));
         }
       }
     } catch {

@@ -58,6 +58,7 @@ import {
   summarizeLaneTelemetry,
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph } from './replayIcons';
+import { ReplayTooltip } from './ReplayMarkdown';
 import type { ReplayStageRendererProps } from './ReplaySwimlaneTheater';
 import type { ReplayActivity, ReplayInteractionKind, ReplayLane } from './replayTimeline';
 import { formatTokenCount } from './trajectory/record';
@@ -500,7 +501,7 @@ const ReplayAgentNode = memo(function ReplayAgentNode({ data }: NodeProps<Node<A
       {/* Compact telemetry metrics */}
       <div className={css.graphMetaRow}>
         <span className={css.graphMetaItem}>
-          {lane.tokens > 0 ? formatTokenCount(lane.tokens) : '0 tok'}
+          {formatTokenCount(lane.tokens)}
           {tokenShare >= 0.01 ? ` (${Math.round(tokenShare * 100)}%)` : ''}
         </span>
         <span className={css.graphMetaDot} aria-hidden="true">·</span>
@@ -663,24 +664,25 @@ const ReplayInteractionEdge = memo(function ReplayInteractionEdge({
       </g>
       {data.showPill ? (
         <EdgeLabelRenderer>
-          <button
-            type="button"
-            className={`${css.interactionPill} ${css.rfEdgePill} nodrag nopan`}
-            data-kind={data.edge.latestKind}
-            data-active={data.edge.active ? 'true' : 'false'}
-            data-selected={data.selected ? 'true' : 'false'}
-            data-dimmed={data.dimmed ? 'true' : 'false'}
-            style={{ transform: `translate(-50%, -50%) translate(${geom.lx}px, ${geom.ly}px)` }}
-            aria-label={data.accessibleLabel}
-            title={data.accessibleLabel}
-            data-testid="trajectory-replay-interaction-pill"
-            onClick={event => {
-              event.stopPropagation();
-              data.onInspect(data.edge);
-            }}
-          >
-            <span>{data.pillText}</span>
-          </button>
+          <ReplayTooltip title={data.accessibleLabel}>
+            <button
+              type="button"
+              className={`${css.interactionPill} ${css.rfEdgePill} nodrag nopan`}
+              data-kind={data.edge.latestKind}
+              data-active={data.edge.active ? 'true' : 'false'}
+              data-selected={data.selected ? 'true' : 'false'}
+              data-dimmed={data.dimmed ? 'true' : 'false'}
+              style={{ transform: `translate(-50%, -50%) translate(${geom.lx}px, ${geom.ly}px)` }}
+              aria-label={data.accessibleLabel}
+              data-testid="trajectory-replay-interaction-pill"
+              onClick={event => {
+                event.stopPropagation();
+                data.onInspect(data.edge);
+              }}
+            >
+              <span>{data.pillText}</span>
+            </button>
+          </ReplayTooltip>
         </EdgeLabelRenderer>
       ) : null}
     </>
@@ -708,7 +710,7 @@ function AutoFitController({
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       fitView({
-        padding: fitKey.startsWith('hub:') ? 0.22 : 0.14,
+        padding: fitKey.startsWith('hub\u0000') ? 0.22 : 0.14,
         duration: fitTrigger === 0 ? 0 : 220,
         maxZoom: 1.1,
       });
@@ -734,8 +736,9 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
   activityText,
   t,
 }: ReplayStageRendererProps) {
-  const sparkGradId = useId();
-  const arrowId = useId();
+  const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const sparkGradId = `rf-spark-${rawId}`;
+  const arrowId = `rf-arrow-${rawId}`;
   const scrubberRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
@@ -803,10 +806,29 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
     [effectiveLayout, leaderSubjectId, orderedSubjectIds],
   );
 
-  // Reset user drag overrides when topology or member set changes.
+  // Reset user drag overrides & prune stale node measurements when topology or member set changes.
   useEffect(() => {
     setDraggedPositions(prev => (prev.size === 0 ? prev : new Map()));
   }, [effectiveLayout, subjectSignature]);
+
+  useEffect(() => {
+    const activeIds = new Set(orderedSubjectIds);
+    setMeasuredSizes(prev => {
+      let stale = false;
+      for (const id of prev.keys()) {
+        if (!activeIds.has(id)) {
+          stale = true;
+          break;
+        }
+      }
+      if (!stale) return prev;
+      const next = new Map<string, { width: number; height: number }>();
+      for (const [id, size] of prev) {
+        if (activeIds.has(id)) next.set(id, size);
+      }
+      return next;
+    });
+  }, [orderedSubjectIds, subjectSignature]);
 
   const handleNodesChange = useCallback((changes: NodeChange[]) => {
     let hasPosChange = false;
@@ -1255,16 +1277,17 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
             </button>
           </>
         ) : null}
-        <button
-          type="button"
-          className={css.topologySwitchBtn}
-          onClick={handleResetLayout}
-          title={t('trajectory.replay.resetLayout')}
-          aria-label={t('trajectory.replay.resetLayout')}
-          data-testid="trajectory-replay-layout-reset"
-        >
-          <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
-        </button>
+        <ReplayTooltip title={t('trajectory.replay.resetLayout')} placement="bottom">
+          <button
+            type="button"
+            className={css.topologySwitchBtn}
+            onClick={handleResetLayout}
+            aria-label={t('trajectory.replay.resetLayout')}
+            data-testid="trajectory-replay-layout-reset"
+          >
+            <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </ReplayTooltip>
       </div>
 
       {/* Infinite React Flow Canvas with zoom/pan, draggable nodes, floating curved edges, Controls & MiniMap */}
@@ -1301,6 +1324,7 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
             if (selectedSubjectId !== null || inspectedEdge !== null) onSelectSubject(null);
           }}
           nodesConnectable={false}
+          nodesFocusable={false}
           elementsSelectable={false}
           minZoom={0.45}
           maxZoom={1.8}
@@ -1393,20 +1417,20 @@ const ReplayGraphTheaterInner = memo(function ReplayGraphTheaterInner({
             const left = Math.min(100, Math.max(0, (milestone.timeMs / total) * 100));
             const label = `${formatClock(milestone.timeMs)} · ${t(`trajectory.replay.milestone.${milestone.kind}`, { subject: milestone.subject })}`;
             return (
-              <button
-                key={milestone.id}
-                type="button"
-                className={css.milestonePin}
-                data-kind={milestone.kind}
-                style={{ left: `${left}%` }}
-                title={label}
-                aria-label={label}
-                onPointerDown={event => event.stopPropagation()}
-                onClick={event => {
-                  event.stopPropagation();
-                  onSeek(milestone.timeMs);
-                }}
-              />
+              <ReplayTooltip key={milestone.id} title={label}>
+                <button
+                  type="button"
+                  className={css.milestonePin}
+                  data-kind={milestone.kind}
+                  style={{ left: `${left}%` }}
+                  aria-label={label}
+                  onPointerDown={event => event.stopPropagation()}
+                  onClick={event => {
+                    event.stopPropagation();
+                    onSeek(milestone.timeMs);
+                  }}
+                />
+              </ReplayTooltip>
             );
           })}
 

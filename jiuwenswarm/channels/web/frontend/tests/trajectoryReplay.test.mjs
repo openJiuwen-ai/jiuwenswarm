@@ -42,6 +42,10 @@ import {
   subjectMemberKey,
   unixNanoToMs,
 } from '../node_modules/.cache/trajectory-replay/replayTimeline.mjs';
+import {
+  buildReplaySequenceMermaid,
+  sanitizeMermaidText,
+} from '../node_modules/.cache/trajectory-replay/replaySequence.mjs';
 import { projectOtelTrajectory } from '../node_modules/.cache/trajectory-replay/projector/otel-trajectory-projector.mjs';
 
 const BASE = 1_000_000;
@@ -1677,4 +1681,119 @@ test('R8 review policy: null reviewer no-op, rawOutputDetail JSON tally priority
 
   // 4. t-3rev knows 3 reviewers from rev1's tally -> 2/3 votes must NOT settle
   assert.equal(tl.tasks.find(t => t.taskId === 't-3rev')?.transitions.some(tr => tr.status === 'completed') ?? false, false);
+});
+
+test('buildReplaySequenceMermaid respects playheadMs, D-05 privacy, broadcast dedup, and syntax sanitization', () => {
+  const groups = [
+    group('team:leader', '团队领导:A;B', 'team_leader'),
+    group('team:arch', '架构师'),
+    group('team:sec', '安全专家'),
+  ];
+  const snapshots = new Map([
+    ['team:leader', snapshot(
+      [request('rl', 0, 6000, 50)],
+      [
+        toolCell(1, 1000, 0.2, 'send_message \u00b7 {"to":"*","content":"SECRET_BROADCAST"}'),
+        toolCell(2, 5000, 0.2, 'send_message \u00b7 {"to":"arch","content":"SECRET_FUTURE_DM"}'),
+      ],
+    )],
+    ['team:arch', snapshot(
+      [request('ra', 1500, 4000, 50)],
+      [
+        toolCell(1, 2000, 0.2, 'send_message \u00b7 {"to":"sec","content":"SECRET_DM"}'),
+      ],
+    )],
+    ['team:sec', snapshot([request('rs', 2500, 4500, 50)], [])],
+  ]);
+  const events = [
+    spanRecord('task.t1.completed', BASE + 3000, {
+      'agentteam.event_type': 'task_completed',
+      'agentteam.task.id': 't1',
+      'agentteam.task.assignee': 'arch',
+    }),
+  ];
+  const tl = buildReplayTimeline(groups, snapshots, { eventRecords: events });
+  const labels = {
+    interactionKind: {
+      message: '消息',
+      broadcast: '广播',
+      handoff: '交接',
+      review_pass: '验收通过',
+      review_reject: '打回返工',
+    },
+    taskCompleted: '完成任务',
+    broadcastAll: '广播',
+    formatClock: (ms) => `0:${String(Math.floor(ms / 1000)).padStart(2, '0')}`,
+  };
+
+  assert.equal(sanitizeMermaidText('foo:bar;baz-->qux'), 'foo bar baz qux');
+
+  // Before any interaction at t=500ms -> null diagram.
+  assert.equal(buildReplaySequenceMermaid(tl, 500, labels).code, null);
+
+  // At t=3500ms -> includes deduplicated broadcast, arch->sec DM, and t1 completion note; excludes t=5000ms DM and all secret bodies.
+  const mid = buildReplaySequenceMermaid(tl, 3500, labels);
+  assert.ok(mid.code !== null);
+  assert.equal(mid.eventCount, 3);
+  assert.equal(mid.truncated, false);
+  assert.ok(mid.code.startsWith('sequenceDiagram'));
+  assert.ok(mid.code.includes('participant agent_0 as 团队领导 A B'));
+  assert.ok(mid.code.includes('Note over agent_0: 0:01 广播'));
+  assert.ok(mid.code.includes('agent_1->>agent_2: 0:02 消息'));
+  assert.ok(mid.code.includes('Note right of agent_1: 0:03 完成任务 t1'));
+  assert.ok(!mid.code.includes('SECRET_'));
+  assert.ok(!mid.code.includes('0:05'));
+
+  // Cap truncation works deterministically.
+  const capped = buildReplaySequenceMermaid(tl, 6000, labels, 2);
+  assert.equal(capped.eventCount, 2);
+  assert.equal(capped.truncated, true);
+});
+
+test('Step-2 audit regressions: sequence task attribution without completed assignee, slug preservation, XML/empty-content detail safety', () => {
+  // 1. Sequence diagram attributes task_completed (missing assignee) to the specialist who claimed it,
+  //    preserves `task-x86` slug, and strips `%%` comments.
+  assert.equal(sanitizeMermaidText('task-x86 %% comment'), 'task-x86 comment');
+  const groups = [group('team:leader', 'Leader', 'team_leader'), group('team:sec', 'Sec')];
+  const snapshots = new Map([
+    ['team:leader', snapshot([request('rl', 0, 5000, 10)], [])],
+    ['team:sec', snapshot([request('rs', 1000, 5000, 10)], [])],
+  ]);
+  const events = [
+    spanRecord('task.x86.claimed', BASE + 1500, {
+      'agentteam.event_type': 'task_claimed',
+      'agentteam.task.id': 'task-x86',
+      'agentteam.task.assignee': 'sec',
+    }),
+    spanRecord('task.x86.completed', BASE + 3000, {
+      'agentteam.event_type': 'task_completed',
+      'agentteam.task.id': 'task-x86',
+    }),
+  ];
+  const tl = buildReplayTimeline(groups, snapshots, { eventRecords: events });
+  const seq = buildReplaySequenceMermaid(tl, 4000, {
+    interactionKind: { message: 'M', broadcast: 'B', handoff: 'H', review_pass: 'P', review_reject: 'R' },
+    taskCompleted: 'Done',
+    broadcastAll: 'All',
+    formatClock: (ms) => `0:${String(Math.floor(ms / 1000)).padStart(2, '0')}`,
+  });
+  assert.ok(seq.code?.includes('Note right of agent_1: 0:03 Done task-x86'));
+
+  // 2. replayDetail strips <team-event> / <team-clock> / <team-note> / truncated <team-inbound>,
+  //    never leaks clock-only XML, and preserves raw JSON when `content` is empty string.
+  const detailSnap = snapshot(
+    [request('r1', 0, 1000, 10), request('r2', 2000, 3000, 10), request('r3', 4000, 5000, 10)],
+    [
+      { index: 1, recordId: 'u-clock', kind: 'user', text: '<team-clock now="1"/> <team-note>internal</team-note>', startedAt: BASE },
+      { index: 2, recordId: 'u-evt', kind: 'user', text: '<team-event kind="task-board">Task list &lt;ok&gt;</team-event>', startedAt: BASE + 1500 },
+      { index: 3, recordId: 't-empty', kind: 'tool', text: 'write_file \u00b7 {"path":"a.ts","content":""}', inputDetail: '{"path":"a.ts","content":""}', timeSeconds: 0.5, startedAt: BASE + 3500 },
+    ],
+  );
+  const dtl = buildReplayTimeline([group('team:a', 'A')], new Map([['team:a', detailSnap]]));
+  assert.equal(replayMemberIO(detailSnap, dtl.lanes[0], 500).latestInput, null);
+  const evtIo = replayMemberIO(detailSnap, dtl.lanes[0], 2500);
+  assert.ok(evtIo.latestInput?.input?.includes('Task list <ok>'));
+  assert.ok(!evtIo.latestInput?.input?.includes('<team-event'));
+  const emptyToolIo = replayMemberIO(detailSnap, dtl.lanes[0], 4000);
+  assert.equal(emptyToolIo.latestStep?.input, '{"path":"a.ts","content":""}');
 });

@@ -21,7 +21,6 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { Focus, ZoomIn, ZoomOut } from 'lucide-react';
 import { replayDetailText } from './replayDetail';
@@ -34,6 +33,7 @@ import {
   type ReplayMilestone,
 } from './replayInsights';
 import { ActivityGlyph, LaneRoleGlyph } from './replayIcons';
+import { ReplayTooltip } from './ReplayMarkdown';
 import {
   interactionStableKey,
   REPLAY_INSTANT_HOLD_MS,
@@ -198,7 +198,8 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
   activityText,
   t,
 }: ReplayStageRendererProps) {
-  const sparkGradId = useId();
+  const sparkGradId = `sw-spark-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const theaterRef = useRef<HTMLDivElement | null>(null);
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
   const minimapRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
@@ -276,22 +277,29 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     });
   }, [total]);
 
-  const handleViewportWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-    if (event.ctrlKey || event.metaKey || event.altKey) {
-      event.preventDefault();
-      const rect = trackAreaRef.current?.getBoundingClientRect();
-      const anchorRatio =
-        rect !== undefined && rect.width > 0
-          ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-          : 0.5;
-      const anchorMs = winStart + anchorRatio * winSpan;
-      const factor = event.deltaY < 0 ? 1.3 : 1 / 1.3;
-      applyZoom(zoomFactor * factor, anchorMs);
-    } else if (event.shiftKey && viewWindow !== null) {
-      event.preventDefault();
-      const delta = (event.deltaY !== 0 ? event.deltaY : event.deltaX) / 400;
-      panWindow(delta * winSpan);
-    }
+  // Native non-passive wheel listener so Ctrl/Alt+wheel cleanly prevents Chrome browser page zoom.
+  useEffect(() => {
+    const el = theaterRef.current;
+    if (el === null) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        event.preventDefault();
+        const rect = trackAreaRef.current?.getBoundingClientRect();
+        const anchorRatio =
+          rect !== undefined && rect.width > 0
+            ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+            : 0.5;
+        const anchorMs = winStart + anchorRatio * winSpan;
+        const factor = event.deltaY < 0 ? 1.3 : 1 / 1.3;
+        applyZoom(zoomFactor * factor, anchorMs);
+      } else if (event.shiftKey && viewWindow !== null) {
+        event.preventDefault();
+        const delta = (event.deltaY !== 0 ? event.deltaY : event.deltaX) / 400;
+        panWindow(delta * winSpan);
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
   }, [applyZoom, panWindow, viewWindow, winSpan, winStart, zoomFactor]);
 
   // Minimap brush interactions (click to recenter, drag window to pan, drag handles to resize).
@@ -303,8 +311,8 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     if (rect.width <= 0) return;
     const target = event.target as HTMLElement;
     const handle = target.dataset.brushHandle as 'left' | 'right' | 'move' | undefined;
-    mapEl.setPointerCapture(event.pointerId);
     if (handle !== undefined && viewWindow !== null) {
+      mapEl.setPointerCapture(event.pointerId);
       brushDragRef.current = {
         mode: handle,
         startClientX: event.clientX,
@@ -318,6 +326,7 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     const clickedMs = ratio * total;
     onSeek(clickedMs);
     if (viewWindow !== null) {
+      mapEl.setPointerCapture(event.pointerId);
       const half = winSpan / 2;
       const nextStart = Math.max(0, Math.min(total - winSpan, clickedMs - half));
       setViewWindow({ start: nextStart, end: nextStart + winSpan });
@@ -388,28 +397,30 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
   }, [frame.tasks]);
 
   const idleGaps = useMemo(() => skippableIdleGaps(timeline), [timeline]);
-  const concurrencyCurve = useMemo(() => sampleConcurrencyCurve(timeline, 72), [timeline]);
-  const maxConcurrency = useMemo(
-    () => Math.max(1, ...concurrencyCurve.map(point => point.activeCount)),
-    [concurrencyCurve],
+  const visibleCurve = useMemo(
+    () => sampleConcurrencyCurve(
+      timeline,
+      72,
+      viewWindow === null ? undefined : { startMs: winStart, endMs: winEnd },
+    ),
+    [timeline, viewWindow, winEnd, winStart],
   );
-
-  const visibleCurve = useMemo(() => {
-    const pts = concurrencyCurve.filter(point => point.timeMs >= winStart && point.timeMs <= winEnd);
-    return pts.length >= 2 ? pts : concurrencyCurve;
-  }, [concurrencyCurve, winEnd, winStart]);
+  const maxConcurrency = useMemo(
+    () => Math.max(1, timeline.lanes.length, ...visibleCurve.map(point => point.activeCount)),
+    [timeline.lanes.length, visibleCurve],
+  );
 
   const sparkPaths = useMemo(() => {
     const count = visibleCurve.length;
     if (count < 2) return { area: '', line: '' };
-    const points = visibleCurve.map((point, index) => {
-      const x = (index / (count - 1)) * 1000;
+    const points = visibleCurve.map(point => {
+      const x = Math.min(1000, Math.max(0, ((point.timeMs - winStart) / winSpan) * 1000));
       const y = 30 - (point.activeCount / maxConcurrency) * 24;
       return { x, y };
     });
     const line = points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
     return { area: `${line} L1000,32 L0,32 Z`, line };
-  }, [maxConcurrency, visibleCurve]);
+  }, [maxConcurrency, visibleCurve, winSpan, winStart]);
 
   const rulerTicks = useMemo(
     () => Array.from({ length: RULER_TICKS }, (_, idx) => {
@@ -493,15 +504,15 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
     return map;
   }, [timeline.interactions]);
 
-  const mmLeftPct = (winStart / total) * 100;
-  const mmWidthPct = Math.max(3, (winSpan / total) * 100);
+  const mmWidthPct = Math.min(100, Math.max(3, (winSpan / total) * 100));
+  const mmLeftPct = Math.min(100 - mmWidthPct, Math.max(0, (winStart / total) * 100));
   const showInteractionLabels = winSpan <= 95_000;
 
   return (
     <div
+      ref={theaterRef}
       className={css.swimlaneTheater}
       data-testid="trajectory-replay-swimlanes"
-      onWheel={handleViewportWheel}
     >
       {/* Top Global Overview Minimap + Zoom Controls (Perfetto / Langfuse style) */}
       <div className={css.minimapDock} data-testid="trajectory-replay-minimap">
@@ -524,8 +535,11 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                   if (isCollabFocused) {
                     setViewWindow(null);
                   } else {
-                    setViewWindow({ start: collabWindow.startMs, end: collabWindow.endMs });
-                    if (frame.playheadMs < collabWindow.startMs) onSeek(collabWindow.startMs);
+                    const minSpan = total / MAX_ZOOM;
+                    const rawSpan = Math.max(minSpan, collabWindow.endMs - collabWindow.startMs);
+                    const start = Math.max(0, Math.min(total - rawSpan, collabWindow.startMs));
+                    setViewWindow({ start, end: Math.min(total, start + rawSpan) });
+                    if (frame.playheadMs < start) onSeek(start);
                   }
                 }}
                 title={t('trajectory.replay.focusCollabHint')}
@@ -552,27 +566,29 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
             <span className={css.minimapWindowRange}>
               {formatClock(winStart)} – {formatClock(winEnd)}
             </span>
-            <button
-              type="button"
-              className={css.minimapIconBtn}
-              onClick={() => applyZoom(zoomFactor / 1.5)}
-              disabled={zoomFactor <= 1.02}
-              aria-label={t('trajectory.replay.zoomOut')}
-              title={t('trajectory.replay.zoomOut')}
-            >
-              <ZoomOut size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+            <ReplayTooltip title={t('trajectory.replay.zoomOut')}>
+              <button
+                type="button"
+                className={css.minimapIconBtn}
+                onClick={() => applyZoom(zoomFactor / 1.5)}
+                disabled={zoomFactor <= 1.02}
+                aria-label={t('trajectory.replay.zoomOut')}
+              >
+                <ZoomOut size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
             <span className={css.minimapZoomBadge}>{zoomFactor.toFixed(1)}×</span>
-            <button
-              type="button"
-              className={css.minimapIconBtn}
-              onClick={() => applyZoom(zoomFactor * 1.5)}
-              disabled={zoomFactor >= MAX_ZOOM - 0.1}
-              aria-label={t('trajectory.replay.zoomIn')}
-              title={t('trajectory.replay.zoomIn')}
-            >
-              <ZoomIn size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+            <ReplayTooltip title={t('trajectory.replay.zoomIn')}>
+              <button
+                type="button"
+                className={css.minimapIconBtn}
+                onClick={() => applyZoom(zoomFactor * 1.5)}
+                disabled={zoomFactor >= MAX_ZOOM - 0.1}
+                aria-label={t('trajectory.replay.zoomIn')}
+              >
+                <ZoomIn size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </ReplayTooltip>
           </div>
         </div>
 
@@ -583,6 +599,7 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
           onPointerMove={handleMinimapPointerMove}
           onPointerUp={handleMinimapPointerUp}
           onPointerCancel={handleMinimapPointerUp}
+          onLostPointerCapture={handleMinimapPointerUp}
           title={t('trajectory.replay.minimapHint')}
         >
           {timeline.lanes.slice(0, 6).map((lane, laneIdx) => (
@@ -672,20 +689,20 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                 const left = msToPct(milestone.timeMs);
                 const label = milestoneTooltip(t, formatClock, milestone);
                 return (
-                  <button
-                    key={milestone.id}
-                    type="button"
-                    className={css.milestonePin}
-                    data-kind={milestone.kind}
-                    style={{ left: `${left}%` }}
-                    title={label}
-                    aria-label={label}
-                    onPointerDown={event => event.stopPropagation()}
-                    onClick={event => {
-                      event.stopPropagation();
-                      onSeek(milestone.timeMs);
-                    }}
-                  />
+                  <ReplayTooltip key={milestone.id} title={label}>
+                    <button
+                      type="button"
+                      className={css.milestonePin}
+                      data-kind={milestone.kind}
+                      style={{ left: `${left}%` }}
+                      aria-label={label}
+                      onPointerDown={event => event.stopPropagation()}
+                      onClick={event => {
+                        event.stopPropagation();
+                        onSeek(milestone.timeMs);
+                      }}
+                    />
+                  </ReplayTooltip>
                 );
               })}
 
@@ -895,36 +912,43 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                         const isErr = activity.status === 'error';
                         const tip = `${formatClock(activity.startMs)} · ${activityText(activity.kind, activity.toolName)} (${formatSpanDuration(durMs)})`;
                         return (
-                          <button
-                            key={activity.recordId}
-                            type="button"
-                            className={css.traceBarThinking}
-                            data-tone={isErr ? 'error' : 'thinking'}
-                            data-temporal={temporal}
-                            data-current={isCurrent ? 'true' : 'false'}
-                            style={{ left: `${left}%`, width: `${widthPct}%` }}
-                            title={tip}
-                            aria-label={tip}
-                            onPointerDown={event => event.stopPropagation()}
-                            onClick={event => {
-                              event.stopPropagation();
-                              onSelectSubject(lane.subjectId);
-                              onSeek(activity.startMs);
-                            }}
-                          >
-                            {widthPct >= 6.5 ? (
-                              <span className={css.traceBarText}>
-                                {t(`trajectory.replay.activity.${activity.kind}`)} {formatSpanDuration(durMs)}
-                              </span>
-                            ) : null}
-                            {isCurrent && progress !== null ? (
-                              <span
-                                className={css.traceBarProgress}
-                                style={{ width: `${Math.round(progress * 100)}%` }}
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                          </button>
+                          <ReplayTooltip key={activity.recordId} title={tip}>
+                            <button
+                              type="button"
+                              className={css.traceBarThinking}
+                              data-tone={isErr ? 'error' : 'thinking'}
+                              data-temporal={temporal}
+                              data-current={isCurrent ? 'true' : 'false'}
+                              style={{ left: `${left}%`, width: `${widthPct}%` }}
+                              aria-label={tip}
+                              onPointerDown={event => event.stopPropagation()}
+                              onClick={event => {
+                                event.stopPropagation();
+                                onSelectSubject(lane.subjectId);
+                                onSeek(activity.startMs);
+                              }}
+                            >
+                              {widthPct >= 6.5 ? (
+                                <span className={css.traceBarText}>
+                                  {t(`trajectory.replay.activity.${activity.kind}`)} {formatSpanDuration(durMs)}
+                                </span>
+                              ) : null}
+                              {isCurrent && progress !== null && frame.playheadMs >= clippedStart ? (
+                                <span
+                                  className={css.traceBarProgress}
+                                  style={{
+                                    width: `${Math.round(
+                                      Math.min(
+                                        1,
+                                        Math.max(0, (Math.min(clippedEnd, frame.playheadMs) - clippedStart) / Math.max(1, clippedEnd - clippedStart)),
+                                      ) * 100,
+                                    )}%`,
+                                  }}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                            </button>
+                          </ReplayTooltip>
                         );
                       })}
                     </div>
@@ -939,39 +963,39 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                         const toolLabel = activity.toolName ?? t('trajectory.replay.activity.toolUnnamed');
                         const tip = `${formatClock(activity.startMs)} · ${toolLabel} (${formatSpanDuration(durMs)})`;
                         return (
-                          <button
-                            key={activity.recordId}
-                            type="button"
-                            className={css.traceBarTool}
-                            data-tone={activity.status === 'error' ? 'error' : 'tool'}
-                            data-temporal={temporal}
-                            data-current={isCurrent ? 'true' : 'false'}
-                            style={{
-                              left: `${leftPct}%`,
-                              width: `${widthPct}%`,
-                              top: `${3 + row * (TOOL_ROW_HEIGHT + TOOL_ROW_GAP)}px`,
-                            }}
-                            title={tip}
-                            aria-label={tip}
-                            onPointerDown={event => event.stopPropagation()}
-                            onClick={event => {
-                              event.stopPropagation();
-                              onSelectSubject(lane.subjectId);
-                              onSeek(activity.startMs);
-                            }}
-                          >
-                            {widthPct >= 5.5 ? (
-                              <span className={css.traceBarText}>
-                                <ActivityGlyph
-                                  kind={activity.kind}
-                                  toolName={activity.toolName}
-                                  status={activity.status}
-                                  size={10}
-                                />
-                                <span>{toolLabel}</span>
-                              </span>
-                            ) : null}
-                          </button>
+                          <ReplayTooltip key={activity.recordId} title={tip}>
+                            <button
+                              type="button"
+                              className={css.traceBarTool}
+                              data-tone={activity.status === 'error' ? 'error' : 'tool'}
+                              data-temporal={temporal}
+                              data-current={isCurrent ? 'true' : 'false'}
+                              style={{
+                                left: `${leftPct}%`,
+                                width: `${widthPct}%`,
+                                top: `${3 + row * (TOOL_ROW_HEIGHT + TOOL_ROW_GAP)}px`,
+                              }}
+                              aria-label={tip}
+                              onPointerDown={event => event.stopPropagation()}
+                              onClick={event => {
+                                event.stopPropagation();
+                                onSelectSubject(lane.subjectId);
+                                onSeek(activity.startMs);
+                              }}
+                            >
+                              {widthPct >= 5.5 ? (
+                                <span className={css.traceBarText}>
+                                  <ActivityGlyph
+                                    kind={activity.kind}
+                                    toolName={activity.toolName}
+                                    status={activity.status}
+                                    size={10}
+                                  />
+                                  <span>{toolLabel}</span>
+                                </span>
+                              ) : null}
+                            </button>
+                          </ReplayTooltip>
                         );
                       })}
                     </div>
@@ -992,36 +1016,36 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
                             : `→ ${toLabel}`;
 
                         return (
-                          <button
-                            key={`s-int-${stableKey}`}
-                            type="button"
-                            className={showInteractionLabels ? css.traceCommPill : css.swimlaneInteractionPin}
-                            data-kind={item.kind}
-                            data-past={item.timeMs <= frame.playheadMs ? 'true' : 'false'}
-                            data-edge={showInteractionLabels ? (pct < 8 ? 'start' : pct > 90 ? 'end' : 'mid') : undefined}
-                            style={{ left: `${pct}%` }}
-                            title={tip}
-                            aria-label={tip}
-                            data-testid="trajectory-replay-swimlane-interaction"
-                            onPointerDown={event => event.stopPropagation()}
-                            onClick={event => {
-                              event.stopPropagation();
-                              if (onInspectInteraction !== undefined) {
-                                onInspectInteraction(
-                                  item.fromSubjectId,
-                                  item.kind === 'broadcast' ? null : item.toSubjectId,
-                                  item.timeMs,
-                                  item.recordId,
-                                  stableKey,
-                                );
-                              } else {
-                                onSelectSubject(item.fromSubjectId);
-                                onSeek(item.timeMs);
-                              }
-                            }}
-                          >
-                            {showInteractionLabels ? <span>{compactLabel}</span> : null}
-                          </button>
+                          <ReplayTooltip key={`s-int-${stableKey}`} title={tip}>
+                            <button
+                              type="button"
+                              className={showInteractionLabels ? css.traceCommPill : css.swimlaneInteractionPin}
+                              data-kind={item.kind}
+                              data-past={item.timeMs <= frame.playheadMs ? 'true' : 'false'}
+                              data-edge={showInteractionLabels ? (pct < 8 ? 'start' : pct > 90 ? 'end' : 'mid') : undefined}
+                              style={{ left: `${pct}%` }}
+                              aria-label={tip}
+                              data-testid="trajectory-replay-swimlane-interaction"
+                              onPointerDown={event => event.stopPropagation()}
+                              onClick={event => {
+                                event.stopPropagation();
+                                if (onInspectInteraction !== undefined) {
+                                  onInspectInteraction(
+                                    item.fromSubjectId,
+                                    item.kind === 'broadcast' ? null : item.toSubjectId,
+                                    item.timeMs,
+                                    item.recordId,
+                                    stableKey,
+                                  );
+                                } else {
+                                  onSelectSubject(item.fromSubjectId);
+                                  onSeek(item.timeMs);
+                                }
+                              }}
+                            >
+                              {showInteractionLabels ? <span>{compactLabel}</span> : null}
+                            </button>
+                          </ReplayTooltip>
                         );
                       })}
                     </div>
