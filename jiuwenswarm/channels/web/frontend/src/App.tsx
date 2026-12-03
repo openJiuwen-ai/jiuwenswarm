@@ -3500,6 +3500,7 @@ function AppContent({
             useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
             isTeamSessionLive(sessionId),
           ),
+          true,
         );
         setHistoryPagerMeta(sessionId, {
           nextCursor: cursorMeta.nextCursor,
@@ -3555,6 +3556,7 @@ function AppContent({
               useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
               isTeamSessionLive(sessionId),
             ),
+            true,
           );
         }
         setHistoryPagerMeta(sessionId, {
