@@ -85,13 +85,31 @@ function teamMessageText(message: Message): string {
   }
   if (content.startsWith(TEAM_EVENT_CONTENT_PREFIX)) {
     try {
-      const parsed = JSON.parse(content.slice(TEAM_EVENT_CONTENT_PREFIX.length)) as { content?: unknown };
-      if (typeof parsed?.content === 'string') return normalizeTeamText(parsed.content);
+      const parsed = JSON.parse(content.slice(TEAM_EVENT_CONTENT_PREFIX.length)) as {
+        content?: unknown;
+        event?: { content?: unknown };
+        payload?: { event?: { content?: unknown } };
+      };
+      // Wire broadcasts carry {event_type, session_id, event:{content}}, and
+      // history replay carries {event:{content}}. Keep the top-level content
+      // fallback for legacy flat payloads.
+      const eventContent = (parsed?.event ?? parsed?.payload?.event)?.content ?? parsed?.content;
+      if (typeof eventContent === 'string') return normalizeTeamText(eventContent);
     } catch {
       // Same fallback for a malformed team event envelope.
     }
   }
   return normalizeTeamText(content);
+}
+
+/** Index of the first message after the last non-supplemental user message. */
+function lastUserTurnStart(messages: Message[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user' && !messages[index].supplementalInput) {
+      return index + 1;
+    }
+  }
+  return 0;
 }
 
 /**
@@ -106,20 +124,15 @@ export function mergeLiveTeamMessagesDuringHistory(
   restored: Message[],
   current: Message[],
 ): Message[] {
-  let lastUserIndex = -1;
-  for (let index = current.length - 1; index >= 0; index -= 1) {
-    if (current[index].role === 'user' && !current[index].supplementalInput) {
-      lastUserIndex = index;
-      break;
-    }
-  }
-  const liveTurn = lastUserIndex >= 0 ? current.slice(lastUserIndex + 1) : current;
+  const liveTurn = current.slice(lastUserTurnStart(current));
   const liveTeamMessages = liveTurn.filter(isTeamMessage);
   if (liveTeamMessages.length === 0) return restored;
 
   const result = restored.slice();
   const restoredIds = new Set(result.map((message) => message.id));
   const replaced = new Set<number>();
+  // Symmetric with the live side: never match or dedupe against an earlier turn.
+  const searchStart = lastUserTurnStart(result);
 
   for (const live of liveTeamMessages) {
     if (restoredIds.has(live.id)) continue;
@@ -127,7 +140,8 @@ export function mergeLiveTeamMessagesDuringHistory(
     let target = -1;
     if (text) {
       target = result.findIndex((message, index) => (
-        !replaced.has(index)
+        index >= searchStart
+        && !replaced.has(index)
         && message.role !== 'user'
         && !isTeamMessage(message)
         && normalizeTeamText(message.content) === text
@@ -140,7 +154,11 @@ export function mergeLiveTeamMessagesDuringHistory(
       continue;
     }
     // History may already carry the same team text under a different id.
-    if (text && result.some((message) => isTeamMessage(message) && teamMessageText(message) === text)) {
+    if (text && result.some((message, index) => (
+      index >= searchStart
+      && isTeamMessage(message)
+      && teamMessageText(message) === text
+    ))) {
       continue;
     }
     result.push(live);

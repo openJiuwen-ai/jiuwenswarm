@@ -23,7 +23,26 @@ const member = (content = 'member reply', id = 'team-member-alice@1', second = 3
   id, role: 'assistant', content, timestamp: at(second),
 });
 
+// Real wire broadcast envelope: {event_type, session_id, event:{content}}.
 const teamEvent = (content = 'broadcast reply', id = 'event-1', second = 4) => ({
+  id,
+  role: 'system',
+  content: `team.event:${JSON.stringify({
+    event_type: 'team.event',
+    session_id: 'session-1',
+    event: {
+      type: 'team.message.broadcast',
+      message_id: 'event-1',
+      from_member: 'alice',
+      content,
+      timestamp: 1,
+    },
+  })}`,
+  timestamp: at(second),
+});
+
+// Legacy flat payload kept for compatibility with older persisted data.
+const legacyTeamEvent = (content = 'broadcast reply', id = 'event-legacy-1', second = 4) => ({
   id,
   role: 'system',
   content: `team.event:${JSON.stringify({ content, from: 'alice' })}`,
@@ -47,12 +66,28 @@ test('a live member bubble is preserved instead of the flat row', () => {
   assert.deepEqual(result.map((message) => message.id), ['user-1', 'team-member-alice@1']);
 });
 
-test('team event bubbles are matched by their payload text', () => {
+test('team event bubbles are matched by their nested event text', () => {
   const result = mergeLiveTeamMessagesDuringHistory(
     [user(), flatAssistant('broadcast reply', 'message-4', 4)],
     [user(), teamEvent()],
   );
   assert.deepEqual(result.map((message) => message.id), ['user-1', 'event-1']);
+});
+
+test('legacy flat team event payloads still match their flat row', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), flatAssistant('broadcast reply', 'message-4', 4)],
+    [user(), legacyTeamEvent()],
+  );
+  assert.deepEqual(result.map((message) => message.id), ['user-1', 'event-legacy-1']);
+});
+
+test('a wire team event dedupes against an already restored member row', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), member('broadcast reply', 'team-member-alice@event-1', 4)],
+    [user(), teamEvent()],
+  );
+  assert.deepEqual(result.map((message) => message.id), ['user-1', 'team-member-alice@event-1']);
 });
 
 test('non-team conversations are returned unchanged', () => {
@@ -90,6 +125,43 @@ test('team bubbles from a previous turn are not resurrected', () => {
   );
   assert.deepEqual(result.map((message) => message.id), [
     'user-1', 'message-1', 'user-2', 'team-leader-new',
+  ]);
+});
+
+test('a live bubble replaces the current turn row, not an earlier identical row', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [
+      user('first', 'user-1', 0),
+      flatAssistant('已完成', 'message-1', 1),
+      user('second', 'user-2', 5),
+      flatAssistant('已完成', 'message-2', 6),
+    ],
+    [
+      user('first', 'user-1', 0),
+      flatAssistant('已完成', 'message-1', 1),
+      user('second', 'user-2', 5),
+      member('已完成', 'team-member-alice@2', 6),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'message-1', 'user-2', 'team-member-alice@2',
+  ]);
+});
+
+test('a previous-turn team bubble does not swallow the current live bubble', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [
+      user('first', 'user-1', 0),
+      leader('已完成', 'team-leader-old', 1),
+      user('second', 'user-2', 5),
+    ],
+    [
+      user('second', 'user-2', 5),
+      member('已完成', 'team-member-alice@2', 6),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-leader-old', 'user-2', 'team-member-alice@2',
   ]);
 });
 
