@@ -32,6 +32,7 @@ from openjiuwen.core.extension.data import JsonState, JsonStore, StateDependenci
 from openjiuwen.core.extension.data.files import run_file_operation
 from openjiuwen.core.extension.errors import OperationError, operation_error
 from openjiuwen.core.extension.manifest import has_manifest, load_manifest
+from openjiuwen.core.extension.schema.manifest import PackageDependency
 from openjiuwen.core.extension.management import (
     PACKAGE_QUERY_EVENT,
     QueryRequest,
@@ -51,6 +52,7 @@ from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartOutp
 from jiuwenswarm.extensions_v2.event_types.session_surface import RenderSurface
 from jiuwenswarm.extensions_v2.management.session_start import SessionStartGate
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY
+from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallState
 
 logger = logging.getLogger(__name__)
 
@@ -558,6 +560,66 @@ class ExtensionManager:
             return False
         await self._notify_inactive(package_id)
         return True
+
+    async def prune_missing_report_rows(self) -> None:
+        """Drop this host's report rows whose active copy was deleted by hand.
+
+        Core resolves an install against these rows before any management code
+        runs, so a stale row keeps failing the reinstall with
+        ``EXTENSION_PACKAGE_EXISTS`` even when the ledger and runtime are clean.
+        """
+
+        if self._bus is None:
+            return
+        context = context_for(self._bus)
+        service = context.install_report
+        try:
+            rows = await service.read_packages()
+        except Exception:  # noqa: BLE001 - reconciliation must not block the install
+            logger.warning("[ExtensionsV2] install report unavailable", exc_info=True)
+            return
+        store = ExtensionInstallState.for_install_dir(self.install_dir)
+        for state in rows.values():
+            version = state.active_version
+            if (
+                not version
+                or state.domain != DOMAIN_AGENT_SERVER
+                or state.process_id != service.process_id
+                or store.bundle_of(state.package_id) is not None
+            ):
+                continue
+            if (self.install_dir / state.package_id / version).is_dir():
+                continue
+            manifest = Manifest(
+                schema_version=1,
+                package_id=state.package_id,
+                version=version,
+                display_name=None,
+                description=None,
+                requires_host=None,
+                requires_packages=tuple(
+                    PackageDependency(package_id, specifier)
+                    for package_id, specifier in (state.requires or {}).items()
+                ),
+                extensions=(),
+                domain=DOMAIN_AGENT_SERVER,
+            )
+            try:
+                token = await service.begin_operation(manifest, "uninstall")
+            except ExtensionFailure:
+                logger.warning(
+                    "[ExtensionsV2] could not clean the report row of %s",
+                    state.package_id, exc_info=True,
+                )
+                continue
+            try:
+                await service.validate_operation(token, manifest, "uninstall")
+                report = ActivationReport("", state.package_id, "uninstall", "SUCCESS", None, None)
+            except ExtensionFailure as exc:
+                report = ActivationReport(
+                    "", state.package_id, "uninstall", "FAILED", None, None, exc.as_error(),
+                )
+            await _finish_operation(service, token, report=report, active=None, cleanup_pending=False)
 
     async def disable_version(self, package_id: str, version: str) -> ActivationReport:
         """Unload one stored version while keeping its files and manifest."""
