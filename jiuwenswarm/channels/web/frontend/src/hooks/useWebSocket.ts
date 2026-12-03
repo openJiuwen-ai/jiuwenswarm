@@ -3096,6 +3096,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // 「执行」分支会在请求发出前先乐观地关掉 Plan 开关并登记补发标记，失败时要撤回。
       let planExecuteOptimistic = false;
       let pendingAgentGroupId: string | undefined;
+      let submittedPermission: AskUserQuestionPayload | undefined;
+      let submittedInTeam = false;
       const skillPackageRequest = requestId.startsWith('symphony_experience_');
       try {
         const pendingQuestion = useChatStore.getState().getRuntime(sessionId)?.pendingQuestions[0];
@@ -3212,6 +3214,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 当成普通模式请求，进而把会话踢出 Plan。
           const resumeMode = resolveInterruptResumeMode(sessionId);
           const resolvedResumeMode = resolveOutgoingMode(sessionId, resumeMode);
+          if (effectiveSource === 'permission_interrupt' && permissionAnswers[0]?.card_id === requestId) {
+            submittedPermission = pendingQuestion;
+            submittedInTeam = isTeamAgentMode(resolvedResumeMode);
+          }
           // Let Team continue within its approved resume. A session-wide idle
           // event can belong to the planning round on the persistent stream.
           const executeInTeamResume = isPlanExecute && isTeamAgentMode(resolvedResumeMode);
@@ -3351,6 +3357,25 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const webError = error as WebError;
         if (pendingAgentGroupId) {
           clearFailedAgentGroupBinding(sessionId, pendingAgentGroupId);
+        }
+        if (submittedPermission && (
+          webError.code === 'permission_card_expired' ||
+          (submittedInTeam && webError.code === 'team_permission_card_not_found')
+        )) {
+          const store = useChatStore.getState();
+          const identity = pendingQuestionIdentity(submittedPermission);
+          const current = store.getRuntime(sessionId)?.pendingQuestions.find(
+            (question) => pendingQuestionIdentity(question) === identity,
+          );
+          if (current && current.interruptId === submittedPermission.interruptId) {
+            store.consumePendingQuestion(sessionId, current);
+            if (!submittedInTeam && 'reconcileIdleExecution' in webClient) {
+              // An expired card can survive its Worker. Only an idle runtime
+              // snapshot can settle the previous turn and unblock the queue.
+              void webClient.reconcileIdleExecution(sessionId).catch(() => {});
+            }
+          }
+          return false;
         }
         if (skillPackageRequest) {
           toast.open({
