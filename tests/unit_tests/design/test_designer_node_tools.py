@@ -329,6 +329,7 @@ def _wire_sheets(run_env: Any, tmp_path: Path, *, character: bool = True, scene:
     if character:
         ref = _drawn_sheet(tmp_path, "grandma.png")
         states["n_character"] = {"status": "completed", "output_ref": ref}
+        graph["nodes"][1]["config"]["character_name"] = "Grandma"
         edges.append({"id": "e_char", "source": "n_character", "target": "n_clip", "kind": "data"})
     if scene:
         ref = _drawn_sheet(tmp_path, "window.png")
@@ -350,7 +351,7 @@ async def test_a_clip_with_a_scene_sheet_stops_restating_the_room(node_tools, ru
     run_env["graph"]["metadata"] = {
         "production_specs": "FILM BIBLE: Grandma wears a cream wool sweater in every shot.",
         "style_lock": {"look": "photoreal"},
-        "costume_lock": "Grandma: cream wool sweater",
+        "costume_lock": "Grandma: cream wool sweater; Maya: goose-yellow knit dress",
         "spatial_lock": {"layout": "a table under a window"},
     }
     _wire_sheets(run_env, tmp_path)
@@ -368,13 +369,43 @@ async def test_a_clip_with_a_scene_sheet_stops_restating_the_room(node_tools, ru
     locks = packet["locks"]
     assert "spatial_lock" not in locks
     assert "production_specs" not in locks
-    # Wardrobe and the film look are facts the prompt still states: hiding them
-    # made a live clip agent invent clothes for a partly drawn cast.
-    assert locks["costume_lock"] == "Grandma: cream wool sweater"
+    # Grandma's own sheet is attached, so her look is drawn; Maya has no sheet in
+    # this call and keeps the words that are her only authority.
+    assert "cream wool sweater" not in str(locks.get("costume_lock") or "")
+    assert "goose-yellow knit dress" in str(locks.get("costume_lock") or "")
     assert locks["style_lock"] == {"look": "photoreal"}
     # Story locks still reach the shot.
     assert locks["positioning_lock"] == "Grandma stays by the window"
     assert packet["appearance_binding"]["covers"]
+
+
+async def test_a_clip_whose_scene_has_no_plate_keeps_its_context(node_tools, run_env, tmp_path):
+    run_env["graph"]["metadata"] = {
+        "costume_lock": "Grandma: cream wool sweater",
+        "spatial_lock": {"layout": "a table under a window"},
+    }
+    _wire_sheets(run_env, tmp_path, scene=False, character=False)
+    # The scene is wired, but it has not drawn its plate yet.
+    graph = run_env["graph"]
+    graph["nodes"].append(
+        {
+            "id": "n_scene",
+            "type": "image",
+            "label": "Scene 1",
+            "config": {"pipeline": "scene", "setting_id": "set_1"},
+        }
+    )
+    graph.setdefault("edges", []).append(
+        {"id": "e_scene", "source": "n_scene", "target": "n_clip", "kind": "data"}
+    )
+
+    packet = await node_tools.read_node_context(_ticket("n_clip"))
+
+    # One undrawn plate must not cost the clip its locks, its cast or its lines.
+    assert "error" not in packet
+    assert packet["reference_bindings"] == []
+    assert packet["locks"]["costume_lock"] == "Grandma: cream wool sweater"
+    assert packet["locks"]["spatial_lock"] == {"layout": "a table under a window"}
 
 
 async def test_a_clip_with_a_character_sheet_but_no_scene_sheet_keeps_the_room(
@@ -391,7 +422,8 @@ async def test_a_clip_with_a_character_sheet_but_no_scene_sheet_keeps_the_room(
     locks = packet["locks"]
     # No scene sheet is attached, so the room has to be described in words.
     assert locks["spatial_lock"] == {"layout": "a table under a window"}
-    assert locks["costume_lock"] == "Grandma: cream wool sweater"
+    # Grandma's sheet is attached, so her look is drawn rather than repeated.
+    assert "costume_lock" not in locks
 
 
 async def test_a_clip_with_a_scene_sheet_but_no_character_sheet_keeps_the_wardrobe(

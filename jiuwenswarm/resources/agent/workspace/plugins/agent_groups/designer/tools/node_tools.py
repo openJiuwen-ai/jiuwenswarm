@@ -219,7 +219,10 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
     approved_key = {"brief": "approved_brief", "storyboard": "approved_storyboard"}.get(pipeline)
     approved = str(meta.get(approved_key) or "").strip() if approved_key else ""
     edits = meta.get("user_canvas_edits")
-    plates = _clip_plates(ctx, node)
+    # Resolved once: the video call's real reference list decides both which
+    # locks are stale and which files are bound to which slot.
+    slots = _clip_slots(ctx, node)
+    plates = _clip_plates(slots)
     return {
         "node": {
             "id": node_id,
@@ -236,10 +239,15 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
         "approved_text": approved or None,
         "upstream_outputs": _upstream_outputs(ctx, node),
         "storyboard_row": _storyboard_row(ctx, node),
-        "locks": _locks(cfg, meta, clip_plates=plates),
+        "locks": _locks(
+            cfg,
+            meta,
+            clip_plates=plates,
+            covered=_covered_names(slots, env["graph"]),
+        ),
         "appearance_binding": _appearance_binding(plates),
         "continuity": _continuity(cfg, meta),
-        "reference_bindings": _reference_bindings(ctx, node),
+        "reference_bindings": _reference_bindings(ctx, node, slots),
         "prompt_limit": _prompt_limit(kind),
         "user_canvas_edits": list(edits) if isinstance(edits, list) else [],
     }
@@ -279,12 +287,12 @@ def _storyboard_row(ctx: Any, node: dict[str, Any]) -> dict[str, Any] | None:
 # show face, wardrobe and the room, so a second copy in words only gives the
 # video model a weaker source to drift from. Story locks (positioning, action,
 # relationship, crowd) are never withheld — a shot still needs them.
-def _clip_plates(ctx: Any, node: dict[str, Any]) -> tuple[bool, bool]:
-    """(character sheets attached, scene sheet attached) for this clip.
+def _clip_slots(ctx: Any, node: dict[str, Any]) -> list[Any] | None:
+    """The reference slots this clip's video call attaches.
 
-    Read from the slots the video call really attaches, not from the graph
-    config: a Director-built clip names its sheets through the upstream image
-    nodes, so the slots are the only place the truth lives.
+    ``None`` means "not a clip". An empty list means the clip's sheets could not
+    be read — a wired scene that has not drawn its plate yet — which is a state
+    the packet must survive: the clip keeps every lock and binds nothing.
     """
     from jiuwenswarm.common.schema.designer_graph import (
         NODE_ROLE_CLIP,
@@ -293,20 +301,109 @@ def _clip_plates(ctx: Any, node: dict[str, Any]) -> tuple[bool, bool]:
     )
 
     if node_pipeline(node) != NODE_ROLE_CLIP:
-        return (False, False)
+        return None
     from jiuwenswarm.server.runtime.designer.handlers.clip import (
         collect_clip_reference_slots,
     )
 
     try:
-        slots = collect_clip_reference_slots(ctx, node_clip_index(node), node=node)
-    except Exception:  # noqa: BLE001 — a clip whose sheets cannot be resolved keeps every lock
+        return list(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
+    except Exception:  # noqa: BLE001 — an undrawn sheet must not cost the whole packet
         logger.warning("[design-tools] clip reference slots unresolved", exc_info=True)
-        return (False, False)
+        return []
+
+
+def _clip_plates(slots: list[Any] | None) -> tuple[bool, bool]:
+    """(character sheets attached, scene sheet attached) from the resolved slots."""
     return (
-        any(slot.role == "character" for slot in slots),
-        any(slot.role == "scene" for slot in slots),
+        any(slot.role == "character" for slot in slots or []),
+        any(slot.role == "scene" for slot in slots or []),
     )
+
+
+def _covered_names(slots: list[Any] | None, graph: dict[str, Any] | None = None) -> frozenset[str]:
+    """Names whose own sheet this call attaches, so their look is drawn not written.
+
+    The lock spells a character the way the Director named her, which is the
+    character node's own name; the slot label is the fallback when the node is
+    not readable.
+    """
+    by_id = {
+        str(other.get("id") or ""): other
+        for other in ((graph or {}).get("nodes") or [])
+        if isinstance(other, dict)
+    }
+    names: set[str] = set()
+    for slot in slots or []:
+        if slot.role != "character":
+            continue
+        label = str(slot.label or "").strip()
+        if label:
+            names.add(label.casefold())
+        node = by_id.get(str(slot.node_id or ""))
+        if not isinstance(node, dict):
+            continue
+        config = node.get("config") if isinstance(node.get("config"), dict) else {}
+        for key in ("character_name", "cast_name", "label"):
+            value = str(config.get(key) or (node.get("label") if key == "label" else "") or "")
+            if value.strip():
+                names.add(value.strip().casefold())
+        for key in ("character_names", "cast_names"):
+            values = config.get(key)
+            if isinstance(values, list):
+                names.update(str(item).strip().casefold() for item in values if str(item).strip())
+    return frozenset(names)
+
+
+_LOOK_LOCK_KEYS = ("costume_lock", "wardrobe_lock")
+_LOOK_SEGMENT = re.compile(r"[;；|]")
+_LOOK_NAME = re.compile(r"^\s*([^:：=]{1,40})[:：]\s*")
+
+
+def _look_clauses(text: str) -> dict[str, str]:
+    """Per-character clauses of a combined wardrobe/costume lock, in order.
+
+    The Director writes these as ``Name: top=…; bottom=…; Name2: …`` (and
+    ``Name: … | Name2: …`` for wardrobe), so a clause belongs to the name that
+    opens it and unnamed fragments continue the clause above.
+    """
+    clauses: dict[str, list[str]] = {}
+    current = ""
+    for segment in _LOOK_SEGMENT.split(" ".join(str(text or "").split())):
+        piece = segment.strip()
+        if not piece:
+            continue
+        match = _LOOK_NAME.match(piece)
+        if match is not None:
+            current = match.group(1).strip()
+            clauses.setdefault(current, []).append(piece[match.end() :].strip())
+        else:
+            clauses.setdefault(current, []).append(piece)
+    return {name: "; ".join(part for part in parts if part) for name, parts in clauses.items()}
+
+
+def _without_covered_looks(value: Any, covered: frozenset[str]) -> Any:
+    """``value`` with the look clauses of characters whose sheet is attached removed.
+
+    A combined lock is the only place a replaced character's old wardrobe, hair
+    and face survive: the sheet shows the new look, the words still show the old
+    one, and the clip's authored prompt is passed through unchanged. Clauses for
+    names with no attached sheet stay, because words are their only authority.
+    """
+    if not covered or isinstance(value, dict):
+        return value
+    text = " ".join(str(value or "").split())
+    clauses = _look_clauses(text)
+    if not clauses:
+        return value
+    kept = {
+        name: clause
+        for name, clause in clauses.items()
+        if not name or name.casefold() not in covered
+    }
+    if len(kept) == len(clauses):
+        return value
+    return "; ".join(f"{name}: {clause}" if name else clause for name, clause in kept.items())
 
 
 def _locks(
@@ -314,6 +411,7 @@ def _locks(
     meta: dict[str, Any],
     *,
     clip_plates: tuple[bool, bool] = (False, False),
+    covered: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Graph-level ``*_lock`` entries overlaid by the node's own.
 
@@ -322,9 +420,10 @@ def _locks(
     has to shoot from several sides). The production bible stays with the image
     nodes that draw it.
 
-    Wardrobe stays: a clip whose cast is only partly drawn — someone walking out
-    of frame has no sheet in this call — still needs the words, and an agent with
-    no wardrobe facts invents them instead of following the plate.
+    Wardrobe stays, minus the characters whose own sheet is attached: a clip
+    whose cast is only partly drawn — someone walking out of frame has no sheet
+    in this call — still needs the words, and an agent with no wardrobe facts
+    invents them instead of following the plate.
     """
     character_plate, scene_plate = clip_plates
     hidden: set[str] = set()
@@ -338,6 +437,14 @@ def _locks(
             if key in hidden:
                 continue
             locks[key] = value
+    for key in _LOOK_LOCK_KEYS:
+        if key not in locks:
+            continue
+        trimmed = _without_covered_looks(locks[key], covered)
+        if trimmed:
+            locks[key] = trimmed
+        else:
+            del locks[key]
     specs = str(meta.get("production_specs") or "").strip()
     if specs and not (character_plate or scene_plate):
         locks["production_specs"] = specs
@@ -393,8 +500,17 @@ def _continuity(cfg: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
     return continuity
 
 
-def _reference_bindings(ctx: Any, node: dict[str, Any]) -> list[dict[str, Any]]:
-    """The reference files the node's generation attaches, in attach order."""
+def _reference_bindings(
+    ctx: Any,
+    node: dict[str, Any],
+    slots: list[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """The reference files the node's generation attaches, in attach order.
+
+    A clip uses the slots its context already resolved: an undrawn sheet yields
+    no bindings instead of raising a second time, so one missing plate cannot
+    cost the clip its locks and its lines.
+    """
     from jiuwenswarm.common.schema.designer_graph import (
         NODE_ROLE_CLIP,
         NODE_ROLE_COMPOSE,
@@ -404,7 +520,9 @@ def _reference_bindings(ctx: Any, node: dict[str, Any]) -> list[dict[str, Any]]:
 
     pipeline = node_pipeline(node)
     paths: list[Path] = []
-    if pipeline == NODE_ROLE_CLIP:
+    if slots is not None:
+        paths = [slot.path for slot in slots]
+    elif pipeline == NODE_ROLE_CLIP:
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
             collect_clip_reference_images,
         )
