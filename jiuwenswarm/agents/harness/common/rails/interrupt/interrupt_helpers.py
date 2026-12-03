@@ -1765,6 +1765,15 @@ def _default_interrupt_options() -> list[dict[str, str]]:
     return options
 
 
+def single_use_permission_options(options: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Restrict the original permission card to the current invocation."""
+    available = _default_interrupt_options() if options is None else options
+    return [
+        option for option in available
+        if resolve_permission_action(option.get("value") or option.get("label")) in {ALLOW_ONCE, REJECT}
+    ]
+
+
 def _is_always_allow_option(option: dict[str, Any]) -> bool:
     """权限「永久记住」与演进「总是允许」均映射到 ALWAYS_ALLOW。"""
     return resolve_permission_action(option.get("value") or option.get("label")) == ALWAYS_ALLOW
@@ -1806,7 +1815,7 @@ def _question_options_from_ui_options(
     message: str,
 ) -> list[dict[str, Any]]:
     if _extract_interrupt_metadata(value_obj).get("process_cli_allow_once_only") is True:
-        return [option for option in _default_interrupt_options() if option["value"] in {ALLOW_ONCE, REJECT}]
+        return single_use_permission_options()
     options = []
     for option in _extract_ui_options(value_obj):
         normalized = _normalize_question_option(option)

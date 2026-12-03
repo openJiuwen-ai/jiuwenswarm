@@ -254,6 +254,18 @@ def test_explicit_auto_builder_with_unrebuildable_model_fails_closed(
     assert rail.auto_reviewer is None
 
 
+@pytest.mark.parametrize(("options", "expected"), [
+    (None, ["allow_once", "reject"]),
+    ([], []),
+    ([{"value": "reject"}], ["reject"]),
+    ([{"value": "allow_once"}, {"value": "always_allow"}, {"value": "reject"}], ["allow_once", "reject"]),
+])
+def test_single_use_actions_come_from_original_options(options, expected):
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import single_use_permission_options
+
+    assert [option["value"] for option in single_use_permission_options(options)] == expected
+
+
 @pytest.mark.parametrize(
     "permissions",
     [

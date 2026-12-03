@@ -195,7 +195,7 @@ from jiuwenswarm.runtime.client_tools import client_tool_request_event
 from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
     ROOT_PERMISSION_ANSWER_KEY as _ROOT_PERMISSION_ANSWER_KEY,
     ROOT_PERMISSION_HANDOFF_KEY as _ROOT_PERMISSION_HANDOFF_KEY,
-    RootPermissionDispatch, RootPermissionDispatchHandoff,
+    RootPermissionDispatch, RootPermissionDispatchHandoff, validate_permission_answer_items,
 )
 from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import (
     SessionPermissionState,
@@ -18933,9 +18933,7 @@ class JiuWenSwarmDeepAdapter:
             validate_client_tool_answers(self._loop_session_of_instance(), inputs.get("query"))
         if (self._enable_auto_permission
                 and str(request.params.get("source") or "").strip() == "permission_interrupt"):
-            answers = request.params.get("answers")
-            if not isinstance(answers, list) or len(answers) != 1:
-                raise RootPermissionQueueError("permission_queue_one_answer_required")
+            validate_permission_answer_items(request.params.get("answers"))
         # An interrupt resume must preserve the pending assistant/tool ordering.
         if not isinstance(inputs.get("query"), InteractiveInput):
             await sync_conversation_context(self._instance, request.session_id)
