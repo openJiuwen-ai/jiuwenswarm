@@ -47,6 +47,8 @@ var
   CliExtractionStart: Integer;
   CliStage: Integer; // 0: inactive, 1: preserve, 2: extract, 3: initialize, 4: done, 5: prerequisite
   CliHelperRunning: Boolean;
+  ConfirmedLegacyUninstaller: String;
+  LegacyMigrationFailure: String;
   #ifdef ReplacingElectronNode
   CliElectronNodeOverlayVerified: Boolean;
   #endif
@@ -99,6 +101,27 @@ begin
   if Result then Log('[CLI] Retained old Node directory at ' + RetainedDir);
 end;
 #endif
+
+function GetLegacyAdminUninstaller(var ExePath: String): Boolean; forward;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ExePath: String;
+begin
+  Result := True;
+  if CurPageID <> wpReady then Exit;
+  ConfirmedLegacyUninstaller := '';
+  if not GetLegacyAdminUninstaller(ExePath) then Exit;
+  Result := MsgBox('检测到旧版本（管理员安装，位于 Program Files）。' + #13#10 +
+            '安装新版前将卸载旧版本，期间会弹出权限确认，请点击“是”。' + #13#10 +
+            '若应用正在运行，请先关闭后再继续。' + #13#10 + #13#10 +
+            '是否现在卸载旧版本？',
+            mbConfirmation, MB_YESNO) = IDYES;
+  if Result then
+    ConfirmedLegacyUninstaller := ExePath
+  else
+    Log('User declined legacy uninstall.');
+end;
 
 procedure EnsureCliProgress;
 begin
@@ -443,16 +466,20 @@ begin
       for I := 0 to GetArrayLength(TimingLines) - 1 do
         Log('[CLI] ' + Mode + ' ' + TimingLines[I]);
   if not Result then
-    if (Mode = 'Initialize') or (LegacyUninstaller <> '') then
+    if Mode = 'PreserveConfig' then
+    begin
+      LegacyMigrationFailure := 'Legacy configuration backup or uninstall failed (helper result ' + IntToStr(ResultCode) + ').';
+      if (ResultCode > 0) and LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
+        LegacyMigrationFailure := LegacyMigrationFailure + #13#10 + ReportLines[0];
+      Log(LegacyMigrationFailure);
+    end
+    else if Mode = 'Initialize' then
     begin
       if LoadStringsFromFile(ReportPath, ReportLines) and (GetArrayLength(ReportLines) > 0) then
         Log('[CLI] ' + Mode + ' failure: ' + ReportLines[0]);
     end
-    else if Mode = 'Preserve' then
-      MsgBox('External CLI preservation failed. Installation will stop before cleanup.' +
-        Chr(13) + Chr(10) + 'Details: ' + ReportPath, mbError, MB_OK)
     else
-      MsgBox('Legacy CLI settings could not be backed up.' +
+      MsgBox('External CLI preservation failed. Installation will stop before cleanup.' +
         Chr(13) + Chr(10) + 'Details: ' + ReportPath, mbError, MB_OK);
 end;
 
@@ -486,8 +513,6 @@ begin
     980, 990, ResultCode);
   Log('[CLI] End RestoreConfiguration; success=' + IntToStr(Ord(Result)) +
     '; result code=' + IntToStr(ResultCode));
-  if not Result then
-    MsgBox('Legacy agent configuration recovery failed. The encrypted snapshot remains in the user data directory.', mbError, MB_OK);
 end;
 
 procedure FinishCliProgress;

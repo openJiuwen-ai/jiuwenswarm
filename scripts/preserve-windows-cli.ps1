@@ -558,7 +558,8 @@ try {
         Assert-LegacyUninstallFinished
         if ($Mode -eq 'PreserveConfig') {
             Report-Progress 5 'Preserving upgrade settings...' '' -Force
-            Preserve-UpgradeConfig
+            try { Preserve-UpgradeConfig }
+            catch { throw "Could not back up legacy configuration: $($_.Exception.Message)" }
             Write-Json $ReportPath @{success=$true; mode=$Mode}
             if ($LegacyUninstaller) {
                 Invoke-LegacyUninstaller $LegacyUninstaller
