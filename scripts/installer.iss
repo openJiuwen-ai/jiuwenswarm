@@ -232,10 +232,11 @@ begin
 
   { The current per-user installation directory is writable by Setup. }
   CleanupStaleOpenJiuwenDescriptions();
+  { CLI initialization reports failures in the setup log. }
   if not PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize') then
-    RaiseException('External CLI initialization failed. Preserved files remain in the user data directory.');
+    Log('[CLI] Setup continues after CLI initialization failure.');
   if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\{#MyAppExeName}')) then
-    RaiseException('External CLI configuration recovery failed.');
+    RaiseException('Legacy agent configuration could not be restored. Keep any encrypted recovery snapshot in your WorkSwarm data directory.');
   FinishCliProgress;
 end;
 
@@ -402,6 +403,7 @@ var
   DownloadFailureReason: String;
 begin
   Result := '';
+  LegacyMigrationFailure := '';
   if not PreserveWindowsCli(ExpandConstant('{app}'), 'Preserve') then
   begin
     Result := 'External CLI preservation failed; installation stopped before cleanup.';
@@ -410,7 +412,10 @@ begin
   end;
   if not MigrateLegacyAdminInstall() then
   begin
-    Result := 'Legacy administrator installation migration failed.';
+    if LegacyMigrationFailure <> '' then
+      Result := LegacyMigrationFailure
+    else
+      Result := 'Legacy administrator installation migration failed.';
     AbortCliProgress;
     exit;
   end;
@@ -582,17 +587,14 @@ begin
   // No old admin install: clean per-user install, no UAC at all.
   if not GetLegacyAdminUninstaller(LegacyUninstaller) then
     Exit;
-  // Old admin install detected. Removing Program Files + HKLM requires admin,
-  // so we drive the old uninstaller with runas (one UAC during migration).
-  if MsgBox('检测到旧版本（管理员安装，位于 Program Files）。' + #13#10 +
-            '安装新版前将卸载旧版本，期间会弹出权限确认，请点击“是”。' + #13#10 +
-            '若应用正在运行，请先关闭后再继续。' + #13#10 + #13#10 +
-            '是否现在卸载旧版本？',
-            mbConfirmation, MB_YESNO) <> IDYES then
+  if CompareText(LegacyUninstaller, ConfirmedLegacyUninstaller) <> 0 then
   begin
+    LegacyMigrationFailure := 'An unconfirmed administrator installation was detected. Restart Setup to review the uninstall prompt.';
     Result := False;
     Exit;
   end;
+  // Old admin install detected. Removing Program Files + HKLM requires admin,
+  // so we drive the old uninstaller with runas (one UAC during migration).
   if not PreserveWindowsCli(ExtractFileDir(LegacyUninstaller), 'Preserve') then
   begin
     Result := False;
