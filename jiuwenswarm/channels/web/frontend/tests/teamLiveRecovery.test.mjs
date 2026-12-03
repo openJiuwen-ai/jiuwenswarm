@@ -79,6 +79,7 @@ for (const scenario of [
   'observer-owner', 'legacy-start', 'legacy-new-execution', 'observer-canonical',
   'sse-header-only', 'sse-header-new-task', 'execution-only-old', 'execution-only-new-task',
   'ancestry-only-old', 'ancestry-only-new-task',
+  'pruned-A-new-child', 'retained-A-new-child', 'pruned-A-new-root', 'pruned-A-old-child', 'pruned-A-new-grandchild',
 ]) {
   test(`Team live recovery: ${scenario}`, async () => {
     const sessionId = 'team-live-' + scenario;
@@ -89,6 +90,14 @@ for (const scenario of [
     useSessionStore.getState().setMode(sessionId, 'team');
     store.addMessage(sessionId, { id: 'user', role: 'user', content: 'Previous task', timestamp: new Date().toISOString() });
     const execution = { session_id: sessionId, execution_id: 'execution-B', request_id: 'round-B', state: 'running' };
+    const prunedOwner = scenario.startsWith('pruned-A-') || scenario.startsWith('retained-A-');
+    if (prunedOwner && !scenario.endsWith('new-root')) Object.assign(execution, {
+      request_id: 'control-B', root_request_id: 'round-B',
+      parent_execution_id: scenario.endsWith('grandchild') ? 'pruned-middle-B' : 'pruned-parent-B',
+    });
+    if (scenario === 'pruned-A-old-child') Object.assign(execution, {
+      execution_id: 'old-child-A', request_id: 'control-A', root_request_id: 'round-A', parent_execution_id: 'execution-A',
+    });
     if (scenario === 'same-execution') Object.assign(execution, { execution_id: 'execution-A', request_id: 'round-A' });
     if (scenario === 'old-child') execution.root_request_id = 'round-A';
     if (scenario === 'observer') execution.team = { observation_only: true };
@@ -112,12 +121,18 @@ for (const scenario of [
         runtime: {
           worker_instance: scenario === 'worker-changed' ? 'replacement' : 'worker', cursor: 4,
           is_processing: true,
-          dispatches: lineageProbe && !scenario.startsWith('ancestry-only-')
+          dispatches: prunedOwner ? [
+            { request_id: 'round-A', execution_id: 'execution-A', phase: 'completed' },
+            ...(scenario === 'pruned-A-old-child' ? [] : [{ request_id: 'round-B',
+              execution_id: scenario.endsWith('new-root') ? 'execution-B' : 'pruned-parent-B', phase: 'handler_returned' }]),
+          ] : lineageProbe && !scenario.startsWith('ancestry-only-')
             ? [{ request_id: 'round-A', execution_id: 'execution-A' }]
             : ownerProbe ? [{ request_id: 'round-A', execution_id: 'execution-A' },
             { request_id: 'observer-A', execution_id: 'observer-execution' }] : [],
           recovery_pending: scenario === 'pending-budget' || (scenario === 'pending-then-running' && fixture.reads < 3),
           executions: scenario === 'missing-identity' ? [] : [
+            ...(scenario === 'retained-A-new-child' ? [{ ...old, state: 'succeeded',
+              root_request_id: 'round-A', parent_execution_id: undefined }] : []),
             ...(lineageProbe && scenario.endsWith('new-task') ? [oldChild] : []),
             ...(ownerProbe ? [observer, old] : []),
             ...(scenario === 'mixed-executions' ? [
@@ -179,7 +194,8 @@ for (const scenario of [
         fixture.reply();
       }
       const resumes = ['new-execution', 'mixed-executions', 'worker-changed', 'pending-then-running',
-        'legacy-new-execution', 'observer-canonical'].includes(scenario) || (lineageProbe && scenario.endsWith('new-task'));
+        'legacy-new-execution', 'observer-canonical'].includes(scenario) || (lineageProbe && scenario.endsWith('new-task')) ||
+        (prunedOwner && scenario !== 'pruned-A-old-child');
       if (scenario !== 'live-closed-during-query') {
         const count = scenario.startsWith('pending-') ? 3 : 1;
         await until(() => snapshots.length >= count, 'snapshot delivery');
@@ -192,12 +208,12 @@ for (const scenario of [
       if (resumes) {
         assert.equal(store.getRuntime(sessionId).activeExecutionId, 'execution-B');
         assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, null);
-      } else if (ownerProbe || lineageProbe) {
+      } else if (ownerProbe || lineageProbe || prunedOwner) {
         assert.equal(store.getRuntime(sessionId).turnRevision, 1, 'cleanup cannot create a new turn');
         assert.equal(store.getRuntime(sessionId).interruptSettledEpoch, settledEpoch);
       }
       if (scenario === 'new-execution' || scenario === 'legacy-new-execution' || scenario === 'observer-canonical' ||
-        (lineageProbe && scenario.endsWith('new-task'))) {
+        (lineageProbe && scenario.endsWith('new-task')) || (prunedOwner && resumes)) {
         status('round-A', false, 5);
         await act(async () => pause(30));
         assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, true, 'old A terminal cannot end recovered B');
