@@ -16,6 +16,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator
+from uuid import uuid4
 
 from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 from openjiuwen.agent_teams.paths import (
@@ -6289,6 +6290,7 @@ async def _consume_stream_with_query(
     npc_turn_id = str(round_request_id or "")
     leader_name = getattr(getattr(team_spec, "leader", None), "member_name", None)
     leader_usage = _TeamLeaderRoundUsage()
+    leader_segment_id: str | None = None
     lg: TeamStreamLogger | None = None
     stream_cancelled = False
     recovery_busy = False
@@ -6319,7 +6321,7 @@ async def _consume_stream_with_query(
 
     async def _deliver(event: dict[str, Any]) -> None:
         """Broadcast one event and persist it when no waiter received it."""
-        nonlocal writer, npc_turn_id, recovery_busy
+        nonlocal writer, npc_turn_id, leader_segment_id, recovery_busy
         context = _ACTIVE_ROUND_HISTORY_CONTEXT.get(session_id)
         if (
             event.get("event_type") == "chat.processing_status"
@@ -6351,6 +6353,25 @@ async def _consume_stream_with_query(
         if recovery_token is not None and recovery_event and host_event:
             await _observe_recovery(event)
             recovery_busy = activity
+        if not npc_team and event.get("role") == TeamRole.LEADER.value:
+            event_type = event.get("event_type")
+            is_text_event = event_type in {"chat.delta", "chat.final"}
+            is_segment_final = event.get("final_mode") in {None, FINAL_MODE_PATCH_SEGMENT}
+            has_segment_text = bool(event.get("content") or leader_segment_id)
+            if is_text_event and is_segment_final and has_segment_text:
+                leader_segment_id = leader_segment_id or uuid4().hex
+                event["team_output_segment_id"] = leader_segment_id
+            segment_id = event.get("team_output_segment_id")
+            if segment_id:
+                # E2A text deltas carry the output phase; full events carry the segment ID.
+                wire_key = "output_phase_id" if event_type == "chat.delta" else "segment_id"
+                event[wire_key] = f"team-leader-segment-{segment_id}"
+            if event_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or event_type in {
+                "chat.final", "chat.llm_call_start", "chat.input_received",
+            }:
+                leader_segment_id = None
+        if event.get("event_type") == "chat.processing_status" and event.get("is_processing") is False:
+            leader_segment_id = None
         if event.get("event_type") == "chat.final" or (
             event.get("event_type") == "chat.processing_status"
             and event.get("is_processing") is False
@@ -6725,6 +6746,9 @@ async def _consume_stream_with_query(
                     # 标记 role=leader，使 _build_logical_targets() 走 godview 兜底
                     # （leader 不在 _ROLE_FANOUT 中，落到 [godview]）。
                     parsed["role"] = TeamRole.LEADER.value
+                    if leader_segment_id and parsed.get("event_type") == "chat.llm_call_start":
+                        # Close the previous text before the new call's output arrives.
+                        parsed["team_output_segment_id"] = leader_segment_id
                 parsed = _truncate_team_tool_result_event(parsed)
                 parsed = _attach_team_leader_identity(parsed, team_leader_identity)
                 if is_leader and _is_successful_exit_plan_result(parsed):
@@ -7851,6 +7875,7 @@ class _UnattendedTeamRoundHistoryWriter:
         self._reasoning_updated_at_ms: float | None = None
         self._reasoning_order: Any = None
         self._durable_final_content = ""
+        self._pending_team_segment_id: str | None = None
 
     @property
     def request_id(self) -> str:
@@ -7878,12 +7903,15 @@ class _UnattendedTeamRoundHistoryWriter:
             # Control frames carry no restorable payload; the history shell
             # filter would drop them anyway, so skip the write entirely.
             return
+        if evt_type == "chat.llm_call_start" and event.get("team_output_segment_id"):
+            await self.flush_pending_final()
         if evt_type == "chat.delta":
             content = str(event.get("content") or "")
             if content:
                 if self._pending_final_started_at is None:
                     self._pending_final_started_at = time.time()
                     self._pending_final_order = event.get("output_order")
+                    self._pending_team_segment_id = event.get("team_output_segment_id")
                 self._pending_final_chunks.append(content)
             return
         if evt_type == "chat.reasoning":
@@ -7932,13 +7960,24 @@ class _UnattendedTeamRoundHistoryWriter:
         """
         evt_type = str(event.get("event_type") or "")
         content = str(event.get("content") or "").strip()
+        if (
+            evt_type == "chat.delta"
+            and self._pending_team_segment_id
+            and self._pending_team_segment_id == event.get("team_output_segment_id")
+        ):
+            # If a boundary arrives without a full final, the waiter will save
+            # the suffix under the live ID. Give our unseen prefix its own ID.
+            self._pending_team_segment_id = uuid4().hex
         if evt_type == "chat.final" and content:
             self._reset_pending_final()
             # The consumer attaches only its own (post-attach) reasoning to
             # the final; keep the pre-attach reasoning as a standalone record.
             await self.flush_pending_reasoning()
             return
-        if evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or evt_type == "chat.final":
+        is_leader_segment_start = (
+            evt_type == "chat.llm_call_start" and bool(event.get("team_output_segment_id"))
+        )
+        if evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or evt_type == "chat.final" or is_leader_segment_start:
             await self.flush_pending_final()
             return
         # Other events leave the buffers untouched: the next boundary, a
@@ -7949,12 +7988,15 @@ class _UnattendedTeamRoundHistoryWriter:
         pending_text = "".join(self._pending_final_chunks)
         segment_started_at = self._pending_final_started_at
         segment_order = self._pending_final_order
+        segment_id = self._pending_team_segment_id
         self._reset_pending_final()
-        if not pending_text or pending_text == self._durable_final_content:
+        if not pending_text or (not segment_id and pending_text == self._durable_final_content):
             return
         extra_fields: dict[str, Any] = {}
         if segment_order is not None:
             extra_fields["output_order"] = segment_order
+        if segment_id:
+            extra_fields["team_output_segment_id"] = segment_id
         extra_fields = self._attach_reasoning_content(extra_fields)
         extra_fields = with_cross_session_history_metadata(
             extra_fields, self._cross_session_marker
@@ -8090,6 +8132,7 @@ class _UnattendedTeamRoundHistoryWriter:
         return result
 
     def _reset_pending_final(self) -> None:
+        self._pending_team_segment_id = None
         self._pending_final_chunks.clear()
         self._pending_final_started_at = None
         self._pending_final_order = None
