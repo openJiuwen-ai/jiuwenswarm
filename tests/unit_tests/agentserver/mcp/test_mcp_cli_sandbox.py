@@ -343,18 +343,27 @@ class TestDetachedAuth:
         # signal; the negative operand after the signal works in bash and dash.
         assert "--" not in script
 
+    def test_kill_process_refuses_pid_zero_and_one(self) -> None:
+        """A corrupted pid value must not turn the group kill into a
+        broadcast: ``kill -TERM -1 1`` signals every process the sandbox user
+        can reach, and ``-0`` targets the current process group."""
+        with patch.object(cli_sandbox, "run_in_sandbox") as run:
+            for bad in (0, 1, -5):
+                cli_sandbox.kill_process(bad)
+        run.assert_not_called()
+
     def test_kill_process_script_stays_idempotent(self) -> None:
         """The kill must stay best effort: a dead pid or a reaped session
         leader cannot fail the enclosing cancel flow."""
         with patch.object(
             cli_sandbox, "run_in_sandbox", return_value=CommandResult("x", 1),
         ):
-            cli_sandbox.kill_process(1)  # Must not raise.
+            cli_sandbox.kill_process(4242)  # Must not raise.
         with patch.object(
             cli_sandbox, "run_in_sandbox",
             return_value=CommandResult("x", -1, stderr="sandbox gone"),
         ):
-            cli_sandbox.kill_process(1)  # Must not raise.
+            cli_sandbox.kill_process(4242)  # Must not raise.
 
 
 def _cli_manifest() -> CliManifest:

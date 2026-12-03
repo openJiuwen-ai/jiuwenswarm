@@ -254,6 +254,13 @@ def kill_process(pid: int) -> None:
     to a same-pid exec.
     """
     p = int(pid)
+    if p <= 1:
+        # ``kill -TERM -1 1`` broadcasts to every process the sandbox user can
+        # signal (and ``-0`` hits the current process group). pid comes from
+        # the detached shell's pid file, so refuse anything that cannot be a
+        # session leader instead of widening the blast radius.
+        logger.warning("[mcp.cli_sandbox] refuse to kill unexpected pid %r", pid)
+        return
     run_in_sandbox(
         # TERM the session first so the login can flush credentials/log output,
         # then escalate after a grace period. The negative operand targets the
