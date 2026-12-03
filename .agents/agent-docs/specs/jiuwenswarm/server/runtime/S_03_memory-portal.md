@@ -10,7 +10,7 @@ files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memo
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-02
+最近一次修订日期：2026-12-03
 
 ## 边界与请求
 
@@ -53,7 +53,10 @@ Swarm 登录凭据和调用方自报的 Memory 身份头不转发；先校验外
 
 只对受信任的 Portal 文档设置允许同源脚本和下载的 CSP，并限制 `frame-ancestors 'self'`、
 `connect-src 'self'`；其他代理文档继续使用原有隔离策略。
-HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不保证剪贴板 API 可用。
+HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不保证原生剪贴板 API 可用。
+同源 Portal 文档加载后安装写入兼容层：优先调用原生 API，缺失或拒绝时复用 Swarm 文本选择复制。
+降级操作在 Portal 自己的文档和当前弹窗内执行，清理临时文本并恢复焦点；复制失败仍以拒绝结果交给 Portal 展示。
+兼容层不操作主页面的 navigator，不读取剪贴板，不注入跨域或非 Portal 页面；重新加载时按新文档重新安装。
 
 代理连接等待 5 秒，页面、静态资源和 bootstrap 网络等待 30 秒，Portal 业务 API 网络等待 300 秒。
 这些是网络 I/O 等待限制，不是端到端总时限；`memory.portal.open` 的后端 30 秒、前端 45 秒保持不变。

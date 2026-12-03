@@ -216,6 +216,7 @@ class RuntimeSupervisor:
         self._worker_instance: str | None = None
         self._runtime_loaded = False
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._failure_history: dict[tuple[str, str], set[asyncio.Task[None]]] = {}
         self._streams: dict[str, _InflightStream] = {}
         self._stream_queries: dict[str, str] = {}
         self._retired_streams: OrderedDict[str, None] = OrderedDict()
@@ -628,6 +629,13 @@ class RuntimeSupervisor:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         """Forward one execution request and wait until the Worker finishes it."""
+        supervise_task = self._loop_task
+        history_revision = await self._capture_failure_history_revision(request)
+        if supervise_task is not None and supervise_task.done():
+            await self._emit_error(
+                ws, request, send_lock, "runtime worker stopped", history_revision=history_revision,
+            )
+            return
         worker_id = self._affinity.worker_for(request.session_id)
         # connect() publishes the transport before hello validates its identity
         # and registers the Worker. Requests must wait for that whole barrier.
@@ -646,6 +654,7 @@ class RuntimeSupervisor:
             await self._emit_error(
                 ws, request, send_lock, self._fatal_reason or "runtime worker is not connected",
                 code="WORKER_UNSTABLE" if self._crash_retry_at > time.monotonic() else "WORKER_CLOSED",
+                history_revision=history_revision,
             )
             return
         loop = asyncio.get_running_loop()
@@ -686,7 +695,7 @@ class RuntimeSupervisor:
             result = await future
         except Exception as exc:  # noqa: BLE001
             await self._emit_error(
-                ws, request, send_lock, f"runtime worker closed: {exc}"
+                ws, request, send_lock, f"runtime worker closed: {exc}", history_revision=history_revision,
             )
             return
         finally:
@@ -711,6 +720,8 @@ class RuntimeSupervisor:
                 send_lock,
                 error,
                 code=str(result.get("code") or "WORKER_CLOSED"),
+                persist_worker_error=result.get("kind") != KIND_REQUEST_DONE,
+                history_revision=history_revision,
             )
 
     def request_stop(self) -> None:
@@ -1570,11 +1581,17 @@ class RuntimeSupervisor:
             return {"diagnostics_error": type(exc).__name__}
 
     def _write_diagnostics(self, reason: str) -> None:
+        from jiuwenswarm.server.supervisor.diagnostics import process_resources
+
         now = time.monotonic()
         stderr_path = getattr(self._process, "stderr_path", None)
         snapshot = {
             "reason": reason,
+            "observed_at": time.time(),
             "pid": self._worker_pid,
+            "worker_instance": self._worker_instance,
+            "worker_exit_code": getattr(self._process, "returncode", None),
+            "resources": process_resources(self._worker_pid),
             "generation": self._generation,
             "last_rx_age": now - self._last_rx,
             "ipc": self._diagnostic_stats(self._conn),
@@ -2084,6 +2101,100 @@ class RuntimeSupervisor:
         except (OSError, RuntimeError):
             logger.info("[Supervisor] gateway notify skipped; worker ipc is down")
 
+    def _should_persist_worker_error(self, request: AgentRequest, code: str) -> bool:
+        """Select Front-observed crashes without treating Worker refusals as crashes."""
+        from jiuwenswarm.common.schema.message import ReqMethod
+
+        if code not in {"WORKER_CLOSED", "WORKER_UNSTABLE"}:
+            return False
+        if any((self._closing, self._stopping, self._terminating)):
+            return False
+        if self._loop_task is not None and self._loop_task.cancelling():
+            return False
+        if request.req_method != ReqMethod.CHAT_SEND:
+            return False
+        has_request_id = bool(str(request.request_id or "").strip())
+        if not request.session_id or not has_request_id:
+            return False
+        return not (request.params or {}).get("attach_only", False)
+
+    async def wait_for_failure_history(self, request: AgentRequest) -> None:
+        """Keep a refresh after live failure delivery behind that session's commit."""
+        from jiuwenswarm.common.schema.message import ReqMethod
+        from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+        if not self._failure_history:
+            return
+        session_reads = {ReqMethod.HISTORY_GET, ReqMethod.SESSION_GET_METADATA}
+        list_reads = {ReqMethod.SESSION_LIST, ReqMethod.PROJECT_GET_SESSIONS,
+                      ReqMethod.PROJECT_PINNED_SESSIONS, ReqMethod.PROJECT_GET_CRON_SESSIONS}
+        if request.req_method not in session_reads | list_reads:
+            return
+        tenant = extract_tenant_key(request)
+        session_id = (request.params or {}).get("session_id") or request.session_id
+        tasks = []
+        for (owner, sid), pending in self._failure_history.items():
+            if owner != tenant:
+                continue
+            if request.req_method in session_reads and sid != session_id:
+                continue
+            tasks.extend(pending)
+        if tasks:
+            # Cancelling a query must not cancel its durable failure record.
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks))
+
+    async def _capture_failure_history_revision(self, request: AgentRequest) -> int | None:
+        """Capture lineage before dispatch, away from the error delivery path."""
+        from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
+
+        if not self._should_persist_worker_error(request, "WORKER_CLOSED"):
+            return None
+
+        def read_revision():
+            from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+            from jiuwenswarm.server.runtime.session.session_history import get_history_revision
+
+            with bind_control_tenant(request):
+                return get_history_revision(request.session_id)
+
+        try:
+            async with asyncio.timeout(5.0):
+                return await run_failure_history_io(read_revision)
+        except Exception:  # noqa: BLE001 - unavailable storage must not reject execution
+            logger.warning("[Supervisor] Failure history revision unavailable; request_id=%s",
+                           request.request_id, exc_info=True)
+            return None
+
+    async def _persist_failure_history(
+        self, request: AgentRequest, error: str, code: str, timestamp: float, key: tuple[str, str],
+        history_revision: int,
+    ) -> None:
+        def persist_failure():
+            from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+            from jiuwenswarm.server.runtime.session.session_history import persist_worker_failure
+
+            with bind_control_tenant(request):
+                persist_worker_failure(
+                    session_id=request.session_id, request_id=request.request_id,
+                    channel_id=request.channel_id, error=error, code=code, timestamp=timestamp,
+                    history_revision=history_revision,
+                )
+
+        try:
+            from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
+
+            async with asyncio.timeout(5.0):
+                await run_failure_history_io(persist_failure, write=True)
+        except Exception:  # noqa: BLE001 - live failure delivery must survive storage errors
+            logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s",
+                           request.request_id, exc_info=True)
+        finally:
+            pending = self._failure_history.get(key)
+            if pending is not None:
+                pending.discard(asyncio.current_task())
+                if not pending:
+                    self._failure_history.pop(key, None)
+
     async def _emit_error(
         self,
         ws: Any,
@@ -2092,22 +2203,38 @@ class RuntimeSupervisor:
         error: str,
         *,
         code: str = "WORKER_CLOSED",
+        persist_worker_error: bool = True,
+        history_revision: int | None = 0,
     ) -> None:
+        failure_task = None
+        failure_identity = {}
+        if persist_worker_error and history_revision is not None and self._should_persist_worker_error(request, code):
+            from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
+
+            timestamp = time.time()
+            key = (extract_tenant_key(request), request.session_id)
+            failure_task = asyncio.create_task(self._persist_failure_history(
+                request, error, code, timestamp, key, history_revision,
+            ))
+            self._failure_history.setdefault(key, set()).add(failure_task)
+            failure_identity = {
+                "message_id": f"{str(request.request_id).strip()}:worker-error", "timestamp": timestamp,
+            }
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=False,
-            payload={"error": error, "code": code, "session_id": request.session_id},
+            payload={"error": error, "code": code, "session_id": request.session_id,
+                     **failure_identity},
             metadata=request.metadata,
             agent_ref=request.agent_ref,
         )
         wire = encode_response(response, response_id=request.request_id)
         wire["session_id"] = request.session_id
-        if self._forwarder is None:
-            return
         try:
-            async with asyncio.timeout(_FORWARD_TIMEOUT):
-                await self._forwarder.send(wire, ws=ws, send_lock=send_lock)
+            if self._forwarder is not None:
+                async with asyncio.timeout(_FORWARD_TIMEOUT):
+                    await self._forwarder.send(wire, ws=ws, send_lock=send_lock)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "[Supervisor] Gateway error delivery failed; request_id=%s error=%s",
@@ -2115,6 +2242,9 @@ class RuntimeSupervisor:
                 error,
                 exc_info=True,
             )
+        finally:
+            if failure_task is not None:
+                await asyncio.shield(failure_task)
 
     @staticmethod
     def _schedule(coro: Any) -> None:

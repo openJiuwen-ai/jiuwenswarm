@@ -894,8 +894,7 @@ def compact_partial_session(
         remaining = len(kept)
 
         WRITE_QUEUE.join()
-        with FILE_LOCK:
-            _write_records_to_path(history_path, kept)
+        write_history_records(session_id, kept)
     else:
         raise ValueError(f"unknown direction: {direction}")
 
@@ -947,7 +946,13 @@ def compact_partial_session(
     }
 
     WRITE_QUEUE.join()
-    with FILE_LOCK:
+    metadata = lc.raw_metadata(session_id)
+    with (
+        lc.resource_lock("project", lc.project_id_for(metadata)),
+        lc.resource_lock("session", session_id),
+        FILE_LOCK,
+    ):
+        lc.write_guard(session_id)
         existing = load_history_records(session_id) if history_path.exists() else []
         if not isinstance(existing, list):
             existing = []

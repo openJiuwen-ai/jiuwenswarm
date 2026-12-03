@@ -113,6 +113,7 @@ function roundLifecycleFixture(client, sessionId, full = false) {
     isRecord: (value) => value !== null && typeof value === 'object',
     isReplayedFrame: (payload) => payload.runtime_event?.replayed === true,
     isRestoredOutputReplay,
+    roundFailureRef: { current: new Set() },
     teamCancelLiveSuppressRef: { current: new Set() },
     localSendPendingRef: { current: new Map() },
     processingRequestIdsRef: { current: new Map([[sessionId, 'original-request']]) },

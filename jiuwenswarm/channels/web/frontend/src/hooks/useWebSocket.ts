@@ -1093,6 +1093,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const userInputVersionRef = useRef(0);
   // 企业版团队取消成功后，丢掉该会话迟到的正文和 is_processing:true，直到用户再发一句。
   const teamCancelLiveSuppressRef = useRef(new Set<string>());
+  // Sessions whose current round has written a failure (chat.error / execution.error).
+  // The idle processing=false frame clears only marks left by PREVIOUS rounds; a
+  // failure written in the round that just ended must survive it — the sidebar
+  // badge is a live "did the latest round fail" indicator, and error rounds may
+  // end without chat.final (team suppresses final / error is the terminal state).
+  // Reset when a live round starts (live processing=true), so the next
+  // error-free round clears stale marks again. Set on every error write,
+  // including replayed ones: a replay-restored failure must not be wiped by a
+  // later live idle frame either.
+  const roundFailureRef = useRef(new Set<string>());
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const processingRequestIdsRef = useRef(new Map<string, string>());
   const processingRoundGuardRef = useRef(new ProcessingRoundGuard());
@@ -4329,6 +4339,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           if (!chatStore.getRuntime(sessionId)?.isLoadingHistory) {
             chatStore.setExecutionError(sessionId, null);
+            chatStore.setSessionError(sessionId, null);
             chatStore.setProcessing(sessionId, false);
             chatStore.setThinking(sessionId, false);
           }
@@ -4419,6 +4430,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // on team.completed, so we must NOT reset isProcessing here.
         if (!useChatStore.getState().getRuntime(sessionId)?.isLoadingHistory) {
           useChatStore.getState().setExecutionError(sessionId, null);
+          // 会话条目红叹号是实时错误指示：本轮正常收尾即清除 runtime.error 遗留，
+          // 否则上一轮的报错会挂在成功完成的会话上误导（下一轮开始才清来不及救
+          // "完成后不再有下一轮"的会话）。晚于 final 的 chat.error 仍会重新写入。
+          useChatStore.getState().setSessionError(sessionId, null);
           if (currentMode !== 'team') {
             // 有 active Goal 时，普通问答轮和 Goal 后续执行走同一条流；这次 chat.final 可能只是
             // 普通问答轮的收尾，Goal 紧接着还要继续跑。此时不能把它当"整段彻底结束"处理——
@@ -5331,6 +5346,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setExecutionError(sessionId, errorMsg);
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().setSessionError(sessionId, errorMsg);
+        // 本轮已失败：processing_status(false) 收尾时不得抹掉这条失败标记。
+        roundFailureRef.current.add(sessionId);
         useChatStore.getState().addMessage(sessionId, {
           id: prefixedMessageId('error-'),
           role: 'system',
@@ -5582,6 +5599,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (isProcessingNow && typeof payload.execution_id === 'string' && payload.execution_id) {
           useChatStore.getState().setActiveExecutionId(sessionId, payload.execution_id);
         }
+        if (isProcessingNow && !replayed) {
+          // 新一轮实时开始：上一轮的失败标记使命结束（成功轮的收尾点会清掉
+          // 状态，失败轮由收尾点保留），这里重置本轮失败旗标。
+          roundFailureRef.current.delete(sessionId);
+        }
         if (isProcessingNow && processingRequestId) {
           processingRequestIdsRef.current.set(sessionId, processingRequestId);
         }
@@ -5605,6 +5627,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         )) return;
         // 企业版 cron 整趟结束以 processing=false 为准（中间段 chat.final 不亮蓝点）
         if (!isProcessingNow) {
+          // 实时（非回放）的 processing=false 是一轮真正结束的信号：清除上一轮
+          // 遗留的会话级错误，避免成功收尾的会话条目挂着旧红叹号。回放的 idle
+          // 事件可能属于更早的轮次（见上文 replay 注释），不参与实时错误清理。
+          // error 与 executionError 由同一渲染判据（error || executionError）消费，
+          // 写点（chat.error/execution.error）成对写入，这里必须成对清除。
+          // 但本轮刚发生的失败不能在这里抹掉：错误轮可能没有 chat.final
+          // （team 抑制 final/错误即终态），红叹号是「最新一轮是否出错」的实时
+          // 指示，失败轮收尾后标记必须保留，直到下一轮实时开始（上方重置旗标）
+          // 且未再失败时才由这里清除。
+          if (!replayed && !roundFailureRef.current.has(sessionId)) {
+            useChatStore.getState().setExecutionError(sessionId, null);
+            useChatStore.getState().setSessionError(sessionId, null);
+          }
           const cronMeta = payload.cron as Record<string, unknown> | undefined;
           let cronJobId =
             cronMeta && typeof cronMeta.job_id === 'string' ? cronMeta.job_id.trim() : '';
@@ -5978,8 +6013,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useChatStore.getState().setExecutionError(sessionId, errorMsg);
         onErrorRef.current?.(errorMsg);
         useChatStore.getState().setSessionError(sessionId, errorMsg);
+        // 本轮已失败：processing_status(false) 收尾时不得抹掉这条失败标记。
+        roundFailureRef.current.add(sessionId);
         useChatStore.getState().addMessage(sessionId, {
-          id: isSessionBudgetExhausted ? sessionBudgetErrorId : prefixedMessageId('error-'),
+          id: isSessionBudgetExhausted ? sessionBudgetErrorId :
+            typeof payload.message_id === 'string' ? payload.message_id : prefixedMessageId('error-'),
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
@@ -6890,6 +6928,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (!sessionId) return;
         flushPendingStreamDelta(sessionId);
         useChatStore.getState().setExecutionError(sessionId, null);
+        // 会话终态兜底：与 executionError 同步清掉会话级错误遗留，终态后
+        // 不再有 processing_status(true) 来救，红叹号不能挂在已结束的会话上。
+        useChatStore.getState().setSessionError(sessionId, null);
         useChatStore.getState().setProcessing(sessionId, false);
         useChatStore.getState().setThinking(sessionId, false);
         // 会话终态兜底收口思考段（已闭合为幂等空操作）：错误路径可能没有
