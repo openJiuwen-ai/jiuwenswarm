@@ -73,6 +73,7 @@ Worker 的 round_settled、前端收尾保护与状态帧的 worker/sequence 去
 
 - G.CTL.03：先归类 execution_terminal，再合并段终态与轮终态，单个 if 的布尔条件由 4 个降为 3 个，保留原终态行为。
 - 统一通过 bool 归一化显式 is_processing，开始、结束与 stream claim 使用同一口径；缺少字段不视为完成。
+  is_complete 仍须显式为 True，拒绝 1 或字符串等非布尔完成声明，避免扩大轮终态判定。
 - 轮级 idle 保留 ask_user 问题，恢复订阅再查询 Runtime 的控制权。问题已答后移除旧交互并释放非 active 槽位；
   旧帧不能清理另一 execution 复用同一 control_id 的新问题。普通 execution/段终态继续沿用既有清理语义。
 - 在标记收尾窗口前复用 isRestoredOutputReplay，过滤已恢复输出覆盖的无 replayed 标记旧帧；
@@ -81,6 +82,6 @@ Worker 的 round_settled、前端收尾保护与状态帧的 worker/sequence 去
   loading 期间不消耗完成副作用的执行资格，真实下一轮仍能再次执行。
 
 修复前后台新增用例 13 项失败，前端新增用例 3 项失败，均为目标行为断言失败。
-本轮修复后两个分支后台各 198 项通过，前端分别 117 / 100 项通过，含完整状态 handler 的副作用验证。
+本轮修复后两个分支后台各 200 项通过，前端分别 117 / 100 项通过，含完整状态 handler 的副作用验证。
 Cron 完整 hook 延续上文仅补 SVG 资源 loader 的临时夹具，未更改其产品逻辑。
 上文 WHL/浏览器证据属于前一轮候选；本轮未将其充作新提交的安装或原远端业务验收。
