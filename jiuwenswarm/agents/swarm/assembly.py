@@ -578,7 +578,10 @@ def enrich_team_spec_for_swarm(
 
     configure_agent_teams_home()
     scheduled_inprocess = spec.dispatch_mode == "scheduled" and spec.spawn_mode == "inprocess"
-    if scheduled_inprocess and "enable_fork" not in spec.model_fields_set:
+    # Core rejects fork for a leader on a third-party harness, so the
+    # scheduled default must not switch it on there.
+    leader_on_cli = bool(getattr(spec.leader, "cli_agent", None))
+    if scheduled_inprocess and not leader_on_cli and "enable_fork" not in spec.model_fields_set:
         spec.enable_fork = True
     register_swarm_providers()
     _ensure_external_team_transport(spec, channel_id)

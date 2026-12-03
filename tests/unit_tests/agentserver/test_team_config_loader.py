@@ -1906,6 +1906,28 @@ def test_member_goal_remains_yaml_only_and_leader_cli_is_rejected() -> None:
         load_team_spec_dict(config_base=config)
 
 
+@pytest.mark.parametrize(("raw", "expected"), [(" claude ", "claude"), ("", None), (None, None)])
+def test_leader_cli_agent_reaches_the_team_spec(raw: str | None, expected: str | None) -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team["external_cli_agents"] = [{"cli_agent": "claude"}]
+    team["leader"] = {"display_name": "CLI Leader", "cli_agent": raw}
+    spec = TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+    assert spec.leader.cli_agent == expected
+    assert spec.leader.display_name == "CLI Leader"
+
+
+def test_undeclared_leader_cli_agent_is_rejected_by_core() -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["modes"]["team"]["demo_team"]["leader"] = {"cli_agent": "codex"}
+    with pytest.raises(ValueError, match="not declared in external_cli_agents"):
+        TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+
+
 def test_goal_enablement_rejects_an_old_core_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     from openjiuwen.agent_teams.schema.blueprint import LeaderSpec
 

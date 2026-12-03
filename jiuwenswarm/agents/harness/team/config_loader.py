@@ -568,6 +568,9 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         or str(leader_raw.get("display_name", "")).strip()
         or "TeamLeader"
     )
+    # A third-party harness leader names one of external_cli_agents; core
+    # validates the pairing, so only blank values are dropped here.
+    cli_agent = str(leader_raw.get("cli_agent") or "").strip() or None
     return {
         "goal": normalize_team_goal(leader_raw.get("goal"), path="leader.goal")
         if team_raw.get("dispatch_mode") == "scheduled" else None,
@@ -575,6 +578,7 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         "display_name": leader_raw.get("display_name", "Team Leader"),
         "name": leader_name,
         "persona": leader_raw.get("persona", "天才项目管理专家"),
+        "cli_agent": cli_agent,
     }
 
 
