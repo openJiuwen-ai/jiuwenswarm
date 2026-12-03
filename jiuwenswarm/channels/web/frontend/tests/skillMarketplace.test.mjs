@@ -20,7 +20,7 @@ await i18next.use(initReactI18next).init({
   lng: 'en', showSupportNotice: false, resources: { en: { translation: {} } },
 });
 const { MarketplaceView } = await import('../node_modules/.cache/skill-marketplace/MarketplaceView.mjs');
-const { groupMarketplaceSkills, resolveSkillFileReference } = await import(
+const { groupMarketplaceSkills, isSkillDescriptionFileLink, resolveSkillFileReference } = await import(
   '../node_modules/.cache/skill-marketplace/skillPanelUtils.mjs'
 );
 
@@ -51,6 +51,16 @@ test('resolves relative skill file references from the active Markdown file', ()
   assert.equal(resolveSkillFileReference('SKILL.md', 'https://example.com/guide.md'), null);
   assert.equal(resolveSkillFileReference('SKILL.md', '/workspace/guide.md'), null);
   assert.equal(resolveSkillFileReference('SKILL.md', '../outside.md'), null);
+});
+
+test('skillhub detail file paths stay plain text while web and anchor links stay links', () => {
+  assert.equal(isSkillDescriptionFileLink('workflow.md'), true);
+  assert.equal(isSkillDescriptionFileLink('./workflow.md'), true);
+  assert.equal(isSkillDescriptionFileLink('roles/diagnostician.md'), true);
+  assert.equal(isSkillDescriptionFileLink('workflow.md#step-1'), true);
+  assert.equal(isSkillDescriptionFileLink('#inline-personas'), false);
+  assert.equal(isSkillDescriptionFileLink('https://example.com/workflow.md'), false);
+  assert.equal(isSkillDescriptionFileLink('mailto:author@example.com'), false);
 });
 
 for (const searchKeyword of ['', 'standup']) {
