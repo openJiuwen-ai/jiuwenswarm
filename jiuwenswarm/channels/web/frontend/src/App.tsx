@@ -4274,6 +4274,7 @@ function AppContent({
       (pendingRuntime?.enabledPlugins ?? []).forEach((id) => sessionStore.addEnabledPlugin(newSid, id));
       (pendingRuntime?.draftDisabledPlugins ?? []).forEach((id) => sessionStore.removeEnabledPlugin(newSid, id));
       (pendingRuntime?.enabledMcps ?? []).forEach((name) => sessionStore.addEnabledMcp(newSid, name));
+      (pendingRuntime?.appliedPresetMcps ?? []).forEach((name) => sessionStore.markPresetMcpApplied(newSid, name));
       if (pendingRuntime?.metadata) sessionStore.setSessionMetadata(newSid, pendingRuntime.metadata);
       if (pendingRuntime?.teamGroupIdentity) {
         sessionStore.setTeamGroupIdentity(newSid, pendingRuntime.teamGroupIdentity);
@@ -4544,6 +4545,7 @@ function AppContent({
         useSessionStore.getState().clearEnabledPlugins(NEW_CONVERSATION_ID);
         const pendingEnabledMcps = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.enabledMcps ?? [];
         pendingEnabledMcps.forEach((name) => useSessionStore.getState().addEnabledMcp(newSid, name));
+        (newRuntime?.appliedPresetMcps ?? []).forEach((name) => useSessionStore.getState().markPresetMcpApplied(newSid, name));
         useSessionStore.getState().clearEnabledMcps(NEW_CONVERSATION_ID);
         const pendingAgentSelection = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.agentSelectionIntent ?? { kind: 'keep' as const };
         useSessionStore.getState().setAgentSelectionIntent(newSid, pendingAgentSelection);
@@ -5066,7 +5068,12 @@ function AppContent({
       const sourceSession = sourceSessionStore.sessions.find((session) => session.session_id === sourceSessionId);
       const sourceRuntime = sourceSessionStore.getRuntime(sourceSessionId);
       const sourceMode = sourceSession?.mode ?? sourceRuntime?.mode ?? mode;
-      const equipmentOverride: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] } = {};
+      const equipmentOverride: {
+        agent_template_name?: string;
+        plugin_names?: string[];
+        mcp?: string[];
+        preset_mcp_applied?: string[];
+      } = {};
       if (sourceRuntime?.agentSelectionIntent.kind === 'select') {
         equipmentOverride.agent_template_name = sourceRuntime.agentSelectionIntent.id;
       } else if (sourceRuntime?.agentSelectionIntent.kind === 'clear') {
@@ -5075,6 +5082,7 @@ function AppContent({
       if (sourceRuntime?.extensionsHydrated) {
         equipmentOverride.plugin_names = sourceRuntime.enabledPlugins;
         equipmentOverride.mcp = sourceRuntime.enabledMcps;
+        equipmentOverride.preset_mcp_applied = sourceRuntime.appliedPresetMcps ?? [];
       }
       const result = await request<{ session_id?: string }>(
         'session.fork',

@@ -3657,6 +3657,11 @@ class JiuWenSwarmDeepAdapter:
                 agent_template_name=bound_name,
                 plugin_names=[],
                 mcp=params.get("mcp"),
+                **(
+                    {"preset_mcp_applied": params.get("preset_mcp_applied")}
+                    if "preset_mcp_applied" in params
+                    else {}
+                ),
             )
             return None
 
@@ -3787,6 +3792,11 @@ class JiuWenSwarmDeepAdapter:
             agent_template_name=params.get("agent_template_name"),
             plugin_names=selected_plugins,
             mcp=params.get("mcp"),
+            **(
+                {"preset_mcp_applied": params.get("preset_mcp_applied")}
+                if "preset_mcp_applied" in params
+                else {}
+            ),
         )
         if app_package is not None and "client_state" in params:
             from jiuwenswarm.server.client_attachments import save_client_state

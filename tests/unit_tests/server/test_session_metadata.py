@@ -3664,6 +3664,36 @@ def test_session_equipment_survives_full_metadata_write(sessions_dir):
     assert _read_json(sessions_dir / "sess_expert" / "metadata.json")["title"] == "renamed"
 
 
+def test_preset_mcp_applied_is_saved_and_kept_when_omitted(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_equipment,
+        init_session_metadata,
+        save_session_equipment,
+    )
+
+    init_session_metadata(
+        session_id="sess_preset",
+        channel_id="web",
+        user_id="user_1",
+        title="preset",
+    )
+    save_session_equipment(
+        "sess_preset",
+        mcp=["preset-a"],
+        preset_mcp_applied=["preset-a", "preset-a", " preset-b "],
+    )
+    assert get_session_equipment("sess_preset")["preset_mcp_applied"] == ["preset-a", "preset-b"]
+    assert get_session_equipment("sess_preset")["mcp"] == ["preset-a"]
+
+    save_session_equipment("sess_preset", plugin_names=["memory"])
+    saved = get_session_equipment("sess_preset", cache_bust=True)
+    assert saved["plugin_names"] == ["memory"]
+    assert saved["preset_mcp_applied"] == ["preset-a", "preset-b"]
+    assert _read_json(sessions_dir / "sess_preset" / "metadata.json")["session_equipment"][
+        "preset_mcp_applied"
+    ] == ["preset-a", "preset-b"]
+
+
 def test_update_creates_metadata_with_session_language(sessions_dir):
     """metadata 创建分支必须持久化 session_language（issue 7491 补充发现 A）。"""
     from jiuwenswarm.server.runtime.session.session_metadata import (

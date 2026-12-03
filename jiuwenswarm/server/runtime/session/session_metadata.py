@@ -2320,16 +2320,35 @@ def _normalize_session_equipment_names(value: Any) -> list[str]:
     return out
 
 
+class _KeepPresetMcpApplied:
+    """Sentinel: ``save_session_equipment`` leaves ``preset_mcp_applied`` unchanged."""
+
+
+_KEEP_PRESET_MCP_APPLIED = _KeepPresetMcpApplied()
+
+
 def save_session_equipment(
     session_id: str,
     *,
     agent_template_name: Any = "",
     plugin_names: Any = None,
     mcp: Any = None,
+    preset_mcp_applied: Any = _KEEP_PRESET_MCP_APPLIED,
 ) -> None:
-    """Persist the effective chat equipment after a successful mount."""
+    """Persist the effective chat equipment after a successful mount.
+
+    ``preset_mcp_applied`` records preset connectors whose default-on decision
+    has already been made. Omitting it keeps the previously saved list so a
+    plugin-only write does not forget which presets the user turned off.
+    """
     if not isinstance(session_id, str) or not session_id.strip():
         return
+    if preset_mcp_applied is _KEEP_PRESET_MCP_APPLIED:
+        applied = _normalize_session_equipment_names(
+            get_session_equipment(session_id, cache_bust=True).get("preset_mcp_applied")
+        )
+    else:
+        applied = _normalize_session_equipment_names(preset_mcp_applied)
     snapshot = {
         "agent_template_name": (
             agent_template_name.strip()
@@ -2338,6 +2357,7 @@ def save_session_equipment(
         ),
         "plugin_names": _normalize_session_equipment_names(plugin_names),
         "mcp": _normalize_session_equipment_names(mcp),
+        "preset_mcp_applied": applied,
     }
     if get_session_equipment(session_id, cache_bust=True) == snapshot:
         return
@@ -2375,6 +2395,7 @@ def get_session_equipment(
         ),
         "plugin_names": _normalize_session_equipment_names(raw.get("plugin_names")),
         "mcp": _normalize_session_equipment_names(raw.get("mcp")),
+        "preset_mcp_applied": _normalize_session_equipment_names(raw.get("preset_mcp_applied")),
     }
 
 

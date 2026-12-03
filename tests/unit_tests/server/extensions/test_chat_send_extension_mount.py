@@ -313,6 +313,7 @@ class TestChatSendMountAndGates:
             "agent_template_name": "alpha",
             "plugin_names": ["beta"],
             "mcp": ["filesystem"],
+            "preset_mcp_applied": [],
         }
 
     async def test_hub_asset_uuids_are_copied_as_runtime_package_ids_before_gates(

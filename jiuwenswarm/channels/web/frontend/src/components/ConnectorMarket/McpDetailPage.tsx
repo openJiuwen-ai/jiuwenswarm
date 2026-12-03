@@ -130,11 +130,17 @@ export function McpDetailPage({
     return resolveDetailConnector(name, lists);
   });
   // Cache by runtime name + sourceId (enterprise multi-source); see detailCacheKey.
+  // Preset show is unscoped: loadDetail writes the bare name. Reading with the
+  // catalogue source id looks up a different slot, so the tools never render
+  // and the page falls back to the list card ("Enterprise preset MCP").
   const runtimeName = connector?.runtimePackageName ?? name;
   const catalogSourceId = useConnectorStore((s) => s.catalogSourceId);
-  const detailSourceId = connector?.sourceId || catalogSourceId || undefined;
+  const presetDetail = isEnterprise() && connector?.source === 'preset';
+  const detailSourceId = presetDetail
+    ? undefined
+    : connector?.sourceId || catalogSourceId || undefined;
   const detail = useConnectorStore(
-    (s) => s.detailCache[detailCacheKey(runtimeName, connector?.sourceId || s.catalogSourceId)],
+    (s) => s.detailCache[detailCacheKey(runtimeName, detailSourceId)],
   );
   const tools = detail?.tools;
   // mcp.show 一次性带回的预置技能（name+description），之前只用了同批返回的 tools，这份完全
@@ -154,6 +160,10 @@ export function McpDetailPage({
   const [confirmUnbind, setConfirmUnbind] = useState(false);
   const [busy, setBusy] = useState(false);
   const confirmActionRef = useRef(false);
+  // One fresh mcp.show per preset open. A previous visit can cache tools: []
+  // from before the server learned how to list preset tools; the short-circuit
+  // in loadDetail would keep that empty card until a full reload.
+  const presetRefreshKey = useRef<string | null>(null);
 
   // 全局默认装备开关的视图数据。defaults 为 null（get 未返回）时开关置灰且不参与
   // 切换——PUT 语义要求"完整期望清单"，读不到现有清单时盲开会把其他默认项清掉，
@@ -203,13 +213,19 @@ export function McpDetailPage({
     if (!connector) return;
     // mcp.show 一次性带回 skills+tools（见文档 §5.2）；未安装 Hub 也走远程 get_detail。
     // 当前 source 的 cache key 有值时 loadDetail 自己的守卫会短路，不会产生多余请求。
+    const sourceId = presetDetail ? undefined : detailSourceId;
+    if (connector.source === 'hub' && !connector.installed && !sourceId) return;
+    const showId =
+      connector.source === 'hub' && !connector.installed
+        ? connector.hubAssetId || connector.id
+        : runtimeName;
+    if (presetDetail) {
+      if (presetRefreshKey.current === runtimeName) return;
+      presetRefreshKey.current = runtimeName;
+      loadDetail(runtimeName, { sourceId, id: showId, refresh: true });
+      return;
+    }
     if (!detail) {
-      const sourceId = connector.source === 'preset' ? undefined : detailSourceId;
-      if (connector.source === 'hub' && !connector.installed && !sourceId) return;
-      const showId =
-        connector.source === 'hub' && !connector.installed
-          ? connector.hubAssetId || connector.id
-          : runtimeName;
       loadDetail(runtimeName, { sourceId, id: showId });
     }
   }, [
@@ -221,6 +237,7 @@ export function McpDetailPage({
     connector?.id,
     catalogSourceId,
     detailSourceId,
+    presetDetail,
     runtimeName,
     detail,
     loadDetail,
