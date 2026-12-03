@@ -196,8 +196,8 @@ If `storage.artifact_root` is explicitly set to a directory whose name differs f
 
 | Element | Description |
 |---------|-------------|
-| **Node** | Blue nodes represent individual skills. Each installed skill pack appears as one orange node |
-| **Edge** | A solid line connects compatible skills. Dashed orange lines point from a skill pack to its member skills |
+| **Node** | Blue nodes represent individual skills. Each installed SkillPack appears as one orange node |
+| **Edge** | A solid line connects compatible skills. Dashed orange lines point from a SkillPack to its member skills |
 | **Direction** | On a solid line, `A -> B` means skill A can feed its output into skill B |
 | **Link strength** | The percentage indicating how strongly two skills can connect; higher link strength makes an edge a stronger orchestration candidate |
 | **In-degree** | How many upstream skills can feed into this skill under the current filters |
