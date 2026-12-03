@@ -83,6 +83,7 @@ generated: true
 | [jiuwenswarm/runtime/symphony](#module-jiuwenswarm-runtime-symphony) |
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
+| [jiuwenswarm/server/front](#module-jiuwenswarm-server-front) |
 | [jiuwenswarm/server/ipc](#module-jiuwenswarm-server-ipc) |
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
@@ -235,6 +236,7 @@ generated: true
 | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) | D | 内置 Skill 总目录与按需加载设计方案 | kdgmpw | — |
 | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) | D | NPC 主从会话与按需搜索工具 | kdgmpw | — |
 | [F_20261104_1225_npc-team-member-sessions](features/F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
+| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-memory"></a>
@@ -483,6 +485,7 @@ generated: true
 | [B_20261130_1519_app-publish-version-authority](bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261130_1520_webui-input-below-slot-contract](bugfix/extensions/B_20261130_1520_webui-input-below-slot-contract.md) | B | conversation.input.below 槽位契约漂移导致 ui.ready 无法恢复实例 | kusanagima | 无独立 D：基于现有 WebUI 槽位与 ready 派发契约的缺陷修复，无独立设计文档。 |
 | [B_20261130_1619_application-menu-refresh-ready-race](bugfix/jiuwenswarm/extensions_v2/B_20261130_1619_application-menu-refresh-ready-race.md) | B | application.menu 刷新后首次 ready 竞态导致入口消失 | kusanagima | 无独立 D：基于现有 application 槽位和 ui.ready 重连契约的启动时序修复，无独立设计文档。 |
+| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [B_20261201_1918_iframe-bridge-session-isolation](bugfix/jiuwenswarm/channels/web/frontend/B_20261201_1918_iframe-bridge-session-isolation.md) | B | 插件桥接来源校验及轨迹选择会话隔离修复 | wangcan103 | 无独立 D：根据用户确认的四条检视意见修复现有宿主集成，无独立设计文档。 |
 | [B_20261202_1702_macos-git-availability](bugfix/jiuwenswarm/server/runtime/session/B_20261202_1702_macos-git-availability.md) | B | 修复 macOS 项目 Git 不可用时的分支名误报 | kdgmpw | 无独立 D：修复现有项目 Git 接口的错误归类，沿用项目与会话管理文档定义的 Git 状态。 |
 | [B_20261130_1519_app-publish-version-authority](bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
@@ -962,6 +965,14 @@ generated: true
 | [S_01_team-goal-config](specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md) | S | Swarm 团队 Goal 配置契约 | alan_cheng | — |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
+<a id="module-jiuwenswarm-server-front"></a>
+
+## jiuwenswarm/server/front
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
+
 <a id="module-jiuwenswarm-server-ipc"></a>
 
 ## jiuwenswarm/server/ipc
@@ -1097,6 +1108,7 @@ generated: true
 | [B_20261127_1143_chat-reply-loss](bugfix/jiuwenswarm/server/B_20261127_1143_chat-reply-loss.md) | B | 修复会话无回复与集群审批后未执行 | kdgmpw | 无独立 D：修复现有对话派发和计划审批流程，依据 Issue #7119 的原始日志与复现。 |
 | [B_20261127_1615_team-leader-context-usage](bugfix/jiuwenswarm/server/B_20261127_1615_team-leader-context-usage.md) | B | TokenWeather 在集群会话中缺少主 Agent 上下文用量 | lizhiyuan | 无独立 D：在现有插件用量查询与事件契约上修复集群主 Agent 的归属判断，无独立设计文档。 |
 | [B_20261130_1510_context-snapshot-lock](bugfix/jiuwenswarm/server/runtime/session/B_20261130_1510_context-snapshot-lock.md) | B | 上下文快照慢刷盘占用会话锁，导致原生消息落盘超时 | 刘瑜 | 无独立 D：修正现有持久化锁的范围，保留快照格式、原生 checkpoint 提交权威及生命周期围栏，无独立设计文档。 |
+| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [B_20261201_1550_cross-session-reply](bugfix/jiuwenswarm/server/runtime/session/B_20261201_1550_cross-session-reply.md) | B | 跨会话消息的结果只靠目标模型自觉回传，发送方等不到下文 | zhiwen | 无独立 D：在跨会话消息既有设计（单向投递、目标需要回信时自行调用发送工具）之上，新增由平台保证的可选回传；无独立设计文档，取舍记录在本文。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [B_20261202_0036_closed-document-rejects-messages](bugfix/jiuwenswarm/server/runtime/session/B_20261202_0036_closed-document-rejects-messages.md) | B | 文档关闭后，另一个文档仍能给它的对话发任务 | zhiwen | 无独立 D：会话间消息的既有校验链不变，在发送入口和执行前各加一项文档是否打开的检查。无独立设计文档，取舍记录在本文。 |
@@ -1128,6 +1140,7 @@ generated: true
 | [B_20261110_1042_issue6191-ipc-recovery](bugfix/jiuwenswarm/server/ipc/B_20261110_1042_issue6191-ipc-recovery.md) | B | IPC 突发积压与降级就绪重连导致 Runtime 失败 | 刘瑜 | 无独立 D：对现有有界 IPC 和 Runtime 恢复状态机的小范围修复，无独立设计。 |
 | [B_20261123_1757_harmony-process-identity](bugfix/jiuwenswarm/server/B_20261123_1757_harmony-process-identity.md) | B | HarmonyOS 拒绝读取全局 proc stat 时 Worker HELLO 失败 | 刘瑜 | 无独立 D：按用户明确修复任务和已有受限系统回退补齐调用方，无独立设计。 |
 | [B_20261127_1636_macos-resident-worker-clock-drift](bugfix/jiuwenswarm/server/supervisor/B_20261127_1636_macos-resident-worker-clock-drift.md) | B | macOS 升级后旧 Worker 因创建时间漂移无法退出 | XINCHEN ZHANG | 无独立 D：在现有 Worker HELLO、部署归属和关闭应答契约内修复旧版兼容路径，无独立设计文档。 |
+| [B_20261130_2109_worker-failure-history](bugfix/jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-worker"></a>
