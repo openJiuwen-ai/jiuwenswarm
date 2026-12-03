@@ -148,15 +148,15 @@ async function mountConnection(context, sessionIds, setup = () => {}) {
     async respond(request, payload, ok = true) {
       await act(async () => socket.onmessage({ data: JSON.stringify({ type: 'res', id: request.id, ok, payload, ...(!ok ? { error: 'send rejected', code: 'SEND_REJECTED' } : {}) }) }));
     },
-    beginSend(content, sessionId = sessionIds[0]) {
+    beginSend(content, sessionId = sessionIds[0], mediaItems) {
       let pending;
-      act(() => { pending = api.sendMessage(content, sessionId); });
+      act(() => { pending = api.sendMessage(content, sessionId, mediaItems); });
       return pending;
     },
-    async send(content, sessionId = sessionIds[0]) {
+    async send(content, sessionId = sessionIds[0], mediaItems) {
       let pending;
       await act(async () => {
-        pending = api.sendMessage(content, sessionId);
+        pending = api.sendMessage(content, sessionId, mediaItems);
         void pending.catch(() => {});
       });
       return { pending };
@@ -1572,4 +1572,259 @@ for (const background of ['heartbeat', 'cross-session']) {
       } finally { await c.dispose(); }
     });
   }
+}
+
+function cascadeFailureOrders(indices) {
+  if (!indices.length) return [[]];
+  return indices.flatMap(index => cascadeFailureOrders(indices.filter(value => value !== index))
+    .map(rest => [index, ...rest]));
+}
+
+for (const count of [2, 3]) {
+  for (const order of cascadeFailureOrders(Array.from({ length: count }, (_, index) => index))) {
+    for (const terminalTiming of ['before failures', 'between failures', 'after failures']) {
+      test(`failed send cascade recovers queue (${count} replacements, order=${order.join('-')}, terminal=${terminalTiming})`, async (context) => {
+        const sid = `cascade-${count}-${order.join('-')}-${terminalTiming}`;
+        const c = await mountConnection(context, [sid]);
+        const sends = () => c.requests.filter(r => r.method === 'chat.send');
+        const event = (name, id, payload = {}) => c.receive(name, { event_type: name, session_id: sid, request_id: id, ...payload });
+        try {
+          const initial = await c.send('original');
+          const original = sends().at(-1);
+          await c.respond(original, {});
+          assert.equal(await initial.pending, true);
+          event('runtime.accepted', original.id, { accepted: true });
+          event('chat.processing_status', original.id, { is_processing: true });
+          event('chat.delta', original.id, { content: 'original prefix', output_order: { request_id: original.id, sequence: 1 } });
+          c.tick(16);
+          const attempts = [];
+          const contents = ['original'];
+          for (let index = 0; index < count; index += 1) {
+            const content = `replacement ${index}`;
+            const sending = await c.send(content);
+            attempts.push({ request: sends().at(-1), sending });
+            contents.push(content);
+          }
+          act(() => useChatStore.getState().addToTaskQueue(sid, 'queued after original'));
+          const finishOriginal = async () => {
+            event('chat.final', original.id, { content: 'original complete final', output_order: { request_id: original.id, sequence: 2 } });
+            await act(async () => {});
+          };
+          if (terminalTiming === 'before failures') await finishOriginal();
+          for (let position = 0; position < order.length; position += 1) {
+            const attempt = attempts[order[position]];
+            await c.respond(attempt.request, {}, false);
+            assert.equal(await attempt.sending.pending, false);
+            if (position === 0 && terminalTiming === 'between failures') await finishOriginal();
+          }
+          if (terminalTiming === 'after failures') {
+            assert.equal(c.runtime().isProcessing, true, 'the running original is restored while replacements are rejected');
+            await finishOriginal();
+          }
+          assert.deepEqual(sends().map(r => r.params.content), [...contents, 'queued after original']);
+          assert.equal(c.runtime().taskQueue.length, 0);
+          assert.ok(c.runtime().messages.some(m => m.content === 'original complete final'));
+          const queuedInput = c.runtime().messages.findIndex(m => m.role === 'user' && m.content === 'queued after original');
+          for (const message of c.runtime().messages.filter(m => m.role === 'system' && m.content.includes('send rejected'))) {
+            assert.ok(c.runtime().messages.indexOf(message) < queuedInput, 'failed attempts report before the next input starts');
+          }
+          const recovered = sends().at(-1).id;
+          event('runtime.accepted', recovered, { accepted: true });
+          event('chat.processing_status', recovered, { is_processing: true });
+          act(() => useChatStore.getState().addToTaskQueue(sid, 'after recovered turn'));
+          for (let index = 0; index < attempts.length; index += 1) {
+            const failedId = attempts[index].request.id;
+            const identity = index % 2
+              ? { request_id: undefined, output_order: { request_id: failedId, sequence: 9 } } : {};
+            event('chat.processing_status', failedId, { is_processing: true, ...identity });
+            event('chat.final', failedId, { content: '', ...identity });
+            event('chat.processing_status', failedId, { is_processing: false, ...identity });
+            event('execution.error', failedId, { message: 'late failure', goal: null, ...identity });
+            event('chat.error', failedId, { code: 'MODEL_ERROR', error: 'late failure', ...identity });
+          }
+          await act(async () => {});
+          assert.equal(c.runtime().isProcessing, true, 'failed request frames cannot settle the recovered turn');
+          assert.deepEqual(sends().map(r => r.params.content), [...contents, 'queued after original']);
+          assert.deepEqual(c.runtime().taskQueue.map(task => task.content), ['after recovered turn']);
+          event('chat.final', recovered, { content: 'recovered final' });
+          await act(async () => {});
+          assert.equal(sends().at(-1).params.content, 'after recovered turn');
+        } finally { await c.dispose(); }
+      });
+    }
+  }
+}
+
+for (const timedOut of [0, 1]) {
+  test(`failed send cascade mixes rejection and timeout (timeout=${timedOut})`, async (context) => {
+    const sid = `cascade-timeout-${timedOut}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      const initial = await c.send('original');
+      const original = sends().at(-1);
+      await c.respond(original, {});
+      await initial.pending;
+      event('runtime.accepted', original.id, { accepted: true });
+      event('chat.processing_status', original.id, { is_processing: true });
+      const b = await c.send('B'); const requestB = sends().at(-1);
+      const d = await c.send('C'); const requestC = sends().at(-1);
+      await c.respond(timedOut === 0 ? requestC : requestB, {}, false);
+      c.tick(16000);
+      await act(async () => {});
+      assert.equal(await b.pending, false);
+      assert.equal(await d.pending, false);
+      assert.equal(c.runtime().isProcessing, true);
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'next'));
+      event('chat.final', original.id, { content: 'original final' });
+      await act(async () => {});
+      assert.equal(sends().at(-1).params.content, 'next');
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const admission of ['rpc ack', 'runtime accepted', 'output order start']) {
+  test(`failed older send preserves an admitted newer owner (${admission})`, async (context) => {
+    const sid = `cascade-admitted-${admission}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      const initial = await c.send('original');
+      const original = sends().at(-1);
+      await c.respond(original, {}); await initial.pending;
+      event('runtime.accepted', original.id, { accepted: true });
+      event('chat.processing_status', original.id, { is_processing: true });
+      const b = await c.send('B'); const requestB = sends().at(-1);
+      const d = await c.send('C'); const requestC = sends().at(-1);
+      if (admission === 'rpc ack') { await c.respond(requestC, {}); assert.equal(await d.pending, true); }
+      else if (admission === 'runtime accepted') event('runtime.accepted', requestC.id, { accepted: true });
+      else event('chat.processing_status', requestC.id, {
+        request_id: undefined, is_processing: true, output_order: { request_id: requestC.id, sequence: 1 },
+      });
+      await c.respond(requestB, {}, false); assert.equal(await b.pending, false);
+      if (admission !== 'rpc ack') { c.tick(16000); await act(async () => {}); await d.pending; }
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'next'));
+      event('chat.final', original.id, { content: 'old final' });
+      await act(async () => {});
+      assert.equal(c.runtime().isProcessing, true);
+      assert.equal(sends().length, 3);
+      event('chat.processing_status', requestB.id, { is_processing: false });
+      await act(async () => {});
+      assert.equal(c.runtime().isProcessing, true, 'the admitted newer request remains owner after an older terminal');
+      assert.equal(sends().length, 3);
+      event('chat.final', requestC.id, { content: 'new final' });
+      await act(async () => {});
+      assert.equal(sends().at(-1).params.content, 'next');
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const completed of [false, true]) {
+  test(`failed send cascade includes attachment preparation (completed=${completed})`, async (context) => {
+    const sid = `cascade-preparing-${completed}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      const initial = await c.send('original');
+      const original = sends().at(-1);
+      await c.respond(original, {}); await initial.pending;
+      event('runtime.accepted', original.id, { accepted: true });
+      event('chat.processing_status', original.id, { is_processing: true });
+      const b = await c.send('B'); const requestB = sends().at(-1);
+      const preparing = await c.send('C', sid, [{ type: 'document', filename: 'note.txt', base64Data: 'bm90ZQ==' }]);
+      const persist = c.requests.find(r => r.method === 'document.persist');
+      assert.ok(persist);
+      assert.equal(sends().length, 2);
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'next'));
+      await c.respond(requestB, {}, false); assert.equal(await b.pending, false);
+      if (completed) event('chat.final', original.id, { content: 'original final' });
+      assert.equal(sends().length, 2, 'pending attachment preparation still reserves its turn');
+      await c.respond(persist, {}, false); assert.equal(await preparing.pending, false);
+      if (!completed) {
+        assert.equal(c.runtime().isProcessing, true);
+        event('chat.final', original.id, { content: 'original final' });
+      }
+      await act(async () => {});
+      assert.equal(sends().at(-1).params.content, 'next');
+    } finally { await c.dispose(); }
+  });
+}
+
+test('failed send cascade with no live predecessor settles idle', async (context) => {
+  const sid = 'cascade-without-predecessor';
+  const c = await mountConnection(context, [sid]);
+  try {
+    const b = await c.send('B'); const requestB = c.requests.filter(r => r.method === 'chat.send').at(-1);
+    const d = await c.send('C'); const requestC = c.requests.filter(r => r.method === 'chat.send').at(-1);
+    await c.respond(requestB, {}, false); assert.equal(await b.pending, false);
+    await c.respond(requestC, {}, false); assert.equal(await d.pending, false);
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isThinking, false);
+    assert.equal(c.runtime().currentStreamId, null);
+  } finally { await c.dispose(); }
+});
+
+for (const terminal of ['final', 'idle']) {
+  test(`completed predecessor is not revived by a late RPC failure (${terminal})`, async (context) => {
+    const sid = `cascade-completed-${terminal}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      const originalSend = await c.send('original');
+      const original = sends().at(-1);
+      await c.respond(original, {}); await originalSend.pending;
+      event('runtime.accepted', original.id, { accepted: true });
+      event('chat.processing_status', original.id, { is_processing: true });
+      const b = await c.send('B'); const requestB = sends().at(-1);
+      const d = await c.send('C'); const requestC = sends().at(-1);
+      if (terminal === 'final') event('chat.final', requestB.id, { content: 'B complete' });
+      else event('chat.processing_status', requestB.id, { is_processing: false });
+      await c.respond(requestC, {}, false); assert.equal(await d.pending, false);
+      assert.equal(c.runtime().isProcessing, false);
+      await c.respond(requestB, {}, false); assert.equal(await b.pending, false);
+      assert.equal(c.runtime().isProcessing, false, 'a terminal predecessor cannot restore an older execution on RPC failure');
+      assert.equal(c.runtime().isThinking, false);
+      assert.equal(c.runtime().currentStreamId, null);
+    } finally { await c.dispose(); }
+  });
+}
+
+for (const accepted of [false, true]) {
+  test(`failed send cascade survives attachment dispatch (accepted=${accepted})`, async (context) => {
+    const sid = `cascade-upload-dispatch-${accepted}`;
+    const c = await mountConnection(context, [sid]);
+    const sends = () => c.requests.filter(r => r.method === 'chat.send');
+    const event = (name, id, payload = {}) => c.receive(name, { session_id: sid, request_id: id, ...payload });
+    try {
+      const initial = await c.send('original');
+      const original = sends().at(-1);
+      await c.respond(original, {}); await initial.pending;
+      event('runtime.accepted', original.id, { accepted: true });
+      event('chat.processing_status', original.id, { is_processing: true });
+      const b = await c.send('B'); const requestB = sends().at(-1);
+      const preparing = await c.send('C', sid, [{ type: 'document', filename: 'note.txt', base64Data: 'bm90ZQ==' }]);
+      const persist = c.requests.find(r => r.method === 'document.persist');
+      assert.ok(persist);
+      await c.respond(requestB, {}, false); assert.equal(await b.pending, false);
+      await c.respond(persist, { media_items: [{ type: 'document', filename: 'note.txt', path: 'C:/session/uploads/note.txt' }] });
+      await act(async () => {});
+      const requestC = sends().at(-1);
+      assert.equal(sends().length, 3);
+      await c.respond(requestC, {}, accepted); assert.equal(await preparing.pending, accepted);
+      act(() => useChatStore.getState().addToTaskQueue(sid, 'next'));
+      event('chat.final', original.id, { content: 'original final' });
+      await act(async () => {});
+      if (accepted) {
+        assert.equal(sends().length, 3);
+        assert.equal(c.runtime().isProcessing, true);
+        event('chat.final', requestC.id, { content: 'new final' });
+        await act(async () => {});
+      }
+      assert.equal(sends().at(-1).params.content, 'next');
+    } finally { await c.dispose(); }
+  });
 }
