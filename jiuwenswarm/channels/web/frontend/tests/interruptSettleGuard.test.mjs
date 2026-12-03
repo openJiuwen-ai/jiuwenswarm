@@ -163,10 +163,13 @@ test('an immediate cron run clears the previous settle barrier before becoming b
     'useChatStore.getState().clearInterruptSettled(targetSessionId);',
     branch,
   );
+  const gate = source.indexOf('shouldMarkCronOptimisticProcessing({', branch);
   const mark = source.indexOf('markCronOptimisticProcessing(targetSessionId);', branch);
   const processing = source.indexOf('setProcessing(targetSessionId, true);', branch);
 
   assert.ok(comment >= 0 && branch > comment, 'the immediate-run branch exists');
   assert.ok(clear > branch, 'the previous settle barrier is cleared');
+  assert.ok(gate > clear, 'non-live non-web targets skip optimistic busy');
   assert.ok(clear < mark && mark < processing, 'barrier clear precedes cron busy state');
+  assert.match(source, /cronLiveCanSettle:\s*shouldDiscoverCronActiveSessions\(\)/);
 });
