@@ -348,6 +348,7 @@ generated: true
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261202_1118_system-plugin-version-confirm-contrast](jiuwenswarm/channels/web/B_20261202_1118_system-plugin-version-confirm-contrast.md) | B | 系统插件版本切换确认框在壁纸上难以辨认 | Song Haoran | 无独立 D：确认框沿用主题卡片色，只调整面板底色的透明度。 |
 | [B_20261202_1458_plugin-settings-menu-cache](jiuwenswarm/channels/web/B_20261202_1458_plugin-settings-menu-cache.md) | B | 返回设置时插件菜单延迟出现 | Song Haoran | 无独立 D：沿用 S_18 设置目录契约，调整宿主前端持有目录的生命周期。 |
+| [B_20261204_0130_artifact-download-keyboard](jiuwenswarm/channels/web/B_20261204_0130_artifact-download-keyboard.md) | B | 产物列表下载按钮的键盘操作触发预览 | taozhenyu | 无独立 D：修复产物行的事件处理范围，沿用原生按钮动作和现有预览、下载流程。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 

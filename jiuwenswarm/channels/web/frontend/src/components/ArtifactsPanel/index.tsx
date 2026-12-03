@@ -91,6 +91,7 @@ export function ArtifactList({
                 role="button"
                 tabIndex={0}
                 onKeyDown={e => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     if (openFileInDesktopBrowser({ name: artifact.name, download_url: artifact.downloadUrl })) return;
