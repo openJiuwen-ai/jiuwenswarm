@@ -15,7 +15,7 @@
 
 本规约管**LLM 调用层的失败恢复**——`on_model_exception` 挂点上的两条自愈链：
 
-- **瞬时失败重试链**（`NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail`）：三类原因（repeat / stream_timeout / transient_invoke）的判定分流、per-call 预算、指数退避 + jitter、用户可见通知（重试中 / 耗尽）
+- **瞬时失败重试链**（`NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail`）：四类原因（repeat / stream_timeout / auth_transient / transient_invoke）的判定分流、per-call 预算、指数退避 + jitter、用户可见通知（重试中 / 耗尽）
 - **上下文溢出恢复链**（`ContextOverflowRecoveryRail`）：溢出异常检测（三家厂商格式）、FullCompact 强制压缩 + `threshold_override`、立即重试、连续溢出熔断
 - 配置消费契约：`execution_guard.llm_retry_rail` 节（deep / flash / code 单代理 / skill_turbo / swarm 成员共用）
 - 通知 schema：`retry_notification` 与 `error` 两类 `OutputSchema` 事件的 payload 契约
@@ -36,8 +36,8 @@
 
 ## 不变量
 
-- **N1（per-call 预算隔离）**：重试计数唯一权威存储是 `ctx.extra["_llm_retry_counts"]`（三键 `repeat` / `stream_timeout` / `transient_invoke` 各自独立计数）。`before_invoke` 只重置**本 ctx** 的计数——并发共享同一 rail 实例的 `call_llm` / `stream_llm`（SkillTurbo PPT 页收集）互不偷、互不清对方的计数。预算语义是**连续失败**：`after_model_call` 且 `ctx.exception is None` 时清零本 ctx 三键（重试中的失败尝试也会触发该 hook，但带异常，不清零）。长 invoke 里互不连续的失败不共用一份预算。实例属性（`repeat_retry_count` 等，`_COUNT_ATTRS` 映射）只是观测镜像，供日志 / 外部读数，不参与判定。
-- **N2（原因三分流有序互斥）**：`on_model_exception` 依次判 `_is_repeat_exception` → `_is_stream_timeout_exception` → transient_invoke，**先命中先归类**，一次异常只消耗一个原因的预算。transient_invoke 受 `retry_transient_invoke_errors` 开关；前两类不受。
+- **N1（per-call 预算隔离）**：重试计数唯一权威存储是 `ctx.extra["_llm_retry_counts"]`（四键 `repeat` / `stream_timeout` / `transient_invoke` / `auth_transient` 各自独立计数）。`before_invoke` 只重置**本 ctx** 的计数——并发共享同一 rail 实例的 `call_llm` / `stream_llm`（SkillTurbo PPT 页收集）互不偷、互不清对方的计数。预算语义是**连续失败**：`after_model_call` 且 `ctx.exception is None` 时清零本 ctx 四键（重试中的失败尝试也会触发该 hook，但带异常，不清零）。长 invoke 里互不连续的失败不共用一份预算。实例属性（`repeat_retry_count` 等，`_COUNT_ATTRS` 映射）只是观测镜像，供日志 / 外部读数，不参与判定。
+- **N2（原因四分流有序互斥）**：`on_model_exception` 依次判 `_is_repeat_exception` → `_is_stream_timeout_exception` → `_is_platform_auth_transient`（平台 MaaS 网关 + `AuthenticationError: 401`）→ transient_invoke，**先命中先归类**，一次异常只消耗一个原因的预算。transient_invoke 受 `retry_transient_invoke_errors` 开关；前三类不受。`auth_transient` 使用独立预算与固定 5s/10s 退避（N14），不读 `max_retries`。
 - **N3（peek / consume 分离）**：`_peek_retry` 纯预演（供通知文案取 attempt 编号），**不消耗**计数；`_request_retry_or_reset` 才 `counts[reason] += 1` 并 `ctx.request_retry(delay_seconds=delay)`。两处对同一 delay 的 jitter 独立采样——通知展示的 delay 与实际生效 delay 允许不同（均为合法 jitter 值）。
 - **N4（耗尽重置不吞异常）**：某原因计数达 `max_retries` 后，`_request_retry_or_reset` 把该原因计数与镜像属性归零、**不再** `request_retry`，异常继续向上传播（由上层 / 父类框架决定终态）。rail 永不吞掉模型异常。
 - **N5（通知 best-effort）**：session 为 None、无 `write_stream` 方法 → 通知静默跳过；`write_stream` 抛异常 → `logger.warning` 吞掉。恢复主链（retry / force_compact）**永远先于且不依赖**通知成功。
@@ -49,6 +49,7 @@
 - **N11（恢复动作与阈值）**：恢复 = `set_force_compact(True)` + `set_overflow_threshold_override(limit × RECOVERY_THRESHOLD_RATIO)`，比例恒 0.85（压缩后上下文至多占窗口 85%，留 15% 给输出）。`limit` 三级解析：异常文本解析值 → `deep_config.context_window_limit_tokens` → `None`（FullCompactProcessor 用默认 `trigger_total_tokens`）。**首次盲重试保留**：无论 force_compact 设置成败一律 `ctx.request_retry(delay_seconds=0)`；此后 `payload_fingerprint`（消息数 + 各条角色/长度 + 图片块数，存 `ctx.extra["_overflow_payload_fp"]`）**必须严格变小或变化**——连续两次相同说明压缩没有产生替换，原样重发只会得到同样的溢出，直接熔断，不再耗完剩余次数。processor 识别用**同名键**（`processor_type() == "FullCompactProcessor"`）而非 isinstance：`forked.activate()` 会把注册键覆盖为 forked 类，其实例不继承原始类，isinstance 漏判。
 - **N12（连续溢出计数三态）**：`_consecutive_overflow_count` 是 **rail 实例级**（跨 ctx / 跨 session 共享，装配层每 agent 一实例）。归零时机恰两处：`after_model_call` 且 `ctx.exception is None`（成功即清）；`_circuit_break` 的 error 事件**写出成功后**（写出失败只 warning、计数保留，下轮再熔断报）。超过 `max_recovery_attempts`（构造默认 2，装配层传 3）→ 熔断：发 `context_overflow_circuit_break` error 事件（建议 `/compact` 或新会话）、不再 retry。
 - **N13（冷启动水位播种）**：从磁盘回灌历史（`warmup_session_context`）的消息没有 `usage_metadata`，占用计数为 0，主动预压缩会整段跳过。恢复时一次性称重并写入 `context._jiuwenswarm_warmup_prompt_tokens`：取 `request_summaries.jsonl` 最近一条有值 `bottleneck.llm[].input_tokens`（单次调用值，**不得**取累加的 `summary.tokens.input`）与本次回灌消息计数（`count_context_tokens`，restore 只算一次）的 `max`。`_last_prompt_tokens` 先读 usage，取不到才回落播种值；热路径不发生全量 tokenize。成功调用后删除该属性，回到 usage 主路径。
+- **N14（平台 MaaS 401 有界重试）**：仅当 `api_base` 命中平台托管网关（`huaweicloud-agentarts.com` / `agentarts`，或 `OFFICE_CLAW_HUAWEI_MAAS_ENABLED=1`）且异常链中存在 `AuthenticationError` + 401 时归 `auth_transient`。预算固定 2 次、退避 5s/10s，独立于 `max_retries` 与其它三键；不计 jitter。重试耗尽后**不发** `llm_retry_exhausted` error 事件，异常原样上抛，由 relay-claw 归因 OA.05002008 并给出「云端鉴权临时失败，请稍后重试」——rail 自己再写一条 error 会与该终态文案竞争。第三方自配 Key 的 401、平台 403 均不重试；本单 Key 未变化时重试命中云端自愈窗口，Key 真轮换时本轮复用同一 client，重试不保证拿到新 Key。
 
 ## 接口契约
 
@@ -61,6 +62,9 @@
 | `notify_user_on_retry` | bool / True | 重试进行中是否推 `retry_notification` |
 | `notify_user_on_exhausted` | bool / True | 耗尽后是否推 `error` 事件 |
 | `retry_transient_invoke_errors` | bool / True | transient_invoke 类是否参与重试（经 `_parent_accepts_retry_transient_invoke_errors` 签名探测决定是否也传给父类——父类签名演进时的兼容垫片） |
+| `api_base` | str / "" | 平台网关判定用端点；空串回落 `API_BASE` / `OPENAI_BASE_URL` / `OPENAI_API_BASE` 环境变量（N14） |
+| `auth_transient_max_retries` | int / 2 | 平台 401 独立预算（N14），不读 `max_retries` |
+| `auth_transient_backoff_seconds` | list[float] / (5.0, 10.0) | 平台 401 固定退避序列；条目用尽后复用末项 |
 | `backoff_seconds`（kwargs） | list[float] / None | 显式序列精确执行；缺省 / None 生成（N6/N7） |
 | `max_retries` + repeat 检测六参数（kwargs） | —— | 透传父类；装配取值见“配置消费” |
 
@@ -68,8 +72,9 @@
 
 | 方法 | 行为 |
 |---|---|
-| `before_invoke(ctx)` | 重置本 ctx 三键计数（N1）后调父类 |
-| `on_model_exception(ctx)` | N2 分流 → `_peek_retry` → 按 will_retry 发 retry / exhausted 通知（N5）→ `_request_retry_or_reset` |
+| `before_invoke(ctx)` | 重置本 ctx 四键计数（N1）后调父类 |
+| `on_model_exception(ctx)` | N2 分流 → `_peek_retry` → 按 will_retry 发 retry / exhausted 通知（N5；`auth_transient` 耗尽不发 exhausted）→ `_request_retry_or_reset` |
+| `_is_platform_auth_transient(exc)` | N14：平台网关判定 + 异常链 `AuthenticationError` 401 |
 | `_looks_like_transient_invoke(exc)`（classmethod） | 两级：父类存在 `_is_transient_invoke_exception` 则委托；否则按 `_TRANSIENT_MESSAGE_MARKERS` 六标记（connection error / reset / refused、request timed out、read timeout、connect timeout）小写子串匹配 |
 
 ### TeamMemberNotifyingLLMRetryRail
@@ -91,12 +96,12 @@
 
 ### 模块级常量（改动即受本 spec 约束）
 
-`_REASON_LABELS`（中文文案：重复输出 / 流式超时 / 连接/超时）、`_RETRY_COUNTS_KEY = "_llm_retry_counts"`、`_COUNT_ATTRS`、`_INITIAL_BACKOFF=5.0`、`_MAX_BACKOFF=60.0`、`_BACKOFF_FACTOR=2.0`、`_BACKOFF_JITTER_RANGE=(0.5,1.5)`、`_TRANSIENT_MESSAGE_MARKERS`、`_MEMBER_NETWORK_404_MARKERS`、`RECOVERY_THRESHOLD_RATIO=0.85`。
+`_REASON_LABELS`（中文文案：重复输出 / 流式超时 / 连接/超时 / 云端凭证校验）、`_RETRY_COUNTS_KEY = "_llm_retry_counts"`、`_COUNT_ATTRS`、`_PLATFORM_MAAS_BASE_MARKERS`、`_AUTH_TRANSIENT_MAX_RETRIES=2`、`_AUTH_TRANSIENT_BACKOFF_SECONDS=(5.0, 10.0)`、`_INITIAL_BACKOFF=5.0`、`_MAX_BACKOFF=60.0`、`_BACKOFF_FACTOR=2.0`、`_BACKOFF_JITTER_RANGE=(0.5,1.5)`、`_TRANSIENT_MESSAGE_MARKERS`、`_MEMBER_NETWORK_404_MARKERS`、`RECOVERY_THRESHOLD_RATIO=0.85`。
 
 ### 通知 schema（前端契约）
 
 - 重试中：`OutputSchema(type="retry_notification", index=999, payload={output: {output: 消息, result_type: "text"}, reason, attempt, max_attempts, delay_seconds})`——前端映射为 `chat.delta`
-- 耗尽：`type="error"` + `payload.error_type="llm_retry_exhausted"` + `reason`
+- 耗尽：`type="error"` + `payload.error_type="llm_retry_exhausted"` + `reason`；**`auth_transient` 不发这一条**（N14，终态文案归 relay-claw OA.05002008）
 - 溢出熔断：`OutputSchema(type="error", index=999)` + `payload.error_type="context_overflow_circuit_break"` + `message`（建议文案）+ `consecutive_errors`
 
 ### 配置消费（`execution_guard.llm_retry_rail`，config.yaml）
@@ -104,8 +109,8 @@
 | 键 | yaml 值 | 装配代码 fallback | 说明 |
 |---|---|---|---|
 | `enabled` | true | False（缺省关） | 非 `is True` 即不注册 |
-| `max_retries` | 2 | 2 | 同类异常连续失败的重试上限（N1） |
-| `retry_transient_invoke_errors` | true | True | N2 第三类开关 |
+| `max_retries` | 2 | 2 | 同类异常连续失败的重试上限（N1）；`auth_transient` 不使用此值（N14 固定 2 次） |
+| `retry_transient_invoke_errors` | true | True | N2 第四类开关 |
 | `notify_user_on_retry` / `notify_user_on_exhausted` | true / true | True / True | 通知开关 |
 | `repeat_min_pattern_chars` / `repeat_max_pattern_chars` | 2 / 64 | 2 / 64 | 透传父类 |
 | `repeat_min_count` / `repeat_min_total_chars` | 6 / 160 | 6 / 160 | 透传父类 |
@@ -128,17 +133,17 @@
 
 ## 数据结构
 
-`ctx.extra["_llm_retry_counts"] = {"repeat": int, "stream_timeout": int, "transient_invoke": int}`——缺键 / 非法值时 `_retry_counts` 就地修复为 0（int 强转失败归零）。
+`ctx.extra["_llm_retry_counts"] = {"repeat": int, "stream_timeout": int, "transient_invoke": int, "auth_transient": int}`——缺键 / 非法值时 `_retry_counts` 就地修复为 0（int 强转失败归零）。
 
-镜像属性（实例上，仅观测）：`repeat_retry_count` / `stream_timeout_retry_count` / `transient_invoke_retry_count`（后者父类无时构造补 0）。
+镜像属性（实例上，仅观测）：`repeat_retry_count` / `stream_timeout_retry_count` / `transient_invoke_retry_count` / `auth_transient_retry_count`（父类无时构造补 0）。
 
 `backoff_seconds: list[float]` + `_backoff_generated: bool`；`_consecutive_overflow_count: int`（N12 实例级）。
 
 ## 执行路径全景
 
 - **P1 装配**：deep / flash / code 单代理共用 `deep/rail_factory.py` 的 `_build_llm_retry_rail`。SkillTurbo 从同一配置节取参，swarm 经 `_llm_retry_params` 向成员工厂投影并构建 `TeamMemberNotifyingLLMRetryRail`。溢出 rail 经 deep `_build_context_overflow_recovery_rail(3)` 或 code `_FIXED_RAIL_NAMES` 挂载。
-- **P2 retry 判定**：模型调用抛异常 → 父类框架触发 `on_model_exception` → N2 分流 → `_peek_retry`（N3）→ 通知（N5）→ `_request_retry_or_reset`：未耗尽则 `counts+1` + mirror + `ctx.request_retry(delay)`（delay 走 `backoff_delay(count)` + jitter，N6/N7）；耗尽走 N4。
-- **P3 通知双形态**：will_retry → `retry_notification`（P2 内）；耗尽 → `error` + `llm_retry_exhausted`。
+- **P2 retry 判定**：模型调用抛异常 → 父类框架触发 `on_model_exception` → N2 分流 → `_peek_retry`（N3）→ 通知（N5）→ `_request_retry_or_reset`：未耗尽则 `counts+1` + mirror + `ctx.request_retry(delay)`（delay 走 `backoff_delay(count)` + jitter，N6/N7；`auth_transient` 走固定 5s/10s，N14）；耗尽走 N4。
+- **P3 通知双形态**：will_retry → `retry_notification`（P2 内）；耗尽 → `error` + `llm_retry_exhausted`（`auth_transient` 除外，N14）。
 - **P4 溢出检测与恢复**：`on_model_exception`（priority 100 先跑，N10）→ N9 检测 → 计数 +1 → payload 指纹未变则熔断（N11）→ 未超限 → N11 恢复（force_compact + override）→ `request_retry(0)`。
 - **P5 溢出熔断**：payload 指纹重复或计数超 `max_recovery_attempts` → `_circuit_break`：error 事件 + 计数归零（N12）。
 - **P6 成功归零**：`after_model_call` 且无异常 → `_consecutive_overflow_count = 0`、清 payload 指纹与 warmup 播种值（N13）；重试 rail 同一时机清零本 ctx 预算（N1）。
@@ -147,8 +152,11 @@
 
 | 分型 | 触发 | 行为 |
 |---|---|---|
-| 非三类原因 | `_is_repeat_*` / `_is_stream_timeout_*` / transient 均不中 | `on_model_exception` 直接 return，异常交上层 |
-| 耗尽 | 某原因计数 ≥ `max_retries` | 计数 + 镜像归零、发 exhausted 通知（可关）、异常上抛（N4） |
+| 非四类原因 | `_is_repeat_*` / `_is_stream_timeout_*` / `_is_platform_auth_transient` / transient 均不中 | `on_model_exception` 直接 return，异常交上层 |
+| 耗尽 | 某原因计数 ≥ 该原因上限 | 计数 + 镜像归零、发 exhausted 通知（可关）、异常上抛（N4；`auth_transient` 不发通知，N14） |
+| 平台 401 耗尽 | `auth_transient` 计数达 2 | 不发 exhausted error，异常上抛由 relay-claw 归 OA.05002008（N14） |
+| 平台 401 前两次 | 平台网关 + `AuthenticationError: 401` | 5s / 10s 后重试同一模型请求，独立预算（N14） |
+| 第三方 401 / 平台 403 | 非平台端点 401，或任意 403 | 不重试，维持原有确定性错误路径（N14） |
 | session 不可写 | session None / 无 `write_stream` | 通知静默跳过（N5） |
 | write_stream 抛错 | 任何通知路径 | `logger.warning` 吞掉，主链不受影响 |
 | 非溢出异常 | N9 不中 | 溢出 rail 直接 return |

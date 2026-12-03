@@ -35,7 +35,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_04_plan-approval.md` — exit_plan_mode 审批门：四态语义、Web/TUI 分叉、模式恢复；含 p76 文本审批未装配遗留的登记
 - `docs/specs/S_05_profile-todo-variants.md` — profile 变体（code 四子类 / flash 统一工具）、todo_resume 持久提醒与代际分工、user_todos；含 todo_toolkits 未装配遗留的登记
 - `docs/specs/S_06_deepresearch-todo-persistence.md` — deepresearch 四阶段快照的路径校验与原子落盘
-- `docs/specs/S_07_llm-call-failure-recovery.md` — LLM 调用层失败恢复：重试 rail 三原因分流 / per-call 预算 / 退避 jitter / 上下文溢出恢复 rail / 连续溢出熔断
+- `docs/specs/S_07_llm-call-failure-recovery.md` — LLM 调用层失败恢复：重试 rail 四原因分流（含平台 401 auth_transient）/ per-call 预算 / 退避 jitter / 上下文溢出恢复 rail / 连续溢出熔断
 - `docs/specs/S_08_tool-loop-circuit-breaking.md` — 工具循环熔断：四检测器先中先断（global / unknown / ping-pong / generic）+ ToolResultErrorDetector 共享错误判定
 - `docs/specs/S_09_concurrent-safe-task-planning.md` — 并发安全与计划一致性：注册查表 / binding 双因子 / 三段式原子注册 / 迭代末双同步顺序铁律
 - `docs/specs/S_10_input-side-guards.md` — 输入侧守卫：路径空白修复 squash 恰一匹配 / 读文件校验（二进制启发式双轨）/ 工作区配额门禁 rail
@@ -119,7 +119,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `CodeTaskPlanningRail` | `code/rails/code_task_planning_rail.py` | [[S_02]] [[S_05]] | code 侧：init 注册四子类 + task_reminder 附件双阈值 + 模型切换 |
 | `PlanApprovalInterruptRail` | `code/rails/code_plan_approval_interrupt_rail.py` | [[S_04]] | 审批门：审批、模式恢复、Web「执行」延迟收尾在一次中断+恢复内闭环 |
 | `FlashTodoRail` | `flash/rails/flash_todo_rail.py` | [[S_05]] | flash 侧统一工具的独立挂载 rail |
-| `NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail` | `common/rails/llm_retry_notify_rail.py` | [[S_07]] | LLM 调用重试 rail：三原因分流、per-call 预算、退避 jitter、通知 best-effort；TeamMember 变体加 404 三标记全命中规则 |
+| `NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail` | `common/rails/llm_retry_notify_rail.py` | [[S_07]] | LLM 调用重试 rail：四原因分流（含平台 MaaS 401 `auth_transient`，独立 2×5/10s 预算）、per-call 预算、退避 jitter、通知 best-effort；TeamMember 变体加 404 三标记全命中规则 |
 | `ContextOverflowRecoveryRail` | `common/rails/context_overflow_recovery_rail.py` | [[S_07]] | 上下文溢出恢复：force_compact + threshold_override 0.85，无论成败一律 retry(0)，连续溢出实例级熔断 |
 | `CircuitBreakerRail` | `common/rails/execution_guard/circuit_breaker_rail.py` | [[S_08]] | 工具循环断路器（非恢复型）：四检测器先中先断，critical 命中即 force-finish；默认关 |
 | `ConcurrentSafeSysOperationRail` / `ConcurrentSafeTaskPlanningRail` | `common/rails/concurrent_safe_rails.py` | [[S_09]] | 并发安全：注册前查表 + binding 双因子 + 三段式原子注册；deep 侧 task_planning 一律用其子类 |
