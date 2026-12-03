@@ -17,6 +17,7 @@ from jiuwenswarm.server.runtime.agent_adapter import team_helpers
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
+from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
 
 
 @pytest.fixture
@@ -64,6 +65,34 @@ def _team_request() -> AgentRequest:
     )
 
 
+@pytest.mark.anyio
+async def test_smart_team_keeps_host_words_before_image_fallback(monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
+
+    adapter = _make_adapter()
+    adapter._prepare_react_image_tool_prompt = lambda _request, inputs, **_kwargs: {
+        **inputs, "query": inputs["query"] + "\nHost image fallback instruction",
+    }
+    original = UserTurn("Analyze this image without uploading it", "web", "en", {},
+                        origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    observed = {}
+
+    async def stream(_request, inputs, _agent, *, original_user_turn):
+        observed["original"] = original_user_turn
+        observed["delivered"] = inputs[TEAM_USER_TURN_KEY]
+        return
+        yield
+
+    monkeypatch.setattr(team_helpers, "process_team_message_stream", stream)
+    async for _chunk in adapter.process_message_stream_impl(
+        _team_request(), {"query": original.render(), TEAM_USER_TURN_KEY: original},
+    ):
+        pass
+    assert observed["original"] is original
+    assert observed["original"].text == "Analyze this image without uploading it"
+    assert "Host image fallback instruction" in observed["delivered"].text
+
+
 async def _drain(adapter: JiuWenSwarmDeepAdapter, request: AgentRequest) -> None:
     async for _chunk in adapter.process_message_stream_impl(
         request, {"query": "分析这个仓库"}
@@ -75,7 +104,7 @@ async def _drain(adapter: JiuWenSwarmDeepAdapter, request: AgentRequest) -> None
 async def test_team_branch_binds_permission_channel_id(monkeypatch: pytest.MonkeyPatch):
     seen: dict[str, Any] = {}
 
-    async def _fake_stream(_request, _inputs, _agent):
+    async def _fake_stream(_request, _inputs, _agent, *, original_user_turn):
         seen["during_stream"] = TOOL_PERMISSION_CHANNEL_ID.get()
         return
         yield  # pragma: no cover - makes this an async generator
@@ -91,7 +120,7 @@ async def test_team_branch_binds_permission_channel_id(monkeypatch: pytest.Monke
 async def test_team_branch_resets_permission_channel_id_after_request(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    async def _fake_stream(_request, _inputs, _agent):
+    async def _fake_stream(_request, _inputs, _agent, *, original_user_turn):
         return
         yield  # pragma: no cover - makes this an async generator
 
@@ -112,7 +141,7 @@ async def test_team_branch_binds_heartbeat_service_without_changing_stream_contr
     adapter._heartbeat_service = service
     observed: list[object | None] = []
 
-    async def _fake_stream(_request, _inputs, _agent):
+    async def _fake_stream(_request, _inputs, _agent, *, original_user_turn):
         observed.append(team_helpers._TEAM_HEARTBEAT_SERVICE.get())
         return
         yield  # pragma: no cover - makes this an async generator
@@ -164,7 +193,7 @@ async def test_team_background_task_keeps_binding_after_request_ends(
 
     task: list[asyncio.Task] = []
 
-    async def _fake_stream(_request, _inputs, _agent):
+    async def _fake_stream(_request, _inputs, _agent, *, original_user_turn):
         task.append(asyncio.create_task(_background()))
         return
         yield  # pragma: no cover - makes this an async generator
@@ -178,3 +207,135 @@ async def test_team_background_task_keeps_binding_after_request_ends(
 
     assert observed == ["acp"]
     assert TOOL_PERMISSION_CHANNEL_ID.get() != "acp"
+
+
+@pytest.mark.anyio
+async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn(monkeypatch):
+    from unittest.mock import AsyncMock
+    import jiuwenswarm.common.config as config_module
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
+    from jiuwenswarm.agents.harness.team.team_manager import get_team_manager, reset_team_manager
+
+    reset_team_manager()
+    manager = get_team_manager("web")
+    sid = "sess-team-acp"
+    auto = {"enabled": True, "mode": "auto"}
+    default = {"enabled": True, "mode": "manual"}
+    original = UserTurn("Start the project", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    state = manager.accept_smart_permission_turn(sid, "start", original, permissions=auto)
+    manager.notify_permissions_changed(default)
+    monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": default})
+    monkeypatch.setattr(manager, "find_paused_runner_team_name", AsyncMock(return_value=None))
+    observed = []
+
+    async def execute(_request, _inputs, _agent):
+        observed.append(manager.get_smart_permission_session(sid))
+        if False:
+            yield
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", execute)
+    adapter = _make_adapter()
+    try:
+        manager.begin_request(sid, "running")
+        for rid in ("busy-turn", "idle-turn"):
+            if rid == "idle-turn":
+                manager.end_request(sid, "running")
+            turn = original.with_text(rid)
+            request = AgentRequest(request_id=rid, channel_id="web", session_id=sid,
+                                   params={"mode": "team.work.normal", "query": rid})
+            async for _ in adapter.process_message_stream_impl(
+                request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn},
+            ):
+                pass
+        assert observed == [state, None]
+        assert not state.active
+    finally:
+        reset_team_manager()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "persisted_smart, current_mode, attach_only, external, expect_recovery",
+    [
+        (True, "auto", False, True, True),
+        (False, "auto", False, True, False),
+        (True, "manual", False, True, False),
+        (True, "auto", True, True, False),
+        (True, "auto", False, False, False),
+    ],
+)
+async def test_team_smart_cold_admission(
+    monkeypatch, persisted_smart, current_mode, attach_only, external, expect_recovery,
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from openjiuwen.agent_teams.runtime.metadata import write_team_namespace
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+        AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED, HOST_USER_ORIGIN_EXTERNAL, HOST_USER_ORIGIN_INTERNAL,
+    )
+    from jiuwenswarm.agents.harness.team.team_manager import get_team_manager, reset_team_manager
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+    from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
+    import jiuwenswarm.common.config as config_module
+
+    reset_team_manager()
+    manager = get_team_manager("web")
+    sid = "cold-team"
+    permissions = {"enabled": True, "mode": current_mode}
+    monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": permissions})
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *a, **kw: {"team_name": "existing-team"})
+    checkpoint = team_helpers.create_agent_team_session(session_id=sid)
+    checkpoint.pre_run = AsyncMock()
+
+    def persist(name, smart):
+        rail = {"type": TEAM_PERMISSION, "params": {"team_smart": smart}}
+        write_team_namespace(checkpoint, name, {"spec": {"agents": {"leader": {"rails": [rail]}}}})
+
+    persist("existing-team", persisted_smart)
+    persist("different-team", True)
+    restore = Mock(return_value=checkpoint)
+    monkeypatch.setattr(team_helpers, "create_agent_team_session", restore)
+    states = []
+
+    async def execute(_request, _inputs, _agent):
+        states.append(manager.get_smart_permission_session(sid))
+        if False:
+            yield
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", execute)
+
+    async def issue(rid):
+        turn = UserTurn("Continue " + rid, "web", "en", {},
+                        origin_kind=HOST_USER_ORIGIN_EXTERNAL if external else HOST_USER_ORIGIN_INTERNAL)
+        request = AgentRequest(request_id=rid, channel_id="web", session_id=sid,
+                               params={"mode": "team.work.normal", TEAM_ATTACH_ONLY_PARAM: attach_only})
+        async for _ in team_helpers.process_team_message_stream(
+            request, {"query": turn.render()}, None, original_user_turn=turn,
+        ):
+            pass
+
+    try:
+        await asyncio.gather(issue("first"), issue("second"))
+        if expect_recovery:
+            restore.assert_called_once_with(session_id=sid)
+            checkpoint.pre_run.assert_awaited_once()
+            state = states[0]
+            assert state is states[1]
+            assert state.team_name == "existing-team"
+            assert state.installed_permissions == permissions
+            assert state.context.auto_review_block_reason == AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED
+            assert [turn.text for turn in state.context.trusted_turns] == ["Continue first", "Continue second"]
+            old_answer = team_helpers.InteractiveInput()
+            old_answer.update("tiv_old", {"approved": True})
+            stale = AgentRequest(request_id="old-answer", channel_id="web", session_id=sid,
+                                 params={"source": "permission_interrupt", "mode": "team.work.normal"})
+            responses = [chunk async for chunk in team_helpers.process_team_message_stream(
+                stale, {"query": old_answer}, None,
+            )]
+            assert responses[0].payload["error"] == "permission_card_expired"
+        else:
+            assert states == [None, None]
+            if attach_only or not external or current_mode == "manual":
+                restore.assert_not_called()
+    finally:
+        reset_team_manager()

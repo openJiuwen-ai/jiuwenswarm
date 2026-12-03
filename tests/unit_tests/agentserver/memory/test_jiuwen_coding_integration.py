@@ -463,7 +463,7 @@ async def test_team_stream_only_reconciles_memory_for_user_input(monkeypatch, at
     monkeypatch.setattr(obj, "_apply_model_to_react_agent", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(obj, "_write_runtime_state", lambda **_kwargs: None)
 
-    async def team_stream(request, _inputs, _instance):
+    async def team_stream(request, _inputs, _instance, *, original_user_turn):
         yield AgentResponseChunk(
             request_id=request.request_id, channel_id=request.channel_id,
             payload={"event_type": "chat.delta", "content": "team event"},

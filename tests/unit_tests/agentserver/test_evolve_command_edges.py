@@ -996,7 +996,7 @@ async def test_team_stream_injects_image_tool_context_for_non_vision_model(monke
     monkeypatch.setattr(adapter, "_native_image_input_status", lambda *_args: image_status)
     monkeypatch.setattr(adapter, "_write_runtime_state", lambda **_kwargs: None)
 
-    async def _capture_team_inputs(_request, inputs, _instance):
+    async def _capture_team_inputs(_request, inputs, _instance, *, original_user_turn):
         captured.update(inputs)
         if False:
             yield None

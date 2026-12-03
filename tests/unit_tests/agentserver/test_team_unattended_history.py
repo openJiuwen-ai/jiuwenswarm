@@ -10,6 +10,7 @@ producer integration that persists frames no waiter received.
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -68,6 +69,52 @@ def _writer(**overrides: Any) -> _UnattendedTeamRoundHistoryWriter:
     }
     kwargs.update(overrides)
     return _UnattendedTeamRoundHistoryWriter(**kwargs)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", [
+    "team.work.normal", "team.work.plan", "team.code.normal", "team.code.plan",
+])
+@pytest.mark.parametrize("switch_mode", [False, True])
+async def test_writer_history_preserves_current_session_mode(tmp_path, monkeypatch, mode, switch_mode):
+    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    sessions = tmp_path / "agent" / "sessions"
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(team_helpers, "append_history_record", session_history.append_history_record)
+    session_id = f"writer-{mode}-{switch_mode}"
+    session_metadata.init_session_metadata(
+        session_id=session_id, channel_id="web", mode=mode,
+        work_mode="code" if ".code." in mode else "work",
+    )
+    history_mode = mode if switch_mode else "team"
+    writer = _writer(session_id=session_id, mode=history_mode, cross_session_marker=None)
+    await writer.observe({"event_type": "chat.delta", "content": "before handover"})
+    expected_mode = mode
+    if switch_mode:
+        stage = "plan" if mode.endswith("normal") else "normal"
+        expected_mode = f"{mode.rsplit('.', 1)[0]}.{stage}"
+        session_metadata.sync_session_request_metadata(
+            session_id=session_id, channel_id="web", mode=expected_mode, explicit_mode_provided=True,
+        )
+        assert session_metadata.flush_pending_writes()
+    call = {"event_type": "chat.tool_call", "tool_call": {"name": "probe", "tool_call_id": "call-1"}}
+    await writer.handover(call)
+    await writer.observe({"event_type": "chat.reasoning", "content": "after handover"})
+    await writer.flush_pending_reasoning()
+    await writer.observe(call)
+    assert session_history.flush_pending_writes()
+    assert session_metadata.flush_pending_writes()
+    metadata = json.loads((sessions / session_id / "metadata.json").read_text())
+    assert metadata["mode"] == expected_mode
+    assert metadata["message_count"] == 3
+    records = session_history.load_history_records(session_id)
+    assert [record["event_type"] for record in records] == ["chat.final", "chat.reasoning", "chat.tool_call"]
+    assert {record["mode"] for record in records} == {history_mode}
+    restored = session_history.read_team_history_records(session_id)
+    assert any(record.get("tool_call", {}).get("tool_call_id") == "call-1" for record in restored)
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +471,9 @@ async def test_handover_delta_keeps_pending_text(history_records):
 
 class _ProducerFakeManager:
     """Minimal manager for driving the producer without runtime side effects."""
+
+    def get_smart_permission_session(self, session_id: str):
+        return None
 
     def clear_pending_runtime(self, session_id: str) -> None:
         pass
