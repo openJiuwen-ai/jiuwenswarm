@@ -160,6 +160,9 @@ _POWERSHELL_TOKENS = (
 )
 
 _VALID_SHELL_TYPES = {"auto", "cmd", "powershell", "bash", "sh"}
+# 命令输出默认上限。0 只作为调用方显式 opt-out；非法/负值回落到这里，
+# 不能回落到 0（否则模型把参数传成 null/"" 时又会恢复无界 stderr）。
+_DEFAULT_MAX_OUTPUT_CHARS = 20_000
 _POWERSHELL_EXECUTABLE_PATTERN = re.compile(r"^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b", re.IGNORECASE)
 _POWERSHELL_COMMAND_ARG_PATTERN = re.compile(r"(?is)(?:^|\s)-(?:command|c)\s+(?P<script>.+)\s*$")
 _POSIX_COMMANDS = frozenset({
@@ -234,6 +237,16 @@ def _clip_text(value: str, max_chars: int) -> str:
     if max_chars <= 0 or len(value) <= max_chars:
         return value
     return f"{value[:max_chars]}\n...[truncated]"
+
+
+def _resolve_max_output_chars(raw_value: Any) -> int:
+    try:
+        value = int(raw_value)
+    except (TypeError, ValueError):
+        return _DEFAULT_MAX_OUTPUT_CHARS
+    if value < 0:
+        return _DEFAULT_MAX_OUTPUT_CHARS
+    return value
 
 
 def _host_is_windows() -> bool:
@@ -1028,7 +1041,7 @@ def _run_command_background(
         "支持 Windows cmd/PowerShell 与 macOS/Linux bash/sh。"
         "可选 shell_type=auto|cmd|powershell|bash|sh。"
         "设置 background=True 可非阻塞运行（如启动服务）；成功立即返回，失败返回错误。"
-        "设置 max_output_chars=0 可禁用输出截断。"
+        "输出默认截断到 20000 字符；设置 max_output_chars=0 可显式禁用截断。"
         "长时间命令可增大 timeout_seconds。"
         "返回 JSON：exit_code/stdout/stderr（阻塞）或 pid/status（后台）。"
     ),
@@ -1037,7 +1050,7 @@ async def mcp_exec_command(
     command: str,
     timeout_seconds: int = 300,
     workdir: str = ".",
-    max_output_chars: int = 0,
+    max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
     shell_type: str = "auto",
     background: bool = False,
     env: dict[str, str] | None = None,
@@ -1088,12 +1101,7 @@ async def mcp_exec_command(
     max_timeout_seconds = max(1, max_timeout_seconds)
     timeout_seconds = max(1, min(timeout_seconds, max_timeout_seconds))
 
-    try:
-        max_output_chars = int(max_output_chars)
-    except (TypeError, ValueError):
-        max_output_chars = 0
-    if max_output_chars < 0:
-        max_output_chars = 0
+    max_output_chars = _resolve_max_output_chars(max_output_chars)
     normalized_shell_type = _normalize_shell_type(shell_type)
 
     if background:
