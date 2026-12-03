@@ -465,7 +465,7 @@ async def test_same_version_already_sent_is_not_delivered_again(tmp_path, monkey
 
 @pytest.mark.asyncio
 async def test_same_request_rewrite_is_not_delivered_again(tmp_path, monkeypatch, send_state) -> None:
-    """同请求内首推后文件被系统改写（marker/水印）：收尾不得再直发（S_28 不变量 2）。"""
+    """同请求内首推后文件被系统改写（marker/水印）：收尾不得再直发（S_30 不变量 2）。"""
     path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.xlsx")
     receipt = await capture_delivery([path], "sess-turn")
     send_state._mark_files_sent("sess-turn", [path], receipt)
@@ -483,7 +483,7 @@ async def test_same_request_rewrite_is_not_delivered_again(tmp_path, monkeypatch
 async def test_cross_request_regenerated_artifact_is_delivered_as_new_version(
     tmp_path, monkeypatch, send_state
 ) -> None:
-    """跨请求的真实重生成（同路径新内容）：按"改版后可以重发"放行（S_28 不变量 3）。"""
+    """跨请求的真实重生成（同路径新内容）：按"改版后可以重发"放行（S_30 不变量 3）。"""
     path, rail, ctx, session = await _turn_with_artifact(tmp_path, "报告.xlsx")
     receipt = await capture_delivery([path], "sess-turn")
     send_state._mark_files_sent("sess-turn", [path], receipt)

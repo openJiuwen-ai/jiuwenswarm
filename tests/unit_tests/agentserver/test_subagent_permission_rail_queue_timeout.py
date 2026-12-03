@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from openjiuwen.harness.rails.interrupt.interrupt_base import RejectResult
+from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
 from openjiuwen.harness.security.skill_authorization.subagent_approval_registry import (
     SubagentApprovalTimeout,
 )
@@ -49,13 +50,19 @@ async def _resolve_with(error: Exception):
         approval_sender=lambda _request: None,
         session_id="session-1",
     )
+    permission = PermissionResult(
+        permission=PermissionLevel.ASK,
+        matched_rule="tools.bash",
+        reason="requires approval",
+    )
     result = await rail._resolve_ask(
         session_id="session-1",
         agent_scope_id="scope",
         tool_call=SimpleNamespace(id="call-1", name="bash"),
         tool_name="bash",
         tool_args={},
-        reason="",
+        reason=permission.reason,
+        result=permission,
         skill_name="skill",
         call_fingerprint="fp-1",
     )

@@ -194,7 +194,7 @@ def _same_request_gate_hit(
     keys: tuple[str, ...],
     current_request: str,
 ) -> bool:
-    """同请求单次投递闸：登记标记等于当前请求即命中（S_28 不变量 2）。
+    """同请求单次投递闸：登记标记等于当前请求即命中（S_30 不变量 2）。
 
     realpath 键命中直接成立（同路径改写，无论原地写还是替换式写）；仅 inode 键
     命中（挂载别名访问）时须「与该 inode 键配对登记」的原大小写路径仍在盘上——
@@ -232,7 +232,7 @@ def _targets_covered(
     keys: tuple[str, ...],
     targets: tuple[str, ...],
 ) -> bool:
-    """同版本跨请求跳过的目标维度闸（S_28 不变量 3）。
+    """同版本跨请求跳过的目标维度闸（S_30 不变量 3）。
 
     显式目标非空时要求本次每个目标都已投递过，缺一个就放行——新目标端收不到
     文件比已投递端多收一份更不可接受。未显式指定目标（默认全渠道路由）不参与
@@ -287,7 +287,7 @@ def _partition_sent_files(
 ) -> tuple[list[str], list[str]]:
     """Split *paths* into (new_to_send, already_sent). Does not mutate the registry.
 
-    判定顺序（契约见 harness S_28）：身份键组任一键未登记 → 新投递；同请求闸
+    判定顺序（契约见 harness S_30）：身份键组任一键未登记 → 新投递；同请求闸
     命中 → 跳过（同一请求内同一物理文件至多投递一次，与首推后是否被系统改写
     无关——原地写与替换式写都拦住，见 ``_same_request_gate_hit``）；回执缺失 →
     保守跳过（无法验版本，沿用历史行为）；版本三元组相等且目标已覆盖 → 跳过

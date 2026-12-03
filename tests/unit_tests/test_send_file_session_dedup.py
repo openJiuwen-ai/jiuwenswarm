@@ -122,7 +122,7 @@ def test_send_file_force_resends_after_duplicate(tmp_path, monkeypatch):
 
 
 def test_same_path_with_revised_content_is_sent_again(tmp_path, monkeypatch):
-    """同请求内改写内容不重发（S_28 不变量 2——病灶场景见 B_21：
+    """同请求内改写内容不重发（S_30 不变量 2——病灶场景见 B_21：
     首推后 marker/水印改写被误判改版重发）；跨请求的真实重生成放行（不变量 3）。"""
     file_path = tmp_path / 'revised.bin'
     file_path.write_bytes(b'first version')
@@ -376,7 +376,7 @@ def test_same_request_identity_skip_across_path_aliases(monkeypatch, tmp_path):
 
     双键身份下两别名 realpath 不同、inode 相同——同请求内换别名访问 + 文件被
     系统改写（marker）→ 闸经 inode 命中且登记路径仍在盘上（别名共存）→ 跳过
-    （S_28 不变量 2）；换请求且版本变化 → 放行（不变量 3）。
+    （S_30 不变量 2）；换请求且版本变化 → 放行（不变量 3）。
     """
     from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
         _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION,
@@ -482,7 +482,7 @@ def test_same_request_atomic_replace_still_skipped(tmp_path):
     """替换式改写（写临时文件后 os.replace 覆盖，inode 变化）：同请求闸仍命中。
 
     检视意见场景：inode 单键会把原子替换误判成新文件而放行双发；realpath
-    别名键不随 inode 漂移，同路径替换式写被同请求闸拦住（S_28 边界 case）。
+    别名键不随 inode 漂移，同路径替换式写被同请求闸拦住（S_30 边界 case）。
     """
     import os
 

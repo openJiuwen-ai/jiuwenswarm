@@ -2172,3 +2172,102 @@ def test_capture_session_create_row_on_ok_response(monkeypatch) -> None:
     assert "rid2" in transport._pending_session_creates
     transport._capture_session_create_row(ws, {"type": "event", "id": "rid2", "payload": {}})
     assert "rid2" in transport._pending_session_creates
+
+
+@pytest.mark.asyncio
+async def test_permissions_session_mode_requires_ready_agent() -> None:
+    """会话授权模式只驻留 Agent 进程内存：Agent 未就绪时必须明确失败而不是静默假成功。"""
+    channel = FakeWebChannel()
+    _register_web_handlers(WebHandlersBindParams(channel=channel))
+
+    await channel.methods["permissions.session.authorization_mode.set"](
+        object(), "req-perm-1", {"session_id": "sess-1", "mode": "full_access"}, "sess-1"
+    )
+    assert channel.responses[-1]["ok"] is False
+    assert channel.responses[-1]["code"] == "UNAVAILABLE"
+
+    await channel.methods["permissions.session.authorization_mode.get"](
+        object(), "req-perm-2", {"session_id": "sess-1"}, "sess-1"
+    )
+    assert channel.responses[-1]["ok"] is False
+    assert channel.responses[-1]["code"] == "UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_permissions_session_mode_forwards_session_and_identity() -> None:
+    """Agent 就绪时透传会话 ID 与完整身份三元组（供 Agent 侧校验会话归属）。
+
+    身份形状必须与 ``request_identity`` 约定一致：``user_id`` 在 metadata 顶层、
+    ``group_id`` / ``bot_id`` 在 ``metadata["routing"]``。只透传 user_id 会让
+    Agent 侧的 group/bot 归属校验因 requested 为空而被跳过。
+    """
+    channel = FakeWebChannel()
+    envelopes: list[object] = []
+
+    class _ReadyAgentClient:
+        server_ready = True
+
+        async def send_request(self, envelope):
+            envelopes.append(envelope)
+            return SimpleNamespace(ok=True, payload={"mode": "full_access"})
+
+    _register_web_handlers(
+        WebHandlersBindParams(channel=channel, agent_client=_ReadyAgentClient())
+    )
+
+    ws = SimpleNamespace(_web_routing={"group_id": "g1", "bot_id": "b1"})
+    # params 中伪造的 group/bot 不可信：handler 必须只从连接级 _web_routing 取归属。
+    await channel.methods["permissions.session.authorization_mode.set"](
+        ws,
+        "req-perm-3",
+        {"session_id": "sess-1", "mode": "full_access",
+         "group_id": "forged", "bot_id": "forged"},
+        "sess-1",
+        user_id="u-owner",
+    )
+    assert channel.responses[-1] == {
+        "id": "req-perm-3",
+        "ok": True,
+        "payload": {"mode": "full_access"},
+        "error": None,
+        "code": None,
+    }
+    assert len(envelopes) == 1
+    env = envelopes[0]
+    assert env.session_id == "sess-1"
+    # params 原样透传（含伪造字段），身份不从中提取
+    assert env.params == {
+        "session_id": "sess-1", "mode": "full_access",
+        "group_id": "forged", "bot_id": "forged",
+    }
+    assert env.user_id == "u-owner"
+    assert env.method == "permissions.session.authorization_mode.set"
+    # 完整身份三元组按 request_identity 形状透传：user_id 顶层、group/bot 在 routing
+    assert env.channel_context["user_id"] == "u-owner"
+    assert env.channel_context["routing"] == {"group_id": "g1", "bot_id": "b1"}
+
+
+@pytest.mark.asyncio
+async def test_permissions_session_mode_omits_empty_identity_scope() -> None:
+    """连接未携带 group/bot scope 时不伪造 routing，只透传已认证 user_id。"""
+    channel = FakeWebChannel()
+    envelopes: list[object] = []
+
+    class _ReadyAgentClient:
+        server_ready = True
+
+        async def send_request(self, envelope):
+            envelopes.append(envelope)
+            return SimpleNamespace(ok=True, payload={"mode": "default"})
+
+    _register_web_handlers(
+        WebHandlersBindParams(channel=channel, agent_client=_ReadyAgentClient())
+    )
+
+    await channel.methods["permissions.session.authorization_mode.get"](
+        SimpleNamespace(), "req-perm-4", {"session_id": "sess-1"}, "sess-1", user_id="u-owner"
+    )
+    env = envelopes[0]
+    assert env.user_id == "u-owner"
+    assert env.channel_context["user_id"] == "u-owner"
+    assert "routing" not in env.channel_context
