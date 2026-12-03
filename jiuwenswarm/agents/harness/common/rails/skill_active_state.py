@@ -172,7 +172,10 @@ def _update_state(
         # Missing sessions contain no active state. Never create their parent
         # directory: a late callback must not resurrect a deleted session.
         if not store.session_directory(session_id).is_dir():
-            logger.debug("[SkillActiveStateRail] session unavailable: %s", session_id)
+            # INFO 而非 DEBUG：root 配错（rail 构造期快照与真实会话存储不同根，
+            # 见 BUG20261202429073）时激活写入恰好走这条路径静默丢失，这是
+            # 此前排查不可见的根源——「会话不存在」在错根下是常态而非噪声。
+            logger.info("[SkillActiveStateRail] session unavailable: %s", session_id)
             return
         store.update_active_skill_state(session_id, mutate, revive_main=revive_main)
     except (

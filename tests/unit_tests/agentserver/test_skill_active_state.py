@@ -1353,5 +1353,74 @@ class TestCancelledScopeRevival(unittest.TestCase):
         assert get_session_active_skill(self.sid) == "hwocr"
 
 
+class TestSessionsRootDriftRefresh(unittest.TestCase):
+    """A per-request set_sessions_root refresh rescues a drifted rail.
+
+    Regression (BUG20261202429073, SKILL_GATE false blocking): rails built by
+    background construction (prewarm/reload) snapshot the sessions root with
+    no tenant binding, so the root drifts to a workspace-dir-derived path.
+    after_tool_call then dropped every activation as "session unavailable"
+    (at DEBUG, invisible) while the gate - reading the same context-bound
+    root - kept seeing active=None, so every skill script stayed blocked
+    forever (the "activated" log still printed). The assembly layer now
+    calls set_sessions_root(get_agent_sessions_dir()) per request (code
+    adapter _refresh_skill_rail_sessions_root, aligned with deep's
+    _apply_runtime_config_stages); the SAME session must start persisting
+    again without re-constructing the rail.
+    """
+
+    sid = "officeclaw_rootdrift_sess"
+
+    def tearDown(self):
+        clear_session_skill_state(self.sid)
+
+    def _skill_tool_ctx(self, skill_name="hwocr"):
+        ctx = AgentCallbackContext(agent=MagicMock())
+        tool_call = MagicMock()
+        tool_call.arguments = {"skill_name": skill_name}
+        tool_msg = MagicMock()
+        tool_msg.metadata = {"skill_name": skill_name}
+        ctx.inputs = ToolCallInputs(
+            tool_call=tool_call,
+            tool_name="skill_tool",
+            tool_args={"skill_name": skill_name},
+            tool_result=None,
+            tool_msg=tool_msg,
+        )
+        ctx.extra = {}
+        return ctx
+
+    def test_drifted_root_drops_activation_then_refresh_persists(self):
+        from jiuwenswarm.agents.harness.common.rails import skill_active_state
+
+        # The fixture-patched default root is the "true" tenant root here;
+        # a background-built rail snapshots a drifted (unbound) root instead.
+        true_root = SkillActiveStateRail(session_id=self.sid).sessions_root
+        drifted_root = true_root.parent / "drifted_default_sessions"
+        assert not (drifted_root / self.sid).is_dir()
+        rail = SkillActiveStateRail(session_id=self.sid, sessions_root=drifted_root)
+
+        # Drift phase: the session directory does not exist under the
+        # drifted root, so the activation write is dropped - now visible at
+        # INFO - and the gate (same context-bound root) reads None forever.
+        with self.assertLogs(skill_active_state.logger, level="INFO") as cm:
+            ctx = self._skill_tool_ctx()
+            asyncio.run(rail.before_tool_call(ctx))
+            asyncio.run(rail.after_tool_call(ctx))
+        assert any("session unavailable" in line for line in cm.output), (
+            "the drifted-root drop must log at INFO (was DEBUG, invisible) "
+            "so root misconfiguration stays diagnosable"
+        )
+        assert get_session_active_skill(self.sid) is None
+
+        # Fix: the per-request root refresh rebinds the rail to the trusted
+        # root; the SAME session then persists and the gate reads it.
+        rail.set_sessions_root(true_root)
+        ctx = self._skill_tool_ctx()
+        asyncio.run(rail.before_tool_call(ctx))
+        asyncio.run(rail.after_tool_call(ctx))
+        assert get_session_active_skill(self.sid) == "hwocr"
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -90,7 +90,7 @@ rail 回调框架按 **priority 数值大者先执行**。技能链装配点与�
 swarm 子类只做四件事：
 - `inherit_to_subagents = False`（类属性）：子代理收到**自己的委托门禁**（绑定父会话，见下节），不继承主门禁——授权不可继承的代码强制点。
 - `resolve_scope(ctx)`：把 core 的 `_resolve_scope` 公开为 `(session_id, agent_scope_id)`，供宿主 permission rail 集成。
-- `set_sessions_root(path)`：装配层每请求传入**可信租户会话根**（supervisor / checkpoint 任务间携带租户身份）。
+- `set_sessions_root(path)`：装配层每请求传入**可信租户会话根**（supervisor / checkpoint 任务间携带租户身份）。刷新点契约（B_05）：rail 的 root 是**构造期快照**，无租户绑定的后台构造（prewarm/reload）会按 `workspace_dir` 推算兜底路径（`interface_deep._build_skill_active_state_rail`）；deep 在 `_apply_runtime_config_stages`、code 在 `_update_runtime_config_with_path_context`（`_refresh_skill_rail_sessions_root`）每请求刷新，两条技能 rail（active_state / authorization）都在刷新名单里——新增宿主装配点必须自带同样的刷新，否则激活写入在错根下静默丢失、SKILL_GATE 读侧恒 None。
 - `_bind_session_files(ctx)`：每次工具调用前后 `bind_session_file_context(scope[0], root)`，使 core 骨架的 Manifest / Grant 落到正确的会话文件（`FileSkillGrantStore`）；`sync_feature_state` 在策略中途被关闭时退休持久化 Grant；文件锁 / IO 异常抛 `AbortError`。
 
 装配要点：engine 复用 `_permission_rail._engine`；`skill_resolver` 用 core `build_skill_registry_resolver` **延迟**读最新 `SkillUseRail.skills_meta`（防热更新拿到旧实例）+ `_skill_installation_snapshot()`（SkillManager 安装账本校准 source / version 身份）；`prebuilt_dirs_provider` / `builtin_dirs_provider` 注入 trust 判定目录快照（prebuilt/builtin 目录 → `SkillTrustLevel.BUILTIN`）。
