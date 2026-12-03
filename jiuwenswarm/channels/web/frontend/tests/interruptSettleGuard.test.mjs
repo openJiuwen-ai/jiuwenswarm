@@ -102,6 +102,10 @@ for (const scenario of [
     const recovered = guard.recoverFromSnapshot('session', snapshot, 1, 10);
     const mayRecover = ['legacy-new-task', 'legacy-execution-map', 'canonical-new-task'].includes(scenario);
     assert.equal(recovered?.executionId, mayRecover ? 'execution-B' : undefined);
+    if (mayRecover) assert.equal(guard.accepts('session', { is_processing: false, is_complete: true,
+      request_id: 'new-observer-request', execution_id: 'observer-execution', runtime_event: marker(8) },
+    { revision: 2, ownerRequestId: 'owner-B', localSendPending: false, pendingRequestId: undefined }), true,
+    'a reused observer with a new subscription can still deliver B idle');
   });
 }
 
@@ -162,6 +166,8 @@ for (const lineage of [
         if (lineage !== 'missing-lineage') {
           assert.equal(guard.accepts('session', { ...oldTerminal, execution_id: 'old-child-A' }, context), false,
             'confirmed old descendants cannot end B');
+          assert.equal(guard.accepts('session', { ...oldTerminal, execution_id: 'old-child-A',
+            request_id: 'child-A' }, context), false, 'a child local request ID does not make its terminal new');
         }
         assert.equal(guard.accepts('session', { ...oldTerminal, execution_id: 'execution-B' }, context), true);
         assert.equal(guard.accepts('session', { ...oldTerminal, request_id: 'observer-event',
