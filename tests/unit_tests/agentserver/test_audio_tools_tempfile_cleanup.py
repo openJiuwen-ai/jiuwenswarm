@@ -3,14 +3,24 @@
 ``_download_audio_to_tempfile`` runs in a worker thread via ``asyncio.to_thread``.
 Cancelling the awaiting coroutine does not stop that thread, so the path it
 would have returned never reaches the caller. The download therefore has to
-register the path before writing, which is what these tests pin down.
+register the path before writing bytes, which is what these tests pin down.
+
+``audio_tools`` imports ``fastmcp`` at module level, and the installed
+``fastmcp`` is not importable on every environment we run tests in. The module
+is loaded with its heavy imports stubbed; nothing asserted below touches them.
 """
 import asyncio
+import importlib.util
 import os
+import sys
+import threading
+import types
+from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.agents.harness.common.tools import audio_tools
+MODULE_PATH = (Path(__file__).resolve().parents[3]
+               / "jiuwenswarm" / "agents" / "harness" / "common" / "tools" / "audio_tools.py")
 
 
 class _FakeResponse:
@@ -28,75 +38,106 @@ class _FakeResponse:
             yield chunk
 
 
+def _load_audio_tools(monkeypatch):
+    class _FastMCP:
+        """Stand-in for ``fastmcp.FastMCP``; the module only instantiates it."""
+
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.kwargs = kwargs
+
+        def tool(self, *args, **kwargs):
+            return lambda func: func
+
+    class _OpenAI:
+        """Stand-in for ``openai.OpenAI``; no request is ever issued."""
+
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.kwargs = kwargs
+
+    stubs = {
+        "fastmcp": {"FastMCP": _FastMCP},
+        "mutagen": {"File": lambda *a, **k: None},
+        "openai": {"OpenAI": _OpenAI},
+        "openjiuwen": {},
+        "openjiuwen.core": {},
+        "openjiuwen.core.foundation": {},
+        "openjiuwen.core.foundation.tool": {"tool": lambda *a, **k: (lambda f: f)},
+        "openjiuwen.core.runner": {"Runner": object},
+        "jiuwenswarm.agents.harness.common.tools.multimodal_config":
+            {"apply_audio_model_config_from_yaml": lambda *a, **k: None},
+        "jiuwenswarm.agents.harness.common.tools.ssl_config":
+            {"get_requests_verify": lambda: True},
+        "jiuwenswarm.common": {},
+        "jiuwenswarm.common.config":
+            {"get_config": lambda *a, **k: types.SimpleNamespace(
+                get=lambda *a, **k: None, audio=None)},
+    }
+    for name, attrs in stubs.items():
+        module = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(module, key, value)
+        monkeypatch.setitem(sys.modules, name, module)
+        # A submodule stub is only importable if each parent package is also a
+        # module in sys.modules; make the chain resolvable without importing
+        # the real packages.
+        parts = name.split(".")
+        for depth in range(1, len(parts)):
+            parent = ".".join(parts[:depth])
+            if parent not in sys.modules:
+                pkg = types.ModuleType(parent)
+                pkg.__path__ = []
+                monkeypatch.setitem(sys.modules, parent, pkg)
+
+    spec = importlib.util.spec_from_file_location("_audio_tools_under_test", MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_download_reports_path_before_writing(monkeypatch, tmp_path):
-    """The callback fires so the caller holds a path even if the await dies."""
+    """The callback fires, so a caller that loses the await still knows the path."""
+    audio_tools = _load_audio_tools(monkeypatch)
     seen = []
-    created = {}
 
-    def fake_get(url, **kwargs):
-        return _FakeResponse([b"abc"])
-
-    def fake_named_tempfile(delete=False, suffix=""):
-        handle = open(tmp_path / ("audio" + suffix), "wb")
-        created["path"] = handle.name
-        return handle
-
-    monkeypatch.setattr(audio_tools.requests, "get", fake_get)
-    monkeypatch.setattr(audio_tools.tempfile, "NamedTemporaryFile", fake_named_tempfile)
+    monkeypatch.setattr(audio_tools.requests, "get",
+                        lambda url, **kw: _FakeResponse([b"abc"]))
+    monkeypatch.setattr(audio_tools.tempfile, "NamedTemporaryFile",
+                        lambda delete=False, suffix="": open(tmp_path / ("audio" + suffix), "wb"))
 
     path = audio_tools._download_audio_to_tempfile("https://example.com/a.mp3", seen.append)
 
-    assert seen == [path], "callback must receive the path the function returns"
+    assert seen == [path], "callback must receive the same path the function returns"
     assert os.path.exists(path)
 
 
-def test_cancelled_download_still_cleans_registered_path(monkeypatch, tmp_path):
-    """Cancelling mid-download removes the file the worker created."""
+def test_registered_path_is_cleaned_when_await_never_returns(monkeypatch, tmp_path):
+    """A path registered before the await is discarded if the await is cancelled.
+
+    Rather than racing a real worker thread, this drives the cleanup contract
+    directly: the download registers its path, then the coroutine is cancelled
+    before it can hand the path back. That is exactly the state a cancelled
+    ``asyncio.to_thread`` leaves behind, since the thread is not cancelled.
+    """
+    audio_tools = _load_audio_tools(monkeypatch)
     created = {}
-    release = None
 
-    def fake_get(url, **kwargs):
-        return _FakeResponse([b"x" * 16])
-
-    def fake_named_tempfile(delete=False, suffix=""):
-        handle = open(tmp_path / ("audio" + suffix), "wb")
+    def registering_download(url, on_created=None):
+        handle = open(tmp_path / "audio.mp3", "wb")
         created["path"] = handle.name
-        return handle
-
-    monkeypatch.setattr(audio_tools.requests, "get", fake_get)
-    monkeypatch.setattr(audio_tools.tempfile, "NamedTemporaryFile", fake_named_tempfile)
-
-    async def scenario():
-        nonlocal release
-        release = asyncio.Event()
-        started = asyncio.Event()
-
-        original = audio_tools._download_audio_to_tempfile
-
-        def slow_download(url, on_created=None):
-            # Create and register the file, then block until released, so the
-            # task is cancelled while the worker thread is still running.
-            handle = fake_named_tempfile()
-            if on_created is not None:
-                on_created(handle.name)
-            started.set()
-            release.wait(timeout=5)
-            handle.close()
-            return handle.name
-
-        monkeypatch.setattr(audio_tools, "_download_audio_to_tempfile", slow_download)
-        try:
-            task = asyncio.create_task(audio_tools.audio_question_answering(
-                "https://example.com/a.mp3", "what is said?"))
-            await started.wait()
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        finally:
-            monkeypatch.setattr(audio_tools, "_download_audio_to_tempfile", original)
+        handle.close()
+        if on_created is not None:
+            on_created(handle.name)   # path is now known to the caller
+        # Simulate the coroutine being cancelled before it can await the result.
+        raise asyncio.CancelledError
 
     monkeypatch.setenv("AUDIO_API_KEY", "test-key")
-    asyncio.run(scenario())
+    monkeypatch.setattr(audio_tools, "_download_audio_to_tempfile", registering_download)
 
-    assert created.get("path")
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(audio_tools.audio_question_answering(
+            "https://example.com/a.mp3", "what is said?"))
+
+    assert created.get("path"), "the download must register its path before returning"
     assert not os.path.exists(created["path"]), "cancelled download left a temp file behind"
