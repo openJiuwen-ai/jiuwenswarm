@@ -3,7 +3,7 @@ import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './feat
 import { gatewayFetch } from './services/gatewayFetch';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
-import { HistoryRefreshQueue } from './features/historyRefreshQueue';
+import { hasPendingPlanApproval, HistoryRefreshQueue } from './features/historyRefreshQueue';
 import { ApplicationConversationRuntimes } from './applicationPlugins/ApplicationConversationRuntimes';
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
@@ -3141,7 +3141,9 @@ function AppContent({
         typeof payload.runtime_recovery_revision === 'number' ||
         !historyRefreshQueueRef.current.has(sessionId)
       ) return;
-      const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      if (hasPendingPlanApproval(runtime?.pendingQuestions)) return;
+      const turnRevision = runtime?.turnRevision;
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         if (useChatStore.getState().getRuntime(sessionId)?.turnRevision !== turnRevision) return;
@@ -3156,21 +3158,19 @@ function AppContent({
 
   useEffect(() => {
     if (!isConnected || !sessionId) return;
-    // A recovered old request must not clear a newer turn's stream buffers.
     const currentRuntime = useChatStore.getState().getRuntime(sessionId);
-    if (!historyRefreshQueueRef.current.take(sessionId, (currentRuntime?.isProcessing ?? false) || isLoadingHistory)) return;
+    // The approval ACK can remove the card before the resumed turn reports processing.
+    if (hasPendingPlanApproval(currentRuntime?.pendingQuestions)) return;
+    const isBusy = (currentRuntime?.isProcessing ?? false) || isLoadingHistory;
+    if (!historyRefreshQueueRef.current.take(sessionId, isBusy)) return;
     recoveryHistoryRefreshRef.current.add(sessionId);
-    disposeInFlightHistoryHandles(sessionId);
-    setHistoryPagerMeta(sessionId, null);
     forcedHistoryRefreshRef.current.add(sessionId);
     setHistoryBootstrapKey((key) => key + 1);
   }, [
-    disposeInFlightHistoryHandles,
     historyRecoveryRevision,
     isConnected,
     isLoadingHistory,
     sessionId,
-    setHistoryPagerMeta,
   ]);
 
   // 聊天处理完成后更新本地会话元数据，以便拾取自动生成的标题等更新。
@@ -3224,6 +3224,12 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     const forceRefresh = forcedHistoryRefreshRef.current.delete(sessionId);
     const recoveryRefresh = recoveryHistoryRefreshRef.current.delete(sessionId);
+    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
+    // An approval can arrive between scheduling recovery and starting the request.
+    if (recoveryRefresh && hasPendingPlanApproval(existingRuntime?.pendingQuestions)) {
+      historyRefreshQueueRef.current.request(sessionId);
+      return;
+    }
     
     if (!forceRefresh && sessionIdsCreatedInThisPageRef.current.has(sessionId)) {
       releasePendingSessionEvents(sessionId);
@@ -3245,7 +3251,6 @@ function AppContent({
 
     // 当前页面新建的会话已在上方复用实时内存数据；对于其他会话，
     // historyPagerMeta 表示已完成 history 首屏恢复，可直接复用并继续补齐剩余分页。
-    const existingRuntime = useChatStore.getState().getRuntime(sessionId);
     const subagentRuntime = useSubagentStore.getState().getRuntime(sessionId);
     const hasStorageOnlySubagentCache = Object.keys(subagentRuntime?.cacheOnlySubagentIds ?? {}).length > 0;
     // 只有“真的显示了内容”才能复用已恢复状态。登录回跳/断线重连时网关会丢弃没有
@@ -3354,7 +3359,9 @@ function AppContent({
       sessionId: sessionId,
       shouldApply: recoveryRefresh ? () => {
         const runtime = useChatStore.getState().getRuntime(sessionId);
-        return runtime?.turnRevision === recoveryTurnRevision && !runtime?.isProcessing;
+        return runtime?.turnRevision === recoveryTurnRevision
+          && !runtime?.isProcessing
+          && !hasPendingPlanApproval(runtime?.pendingQuestions);
       } : undefined,
       onDiscard: recoveryRefresh ? discardRecoveryHistory : undefined,
       requestNextBatch: (cursor) => requestWithClientContextRetry(request, HISTORY_GET_METHOD, {

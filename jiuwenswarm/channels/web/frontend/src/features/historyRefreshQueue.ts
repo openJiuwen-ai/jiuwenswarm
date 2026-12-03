@@ -1,3 +1,9 @@
+import type { AskUserQuestionPayload } from '../types/websocket';
+
+export function hasPendingPlanApproval(questions?: readonly Pick<AskUserQuestionPayload, 'planApprovalKind'>[]): boolean {
+  return questions?.some((question) => question.planApprovalKind === 'plan_approval') ?? false;
+}
+
 /** Coalesce recovery notifications without replacing a live turn or history load. */
 export class HistoryRefreshQueue {
   private pending = new Set<string>();
