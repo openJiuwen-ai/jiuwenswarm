@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
 from collections.abc import Mapping
 from typing import Any
 
@@ -108,6 +109,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     tool_invocation_key_from_context,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
+    ActionDisplay,
     DecisionRoute,
     ToolDecisionFacts,
     build_tool_decision_facts,
@@ -225,7 +227,7 @@ class AutoPermissionBeforeToolMixin:
         written = self._written_permissions() if self._written_permissions is not None else self.permission_config
         tool_args = normalize_invocation_tool_args(invocation.tool_name, invocation.tool_args)
         level, _ = evaluate_tiered_policy(overlay_run_permissions(written), invocation.tool_name, tool_args)
-        if level == ALLOW_LEVEL and (await self.policy_evaluator.evaluate(invocation)).level != DENY_LEVEL:
+        if level == ALLOW_LEVEL and await self.policy_evaluator.permits_written_client_allow(invocation):
             return None
         return await self._call_base_rail(args, kwargs, invocation)
 
@@ -463,6 +465,10 @@ class AutoPermissionBeforeToolMixin:
                 platform_trusted_root=self.platform_trusted_root,
                 original_args_were_valid_object=original_args_were_valid_object,
             )
+            if invocation_resume is not None and invocation_resume.card.request is not None:
+                display = ActionDisplay.from_permission_card(invocation_resume.card.request.metadata or {})
+                if display is not None:
+                    facts = replace(facts, action_display=display)
             no_host_fallback = requires_no_host_fallback(
                 facts.tool_name,
                 tool_category=facts.tool_category,
@@ -493,6 +499,8 @@ class AutoPermissionBeforeToolMixin:
             external_paths=policy_evaluation.external_paths,
             send_paths=send_paths,
         )
+        if policy_evaluation.action_display is not None:
+            facts = replace(facts, action_display=policy_evaluation.action_display)
         no_host_fallback = requires_no_host_fallback(
             facts.tool_name,
             tool_category=facts.tool_category,
@@ -766,6 +774,7 @@ class AutoPermissionBeforeToolMixin:
             facts,
             subagent_runtime_control_verified=subagent_runtime_control_verified,
             readonly_binding_verified=readonly_binding_verified,
+            bound_internal_action=policy_evaluation.bound_internal_action,
         ) is not None:
             self._record_reviewer_success_metadata(
                 invocation.ctx,

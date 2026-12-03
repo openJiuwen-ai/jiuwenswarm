@@ -72,6 +72,8 @@ export interface AutoReviewerMetadata {
   final_reviewer_status?: AutoReviewerStatus;
   decision_source?: string;
   risk_level?: string;
+  tool_category?: string;
+  action_summary?: string;
   evidence_summary?: string;
   manual_reason_summary?: string;
   user_review_hint?: string;
