@@ -19,6 +19,7 @@ await build({
 const {
   isCronExecutionSession,
   shouldKeepLocalCronProcessing,
+  shouldMarkCronOptimisticProcessing,
   markCronOptimisticProcessing,
   resetCronOptimisticProcessingForTests,
   CRON_OPTIMISTIC_PROCESSING_GRACE_MS,
@@ -74,4 +75,31 @@ test('shouldKeepLocalCronProcessing: 宽限过期后放行', () => {
     }),
     false,
   );
+});
+
+test('shouldMarkCronOptimisticProcessing: 企业版任意渠道都亮', () => {
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: true, targets: 'feishu' }), true);
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: true, targets: 'web' }), true);
+});
+
+test('shouldMarkCronOptimisticProcessing: 个人版仅 web 渠道亮', () => {
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: false, targets: 'web' }), true);
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: false, targets: '' }), true);
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: false, targets: 'feishu' }), false);
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: false, targets: 'dingtalk' }), false);
+  assert.equal(shouldMarkCronOptimisticProcessing({ isEnterprise: false, targets: 'web,feishu' }), true);
+});
+
+test('personal feishu run-now must not leave a stuck processing light', () => {
+  // 复现用户场景：个人版 + 飞书推送 + 立即执行。不亮灯则不会「任务执行 XmYs」挂死。
+  resetCronOptimisticProcessingForTests();
+  const personalFeishu = shouldMarkCronOptimisticProcessing({
+    isEnterprise: false,
+    targets: 'feishu',
+  });
+  assert.equal(personalFeishu, false);
+  if (!personalFeishu) {
+    // App 不会 mark / setProcessing(true)；本地也不会进入守卫宽限期。
+    assert.equal(shouldKeepLocalCronProcessing('cron_feishu_job', false, false), false);
+  }
 });
