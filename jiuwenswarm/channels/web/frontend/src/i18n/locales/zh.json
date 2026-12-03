@@ -1041,7 +1041,7 @@
       "customModels": "自定义模型",
       "tabsLabel": "模型设置分类",
       "modelsTab": "模型",
-      "jevTab": "JEV",
+      "jevTab": "决策模型",
       "jevTabHelp": "单 Agent 的多成员模型组在配置 JEV 后使用 JEV 评估，未配置时由主模型评估。浏览器子智能体也可使用此连接。",
       "jevModels": "Jev 模型",
       "jevDeleteFailed": "清除 Jev 配置失败，请重试。",
@@ -1297,7 +1297,7 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "自定义",
       "jevConfig": "Jev 模型配置",
-      "jevKeyMissing": "尚未配置 JEV 密钥，请先在「模型 → JEV」中添加连接。",
+      "jevKeyMissing": "尚未配置 JEV 密钥，请先在「设置 → 模型 → 决策模型」中添加连接。",
       "clearSharedJevConfirm": "清除当前 JEV 密钥和展示名称？连接参数将保留，浏览器将切回仅 LLM，单 Agent 的多成员模型组将改用主模型评估。",
       "jevBaseInvalid": "请填写 HTTPS API 基础地址，不含账号、查询参数或片段",
       "jevModelInvalid": "请填写有效的 OpenRouter Jev 模型，如 typesafe/jev-1.13"
@@ -1417,7 +1417,7 @@
       },
       "decision_mode": {
         "title": "浏览器决策",
-        "description": "选择由谁决定每一步浏览器操作。Jev 模式使用「模型 → JEV」中的共享配置。"
+        "description": "选择由谁决定每一步浏览器操作。Jev 模式使用「设置 → 模型 → 决策模型」中的共享配置。"
       },
       "decision_provider": {
         "title": "Jev 服务提供方",
@@ -2648,7 +2648,7 @@
       "selectionFailed": "模型选择未能生效，请重新选择",
       "empty": "暂无可用模型，请先在设置中添加模型",
       "placeholder": "选择模型",
-      "jevConfigurationRequired": "请前往「设置 → 模型 → JEV」配置连接，然后重试。"
+      "jevConfigurationRequired": "请前往「设置 → 模型 → 决策模型」配置连接，然后重试。"
     },
     "contextUsage": {
       "title": "上下文用量",
