@@ -1019,14 +1019,21 @@ def _apply_reasoning_only_empty_reply_fallback(
     had_reasoning_output: bool,
     fallback_content: str,
     reasoning_only_fallback: str,
+    emitted_chat_error: bool = False,
 ) -> str:
     """Fill empty terminal final content for reasoning-only completions.
 
     Skip the generic fill when this stream already forwarded visible
-    ``chat.delta`` text — an empty final is then only a trailer.
+    ``chat.delta`` text — an empty final is then only a trailer. Skip it as
+    well when this round already emitted a terminal ``chat.error``: a failed
+    round must not be followed by the "no visible reply" notice. Dedicated
+    fallbacks (e.g. plan-exit) still win over the error gate so the terminal
+    final is not stripped of legitimate content.
     """
     if str(fallback_content or "").strip():
         # Preserve dedicated fallbacks (e.g. plan-exit) over the generic text.
+        return fallback_content
+    if emitted_chat_error:
         return fallback_content
     if has_streamed_content:
         return fallback_content

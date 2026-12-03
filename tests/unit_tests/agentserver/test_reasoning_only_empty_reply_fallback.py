@@ -92,6 +92,31 @@ def test_deep_adapter_apply_preserves_dedicated_fallback() -> None:
     )
 
 
+def test_deep_adapter_apply_skips_generic_fallback_after_chat_error() -> None:
+    """报错轮次的尾部合成 final 不得再注入“本轮未生成可见回复”。"""
+    assert (
+        _apply_reasoning_only_empty_reply_fallback(
+            has_streamed_content=False,
+            had_reasoning_output=True,
+            fallback_content="",
+            reasoning_only_fallback="FALLBACK",
+            emitted_chat_error=True,
+        )
+        == ""
+    )
+    # 专用 fallback（如 plan-exit）仍优先于错误门控。
+    assert (
+        _apply_reasoning_only_empty_reply_fallback(
+            has_streamed_content=False,
+            had_reasoning_output=True,
+            fallback_content="Plan approved.",
+            reasoning_only_fallback="FALLBACK",
+            emitted_chat_error=True,
+        )
+        == "Plan approved."
+    )
+
+
 def test_deep_adapter_fallback_follows_runtime_language() -> None:
     adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
     adapter._resolve_runtime_language = MagicMock(return_value="en")

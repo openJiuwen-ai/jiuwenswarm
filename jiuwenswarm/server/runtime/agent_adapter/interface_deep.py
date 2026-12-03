@@ -13859,7 +13859,10 @@ class JiuWenSwarmDeepAdapter:
         *,
         had_reasoning_output: bool,
         visible_text_since_last_final: bool,
+        emitted_chat_error: bool = False,
     ) -> None:
+        if emitted_chat_error:
+            return
         if not _should_fill_reasoning_only_empty_final(
             parsed,
             had_reasoning_output=had_reasoning_output,
@@ -19139,6 +19142,7 @@ class JiuWenSwarmDeepAdapter:
                                 parsed,
                                 had_reasoning_output=had_reasoning_output,
                                 visible_text_since_last_final=visible_text_since_last_final,
+                                emitted_chat_error=emitted_chat_error,
                             )
                             for _delta in _drain_final_content_to_deltas(
                                 parsed,
@@ -19181,6 +19185,7 @@ class JiuWenSwarmDeepAdapter:
                             parsed,
                             had_reasoning_output=had_reasoning_output,
                             visible_text_since_last_final=visible_text_since_last_final,
+                            emitted_chat_error=emitted_chat_error,
                         )
                         for _delta in _drain_final_content_to_deltas(
                             parsed,
@@ -19255,6 +19260,7 @@ class JiuWenSwarmDeepAdapter:
                         parsed,
                         had_reasoning_output=had_reasoning_output,
                         visible_text_since_last_final=visible_text_since_last_final,
+                        emitted_chat_error=emitted_chat_error,
                     )
                     for _delta in _drain_final_content_to_deltas(
                         parsed,
@@ -19365,6 +19371,7 @@ class JiuWenSwarmDeepAdapter:
                     had_reasoning_output=had_reasoning_output,
                     fallback_content=fallback_content,
                     reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
+                    emitted_chat_error=emitted_chat_error,
                 )
                 if str(fallback_content or "").strip():
                     for _delta in _iter_delta_for_unstreamed_final(

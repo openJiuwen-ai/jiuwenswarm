@@ -24,6 +24,7 @@ Shared-provider caveat (important):
 
 from __future__ import annotations
 
+import inspect
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -71,7 +72,7 @@ _force_ever_enabled: bool = False
 # so local jsonl output stops. Attaching the file exporter as a fan-out span
 # processor keeps jsonl flowing alongside the unified OTLP export.
 _file_exporter_fanout: Any | None = None
-_file_exporter_fanout_config: tuple[Path, int] | None = None
+_file_exporter_fanout_config: tuple[Path, int, int] | None = None
 _file_exporter_fanout_users: set[str] = set()
 _file_exporter_fanout_lock = Lock()
 
@@ -85,18 +86,29 @@ def _attach_file_exporter_fanout(
 
 def _attach_file_exporter_fanout_locked(traces_dir: str, cfg: Any, runtime: str) -> None:
     global _file_exporter_fanout, _file_exporter_fanout_config
+    default_max_bytes = 512 * 1024 * 1024
     if _file_exporter_fanout is not None:
         # File output follows the shared provider's first-writer configuration.
         # Warn once when a new user asks for settings we cannot apply to it.
         if runtime not in _file_exporter_fanout_users and _file_exporter_fanout_config is not None:
-            active_dir, active_retention = _file_exporter_fanout_config
-            requested = (Path(traces_dir).resolve(), int(cfg.get("file_retention_days", 7)))
+            active_dir, active_retention, active_max_bytes = _file_exporter_fanout_config
+            requested = (
+                Path(traces_dir).resolve(),
+                int(cfg.get("file_retention_days", 7)),
+                int(cfg.get("file_max_total_bytes", default_max_bytes)),
+            )
             if requested != _file_exporter_fanout_config:
                 logger.warning(
-                    "[AgentObservability] %s requested traces_dir=%s retention_days=%s, "
-                    "but the shared file exporter uses traces_dir=%s retention_days=%s; "
-                    "the first configuration remains active",
-                    runtime, traces_dir, requested[1], active_dir, active_retention,
+                    "[AgentObservability] %s requested traces_dir=%s retention_days=%s "
+                    "max_total_bytes=%s, but the shared file exporter uses traces_dir=%s "
+                    "retention_days=%s max_total_bytes=%s; the first configuration remains active",
+                    runtime,
+                    traces_dir,
+                    requested[1],
+                    requested[2],
+                    active_dir,
+                    active_retention,
+                    active_max_bytes,
                 )
         _file_exporter_fanout_users.add(runtime)
         return
@@ -111,11 +123,18 @@ def _attach_file_exporter_fanout_locked(traces_dir: str, cfg: Any, runtime: str)
         if not is_initialized():
             return
         retention_days = int(cfg.get("file_retention_days", 7))
-        exporter_config = (Path(traces_dir).resolve(), retention_days)
-        exporter = TraceFileExporter(
-            root_dir=traces_dir,
-            retention_days=retention_days,
-        )
+        max_total_bytes = int(cfg.get("file_max_total_bytes", default_max_bytes))
+        exporter_config = (Path(traces_dir).resolve(), retention_days, max_total_bytes)
+        exporter_kwargs: dict[str, Any] = {
+            "root_dir": traces_dir,
+            "retention_days": retention_days,
+        }
+        init_params = inspect.signature(TraceFileExporter.__init__).parameters
+        if "max_total_bytes" in init_params or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in init_params.values()
+        ):
+            exporter_kwargs["max_total_bytes"] = max_total_bytes
+        exporter = TraceFileExporter(**exporter_kwargs)
         # 注册并持有包装层（SafeSpanProcessor）而非内层 BatchSpanProcessor：
         # provider 上真正挂的是适配器，on_end 只在适配器自身的 _shutdown_called
         # 置位后才短路——持有内层时对其 shutdown 无法让适配器停转（评审 CR-002）。
