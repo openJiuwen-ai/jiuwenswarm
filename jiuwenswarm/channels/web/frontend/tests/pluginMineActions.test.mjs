@@ -176,9 +176,11 @@ function resetState({ installed = false, connected = false } = {}) {
     installed: { [plugin.id]: installed },
     connectionStateMap: { [plugin.id]: connected ? 'connected' : 'disconnected' },
     installingIds: {}, installPendingMap: {},
+    importedIds: {},
     detailCache: { [plugin.id]: { ...plugin, installed } },
     loadDetail: async () => true,
-    install: async id => { calls.install.push(id); },
+    install: async id => { calls.install.push(id); return { status: 'installed' }; },
+    discardImported: async () => {},
     clearInstallPending() {},
   };
   const connector = {
