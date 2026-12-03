@@ -670,6 +670,29 @@ class WorkerDispatcher:
                 return
             await self._subscribe_locked(message, conn, generation)
 
+    def _retire_resolved_question(
+        self, runtime: Any, session_id: str, control_id: str, execution_id: str, record: DispatchRecord,
+    ) -> None:
+        pending = record.interactions.get(control_id)
+        pending_execution = (pending.get("execution_id") or record.last_execution_id) if pending else ""
+        # An old frame cannot retire a newer question reusing its control id.
+        if pending_execution != execution_id:
+            return
+        snapshot_getter = getattr(runtime, "get_session_snapshot", None)
+        if not callable(snapshot_getter):
+            return
+        state = snapshot_getter(session_id)
+        if state is None:
+            return
+        executions = self._record_executions(record, state.executions)
+        # Recovery also rejects temporarily claimed controls. Keep their
+        # question bodies until delivery succeeds, so a failure can retry.
+        if any(control_id in item.waiting_control_ids for item in executions if not item.state.terminal):
+            return
+        record.interactions.pop(control_id, None)
+        if not record.active:
+            self._bridge.events.finish(record.dispatch_id)
+
     def _question_recovery_filter(
         self, request: AgentRequest, snapshot: dict[str, Any], frames: list[dict[str, Any]],
     ) -> Callable[[dict[str, Any]], bool]:
@@ -699,14 +722,7 @@ class WorkerDispatcher:
                 return None
             current = resolve(session_id, control_id, execution_id)
             if current is None and record is not None:
-                pending = record.interactions.get(control_id)
-                pending_execution = (pending.get("execution_id") or record.last_execution_id) if pending else ""
-                # A resolved old frame must not retire a newer question reusing
-                # its control id on another execution of this dispatch.
-                if pending_execution == execution_id:
-                    record.interactions.pop(control_id, None)
-                    if not record.active:
-                        self._bridge.events.finish(record.dispatch_id)
+                self._retire_resolved_question(runtime, session_id, control_id, execution_id, record)
             return (current.generation, current.execution_id, control_id) if current else None
 
         # Use all retained scoped frames to select the latest current question,

@@ -65,6 +65,7 @@ interface ProcessingRoundIdentity {
   requestId: string | undefined;
   roundId: string | undefined;
   executionId: string | undefined;
+  ownerExecutionId?: string;
   worker: string | undefined;
   sequence: number | undefined;
   revision: number;
@@ -74,6 +75,7 @@ interface ProcessingRoundState {
   start?: ProcessingRoundIdentity;
   settled: ProcessingRoundIdentity[];
   effectsRevision?: number;
+  settlementEpoch?: number;
 }
 
 function processingRoundIdentity(
@@ -150,15 +152,18 @@ export class ProcessingRoundGuard {
     });
   }
 
-  observe(sessionId: string, payload: Record<string, unknown>, revision: number): void {
+  observe(sessionId: string, payload: Record<string, unknown>, revision: number, settlementEpoch?: number): void {
     const marker = payload.runtime_event as Record<string, unknown> | undefined;
     if (payload.runtime_recovery_revision !== undefined || marker?.replayed === true) return;
     const identity = processingRoundIdentity(payload, revision);
     const state: ProcessingRoundState = this.sessions.get(sessionId) ?? { settled: [] };
     if (payload.is_processing === true && typeof payload.event_type === 'string') {
       state.start = identity;
+      state.settlementEpoch = undefined;
     } else if (payload.is_processing === false && payload.is_complete === true) {
+      identity.ownerExecutionId = state.start?.revision === revision ? state.start.executionId : undefined;
       state.settled.push(identity);
+      state.settlementEpoch = settlementEpoch;
       if (state.settled.length > 32) state.settled.shift();
     } else {
       return;
@@ -166,6 +171,69 @@ export class ProcessingRoundGuard {
     this.sessions.delete(sessionId);
     this.sessions.set(sessionId, state);
     if (this.sessions.size > 256) this.sessions.delete(this.sessions.keys().next().value!);
+  }
+
+  recoverFromSnapshot(
+    sessionId: string,
+    payload: Record<string, unknown>,
+    revision: number,
+    settlementEpoch: number,
+  ): ProcessingRoundIdentity | undefined {
+    const state = this.sessions.get(sessionId);
+    const settled = state?.settled.filter((item) => item.revision === revision) ?? [];
+    if (!state || !settled.length || state.settlementEpoch !== settlementEpoch) return;
+    if (payload.is_processing !== true || payload.recovery_pending === true) return;
+    if (payload.runtime_recovery_revision !== revision) return;
+    if (payload.runtime_recovery_settlement !== settlementEpoch) return;
+    const worker = typeof payload.worker_instance === 'string' ? payload.worker_instance : undefined;
+    const latest = settled[settled.length - 1];
+    if (!worker || !latest.worker) return;
+    if (typeof payload.cursor !== 'number' || !Number.isSafeInteger(payload.cursor)) return;
+    if (worker === latest.worker) {
+      if (latest.sequence === undefined || payload.cursor < latest.sequence) return;
+    }
+    const record = (value: unknown): Record<string, unknown> | undefined =>
+      value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+    const records = (value: unknown): Record<string, unknown>[] => Array.isArray(value)
+      ? value.map(record).filter((item): item is Record<string, unknown> => item !== undefined) : [];
+    const text = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined;
+    const executions = records(payload.executions);
+    const owners = new Set(state.settled.flatMap((item) => [item.executionId, item.ownerExecutionId]).filter(Boolean));
+    if (state.start?.revision === revision && state.start.executionId) owners.add(state.start.executionId);
+    const requests = new Set(state.settled.map((item) => item.requestId).filter(Boolean));
+    const dispatches = records(payload.dispatches);
+    for (const dispatch of dispatches) {
+      const executionId = text(dispatch.execution_id);
+      if (requests.has(text(dispatch.request_id)) && executionId) owners.add(executionId);
+    }
+    if (!owners.size) return;
+    for (const execution of executions) {
+      if (owners.has(text(execution.execution_id))) {
+        requests.add(text(execution.root_request_id) ?? text(execution.request_id));
+      }
+    }
+    const current = executions.find((execution) => {
+      if (execution.session_id !== undefined && execution.session_id !== sessionId) return false;
+      if (!['queued', 'running', 'waiting_for_control'].includes(String(execution.state))) return false;
+      if (execution.work_kind === 'goal_attach') return false;
+      if (record(execution.team)?.observation_only === true || execution.cancellation_requested === true) return false;
+      const executionId = text(execution.execution_id);
+      const requestId = text(execution.root_request_id) ?? text(execution.request_id);
+      if (!executionId || !requestId) return false;
+      return !owners.has(executionId) && !requests.has(requestId);
+    });
+    if (!current) return;
+    const identity: ProcessingRoundIdentity = {
+      requestId: text(current.root_request_id) ?? text(current.request_id),
+      executionId: text(current.execution_id),
+      worker,
+      sequence: payload.cursor,
+      roundId: undefined,
+      revision: revision + 1,
+    };
+    state.start = identity;
+    state.settlementEpoch = undefined;
+    return identity;
   }
 
   claimCompletionEffects(sessionId: string, revision: number): boolean {

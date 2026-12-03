@@ -689,6 +689,7 @@ class WebClient {
     const socket = this.ws;
     const owner = this.resumeOwner;
     const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    const settlementEpoch = useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch ?? null;
     const isCurrent = () =>
       this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
       (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
@@ -718,7 +719,11 @@ class WebClient {
         this.dispatchEvent({
           type: 'event',
           event: 'runtime.snapshot',
-          payload: { session_id: query.session_id, ...runtime },
+          payload: {
+            ...runtime, session_id: query.session_id,
+            runtime_recovery_revision: turnRevision,
+            runtime_recovery_settlement: settlementEpoch,
+          },
         });
         if (runtime.recovery_pending === true) {
           // An unfinished snapshot cannot clear a running task. Retry only the

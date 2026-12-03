@@ -1306,3 +1306,55 @@ test('history loading does not consume completion effects for the settled round'
     FakeWebSocket.instance = previousSocket;
   }
 });
+
+for (const newExecution of [false, true]) {
+  test(`cursor recovery distinguishes a new execution from the draining owner: new=${newExecution}`, async () => {
+    const previousSocket = FakeWebSocket.instance;
+    const client = new webClient.constructor();
+    const sessionId = `snapshot-owner-${newExecution}`;
+    const store = useChatStore.getState();
+    store.ensureRuntime(sessionId);
+    const fixture = roundLifecycleFixture(client, sessionId);
+    const off = client.on('chat.processing_status', fixture.handler);
+    const restoreSnapshot = loadCallback(
+      'hooks/useWebSocket.ts', 'restoreForegroundFromSnapshot', fixture.bindings,
+    );
+    const offSnapshot = client.on('runtime.snapshot', ({ payload }) => restoreSnapshot(payload));
+    try {
+      await client.connect();
+      const socket = FakeWebSocket.instance;
+      const status = (busy, sequence) => socket.receive({ type: 'event', event: 'chat.processing_status', payload: {
+        session_id: sessionId, event_type: 'chat.processing_status', request_id: 'original-request',
+        execution_id: 'execution-A', is_processing: busy, is_complete: !busy,
+        runtime_event: { worker_instance: 'worker', sequence },
+      } });
+      status(true, 1);
+      status(false, 2);
+      const pending = fixture.refresh(sessionId);
+      await new Promise(resolve => setImmediate(resolve));
+      const busy = {
+        session_id: sessionId, is_processing: true, status: 'processing', mode: 'team',
+        runtime: { worker_instance: 'worker', cursor: 4, is_processing: true, history_required: false,
+          executions: [{ session_id: sessionId, execution_id: newExecution ? 'execution-B' : 'execution-A',
+            request_id: newExecution ? 'new-request' : 'original-request', state: 'running' }] },
+      };
+      socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(socket.lastRequest.params.runtime_resume);
+      socket.receive({ type: 'res', id: socket.lastRequest.id, ok: true, payload: busy });
+      const metadata = await pending;
+      assert.deepEqual(fixture.errors, []);
+      assert.equal(metadata.is_processing, newExecution);
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, newExecution);
+      status(false, 5);
+      assert.equal(store.getRuntime(sessionId).foregroundIsProcessing, newExecution, 'old idle cannot end recovered work');
+      assert.deepEqual(fixture.errors, []);
+    } finally {
+      off();
+      offSnapshot();
+      await client.disconnect();
+      store.removeRuntime(sessionId);
+      FakeWebSocket.instance = previousSocket;
+    }
+  });
+}
