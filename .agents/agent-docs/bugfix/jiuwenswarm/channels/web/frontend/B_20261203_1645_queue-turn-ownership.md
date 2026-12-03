@@ -122,3 +122,24 @@ chat-store-streaming 均 12/12。session-input 仍分别 124/129、129/134，失
 本地证据位于 artifacts/issue7660-regression-fix-20261203；此前只读复核位于
 artifacts/issue7660-audit-20261203。不提交运行产物，未重跑事故 WHL 的真实模型或浏览器全量
 用例；远端 CI 与本地回放分别记录，既有 session-input 失败和未重跑的 runtime-ack 不计入通过项。
+
+## 2026-12-03 独立后台输出归属修正
+
+复核 !11669 `80a4ec93f` / !11670 `82460cbb3` 发现：已启动的 Heartbeat / 跨会话请求在
+普通输入 A 后才输出正文、随后 B 替代 A 时，A 的迟到 final 会将独立后台回复纳入 owned，
+覆盖正文并关闭流式标记。两个原始目标分支的对应场景通过，PR 两分支均失败。
+
+requestOutputContext 现在从输入匹配、普通输入边界和输出归属中排除带 automation /
+crossSession 的消息。独立后台输入不截断普通轮的兼容回退边界；独立输出即使处于同一
+时间区间也不能被普通 final、idle 或 error 收尾。输出查找、旧 delta 回写、失败回滚及
+replace_turn 共用该判断，不增加协议或并行身份模型。
+
+新增 18 个真实 hook / store / WebClient 场景覆盖两类后台 × 七种终态/落地动作，以及后台
+输入交错后的旧 delta、失败回滚和带/不带 output_order 的兼容。上述上一版两分支均为
+2 通过、16 失败；当前 18/18 通过。完整流式套件 develop 138/138、release 135/135；
+chat-store-streaming 均 12/12；session-input 仍为 124/129、129/134，保留与原始目标分支
+相同的 5 项失败。两分支 Vite 生产构建通过，未运行静态检查或格式化。
+
+证据保存在本地 artifacts/issue7660-background-fix-20261203；此前只读复核位于
+artifacts/issue7660-final-audit-20261203。不提交运行产物，真实模型/浏览器全量验收及
+runtime-ack 仍未重跑，新提交远端 CI 不计作本地通过证据。
