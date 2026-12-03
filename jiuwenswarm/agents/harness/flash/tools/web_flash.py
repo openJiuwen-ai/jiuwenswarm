@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
+from jsonschema import Draft202012Validator
 from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
 from openjiuwen.harness.tools.base_tool import ToolOutput
 
@@ -58,7 +60,14 @@ def _description(language: str) -> str:
     )
 
 
-def _input_params(language: str) -> dict[str, Any]:
+def _nested_action_schemas(language: str) -> dict[str, dict[str, Any]]:
+    """Strict nested object schema of each action, keyed by action name.
+
+    ``_input_params`` publishes these as the first ``anyOf`` branch of the
+    action property; ``normalize_web_action`` validates the normalised inputs
+    against the same schema (``_nested_validator``) so the runtime enforces
+    what the published nested branch declares.
+    """
     if language == "en":
         search_desc = (
             "Search the web. Set search_source when the user explicitly requests "
@@ -188,6 +197,18 @@ def _input_params(language: str) -> dict[str, Any]:
         "required": ["images"],
         "additionalProperties": False,
     }
+    return {
+        "search": search["properties"]["search"],
+        "fetch": fetch["properties"]["fetch"],
+        "images": images["properties"]["images"],
+    }
+
+
+def _input_params(language: str) -> dict[str, Any]:
+    nested = _nested_action_schemas(language)
+    query_desc = nested["search"]["properties"]["query"]["description"]
+    search_source_desc = nested["search"]["properties"]["search_source"]["description"]
+    urls_desc = nested["fetch"]["properties"]["url"]["description"]
     # Models also write the action value directly ({"search": "query words"}),
     # so each action accepts its object form or a bare shorthand value. The
     # nested object form stays strict (``additionalProperties: false``).
@@ -197,12 +218,12 @@ def _input_params(language: str) -> dict[str, Any]:
         "description": _description(language),
         "properties": {
             "search": _object_or_bare(
-                search["properties"]["search"],
+                nested["search"],
                 bare_string,
                 "Shorthand for search: the query text.",
             ),
             "fetch": _object_or_bare(
-                fetch["properties"]["fetch"],
+                nested["fetch"],
                 {
                     "anyOf": [
                         bare_string,
@@ -216,7 +237,7 @@ def _input_params(language: str) -> dict[str, Any]:
                 "Shorthand for fetch: one URL or a list of URLs.",
             ),
             "images": _object_or_bare(
-                images["properties"]["images"],
+                nested["images"],
                 bare_string,
                 "Shorthand for images: what kind of image to find.",
             ),
@@ -231,15 +252,15 @@ def _input_params(language: str) -> dict[str, Any]:
             # tell "the model wrote max_results=8" from "absent" - the backend
             # default is configuration-driven and may differ from 8.
             "query": _shortcut(
-                search["properties"]["search"]["properties"]["query"],
+                nested["search"]["properties"]["query"],
                 f"{query_desc} (shorthand for search.query)",
             ),
             "max_results": _shortcut(
-                search["properties"]["search"]["properties"]["max_results"],
+                nested["search"]["properties"]["max_results"],
                 "Max search results (shorthand for search.max_results).",
             ),
             "search_source": _shortcut(
-                search["properties"]["search"]["properties"]["search_source"],
+                nested["search"]["properties"]["search_source"],
                 f"{search_source_desc} (shorthand for search.search_source).",
             ),
             "url": {
@@ -249,15 +270,15 @@ def _input_params(language: str) -> dict[str, Any]:
                 "description": f"{urls_desc} (shorthand for fetch.url; one URL or a list).",
             },
             "max_chars": _shortcut(
-                fetch["properties"]["fetch"]["properties"]["max_chars"],
+                nested["fetch"]["properties"]["max_chars"],
                 "Max chars per page (shorthand for fetch.max_chars).",
             ),
             "timeout_seconds": _shortcut(
-                fetch["properties"]["fetch"]["properties"]["timeout_seconds"],
+                nested["fetch"]["properties"]["timeout_seconds"],
                 "Fetch timeout in seconds (shorthand for fetch.timeout_seconds).",
             ),
             "use_cache": _shortcut(
-                fetch["properties"]["fetch"]["properties"]["use_cache"],
+                nested["fetch"]["properties"]["use_cache"],
                 "Whether cached page text may be used (shorthand for fetch.use_cache).",
             ),
         },
@@ -305,6 +326,51 @@ _FETCH_SHORTCUTS = ("url", "max_chars", "timeout_seconds", "use_cache")
 _SHORTCUTS = {"search": _SEARCH_SHORTCUTS, "fetch": _FETCH_SHORTCUTS}
 # Field a bare action value fills in: {"search": "q"} -> {"search": {"query": "q"}}.
 _BARE_FIELD = {"search": "query", "fetch": "url", "images": "query"}
+
+
+def _is_bare_url_list(value: Any) -> bool:
+    """``True`` for a non-empty list of non-blank URLs (the bare ``fetch`` list form)."""
+    if not isinstance(value, list) or not value:
+        return False
+    return all(isinstance(item, str) and item.strip() for item in value)
+
+
+@lru_cache(maxsize=1)
+def _nested_validators() -> dict[str, Draft202012Validator]:
+    """Validators for the strict nested object schema of each action.
+
+    Descriptions do not take part in validation, so the ``en`` schema is used.
+    """
+    return {
+        name: Draft202012Validator(schema)
+        for name, schema in _nested_action_schemas("en").items()
+    }
+
+
+def _validate_nested_inputs(action: str, inputs: dict[str, Any]) -> None:
+    """Reject a nested action object the published nested schema does not allow.
+
+    agent-core validates tool arguments with jsonschema and falls back to a
+    pydantic model whose nested objects accept extra keys, so a malformed
+    nested value (``{"search": {"query": "q", "bogus": 1}}``, a missing
+    ``query``, an out-of-range ``max_results``) would otherwise reach the web
+    backends unchanged. Report it as an argument error the model can fix.
+    """
+    error = next(_nested_validators()[action].iter_errors(inputs), None)
+    if error is None:
+        return
+    path = ".".join(str(part) for part in error.absolute_path)
+    raise WebFlashArgumentError(
+        f"{action}.{path}: {error.message}" if path else f"{action}: {error.message}",
+        example=_EXAMPLES[action],
+    )
+
+
+_EXAMPLES = {
+    "search": '{"search": {"query": "...", "max_results": 8}}',
+    "fetch": '{"fetch": {"url": ["https://..."]}}',
+    "images": '{"images": {"query": "..."}}',
+}
 
 
 def _flattened_action(
@@ -368,6 +434,10 @@ def normalize_web_action(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     - Nested + flattened shortcuts of a *different* action, or two actions,
       are ambiguous.
     - Exactly one action is required, otherwise ``WebFlashArgumentError``.
+    - The nested object must satisfy the published nested schema (``query``
+      required, no extra keys, declared ranges), otherwise
+      ``WebFlashArgumentError``. A nested ``fetch.url`` string is accepted as
+      a one-element list, like the bare form.
     """
     actions: dict[str, dict[str, Any]] = {
         name: dict(kwargs[name])
@@ -378,12 +448,7 @@ def normalize_web_action(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         value = kwargs.get(name)
         if isinstance(value, str) and value.strip():
             actions[name] = {field: [value] if field == "url" else value}
-        elif (
-            field == "url"
-            and isinstance(value, list)
-            and value
-            and all(isinstance(item, str) and item.strip() for item in value)
-        ):
+        elif field == "url" and _is_bare_url_list(value):
             actions[name] = {field: list(value)}
     for name in ("search", "fetch"):
         fields = _flattened_action(name, kwargs, merge_into_nested=name in actions)
@@ -402,6 +467,9 @@ def normalize_web_action(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     action, inputs = next(iter(actions.items()))
     if not inputs:
         raise WebFlashArgumentError(f"{action} must be a non-empty object")
+    if action == "fetch" and isinstance(inputs.get("url"), str):
+        inputs = {**inputs, "url": [inputs["url"]]}
+    _validate_nested_inputs(action, inputs)
     return action, inputs
 
 

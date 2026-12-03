@@ -13,16 +13,17 @@ class WebFlashArgumentError(ValueError):
     """Invalid model input for a Flash ``web_flash`` call.
 
     Raised by ``normalize_web_action`` for anything the tool could not execute
-    (no action, several actions, an empty action). The permission rail reports
+    (no action, several actions, an empty action, a nested object that breaks
+    its published schema). The permission rail reports
     it as ``[INVALID_ARGUMENT]`` instead of ``[PERMISSION_DENIED]``: no policy
     was consulted, and a permission wording makes the model ask the user to
     "grant network access" for what is a parameter mistake.
     """
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, example: str = WEB_ARGUMENTS_EXAMPLE):
         super().__init__(
             f"[INVALID_ARGUMENT] web_flash: {message} "
-            f"Expected e.g. {WEB_ARGUMENTS_EXAMPLE}; "
+            f"Expected e.g. {example}; "
             '{"search": "query words"} and {"fetch": "https://..."} are also accepted. '
             "This call did not run the web tool."
         )

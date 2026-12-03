@@ -429,7 +429,6 @@ async def test_web_images_action_projects_to_search_and_executes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", ["web_image_search", "web_search"])
 async def test_web_images_action_keeps_legacy_deny(permission_adapter, legacy):
     _, rail = permission_adapter({"web_flash": "allow", legacy: "deny"})
@@ -437,6 +436,89 @@ async def test_web_images_action_keeps_legacy_deny(permission_adapter, legacy):
     await rail.before_tool_call(ctx)
     assert was_skipped(ctx) is True
     assert "PERMISSION_DENIED" in str(ctx.inputs.tool_result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", ["mcp_paid_search", "mcp_free_search"])
+async def test_web_images_action_keeps_legacy_search_provider_deny(
+    permission_adapter, monkeypatch, legacy
+):
+    """Image search runs on the paid/free search chains, so a provider deny binds."""
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    images = AsyncMock()
+    monkeypatch.setattr(web_flash, "search_images", images)
+    _, rail = permission_adapter({"web_flash": "allow", legacy: "deny"})
+    ctx = tool_context(
+        "web_flash", {"images": {"query": "fixture", "search_mode": "paid"}}
+    )
+    await rail.before_tool_call(ctx)
+
+    assert was_skipped(ctx) is True
+    assert "PERMISSION_DENIED" in str(ctx.inputs.tool_result)
+    images.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args,example",
+    [
+        ({"search": {"query": "q", "bogus": 1}}, '{"search": {"query": "...", "max_results": 8}}'),
+        ({"search": {"max_results": 8}}, '{"search": {"query": "...", "max_results": 8}}'),
+        ({"images": {"query": "q", "max_images": 99}}, '{"images": {"query": "..."}}'),
+        # A blank URL passes the nested item ``minLength`` but is not fetchable.
+        ({"fetch": {"url": ["  "]}}, "fetch requires a non-empty URL list"),
+    ],
+)
+async def test_web_malformed_nested_arguments_report_invalid_argument(
+    permission_adapter, monkeypatch, args, example
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    search = AsyncMock(return_value="SEARCH-RESULT")
+    fetch = AsyncMock(return_value="FETCH-RESULT")
+    images = AsyncMock()
+    monkeypatch.setattr(web_flash.JiuwenHarnessWebSearchTool, "invoke", search)
+    monkeypatch.setattr(web_flash.JiuwenHarnessFetchWebpageTool, "invoke", fetch)
+    monkeypatch.setattr(web_flash, "search_images", images)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    tool = web_flash.build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", args)
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    result, message = results[0]
+    text = str(result) + message.content
+    assert result["success"] is False, text
+    assert "[INVALID_ARGUMENT]" in text, text
+    assert "PERMISSION_DENIED" not in text, text
+    assert example in text, text
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
+    images.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_web_nested_fetch_url_string_executes_through_projection(
+    permission_adapter, monkeypatch
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    fetch = AsyncMock(return_value="FETCH-RESULT")
+    monkeypatch.setattr(web_flash.JiuwenHarnessFetchWebpageTool, "invoke", fetch)
+    _, rail = permission_adapter({"web_flash": "allow", "mcp_fetch_webpage": "allow"})
+    tool = web_flash.build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", {"fetch": {"url": "https://example.invalid/a"}})
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert "FETCH-RESULT" in str(results[0][0])
+    assert "PERMISSION_DENIED" not in str(results[0][0])
+    assert fetch.await_args.args[0]["url"] == ["https://example.invalid/a"]
 
 
 @pytest.mark.asyncio

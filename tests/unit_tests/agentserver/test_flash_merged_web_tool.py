@@ -256,6 +256,59 @@ def test_web_flash_unrecognised_arguments_raise_invalid_argument() -> None:
         assert '{"search": {"query": "...", "max_results": 8}}' in message
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"search": {"query": "q", "bogus": 1}},
+        {"search": {"max_results": 8}},
+        {"search": {"query": "q", "max_results": 99}},
+        {"fetch": {"url": ["https://example.com"], "bogus": 1}},
+        {"images": {"query": "q", "max_images": 99}},
+        {"images": {"max_images": 2}},
+    ],
+)
+def test_web_flash_malformed_nested_actions_raise_invalid_argument(
+    arguments: dict,
+) -> None:
+    """The nested object keeps its published constraints at runtime.
+
+    agent-core's schema check falls back to a pydantic model whose nested
+    objects accept extra keys, so without this guard a malformed nested value
+    would reach the web backends unchanged instead of telling the model.
+    """
+    with pytest.raises(web_flash.WebFlashArgumentError) as exc_info:
+        web_flash.normalize_web_action(arguments)
+    message = str(exc_info.value)
+    assert message.startswith("[INVALID_ARGUMENT] web_flash: ")
+    action = next(iter(arguments))
+    assert message.split("web_flash: ", 1)[1].startswith(action), message
+
+
+def test_web_flash_nested_fetch_url_string_is_normalized() -> None:
+    """``{"fetch": {"url": "https://..."}}`` is the nested form of the bare value."""
+    expected = ("fetch", {"url": ["https://example.com"]})
+    arguments = {"fetch": {"url": "https://example.com"}}
+    assert web_flash.normalize_web_action(arguments) == expected
+    filled = SchemaUtils.format_with_schema(arguments, web_flash._input_params("cn"))
+    assert web_flash.normalize_web_action(filled) == expected
+
+
+@pytest.mark.asyncio
+async def test_web_flash_malformed_nested_action_never_reaches_backend(monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        web_flash,
+        "JiuwenHarnessWebSearchTool",
+        lambda **_kwargs: _ChildTool("search", calls),
+    )
+    tool = web_flash.build_web_flash_tool(agent_id="agent")
+
+    with pytest.raises(web_flash.WebFlashArgumentError):
+        await tool.invoke({"search": {"query": "q", "bogus": 1}})
+
+    assert calls == []
+
+
 @pytest.mark.asyncio
 async def test_web_flash_bare_string_search_reaches_search_backend(monkeypatch) -> None:
     calls: list[tuple[str, dict]] = []
