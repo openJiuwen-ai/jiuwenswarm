@@ -321,3 +321,18 @@ def test_mcp_exec_command_default_output_limit_is_bounded() -> None:
         "max_output_chars"
     ].default
     assert default == 20_000
+
+
+def test_resolve_max_output_chars_never_falls_back_to_unbounded() -> None:
+    """非法/负值回落到有界默认值；只有显式整数 0 才是无界。"""
+    from jiuwenswarm.agents.harness.common.tools.command_tools import (
+        _DEFAULT_MAX_OUTPUT_CHARS,
+        _resolve_max_output_chars,
+    )
+
+    assert _resolve_max_output_chars(None) == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars("") == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars("abc") == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars(-1) == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars(0) == 0
+    assert _resolve_max_output_chars(5000) == 5000

@@ -260,3 +260,48 @@ async def test_emit_tool_result_bounds_promoted_fields_and_raw_output() -> None:
     assert payload["raw_output"]["_original_chars"] > 8_000_000
     frame_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     assert frame_bytes < 6 * 2**20
+
+
+def test_bound_raw_output_preserves_contract_keys(monkeypatch) -> None:
+    """超限结构化 raw_output 仍保留 MCP App / deepresearch 契约键。"""
+    import jiuwenswarm.agents.harness.common.rails.stream_event_rail as rail
+
+    monkeypatch.setattr(rail, "_MAX_RAW_OUTPUT_BYTES", 1_000)
+    raw_output = {
+        "kind": "completed",
+        "schema_version": "openjiuwen.deepresearch.execute.v1",
+        "workflow_llm_token_usage": {"prompt": 1, "completion": 2},
+        "mcp_app": {"ui": "u" * 5_000},
+        "big": "b" * 5_000,
+    }
+
+    bounded = rail._bound_raw_output(raw_output)
+
+    assert bounded["_truncated"] is True
+    assert bounded["kind"] == "completed"
+    assert bounded["schema_version"] == "openjiuwen.deepresearch.execute.v1"
+    assert bounded["workflow_llm_token_usage"] == {"prompt": 1, "completion": 2}
+    assert bounded["mcp_app"] == {"ui": "u" * 5_000}
+    assert "_preview" in bounded
+
+
+@pytest.mark.asyncio
+async def test_emit_tool_result_respects_display_limit(monkeypatch) -> None:
+    import jiuwenswarm.agents.harness.common.rails.stream_event_rail as rail
+
+    monkeypatch.setattr(rail, "_resolve_tool_result_display_max_chars", lambda: 100_000)
+    session = _FakeSession()
+    result = {
+        "status": "error",
+        "success": False,
+        "error_message": "E" * 200_000,
+        "display": "D" * 200_000,
+    }
+    tool_call = SimpleNamespace(id="call_1", name="bash", arguments={})
+
+    await rail.JiuSwarmStreamEventRail()._emit_tool_result(session, tool_call, result)
+
+    payload = session.outputs[0].payload["tool_result"]
+    assert len(payload["display"]) == 100_000
+    assert len(payload["error_message"]) <= MAX_TOOL_TEXT_CHARS
+    assert len(payload["result"]) <= 100_000

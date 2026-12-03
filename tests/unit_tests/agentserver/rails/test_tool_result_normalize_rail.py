@@ -1289,3 +1289,22 @@ def test_huge_nested_stdout_stderr_is_clipped_without_mutating_original() -> Non
     assert len(normalized["data"]["stderr"]) <= MAX_TOOL_DATA_TEXT_CHARS
     assert payload["data"]["stdout"] is huge
     assert payload["data"]["stderr"] is huge
+
+
+def test_display_is_left_to_stream_layer_limit() -> None:
+    """display 的上限由 stream 层的 TOOL_RESULT_DISPLAY_MAX_CHARS 决定。"""
+    display = "D" * 200_000
+    normalized = normalize_tool_result(
+        {"status": "error", "error_message": "boom", "display": display}
+    )
+
+    assert normalized["display"] == display
+    assert len(render_tool_result_for_llm(normalized)) <= MAX_TOOL_TEXT_CHARS
+
+
+def test_huge_data_string_is_clipped() -> None:
+    huge = "S" * 8_000_000
+    normalized = normalize_tool_result({"success": True, "data": huge})
+
+    assert len(normalized["data"]) <= MAX_TOOL_DATA_TEXT_CHARS
+    assert "truncated" in normalized["data"]

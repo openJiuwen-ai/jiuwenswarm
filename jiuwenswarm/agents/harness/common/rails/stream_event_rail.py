@@ -240,16 +240,32 @@ def _structured_tool_result_payload(result: Any) -> Any | None:
 
 
 # raw_output 是前端结构化渲染用的原对象；它不受 result 的 60000 字符截断
-# 约束，必须单独设上限，否则超大结构化结果仍能把事件帧撑爆。
+# 约束，必须单独设上限，否则超大结构化结果仍能把事件帧撑爆。结构化结果按
+# UTF-8 字节数判断（WebSocket 预算按字节），并保留前端/计量侧依赖的契约键。
 _MAX_RAW_OUTPUT_CHARS = 200_000
+_MAX_RAW_OUTPUT_BYTES = 5 * 1024 * 1024
+_MAX_RAW_OUTPUT_PRESERVED_VALUE_BYTES = 1 * 1024 * 1024
+_RAW_OUTPUT_PRESERVE_KEYS = (
+    "kind",
+    "schema_version",
+    "workflow_llm_token_usage",
+    "mcp_app",
+)
+
+
+def _serialized_utf8_size(value: Any) -> int:
+    try:
+        return len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        return len(str(value).encode("utf-8", "replace"))
 
 
 def _bound_raw_output(raw_output: Any) -> Any:
     """Bound ``raw_output`` so it cannot dominate the event frame.
 
-    Strings keep head/tail; oversized structured payloads are replaced by a
-    small summary because truncating arbitrary JSON mid-structure is not
-    renderable.
+    Strings keep head/tail. Structured payloads up to 5MB (UTF-8) pass through
+    unchanged; larger ones become a summary that preserves the contract keys
+    used by MCP App cards and deepresearch token accounting.
     """
     if raw_output is None:
         return None
@@ -259,13 +275,27 @@ def _bound_raw_output(raw_output: Any) -> Any:
         serialized = json.dumps(raw_output, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         serialized = str(raw_output)
-    if len(serialized) <= _MAX_RAW_OUTPUT_CHARS:
+    size = len(serialized.encode("utf-8"))
+    if size <= _MAX_RAW_OUTPUT_BYTES:
         return raw_output
-    return {
+    summary: dict[str, Any] = {
         "_truncated": True,
         "_original_chars": len(serialized),
         "_preview": clip_tool_text(serialized, 2_000),
     }
+    if isinstance(raw_output, dict):
+        for key in _RAW_OUTPUT_PRESERVE_KEYS:
+            if key not in raw_output:
+                continue
+            value = raw_output[key]
+            if _serialized_utf8_size(value) <= _MAX_RAW_OUTPUT_PRESERVED_VALUE_BYTES:
+                summary[key] = value
+            else:
+                summary[key] = {
+                    "_truncated": True,
+                    "_preview": clip_tool_text(str(value), 2_000),
+                }
+    return summary
 
 
 def _parse_tool_call_arguments(tool_call: Any) -> dict[str, Any]:
@@ -2131,8 +2161,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 for key in ("error_code", "error_message", "display"):
                     if key in result and key not in tool_result_payload:
                         value = result[key]
-                        if key in ("error_message", "display") and isinstance(value, str):
+                        if key == "error_message" and isinstance(value, str):
                             value = clip_tool_text(value)
+                        elif key == "display" and isinstance(value, str):
+                            display_limit = _resolve_tool_result_display_max_chars()
+                            if display_limit > 0:
+                                value = clip_tool_text(value, display_limit)
                         tool_result_payload[key] = value
             source_skill = _resolve_source_skill(session)
             if source_skill:

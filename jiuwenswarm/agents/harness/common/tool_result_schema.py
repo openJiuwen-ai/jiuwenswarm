@@ -62,10 +62,12 @@ MAX_TOOL_TEXT_CHARS = 60_000
 # 后半段，属于新的行为回归。这里保留更高的硬上限，只拦极端（多 MB）载荷；
 # 模型视图与事件帧仍走 60000。
 MAX_TOOL_DATA_TEXT_CHARS = 1_000_000
+# ``display`` 不在这里裁剪：它由 stream_event_rail 按
+# ``TOOL_RESULT_DISPLAY_MAX_CHARS`` 决定上限（0=不截断、上限 100000），
+# 在这里硬裁 60000 会让该 env 对归一结果静默失效。
 _TOOL_TEXT_CLIP_FIELDS = (
     "error_message",
     "error",
-    "display",
     "content",
     "message",
     "reason",
@@ -384,13 +386,14 @@ def _clip_normalized_text_fields(normalized: dict[str, Any]) -> None:
         if isinstance(value, str):
             normalized[key] = clip_tool_text(value)
     data = normalized.get("data")
-    if isinstance(data, dict):
+    if isinstance(data, str) and len(data) > MAX_TOOL_DATA_TEXT_CHARS:
+        normalized["data"] = clip_tool_text(data, MAX_TOOL_DATA_TEXT_CHARS)
+    elif isinstance(data, dict):
         clipped_data: dict[str, Any] | None = None
         for key in ("content", "stdout", "stderr", "output", "message", "reason", "detail"):
             value = data.get(key)
             if isinstance(value, str) and len(value) > MAX_TOOL_DATA_TEXT_CHARS:
-                if clipped_data is None:
-                    clipped_data = dict(data)
+                clipped_data = dict(data) if clipped_data is None else clipped_data
                 clipped_data[key] = clip_tool_text(value, MAX_TOOL_DATA_TEXT_CHARS)
         if clipped_data is not None:
             normalized["data"] = clipped_data
@@ -718,6 +721,8 @@ def _json_text(value: Any) -> str:
 
 
 __all__ = [
+    "MAX_TOOL_DATA_TEXT_CHARS",
+    "MAX_TOOL_TEXT_CHARS",
     "STATUS_CANCELLED",
     "STATUS_ERROR",
     "STATUS_SUCCESS",
@@ -727,6 +732,7 @@ __all__ = [
     "boolish_false",
     "boolish_true",
     "business_failure_signal",
+    "clip_tool_text",
     "error_text_from_payload",
     "has_failure_signal",
     "normalize_tool_result",
