@@ -68,17 +68,17 @@ async def _router_lifespan(application: FastAPI):
             await client.aclose()
 
 
-def create_router_app(worker_bases: list[str], client: httpx.AsyncClient | None = None) -> FastAPI:
-    """Forward sandbox calls to ``worker_bases`` (``http://127.0.0.1:8330`` ...).
+def create_router_app(bases: list[str], client: httpx.AsyncClient | None = None) -> FastAPI:
+    """Forward sandbox calls to ``bases`` (``http://127.0.0.1:8330`` ...).
 
     Each worker has its own connection pool. A create that is still running does
     not block the next create for that same worker: the next one uses another
     connection. ``client`` replaces every pool, for tests.
     """
     app = FastAPI(lifespan=_router_lifespan)
-    app.state.worker_bases = list(worker_bases)
+    app.state.worker_bases = list(bases)
     app.state.client = client
-    app.state.worker_clients = [] if client is not None else [_open_worker_client() for _ in worker_bases]
+    app.state.worker_clients = [] if client is not None else [_open_worker_client() for _ in bases]
     app.state.round_robin = 0
 
     @app.get("/health")
@@ -212,7 +212,10 @@ async def _list_sandboxes(request: Request) -> Response:
         if isinstance(payload, list):
             merged.extend(payload)
     if not ok:
-        return JSONResponse(status_code=503, content={"error": "worker_unavailable", "detail": "no worker accepted the list"})
+        return JSONResponse(
+            status_code=503,
+            content={"error": "worker_unavailable", "detail": "no worker accepted the list"},
+        )
     return JSONResponse(status_code=200, content=merged)
 
 
