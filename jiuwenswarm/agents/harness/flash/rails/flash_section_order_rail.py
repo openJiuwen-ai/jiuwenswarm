@@ -152,8 +152,9 @@ class FlashSectionOrderRail(DeepAgentRail):
         super().__init__()
         self._config_provider = config_provider
         self._system_prompt_builder: Any = None
-        # 层级重整幂等：段名 → 已处理段对象的 id。对象未变（跨轮驻留）跳过；变（重注入）重做。
-        self._transformed: dict[str, int] = {}
+        # 层级重整幂等：段名 → 已处理段对象引用。对象未变（跨轮驻留）跳过；变（重注入）重做。
+        # 存对象引用而非 id()：强引用阻止旧段被 GC、地址不会被复用；``is`` 才是真对象同一性。
+        self._transformed: dict[str, Any] = {}
 
     def _enabled_by_config(self) -> bool:
         """每轮现读 flash.section_order.enabled（热重载同步）。provider 缺省时默认启用。"""
@@ -258,13 +259,13 @@ class FlashSectionOrderRail(DeepAgentRail):
         """每段标题重锚 H2 + 域首段 prepend 域 H1（幂等，带强守卫）。
 
         - ``_EXEMPT`` 内段（999 relay）跳过，原样保留；
-        - 段对象 id 未变（跨轮驻留）跳过；对象变化（每轮重注入）才重做；
+        - 段对象未变（跨轮驻留，``is`` 判同一性）跳过；对象变化（每轮重注入）才重做；
         - 标题重锚失败（守卫命中）→ 该段原样保留，不盲改。
         """
         sections = self._all_sections(builder)
         band_first = self._band_first_names(sections)
         for name, section in sections.items():
-            if self._transformed.get(name) == id(section):
+            if self._transformed.get(name) is section:
                 continue
             content = getattr(section, "content", None)
             if not isinstance(content, dict):
@@ -290,7 +291,7 @@ class FlashSectionOrderRail(DeepAgentRail):
                 rewritten[lang] = rebased
                 changed = changed or (rebased != text)
             if not changed:
-                self._transformed[name] = id(section)
+                self._transformed[name] = section
                 continue
             builder.add_section(PromptSection(
                 name=section.name,
@@ -298,7 +299,7 @@ class FlashSectionOrderRail(DeepAgentRail):
                 priority=section.priority,
             ))
             new_section = builder.get_section(section.name)
-            self._transformed[name] = id(new_section) if new_section is not None else id(section)
+            self._transformed[name] = new_section if new_section is not None else section
             logger.debug("[FlashSectionOrderRail] normalize heading hierarchy: %s", name)
 
     def _band_first_names(self, sections: dict[str, Any]) -> dict[str, str]:

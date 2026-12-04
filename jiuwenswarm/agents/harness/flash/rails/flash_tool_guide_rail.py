@@ -56,7 +56,7 @@ class FlashToolGuideRail(DeepAgentRail):
         # tools 源段剥离后上游 ContextAssembleRail 不重注入（段名恒在、fingerprint 不变），
         # 必须靠快照恢复完整原文，否则去重/bash 纪律静默丢失。
         self._original_tools: tuple[str, int, Any] | None = None
-        self._stripped_builder_id: int | None = None
+        self._stripped_builder_id: Any | None = None  # 存 builder 对象引用（非 id()），防地址复用误判
 
     def init(self, agent: Any) -> None:
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
@@ -110,7 +110,7 @@ class FlashToolGuideRail(DeepAgentRail):
                 builder.remove_section(name)
         if self._original_tools is None:
             return
-        if self._stripped_builder_id is not None and self._stripped_builder_id != id(builder):
+        if self._stripped_builder_id is not None and self._stripped_builder_id is not builder:
             self._stripped_builder_id = None
             self._original_tools = None
             return
@@ -153,7 +153,7 @@ class FlashToolGuideRail(DeepAgentRail):
                 int(getattr(section, "priority", 0) or 0),
                 getattr(section, "content", None),
             )
-            self._stripped_builder_id = id(builder)
+            self._stripped_builder_id = builder
             self._replace_section(builder, _SECTION_TOOLS, language, stripped)
 
     # ── ② ───────────────────────────────────────────────
