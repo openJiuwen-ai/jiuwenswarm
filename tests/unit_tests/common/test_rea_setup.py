@@ -3947,7 +3947,7 @@ def test_download_detail_marks_mirror_fallback() -> None:
     assert detail["source_count"] == 3
 
 
-def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
+def test_download_sources_use_macos_verified_order_on_all_platforms(monkeypatch) -> None:
     sources = [
         "https://github.com/example/project/release.zip",
         "https://1.na.dl.wireshark.org/osx/Wireshark.dmg",
@@ -3975,20 +3975,47 @@ def test_download_sources_prefer_verified_domestic_mirrors(monkeypatch) -> None:
 
     monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
     assert rea_setup._preferred_download_sources(sources) == [
-        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
-        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
         "https://mirrors.tuna.tsinghua.edu.cn/tools/release.zip",
+        "https://mirror.nju.edu.cn/wireshark/osx/Wireshark.dmg",
+        "https://mirrors.aliyun.com/wireshark/osx/Wireshark.dmg",
         "https://mirrors.cloud.tencent.com/tools/release.zip",
-        "https://gh-proxy.com/https://github.com/example/project/release.zip",
+        "https://gh-proxy.org/https://github.com/example/project/release.zip",
         "https://ghfast.top/https://github.com/example/project/release.zip",
+        "https://gh-proxy.com/https://github.com/example/project/release.zip",
         "https://github.com/example/project/release.zip",
         "https://1.na.dl.wireshark.org/osx/Wireshark.dmg",
-        "https://gh-proxy.org/https://github.com/example/project/release.zip",
     ]
 
 
+@pytest.mark.parametrize(
+    ("component_id", "official_fragment"),
+    [
+        ("objdump", "https://repo.msys2.org/"),
+        ("pcap", "https://www.wireshark.org/download/"),
+    ],
+)
+def test_windows_download_order_preserves_official_fallbacks(
+    monkeypatch,
+    component_id: str,
+    official_fragment: str,
+) -> None:
+    monkeypatch.setattr(rea_setup, "_platform_id", lambda: "windows-x64")
+    component = rea_setup._manifest_components()[component_id]
+    artifact = rea_setup._component_artifact(component)
+    sources = [
+        artifact["url"],
+        *(artifact.get("fallback_urls") or []),
+    ]
+
+    ordered = rea_setup._preferred_download_sources(sources)
+
+    assert ordered[0].startswith("https://mirrors.tuna.tsinghua.edu.cn/")
+    assert set(ordered) == set(sources)
+    assert any(source.startswith(official_fragment) for source in ordered)
+
+
 @pytest.mark.parametrize("component_id", ["ghidra", "jadx"])
-def test_macos_large_github_artifact_prefers_gh_proxy_org_without_changing_windows(
+def test_large_github_artifact_prefers_gh_proxy_org_on_all_platforms(
     tmp_path: Path,
     monkeypatch,
     component_id: str,
@@ -4038,7 +4065,7 @@ def test_macos_large_github_artifact_prefers_gh_proxy_org_without_changing_windo
         arg for arg in seen[-1] if arg.startswith("https://")
     ]
     assert windows_urls == [
-        f"https://gh-proxy.com/https://github.com/example/{component_id}/release.zip"
+        f"https://gh-proxy.org/https://github.com/example/{component_id}/release.zip"
     ]
 
 
