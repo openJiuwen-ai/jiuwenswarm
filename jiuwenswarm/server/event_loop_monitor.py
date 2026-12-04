@@ -80,7 +80,10 @@ def _resolve_watchdog_threshold(raw: float, heartbeat_interval: float) -> float:
 _WATCHDOG_THRESHOLD_S = _resolve_watchdog_threshold(
     _WATCHDOG_THRESHOLD_RAW_S, _HEARTBEAT_INTERVAL_S
 )
-#: watchdog 触发时的退出码（sysexits EX_SOFTWARE），便于日志侧区分自杀重启。
+#: Python watchdog 触发时的退出码（sysexits EX_SOFTWARE），便于日志侧区分自杀重启。
+#: 注意：faulthandler C 级兜底路径由 ``dump_traceback_later(exit=True)``
+#: 固定 ``_exit(1)``，退出码不可配置；该形态的识别口径是
+#: ``agentserver_fault.log`` 中的 ``Timeout`` 头 + 全线程栈。
 _WATCHDOG_EXIT_CODE = 70
 #: C 级 faulthandler 兜底相对 Python watchdog 多留的余量（秒）：
 #: 正常路径优先触发（现场信息更全），GIL 被钉死时才轮到 C 级定时器。
@@ -272,11 +275,30 @@ def _resolve_watchdog_logs_dir() -> Path | None:
 
 
 def _fallback_watchdog_logs_dir() -> Path:
-    """无 provider 的日志目录直链，用于挂载期解析失败的兜底。"""
+    """无 provider 的日志目录直链，用于挂载期解析失败的兜底。
+
+    与 get_logs_dir 的无 provider 语义保持一致：``LOG_ROOT_PATH`` 优先，
+    其次 ``get_service_root_dir("default")/.logs``（内部按
+    ``JIUWENSWARM_DATA_DIR > JIUWENCLAW_DATA_DIR > JIUWENSWARM_HOME``
+    解析数据根），不经过 path provider 扩展回调。
+    """
     root = os.getenv("LOG_ROOT_PATH", "").strip()
     if root:
         return Path(root).expanduser()
-    return Path.home() / ".jiuwenswarm" / "service_default" / ".logs"
+    from jiuwenswarm.common.utils import get_service_root_dir
+
+    return get_service_root_dir("default") / ".logs"
+
+
+def _pick_watchdog_logs_dir() -> Path | None:
+    """挂载期选日志目录：provider 解析优先，失败时走无 provider 兜底。"""
+    resolved = _resolve_watchdog_logs_dir()
+    if resolved is not None:
+        return resolved
+    try:
+        return _fallback_watchdog_logs_dir()
+    except Exception:  # noqa: BLE001  # 兜底失败只是少一次落盘
+        return None
 
 
 def _open_watchdog_fault_file() -> TextIO | None:
@@ -616,7 +638,7 @@ async def ensure_event_loop_monitor() -> None:
     # 重新挂载时从“未起跳”开始，等心跳协程第一拍再 arm watchdog。
     _last_heartbeat = None
     # 挂载期预解析日志目录并打开 C 级兜底句柄：停摆时刻不再走 path provider。
-    _watchdog_logs_dir = _resolve_watchdog_logs_dir()
+    _watchdog_logs_dir = _pick_watchdog_logs_dir()
     _watchdog_fault_fh = _open_watchdog_fault_file()
     try:
         StackSampler.start()

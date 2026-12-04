@@ -181,6 +181,36 @@ def test_resolve_watchdog_threshold_clamps_to_two_heartbeat_intervals():
     assert m._resolve_watchdog_threshold(120.0, 1.0) == 120.0
 
 
+def test_pick_watchdog_logs_dir_falls_back_when_provider_fails(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(m, "_resolve_watchdog_logs_dir", lambda: None)
+    monkeypatch.setattr(m, "_fallback_watchdog_logs_dir", lambda: tmp_path)
+
+    assert m._pick_watchdog_logs_dir() == tmp_path
+
+
+def test_fallback_watchdog_logs_dir_respects_log_root_path(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LOG_ROOT_PATH", str(tmp_path))
+
+    assert m._fallback_watchdog_logs_dir() == tmp_path
+
+
+def test_fallback_watchdog_logs_dir_respects_data_dir(tmp_path, monkeypatch):
+    import jiuwenswarm.common.utils as u
+
+    monkeypatch.delenv("LOG_ROOT_PATH", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(u, "_workspace_base_dir", None)
+
+    assert (
+        m._fallback_watchdog_logs_dir()
+        == tmp_path / "service_default" / ".logs"
+    )
+
+
 def test_sampler_thread_invokes_watchdog(monkeypatch):
     """_run 的 watchdog 接线必须有护栏：删掉接线行时本用例会失败。"""
     calls: list[float] = []
