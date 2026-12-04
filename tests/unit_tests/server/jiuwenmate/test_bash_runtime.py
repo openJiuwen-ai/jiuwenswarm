@@ -135,6 +135,130 @@ def test_provider_does_not_change_personal_allowlist(tmp_path):
     assert LocalWorkConfig().shell_allowlist == before
 
 
+def _allowlisted_shell(allowlist):
+    from openjiuwen.core.sys_operation import LocalWorkConfig
+    from jiuwenswarm.server.jiuwenmate.bash_runtime import _OwnedShell
+
+    config = LocalWorkConfig()
+    config.shell_allowlist = allowlist
+    return _OwnedShell(config)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd caret escapes only apply on Windows")
+def test_allowlist_rejects_cmd_caret_quote_chaining():
+    """cmd 的 ^" 是字面引号且不进入引号态，其后引号外的 & 仍是命令分隔符。
+
+    allowlist 校验若只按 POSIX 引号语义解析，会把 & 当成"引号内普通字符"
+    放行，实际 cmd 执行了两条命令，第二条完全脱离 allowlist。
+    """
+    shell = _allowlisted_shell(["echo"])
+    assert not shell._check_allowlist('echo safe ^" & echo INJECTED ^"')
+    assert not shell._check_allowlist('echo ^"x^" & whoami')
+    assert not shell._check_allowlist('echo A ^^ & echo B')
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd semantics only apply on Windows")
+@pytest.mark.parametrize("command", [
+    "echo A & whoami",
+    "echo A | whoami",
+    "echo A && whoami",
+    "echo 'A & whoami'",
+    "echo %PATH% & whoami",
+    'echo "x %PATH%" > out.txt',
+    "echo a%PATH%b",
+])
+def test_allowlist_rejects_cmd_chaining_and_expansion(command):
+    shell = _allowlisted_shell(["echo"])
+    assert not shell._check_allowlist(command)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd semantics only apply on Windows")
+@pytest.mark.parametrize("command", [
+    "echo hello",
+    'echo "hello && world"',
+    'git commit -m "fix: a && b"',
+    'python -c "print(1)"',
+    'lark-cli docs +create --title "a && b"',
+    "echo 50% off",
+    "echo 50%% off",
+])
+def test_allowlist_still_allows_quoted_operators_on_cmd(command):
+    shell = _allowlisted_shell(["echo", "git", "python", "lark-cli"])
+    assert shell._check_allowlist(command)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX model exercised on non-Windows runners")
+@pytest.mark.parametrize("command", [
+    "echo A && whoami",
+    "echo A; whoami",
+    "echo A | whoami",
+    "echo `whoami`",
+    "echo $(whoami)",
+    "echo 'a' && whoami",
+])
+def test_allowlist_rejects_posix_chaining_and_substitution(command):
+    shell = _allowlisted_shell(["echo"])
+    assert not shell._check_allowlist(command)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX model exercised on non-Windows runners")
+@pytest.mark.parametrize("command", [
+    'echo "a && b"',
+    "echo 'a; b'",
+    'git commit -m "a && b"',
+])
+def test_allowlist_allows_quoted_operators_on_posix(command):
+    shell = _allowlisted_shell(["echo", "git"])
+    assert shell._check_allowlist(command)
+
+
+def test_allowlist_rejects_powershell_chaining_and_substitution():
+    from jiuwenswarm.server.jiuwenmate.bash_runtime import (
+        _has_powershell_chaining_or_substitution,
+    )
+    for command in [
+        "echo A; whoami",
+        "echo A | whoami",
+        "echo $(whoami)",
+        'echo "x $(whoami)"',
+        "echo A`nwhoami",
+        "echo A`r`nwhoami",
+    ]:
+        assert _has_powershell_chaining_or_substitution(command), command
+    for command in ["echo 'a; b'", "Write-Output \"hello\""]:
+        assert not _has_powershell_chaining_or_substitution(command), command
+
+
+@pytest.mark.asyncio
+async def test_allowlisted_bash_never_executes_second_command(tmp_path):
+    """端到端：allowlist 模式下 ^" 旁路命令被拒绝，第二条命令不产生任何执行。"""
+    from openjiuwen.core.sys_operation import LocalWorkConfig, SysOperation, SysOperationCard
+    from openjiuwen.harness.schema.build_context import PARENT_SYS_OPERATION_EXTRAS_KEY
+    from jiuwenswarm.server.jiuwenmate.lark_cli_runtime import FeishuCliRuntime
+
+    office = tmp_path / "agent-a"
+    office.mkdir(exist_ok=True)
+    session = office / "sessions" / "session-a"
+    session.mkdir(parents=True, exist_ok=True)
+    (session / "output").mkdir(exist_ok=True)
+    context = SimpleNamespace(extras={}, execution=SimpleNamespace(
+        namespace_id="local", agent_id="agent-a", session_id="session-a", execution_id="execution-a"), language="cn")
+    context.extras[PARENT_SYS_OPERATION_EXTRAS_KEY] = SysOperation(SysOperationCard(id="agent-a"))
+    runtime = FeishuCliRuntime(tmp_path / "jm", config_loader=lambda: {})
+    module().bind_bash_runtime(context, office=office, cli=runtime)
+    built = module().build_bash_tool({}, context)
+    tools = built if isinstance(built, list) else [built]
+    bash = next(item for item in tools if getattr(getattr(item, "card", None), "name", None) == "bash")
+
+    result = await bash.invoke({"command": 'echo safe ^" & echo INJECTED ^"', "shell_type": "cmd"})
+    assert not result.success, result
+    assert "INJECTED" not in str(result.data)
+
+    ok = await bash.invoke({"command": "echo allowed-run", "shell_type": "cmd"})
+    assert ok.success, ok
+    assert "allowed-run" in str(ok.data)
+
+
 def test_bash_publication_includes_webpage_fetch():
     fields = module().with_bash_tool({})
     nested = fields["tools"][0]["params"]["tools"]

@@ -13,6 +13,7 @@ from openjiuwen.core.foundation.tool.schema import ToolOutput
 from openjiuwen.core.sys_operation import LocalWorkConfig, SysOperation, SysOperationCard
 from openjiuwen.core.sys_operation.base import OperationMode
 from openjiuwen.core.sys_operation.local.shell_operation import ShellOperation
+from openjiuwen.core.sys_operation.shell import ShellType
 from openjiuwen.core.sys_operation.shell_process_registry import (
     consume_shell_session_cancelled, kill_shell_processes_for_session,
     reset_shell_session_id, set_shell_session_id,
@@ -230,10 +231,187 @@ async def close_bash_runtime(context) -> None:
         consume_shell_session_cancelled(key)
 
 
+def _has_cmd_chaining_or_substitution(text: str) -> bool:
+    """Return True when cmd.exe would run extra commands or expand variables.
+
+    cmd 的引号/转义与 POSIX shell 不同：``"`` 切换引号状态，``^`` 在引号外
+    转义下一个字符（``^"`` 是字面引号且**不**切换引号状态，``^&`` 是字面
+    ``&``），``;`` 不是分隔符。allowlist 只授权首个 token，这段检查保证
+    命令串里不存在会脱离授权范围执行的部分：
+
+    - 引号外的 ``&``/``|``/换行（命令分隔）；
+    - ``^`` 转义与引号组合时产生"字面引号不进入引号态"的旁路形态；
+    - ``%VAR%`` 在 cmd 引号内仍会展开（``"x %PATH%"`` 输出的就是展开后的
+      值），可借变量值夹带操作符；孤立 ``%``（无闭合）与 ``%%`` 是字面量。
+    """
+    in_double = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "^":
+            # 引号内 ^ 是字面量；引号外 ^ 转义下一个字符。被转义的引号是
+            # 字面引号，不进入引号态——这本身就是与 POSIX 语义相悖的旁路
+            # 形态，allowlist 模式下整体拒绝，不给绕过留组合空间。
+            return True
+        if in_double:
+            if char == '"':
+                in_double = False
+            elif char == "%" and _has_closing_percent(text, index + 1):
+                return True
+            index += 1
+            continue
+        if char == '"':
+            in_double = True
+        elif char in "&|\r\n(":
+            return True
+        elif char == "%" and _has_closing_percent(text, index + 1):
+            return True
+        index += 1
+    return False
+
+
+def _has_closing_percent(text: str, start: int) -> bool:
+    """cmd 的 %VAR% 需要成对闭合才展开；孤立 % 与 %% 是字面量。
+
+    闭合判定沿用 cmd 语义：闭合 % 与起始 % 之间必须存在非空白内容
+    （``50% off`` 的 % 无闭合，``a%1b`` 的 %1 无闭合，均按字面量放行）。
+    """
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "%":
+            return index > start
+        if char != " ":
+            index += 1
+            continue
+        return False
+    return False
+
+
+def _has_posix_chaining_or_substitution(text: str) -> bool:
+    """Return True when bash/sh would chain commands or substitute output."""
+    in_single = False
+    in_double = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in "\r\n":
+            return True
+        if in_single:
+            if char == "'":
+                in_single = False
+            index += 1
+            continue
+        if in_double:
+            if char == "\\" and index + 1 < length and text[index + 1] in '$`"\\':
+                index += 2
+                continue
+            if char == '"':
+                in_double = False
+            elif char in "`$":
+                return True
+            index += 1
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        if char == "'":
+            in_single = True
+        elif char == '"':
+            in_double = True
+        elif char in ";&|`" or text[index:index + 2] in ("$(", "<(", ">("):
+            return True
+        index += 1
+    return False
+
+
+def _has_powershell_chaining_or_substitution(text: str) -> bool:
+    """Return True when PowerShell would chain commands or substitute output."""
+    in_single = False
+    in_double = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\n":
+            return True
+        if in_single:
+            if char == "'":
+                in_single = False
+            index += 1
+            continue
+        if in_double:
+            if char == "`" and index + 1 < length:
+                # `n / `r 展开为换行，等于语句分隔；其余转义保持跳过
+                if text[index + 1] in "nr":
+                    return True
+                index += 2
+                continue
+            if char == '"':
+                in_double = False
+            elif char in "`$(":
+                return True
+            index += 1
+            continue
+        if char == "`":
+            if index + 1 < length and text[index + 1] in "nr":
+                # 裸词 `n / `r 同样展开为换行（实测 Write-Output A`nwhoami 换行）
+                return True
+            index += 2
+            continue
+        if char == "'":
+            in_single = True
+        elif char == '"':
+            in_double = True
+        elif char in ";&|(" or text[index:index + 2] in ("$(",):
+            return True
+        index += 1
+    return False
+
+
 class _OwnedShell(ShellOperation):
     def __init__(self, config):
         super().__init__("shell", OperationMode.LOCAL, "JiuwenMate Invocation shell", config)
         self.processes = []
+
+    def _check_allowlist(self, command: str) -> bool:
+        """按实际执行 Shell 的语义先拒绝串联/替换，再走 core 首 token 校验。
+
+        core 的 ``_check_allowlist`` 只按 POSIX 语义解析引号；Windows cmd 下
+        ``^"`` 是字面引号且不进入引号态，其后引号外的 ``&`` 仍是命令分隔符，
+        ``echo safe ^" & echo INJECTED ^"`` 会借引号态错位绕过首 token 校验
+        执行第二条命令。allowlist 模式授权的是"一条已列名命令"，这里按
+        ``_resolve_execution_plan`` 解析出的真实 Shell 选择引号/转义模型，
+        任一模型的串联/替换形态都拒绝；模型解析失败时对所有候选模型保守
+        拒绝。full_access 档不启用 allowlist，不经过此路径。
+        """
+        if not getattr(self._run_config, "shell_allowlist", None):
+            return True
+        text = command.strip()
+        if not text:
+            return True
+        try:
+            _, _, shell_name = self._resolve_execution_plan(text, ShellType.AUTO)
+        except Exception:
+            shell_name = None
+        if shell_name == "cmd":
+            blocked = _has_cmd_chaining_or_substitution(text)
+        elif shell_name in ("bash", "sh"):
+            blocked = _has_posix_chaining_or_substitution(text)
+        elif shell_name == "powershell":
+            blocked = _has_powershell_chaining_or_substitution(text)
+        else:
+            blocked = (
+                _has_posix_chaining_or_substitution(text)
+                or _has_powershell_chaining_or_substitution(text)
+                or _has_cmd_chaining_or_substitution(text)
+            )
+        if blocked:
+            return False
+        return super()._check_allowlist(command)
 
     async def _create_subprocess(self, command, cwd, env, *, shell_type="auto", background=False, stream=False):
         if parse_group_read(command) is not None:
