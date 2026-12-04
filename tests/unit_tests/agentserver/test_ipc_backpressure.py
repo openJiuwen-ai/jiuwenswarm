@@ -686,7 +686,8 @@ async def test_real_worker_survives_blocked_logging_and_exits_before_sink_recove
                 assert first["first_seconds"] < 2
                 assert first["log_thread"] == "worker-log-writer"
                 await asyncio.sleep(31)
-                assert supervisor._last_rx > began + 25
+                pong = await supervisor._conn.probe_heartbeat(3, correlated=True)
+                assert pong.state == "received" and pong.received_at > began + 25
                 assert supervisor._restart_count == 0
                 assert supervisor.worker_pid == pid and process.returncode is None
                 final = json.loads(await asyncio.wait_for(receive_business_frame(client), 10))
@@ -759,7 +760,8 @@ async def test_real_worker_survives_busy_pools_timeout_and_reconnect(
                     await _traffic(supervisor, gateway, client, 200)
                     await asyncio.sleep(max(0, 36 - (time.monotonic() - started)))
                     assert all(not blocker.done() for blocker in blockers)
-                    assert supervisor._last_rx > started + 25
+                    pong = await supervisor._conn.probe_heartbeat(3, correlated=True)
+                    assert pong.state == "received" and pong.received_at > started + 25
                     assert (
                         supervisor._restart_count == 0 and supervisor.worker_pid == pid
                     )
