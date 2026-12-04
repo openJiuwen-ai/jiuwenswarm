@@ -177,7 +177,7 @@ class FrontLoopbackListener:
         return expected.matches_auth(frame)
 
     async def _authenticate(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        conn = StreamConnection(reader, writer)
+        conn = StreamConnection(reader, writer, start_reader=False)
         adopted = False
         try:
             timeout = max(0.001, min(_AUTH_TIMEOUT, self._deadline - time.monotonic()))
@@ -192,6 +192,7 @@ class FrontLoopbackListener:
                 if self._server is not None:
                     self._server.close()
                 await conn.send({"kind": _READY, "generation": self.generation})
+                await conn.start_reading()
                 self._accepted.set_result(conn)
                 adopted = True
                 logger.info("runtime_ipc=front_loopback stage=auth accepted generation=%s", self.generation)
@@ -254,12 +255,13 @@ class FrontConnectSessionSource:
         try:
             async with asyncio.timeout(parameters.timeout):
                 reader, writer = await asyncio.open_connection(_HOST, parameters.port, family=socket.AF_INET)
-                self._conn = StreamConnection(reader, writer)
+                self._conn = StreamConnection(reader, writer, start_reader=False)
                 stage = "auth"
                 await self._conn.send(parameters.auth_frame())
                 ready = await _read_transport_frame(reader)
                 if ready.get("kind") != _READY or ready.get("generation") != self.generation:
                     raise IpcError("Invalid transport authentication acknowledgement")
+                await self._conn.start_reading()
         except BaseException as exc:
             await self.close()
             if isinstance(exc, (OSError, asyncio.IncompleteReadError, IpcError)):

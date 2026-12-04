@@ -28,7 +28,7 @@ dependencies = [
     "filelock>=3.25.0,<4",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
     # Gateway 传输层已拆分为独立仓 agent-gateway
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@33f27d7238f61c7b34c4c10318e172afcd93b9ef",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@1055ba2991c6aa5be523735e6c5a6f2630456bc6",
     "pgvector>=0.4.2,<0.5",
     "portalocker>=3.2.0,<4",
     "prompt-toolkit>=3.0,<4.0",
@@ -88,7 +88,7 @@ dependencies = [
     "gitcode-cli==0.12.0",
     "imageio-ffmpeg>=0.5.1,<1",
     # Enterprise / link-mtls / manager-config.
-    "openjiuwen-runtime-foundation==0.1.2b1",
+    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
 ]
 
 [project.optional-dependencies]
@@ -99,7 +99,7 @@ dependencies = [
 harmony = [
     "a4p==0.1.0",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
-    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@33f27d7238f61c7b34c4c10318e172afcd93b9ef",
+    "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@1055ba2991c6aa5be523735e6c5a6f2630456bc6",
     "a2ui-agent-sdk==0.2.1",
     "ruamel.yaml>=0.18.0",
     "lark-oapi>=1.5.3",
@@ -257,12 +257,13 @@ override-dependencies = [
     "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@59b92a0c5b9816a22174c523bd5c1d719d740b7c ; extra == 'codex'",
     "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@59b92a0c5b9816a22174c523bd5c1d719d740b7c ; extra == 'distribute'",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
-    "openjiuwen-runtime-foundation==0.1.2b1",
+    "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
 ]
 
 [tool.uv.sources]
+openjiuwen-runtime-foundation = { git = "https://gitcode.com/openJiuwen/agent-runtime.git", rev = "70548ece15a0080da705237ae5900883678f1940", subdirectory = "foundation" }
 workswarm-tui = { path = "./packages/jiuwenswarm-tui" }  # build-config: tui-source
-agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "33f27d7238f61c7b34c4c10318e172afcd93b9ef" }
+agent-gateway = { git = "https://gitcode.com/openJiuwen/agent-gateway.git", rev = "1055ba2991c6aa5be523735e6c5a6f2630456bc6" }
 openjiuwen = { git = "https://gitcode.com/openJiuwen/agent-core.git", rev = "59b92a0c5b9816a22174c523bd5c1d719d740b7c" }
 openjiuwen-e2a = { git = "https://gitcode.com/openJiuwen/agent-protocol.git", rev = "15146004031aa4b8328b944491d6c3b8473bcfea", subdirectory = "openjiuwen-e2a" }
 
