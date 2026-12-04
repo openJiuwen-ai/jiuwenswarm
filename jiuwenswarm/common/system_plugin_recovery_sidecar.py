@@ -558,7 +558,15 @@ class _RecoveryHandler(BaseHTTPRequestHandler):
             ))
             return
         if path == f"{_PATH}/api/history":
-            self._json({"records": self.server.recovery.records()})
+            try:
+                records = self.server.recovery.records()
+            except (OSError, ValueError, portalocker.LockException):
+                # records() also runs under portalocker.Lock(timeout=5); a
+                # busy lock must map to 409 like preview/restore instead of
+                # dropping the connection without a response.
+                self._json({"error": "recovery history is unavailable"}, status=HTTPStatus.CONFLICT)
+                return
+            self._json({"records": records})
             return
         if path == f"{_PATH}/api/preview":
             record_ids = query.get("record_id")
