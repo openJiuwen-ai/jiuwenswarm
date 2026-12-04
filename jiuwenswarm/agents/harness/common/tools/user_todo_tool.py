@@ -124,6 +124,20 @@ def _get_todos_file_path(channel_id: Optional[str] = None) -> str:
     return os.path.join(todos_dir, f"{safe_cid}.md")
 
 
+# A frontmatter value containing a line break, or a description line the parser
+# would take for an item boundary, cannot be stored as plain text. Such items carry
+# this marker; their values escape backslash and line breaks, and their description
+# lines that look like a separator (optionally behind backslashes) get one more
+# leading backslash.
+_ESCAPED_MARKER_KEY = "escaped"
+_ESCAPED_MARKER_VALUE = "true"
+_SEPARATOR_LINE = re.compile(r"---\s*")
+_ESCAPED_SEPARATOR_LINE = re.compile(r"\\*---\s*")
+_ESCAPE_SEQUENCE = re.compile(r"\\(.)", re.DOTALL)
+_UNESCAPES = {"n": "\n", "r": "\r"}
+_LINE_BREAK = re.compile(r"\r\n?")
+
+
 def _parse_todos_file(file_path: str) -> List[TodoItem]:
     """Parse todos from markdown file with YAML frontmatter."""
     if not os.path.exists(file_path):
@@ -147,7 +161,12 @@ def _parse_todos_file(file_path: str) -> List[TodoItem]:
             if ':' in line:
                 key, value = line.split(':', 1)
                 todo_data[key.strip()] = value.strip()
-        
+
+        # Items written before the escape marker existed are read exactly as before.
+        if todo_data.pop(_ESCAPED_MARKER_KEY, None) == _ESCAPED_MARKER_VALUE:
+            todo_data = {key: _unescape_field(value) for key, value in todo_data.items()}
+            body = _unescape_description(body)
+
         if body:
             todo_data['description'] = body
         
@@ -160,21 +179,63 @@ def _parse_todos_file(file_path: str) -> List[TodoItem]:
     return todos
 
 
+def _needs_escaping(fields: List[str], description: str) -> bool:
+    """Whether the plain format would corrupt this item on the next read."""
+    if any("\n" in value or "\r" in value for value in fields):
+        return True
+    return any(_SEPARATOR_LINE.fullmatch(line) for line in description.split("\n"))
+
+
+def _escape_field(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def _unescape_field(value: str) -> str:
+    return _ESCAPE_SEQUENCE.sub(lambda match: _UNESCAPES.get(match.group(1), match.group(1)), value)
+
+
+def _escape_description(description: str) -> str:
+    return "\n".join(
+        "\\" + line if _ESCAPED_SEPARATOR_LINE.fullmatch(line) else line
+        for line in description.split("\n")
+    )
+
+
+def _unescape_description(body: str) -> str:
+    return "\n".join(
+        line[1:] if line.startswith("\\") and _ESCAPED_SEPARATOR_LINE.fullmatch(line) else line
+        for line in body.split("\n")
+    )
+
+
 def _serialize_todo_item(todo: TodoItem) -> str:
     """Serialize a todo item to markdown with YAML frontmatter."""
+    fields = [
+        ("id", todo.id),
+        ("title", todo.title),
+        ("status", todo.status.value),
+        ("priority", todo.priority.value),
+        ("due_at", todo.due_at or ''),
+        ("remind_at", todo.remind_at or ''),
+        ("create_at", todo.create_at),
+        ("update_at", todo.update_at),
+        ("created_by", todo.created_by or ''),
+    ]
+    # The file is read back with universal newlines, so a lone "\r" is a line
+    # break too; normalise it here so separator detection sees the same lines.
+    description = _LINE_BREAK.sub("\n", todo.description)
+    # Only items the plain format cannot hold get the marker, so every other item
+    # is written byte for byte as before.
+    escaped = _needs_escaping([value for _, value in fields], description)
     lines = ["---"]
-    lines.append(f"id: {todo.id}")
-    lines.append(f"title: {todo.title}")
-    lines.append(f"status: {todo.status.value}")
-    lines.append(f"priority: {todo.priority.value}")
-    lines.append(f"due_at: {todo.due_at or ''}")
-    lines.append(f"remind_at: {todo.remind_at or ''}")
-    lines.append(f"create_at: {todo.create_at}")
-    lines.append(f"update_at: {todo.update_at}")
-    lines.append(f"created_by: {todo.created_by or ''}")
+    for key, value in fields:
+        lines.append(f"{key}: {_escape_field(value) if escaped else value}")
+    if escaped:
+        lines.append(f"{_ESCAPED_MARKER_KEY}: {_ESCAPED_MARKER_VALUE}")
+        description = _escape_description(description)
     lines.append("---")
-    if todo.description:
-        lines.append(todo.description)
+    if description:
+        lines.append(description)
     lines.append("")
     return "\n".join(lines)
 
