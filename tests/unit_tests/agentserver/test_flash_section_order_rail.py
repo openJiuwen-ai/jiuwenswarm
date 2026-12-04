@@ -16,6 +16,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from _flash_test_utils import FakeBuilder as _FakeBuilder
+from openjiuwen.harness.prompts import PromptSection
 
 from jiuwenswarm.agents.harness.flash.rails.flash_section_order_rail import (
     _CONDITIONAL_STRIP,
@@ -185,6 +186,39 @@ class TestHierarchyNormalize:
         snap = {n: s.content["cn"] for n, s in b.sections.items()}
         rail._normalize_hierarchy(b)  # 第二次（同对象）
         assert {n: s.content["cn"] for n, s in b.sections.items()} == snap
+
+    def test_reinjected_section_is_reanchored(self) -> None:
+        """重注入的新 section 对象必须重新重锚，不能因地址复用被误判「已处理」跳过。
+
+        上游 rail 每轮重注入新段对象、移除旧对象；旧对象掉引用后地址可被新对象复用，
+        ``id()`` 幂等判断会把新对象误判为「已处理」而跳过重锚（标题 # 数目不变→缓存失效）。
+        本测试锁定正确行为：新对象（不同身份）注入后标题重新重锚、结果与首轮一致。
+        """
+        b = _builder(_sec("safety_general", 100, "# 安全原则"))
+        rail = FlashSectionOrderRail()
+        rail._normalize_hierarchy(b)  # 第一次：重锚为 H2（+ 域 H1 总帽）
+        first = b.get_section("safety_general").content["cn"]
+        assert "## 安全原则" in first  # 原始 H1 已被重锚为 H2
+
+        # 模拟上游每轮重注入：移除旧段，放一个「原始未重锚标题」的新对象。
+        b.remove_section("safety_general")
+        b.add_section(PromptSection(name="safety_general", content={"cn": "# 安全原则"}, priority=100))
+
+        rail._normalize_hierarchy(b)  # 第二次：新对象应重新重锚
+        assert b.get_section("safety_general").content["cn"] == first
+
+    def test_transformed_holds_section_reference_not_id(self) -> None:
+        """幂等标记存段对象引用而非 ``id()``（修复核心，可确定性验证）。
+
+        存 ``id()`` 时 ``_transformed[name]`` 是 int，旧对象 GC 后地址可被新对象复用，
+        导致 ``== id(section)`` 误判「已处理」跳过；存对象引用后 ``_transformed[name]``
+        就是段对象本身，配合 ``is`` 判同一性。用 ``id()`` 版本此断言必失败（int is not section）。
+        """
+        b = _builder(_sec("safety_general", 100, "# 安全原则"))
+        rail = FlashSectionOrderRail()
+        rail._normalize_hierarchy(b)
+        section = b.get_section("safety_general")
+        assert rail._transformed["safety_general"] is section
 
     def test_domain_headers_cover_all_bands(self) -> None:
         assert set(_DOMAIN_HEADERS) == {
