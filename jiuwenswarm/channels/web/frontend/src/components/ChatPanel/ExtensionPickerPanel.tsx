@@ -255,6 +255,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
     const sid = useChatStore.getState().activeSessionId;
     if (!sid) return;
     const store = useSessionStore.getState();
+    const preset = isEnterprise() && isPresetConnectorSource(
+      myConnectors.find((connector) => connector.name === name)?.source,
+    );
+    if (preset) store.markPresetMcpApplied(sid, name);
     if (enabledMcps.includes(name)) store.removeEnabledMcp(sid, name);
     else store.addEnabledMcp(sid, name);
   }

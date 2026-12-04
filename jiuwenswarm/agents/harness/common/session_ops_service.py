@@ -700,7 +700,7 @@ def fork_session(
         for key, value in (session_equipment_override or {}).items():
             if key == "agent_template_name" and isinstance(value, str):
                 equipment[key] = value.strip()
-            elif key in ("plugin_names", "mcp"):
+            elif key in ("plugin_names", "mcp", "preset_mcp_applied"):
                 equipment[key] = _normalize_session_equipment_names(value)
         metadata["session_equipment"] = equipment
     source_app = conversation_app(source_meta)
