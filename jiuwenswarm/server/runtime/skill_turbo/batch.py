@@ -249,6 +249,8 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
     plan = ledger = state = None
     active_index = None
     paused = False
+    # 仅共享本次调用的初始化结果，段状态及恢复快照仍各自隔离。
+    batch_runtime_cache = {}
     task_id = str(task_id or '').removeprefix('todo:')
     workspace = inputs.get('metadata', {}).get('output_dir', '')
     signature = {'skill': skill, 'query': inputs.get('query', task), 'steps': copy.deepcopy(accelerators),
@@ -378,6 +380,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 control = copy.deepcopy(state)
                 control['fingerprint'] = await asyncio.to_thread(data_fingerprint, control)
                 child = agent_module.SkillTurbo(env.config)
+                child._executor.batch_runtime_cache = batch_runtime_cache
                 try:
                     async for chunk in child.run_accelerator_stream(
                         skill=skill, accelerator=step.spec.id, params=step.params, inputs=inputs,
@@ -459,6 +462,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             for result in state['results']:
                 run_state.result['warnings'].extend(result.get('warnings', []))
     finally:
+        batch_runtime_cache.clear()
         if auto_batch:
             planned = signature['steps'] if isinstance(signature['steps'], list) else []
             run_state.result['planned_steps'] = [step.get('id') for step in planned if isinstance(step, dict)]

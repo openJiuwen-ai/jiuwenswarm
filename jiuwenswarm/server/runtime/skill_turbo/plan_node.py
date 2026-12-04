@@ -73,6 +73,7 @@ class PlanNode(ABC):
         self.instruction = instruction
         self.depth = depth
         self.sub_plans = sub_plans or []
+        self.batch_runtime_cache: dict | None = None
         
         # 先设置 self.depth，然后再为子节点设置深度（确保使用正确的 depth）
         self._update_subplans_depth()
@@ -134,7 +135,9 @@ class PlanNode(ABC):
         should_skip_subplan_execute: (
             Callable[[PlanNode, dict[str, Any]], Awaitable[bool]] | None
         ) = None,
+        batch_runtime_cache: dict | None = None,
     ) -> None:
+        self.batch_runtime_cache = batch_runtime_cache
         self._has_tool_callback = has_tool
         self._call_tool_callback = use_tool
         self._call_llm_callback = call_llm
@@ -159,6 +162,7 @@ class PlanNode(ABC):
                 before_subplan_execute=before_subplan_execute,
                 after_subplan_execute=after_subplan_execute,
                 should_skip_subplan_execute=should_skip_subplan_execute,
+                batch_runtime_cache=batch_runtime_cache,
             )
 
     def log(self, level: str, message: str, *args: Any) -> None:
