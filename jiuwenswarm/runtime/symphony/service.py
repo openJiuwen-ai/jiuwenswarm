@@ -25,6 +25,7 @@ import openjiuwen.symphony as core_symphony  # type: ignore[import-untyped]
 
 from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.legacy_graph_migration import is_legacy_skill_graph
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
@@ -441,12 +442,17 @@ class SwarmSymphonyService:
                 "error": str(exc),
             }
         else:
+            # Imported graphs preserve the last display until a Core build replaces them.
+            installed_skills = None
+            if not is_legacy_skill_graph(artifact):
+                installed_skills = await asyncio.to_thread(_scan_graph_skills, config, skills_root)
             payload = _web_graph_payload(
                 artifact,
                 graph_dir=graph_dir,
                 min_edge_confidence=config.orchestration.min_edge_confidence,
                 disabled_skill_names=load_execution_disabled_skills(skills_dir=skills_root),
                 skills_root=skills_root,
+                installed_skills=installed_skills,
             )
         payload.update(_build_log_payload(graph_dir))
         _prefer_build_failure_detail(payload)
@@ -1626,6 +1632,41 @@ def _graph_needs_build(status: dict[str, Any]) -> bool:
     return False
 
 
+def _scan_graph_skills(config: SymphonyConfig, skills_root: Path) -> dict[str, Path] | None:
+    # Match the scanner options in Core's DirectoryInventory._scan_source.
+    scan = config.capability.scan
+    manifest = scan.manifest
+    limits = scan.limits
+    try:
+        result = core_symphony.SkillFolderScanner(
+            skills_root,
+            parser=core_symphony.SkillManifestParser(
+                max_manifest_bytes=manifest.max_manifest_bytes,
+                max_frontmatter_depth=manifest.max_frontmatter_depth,
+                max_frontmatter_items=manifest.max_frontmatter_items,
+            ),
+            max_depth=scan.max_depth,
+            max_asset_files=limits.max_asset_files,
+            max_asset_file_bytes=limits.max_asset_file_bytes,
+            max_total_asset_bytes=limits.max_total_asset_bytes,
+            max_scan_directories=limits.max_scan_directories,
+            max_directory_entries=limits.max_directory_entries,
+            max_entrypoints=limits.max_entrypoints,
+            max_scan_asset_files=limits.max_scan_asset_files,
+            max_scan_asset_bytes=limits.max_scan_asset_bytes,
+            excluded_paths=(Path(config.storage.artifact_root),),
+        ).scan()
+    except Exception as exc:  # noqa: BLE001 - a failed scan cannot establish absence.
+        code = getattr(exc, "code", None) or getattr(exc, "errno", None)
+        logger.warning("Failed to scan installed skills for the web graph: %s (code=%s)", type(exc).__name__, code)
+        return None
+    error = next((item for item in result.diagnostics if item.severity == "error"), None)
+    if error is not None:
+        logger.warning("Incomplete skill inventory for the web graph: %s", error.code)
+        return None
+    return {skill.capability_id: Path(skill.metadata["entrypoint"]) for skill in result.capabilities}
+
+
 def _web_graph_payload(
     artifact: dict[str, Any],
     *,
@@ -1633,6 +1674,7 @@ def _web_graph_payload(
     min_edge_confidence: float,
     disabled_skill_names: set[str] | list[str] | tuple[str, ...],
     skills_root: Path | None = None,
+    installed_skills: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Adapt the public capability graph for the existing Skill Graph panel."""
 
@@ -1677,7 +1719,13 @@ def _web_graph_payload(
             _normalize_capability_ref(capability_id) in disabled_refs
             or _normalize_capability_ref(capability.get("name")) in disabled_refs
         )
-        if capability_type != "expert" and (capability_id in skillpack_ids or is_disabled):
+        is_uninstalled = (
+            installed_skills is not None
+            and capability_type == "skill"
+            and capability_id not in installed_skills
+        )
+        is_hidden = is_uninstalled or is_disabled or capability_id in skillpack_ids
+        if capability_type != "expert" and is_hidden:
             excluded_ids.add(artifact_id)
             continue
         web_type = capability_type if capability_type in {"skill", "expert"} else "capability"
@@ -1722,6 +1770,12 @@ def _web_graph_payload(
 
     graph = {"nodes": nodes, "edges": edges}
 
+    # SkillPacks reference installed directory names, which can differ from graph IDs.
+    skill_ids_by_directory = {
+        entrypoint.parent.name: capability_id
+        for capability_id, entrypoint in (installed_skills or {}).items()
+        if len(entrypoint.parts) == 2
+    }
     skillpack_nodes = []
     skillpack_edges = []
     skillpack_member_nodes = []
@@ -1752,14 +1806,17 @@ def _web_graph_payload(
         for member_id in member_ids:
             if member_id in skillpack_ids:
                 continue
-            member_ref = web_skill_refs.get(member_id)
+            member_skill_id = member_id if installed_skills is None else skill_ids_by_directory.get(member_id)
+            if member_skill_id is None:
+                continue
+            member_ref = web_skill_refs.get(member_skill_id)
             if not member_ref:
-                member_ref = f"skill:{member_id}"
+                member_ref = f"skill:{member_skill_id}"
                 skillpack_member_nodes.append({
                     "id": member_ref,
                     "type": "skill",
                     "label": member_id,
-                    "properties": {"id": member_id, "name": member_id},
+                    "properties": {"id": member_skill_id, "name": member_id},
                 })
             skillpack_edges.append({
                 "source": skillpack_node_id,
