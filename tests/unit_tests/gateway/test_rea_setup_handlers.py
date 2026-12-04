@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -186,7 +188,7 @@ async def test_cancel_handler_requests_cooperative_cancellation() -> None:
 
     channel = FakeChannel()
     rea_setup_handlers.register_rea_setup_handlers(channel)
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="base",
         steps=rea_setup_handlers._base_steps(),
     )
@@ -199,6 +201,81 @@ async def test_cancel_handler_requests_cooperative_cancellation() -> None:
 
     rea_setup_handlers._JOBS.pop(job_id, None)
     rea_setup_handlers._JOB_CANCEL_EVENTS.pop(job_id, None)
+
+
+def test_create_job_reports_creation_and_dedupes_active_job() -> None:
+    first, created_first = rea_setup_handlers._create_job(
+        kind="base",
+        steps=rea_setup_handlers._base_steps(),
+    )
+    second, created_second = rea_setup_handlers._create_job(
+        kind="base",
+        steps=rea_setup_handlers._base_steps(),
+    )
+
+    try:
+        assert created_first is True
+        assert created_second is False
+        assert second["job_id"] == first["job_id"]
+    finally:
+        rea_setup_handlers._JOBS.pop(first["job_id"], None)
+        rea_setup_handlers._JOB_CANCEL_EVENTS.pop(first["job_id"], None)
+
+
+async def test_repeated_install_requests_spawn_single_runner(monkeypatch) -> None:
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.methods = {}
+            self.responses = []
+
+        async def send_response(self, _ws, req_id, **kwargs) -> None:
+            self.responses.append({"req_id": req_id, **kwargs})
+
+        def register_method(self, name, fn) -> None:
+            self.methods[name] = fn
+
+    channel = FakeChannel()
+    rea_setup_handlers.register_rea_setup_handlers(channel)
+
+    started = threading.Event()
+    release = threading.Event()
+    runner_calls = []
+
+    async def fake_run_base_job(job_id, **_kwargs):
+        runner_calls.append(job_id)
+        started.set()
+        await asyncio.to_thread(release.wait, 5)
+
+    monkeypatch.setattr(rea_setup_handlers, "_run_base_job", fake_run_base_job)
+
+    first_task = asyncio.create_task(
+        channel.methods["rea.base.install"](object(), "req-1", {}, "sess")
+    )
+    # Wait until the first runner actually parked, so the second request hits
+    # the active (still queued) job and must not spawn another runner.
+    await asyncio.to_thread(started.wait, 5)
+    await channel.methods["rea.base.install"](object(), "req-2", {}, "sess")
+    release.set()
+    await first_task
+    # Flush the event loop so any erroneously spawned runner coroutine is
+    # given a chance to execute before the assertion.
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    try:
+        # The second request reuses the active job and must not spawn another
+        # runner, otherwise double clicks run the install flow twice.
+        assert len(runner_calls) == 1
+        assert len(channel.responses) == 2
+        assert all(resp["ok"] is True for resp in channel.responses)
+        assert (
+            channel.responses[0]["payload"]["job_id"]
+            == channel.responses[1]["payload"]["job_id"]
+            == runner_calls[0]
+        )
+    finally:
+        rea_setup_handlers._JOBS.pop(runner_calls[0], None)
+        rea_setup_handlers._JOB_CANCEL_EVENTS.pop(runner_calls[0], None)
 
 
 async def test_open_component_handler_requires_id_and_forwards(monkeypatch) -> None:
@@ -504,7 +581,7 @@ async def test_base_status_rescans_after_mcp_verification_fails(monkeypatch) -> 
 async def test_base_install_runs_hopper_detection_after_reload(monkeypatch) -> None:
     import sys
 
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="base",
         steps=rea_setup_handlers._base_steps(),
     )
@@ -681,7 +758,7 @@ async def test_detected_component_ids_prefer_live_capability_cards(monkeypatch) 
 async def test_enhanced_cancel_during_final_verification_wins(
     monkeypatch,
 ) -> None:
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="enhanced",
         steps=rea_setup_handlers._enhanced_steps([]),
     )
@@ -751,7 +828,7 @@ async def test_enhanced_cancel_during_final_verification_wins(
 async def test_enhanced_cancel_before_verification_refreshes_cards(
     monkeypatch,
 ) -> None:
-    job = rea_setup_handlers._create_job(
+    job, _created = rea_setup_handlers._create_job(
         kind="enhanced",
         steps=rea_setup_handlers._enhanced_steps([]),
     )
