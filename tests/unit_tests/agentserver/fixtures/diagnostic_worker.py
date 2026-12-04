@@ -22,6 +22,8 @@ from jiuwenswarm.server.ipc.protocol import KIND_REQUEST
 from jiuwenswarm.server.worker import diagnostics, service
 from jiuwenswarm.server.worker.main import main
 
+_ipc_thread_probe = None
+
 
 class SlowShellProbe:
     """Keep one discovery call pending even during normal Worker shutdown."""
@@ -160,6 +162,20 @@ class TrafficRuntime:
         self.release.set()
 
     async def dispatch_parsed_request(self, ws, request, send_lock) -> None:
+        if self.mode == "ipc-control":
+            for sequence in range(600):
+                await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
+                                          "sequence": sequence}))
+            await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
+                                      "phase": "freezing"}))
+            time.sleep(2)
+            # Read before the business loop yields: receipts can only have
+            # been consumed by the independent I/O thread during this pause.
+            pending = len(ws._acks)
+            await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
+                                      "phase": "final", "acks_before_resume": pending,
+                                      "thread_report": _ipc_thread_probe.snapshot()}))
+            return
         if self.mode == "exception-logging":
             started = time.monotonic()
             error_type = BadNotesValueError if request.params.get("bad_notes") else ValueError
@@ -291,6 +307,12 @@ class TrafficRuntime:
 
 def configure(mode: str) -> None:
     """Inject traffic faults while retaining the production Worker entrypoint."""
+    if mode == "ipc-control":
+        from ipc_thread_probe import install_ipc_thread_probe
+
+        global _ipc_thread_probe
+        _ipc_thread_probe = install_ipc_thread_probe()
+
     async def load_runtime(host, port, signals, dispatcher, loaded, trace_state=None):
         runtime = TrafficRuntime(mode)
         await dispatcher.bind_runtime(runtime)
@@ -327,7 +349,7 @@ def run() -> None:
         "--mode",
         choices=[
             "pool-pressure", "freeze", "freeze-long", "heartbeat-loss", "crash",
-            "slow-shell", "slow-logging", "regex-logging", "exception-logging",
+            "slow-shell", "slow-logging", "regex-logging", "exception-logging", "ipc-control",
         ],
         required=True,
     )

@@ -85,6 +85,18 @@ When rewind or partial compaction removes a failed turn, its error summary is re
 
 Failures inherited from a parent session remain historical context in a fork. Rewind or partial compaction does not turn them into the fork's current error. New failures in the fork still display their normal error indicators.
 
+## IPC control traffic during business stalls
+
+Front and Worker schedule IPC heartbeats, receive credits, and delivery acknowledgements on an independent I/O loop. When both peers support receive credits, a full business handoff makes the sender wait for capacity; it does not stop the reader or its heartbeat responder. The handoff retains its 256-message / 64-MiB bounds and preserves message order. Receipt credits do not replace confirmation that a reply reached the Gateway.
+
+Windows named pipes, ordinary POSIX Unix sockets, and HarmonyOS loopback share this isolation. Loopback starts its persistent reader after the one-use authentication exchange. Process identity checks, Worker log routing, and each platform's reconnect or exit behavior retain their existing rules. Older peers without the optional capability retain their bounded receive-overload behavior.
+
+The transport timeout remains 30 seconds, and a continuously stalled Worker business loop can still be recovered after 180 seconds. Independent Python threads cannot answer when the whole process cannot schedule them or the transport is unavailable.
+
+An accepted stream that finishes while disconnected remains recoverable in the same resident Worker until the Front consumes its completion and receives reclamation confirmation. Lost confirmations are retried after reconnecting; ordinary queries cannot reclaim the record early. Recovery keeps the original dispatch_id without repeating Runtime, model, or tool execution. Unknown requests, replaced Worker instances, and expired replay windows still fail explicitly.
+
+The bounded completion-reply queue, sender, and native-write deadline also belong to the independent I/O loop. Waiting for business capacity or a shared business write lock does not count as a native-write timeout, and these replies do not prove business-loop recovery. Normal shutdown still drains replies within its existing budget.
+
 ## Process identity
 
 IPC protocol 2 HELLO messages must include a valid creation timestamp or process start counter. Missing or null values for both fields reject the handshake. Protocol 1 retains compatibility with missing birth fields and still requires OS ownership checks. Timestamps and start counters retain separate units; booleans and nonpositive values are invalid.

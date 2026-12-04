@@ -1,0 +1,86 @@
+---
+id: S_01_control-thread-isolation
+title: IPC 控制流线程隔离与业务接收容量
+type: S
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - jiuwenswarm/server/ipc
+  - jiuwenswarm/server/worker
+  - jiuwenswarm/server/supervisor
+files:
+  - jiuwenswarm/server/ipc/flow_control.py
+  - jiuwenswarm/server/ipc/stream.py
+  - jiuwenswarm/server/ipc/loopback.py
+  - jiuwenswarm/server/worker/gateway_bridge.py
+  - jiuwenswarm/server/supervisor/runtime_supervisor.py
+---
+
+# IPC 控制流线程隔离与业务接收容量
+
+最近修订日期：2026-12-04。
+
+## 范围与职责
+
+Front 与 Worker 各自拥有进程级 `runtime-ipc-loop`。socket 收发、管道收发调度、心跳定时发送、主动探测状态与响应、
+接收容量协商、投递 ACK 消费、完成确认回复的队列/发送/计时/清理均由该循环驱动；
+管道原生阻塞调用另用连接专属读写执行器。流完成确认和记录回收状态仍由各自业务循环管理，
+触发的回复传输遵循 [S_02_stream-completion-retention](S_02_stream-completion-retention.md)。
+Runtime 执行、事件存储、Gateway WebSocket 转发、readiness 应用及监督恢复决策仍归各自业务循环。
+
+平台选择沿用 `runtime_ipc_mode()`：Windows resident 用命名管道，普通 POSIX resident 用 Unix socket，
+鸿蒙默认 Front-owned `127.0.0.1:0` loopback。鸿蒙一次性凭据认证完成后才能启动持续读取，
+不得让认证读取与业务读取同时消费一个 StreamReader。
+进程出生身份、受限 `/proc` 回退和退出前身份复核遵循
+[S_01_process-identity](../../common/S_01_process-identity.md)。
+
+## 不变量
+
+- **S-IPC-01**：业务循环停顿、业务写锁等待及接收缓冲满载均不能暂停控制帧消费或心跳定时器。
+  生产连接从 HELLO 发送或首次接收开始持续读取；循环归属在连接生命期内不变。
+- **S-IPC-02**：接收业务缓冲仍限制为 256 条、64 MiB；帧仍限制为 32 MiB 正文。
+  已协商的发送方必须先取得条数和字节容量，再写入完整业务帧；无容量时异步等待，不能持有业务写锁。
+  取消等待不消耗容量，连接关闭和读失败必须唤醒等待者。协议越界仍以 IpcError 拒绝。
+- **S-IPC-03**：`heartbeat`、`wire.ack`、`ipc.flow` 不消耗业务接收容量，不进入 Runtime 消费队列。
+  管道回应写入不能阻塞原生读线程；原生写互斥仍防止帧字节交错，控制写队列有界。
+- **S-IPC-04**：每个 ACK 仅匹配同一 wire_id、generation；重复、过期和错误代 ACK 不得改变投递结果。
+  ACK 注册表受线程锁保护，投递标记为有界线程安全事件；只有 critical Future 的完成回到其所属循环。
+  非 critical 流 ACK 在 I/O 循环消费，不为每条 ACK 排队一个业务循环回调。
+- **S-IPC-05**：接收容量释放仅证明 IPC 业务帧离开缓冲，不证明 Gateway 投递成功；
+  `wire.ack.delivered`、critical 回复失败和 `request.done.delivered` 保留原语义。
+- **S-IPC-06**：关闭连接令其定时器退出，并唤醒读取和容量等待；旧连接的协商、ACK 和控制写状态不得带入下一代。
+  容量协商失败或取消时必须关闭连接并清理当前引用，协商成功后才发布为已验证连接；
+  已验证的进程身份保留供既有退出核验使用。
+
+## 容量协商与兼容
+
+Worker HELLO 通过 `ipc_flow_control: receive-credits-v1` 声明支持。
+Worker 暂缓 HELLO 后的业务输出。Front I/O 读取 HELLO 后直接发送 `ipc.flow` 的 `open`，无需等待业务循环；
+容量协商不授予执行或终止权限。Supervisor 完成既有身份与部署校验后，调用 `enable_flow_control()` 等待协商完成。
+对端接收后发送有序 `ready` 标记，两端分别发放 `credit`。每个窗口同时声明 `messages` 与 `bytes`。
+`ready` 之前的旧业务帧仍计入本端初始可用容量；标记之后的业务帧必须持有接收容量。
+发送方在持有写锁后再次检查容量，防止等待写锁时发生协商切换而漏记帧。
+
+窗口与状态绑定物理连接。非法阶段、非整数/负容量、过量授权、超过接收容量及过大窗口均拒绝。
+仅在对端声明支持时发起协商。旧 Front 的首个 attach、启动许可、请求或心跳帧选择 legacy 模式；
+不用超时推断旧对端，避免慢的新对端在协商前放出无容量约束的业务突发。旧 Worker 未声明能力时不发起协商。
+legacy 模式保留原有 0.5 秒有界积压失败策略，不升级分支既有协议版本。
+
+## 活性、恢复与限制
+
+I/O 循环记录最近入站时间及业务 beat；控制容量帧和 ACK 不构成业务循环恢复证据。
+I/O 线程产生的完成确认回复在接收快照和 Supervisor 消费入口均不更新业务 beat。
+Supervisor 从快照采样状态并保留原 30 秒通信超时与 180 秒持续业务停顿恢复策略。
+非关闭、非换代期间的心跳发送错误必须被观察并记录原因，由既有监督策略处理传输失败。
+I/O 心跳不能使业务执行自动续跑，也不能解决整个进程不能调度 Python 线程、GIL 长期占用或真实链路不通。
+
+鸿蒙 Front EOF 后 attached Worker 仍排水退出；普通 resident Worker 的 Front 重连及同 PID 复用不变。
+日志目录和失败诊断不参与 IPC 地址选择，继续沿用 `JIUWEN_WORKER_LOG_DIR` 和
+`JIUWEN_WORKER_DIAGNOSTIC_PATH` 的既有路径与轮转行为。
+
+验证入口为 `test_ipc_control_isolation.py`、`test_stream_heartbeat.py`、`test_ipc_receive_recovery.py`、
+`test_front_loopback_ipc.py` 与 `test_worker_process_identity.py`。
+真实 Worker 线程归属回归使用 `fixtures/ipc_thread_probe.py` 记录并断言控制流的实际线程及事件循环，
+同时验证业务状态处理仍归业务线程。与 Worker 替换交叉的回归入口为
+`test_worker_identity_replacement.py` 与 `test_worker_runtime_ownership.py`，覆盖旧连接关闭、
+新连接协商、进程身份及 lifetime lease 的接管边界。

@@ -114,6 +114,9 @@ async def _serve_one(
 
     send = getattr(conn, "send")
     recv = getattr(conn, "recv")
+    set_responder = getattr(conn, "set_heartbeat_responder", None)
+    if set_responder is not None:
+        set_responder(lambda frame: conn.send_direct(heartbeat_reply(None, probe_id=frame.get("probe_id"))))
     await send(
         {
             "kind": KIND_HELLO,
@@ -127,6 +130,7 @@ async def _serve_one(
             "deployment_scope": deployment_scope(),
             "shutdown_ack": True,
             "heartbeat_probe": True,
+            "ipc_flow_control": "receive-credits-v1",
             **process_fields,
             "code_identity": code_identity_value if code_identity_value is not None else code_identity(),
         }

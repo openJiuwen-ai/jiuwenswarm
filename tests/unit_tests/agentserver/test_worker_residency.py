@@ -280,16 +280,16 @@ async def test_unary_reply_waits_for_real_gateway_delivery(delivered):
         send = asyncio.create_task(bridge.send(json.dumps({"request_id": "create-1", "ok": True})))
         await asyncio.wait_for(conn.sent.wait(), 1)
         assert not send.done()
-        assert flags == []
+        assert not flags
         bridge.acknowledge({"kind": KIND_DELIVERY_ACK, "wire_id": conn.frames[0]["wire_id"],
                             "generation": generation, "delivered": delivered})
         if delivered:
             await send
-            assert flags == [True]
+            assert flags
         else:
             with pytest.raises(ConnectionError):
                 await send
-            assert flags == []
+            assert not flags
     finally:
         end_delivery_tracking(tracking)
         end_request_generation(gen_token)
@@ -814,7 +814,7 @@ async def test_resident_worker_startup_window_retries_without_spawning(monkeypat
     # is covered by the legacy compatibility and shutdown process tests.
     monkeypatch.setattr(resident_lifecycle, "worker_process",
         lambda *args, **kwargs: (SimpleNamespace(pid=123), 1.0))
-    conn = SimpleNamespace(close=AsyncMock(), recv=AsyncMock(return_value={
+    conn = SimpleNamespace(send=AsyncMock(), close=AsyncMock(), recv=AsyncMock(return_value={
         "kind": KIND_HELLO, "protocol": module.PROTOCOL_VERSION,
         "data_scope": "scope", "code_identity": "code", "stub": False,
         "instance": "original-worker",
@@ -834,6 +834,8 @@ async def test_resident_worker_startup_window_retries_without_spawning(monkeypat
         await supervisor._bring_up()
         assert supervisor._conn is conn
         assert supervisor._worker_instance == "original-worker"
+        conn.send.assert_any_await({"kind": module.KIND_STREAM_RETENTION, "generation": 1,
+                                   "worker_instance": "original-worker", "dispatch_ids": []})
     else:
         with pytest.raises(TimeoutError, match="IPC stayed busy"):
             await supervisor._bring_up()

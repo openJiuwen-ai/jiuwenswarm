@@ -1,0 +1,216 @@
+---
+id: B_20261204_1057_control-thread-isolation
+title: 业务阻塞下 ACK 积压和 IPC 心跳隔离补全
+type: B
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - jiuwenswarm/server/ipc
+  - jiuwenswarm/server/worker
+  - jiuwenswarm/server/supervisor
+files:
+  - jiuwenswarm/server/ipc/flow_control.py
+  - jiuwenswarm/server/ipc/stream.py
+  - jiuwenswarm/server/ipc/loopback.py
+  - jiuwenswarm/server/worker/gateway_bridge.py
+  - jiuwenswarm/server/worker/service.py
+  - jiuwenswarm/server/worker/stub.py
+  - jiuwenswarm/server/supervisor/runtime_supervisor.py
+  - jiuwenswarm/server/ipc/protocol.py
+  - jiuwenswarm/server/worker/dispatcher.py
+  - jiuwenswarm/server/worker/event_store.py
+  - tests/unit_tests/agentserver/test_worker_completion_replies.py
+  - tests/unit_tests/agentserver/test_inflight_stream_recovery.py
+  - tests/unit_tests/agentserver/test_worker_process_identity.py
+  - tests/unit_tests/agentserver/test_ipc_control_isolation.py
+  - tests/unit_tests/agentserver/fixtures/diagnostic_worker.py
+  - tests/unit_tests/agentserver/fixtures/ipc_thread_probe.py
+designs: []
+design_note: 用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。
+---
+
+# 业务阻塞下 ACK 积压和 IPC 心跳隔离补全
+
+## 现象、根因与历史边界
+
+2026-12-03 长稳资料出现接收积压达到 256 条后的 IPC 断连，绝大多数触发帧为 `wire.ack`。
+资料缺少现场加载代码的精确 SHA，不能把本地对照扩大为该现场唯一根因证明。
+
+[!9604](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/9604) 已将 socket 连接、鉴权、
+读取、整帧写入和 pong 放入 IPC 循环，但 ACK 仍由 Worker 业务循环的 dispatcher 消费。
+Front 定时 ping 与主动探测状态仍由主循环调度。业务缓冲满后，读取只等待 0.5 秒，随后失败并停止后续心跳读取。
+因此线程隔离没有覆盖控制帧消费及满载时的双向背压。
+
+[B_20261110_1042_issue6191-ipc-recovery](B_20261110_1042_issue6191-ipc-recovery.md)
+的 0.5 秒突发吸收和当时验证事实继续保留；本次只在双方支持容量协商时替代其持续超载失败策略，
+原有就绪、重连预算及旧对端兼容决定不变。当前契约见
+[S_01_control-thread-isolation](../../../../specs/jiuwenswarm/server/ipc/S_01_control-thread-isolation.md)。
+
+## 修复决定
+
+采用原有 IPC 循环统一处理 pipe/socket 控制流，业务状态仍在业务循环。
+ACK 注册与移除使用线程锁；投递标记用 Event，critical Future 通过所属循环完成。
+定时 ping、主动探测锁/超时/写任务和 pong 均归 I/O 循环；定时 ping 与 pong 不等待业务写锁；管道原生写依然串行，原生读取不等待控制写完成。
+
+接收缓冲继续为 256 条、64 MiB，通过条数/字节容量约束发送方，满载时等待容量而非停止读取。
+HELLO 可选能力和有序协商标记保留旧对端兼容，并计算协商前已经缓存的帧。Worker 暂缓 HELLO 后的业务输出，
+Front I/O 自动协商；避免 Front 业务循环尚未恢复时出现无容量约束的首轮突发。旧 Front 的首帧选择 legacy 模式。
+拒绝扩大队列、取消容量上限或放宽 30/180 秒阈值：这些做法不能消除控制流对业务消费的依赖。
+
+鸿蒙继续复用 [!9452](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/9452) 的
+Front-owned loopback 与一次性认证，不重新引入 Unix socket、socketpair 或 pass_fds。
+持续读取要在认证完成后开始；[!10796](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/10796)
+及 S_01_process-identity 的受限系统身份、日志目录和失败诊断约束保持有效。
+
+## 验证记录
+
+基线为 develop `aafd2f4a9c63452dbb65b238d0d840916fd8d78d`、0.2.10
+`cfe0c23c1420cee2f3f6bddd1789166f33b6fd19`。两个隔离工作树分别通过 frozen uv.lock
+安装 Python 3.11.15 环境。测试使用独立数据根和 legacy 布局，避免触发测试目录的 Windows 迁移。
+
+已执行开发中验证：3 条/等效字节窗口满载、主循环暂停 0.8 秒，600 条业务帧按序完整恢复，
+600 条流 ACK 在暂停期间消费；critical 成功/失败、错误 generation、关闭与取消等待均覆盖。
+真实生产 Worker 入口、service、dispatcher、IPC、Supervisor 和 WebSocket 转发链中，Runtime 使用受控流量替身：
+Worker 主循环暂停 2 秒期间消费 601 条延迟 ACK 并回应探测；恢复前 ACK 表已空，完成帧投递成功，
+PID 不变、零重启，最终退出码 0 且实际 Worker PID 消失。覆盖 Windows named pipe 与模拟鸿蒙 loopback。
+
+最终成功记录按用例去重：develop **522 passed、33 skipped**，0.2.10 **521 passed、33 skipped**；
+跳过均为当前 Windows 环境不支持的 Unix/POSIX 用例。覆盖 IPC 控制隔离、接收恢复、stream heartbeat、
+backpressure、Worker residency、front loopback、进程身份、loop liveness、流恢复、Supervisor forwarding、
+shutdown deadline 与 runtime phase2。主动探测最终归属修订后，两分支重跑受影响控制/探测/活性用例，
+各 **126 passed、26 skipped**。命令均使用 `-o addopts="" -o asyncio_mode=auto -o log_cli=false`，
+常规选集使用 `-m "not slow"`。
+
+补齐 HELLO 首轮容量门控后，两分支的控制隔离与完整 loopback 生命周期回归各 **149 passed、22 skipped**，
+覆盖 Front 主循环未恢复时的握手、首轮突发及旧 Front 首帧降级。提交前同步上游新增的 REA 下载顺序修改及 develop 前端定时任务回复修复，
+这些更新均未触及 IPC 或本分支依赖锁。同步后两分支重新验证握手、旧对端兼容与真实 Worker 场景，各 6 passed、2 skipped。
+
+0.2.10 额外运行原默认 30/180 秒阈值的真实 Worker 60 秒停顿，resident 与 front_loopback **2 passed**：
+四个会话中的三个排队请求均在恢复后完成，同一 PID、零重启，原生栈转储存在，最终正常退出。
+未修改产品的 0.2.10 基线只加入相同流量夹具和结果断言，两种模式均失败：resident 在 ACK 发送中连接关闭，
+loopback 主动探测返回 reply_timeout，随后关闭应答不完整。失败不是缺 API 或缺依赖导致；原始失败报告保留。
+
+两分支分别使用本分支 frozen 锁定依赖，Core/Gateway/E2A 均为非 editable 安装：
+develop 为 a3153f529f / 33f27d7238 / 1514600403，0.2.10 为 d9f8032fd0 / 6532fc099c / 10ad4a2eef。
+开发工作树的 Swarm 本体为 editable 源码验证。另已构建 develop WHL，检查 flow_control、stream 和 bridge
+的成品代码与最终源码一致；此项仅为构建/资源包含验证，没有宣称安装后模型验收。
+
+本地先前一次 loopback 失败暴露持续读取与认证并行，已修复并回归；
+另一次生命周期测试遗漏 asyncio_mode=auto，属于测试调用错误，已按正确模式重跑。
+Windows/Python 3.11 的旧 stale/duplicate probe 用例现在等待严格晚于原请求的 monotonic tick，
+保留原拒绝陈旧证据断言；管道写锁测试改为在新的 I/O 所属循环操作。
+
+## 2026-12-04 合入 Worker 修复后的 rebase 验证
+
+本轮基线为 develop `a8a7393d14595cc40c746b9321371638e8860fe7`、releases/0.2.10
+`d37fa0b874bfa77b7e3cd2ecc8e5db3ac6fc9abd`，已分别包含
+[!11759](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/11759) /
+[!11760](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/11760) 的指纹变化替换修复。
+两条 PR 分支 rebase 均无冲突。新修复在确认旧进程退出及 lifetime lease 释放后，
+允许 `WorkerShutdownIncomplete` 保留持久化告警并继续替换；未确认身份、仍存活或 lease 仍被占用时继续拒绝。
+本 PR 的 HELLO 容量协商与连接关闭路径与它交叉，已进行集成验证，没有为适配新修复修改产品代码。
+
+使用各分支更新后的 frozen uv.lock，Core 分别为 `a1d7a76b50db382188110d4f4482ce19783ec2bb` /
+`96e1f2823460c8e2e74342f5f61c67b58e5c0dab`；Gateway/E2A 锁定版本与上轮相同，均非 editable。
+14 个模块的本轮源码回归为 develop **548 passed、33 skipped、24 deselected**，
+0.2.10 **547 passed、33 skipped、24 deselected**。包括新增上游的 15 项身份替换测试与 runtime ownership，
+覆盖未完成/缺失关闭应答、强退、旧进程未退出、lease 未释放和拒绝越权接管；其余为前述 IPC、重连、流恢复与关闭回归。
+两分支另各运行原默认 30/180 秒阈值的 60 秒业务停顿，resident / front_loopback 各 **2 passed**：
+排队会话恢复、同 PID、零误重启、诊断栈存在、正常退出。
+
+在已有真实 Worker 流量回归中增加 `fixtures/ipc_thread_probe.py`，包装原方法记录实际线程及循环而不替换其行为。
+断言双方收发、容量协商、控制回应、Worker ACK 消费，以及 Front 定时心跳、主动探测和关闭控制，
+均在各自唯一的 `runtime-ipc-loop`；Runtime dispatch、publish、业务 beat 及 Front Gateway 处理仍在业务线程。
+Windows 管道原生读写分别在专用 `runtime-ipc-read_*` / `runtime-ipc-write_*` 执行器，未占用业务循环。
+
+两分支均构建 WHL 并核对 flow_control、stream、runtime_supervisor、resident_lifecycle 成品代码与本轮源码一致，
+随后将 Swarm 本体以非 editable WHL 安装，从包目录外执行；父子进程的 transport_source 均证实来自 site-packages。
+每分支 4 个安装后场景通过，共 **8 个**：两种传输在业务暂停 2 秒期间消费 601 条 ACK 并响应探测，
+以及 `incomplete` / `blocked` 两种真实 Worker 指纹替换。替换场景确认旧 PID 退出、新 PID/instance、
+新身份、请求完成和最终 IPC/lease 清理；控制隔离场景最终退出码 0 且实际 Worker PID 消失。
+
+| 安装后候选 | 传输 | Worker PID | 业务线程 | IPC 控制线程 | 暂停期消费 ACK |
+| --- | --- | --- | --- | --- | --- |
+| develop | resident | 3828 | 15492 | 38172 | 601 |
+| develop | front_loopback | 33524 | 43664 | 13276 | 601 |
+| 0.2.10 | resident | 39812 | 34600 | 31648 | 601 |
+| 0.2.10 | front_loopback | 16408 | 35376 | 752 | 601 |
+
+本机完整证据位于 `D:\work_space\ipc-control-isolation-20261204\rebase-worker-fixes-20261204`：
+`source-*.xml`、`default-stall-*.xml`、`installed-*/summary.json` 及每种传输的 `thread-affinity-*.json`。
+这些是 Windows 上的真实进程和模拟鸿蒙路径证据；Runtime 为流量替身，未扩展为鸿蒙真机或真实模型长稳验收。
+验证后恢复各工作树的 frozen 源码环境。
+
+## 当前目标分支及故障边界复查
+
+验证期间又合入审批变更 !11718 / !11747，develop 另同步桌面资产导出修复，最终再次 rebase 到 develop
+`ad42dff1a67ff9171f59da19c4f1ab135d753fac` 与 releases/0.2.10 `4f4506febf6008d1bcb68d26d9b5cc41a6cba99d`，均无冲突。
+新变更触及 develop Worker 的 `execution_requests.py` 与 0.2.10 的 `agent_ws_server.py`，
+其过期审批回执仍走既有 RuntimeEvent 编码和 Gateway bridge；IPC/依赖锁无新增上游变化。
+将对应完整入口测试模块纳入选集，最终 15 模块回归为本分支 **671 passed、38 skipped、24 deselected**。
+两分支各在最终产品代码上重跑 60 秒业务阻塞，两种传输 **2 passed**；WHL 安装后的线程/ACK 与指纹替换各 **4 个场景通过**。
+本轮完整证据位于 `D:\work_space\ipc-control-isolation-20261204\rebase-worker-fixes-final-20261204`，
+包括 `validation-summary.json`、`source-*.xml`、`default-stall-*.xml`、`installed-*/summary.json` 与实际线程报告。
+
+同时复核远端检视意见，确认并修复了本 PR 引入的两处失败处理缺口：
+
+- 容量协商超时、协议错误、对端关闭或取消时，原实现保留 `_conn` / `_validated_conn`。
+  现在关闭该连接、清理当前连接引用，协商成功后才发布 `_validated_conn`；保留已经验证的进程身份供 attached Worker 退出核验。
+  不绕过既有进程归属、退出确认或 lifetime lease 规则。
+- 心跳控制写可能抛 `IpcError`，原异常集合未覆盖。现在观察该错误，并在非关闭、非换代期间记录失败原因；
+  不更改重启阈值和故障恢复决策。
+
+新故障回归在未加这两处修复的 develop 产品代码上为 **10 failed、5 skipped**，
+原始失败见 `boundaries-before-develop.xml`；修复后两分支各 **10 passed、5 skipped**，并已包含在上述最终完整选集。
+测试使用真实管道/loopback 连接注入协商与控制写故障，独立观察对端 EOF，避免只验证引用置空；
+取消路径不吞原始取消，心跳写失败不再留下未观测异常。
+
+## 限制与后续
+
+未在鸿蒙真机/HNP/HAP、原生 Linux/macOS 或真实模型长稳环境验收，Windows 上的 Unix socket 用例跳过。
+本次不修改推荐业务的同步 SQLite 调用；其业务阻塞仍需独立治理，但不应再使已协商 IPC 控制流等待业务。
+整个进程无法调度线程或真实传输失败仍需要监督恢复。未运行格式化或静态检查。
+
+## 与 IPC 独立线程 PR 整合
+
+按用户要求，原 !11763 / !11764 的记录保留、完成确认重试、重连保留集合及有界回复发送完整整合至
+!11767 / !11768。原独立 PR 的两次提交均纳入；本记录中的 365/357 项等结果保留为原独立候选的历史证据。
+已读取其关联会话的需求与交付历史：原范围为 #7768 中同一驻留 Worker 已接纳流的恢复缺口，
+不将现场所有缺记录提示认定为同一原因，也不把未知请求重新执行为恢复。
+
+直接叠加后，本地真实管道和 loopback 新增四项测试均失败：业务循环暂停会将已完成写入误判为超时，
+而接收容量等待也会触发回复发送超时。原始报告为整合工作目录的 `integration-before-develop.xml`。
+因此进一步将回复队列、发送任务、计时与关闭移动到连接 I/O 循环；只有错误结果通知会话业务循环。
+5 秒上限只约束实际传输写入，等待业务容量或共享业务写锁不触发该超时；队列上限仍为 2048，包含在途回复。
+I/O 完成回执在快照和 Supervisor 消费入口均不刷新业务 beat，保持 30 秒通信与 180 秒持续业务卡顿策略。
+正常关闭仍先在原预算内排空回复，故障和取消均清理旧代次任务；未把接纳业务或记录状态移至 I/O 线程。
+
+组合候选本分支 19 模块回归为 **752 passed、38 skipped、26 deselected**，
+另有默认阈值下 60 秒停顿两种传输 **2 passed**。首轮两个分支各有一项鸿蒙身份测试替身不兼容新保留集合报文，
+补全发送接口及确切报文断言后重跑；身份失败时仍不发送许可或保留报文。
+WHL 非 editable 安装后每分支 **17 个场景通过**：10 个真实 Worker 场景（线程/601 ACK、指纹替换及六种原流恢复），
+6 个真实 IPC 的回复线程/容量/写锁场景，以及 1 个业务活性判据场景。六种恢复均验证只执行业务一次、
+同 PID/出生身份/实例、输出完整、确认丢失重试和最终进程退出；包括离线完成后的 600 次普通查询回收压力。
+生产 IPC 仍在独立线程；鸿蒙 loopback 与受限进程身份用例一并覆盖，未进行真机、原生 POSIX 或真实模型长稳验收。
+
+完整证据保存在 `D:\work_space\ipc-control-isolation-20261204\merge-stream-recovery-20261204`，
+含源码 XML、线程报告、默认停顿 XML、安装后 summary 与 WHL 身份；最新提交的远端 CI 单独核对。
+
+## Gateway 依赖锁定更新
+
+按用户要求，本分支 Gateway 从 `6532fc099c16229d649f29a450f416de82f35886` 更新至 `release/0.1.1` 的固定提交
+`f6db31472201a87669c9d0b3992af8766c7f9b8b`。普通依赖、harmony extra、tool.uv.sources 及 uv.lock 同步，
+近期完成流处理修复 !555 / !556 已包含在对应版本中；Core/E2A 等其他锁定版本未变。
+
+0.2.10 对应 Gateway release/0.1.1；该版本不需要 develop 新增的 schema_migration API，foundation 保持原 PyPI 0.1.2b1。
+
+使用 uv 0.12.24 定向重新解析，uv sync --frozen 与 uv lock --check --offline 均通过。
+锁文件格式由工具生成 revision 5；没有手工伪造解析结果。包级差异仅包含 Gateway、Swarm 依赖元数据
+以及 develop 必需的 foundation；develop 移除 Gateway 的直接 h11 依赖边，h11 仍由其余依赖保留。
+
+新输入下 Swarm 20 模块回归 **753 passed、38 skipped、26 deselected**；
+使用 Swarm 锁定环境中非 editable Gateway 运行其对应版本的相关测试，**241 passed**。
+WHL 构建后检查普通及 harmony 的 Gateway Requires-Dist 均为新提交；每分支重新执行 **17 项安装后场景并全部通过**，
+包括同 Worker 原流恢复只执行一次、601 条 ACK、指纹替换及回复线程/容量/写锁边界。
+完整环境来源、XML、构建与安装结果位于 `D:\work_space\ipc-control-isolation-20261204\gateway-lock-20261204`。
+仍未进行鸿蒙真机、原生 Linux/macOS、真实模型长稳或新提交远端 CI 验收。
