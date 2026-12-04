@@ -203,8 +203,7 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import (
 from jiuwenswarm.server.runtime.agent_adapter.subagent_registration import (
     resolve_subagent_registration_plan,
 )
-
-from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import (
+from jiuwenswarm.agents.harness.common.tools.trusted_web_search import (
     TrustedWebFreeSearchTool,
 )
 
@@ -11813,6 +11812,25 @@ class JiuWenSwarmDeepAdapter:
             skill_rail = None
         return skill_rail
 
+    def _skill_read_roots(self) -> list[str]:
+        """The folders the skill rail lists now; the permission rail lets the agent read them."""
+        skill_rail = getattr(self, "_skill_rail", None)
+        roots = getattr(skill_rail, "skills_dir", None) if skill_rail is not None else None
+        if isinstance(roots, (str, Path)):
+            return [str(roots)]
+        return [str(root) for root in roots or ()]
+
+    def _bind_skill_read_roots(self) -> None:
+        rail = getattr(self, "_permission_rail", None)
+        bind = getattr(rail, "set_skill_read_roots", None)
+        if callable(bind):
+            bind(self._skill_read_roots)
+        elif rail is not None:
+            logger.debug(
+                "[permissions] %s takes no skill read roots; skill reads keep the path guard's question",
+                type(rail).__name__,
+            )
+
     def _skill_scan_dirs(self) -> list[str]:
         """Skill scan roots: agent skills dir + project-level skill dirs + this
         session's selected MCP skill dirs. A client app that leaves out the
@@ -13598,6 +13616,7 @@ class JiuWenSwarmDeepAdapter:
             ))
 
         rails = self._instantiate_rails(rail_infos, config_base)
+        self._bind_skill_read_roots()
         if group is not None:
             if group["_stream_event_rail"] is None or group["_permission_rail"] is None:
                 raise RuntimeError("required_agent_rail_missing:smart_permission")
@@ -13906,6 +13925,7 @@ class JiuWenSwarmDeepAdapter:
                 channel_id=getattr(self, "_channel_id", ""),
             )
             if self._permission_rail is not None:
+                self._bind_skill_read_roots()
                 logger.info("[JiuWenSwarmDeepAdapter] _permission_rail newly created on hot-reload")
 
     def _uses_smart_permission_lifecycle(self, config_base: dict[str, Any]) -> bool:
@@ -13971,10 +13991,10 @@ class JiuWenSwarmDeepAdapter:
                 "sys_operation": self._sys_operation,
                 "permissions_changed_notifier": self._permissions_changed_notifier,
                 "browser_runtime_security_profile": self._browser_runtime_security_profile,
-                "trusted_search_urls": self._trusted_search_urls if smart else None,
                 "channel_id": getattr(self, "_channel_id", ""),
                 "session_artifact_paths": artifact_paths if smart else None,
             },
+            trusted_search_urls=self._trusted_search_urls if smart else None,
             queue=self._root_permission_queue, answer_claimed=self._permission_dispatch.close_claimed,
             sandboxed=getattr(self._sys_operation_card, "mode", None) == OperationMode.SANDBOX,
             language=self._resolve_runtime_language(),
@@ -14397,6 +14417,7 @@ class JiuWenSwarmDeepAdapter:
         if self._memory_forbidden_rail is not None:
             rails_list.append(self._memory_forbidden_rail)
         if not self._permission_state.permission_update_in_progress and self._permission_rail is not None:
+            self._bind_skill_read_roots()
             rails_list.append(self._permission_rail)
         if self._heartbeat_rail is not None:
             rails_list.append(self._heartbeat_rail)
