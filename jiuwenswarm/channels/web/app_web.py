@@ -245,6 +245,11 @@ def _decode_bytes_auto(raw_data: bytes, errors: str = "strict") -> tuple[str, st
     both paths get identical encoding behaviour.  ``errors`` is forwarded to
     ``bytes.decode``; tail reads pass ``"replace"`` because the window may
     start mid-character even after line alignment.
+
+    When detection and every CJK fallback fail, this raises ``OSError``;
+    the file-content handler classifies it as HTTP 500 (content
+    undecodable), distinct from explicit ``encoding`` failures which
+    surface as HTTP 400 ``invalid_encoding``.
     """
     import charset_normalizer
 
