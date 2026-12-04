@@ -11,6 +11,7 @@ provider's).
 
 Covered runtime tools:
 
+* ``aigc_marker`` — native AIGC marking for files in the deliverable directory.
 * ``cron_tools`` — the per-member cron toolkit built by ``CronRuntimeBridge``,
   scoped to ``team_member_<member_card_id>``.
 * ``send_file`` — the ``send_file_to_user`` toolkit, gated by the channel's
@@ -35,7 +36,7 @@ from openjiuwen.agent_teams.harness.manifest import (
     harness_element,
     param_field,
 )
-
+from jiuwenswarm.agents.harness.common.tools.aigc_marker import build_aigc_mark_file_tool
 from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import CronRuntimeBridge
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import SendFileToolkit
 from jiuwenswarm.agents.harness.common.tools.send_html_card import SendHtmlCardToolkit
@@ -48,10 +49,43 @@ from jiuwenswarm.common.xiaoyi_reference import resolve_append_reference_enabled
 logger = logging.getLogger(__name__)
 
 # Provider name constants; namespaced under the shared "swarm." prefix.
+AIGC_MARKER = "swarm.aigc_marker"
 CRON_TOOLS = "swarm.cron_tools"
 SEND_FILE = "swarm.send_file"
 SEND_HTML_CARD = "swarm.send_html_card"
 APPEND_REFERENCE = "swarm.append_reference"
+
+
+def _aigc_deliverable_directory(ctx: SwarmBuildContext) -> str | None:
+    return ctx.project_dir or ctx.team_ws_root or getattr(ctx.workspace, "root_path", None)
+
+
+class AigcMarkerInput(ConstructionInput):
+    """Construction inputs for the workspace-bound AIGC marking tool."""
+
+    workspace_root: str | None = context_field(
+        resolver=_aigc_deliverable_directory,
+        description="Project, shared deliverable, or member workspace directory.",
+    )
+    member_card_id: str | None = context_field(
+        attr="member_card_id", description="Agent ID used to scope the tool card."
+    )
+
+
+@harness_element(
+    kind=ElementKind.TOOL,
+    name=AIGC_MARKER,
+    description="AIGC marking for existing deliverables within the active workspace.",
+    input_model=AigcMarkerInput,
+)
+def build_aigc_marker_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
+    """Expose the write tool for the active deliverable directory."""
+    inp = AigcMarkerInput.resolve(params, ctx)
+    if not inp.workspace_root:
+        return []
+
+    tool = build_aigc_mark_file_tool(inp.workspace_root, inp.member_card_id)
+    return [tool] if tool is not None else []
 
 
 class CronToolsInput(ConstructionInput):
@@ -387,10 +421,12 @@ def build_append_reference_tools(params: dict[str, Any], ctx: SwarmBuildContext)
 
 
 __all__ = [
+    "AIGC_MARKER",
     "CRON_TOOLS",
     "SEND_FILE",
     "SEND_HTML_CARD",
     "APPEND_REFERENCE",
+    "build_aigc_marker_tools",
     "build_cron_tools",
     "build_send_file_tools",
     "build_send_html_card_tools",

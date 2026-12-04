@@ -658,8 +658,12 @@ def build_member_capability_specs(
         A ``(rails_specs, tool_specs)`` tuple of openjiuwen specs.
     """
     if _is_code_mode(mode) or _is_design_mode(mode):
-        return _build_code_capability_specs(config, mode, role, enable_permissions=enable_permissions)
-    return _build_team_capability_specs(config, role, enable_permissions=enable_permissions)
+        rails, tools = _build_code_capability_specs(config, mode, role, enable_permissions=enable_permissions)
+    else:
+        rails, tools = _build_team_capability_specs(config, role, enable_permissions=enable_permissions)
+    if role == "leader":
+        tools.append(BuiltinToolSpec(type=registry.AIGC_MARKER))
+    return rails, tools
 
 
 def _is_subagent_enabled(sub_cfg: Any) -> bool:

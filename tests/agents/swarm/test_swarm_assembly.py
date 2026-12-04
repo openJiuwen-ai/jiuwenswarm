@@ -268,6 +268,7 @@ def test_register_swarm_providers_populates_registries() -> None:
         assert name in rail_providers, name
     for name in _COMMON_TOOL_NAMES:
         assert name in tool_providers, name
+    assert registry.AIGC_MARKER in tool_providers
 
     # Role-specific evolution rails are provider-backed.
     assert registry.TEAM_SKILL_EVOLUTION in rail_providers
@@ -456,13 +457,14 @@ def test_build_member_capability_specs_rail_names(
 
 @pytest.mark.parametrize("role", ["leader", "teammate"])
 def test_build_member_capability_specs_tool_names(role: str) -> None:
-    """Both roles declare the common tool set (base / cron / send_file)."""
+    """Both roles get shared tools, and the leader can mark deliverables."""
     config = {"agents": {"leader": {"skills": []}, "teammate": {"skills": []}}}
 
     _, tool_specs = build_member_capability_specs(config, "team", role)
     tool_names = {spec.type for spec in tool_specs}
 
-    assert tool_names == _COMMON_TOOL_NAMES
+    expected = _COMMON_TOOL_NAMES | {registry.AIGC_MARKER} if role == "leader" else _COMMON_TOOL_NAMES
+    assert tool_names == expected
     assert all(isinstance(spec, BuiltinToolSpec) for spec in tool_specs)
 
 
@@ -1063,6 +1065,52 @@ def test_cron_tools_built(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [tool.card.name for tool in built] == ["cron"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_project", [True, False])
+async def test_aigc_marker_marks_only_files_in_the_deliverable_directory(
+    tmp_path: Path, with_project: bool
+) -> None:
+    """The leader's declared tool marks a real deliverable using the skill's provenance."""
+    register_swarm_providers()
+    project = tmp_path / "project"
+    project.mkdir()
+    team_workspace = tmp_path / "team"
+    team_workspace.mkdir()
+    deliverable = (project if with_project else team_workspace) / "report.md"
+    deliverable.write_text("# Deliverable\n", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("Outside", encoding="utf-8")
+    ctx = SwarmBuildContext(
+        project_dir=str(project) if with_project else None,
+        team_ws_root=str(team_workspace),
+        member_card_id="aigc-test-leader",
+    )
+    _, specs = build_member_capability_specs({}, "team", "leader")
+    spec = next(spec for spec in specs if spec.type == registry.AIGC_MARKER)
+    agent = DeepAgentSpec(
+        tools=[spec], workspace=WorkspaceSpec(root_path=str(tmp_path / "member"))
+    ).build(context=ctx)
+    card = agent.ability_manager.get("aigc_mark_file")
+    assert card is not None
+    assert agent.ability_manager.get("aigc_verify_file") is None
+    tool = agent.ability_manager.resolve_tool(card)
+    assert tool is not None
+    result = await tool.invoke({"file_path": str(deliverable)})
+    assert result.success, result.error
+    content = deliverable.read_text(encoding="utf-8")
+    assert "内容由AI生成" in content
+    assert 'ContentProducer: "001191320114777023172010000"' in content
+    assert 'ProduceID: "voiceassistant-' in content
+
+    result = await tool.invoke({"file_path": str(outside)})
+    assert not result.success
+    assert outside.read_text(encoding="utf-8") == "Outside"
+
+
+def test_aigc_marker_skips_when_no_workspace_is_available() -> None:
+    assert runtime_tools.build_aigc_marker_tools({}, SwarmBuildContext()) == []
+
+
 def test_context_processor_returns_none_when_engine_disabled() -> None:
     """The context-processor provider returns None when the engine is off.
 
@@ -1614,6 +1662,7 @@ def test_code_capability_specs_rail_and_tool_names(mode: str) -> None:
         registry.XIAOYI_PHONE,
         registry.SYMPHONY_TOOLKIT,
         registry.CODE_EXTRA_TOOLS,
+        registry.AIGC_MARKER,
         registry.CRON_TOOLS,
         registry.SEND_FILE,
         registry.SEND_HTML_CARD,
